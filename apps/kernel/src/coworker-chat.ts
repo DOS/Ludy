@@ -1540,6 +1540,14 @@ export function mountCoworkerChatRoutes(
                   .catch(() => {});
                 controller.close();
               } catch (streamError: unknown) {
+                // Invalidate event cache ONLY when the SSE stream throws mid-turn so the next load resyncs cleanly.
+                await runtime
+                  .execute(
+                    'kernel.coworker.thread.cache_events',
+                    { threadId: thread.id, mode: 'invalidate' },
+                    { actor, orgId },
+                  )
+                  .catch(() => {});
                 if (!turnAbort.signal.aborted) {
                   logExternalAgentError(
                     { route: 'POST /coworkers/:key/threads/:threadId/messages (stream)', orgId, coworkerKey },
@@ -1566,13 +1574,6 @@ export function mountCoworkerChatRoutes(
                     // Stream already closed by client.
                   }
                 }
-                await runtime
-                  .execute(
-                    'kernel.coworker.thread.cache_events',
-                    { threadId: thread.id, mode: 'invalidate' },
-                    { actor, orgId },
-                  )
-                  .catch(() => {});
                 try {
                   controller.close();
                 } catch {

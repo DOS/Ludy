@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// PostgreSQL DB + HTTP relay tests for member_coworker_thread.cached_events (#13553):
-//   1. Schema CHECK constraints (array type, <= 200 items, <= 524,288 bytes) and column UPDATE grants.
-//   2. Cross-member, owner, cross-org, and system RLS isolation on cached_events.
-//   3. kernel.coworker.thread.cache_events append/replace, CAS stale-refresh protection, and zero-PII auditing.
-//   4. End-to-end HTTP cold backfill -> instant Postgres cache hit (0 upstream calls) -> write-through turn -> ?fresh=1.
+// PostgreSQL DB + HTTP relay product-flow tests for member_coworker_thread.cached_events (#13553):
+//   1. End-to-end HTTP cold backfill -> instant Postgres cache hit (0 upstream calls) -> write-through turn -> ?fresh=1.
+//   2. CAS stale-refresh protection on kernel.coworker.thread.cache_events.
+// Security/RLS/CHECK/audit invariants live in apps/kernel/test/invariant/coworker-chat-event-cache.db.test.ts.
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
@@ -31,7 +30,6 @@ import {
 } from '../src/coworker-chat-org-context.ts';
 import { createHttpApp } from '../src/http.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
-import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -50,8 +48,6 @@ interface Account {
 suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
   const dbName = `ludy_test_coworker_event_cache_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
-  let appUrl = '';
-  let workerUrl = '';
   let appPool: pg.Pool;
   let workerPool: pg.Pool;
   let appDb: Db;
@@ -59,7 +55,6 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
   let appRuntime: Runtime;
   let workerRuntime: Runtime;
   let orgAId = '';
-  let orgBId = '';
   let app: ReturnType<typeof createHttpApp>;
   let gatewayPort: ReturnType<typeof createExternalAgentHttpClient>;
 
@@ -71,11 +66,10 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
   let upstreamListEventsPayload: Array<Record<string, unknown>> = [];
   const capturedGatewayPrompts: string[] = [];
 
-  const accounts: Record<'ownerA' | 'memberA' | 'memberB' | 'ownerB', Account> = {
+  const accounts: Record<'ownerA' | 'memberA' | 'memberB', Account> = {
     ownerA: { subject: randomUUID(), email: 'owner-a@event-cache.test', session: randomUUID(), userId: '' },
     memberA: { subject: randomUUID(), email: 'member-a@event-cache.test', session: randomUUID(), userId: '' },
     memberB: { subject: randomUUID(), email: 'member-b@event-cache.test', session: randomUUID(), userId: '' },
-    ownerB: { subject: randomUUID(), email: 'owner-b@event-cache.test', session: randomUUID(), userId: '' },
   };
 
   async function sqlAdmin<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, params: unknown[] = []) {
@@ -87,33 +81,6 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
       await client.end();
     }
   }
-
-  async function inUrl<T>(
-    url: string,
-    setup: (c: pg.Client) => Promise<unknown>,
-    fn: (c: pg.Client) => Promise<T>,
-  ): Promise<T> {
-    const client = new pg.Client({ connectionString: url });
-    await client.connect();
-    try {
-      await client.query('BEGIN');
-      await setup(client);
-      return await fn(client);
-    } finally {
-      await client.query('ROLLBACK').catch(() => {});
-      await client.end();
-    }
-  }
-
-  const asAppSql = <T>(orgId: string, userId: string, fn: (c: pg.Client) => Promise<T>) =>
-    inUrl(
-      appUrl,
-      (c) => c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [orgId, contextToken(userId, orgId)]),
-      fn,
-    );
-
-  const asSystemSql = <T>(orgId: string, fn: (c: pg.Client) => Promise<T>) =>
-    inUrl(workerUrl, (c) => c.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]), fn);
 
   const asUser = (userId: string, sessionId = randomUUID()): UserActor => ({
     type: 'user',
@@ -214,15 +181,15 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
       u.password = password;
       return u.toString();
     };
-    appUrl = login('ludy_app', 'test-app-pw');
-    workerUrl = login('ludy_worker', 'test-worker-pw');
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const workerUrl = login('ludy_worker', 'test-worker-pw');
 
     appPool = createPool({ connectionString: appUrl, max: 4 });
     workerPool = createPool({ connectionString: workerUrl, max: 4 });
     appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
-    for (const key of ['ownerA', 'memberA', 'memberB', 'ownerB'] as const) {
+    for (const key of ['ownerA', 'memberA', 'memberB'] as const) {
       const account = accounts[key];
       account.userId = await upsertIdentity(appDb, {
         issuer: ISSUER,
@@ -256,9 +223,6 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
        VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
       [orgAId, accounts.memberA.userId, accounts.memberB.userId],
     );
-
-    const orgB = await createOrg(appRuntime, asUser(accounts.ownerB.userId), 'Cache Org B');
-    orgBId = orgB.orgId;
 
     await workerRuntime.execute(
       'kernel.coworker.provision.record',
@@ -314,7 +278,7 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
     await root.end();
   });
 
-  it('enforces CHECK constraints, RLS isolation, CAS guard, zero-PII audit, and end-to-end instant cache hits', async () => {
+  it('runs end-to-end HTTP cold backfill, instant Postgres cache hit, write-through turn, CAS guard, and ?fresh=1 sync', async () => {
     const memberAToken = await tokenFor(accounts.memberA);
     const memberBToken = await tokenFor(accounts.memberB);
 
@@ -326,37 +290,7 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
     expect(createRes.status).toBe(201);
     const { thread } = (await createRes.json()) as { thread: CoworkerThreadView };
 
-    // 1. CHECK constraints reject non-array, > 200 items, and > 524,288 bytes.
-    await expect(
-      asAppSql(orgAId, accounts.memberA.userId, (c) =>
-        c.query(
-          `UPDATE ludy_kernel.member_coworker_thread SET cached_events = '{}'::jsonb WHERE id = $1`,
-          [thread.id],
-        ),
-      ),
-    ).rejects.toMatchObject({ code: '23514' });
-
-    const tooMany = Array.from({ length: 201 }, (_, i) => ({ id: i }));
-    await expect(
-      asAppSql(orgAId, accounts.memberA.userId, (c) =>
-        c.query(
-          `UPDATE ludy_kernel.member_coworker_thread SET cached_events = $2::jsonb WHERE id = $1`,
-          [thread.id, JSON.stringify(tooMany)],
-        ),
-      ),
-    ).rejects.toMatchObject({ code: '23514' });
-
-    const oversize = [{ text: 'x'.repeat(530_000) }];
-    await expect(
-      asAppSql(orgAId, accounts.memberA.userId, (c) =>
-        c.query(
-          `UPDATE ludy_kernel.member_coworker_thread SET cached_events = $2::jsonb WHERE id = $1`,
-          [thread.id, JSON.stringify(oversize)],
-        ),
-      ),
-    ).rejects.toMatchObject({ code: '23514' });
-
-    // 2. Cold miss on GET /events backfills Postgres cache and strips internal org framing.
+    // 1. Cold miss on GET /events backfills Postgres cache and strips internal org framing.
     upstreamListEventsCalls = 0;
     upstreamListEventsPayload = [
       {
@@ -450,66 +384,11 @@ suite('coworker thread Postgres event cache & RLS isolation (#13553)', () => {
     expect(freshJson.events).toHaveLength(3);
     expect(upstreamListEventsCalls).toBe(2);
 
-    // 7. Cross-member, cross-org, and system RLS isolation on cached_events.
-    await expect(
-      appRuntime.execute(
-        'kernel.coworker.thread.cache_events',
-        {
-          threadId: thread.id,
-          mode: 'replace',
-          events: [{ type: 'agent.message', sessionId, messageId: 'hijack', role: 'assistant', text: 'Hijacked' }],
-        },
-        { actor: asUser(accounts.memberB.userId), orgId: orgAId },
-      ),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
-
-    await expect(
-      appRuntime.execute(
-        'kernel.coworker.thread.cache_events',
-        {
-          threadId: thread.id,
-          mode: 'replace',
-          events: [{ type: 'agent.message', sessionId, messageId: 'hijack', role: 'assistant', text: 'Hijacked' }],
-        },
-        { actor: asUser(accounts.ownerB.userId), orgId: orgBId },
-      ),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
-
+    // 6. Another org member cannot read Member A's cached events via HTTP (404).
     const memberBHttp = await app.request(`/api/orgs/${orgAId}/coworkers/gm/threads/${thread.id}/events`, {
       method: 'GET',
       headers: { authorization: `Bearer ${memberBToken}` },
     });
     expect(memberBHttp.status).toBe(404);
-
-    await asAppSql(orgAId, accounts.ownerA.userId, async (c) => {
-      const read = await c.query('SELECT cached_events FROM ludy_kernel.member_coworker_thread WHERE id = $1', [
-        thread.id,
-      ]);
-      expect(read.rows).toEqual([]);
-      const upd = await c.query(
-        `UPDATE ludy_kernel.member_coworker_thread SET cached_events = '[]'::jsonb WHERE id = $1`,
-        [thread.id],
-      );
-      expect(upd.rowCount).toBe(0);
-    });
-
-    await asSystemSql(orgAId, async (c) => {
-      const read = await c.query('SELECT cached_events FROM ludy_kernel.member_coworker_thread WHERE id = $1', [
-        thread.id,
-      ]);
-      expect(read.rows).toEqual([]);
-    });
-
-    // 8. Audit privacy invariant: zero message text appears in audit_event.
-    const audits = await sqlAdmin(
-      `SELECT command, detail FROM ludy_kernel.audit_event
-       WHERE org_id = $1 AND command = 'kernel.coworker.thread.cache_events'`,
-      [orgAId],
-    );
-    expect(audits.rows.length).toBeGreaterThanOrEqual(3);
-    const serializedAudits = JSON.stringify(audits.rows);
-    expect(serializedAudits).not.toContain('Du bao dong tien 30 ngay toi');
-    expect(serializedAudits).not.toContain('Phan hoi ghi truc tiep vao cache');
-    expect(serializedAudits).not.toContain('Cau hoi ban dau');
   });
 });
