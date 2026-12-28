@@ -688,7 +688,8 @@ export function OverviewPage({ initialCustomizing = false }: { initialCustomizin
 
       <PageHeader
         title={t('title')}
-        subtitle={overview.data?.lastActivityAt ? t('lastActivity', { when: f.dateTime(overview.data.lastActivityAt) }) : t('subtitle')}
+        subtitle={t('subtitle')}
+        inlineSubtitle={overview.data?.lastActivityAt ? t('lastActivity', { when: f.dateTime(overview.data.lastActivityAt) }) : undefined}
         actions={
           <Button
             ref={customizeBtnRef}

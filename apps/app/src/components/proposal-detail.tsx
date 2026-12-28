@@ -1305,6 +1305,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             : t('journalVoucherSubtitleInfo', { date: f.date(journalVoucher.date) })
           : undefined;
 
+  const hasDynamicSubtitle = Boolean(
+    payload || voucher || journalVoucher || advanceRequest || advanceRefund || expenseClaim,
+  );
+  const embeddedInfo = subtitleInfoText ?? (!hasDynamicSubtitle ? subtitleText : undefined);
   const embedded = mode === 'embedded';
 
   return (
@@ -1314,9 +1318,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 className="text-lg font-semibold tracking-tight text-foreground">{titleText}</h2>
-              {subtitleInfoText && (
+              {embeddedInfo && (
                 <InfoPopover label={titleText} side="bottom" align="start">
-                  {subtitleInfoText}
+                  {embeddedInfo}
                 </InfoPopover>
               )}
               <Link
@@ -1327,7 +1331,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 {ti('preview.openDetail')}
               </Link>
             </div>
-            {subtitleText && <p className="mt-1 text-sm text-muted-foreground">{subtitleText}</p>}
+            {hasDynamicSubtitle && subtitleText && <p className="mt-1 text-sm text-muted-foreground">{subtitleText}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">{headerActions}</div>
         </header>
@@ -1339,7 +1343,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <div className="mt-3">
             <PageHeader
               title={titleText}
-              subtitle={subtitleText}
+              inlineSubtitle={hasDynamicSubtitle ? subtitleText : undefined}
+              subtitle={hasDynamicSubtitle ? undefined : subtitleText}
               info={subtitleInfoText}
               actions={wide || !pending ? headerActions : undefined}
             />

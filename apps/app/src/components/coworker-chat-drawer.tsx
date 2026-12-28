@@ -2261,7 +2261,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                   onClick={onClose}
                   data-testid="coworker-chat-inbox-link"
                   className={cn(
-                    'inline-flex items-center font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
+                    'inline-flex items-center whitespace-nowrap font-medium text-link underline underline-offset-4 hover:opacity-80 max-md:min-w-11',
                     PHONE_TARGET,
                   )}
                 >

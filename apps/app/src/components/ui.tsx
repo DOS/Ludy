@@ -48,9 +48,13 @@ export function PageCanvas({
 
 // titleId: the title can take the focus by this id (a page that moves the focus there when it opens, #1230).
 // The title is also the screen's name: the tab's title and what the shell announces on a navigation (#2115).
+// Static explanatory `subtitle` collapses into the `(i)` InfoPopover (preferring explicit `info` when both are
+// passed) so page headers stay a single clean row; only dynamic per-record / live status metadata opts into
+// `inlineSubtitle` (#13506).
 export function PageHeader({
   title,
   subtitle,
+  inlineSubtitle,
   actions,
   titleId,
   info,
@@ -59,6 +63,7 @@ export function PageHeader({
 }: {
   title: string;
   subtitle?: string | undefined;
+  inlineSubtitle?: string | undefined;
   actions?: ReactNode;
   titleId?: string;
   info?: ReactNode;
@@ -66,6 +71,7 @@ export function PageHeader({
   breadcrumb?: ReactNode;
 }) {
   useScreenTitle(title);
+  const popoverContent = info ?? (subtitle?.trim() ? subtitle : undefined);
   return (
     <div className="mb-6">
       {breadcrumb && <div className="mb-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
@@ -75,13 +81,13 @@ export function PageHeader({
             <h1 id={titleId} tabIndex={titleId ? -1 : undefined} className="text-xl font-semibold tracking-tight text-foreground outline-none">
               {title}
             </h1>
-            {info && (
+            {popoverContent && (
               <InfoPopover label={infoLabel ?? title} side="bottom" align="start">
-                {info}
+                {popoverContent}
               </InfoPopover>
             )}
           </div>
-          {subtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{subtitle}</p>}
+          {inlineSubtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{inlineSubtitle}</p>}
         </div>
         {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </div>
