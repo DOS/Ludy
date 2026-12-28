@@ -82,7 +82,22 @@ export async function sweepAutomationFlowSchedules(
   }
 
   const deadline = Date.now() + timeBudgetMs;
-  const orgEnqueued = new Map<string, number>();
+  // Group targets by org_id preserving fair listing order so flows within the same org run
+  // sequentially (preventing parallel schedule_candidates calls from over-subscribing the org's
+  // MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG cap while other runs sit in waiting_ai) while distinct
+  // orgs still sweep concurrently up to `concurrency`.
+  const orgBuckets: Array<{ readonly orgId: string; readonly flowIds: string[] }> = [];
+  const orgBucketIndex = new Map<string, number>();
+  for (const row of rows) {
+    const existingIdx = orgBucketIndex.get(row.org_id);
+    if (existingIdx === undefined) {
+      orgBucketIndex.set(row.org_id, orgBuckets.length);
+      orgBuckets.push({ orgId: row.org_id, flowIds: [row.flow_id] });
+    } else {
+      orgBuckets[existingIdx]?.flowIds.push(row.flow_id);
+    }
+  }
+
   let cursor = 0;
   let flowsChecked = 0;
   let candidatesEnqueued = 0;
@@ -90,64 +105,95 @@ export async function sweepAutomationFlowSchedules(
   let budgetExceeded = false;
 
   const worker = async (): Promise<void> => {
-    while (cursor < rows.length) {
+    while (cursor < orgBuckets.length) {
       if (Date.now() >= deadline) {
         budgetExceeded = true;
         return;
       }
       const idx = cursor;
       cursor += 1;
-      const target = rows[idx];
-      if (!target) return;
-      const alreadyEnqueuedForOrg = orgEnqueued.get(target.org_id) ?? 0;
-      const remainingOrgCapacity = Math.max(
-        0,
-        FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - alreadyEnqueuedForOrg,
-      );
-      if (remainingOrgCapacity === 0) continue;
-      flowsChecked += 1;
-      try {
-        const res = await deps.runtime.execute<FlowScheduleCandidatesResult>(
-          'kernel.flow.schedule_candidates',
-          { flowId: target.flow_id, limit: Math.min(candidatesPerFlow, remainingOrgCapacity) },
-          { actor: ACTOR, orgId: target.org_id },
-        );
-        for (const candidate of res.candidates) {
-          if (Date.now() >= deadline) {
-            budgetExceeded = true;
-            return;
-          }
-          const currentOrgCount = orgEnqueued.get(target.org_id) ?? 0;
-          if (currentOrgCount >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) break;
-          orgEnqueued.set(target.org_id, currentOrgCount + 1);
-          await deps.enqueueRun({
-            orgId: target.org_id,
-            flowId: target.flow_id,
-            triggerEventId: candidate.triggerEventId,
-            triggerEventType: candidate.triggerEventType,
-            rawPayload: candidate.rawPayload,
-            idempotencyKey: candidate.idempotencyKey,
-          });
-          candidatesEnqueued += 1;
+      const bucket = orgBuckets[idx];
+      if (!bucket) return;
+
+      // Track total active + newly enqueued runs for this org across all its due flows in this tick.
+      let orgUsedSlots = 0;
+      let orgEnqueuedThisTick = 0;
+      for (const flowId of bucket.flowIds) {
+        if (Date.now() >= deadline) {
+          budgetExceeded = true;
+          return;
         }
-      } catch (err: unknown) {
-        failures += 1;
-        const code =
-          typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
-            ? err.code
-            : err instanceof Error
-              ? err.name
-              : typeof err;
-        console.warn('[automation-flows] schedule sweep flow failed', {
-          orgId: target.org_id,
-          flowId: target.flow_id,
-          error: code,
-        });
+        const remainingOrgCapacity = Math.max(
+          0,
+          FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgUsedSlots,
+        );
+        if (remainingOrgCapacity === 0) break;
+        flowsChecked += 1;
+        try {
+          const res = await deps.runtime.execute<FlowScheduleCandidatesResult>(
+            'kernel.flow.schedule_candidates',
+            { flowId, limit: Math.min(candidatesPerFlow, remainingOrgCapacity) },
+            { actor: ACTOR, orgId: bucket.orgId },
+          );
+          if (typeof res.orgActive === 'number') {
+            // Reconcile DB active runs + already-enqueued jobs from earlier flows in this sweep.
+            orgUsedSlots = Math.max(orgUsedSlots, res.orgActive + orgEnqueuedThisTick);
+          }
+          for (const candidate of res.candidates) {
+            if (Date.now() >= deadline) {
+              budgetExceeded = true;
+              return;
+            }
+            if (orgUsedSlots >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) break;
+            try {
+              await deps.enqueueRun({
+                orgId: bucket.orgId,
+                flowId,
+                triggerEventId: candidate.triggerEventId,
+                triggerEventType: candidate.triggerEventType,
+                rawPayload: candidate.rawPayload,
+                idempotencyKey: candidate.idempotencyKey,
+              });
+              orgUsedSlots += 1;
+              orgEnqueuedThisTick += 1;
+              candidatesEnqueued += 1;
+            } catch (enqueueErr: unknown) {
+              failures += 1;
+              const code =
+                typeof enqueueErr === 'object' &&
+                enqueueErr !== null &&
+                'code' in enqueueErr &&
+                typeof enqueueErr.code === 'string'
+                  ? enqueueErr.code
+                  : enqueueErr instanceof Error
+                    ? enqueueErr.name
+                    : typeof enqueueErr;
+              console.warn('[automation-flows] schedule sweep candidate enqueue failed', {
+                orgId: bucket.orgId,
+                flowId,
+                error: code,
+              });
+            }
+          }
+        } catch (err: unknown) {
+          failures += 1;
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+              ? err.code
+              : err instanceof Error
+                ? err.name
+                : typeof err;
+          console.warn('[automation-flows] schedule sweep flow failed', {
+            orgId: bucket.orgId,
+            flowId,
+            error: code,
+          });
+        }
       }
     }
   };
 
-  const lanes = Array.from({ length: Math.min(concurrency, rows.length) }, () => worker());
+  const lanes = Array.from({ length: Math.min(concurrency, orgBuckets.length) }, () => worker());
   await Promise.all(lanes);
 
   return { flowsChecked, candidatesEnqueued, budgetExceeded, failures };

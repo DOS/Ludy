@@ -932,11 +932,14 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (!amountStr && isUuid(raw.envelopeId)) {
       const deposit = await ctx.trx
         .selectFrom('ludy_sign.envelope_deposit')
-        .select(['amount'])
+        .select(['amount', 'currency'])
         .where('org_id', '=', ctx.orgId)
         .where('envelope_id', '=', raw.envelopeId)
         .executeTakeFirst();
-      if (deposit?.amount) amountStr = deposit.amount;
+      if (deposit?.amount) {
+        amountStr = deposit.amount;
+        if (deposit.currency) sourceCurrency = deposit.currency.toUpperCase();
+      }
     }
 
     if (!quoteLines && (!amountStr || !money(amountStr).greaterThan(0))) {
@@ -1737,7 +1740,6 @@ async function hydrateTriggerSnapshot(
       values['envelope.id'] = env.id;
       values['envelope.sourceKind'] = env.source_kind;
       values['envelope.confidential'] = isConfidential;
-      values['envelope.hasDeal'] = env.source_kind === 'crm_quote' || env.source_kind === 'crm_order';
       values['envelope.hasDeposit'] = Boolean(depositRow);
       if (env.source_id && env.source_kind === 'crm_quote') {
         const q = await trx
@@ -1756,6 +1758,7 @@ async function hydrateTriggerSnapshot(
           .executeTakeFirst();
         if (so?.deal_id) values['deal.id'] = so.deal_id;
       }
+      values['envelope.hasDeal'] = typeof values['deal.id'] === 'string' && values['deal.id'].length > 0;
       if (ref.scalars.daysUntilExpiry !== null && ref.scalars.daysUntilExpiry !== undefined) {
         values['envelope.daysUntilExpiry'] = ref.scalars.daysUntilExpiry;
       }
@@ -2350,11 +2353,23 @@ function serializeStepSummary(
   const direct = JSON.stringify(redacted);
   if (Buffer.byteLength(direct, 'utf8') <= maxBytes) return direct;
 
-  // Trim string fields progressively to fit inside the 4096-byte JSONB column CHECK budget.
-  for (const perStringCap of [3072, 2048, 1536, 1024, 512, 256, 128]) {
+  // Trim string fields progressively (including one-level nested objects such as ai.extract's
+  // `extracted` map) so downstream {{steps.<id>.extracted.<field>}} references stay intact
+  // inside the 4096-byte JSONB column CHECK budget.
+  for (const perStringCap of [3072, 2048, 1536, 1024, 512, 256, 128, 64]) {
     const trimmed: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(redacted)) {
-      trimmed[k] = typeof v === 'string' ? truncateUtf8Bytes(v, perStringCap) : v;
+      if (typeof v === 'string') {
+        trimmed[k] = truncateUtf8Bytes(v, perStringCap);
+      } else if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+        const nested: Record<string, unknown> = {};
+        for (const [nk, nv] of Object.entries(v as Record<string, unknown>)) {
+          nested[nk] = typeof nv === 'string' ? truncateUtf8Bytes(nv, perStringCap) : nv;
+        }
+        trimmed[k] = nested;
+      } else {
+        trimmed[k] = v;
+      }
     }
     trimmed.truncated = true;
     const candidate = JSON.stringify(trimmed);
@@ -4472,6 +4487,7 @@ export const flowList = defineQuery({
       .selectAll()
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
+    else if (input.includeArchived === false) q = q.where('status', '!=', 'archived');
     if (input.triggerEvent) q = q.where('trigger_event', '=', input.triggerEvent);
     const rows = await q
       .orderBy('created_at', 'desc')
@@ -4892,16 +4908,18 @@ async function resolveCanonicalAgentTargets(
     targets.add(id);
   }
 
-  const entitlements = await trx
-    .selectFrom('ludy_kernel.org_coworker_entitlement')
-    .select(['id', 'external_agent_id'])
-    .where('org_id', '=', orgId)
-    .where('coworker_key', '=', coworkerKey)
-    .execute();
-  for (const ent of entitlements) {
-    targets.add(ent.id.toLowerCase());
-    if (ent.external_agent_id && isUuid(ent.external_agent_id)) {
-      targets.add(ent.external_agent_id.toLowerCase());
+  if (coworkerKey !== 'analytics') {
+    const entitlements = await trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['id', 'external_agent_id'])
+      .where('org_id', '=', orgId)
+      .where('coworker_key', '=', coworkerKey)
+      .execute();
+    for (const ent of entitlements) {
+      targets.add(ent.id.toLowerCase());
+      if (ent.external_agent_id && isUuid(ent.external_agent_id)) {
+        targets.add(ent.external_agent_id.toLowerCase());
+      }
     }
   }
 
@@ -5096,7 +5114,7 @@ export const flowAiPreflight = defineCommand({
     stepIndex: z.number().int().min(0).max(FLOW_LIMITS.MAX_STEPS_PER_FLOW - 1),
     rawPayload: z.record(z.string(), z.unknown()).default({}),
   }),
-  risk: 'R0',
+  risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.automation_flow_run', id: input.runId }),
@@ -5556,6 +5574,7 @@ export interface FlowScheduleCandidate {
 
 export interface FlowScheduleCandidatesResult {
   readonly candidates: FlowScheduleCandidate[];
+  readonly orgActive?: number;
 }
 
 export const flowScheduleCandidates = defineCommand({
@@ -5607,7 +5626,7 @@ export const flowScheduleCandidates = defineCommand({
     const effectiveLimit = Math.min(input.limit, availableSlots);
     if (effectiveLimit === 0) {
       // Do NOT stamp last_swept_at when skipped for org capacity so this flow stays ahead next tick.
-      return { candidates: [] };
+      return { candidates: [], orgActive };
     }
 
     const cfg = asRecord(flow.trigger_config);
@@ -5864,7 +5883,7 @@ export const flowScheduleCandidates = defineCommand({
         .execute();
     }
 
-    return { candidates };
+    return { candidates, orgActive };
   },
 });
 

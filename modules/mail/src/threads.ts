@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
+// Folder, thread, message, search, and preview-source queries + thread state mutations.
+import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
+import {
+  zMailAttachmentView,
+  zMailFolderListInput,
+  zMailFolderView,
+  zMailMessagePreviewSourceInput,
+  zMailMessagePreviewSourceView,
+  zMailMessageView,
+  zMailThreadDetailView,
+  zMailThreadGetInput,
+  zMailThreadListInput,
+  zMailThreadListResult,
+  zMailThreadMarkReadInput,
+  zMailThreadMoveInput,
+  zMailThreadSetFlaggedInput,
+  zMailThreadSummaryView,
+  type MailAddress,
+  type MailAttachmentView,
+  type MailFolderKind,
+  type MailFolderView,
+  type MailMailboxScope,
+  type MailMailboxStatus,
+  type MailMemberRole,
+  type MailMessagePreviewSourceView,
+  type MailMessageView,
+  type MailThreadDetailView,
+  type MailThreadListResult,
+  type MailThreadSummaryView,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+
+const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+
+export const isoOf = (value: Date | string): string =>
+  value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+
+export function requireHumanMailUser(ctx: Pick<CommandContext | QueryContext, 'actor' | 'role'>): {
+  userId: string;
+  orgRole: MemberRole;
+} {
+  if (ctx.actor.type !== 'user' || ctx.actor.mcp !== undefined || !ctx.role) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên thực tế mới được thao tác Ludy Mail');
+  }
+  return { userId: ctx.actor.userId, orgRole: ctx.role };
+}
+
+export function requireSystemMailActor(ctx: Pick<CommandContext | QueryContext, 'actor'>): void {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới được thực thi lệnh này');
+  }
+}
+
+export interface AccessibleMailbox {
+  id: string;
+  scope: MailMailboxScope;
+  owner_user_id: string | null;
+  email_address: string;
+  display_name: string;
+  status: MailMailboxStatus;
+}
+
+export async function requireMailboxAccess(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>,
+  mailboxId: string,
+  mode: 'read' | 'write',
+): Promise<{ mailbox: AccessibleMailbox; userId: string; orgRole: MemberRole }> {
+  const { userId, orgRole } = requireHumanMailUser(ctx);
+
+  const mailbox = await ctx.trx
+    .selectFrom('ludy_mail.mailbox_account')
+    .select(['id', 'scope', 'owner_user_id', 'email_address', 'display_name', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', mailboxId)
+    .executeTakeFirst();
+
+  if (!mailbox) {
+    throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
+  }
+
+  if (mode === 'write') {
+    if (orgRole === 'viewer') {
+      throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể thay đổi nội dung hộp thư');
+    }
+    if (mailbox.scope === 'private') {
+      if (mailbox.owner_user_id !== userId) {
+        throw new DomainError('FORBIDDEN', 403, 'Không có quyền thao tác hộp thư cá nhân này');
+      }
+    } else {
+      const isOrgAdmin = orgRole === 'owner' || orgRole === 'admin';
+      const member = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_member')
+        .select('role')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('user_id', '=', userId)
+        .executeTakeFirst();
+      const role = member?.role as MailMemberRole | undefined;
+      if (!isOrgAdmin && role !== 'manager' && role !== 'sender') {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có quyền xem trong hộp thư chung này');
+      }
+    }
+  }
+
+  return { mailbox, userId, orgRole };
+}
+
+export function parseAddressList(raw: unknown): MailAddress[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MailAddress[] = [];
+  for (const item of raw) {
+    if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).email === 'string') {
+      const email = String((item as Record<string, unknown>).email).trim();
+      if (email.length >= 3 && email.length <= 254) {
+        const rawName = (item as Record<string, unknown>).name;
+        const name = typeof rawName === 'string' && rawName.trim().length > 0 ? rawName.trim().slice(0, 200) : null;
+        out.push({ email, name });
+      }
+    } else if (typeof item === 'string' && item.trim().length >= 3 && item.trim().length <= 254) {
+      out.push({ email: item.trim(), name: null });
+    }
+  }
+  return out;
+}
+
+export function toThreadSummaryView(row: {
+  id: string;
+  mailbox_id: string;
+  provider_thread_id: string;
+  subject: string;
+  snippet: string;
+  participants: unknown;
+  last_message_at: Date | string;
+  message_count: number;
+  unread_count: number;
+  is_flagged: boolean;
+  is_important: boolean;
+  has_attachments: boolean;
+  has_invoice_candidate: boolean;
+  labels: string[];
+  private_draft_author_user_id: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}): MailThreadSummaryView {
+  return zMailThreadSummaryView.parse({
+    id: row.id,
+    mailboxId: row.mailbox_id,
+    providerThreadId: row.provider_thread_id,
+    subject: row.subject,
+    snippet: row.snippet,
+    participants: parseAddressList(row.participants),
+    lastMessageAt: isoOf(row.last_message_at),
+    messageCount: row.message_count,
+    unreadCount: row.unread_count,
+    isFlagged: row.is_flagged,
+    isImportant: row.is_important,
+    hasAttachments: row.has_attachments,
+    hasInvoiceCandidate: row.has_invoice_candidate,
+    labels: row.labels ?? [],
+    privateDraftAuthorUserId: row.private_draft_author_user_id,
+    createdAt: isoOf(row.created_at),
+    updatedAt: isoOf(row.updated_at),
+  });
+}
+
+export function toAttachmentView(row: {
+  id: string;
+  mailbox_id: string;
+  message_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: string | number;
+  sha256: string;
+  storage_key: string;
+  is_inline: boolean;
+  content_id: string | null;
+  invoice_candidate: boolean;
+  created_at: Date | string;
+}): MailAttachmentView {
+  return zMailAttachmentView.parse({
+    id: row.id,
+    mailboxId: row.mailbox_id,
+    messageId: row.message_id,
+    filename: row.filename,
+    contentType: row.content_type,
+    sizeBytes: Number(row.size_bytes),
+    sha256: row.sha256,
+    storageKey: row.storage_key,
+    isInline: row.is_inline,
+    contentId: row.content_id,
+    invoiceCandidate: row.invoice_candidate,
+    createdAt: isoOf(row.created_at),
+  });
+}
+
+export function toMessageView(
+  row: {
+    id: string;
+    mailbox_id: string;
+    thread_id: string;
+    folder_id: string;
+    provider_message_id: string | null;
+    rfc_message_id: string | null;
+    in_reply_to: string | null;
+    references_ids: string[];
+    direction: string;
+    status: string;
+    draft_author_user_id: string | null;
+    draft_visibility: string;
+    draft_version: number;
+    draft_content_hash: string | null;
+    from_address: string;
+    from_name: string | null;
+    to_addresses: unknown;
+    cc_addresses: unknown;
+    bcc_addresses: unknown;
+    subject: string;
+    body_text: string;
+    sanitized_html_key: string | null;
+    has_remote_images: boolean;
+    is_read: boolean;
+    send_attempt: number;
+    sent_at: Date | string | null;
+    tainted: boolean;
+    error_code: string | null;
+    created_at: Date | string;
+    updated_at: Date | string;
+  },
+  attachments: MailAttachmentView[],
+): MailMessageView {
+  return zMailMessageView.parse({
+    id: row.id,
+    mailboxId: row.mailbox_id,
+    threadId: row.thread_id,
+    folderId: row.folder_id,
+    providerMessageId: row.provider_message_id,
+    rfcMessageId: row.rfc_message_id,
+    inReplyTo: row.in_reply_to,
+    referencesIds: row.references_ids ?? [],
+    direction: row.direction,
+    status: row.status,
+    draftAuthorUserId: row.draft_author_user_id,
+    draftVisibility: row.draft_visibility,
+    draftVersion: row.draft_version,
+    draftContentHash: row.draft_content_hash,
+    fromAddress: row.from_address,
+    fromName: row.from_name,
+    toAddresses: parseAddressList(row.to_addresses),
+    ccAddresses: parseAddressList(row.cc_addresses),
+    bccAddresses: parseAddressList(row.bcc_addresses),
+    subject: row.subject,
+    bodyText: row.body_text,
+    hasSanitizedHtml: row.sanitized_html_key !== null,
+    hasRemoteImages: row.has_remote_images,
+    isRead: row.is_read,
+    sendAttempt: row.send_attempt,
+    sentAt: row.sent_at ? isoOf(row.sent_at) : null,
+    tainted: row.tainted,
+    errorCode: row.error_code,
+    attachments,
+    createdAt: isoOf(row.created_at),
+    updatedAt: isoOf(row.updated_at),
+  });
+}
+
+function makeSnippet(bodyText: string): string {
+  const collapsed = bodyText.replace(/\s+/g, ' ').trim();
+  return collapsed.slice(0, 600);
+}
+
+/**
+ * Recomputes thread metadata while STRICTLY preserving author_only draft isolation:
+ * - If the thread contains any non-private message (non-draft OR shared draft), thread subject,
+ *   snippet, participants, counts, and timestamps are computed EXCLUSIVELY from those shared
+ *   messages (never from author_only drafts) and private_draft_author_user_id is cleared to NULL.
+ * - If the thread contains ONLY author_only draft(s), private_draft_author_user_id is set to the
+ *   author's userId so RLS hides the thread row completely from all other mailbox members.
+ */
+export async function recomputeThreadMetadata(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  mailboxId: string,
+  threadId: string,
+): Promise<void> {
+  // Compute counts in SQL without pulling 200 KB body_text blobs for every message in long threads.
+  const counts = await ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select([
+      sql<number>`pg_catalog.count(*)::int`.as('total_count'),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+        'shared_count',
+      ),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' AND NOT is_read)::int`.as('unread_count'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId)
+    .executeTakeFirst();
+
+  const totalCount = counts?.total_count ?? 0;
+  if (totalCount === 0) {
+    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread_folder')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .execute();
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('id', '=', threadId)
+      .execute();
+    return;
+  }
+
+  const sharedCount = counts?.shared_count ?? 0;
+  const isPrivateDraftOnly = sharedCount === 0;
+  const visibleCount = isPrivateDraftOnly ? totalCount : sharedCount;
+  const unreadCount = isPrivateDraftOnly ? 0 : (counts?.unread_count ?? 0);
+
+  // Fetch only the latest visible message (with a bounded 400-char body slice) for snippet & timestamp.
+  let latestQuery = ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select([
+      'id',
+      'subject',
+      'draft_author_user_id',
+      'sent_at',
+      'created_at',
+      sql<string>`pg_catalog.left(body_text, 400)`.as('body_prefix'),
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId);
+
+  if (!isPrivateDraftOnly) {
+    latestQuery = latestQuery.where((eb) =>
+      eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+    );
+  }
+
+  const latest = await latestQuery
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+
+  if (!latest) return;
+
+  let subject = latest.subject;
+  if (!subject) {
+    let firstSubjQuery = ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('subject')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .where('subject', '<>', '');
+    if (!isPrivateDraftOnly) {
+      firstSubjQuery = firstSubjQuery.where((eb) =>
+        eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+      );
+    }
+    const firstSubj = await firstSubjQuery
+      .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    subject = firstSubj?.subject ?? '';
+  }
+
+  // Bounded participant scan (latest 50 visible messages, header columns only, zero body_text).
+  let partQuery = ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select(['from_address', 'from_name', 'to_addresses', 'cc_addresses'])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId);
+  if (!isPrivateDraftOnly) {
+    partQuery = partQuery.where((eb) =>
+      eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
+    );
+  }
+  const partRows = await partQuery
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(50)
+    .execute();
+
+  const participantMap = new Map<string, { email: string; name: string | null }>();
+  for (let idx = partRows.length - 1; idx >= 0; idx -= 1) {
+    const m = partRows[idx]!;
+    const fromEmail = m.from_address.trim().toLowerCase();
+    if (fromEmail && !participantMap.has(fromEmail) && participantMap.size < 100) {
+      participantMap.set(fromEmail, { email: fromEmail, name: m.from_name ?? null });
+    }
+    for (const addr of [...parseAddressList(m.to_addresses), ...parseAddressList(m.cc_addresses)]) {
+      const key = addr.email.toLowerCase();
+      if (!participantMap.has(key) && participantMap.size < 100) {
+        participantMap.set(key, { email: key, name: addr.name ?? null });
+      }
+    }
+  }
+
+  // Compute attachment stats via SQL join against visible messages (no unbounded IN list).
+  let attQuery = ctx.trx
+    .selectFrom('ludy_mail.message_attachment as a')
+    .innerJoin('ludy_mail.message as m', (join) =>
+      join
+        .onRef('m.org_id', '=', 'a.org_id')
+        .onRef('m.mailbox_id', '=', 'a.mailbox_id')
+        .onRef('m.id', '=', 'a.message_id'),
+    )
+    .select([
+      sql<number>`pg_catalog.count(*)::int`.as('cnt'),
+      sql<boolean>`COALESCE(pg_catalog.bool_or(a.invoice_candidate), false)`.as('has_inv'),
+    ])
+    .where('m.org_id', '=', ctx.orgId)
+    .where('m.mailbox_id', '=', mailboxId)
+    .where('m.thread_id', '=', threadId);
+  if (!isPrivateDraftOnly) {
+    attQuery = attQuery.where((eb) =>
+      eb.or([eb('m.status', '<>', 'draft'), eb('m.draft_visibility', '=', 'shared')]),
+    );
+  }
+  const attStats = await attQuery.executeTakeFirst();
+
+  const privateAuthorId = isPrivateDraftOnly ? (latest.draft_author_user_id ?? null) : null;
+  const lastMessageAt = latest.sent_at ?? latest.created_at;
+  const snippet = makeSnippet(latest.body_prefix);
+  const participantsJson = JSON.stringify([...participantMap.values()].slice(0, 100));
+
+  await ctx.trx
+    .updateTable('ludy_mail.thread')
+    .set({
+      subject: subject.slice(0, 1000),
+      snippet,
+      participants: participantsJson,
+      last_message_at: lastMessageAt,
+      message_count: visibleCount,
+      unread_count: unreadCount,
+      has_attachments: (attStats?.cnt ?? 0) > 0,
+      has_invoice_candidate: attStats?.has_inv === true,
+      private_draft_author_user_id: privateAuthorId,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('id', '=', threadId)
+    .execute();
+
+  await ctx.trx
+    .updateTable('ludy_mail.thread_folder')
+    .set({ last_message_at: lastMessageAt })
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId)
+    .execute();
+}
+
+export async function refreshFolderUnreadCounts(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  mailboxId: string,
+): Promise<void> {
+  await sql`
+    UPDATE ludy_mail.folder f
+       SET unread_count = COALESCE(
+             (
+               SELECT pg_catalog.count(DISTINCT tf.thread_id)::int
+               FROM ludy_mail.thread_folder tf
+               JOIN ludy_mail.thread t
+                 ON t.org_id = tf.org_id
+                AND t.mailbox_id = tf.mailbox_id
+                AND t.id = tf.thread_id
+               WHERE tf.org_id = f.org_id
+                 AND tf.mailbox_id = f.mailbox_id
+                 AND tf.folder_id = f.id
+                 AND t.unread_count > 0
+             ),
+             0
+           ),
+           updated_at = ${ctx.now}
+     WHERE f.org_id = ${ctx.orgId}::uuid
+       AND f.mailbox_id = ${mailboxId}::uuid`.execute(ctx.trx);
+}
+
+// ============================================================================
+// Queries
+// ============================================================================
+
+export const mailFolderList = defineQuery({
+  name: 'mail.folder.list',
+  input: zMailFolderListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailFolderView[]> => {
+    await requireMailboxAccess(ctx, input.mailboxId, 'read');
+    const rows = await ctx.trx
+      .selectFrom('ludy_mail.folder')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .orderBy('sort_order', 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    return rows.map((row) =>
+      zMailFolderView.parse({
+        id: row.id,
+        mailboxId: row.mailbox_id,
+        kind: row.kind,
+        name: row.name,
+        providerFolderId: row.provider_folder_id,
+        unreadCount: row.unread_count,
+        sortOrder: row.sort_order,
+        createdAt: isoOf(row.created_at),
+        updatedAt: isoOf(row.updated_at),
+      }),
+    );
+  },
+});
+
+export const mailThreadList = defineQuery({
+  name: 'mail.thread.list',
+  input: zMailThreadListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailThreadListResult> => {
+    requireHumanMailUser(ctx);
+    if (input.mailboxId) {
+      await requireMailboxAccess(ctx, input.mailboxId, 'read');
+    }
+
+    let q = ctx.trx
+      .selectFrom('ludy_mail.thread as t')
+      .selectAll('t')
+      .where('t.org_id', '=', ctx.orgId);
+
+    if (input.mailboxId) {
+      q = q.where('t.mailbox_id', '=', input.mailboxId);
+    }
+
+    if (input.folderId) {
+      q = q.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_mail.thread_folder tf
+        WHERE tf.org_id = t.org_id
+          AND tf.mailbox_id = t.mailbox_id
+          AND tf.thread_id = t.id
+          AND tf.folder_id = ${input.folderId}::uuid
+      )`);
+    } else if (input.folder) {
+      if (input.folder === 'starred') {
+        q = q.where('t.is_flagged', '=', true);
+      } else if (input.folder === 'drafts') {
+        // Show only threads containing at least one RLS-visible draft message.
+        q = q.where(sql<boolean>`EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id
+            AND m.mailbox_id = t.mailbox_id
+            AND m.thread_id = t.id
+            AND m.status = 'draft'
+        )`);
+      } else {
+        const folderKind: MailFolderKind = input.folder;
+        q = q.where(sql<boolean>`EXISTS (
+          SELECT 1
+          FROM ludy_mail.thread_folder tf
+          JOIN ludy_mail.folder f
+            ON f.org_id = tf.org_id
+           AND f.mailbox_id = tf.mailbox_id
+           AND f.id = tf.folder_id
+          WHERE tf.org_id = t.org_id
+            AND tf.mailbox_id = t.mailbox_id
+            AND tf.thread_id = t.id
+            AND f.kind = ${folderKind}
+        )`);
+      }
+    }
+
+    if (input.unreadOnly) {
+      q = q.where('t.unread_count', '>', 0);
+    }
+    if (input.flaggedOnly) {
+      q = q.where('t.is_flagged', '=', true);
+    }
+
+    const search = input.search?.trim();
+    if (search && search.length > 0) {
+      // Search runs through RLS-protected ludy_mail.message so other users' author_only drafts are never matched.
+      q = q.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = t.org_id
+          AND m.mailbox_id = t.mailbox_id
+          AND m.thread_id = t.id
+          AND m.search_tsv @@ pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})
+      )`);
+    }
+
+    if (input.cursor) {
+      q = q.where(
+        sql<boolean>`(t.last_message_at, t.id) < (${new Date(input.cursor.lastMessageAt)}::timestamptz, ${input.cursor.id}::uuid)`,
+      );
+    }
+
+    const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
+    const rows = await q
+      .orderBy('t.last_message_at', 'desc')
+      .orderBy('t.id', 'desc')
+      .limit(limit + 1)
+      .execute();
+
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const items = pageRows.map((row) => toThreadSummaryView(row));
+    const last = items[items.length - 1];
+    return zMailThreadListResult.parse({
+      items,
+      nextCursor: hasMore && last ? { lastMessageAt: last.lastMessageAt, id: last.id } : null,
+    });
+  },
+});
+
+export const mailThreadGet = defineQuery({
+  name: 'mail.thread.get',
+  input: zMailThreadGetInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailThreadDetailView> => {
+    requireHumanMailUser(ctx);
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .executeTakeFirst();
+
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+
+    const messages = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', thread.mailbox_id)
+      .where('thread_id', '=', thread.id)
+      .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
+      .orderBy('id', 'asc')
+      .execute();
+
+    const messageIds = messages.map((m) => m.id);
+    const attachmentsByMessage = new Map<string, MailAttachmentView[]>();
+    if (messageIds.length > 0) {
+      const attRows = await ctx.trx
+        .selectFrom('ludy_mail.message_attachment')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', thread.mailbox_id)
+        .where('message_id', 'in', messageIds)
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute();
+      for (const att of attRows) {
+        const list = attachmentsByMessage.get(att.message_id) ?? [];
+        list.push(toAttachmentView(att));
+        attachmentsByMessage.set(att.message_id, list);
+      }
+    }
+
+    return zMailThreadDetailView.parse({
+      thread: toThreadSummaryView(thread),
+      messages: messages.map((m) => toMessageView(m, attachmentsByMessage.get(m.id) ?? [])),
+    });
+  },
+});
+
+export const mailMessagePreviewSource = defineQuery({
+  name: 'mail.message.preview_source',
+  input: zMailMessagePreviewSourceInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailMessagePreviewSourceView> => {
+    requireHumanMailUser(ctx);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'mailbox_id', 'sanitized_html_key', 'body_text', 'has_remote_images'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+
+    if (!msg) {
+      throw new DomainError('MAIL_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy nội dung email');
+    }
+
+    return zMailMessagePreviewSourceView.parse({
+      messageId: msg.id,
+      mailboxId: msg.mailbox_id,
+      sanitizedHtmlKey: msg.sanitized_html_key,
+      bodyText: msg.body_text,
+      hasRemoteImages: msg.has_remote_images,
+    });
+  },
+});
+
+// ============================================================================
+// Commands (Thread mutations)
+// ============================================================================
+
+export const mailThreadMarkRead = defineCommand({
+  name: 'mail.thread.mark_read',
+  input: zMailThreadMarkReadInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailThreadSummaryView> => {
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({ is_read: input.read, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', thread.mailbox_id)
+      .where('thread_id', '=', thread.id)
+      .where('status', '<>', 'draft')
+      .execute();
+
+    await recomputeThreadMetadata(ctx, thread.mailbox_id, thread.id);
+    await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
+
+    const updated = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, read: input.read });
+    return toThreadSummaryView(updated);
+  },
+});
+
+export const mailThreadSetFlagged = defineCommand({
+  name: 'mail.thread.set_flagged',
+  input: zMailThreadSetFlaggedInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailThreadSummaryView> => {
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.thread')
+      .set({ is_flagged: input.flagged, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, flagged: input.flagged });
+    return toThreadSummaryView(updated);
+  },
+});
+
+export const mailThreadMove = defineCommand({
+  name: 'mail.thread.move',
+  input: zMailThreadMoveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailThreadSummaryView> => {
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+
+    let targetFolder = input.targetFolderId
+      ? await ctx.trx
+          .selectFrom('ludy_mail.folder')
+          .select(['id', 'kind'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', thread.mailbox_id)
+          .where('id', '=', input.targetFolderId)
+          .executeTakeFirst()
+      : await ctx.trx
+          .selectFrom('ludy_mail.folder')
+          .select(['id', 'kind'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', thread.mailbox_id)
+          .where('kind', '=', input.targetFolderKind!)
+          .orderBy('sort_order', 'asc')
+          .executeTakeFirst();
+
+    if (!targetFolder && input.targetFolderKind) {
+      const defaults: Record<string, { providerFolderId: string; name: string; sortOrder: number }> = {
+        inbox: { providerFolderId: 'INBOX', name: 'Inbox', sortOrder: 10 },
+        archive: { providerFolderId: 'ARCHIVE', name: 'Archive', sortOrder: 40 },
+        spam: { providerFolderId: 'SPAM', name: 'Spam', sortOrder: 50 },
+        trash: { providerFolderId: 'TRASH', name: 'Trash', sortOrder: 60 },
+      };
+      const meta = defaults[input.targetFolderKind]!;
+      targetFolder = await ctx.trx
+        .insertInto('ludy_mail.folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: thread.mailbox_id,
+          kind: input.targetFolderKind,
+          name: meta.name,
+          provider_folder_id: meta.providerFolderId,
+          sort_order: meta.sortOrder,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning(['id', 'kind'])
+        .executeTakeFirstOrThrow();
+    }
+
+    if (!targetFolder) {
+      throw new DomainError('MAIL_FOLDER_NOT_FOUND', 404, 'Không tìm thấy thư mục đích');
+    }
+
+    // Remove previous primary placement (inbox/archive/trash/spam/custom), keeping sent/drafts intact.
+    await sql`
+      DELETE FROM ludy_mail.thread_folder tf
+      USING ludy_mail.folder f
+      WHERE tf.org_id = ${ctx.orgId}::uuid
+        AND tf.mailbox_id = ${thread.mailbox_id}::uuid
+        AND tf.thread_id = ${thread.id}::uuid
+        AND f.org_id = tf.org_id
+        AND f.mailbox_id = tf.mailbox_id
+        AND f.id = tf.folder_id
+        AND f.kind NOT IN ('sent', 'drafts')`.execute(ctx.trx);
+
+    await ctx.trx
+      .insertInto('ludy_mail.thread_folder')
+      .values({
+        org_id: ctx.orgId,
+        mailbox_id: thread.mailbox_id,
+        folder_id: targetFolder.id,
+        thread_id: thread.id,
+        last_message_at: thread.last_message_at,
+      })
+      .onConflict((oc) =>
+        oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+          last_message_at: thread.last_message_at,
+        }),
+      )
+      .execute();
+
+    await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
+
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.thread')
+      .set({ updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, targetFolderId: targetFolder.id, targetKind: targetFolder.kind });
+    return toThreadSummaryView(updated);
+  },
+});
+
+export const threadQueries = [mailFolderList, mailThreadList, mailThreadGet, mailMessagePreviewSource] as const;
+export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadMove] as const;

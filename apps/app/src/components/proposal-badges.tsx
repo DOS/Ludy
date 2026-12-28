@@ -102,6 +102,8 @@ export interface ProposalBadgesItem {
   voided: boolean;
   confidenceTier?: ConfidenceTier | undefined;
   confidenceScore?: string | undefined;
+  sourceFlowId?: string | null | undefined;
+  sourceFlowName?: string | null | undefined;
 }
 
 // hideSignature: the list states once that every row's signature is unverified (#3598), so the chip is not repeated on each.
@@ -148,6 +150,11 @@ export function ProposalBadges({ item, hideSignature = false }: { item: Proposal
       {(item.unclassifiedLines ?? 0) > 0 && <Badge variant="warning">{t('unclassifiedBadge', { count: item.unclassifiedLines ?? 0 })}</Badge>}
       {item.failedChecks > 0 && <Badge variant="destructive">{t('failedChecks', { count: item.failedChecks })}</Badge>}
       {item.warnChecks > 0 && <Badge variant="warning">{t('warnChecks', { count: item.warnChecks })}</Badge>}
+      {item.sourceFlowId && (
+        <Badge variant="brand" data-testid="proposal-badge-flow" data-flow-id={item.sourceFlowId}>
+          {item.sourceFlowName ? t('flowProposedNamed', { name: item.sourceFlowName }) : t('flowProposed')}
+        </Badge>
+      )}
       {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
       {item.requestedByMcp && (
         item.requestedByMcp.coworker

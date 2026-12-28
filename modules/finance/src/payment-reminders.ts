@@ -137,6 +137,10 @@ export interface CustomerBounds {
   seen?: { documents: number };
   // Optional regime-specific receivable account prefix (defaults to Vietnam TT133/TT99 RECEIVABLE_ACCOUNT '131').
   accountPrefix?: string;
+  // Optional party IDs to exclude before applying the `customers` limit (prevents already-pending customers from starving others).
+  excludePartyIds?: readonly string[];
+  // Optional offset for bounded pagination over customers sorted by balance descending.
+  offset?: number;
 }
 
 // The customers of one legal entity with a positive balance on 131, their sales invoices laid under it (domain/payment-reminder.ts),
@@ -161,7 +165,17 @@ export async function loadCustomers(ctx: QueryContext, entity: string, today: st
       .innerJoin('ludy_finance.journal_entry as je', (join) => join.onRef('je.org_id', '=', 'l.org_id').onRef('je.id', '=', 'l.entry_id'))
       .where('je.entry_date', '<=', bounds.entriesTo);
   }
-  if (bounds?.customers !== undefined) balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
+  if (bounds?.excludePartyIds && bounds.excludePartyIds.length > 0) {
+    balances = balances.where(
+      sql<boolean>`NOT (${kept} = ANY(${sql.val([...bounds.excludePartyIds])}::uuid[]))`,
+    );
+  }
+  if (bounds?.customers !== undefined) {
+    balances = balances.orderBy(sql`sum(l.debit - l.credit)`, 'desc').orderBy(kept).limit(bounds.customers);
+    if (bounds.offset !== undefined && bounds.offset > 0) {
+      balances = balances.offset(bounds.offset);
+    }
+  }
   if (typeof only === 'string') {
     balances = balances.where(
       sql<boolean>`coalesce(x.duplicate_of, x.id) = coalesce((SELECT p.duplicate_of FROM ludy_kernel.party p WHERE p.org_id = ${ctx.orgId}::uuid AND p.id = ${only}::uuid), ${only}::uuid)`,
@@ -1622,39 +1636,50 @@ export const flowOverdueCandidates = defineCommand({
     for (const entity of entityIds) {
       if (results.length >= input.limit) break;
       const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
-      const customers = await loadCustomers(ctx, entity, today, undefined, {
-        accountPrefix,
-        customers: 200,
-      });
-      for (const customer of customers) {
-        if (results.length >= input.limit) break;
-        if (customer.paused) continue;
-        const pairKey = `${customer.partyId.toLowerCase()}:${entity.toLowerCase()}`;
-        if (excluded.has(pairKey)) continue;
-        const overdueInvoices = invoicesForStage(customer.receivable, 'overdue', orgSetting.preDueDays).filter(
-          (inv) => inv.daysOverdue >= input.minOverdueDays,
-        );
-        if (overdueInvoices.length === 0) continue;
-        const oldest = overdueInvoices.reduce((best, cur) =>
-          cur.daysOverdue > best.daysOverdue ? cur : best,
-        );
-        const overdueBucket =
-          oldest.daysOverdue >= 30 ? 'd30' : oldest.daysOverdue >= 15 ? 'd15' : 'd7';
-        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
-        const runKey = `${compactUuid(customer.partyId)}:${compactUuid(entity)}:${compactUuid(oldest.id)}:${overdueBucket}`;
-        if (excludedRunKeys.has(runKey)) continue;
-        const totalDue = totalOf(overdueInvoices);
-        if (!money(totalDue).gt(0)) continue;
-        results.push({
-          partyId: customer.partyId,
-          legalEntityId: entity,
-          invoiceId: oldest.id,
-          invoiceSource: oldest.opening === true ? 'opening_invoice' : 'purchase_document',
-          overdueDays: oldest.daysOverdue,
-          amountDue: totalDue,
-          // totalOf(overdueInvoices) always sums OpenInvoice.amountDue in the org's book currency.
-          currency: bookCur,
+      const entityLower = entity.toLowerCase();
+      const entityExcludePartyIds = input.excludePairs
+        .filter((p) => p.legalEntityId.toLowerCase() === entityLower)
+        .map((p) => p.partyId);
+      const pageSize = 200;
+      const maxPages = 5;
+      for (let page = 0; page < maxPages && results.length < input.limit; page += 1) {
+        const customers = await loadCustomers(ctx, entity, today, undefined, {
+          accountPrefix,
+          customers: pageSize,
+          offset: page * pageSize,
+          ...(entityExcludePartyIds.length > 0 ? { excludePartyIds: entityExcludePartyIds } : {}),
         });
+        for (const customer of customers) {
+          if (results.length >= input.limit) break;
+          if (customer.paused) continue;
+          const pairKey = `${customer.partyId.toLowerCase()}:${entityLower}`;
+          if (excluded.has(pairKey)) continue;
+          const overdueInvoices = invoicesForStage(customer.receivable, 'overdue', orgSetting.preDueDays).filter(
+            (inv) => inv.daysOverdue >= input.minOverdueDays,
+          );
+          if (overdueInvoices.length === 0) continue;
+          const oldest = overdueInvoices.reduce((best, cur) =>
+            cur.daysOverdue > best.daysOverdue ? cur : best,
+          );
+          const overdueBucket =
+            oldest.daysOverdue >= 30 ? 'd30' : oldest.daysOverdue >= 15 ? 'd15' : 'd7';
+          const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+          const runKey = `${compactUuid(customer.partyId)}:${compactUuid(entity)}:${compactUuid(oldest.id)}:${overdueBucket}`;
+          if (excludedRunKeys.has(runKey)) continue;
+          const totalDue = totalOf(overdueInvoices);
+          if (!money(totalDue).gt(0)) continue;
+          results.push({
+            partyId: customer.partyId,
+            legalEntityId: entity,
+            invoiceId: oldest.id,
+            invoiceSource: oldest.opening === true ? 'opening_invoice' : 'purchase_document',
+            overdueDays: oldest.daysOverdue,
+            amountDue: totalDue,
+            // totalOf(overdueInvoices) always sums OpenInvoice.amountDue in the org's book currency.
+            currency: bookCur,
+          });
+        }
+        if (customers.length < pageSize) break;
       }
     }
     return results;

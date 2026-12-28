@@ -359,6 +359,7 @@ export const zFlowPauseInput = z.strictObject({
 export const zFlowListInput = z.strictObject({
   status: z.enum(FLOW_STATUSES).optional(),
   triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  includeArchived: z.boolean().optional(),
   limit: z.number().int().min(1).max(100).optional(),
 });
 
