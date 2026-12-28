@@ -166,6 +166,7 @@ export const en = {
     sign: 'eSign',
     analytics: 'Analytics',
     messenger: 'Chat',
+    mail: 'Mail',
   },
   nav: {
     legalEntity: 'Legal entity',
@@ -57519,13 +57520,18 @@ export const en = {
       DEAL_CONTACT_MISMATCH: 'The selected deal does not belong to this contact.',
       EMPTY_REPLY: 'Reply subject and message body cannot be empty.',
       INVALID_EXCLUDED_ENTRY: 'Excluded entry must be a valid domain or email address.',
+      LAST_MANAGER: 'A shared mailbox must keep at least one manager.',
       MAILBOX_DISCONNECTING: 'This mailbox is currently disconnecting. Please wait a moment before reconnecting.',
+      MAILBOX_ID_CONFLICT: 'This mailbox identifier is already in use.',
+      MAILBOX_ID_MISMATCH: 'The mailbox does not match the connection request.',
       MAILBOX_INACTIVE: 'This mailbox is paused or needs reconnection before syncing.',
       MAILBOX_LIVE_EXISTS: 'A live mailbox is already connected for this provider; disconnect it before enabling local sandbox.',
       MAILBOX_NOT_CONNECTED: 'Connect an active Gmail or Microsoft 365 mailbox before sending replies.',
       MAILBOX_NOT_FOUND: 'Sales mailbox connection was not found.',
+      MAILBOX_NOT_SHARED: 'This action is only available for shared mailboxes.',
       MAILBOX_PROFILE_FAILED: 'Could not read your email address from the mailbox provider. Please try connecting again.',
       MAILBOX_PROVIDER_DISABLED: 'OAuth credentials for this mailbox provider are not configured on this server.',
+      MAILBOX_ROLE_EXCEEDS_ORG_ROLE: 'Organization viewers can only have the viewer role on a shared mailbox.',
       MAILBOX_SANDBOX_DISABLED: 'Local sandbox mailbox mode is disabled on this server.',
       MAILBOX_SCOPE_MISSING: 'Please grant both read and send mailbox permissions to enable 2-way sync.',
       MAILBOX_STATE_INVALID: 'Cannot change sync status for this mailbox in its current state.',
@@ -61240,6 +61246,21 @@ export const en = {
     status_matched: 'Matched',
   },
   commands: {
+    mail: {
+      mailbox: {
+        connect: 'Connect a private mailbox in Mail',
+        connect_shared: 'Connect a shared mailbox in Mail',
+        disconnect: 'Disconnect a mailbox in Mail',
+        finish_disconnect: 'Finish disconnecting a mailbox in Mail',
+        revoke_for_member: 'Revoke private mailboxes of a departing member',
+        member_set: 'Update a member role on a shared mailbox',
+        member_remove: 'Remove a member from a shared mailbox',
+        list: 'List accessible mailboxes in Mail',
+        get: 'View a mailbox in Mail',
+        members: 'List shared mailbox members',
+        worker_context: 'Read mailbox worker context for background sync or revocation',
+      },
+    },
     messenger: {
       channel: {
         list: 'List Messenger channels',

@@ -5,6 +5,7 @@ import type { ManifestTables } from '@ludy/kernel-runtime';
 import { adsManifest } from '@ludy/mod-ads';
 import { analyticsManifest } from '@ludy/mod-analytics';
 import { messengerManifest } from '@ludy/mod-messenger';
+import { mailManifest } from '@ludy/mod-mail';
 import { crmManifest } from '@ludy/mod-crm';
 import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
@@ -29,4 +30,5 @@ export const TEST_MANIFESTS: readonly ManifestTables[] = [
   signManifest,
   analyticsManifest,
   messengerManifest,
+  mailManifest,
 ].map((m) => m.tables);

@@ -341,6 +341,12 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
+// Ludy Mail Slice 1 (#13414, Refs #13355): webmail module in Teamwork; UI routes land in Slice 3.
+const MAIL_SCREENS = {
+  routes: [],
+  nav: [],
+} as const satisfies ModuleScreens;
+
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
   routes: [{ path: 'messenger' }],
@@ -361,4 +367,5 @@ export const MODULE_SCREENS = {
   sign: SIGN_SCREENS,
   analytics: ANALYTICS_SCREENS,
   messenger: MESSENGER_SCREENS,
+  mail: MAIL_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;
