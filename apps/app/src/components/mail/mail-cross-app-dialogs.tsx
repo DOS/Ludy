@@ -53,6 +53,7 @@ export function MailThreadLinksStrip({
 
   return (
     <div
+      role="group"
       className="flex flex-wrap items-center gap-1.5 pt-1"
       aria-label={t('linkedChipsLabel')}
       data-testid="mail-thread-links-strip"
@@ -199,6 +200,28 @@ export function MailForwardToChatDialog({
     return raw.filter((ch) => !ch.archivedAt && (ch.isMember || ch.kind === 'public'));
   }, [channelsQuery.data]);
 
+  const forwardMutation = useMutation({
+    mutationFn: ({
+      targetThreadId,
+      targetChannelId,
+      targetNote,
+    }: {
+      targetThreadId: string;
+      targetChannelId: string;
+      targetNote: string;
+    }) =>
+      client.mail.crossAppForwardToChat({
+        threadId: targetThreadId,
+        channelId: targetChannelId,
+        ...(targetNote ? { note: targetNote } : {}),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
+      onForwarded(t('forwardChatSuccess'));
+      onOpenChange(false);
+    },
+  });
+
   useEffect(() => {
     if (!open) return;
     setNote('');
@@ -212,26 +235,14 @@ export function MailForwardToChatDialog({
     }
   }, [channelId, channels, open]);
 
-  const forwardMutation = useMutation({
-    mutationFn: () => {
-      if (!threadId || !channelId) throw new Error('Missing thread or channel');
-      return client.mail.crossAppForwardToChat({
-        threadId,
-        channelId,
-        ...(note.trim() ? { note: note.trim() } : {}),
-      });
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
-      onForwarded(t('forwardChatSuccess'));
-      onOpenChange(false);
-    },
-  });
-
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!channelId || !threadId || forwardMutation.isPending) return;
-    forwardMutation.mutate();
+    forwardMutation.mutate({
+      targetThreadId: threadId,
+      targetChannelId: channelId,
+      targetNote: note.trim(),
+    });
   };
 
   return (
@@ -260,6 +271,10 @@ export function MailForwardToChatDialog({
 
         {channelsQuery.isPending ? (
           <p className="text-xs text-muted-foreground">{t('crossAppLoading')}</p>
+        ) : channelsQuery.isError ? (
+          <Alert variant="destructive" data-testid="mail-forward-chat-load-error">
+            <AlertDescription>{errorMessage(channelsQuery.error)}</AlertDescription>
+          </Alert>
         ) : channels.length === 0 ? (
           <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
             <p>{t('forwardChatEmpty')}</p>
@@ -387,6 +402,34 @@ export function MailCreateTaskDialog({
 
   const projects = projectsQuery.data?.projects ?? [];
 
+  const createTaskMutation = useMutation({
+    mutationFn: ({
+      targetThreadId,
+      targetTitle,
+      targetProjectId,
+      targetDescription,
+      targetPriority,
+    }: {
+      targetThreadId: string;
+      targetTitle: string;
+      targetProjectId: string;
+      targetDescription: string;
+      targetPriority: ProjectTaskPriority;
+    }) =>
+      client.mail.crossAppCreateTask({
+        threadId: targetThreadId,
+        ...(targetTitle ? { title: targetTitle } : {}),
+        ...(targetProjectId ? { projectId: targetProjectId } : {}),
+        ...(targetDescription ? { description: targetDescription } : {}),
+        ...(targetProjectId && targetPriority !== 'none' ? { priority: targetPriority } : {}),
+      }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
+      onCreated(t('createTaskSuccess'));
+      onOpenChange(false);
+    },
+  });
+
   useEffect(() => {
     if (!open) return;
     setTitle(initialTitle);
@@ -396,30 +439,16 @@ export function MailCreateTaskDialog({
     createTaskMutation.reset();
   }, [initialDescription, initialTitle, open, threadId]);
 
-  const createTaskMutation = useMutation({
-    mutationFn: () => {
-      if (!threadId) throw new Error('Missing thread');
-      const cleanedTitle = title.trim();
-      const cleanedDesc = description.trim();
-      return client.mail.crossAppCreateTask({
-        threadId,
-        ...(cleanedTitle ? { title: cleanedTitle } : {}),
-        ...(projectId ? { projectId } : {}),
-        ...(cleanedDesc ? { description: cleanedDesc } : {}),
-        ...(projectId && priority !== 'none' ? { priority } : {}),
-      });
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
-      onCreated(t('createTaskSuccess'));
-      onOpenChange(false);
-    },
-  });
-
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     if (!threadId || !title.trim() || createTaskMutation.isPending) return;
-    createTaskMutation.mutate();
+    createTaskMutation.mutate({
+      targetThreadId: threadId,
+      targetTitle: title.trim(),
+      targetProjectId: projectId,
+      targetDescription: description.trim(),
+      targetPriority: priority,
+    });
   };
 
   return (
@@ -563,6 +592,38 @@ export function MailLinkCrmDialog({
   const [pendingTargetKey, setPendingTargetKey] = useState<string | null>(null);
   const searchId = useId();
 
+  const linkMutation = useMutation({
+    mutationFn: ({
+      targetThreadId,
+      targetKind,
+      targetId,
+      shouldLogActivity,
+    }: {
+      targetThreadId: string;
+      targetKind: 'crm_party' | 'crm_deal';
+      targetId: string;
+      shouldLogActivity: boolean;
+    }) =>
+      client.mail.crossAppLinkCrm({
+        threadId: targetThreadId,
+        targetKind,
+        targetId,
+        logActivity: shouldLogActivity,
+      }),
+    onMutate: ({ targetKind, targetId }) => {
+      setPendingTargetKey(`${targetKind}:${targetId}`);
+    },
+    onSuccess: (res) => {
+      setPendingTargetKey(null);
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.crossAppCrmMatches.key() });
+      onLinked(res.alreadyLinked ? t('linkCrmAlreadyLinked') : t('linkCrmSuccess'));
+    },
+    onError: () => {
+      setPendingTargetKey(null);
+    },
+  });
+
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), 250);
     return () => clearTimeout(timer);
@@ -591,28 +652,6 @@ export function MailLinkCrmDialog({
     }),
     enabled: open && crmEnabled && debouncedSearch.length >= 2,
     staleTime: 10_000,
-  });
-
-  const linkMutation = useMutation({
-    mutationFn: ({ targetKind, targetId }: { targetKind: 'crm_party' | 'crm_deal'; targetId: string }) => {
-      if (!threadId) throw new Error('Missing thread');
-      setPendingTargetKey(`${targetKind}:${targetId}`);
-      return client.mail.crossAppLinkCrm({
-        threadId,
-        targetKind,
-        targetId,
-        logActivity,
-      });
-    },
-    onSuccess: (res) => {
-      setPendingTargetKey(null);
-      void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.mail.crossAppCrmMatches.key() });
-      onLinked(res.alreadyLinked ? t('linkCrmAlreadyLinked') : t('linkCrmSuccess'));
-    },
-    onError: () => {
-      setPendingTargetKey(null);
-    },
   });
 
   const existingLinkKeys = useMemo(() => {
@@ -661,6 +700,10 @@ export function MailLinkCrmDialog({
           <div className="text-xs font-medium text-muted-foreground">{t('linkCrmMatchesHeading')}</div>
           {matchesQuery.isPending ? (
             <p className="text-xs text-muted-foreground">{t('crossAppLoading')}</p>
+          ) : matchesQuery.isError ? (
+            <Alert variant="destructive" data-testid="mail-link-crm-matches-error">
+              <AlertDescription>{errorMessage(matchesQuery.error)}</AlertDescription>
+            </Alert>
           ) : matches.length === 0 ? (
             <p
               className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground"
@@ -695,7 +738,13 @@ export function MailLinkCrmDialog({
                           loading={pendingTargetKey === partyKey}
                           disabled={linkMutation.isPending}
                           onClick={() =>
-                            linkMutation.mutate({ targetKind: 'crm_party', targetId: match.partyId })
+                            threadId &&
+                            linkMutation.mutate({
+                              targetThreadId: threadId,
+                              targetKind: 'crm_party',
+                              targetId: match.partyId,
+                              shouldLogActivity: logActivity,
+                            })
                           }
                           data-testid={`mail-link-crm-party-${match.partyId}`}
                           className="max-md:min-h-11"
@@ -733,7 +782,13 @@ export function MailLinkCrmDialog({
                                   loading={pendingTargetKey === dealKey}
                                   disabled={linkMutation.isPending}
                                   onClick={() =>
-                                    linkMutation.mutate({ targetKind: 'crm_deal', targetId: deal.id })
+                                    threadId &&
+                                    linkMutation.mutate({
+                                      targetThreadId: threadId,
+                                      targetKind: 'crm_deal',
+                                      targetId: deal.id,
+                                      shouldLogActivity: logActivity,
+                                    })
                                   }
                                   data-testid={`mail-link-crm-deal-${deal.id}`}
                                   className="max-md:min-h-11"
@@ -760,6 +815,7 @@ export function MailLinkCrmDialog({
           <Input
             id={searchId}
             type="search"
+            maxLength={100}
             value={searchInput}
             onChange={(e) => setSearchInput(e.target.value)}
             placeholder={t('linkCrmSearchPlaceholder')}
@@ -769,6 +825,10 @@ export function MailLinkCrmDialog({
           {debouncedSearch.length >= 2 && (
             searchQuery.isPending ? (
               <p className="text-xs text-muted-foreground">{t('crossAppLoading')}</p>
+            ) : searchQuery.isError ? (
+              <Alert variant="destructive" data-testid="mail-link-crm-search-error">
+                <AlertDescription>{errorMessage(searchQuery.error)}</AlertDescription>
+              </Alert>
             ) : extraSearchResults.length === 0 ? (
               <p className="text-xs text-muted-foreground">{t('linkCrmSearchEmpty')}</p>
             ) : (
@@ -797,7 +857,13 @@ export function MailLinkCrmDialog({
                           loading={pendingTargetKey === partyKey}
                           disabled={linkMutation.isPending}
                           onClick={() =>
-                            linkMutation.mutate({ targetKind: 'crm_party', targetId: party.id })
+                            threadId &&
+                            linkMutation.mutate({
+                              targetThreadId: threadId,
+                              targetKind: 'crm_party',
+                              targetId: party.id,
+                              shouldLogActivity: logActivity,
+                            })
                           }
                           data-testid={`mail-link-crm-search-party-${party.id}`}
                           className="max-md:min-h-11"

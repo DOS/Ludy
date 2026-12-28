@@ -192,7 +192,7 @@ export function MailThreadReader({
             onOverwriteDraft={onOverwriteDraft}
             onAttachFiles={onAttachFiles}
             onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={onRequestAiDraft}
+            onRequestAiDraft={undefined}
             onClose={onCloseComposer}
           />
         </main>
@@ -749,7 +749,11 @@ export function MailThreadReader({
             onOverwriteDraft={onOverwriteDraft}
             onAttachFiles={onAttachFiles}
             onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={onRequestAiDraft}
+            onRequestAiDraft={
+              composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all'
+                ? onRequestAiDraft
+                : undefined
+            }
             onClose={onCloseComposer}
           />
         )}

@@ -168,6 +168,7 @@ export function MailPage() {
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
   const autoMarkedReadRef = useRef<Set<string>>(new Set());
+  const inFlightFinanceAttachmentsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
@@ -540,14 +541,24 @@ export function MailPage() {
   });
 
   const aiDraftReplyMutation = useMutation({
-    mutationFn: (threadId: string) =>
+    mutationFn: ({
+      threadId,
+      replyAll,
+    }: {
+      threadId: string;
+      replyAll: boolean;
+      sessionId: number;
+    }) =>
       client.mail.aiDraftReply({
         threadId,
         language: aiLanguage,
-        replyAll: composerDraft?.mode === 'reply_all',
+        replyAll,
       }),
-    onSuccess: (res) => {
-      if (res.draft.threadId !== activeThreadIdRef.current) {
+    onSuccess: (res, vars) => {
+      if (
+        vars.sessionId !== composerSessionIdRef.current ||
+        res.draft.threadId !== activeThreadIdRef.current
+      ) {
         invalidateMailQueries();
         return;
       }
@@ -555,7 +566,7 @@ export function MailPage() {
       composerSessionIdRef.current += 1;
       const nextDraft = mapAiDraftResultToComposer(
         res,
-        composerDraft?.mode === 'reply_all' ? 'reply_all' : 'reply',
+        vars.replyAll ? 'reply_all' : 'reply',
         signatures[0]?.id ?? null,
         composerSessionIdRef.current,
       );
@@ -579,12 +590,13 @@ export function MailPage() {
   });
 
   const sendAttachmentToFinanceMutation = useMutation({
-    mutationFn: (att: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) => {
-      setSendingFinanceAttachmentId(att.id);
-      return client.mail.crossAppSendAttachmentToFinance({ attachmentId: att.id });
-    },
+    mutationFn: (att: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) =>
+      client.mail.crossAppSendAttachmentToFinance({ attachmentId: att.id }),
     onSuccess: (res, att) => {
-      setSendingFinanceAttachmentId(null);
+      inFlightFinanceAttachmentsRef.current.delete(att.id);
+      setSendingFinanceAttachmentId((prev) =>
+        prev === att.id ? (inFlightFinanceAttachmentsRef.current.values().next().value ?? null) : prev,
+      );
       setActionError(null);
       const safeFilename = sanitizeAttachmentFilename(att.filename);
       setSyncBanner({
@@ -597,11 +609,24 @@ export function MailPage() {
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
     },
-    onError: (err) => {
-      setSendingFinanceAttachmentId(null);
+    onError: (err, att) => {
+      inFlightFinanceAttachmentsRef.current.delete(att.id);
+      setSendingFinanceAttachmentId((prev) =>
+        prev === att.id ? (inFlightFinanceAttachmentsRef.current.values().next().value ?? null) : prev,
+      );
       setActionError(errorMessage(err));
     },
   });
+
+  const handleSendAttachmentToFinance = useCallback(
+    (att: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) => {
+      if (inFlightFinanceAttachmentsRef.current.has(att.id)) return;
+      inFlightFinanceAttachmentsRef.current.add(att.id);
+      setSendingFinanceAttachmentId(att.id);
+      sendAttachmentToFinanceMutation.mutate(att);
+    },
+    [sendAttachmentToFinanceMutation],
+  );
 
   // Auto-mark unread thread as read only when the reader pane is actually visible
   // (explicitly selected via search.thread or desktop >= 1024px split view).
@@ -1119,7 +1144,7 @@ export function MailPage() {
             aiSummarizeMutation.isPending && aiSummarizeMutation.variables === activeThreadId
           }
           aiDraftLoading={
-            aiDraftReplyMutation.isPending && aiDraftReplyMutation.variables === activeThreadId
+            aiDraftReplyMutation.isPending && aiDraftReplyMutation.variables?.threadId === activeThreadId
           }
           aiSummarizeLabel={t('aiSummarizeBtn')}
           aiSummarizeRefreshLabel={t('aiSummarizeRefreshBtn')}
@@ -1149,8 +1174,16 @@ export function MailPage() {
               : undefined
           }
           onRequestAiDraft={
-            aiEnabled && activeThreadId
-              ? () => aiDraftReplyMutation.mutate(activeThreadId)
+            aiEnabled &&
+            activeThreadId &&
+            composerDraft?.mode !== 'new' &&
+            composerDraft?.mode !== 'forward'
+              ? () =>
+                  aiDraftReplyMutation.mutate({
+                    threadId: activeThreadId,
+                    replyAll: composerDraft?.mode === 'reply_all',
+                    sessionId: composerSessionIdRef.current,
+                  })
               : undefined
           }
           onForwardToChat={
@@ -1174,9 +1207,7 @@ export function MailPage() {
               : undefined
           }
           onSendAttachmentToFinance={
-            crossAppCaps.canSendToFinance
-              ? (att) => sendAttachmentToFinanceMutation.mutate(att)
-              : undefined
+            crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
           }
           searchQuery={searchInput}
           onSearchChange={setSearchInput}
@@ -1345,9 +1376,7 @@ export function MailPage() {
                 }}
                 onDownload={(item) => void handleDownloadAttachment(item)}
                 onSendToFinance={
-                  crossAppCaps.canSendToFinance
-                    ? (item) => sendAttachmentToFinanceMutation.mutate(item)
-                    : undefined
+                  crossAppCaps.canSendToFinance ? handleSendAttachmentToFinance : undefined
                 }
                 onBack={() => updateSearch({ view: undefined })}
               />
