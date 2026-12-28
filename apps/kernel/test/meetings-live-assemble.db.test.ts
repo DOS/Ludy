@@ -21,7 +21,7 @@ import { createHttpApp, type HttpDeps } from '../src/http.ts';
 import { assembleLivePieces } from '../src/meetings-live-assemble.ts';
 import type { MediaMeasurer } from '../src/meetings-measure.ts';
 import { runMeetingsRetention, sweepMeetingMedia } from '../src/meetings-retention.ts';
-import { runMeetingsTranscribe } from '../src/meetings-transcribe.ts';
+import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia } from '../src/meetings-transcribe.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -461,9 +461,9 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     const wrongTokenRes = await click('recorder', extMeetingId, otherBearer, { finalize: true, stopReason: 'tab_closed' });
     expect([wrongTokenRes.status, wrongTokenRes.body.code]).toEqual([404, 'MEETING_NOT_FOUND']);
 
-    // The creating token finalizes immediately (window NOT passed) with finalize: true and stopReason: 'tab_closed'.
+    // The creating token finalizes immediately (window NOT passed) with finalize: true, expectedLengthSeconds, and stopReason: 'tab_closed'.
     sandbox.seconds = 32;
-    const finalized = await click('recorder', extMeetingId, extBearer, { finalize: true, stopReason: 'tab_closed' });
+    const finalized = await click('recorder', extMeetingId, extBearer, { finalize: true, expectedLengthSeconds: 32, stopReason: 'tab_closed' });
     expect(finalized.status).toBe(200);
     expect(finalized.body).toMatchObject({ meetingId: extMeetingId, fileId: expect.any(String), pieces: 2, missing: [], lengthSeconds: 32 });
     // Wrapped piece keys must NEVER leave the server handler.
@@ -479,13 +479,46 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     expect(row?.recording_stop_reason).toBe('tab_closed');
     expect(await audioRows(extMeetingId)).toBe(1);
     expect(await chunkCount(extMeetingId)).toBe(0);
-    // Outbox carries zero-PII meetings.media.recorded event for audio.
+    // Outbox carries zero-PII meetings.media.recorded event for verified complete audio.
     const recordedEvents = await rows<{ payload: Record<string, unknown> }>(
       "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2",
       [orgId, extMeetingId],
     );
     expect(recordedEvents).toHaveLength(1);
-    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', joinedFromPieces: true });
+    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', joinedFromPieces: true, complete: true });
+    expect(shouldAutoTranscribeRecordedMedia(recordedEvents[0]!.payload)).toBe(true);
+  });
+
+  it('never marks a gapped recovery join as complete, so auto-transcribe does not stamp audio_used_at and a late full upload replaces it (#3187, #13450)', async () => {
+    const meetingId = await liveMeeting();
+    await sendAll(meetingId, [0, 1, 3], 'recovery-gap');
+    await windowPassed(meetingId);
+    const recovered = await click('recorder', meetingId);
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({ pieces: 3, missing: [2] });
+
+    const events = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2",
+      [orgId, meetingId],
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toEqual({ meetingId, kind: 'audio', joinedFromPieces: true, complete: false });
+    // Worker relay gate must skip recovery joins so audio_used_at stays NULL.
+    expect(shouldAutoTranscribeRecordedMedia(events[0]!.payload)).toBe(false);
+    const beforeLate = (await rows<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]))[0];
+    expect(beforeLate?.audio_used_at).toBeNull();
+
+    // Late full upload returns 200, replaces the gapped joined audio, and emits complete: true for auto-transcription.
+    const late = await lateUpload(meetingId, 'late-full-after-recovery');
+    expect(late.status).toBe(200);
+    expect((await segmentOf(meetingId)).joined).toBe(false);
+    const allEvents = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2 ORDER BY id",
+      [orgId, meetingId],
+    );
+    expect(allEvents).toHaveLength(2);
+    expect(allEvents[1]?.payload).toEqual({ meetingId, kind: 'audio', joinedFromPieces: false, complete: true });
+    expect(shouldAutoTranscribeRecordedMedia(allEvents[1]!.payload)).toBe(true);
   });
 
   it('reports a piece whose key is gone as missing, joins the rest, and says so in the answer and the audit', async () => {

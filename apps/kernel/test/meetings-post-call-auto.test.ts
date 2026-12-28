@@ -12,7 +12,7 @@ import {
   type CredentialBroker,
   type Runtime,
 } from '@ludy/kernel-runtime';
-import { runMeetingsTranscribe, type MeetingsSummaryWriter, type MeetingsTranscribeDeps } from '../src/meetings-transcribe.ts';
+import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps } from '../src/meetings-transcribe.ts';
 
 function setupAutoHarness(opts: {
   owner?: { meetingId: string; recorderUserId: string } | null;
@@ -259,7 +259,7 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
     expect(h.calls[0]?.name).toBe('meetings.post_call.owner');
   });
 
-  it.each(['AI_BUDGET_EXHAUSTED', 'KILL_SWITCH_ON', 'VY_NOT_ALLOWED', 'VY_RUN_BUSY', 'MODULE_OFF'] as const)(
+  it.each(['AI_BUDGET_EXHAUSTED', 'KILL_SWITCH_ON', 'VY_NOT_ALLOWED', 'MODULE_OFF'] as const)(
     'skips cleanly without throwing when start_daily refuses with %s',
     async (code) => {
       const h = setupAutoHarness({ startDailyError: new DomainError(code, 422, code) });
@@ -268,6 +268,23 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
       expect(h.calls.some((c) => c.name === 'meetings.post_call.mark_used')).toBe(false);
     },
   );
+
+  it('returns busy without stamping audio_used_at or calling provider when start_daily refuses with VY_RUN_BUSY', async () => {
+    const h = setupAutoHarness({ startDailyError: new DomainError('VY_RUN_BUSY', 409, 'busy') });
+    const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+    expect(outcome).toBe('busy');
+    expect(h.calls.some((c) => c.name === 'meetings.post_call.mark_used')).toBe(false);
+    expect(h.calls.some((c) => c.name === 'kernel.member_vy.meeting_audio.open')).toBe(false);
+  });
+
+  it('auto-transcribe gate allows full uploads and verified complete finalizes, and skips recovery joins (#3187, #13450)', () => {
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'audio', joinedFromPieces: false, complete: true })).toBe(true);
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'audio', joinedFromPieces: true, complete: true })).toBe(true);
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'audio', joinedFromPieces: true, complete: false })).toBe(false);
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'audio', joinedFromPieces: true })).toBe(false);
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'audio', joinedFromPieces: false })).toBe(true);
+    expect(shouldAutoTranscribeRecordedMedia({ kind: 'video', joinedFromPieces: false, complete: true })).toBe(false);
+  });
 
   it('aborts transcription without calling provider if meetings.post_call.mark_used returns marked=false', async () => {
     const h = setupAutoHarness({ markUsed: false });

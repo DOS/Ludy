@@ -61,7 +61,18 @@ export type MeetingsTranscribeJob =
       orgId: string;
       meetingId: string;
       autoStart: true;
+      busyRetryAttempt?: number;
     };
+
+// Decide whether a meetings.media.recorded outbox payload represents a verified complete audio recording eligible for
+// automated post-call transcription (#13450). Recovery joins (complete === false, or legacy joinedFromPieces without complete)
+// are never auto-transcribed so audio_used_at stays unset and a late complete upload can still replace the joined audio (#3187).
+export function shouldAutoTranscribeRecordedMedia(payload: Record<string, unknown>): boolean {
+  if (payload.kind !== 'audio') return false;
+  if (payload.complete === true) return true;
+  if (payload.complete === false) return false;
+  return payload.joinedFromPieces === false;
+}
 
 export interface MeetingsTranscribeDeps {
   runtime: Runtime;
@@ -306,7 +317,7 @@ async function chainPostCallSummary(
 }
 
 // One run, start to end. Returns the state it left the run in; never throws for a failed or skipped run, only for a lost database.
-export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob): Promise<'succeeded' | 'failed' | 'skipped'> {
+export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob): Promise<'succeeded' | 'failed' | 'skipped' | 'busy'> {
   let runId: string;
   let agentId: string;
   let owner: PostCallMeetingOwner | null = null;
@@ -329,6 +340,10 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
       runId = started.runId;
       agentId = started.agentId;
     } catch (error: unknown) {
+      if (error instanceof DomainError && error.code === 'VY_RUN_BUSY') {
+        console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} auto-transcribe deferred VY_RUN_BUSY`);
+        return 'busy';
+      }
       if (error instanceof DomainError && EXPECTED_AUTO_SKIP_CODES.has(error.code)) {
         console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} auto-transcribe skipped ${error.code}`);
         return 'skipped';

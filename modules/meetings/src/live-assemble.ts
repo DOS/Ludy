@@ -306,11 +306,13 @@ export const liveAssembleRecord = defineCommand({
     }
     const normalizedSha256 = input.sha256.toLowerCase();
     if (input.storageKey !== fileKey(ctx.orgId, normalizedSha256)) throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
+    const complete = input.finalize === true && input.expectedLengthSeconds !== undefined && missing.length === 0;
     const { fileId, liveChunksDiscarded } = await recordSealedMedia(ctx, {
       userId,
       meetingId: input.meetingId,
       audioRetentionDay: facts.audioDay,
       joinedFromPieces: true,
+      complete,
       input: { kind: 'audio', ...input, sha256: normalizedSha256 },
     });
     // Record stop reason once when capture ended unexpectedly (tab_closed, track_ended, etc.) via fast chunk finalize (#13450).
