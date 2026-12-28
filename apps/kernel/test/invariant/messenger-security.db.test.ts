@@ -16,6 +16,7 @@ import type {
   MessengerMessageSendResult,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { dispatchMessengerCoworkerMention } from '../../src/messenger-vy.ts';
@@ -79,7 +80,7 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     const db = createDb(pool);
 
     rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...messengerCommands],
+      commands: [...kernelCommands, ...financeCommands, ...messengerCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
     });
 
