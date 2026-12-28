@@ -2,7 +2,7 @@
 -- Wave 32-3 (#13401): 1-row-per-slot MISA 5-catalog master store per (org_id, legal_entity_id, catalog_slot).
 -- Supports independent merge/replace sync for partners, items, units, accounts, and general_ledger (NKC)
 -- without wiping sibling catalogs and without querying ludy_kernel.audit_event as mutable runtime state.
--- Also restates ludy_kernel.org_purge(integer) verbatim from 20270611180000_ludy_crm_help_center_web_inquiry.sql
+-- Also restates ludy_kernel.org_purge(integer) verbatim from 20270611250000_ludy_finance_cost_object_targets.sql
 -- adding ludy_finance.misa_master_catalog to v_kernel_first.
 SET LOCAL lock_timeout = '2s';
 
@@ -43,7 +43,7 @@ CREATE POLICY le_scope ON ludy_finance.misa_master_catalog AS RESTRICTIVE FOR AL
 -- ============================================================================
 -- Restate ludy_kernel.org_purge(integer) to purge ludy_finance.misa_master_catalog
 -- ============================================================================
--- migration-lint: cross-module #13401 org_purge restates the full cross-module table list from 20270611180000_ludy_crm_help_center_web_inquiry.sql verbatim, adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection
+-- migration-lint: cross-module #13401 org_purge restates the full cross-module table list from 20270611250000_ludy_finance_cost_object_targets.sql verbatim, adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection (keeping ludy_finance.cost_object_target)
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -522,6 +522,9 @@ BEGIN
   DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
+  DELETE FROM ludy_finance.cost_object_target WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.cost_object_target', v_n);
 
   DELETE FROM ludy_ads.ad_manage_change WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
