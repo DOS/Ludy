@@ -79268,7 +79268,7 @@ export const vi = {
       openFullToApproveNotice: 'Mở trang chi tiết đầy đủ để xem trọn bộ nội dung trước khi duyệt đề xuất này.',
       openFullReversalNotice: 'Mở chi tiết đầy đủ để xem số tiền và các dòng Nợ/Có của bút toán gốc trước khi duyệt đảo bút toán.',
       blockedInvoiceNotice: 'Hóa đơn có lỗi kiểm tra trọng yếu (số tiền, tổng cộng hoặc tiền tệ). Mở chi tiết đầy đủ để kiểm tra.',
-      unclassifiedInvoiceNotice: 'Hóa đơn còn {count} dòng chưa gán tài khoản. Mở chi tiết đầy đủ để phân loại trước khi duyệt.',
+      unclassifiedInvoiceNotice: 'Hóa đơn còn {count, plural, other {# dòng}} chưa gán tài khoản. Mở chi tiết đầy đủ để phân loại trước khi duyệt.',
       previewCounterparty: 'Đối tác',
       previewDate: 'Ngày',
       previewLines: '{count} dòng',
