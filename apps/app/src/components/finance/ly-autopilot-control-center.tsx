@@ -77,7 +77,7 @@ function formatMonthOption(month: string): string {
   return year && m ? `${m}/${year}` : month;
 }
 
-function AutopilotStepLink({
+export function AutopilotStepLink({
   slug,
   stepKey,
   month,

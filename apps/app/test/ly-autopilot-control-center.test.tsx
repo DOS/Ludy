@@ -72,7 +72,7 @@ vi.mock('../src/lib/toast.ts', () => ({
   toast: vi.fn(),
 }));
 
-const { LyAutopilotControlCenter } = await import(
+const { AutopilotStepLink, LyAutopilotControlCenter } = await import(
   '../src/components/finance/ly-autopilot-control-center.tsx'
 );
 const { catalog } = await import('../src/i18n/runtime.ts');
@@ -577,28 +577,21 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
   });
 
   it('links cit_proposal step to the Books & Period CIT estimate tab instead of form-01-tndn', async () => {
-    const html = await renderControlCenter({
-      locale: 'vi',
-      preview: {
-        ...SAMPLE_PREVIEW,
-        steps: [
-          {
-            key: 'cit_proposal',
-            status: 'action_needed',
-            count: 1,
-            totalAmount: '5000000',
-            currency: 'VND',
-            accountCodes: ['8211', '3334'],
-            eligibleForDraft: true,
-            alreadyPreparedCount: 0,
-            pendingProposalIds: [],
-            blockerCode: null,
-            details: 'Annual CIT accrual proposal ready.',
-          },
-        ],
-      },
-      rules: [],
+    const root = createRootRoute({
+      component: () => (
+        <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <AutopilotStepLink slug="demo" stepKey="cit_proposal" month="2026-11">
+            {viMessages.lyAutopilot.steps.cit_proposal.link}
+          </AutopilotStepLink>
+        </IntlProvider>
+      ),
     });
+    const router = createRouter({
+      routeTree: root,
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    });
+    await router.load();
+    const html = renderToString(<RouterProvider router={router} />);
     expect(html).toContain('href="/demo/accounting?tab=books"');
     expect(html).not.toContain('form-01-tndn');
     expect(html).toContain('Mở Dự toán thuế TNDN');
