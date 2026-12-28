@@ -139,6 +139,14 @@ export interface DetectCandidatesResult {
   skipped: SkippedCandidateGroup[];
 }
 
+export function countSkippedConflicts(skipped: readonly SkippedCandidateGroup[]): number {
+  let count = 0;
+  for (const item of skipped) {
+    if (item.reason === 'conflicting_override') count += 1;
+  }
+  return count;
+}
+
 /**
  * Inspects human categorization corrections and yields pending_approval candidate rules
  * strictly when repeated corrections >= minOccurrences agree with zero conflicting overrides.

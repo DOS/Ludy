@@ -45,6 +45,7 @@ import {
   EXPENSE_CAT_RULES_LIST_LIMIT,
   EXPENSE_CAT_RULES_MATCH_LIMIT,
   applyExpenseRulesToDraftLines,
+  countSkippedConflicts,
   detectCandidateExpenseRules,
   normalizeCostObjectTag,
   normalizeExpenseKeyword,
@@ -593,7 +594,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       sampleCount: input.samples.length,
       createdCount: created.length,
       updatedPendingCount: updatedPending.length,
-      skippedConflictCount: skipped.filter((s) => s.reason === 'conflicting_override').length,
+      skippedConflictCount: countSkippedConflicts(skipped),
       rejectedInvalidRegimeCount: rejectedInvalidRegime.length,
     });
 
