@@ -517,7 +517,7 @@ export const coworkerMcpStatus = defineQuery({
   input: z.strictObject({}),
   access: ALL_ROLES,
   handler: async (ctx): Promise<CoworkerMcpStatusView> => {
-    if (ctx.actor.type !== 'user' || ctx.actor.mcp) {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp || !ctx.orgId) {
       return { connected: false, scope: 'member' };
     }
     const scope: CoworkerMcpStatusScope =

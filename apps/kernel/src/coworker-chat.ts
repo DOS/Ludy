@@ -99,6 +99,7 @@ const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
 const MAX_RETRY_AFTER_SECONDS = 60;
+const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
 const TURN_BUSY_UPSTREAM_CODES = new Set(['session_busy', 'run_not_active']);
 // Allowlist of known machine-readable gateway/stream error codes safe to record in structured server warnings.
 // Upstream gateways may place free-text prose or sensitive identifiers in `error`; anything outside this list is
@@ -475,7 +476,7 @@ function coworkerChatError(
       return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 503, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
     }
     if (error.status === 409) {
-      const normalizedCode = error.errorCode?.trim().toLowerCase() ?? null;
+      const normalizedCode = typeof error.errorCode === 'string' ? error.errorCode.trim().toLowerCase() : null;
       const isTurnBusy =
         (normalizedCode !== null && TURN_BUSY_UPSTREAM_CODES.has(normalizedCode)) ||
         (normalizedCode === null && isTurnRoute(route));

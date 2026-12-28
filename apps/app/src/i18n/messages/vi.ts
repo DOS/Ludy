@@ -65152,6 +65152,7 @@ export const vi = {
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
         },
+        mcp_status: 'Kiểm tra trạng thái kết nối MCP của đồng nghiệp AI',
         messenger_action_approved: 'Ghi nhận phê duyệt đề xuất thao tác của đồng nghiệp AI từ Tin nhắn',
         messenger_proposal: {
           create: 'Tạo đề xuất chờ duyệt cho thao tác của đồng nghiệp AI từ Tin nhắn',

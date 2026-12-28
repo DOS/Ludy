@@ -65119,6 +65119,7 @@ export const en = {
         kill_switch: {
           check: 'Check AI coworker kill switches',
         },
+        mcp_status: 'Check AI coworker MCP connection status',
         messenger_action_approved: 'Record approval of an AI coworker action proposal from Messenger',
         messenger_proposal: {
           create: 'Create an approval proposal for an AI coworker action requested in Messenger',
