@@ -207,6 +207,7 @@ const MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   { t: "ludy_kernel.mail_suppression", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_kernel.today_mail", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_mail.folder", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
+  { t: "ludy_mail.hosted_domain", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_mail.mailbox_account", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_mail.mailbox_member", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
   { t: "ludy_mail.message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false },
@@ -227,8 +228,7 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MCP_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MCP_SEALED_CLOSED_POLICIES above.
-  // #13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, ADR-0071): hosted custom domains stay closed to all mcp_* sealed contexts via mcp_sealed_closed.
-  { t: "ludy_mail.hosted_domain", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-06-30" },
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MCP_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -407,6 +407,7 @@ const MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry
   { t: "ludy_kernel.mail_message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_kernel.mail_suppression", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_mail.folder", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
+  { t: "ludy_mail.hosted_domain", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_mail.mailbox_account", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_mail.mailbox_member", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
   { t: "ludy_mail.message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2 },
@@ -429,8 +430,7 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
-  // #13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, ADR-0071): hosted custom domains stay closed to member_vy via member_vy_sealed_closed.
-  { t: "ludy_mail.hosted_domain", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-06-30" },
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,

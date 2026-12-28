@@ -129,6 +129,20 @@ import { makeHookSecret } from './meeting-hook-setup.ts';
 import { makeSignWebhookSecret } from './sign-hook.ts';
 import { readUnifiedCalendarRange } from './calendar-layers.ts';
 import { makeEmailWebhookSecret } from './email-hook.ts';
+import type { DnsRecordReader, MailboxProvisioningAdapter } from '@ludy/mail';
+import {
+  createHostedMailboxRpc,
+  listHostedDomainsRpc,
+  listHostedMailboxesRpc,
+  registerHostedDomainRpc,
+  removeHostedDomainRpc,
+  resumeHostedMailboxRpc,
+  setHostedMailboxAliasesRpc,
+  suspendHostedMailboxRpc,
+  transferHostedMailboxRpc,
+  verifyHostedDomainRpc,
+  type MailHostedRpcDefaults,
+} from './mail-hosted-rpc.ts';
 import {
   attachProviderGetWebhookUrl,
   configureEmailProviderAccount,
@@ -1425,6 +1439,10 @@ export interface RpcChannels {
   // Email E9 (#546) campaign AI writer; rides on channels so http.ts stays unchanged.
   emailWriter?: Pick<EmailWriter, 'draft' | 'rewrite'> &
     Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>;
+  // Ludy Mail Phase 2 Slice 5b (#13551, ADR-0071): hosted custom-domain provisioning adapter, DNS reader, and optional MX/SPF defaults.
+  mailProvisioning?: MailboxProvisioningAdapter | undefined;
+  mailDns?: DnsRecordReader | undefined;
+  mailProvisioningDefaults?: MailHostedRpcDefaults | undefined;
 }
 
 function githubFailure(error: unknown): DomainError {
@@ -4237,6 +4255,13 @@ export function createRpcHandler(
     if (!email) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Email chưa được bật' });
     return inOrg(context, fn);
   };
+  const mailHostedDeps = () => ({
+    runtime,
+    broker: channels?.broker,
+    provisioning: channels?.mailProvisioning,
+    dns: channels?.mailDns,
+    defaults: channels?.mailProvisioningDefaults,
+  });
   const inAds = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
     if (!ads) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Quảng cáo chưa được bật' });
     return inOrg(context, fn);
@@ -23874,6 +23899,7 @@ export function createRpcHandler(
       outgoingWebhookPing: os.messenger.outgoingWebhookPing.handler(messengerCommand('messenger.outgoing_webhook.ping')),
       outgoingWebhookDeliveries: os.messenger.outgoingWebhookDeliveries.handler(messengerQuery('messenger.outgoing_webhook.deliveries')),
     },
+    // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): mailboxes, folders, threads, drafts, send & preview tickets.
     mail: {
       mailboxList: os.mail.mailboxList.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {
@@ -23929,6 +23955,69 @@ export function createRpcHandler(
             messageId: input.messageId,
             allowRemoteImages: input.allowRemoteImages,
           });
+        }),
+      ),
+    },
+    // Ludy Mail Phase 2 Slice 5b (#13551, Refs #13355, ADR-0071): hosted custom domains & company mailbox lifecycle.
+    mailHosted: {
+      listDomains: os.mailHosted.listDomains.handler(({ context }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được tên miền hộp thư công ty');
+          return listHostedDomainsRpc(mailHostedDeps(), orgId, actor);
+        }),
+      ),
+      registerDomain: os.mailHosted.registerDomain.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đăng ký được tên miền hộp thư công ty');
+          return registerHostedDomainRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      verifyDomain: os.mailHosted.verifyDomain.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được DNS tên miền hộp thư công ty');
+          return verifyHostedDomainRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      removeDomain: os.mailHosted.removeDomain.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xóa được tên miền hộp thư công ty');
+          return removeHostedDomainRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      listMailboxes: os.mailHosted.listMailboxes.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới xem được danh sách hộp thư công ty');
+          return listHostedMailboxesRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      createMailbox: os.mailHosted.createMailbox.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạo được hộp thư công ty');
+          return createHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      setAliases: os.mailHosted.setAliases.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới cập nhật được bí danh hộp thư công ty');
+          return setHostedMailboxAliasesRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      suspendMailbox: os.mailHosted.suspendMailbox.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới tạm khóa được hộp thư công ty');
+          return suspendHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      resumeMailbox: os.mailHosted.resumeMailbox.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới mở khóa được hộp thư công ty');
+          return resumeHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      transferMailbox: os.mailHosted.transferMailbox.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới bàn giao được hộp thư công ty');
+          return transferHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
         }),
       ),
     },

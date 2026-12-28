@@ -396,7 +396,9 @@ async function syncSingleMailbox(
 
   const secret = unsealMailboxSecret(deps.broker, orgId, ctx);
   if (!secret) {
-    if (ctx.provider !== 'sandbox') {
+    // Hosted JMAP mailboxes provisioned via Stalwart/external_imap may not yet carry a per-mailbox Ludy JMAP token
+    // (transport token binding lands in Phase 2 Slice 5c); keep their provisioned status intact instead of marking needs_reauth.
+    if (ctx.provider !== 'sandbox' && ctx.provider !== 'hosted_jmap') {
       await deps.runtime.execute(
         'mail.sync.apply',
         { mailboxId, mailboxStatus: 'needs_reauth' },
