@@ -65251,6 +65251,7 @@ export const vi = {
           release: 'Cho AI chạy lại',
         },
         playbook: {
+          get: 'Đọc quy chuẩn làm việc của đồng nghiệp AI',
           upsert: 'Lưu quy chuẩn làm việc của đồng nghiệp AI',
         },
         profile: {
@@ -82244,7 +82245,7 @@ export const vi = {
       title: 'Quy chuẩn làm việc (Playbook / SOP)',
       subtitle: 'Hướng dẫn phong cách, quy trình và ưu tiên riêng của doanh nghiệp cho đồng nghiệp này.',
       subordinateNotice:
-        'Lưu làm SOP tham khảo nội bộ (chưa tự nạp vào ngữ cảnh chạy của đồng nghiệp). Luôn đứng sau luật duyệt R2/R3 và hạn mức chi.',
+        'Quy chuẩn đã lưu được áp dụng cho phản hồi trong Messenger (đồng nghiệp hỗ trợ), luôn đứng sau luật duyệt R2/R3 và công tắc dừng.',
       presetsLabel: 'Mẫu SOP nhanh cho SME Việt Nam',
       titleField: 'Tiêu đề quy chuẩn',
       titlePlaceholder: 'Ví dụ: Quy chuẩn hạch toán chứng từ SME',

@@ -65218,6 +65218,7 @@ export const en = {
           release: 'Let AI run again',
         },
         playbook: {
+          get: 'Read AI coworker playbook',
           upsert: 'Save AI coworker playbook',
         },
         profile: {
@@ -82238,7 +82239,7 @@ export const en = {
       title: 'Company Playbook / SOP',
       subtitle: 'Define your company tone, checklists, and operating preferences for this coworker.',
       subordinateNotice:
-        'Saved as workspace SOP reference (not yet injected into coworker runs). Always subordinate to deterministic R2/R3 approval rules.',
+        'Saved playbooks apply to supported coworker replies in Messenger, remaining strictly subordinate to R2/R3 approvals and kill switches.',
       presetsLabel: '1-click SME starter presets',
       titleField: 'Playbook title',
       titlePlaceholder: 'Example: Vietnam SME bookkeeping SOP',
