@@ -614,3 +614,134 @@ export const zMailSyncImapStateView = z.strictObject({
   ),
 });
 export type MailSyncImapStateView = z.infer<typeof zMailSyncImapStateView>;
+
+// ============================================================================
+// Slice 3b (#13558): Connect flows (Sandbox, IMAP/SMTP, OAuth) & Attachments
+// ============================================================================
+
+export const MAIL_OAUTH_PROVIDERS = ['gmail', 'outlook'] as const;
+export type MailOAuthProvider = (typeof MAIL_OAUTH_PROVIDERS)[number];
+export const zMailOAuthProvider = z.enum(MAIL_OAUTH_PROVIDERS);
+
+export const zMailProviderStatusView = z.strictObject({
+  gmailConfigured: z.boolean(),
+  outlookConfigured: z.boolean(),
+  imapSmtpEnabled: z.boolean(),
+  sandboxAvailable: z.boolean(),
+});
+export type MailProviderStatusView = z.infer<typeof zMailProviderStatusView>;
+
+export const zMailConnectSandboxInput = z.strictObject({
+  scope: zMailMailboxScope.default('private'),
+  emailAddress: z.string().trim().email().max(254),
+  displayName: z.string().trim().min(1).max(200),
+  signatureMarkdown: z.string().max(4000).optional(),
+  autoAiTriageEnabled: z.boolean().optional(),
+  seedDemoThread: z.boolean().default(true),
+});
+export type MailConnectSandboxInput = z.infer<typeof zMailConnectSandboxInput>;
+
+export const zMailConnectImapInput = z.strictObject({
+  scope: zMailMailboxScope.default('private'),
+  emailAddress: z.string().trim().email().max(254),
+  displayName: z.string().trim().min(1).max(200),
+  imapHost: z.string().trim().min(1).max(255),
+  imapPort: z.literal(993).default(993),
+  smtpHost: z.string().trim().min(1).max(255),
+  smtpPort: z.union([z.literal(465), z.literal(587)]).default(587),
+  username: z.string().trim().min(1).max(254),
+  password: z.string().min(1).max(1024),
+  signatureMarkdown: z.string().max(4000).optional(),
+  autoAiTriageEnabled: z.boolean().optional(),
+});
+export type MailConnectImapInput = z.infer<typeof zMailConnectImapInput>;
+
+export const zMailStartOAuthInput = z.strictObject({
+  provider: zMailOAuthProvider,
+  scope: zMailMailboxScope.default('private'),
+});
+export type MailStartOAuthInput = z.infer<typeof zMailStartOAuthInput>;
+
+export const zMailStartOAuthResult = z.strictObject({
+  authorizeUrl: z.string(),
+  state: z.string(),
+});
+export type MailStartOAuthResult = z.infer<typeof zMailStartOAuthResult>;
+
+export const zMailFinishOAuthInput = z.strictObject({
+  provider: zMailOAuthProvider,
+  scope: zMailMailboxScope.default('private'),
+  state: z.string().min(16).max(512),
+  code: z.string().min(1).max(4096),
+});
+export type MailFinishOAuthInput = z.infer<typeof zMailFinishOAuthInput>;
+
+export const MAIL_RPC_ATTACHMENT_MAX_BYTES = 700 * 1024;
+
+export const zMailDraftAttachInput = z.strictObject({
+  mailboxId: zId,
+  messageId: zId,
+  filename: z.string().trim().min(1).max(512),
+  contentType: z.string().trim().min(1).max(255),
+  sizeBytes: z.number().int().min(1).max(25 * 1024 * 1024),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  expectedDraftVersion: z.number().int().min(1).optional(),
+});
+export type MailDraftAttachInput = z.infer<typeof zMailDraftAttachInput>;
+
+export const zMailDraftAttachResult = z.strictObject({
+  attachment: zMailAttachmentView,
+  draftVersion: z.number().int().min(1),
+  draftContentHash: z.string().regex(SHA256_RE),
+});
+export type MailDraftAttachResult = z.infer<typeof zMailDraftAttachResult>;
+
+export const zMailAttachmentUploadInput = z.strictObject({
+  mailboxId: zId,
+  messageId: zId,
+  filename: z.string().trim().min(1).max(512),
+  contentType: z.string().trim().min(1).max(255),
+  contentBase64: z.string().min(1).max(1_000_000).regex(BASE64_RE),
+  expectedDraftVersion: z.number().int().min(1).optional(),
+});
+export type MailAttachmentUploadInput = z.infer<typeof zMailAttachmentUploadInput>;
+
+export const zMailAttachmentListInput = z.strictObject({
+  mailboxId: zId,
+  search: z.string().trim().max(200).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type MailAttachmentListInput = z.infer<typeof zMailAttachmentListInput>;
+
+export const zMailAttachmentFinderItem = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  messageId: zId,
+  threadId: zId,
+  threadSubject: z.string(),
+  fromAddress: z.string(),
+  fromName: z.string().nullable(),
+  sentAt: z.iso.datetime().nullable(),
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: z.string().regex(SHA256_RE),
+  invoiceCandidate: z.boolean(),
+  financeFileId: zId.nullable(),
+  createdAt: z.iso.datetime(),
+});
+export type MailAttachmentFinderItem = z.infer<typeof zMailAttachmentFinderItem>;
+
+export const zMailAttachmentGetInput = z.strictObject({
+  attachmentId: zId,
+});
+export type MailAttachmentGetInput = z.infer<typeof zMailAttachmentGetInput>;
+
+export const zMailAttachmentDownloadResult = z.strictObject({
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  contentBase64: z.string(),
+});
+export type MailAttachmentDownloadResult = z.infer<typeof zMailAttachmentDownloadResult>;

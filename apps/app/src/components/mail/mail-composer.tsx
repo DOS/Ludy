@@ -4,7 +4,7 @@
 // - Subject, body editor (@ludy/ui Textarea), attachment strip, Markdown signature selector (@ludy/ui NativeSelect)
 // - 409 DRAFT_CONFLICT reload/overwrite banner
 // - Explicit human "Gửi email" CTA (never auto-sends; tainted drafts always carry a visible warning)
-import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -39,6 +39,7 @@ export interface MailComposerProps {
   attachmentSlot?: ReactNode | undefined;
   onSend: (payload: MailComposerSendPayload) => void;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
+  onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
@@ -153,6 +154,7 @@ export function MailComposer({
   attachmentSlot,
   onSend,
   onSaveDraft,
+  onDraftChange,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
@@ -189,6 +191,16 @@ export function MailComposer({
 
   const totalRecipients = toList.length + ccList.length + bccList.length;
   const activeSignature = signatures.find((sig) => sig.id === signatureId) ?? null;
+  const lastNotifiedFieldsRef = useRef<string>(
+    JSON.stringify([
+      initialDraft.to,
+      initialDraft.cc,
+      initialDraft.bcc,
+      initialDraft.subject,
+      initialDraft.bodyText,
+      initialDraft.signatureId ?? '',
+    ]),
+  );
 
   const currentDraftState = (): MailComposerDraft => ({
     draftId: initialDraft.draftId ?? null,
@@ -205,7 +217,31 @@ export function MailComposer({
     draftContentHash: initialDraft.draftContentHash,
     visibility: initialDraft.visibility,
     tainted: initialDraft.tainted,
+    resetNonce: initialDraft.resetNonce,
   });
+
+  useEffect(() => {
+    const serialized = JSON.stringify([toList, ccList, bccList, subject, bodyText, signatureId]);
+    if (serialized === lastNotifiedFieldsRef.current) return;
+    lastNotifiedFieldsRef.current = serialized;
+    onDraftChange?.({
+      draftId: initialDraft.draftId ?? null,
+      mode: initialDraft.mode,
+      replyToMessageId: initialDraft.replyToMessageId ?? null,
+      to: toList,
+      cc: ccList,
+      bcc: bccList,
+      subject,
+      bodyText,
+      attachments,
+      signatureId: signatureId || null,
+      draftVersion: initialDraft.draftVersion,
+      draftContentHash: initialDraft.draftContentHash,
+      visibility: initialDraft.visibility,
+      tainted: initialDraft.tainted,
+      resetNonce: initialDraft.resetNonce,
+    });
+  }, [toList, ccList, bccList, subject, bodyText, signatureId]);
 
   const commitRecipientField = (
     field: RecipientFieldKey,

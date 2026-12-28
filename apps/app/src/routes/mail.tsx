@@ -1,0 +1,1060 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Live /$slug/mail 3-pane business webmail route (#13558, Refs #13355, docs/plan/ludy-mail.md Sections 3-7).
+// Connects MailWorkspace to live orpc.mail.* procedures, /api/mail/message-preview HMAC iframe tickets,
+// mailbox connect/settings/shared-member dialogs, attachment finder/upload/download, 409 DRAFT_CONFLICT recovery,
+// and explicit human R2 Gửi confirmation. 100% functional with AI off; strict Vy-only boundary (DESIGN.md 1.1).
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useTranslations } from 'use-intl';
+import {
+  MAIL_RPC_ATTACHMENT_MAX_BYTES,
+  type MailAttachmentFinderItem,
+  type MailMailboxView,
+  type MailThreadCursor,
+  type MailThreadSummaryView as ContractMailThreadSummaryView,
+} from '@ludy/kernel-contract';
+import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@ludy/ui/components/dialog';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { MailAttachmentsPanel } from '../components/mail/mail-attachments-panel.tsx';
+import {
+  appendSignatureToBody,
+  buildMailboxSignatures,
+  extractDraftConflict,
+  mapFolderToUi,
+  mapMailboxToUi,
+  mapServerDraftToComposer,
+  mapThreadDetailToUi,
+  mapThreadSummaryToUi,
+} from '../components/mail/mail-mappers.ts';
+import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
+import { isSafePreviewUrl, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
+import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
+import type {
+  MailAttachmentView,
+  MailComposerDraft,
+  MailComposerSendPayload,
+  MailDraftConflict,
+  MailSyncStatus,
+} from '../components/mail/types.ts';
+import { ScreenTitle, Spinner } from '../components/ui.tsx';
+import { brandVars } from '../i18n/brand.ts';
+import { client, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
+import { getConfig } from '../lib/auth.ts';
+
+const MAIL_NAV_PATH = '/$slug/mail' as const;
+const AUTOSAVE_DEBOUNCE_MS = 1500;
+const SEARCH_DEBOUNCE_MS = 250;
+
+export interface MailRouteSearch {
+  mailbox?: string | undefined;
+  folder?: string | undefined;
+  thread?: string | undefined;
+  view?: 'attachments' | undefined;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function triggerBase64Download(filename: string, contentType: string, contentBase64: string): void {
+  const binary = atob(contentBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: contentType || 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = sanitizeAttachmentFilename(filename);
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function MailPage() {
+  const { slug } = useParams({ strict: false }) as { slug: string };
+  const search = useSearch({ strict: false }) as MailRouteSearch;
+  const navigate = useNavigate();
+  const t = useTranslations('ludyMail');
+  const { pinnedPaths, togglePin } = useAppRailPinControl();
+  const isPinned = pinnedPaths.has(MAIL_NAV_PATH);
+  const aiEnabled = getConfig().aiEnabled === true;
+
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [attachmentSearch, setAttachmentSearch] = useState('');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
+  const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
+  const [cursorOverride, setCursorOverride] = useState<MailThreadCursor | null | undefined>(undefined);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
+  const [remoteImagesMap, setRemoteImagesMap] = useState<Record<string, boolean>>({});
+  const [composerDraft, setComposerDraft] = useState<MailComposerDraft | null>(null);
+  const [composerConflict, setComposerConflict] = useState<MailDraftConflict | null>(null);
+  const [pendingSend, setPendingSend] = useState<MailComposerSendPayload | null>(null);
+  const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const latestDraftRef = useRef<MailComposerDraft | null>(null);
+  const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestedPreviewExpiryRef = useRef<Map<string, number>>(new Map());
+  const autoMarkedReadRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  const meQuery = useQuery(orpc.me.get.queryOptions());
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    staleTime: 60_000,
+  });
+
+  const activeOrg = meQuery.data?.orgs.find((o) => o.slug === slug);
+  const orgRole = orgQuery.data?.role ?? activeOrg?.role ?? 'member';
+  const canManageShared = orgRole === 'owner' || orgRole === 'admin';
+  const canConnect = orgRole !== 'viewer';
+
+  const providerStatusQuery = useQuery({
+    ...orpc.mail.providerStatus.queryOptions({ input: {} }),
+    staleTime: 60_000,
+  });
+
+  const mailboxesQuery = useQuery({
+    ...orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }),
+    staleTime: 10_000,
+    refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 15_000,
+  });
+
+  const rawMailboxes: MailMailboxView[] = mailboxesQuery.data ?? [];
+  const activeMailbox =
+    (search.mailbox ? rawMailboxes.find((m) => m.id === search.mailbox) : undefined) ??
+    rawMailboxes[0] ??
+    null;
+  const activeMailboxId = activeMailbox?.id ?? null;
+
+  const foldersQuery = useQuery({
+    ...orpc.mail.folderList.queryOptions({
+      input: { mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: Boolean(activeMailboxId),
+    staleTime: 10_000,
+    refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 15_000,
+  });
+
+  const rawFolders = foldersQuery.data ?? [];
+  const uiFolders = useMemo(() => rawFolders.map(mapFolderToUi), [rawFolders]);
+
+  const activeFolder = useMemo(() => {
+    if (rawFolders.length === 0) return null;
+    if (search.folder) {
+      const byId = rawFolders.find((f) => f.id === search.folder);
+      if (byId) return byId;
+      const byKind = rawFolders.find((f) => f.kind === search.folder);
+      if (byKind) return byKind;
+    }
+    return rawFolders.find((f) => f.kind === 'inbox') ?? rawFolders[0] ?? null;
+  }, [rawFolders, search.folder]);
+
+  const activeFolderId = activeFolder?.id ?? null;
+  const attachmentsViewActive = search.view === 'attachments';
+
+  // Reset pagination when mailbox, folder, or server search changes.
+  useEffect(() => {
+    setExtraThreads([]);
+    setCursorOverride(undefined);
+  }, [activeMailboxId, activeFolderId, debouncedSearch]);
+
+  const threadListInput = useMemo(
+    () => ({
+      ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
+      ...(activeFolderId ? { folderId: activeFolderId } : {}),
+      ...(debouncedSearch ? { search: debouncedSearch } : {}),
+      limit: 30,
+    }),
+    [activeFolderId, activeMailboxId, debouncedSearch],
+  );
+
+  const threadsQuery = useQuery({
+    ...orpc.mail.threadList.queryOptions({ input: threadListInput }),
+    enabled: Boolean(activeMailboxId),
+    staleTime: 5_000,
+    refetchInterval: syncBanner?.state === 'syncing' ? 2_000 : 10_000,
+  });
+
+  const mergedContractThreads = useMemo(() => {
+    const base = threadsQuery.data?.items ?? [];
+    if (extraThreads.length === 0) return base;
+    const seen = new Set(base.map((item) => item.id));
+    const combined = [...base];
+    for (const item of extraThreads) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        combined.push(item);
+      }
+    }
+    return combined;
+  }, [extraThreads, threadsQuery.data?.items]);
+
+  const uiThreads = useMemo(
+    () => mergedContractThreads.map(mapThreadSummaryToUi),
+    [mergedContractThreads],
+  );
+
+  const nextCursor = cursorOverride !== undefined ? cursorOverride : (threadsQuery.data?.nextCursor ?? null);
+
+  const activeThreadId = useMemo(() => {
+    if (attachmentsViewActive) return null;
+    if (search.thread && mergedContractThreads.some((item) => item.id === search.thread)) {
+      return search.thread;
+    }
+    if (search.thread) return search.thread;
+    return mergedContractThreads[0]?.id ?? null;
+  }, [attachmentsViewActive, mergedContractThreads, search.thread]);
+
+  const threadDetailQuery = useQuery({
+    ...orpc.mail.threadGet.queryOptions({
+      input: { threadId: activeThreadId ?? '00000000-0000-0000-0000-000000000000' },
+    }),
+    enabled: Boolean(activeThreadId) && !attachmentsViewActive,
+    staleTime: 5_000,
+    refetchInterval: 10_000,
+  });
+
+  const attachmentsQuery = useQuery({
+    ...orpc.mail.attachmentList.queryOptions({
+      input: {
+        mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000',
+        ...(attachmentSearch.trim() ? { search: attachmentSearch.trim() } : {}),
+        limit: 50,
+      },
+    }),
+    enabled: Boolean(activeMailboxId) && attachmentsViewActive,
+    staleTime: 15_000,
+  });
+
+  const inboxUnreadByMailbox = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const folder of rawFolders) {
+      if (folder.kind === 'inbox') {
+        map.set(folder.mailboxId, folder.unreadCount);
+      }
+    }
+    return map;
+  }, [rawFolders]);
+
+  const uiMailboxes = useMemo(
+    () => rawMailboxes.map((mb) => mapMailboxToUi(mb, inboxUnreadByMailbox.get(mb.id) ?? 0)),
+    [inboxUnreadByMailbox, rawMailboxes],
+  );
+
+  const signatures = useMemo(() => buildMailboxSignatures(activeMailbox), [activeMailbox]);
+
+  // Mint short-lived HMAC /api/mail/message-preview tickets for HTML messages in the open thread
+  // and refresh automatically within 30s of ticket expiry.
+  const mintPreviewTicket = useCallback(async (messageId: string, allowRemoteImages: boolean) => {
+    const key = `${messageId}:${allowRemoteImages ? '1' : '0'}`;
+    const now = Date.now();
+    const existingExpiry = requestedPreviewExpiryRef.current.get(key);
+    if (existingExpiry !== undefined && existingExpiry - 30_000 > now) return;
+    requestedPreviewExpiryRef.current.set(key, now + 30_000);
+    try {
+      const res = await client.mail.messagePreviewTicket({ messageId, allowRemoteImages });
+      if (isSafePreviewUrl(res.previewUrl) && isTrustedMailPreviewUrl(res.previewUrl)) {
+        const parsedExpiry = Date.parse(res.expiresAt);
+        requestedPreviewExpiryRef.current.set(
+          key,
+          Number.isFinite(parsedExpiry) ? parsedExpiry : Date.now() + 240_000,
+        );
+        setPreviewUrls((prev) => ({ ...prev, [key]: res.previewUrl }));
+      } else {
+        requestedPreviewExpiryRef.current.delete(key);
+      }
+    } catch {
+      requestedPreviewExpiryRef.current.delete(key);
+    }
+  }, []);
+
+  useEffect(() => {
+    const messages = threadDetailQuery.data?.messages ?? [];
+    for (const msg of messages) {
+      if (!msg.hasSanitizedHtml) continue;
+      void mintPreviewTicket(msg.id, false);
+      if (remoteImagesMap[msg.id]) {
+        void mintPreviewTicket(msg.id, true);
+      }
+    }
+  }, [mintPreviewTicket, remoteImagesMap, threadDetailQuery.data?.messages]);
+
+  const activeThreadDetail = useMemo(() => {
+    if (!threadDetailQuery.data) return null;
+    return mapThreadDetailToUi(threadDetailQuery.data, previewUrls);
+  }, [previewUrls, threadDetailQuery.data]);
+
+  const updateSearch = useCallback(
+    (patch: Partial<MailRouteSearch>) => {
+      const nextMailbox = 'mailbox' in patch ? patch.mailbox : (activeMailboxId ?? undefined);
+      const nextFolder = 'folder' in patch ? patch.folder : search.folder;
+      const nextThread = 'thread' in patch ? patch.thread : search.thread;
+      const nextView = 'view' in patch ? patch.view : search.view;
+      void navigate({
+        to: '/$slug/mail',
+        params: { slug },
+        search: {
+          ...(nextMailbox ? { mailbox: nextMailbox } : {}),
+          ...(nextFolder ? { folder: nextFolder } : {}),
+          ...(nextThread ? { thread: nextThread } : {}),
+          ...(nextView ? { view: nextView } : {}),
+        },
+        replace: true,
+      });
+    },
+    [activeMailboxId, navigate, search.folder, search.thread, search.view, slug],
+  );
+
+  const invalidateMailQueries = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.folderList.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
+  }, []);
+
+  // Mutations
+  const syncNowMutation = useMutation({
+    mutationFn: (mailboxId: string) => client.mail.mailboxSyncNow({ mailboxId }),
+    onMutate: () => {
+      setSyncBanner({ state: 'syncing', message: t('syncing') });
+    },
+    onSuccess: () => {
+      setSyncBanner({ state: 'synced', message: t('syncQueued'), updatedAt: new Date().toISOString() });
+      setTimeout(() => invalidateMailQueries(), 1200);
+    },
+    onError: (err) => {
+      setSyncBanner({ state: 'error', message: errorMessage(err) || t('syncError') });
+    },
+  });
+
+  const quickSandboxMutation = useMutation({
+    mutationFn: () =>
+      client.mail.mailboxConnectSandbox({
+        scope: 'private',
+        emailAddress: meQuery.data?.email || 'demo@sandbox.ludy.local',
+        displayName: meQuery.data?.displayName || 'Hộp thư mẫu',
+        seedDemoThread: true,
+      }),
+    onSuccess: (mailbox) => {
+      setActionError(null);
+      setSyncBanner({ state: 'syncing', message: t('syncing') });
+      void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
+      updateSearch({ mailbox: mailbox.id, folder: undefined, thread: undefined, view: undefined });
+      setTimeout(() => invalidateMailQueries(), 1200);
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const toggleStarMutation = useMutation({
+    mutationFn: ({ threadId, flagged }: { threadId: string; flagged: boolean }) =>
+      client.mail.threadSetFlagged({ threadId, flagged }),
+    onSuccess: () => invalidateMailQueries(),
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const markReadMutation = useMutation({
+    mutationFn: async (threadIds: string[]) => {
+      await Promise.all(threadIds.map((threadId) => client.mail.threadMarkRead({ threadId, read: true })));
+    },
+    onSuccess: () => invalidateMailQueries(),
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const moveThreadsMutation = useMutation({
+    mutationFn: async ({ threadIds, targetFolderKind }: { threadIds: string[]; targetFolderKind: 'archive' | 'trash' }) => {
+      await Promise.all(threadIds.map((threadId) => client.mail.threadMove({ threadId, targetFolderKind })));
+    },
+    onSuccess: () => invalidateMailQueries(),
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const resendAmbiguousMutation = useMutation({
+    mutationFn: ({ messageId, expectedSendAttempt }: { messageId: string; expectedSendAttempt: number }) =>
+      client.mail.messageResendAmbiguous({ messageId, expectedSendAttempt }),
+    onSuccess: () => {
+      setSyncBanner({ state: 'synced', message: t('resendAmbiguousSuccess') });
+      invalidateMailQueries();
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  // Auto-mark unread thread as read when opened by a writer/sender/manager.
+  useEffect(() => {
+    const thread = threadDetailQuery.data?.thread;
+    if (!thread || thread.unreadCount === 0) return;
+    if (!activeMailbox || activeMailbox.callerRole === 'viewer') return;
+    if (autoMarkedReadRef.current.has(thread.id)) return;
+    autoMarkedReadRef.current.add(thread.id);
+    void client.mail
+      .threadMarkRead({ threadId: thread.id, read: true })
+      .then(() => invalidateMailQueries())
+      .catch(() => {
+        autoMarkedReadRef.current.delete(thread.id);
+      });
+  }, [activeMailbox, invalidateMailQueries, threadDetailQuery.data?.thread]);
+
+  // Save draft helper (used for manual save, debounced auto-save, overwrite, and pre-send freeze).
+  const saveDraftMutation = useMutation({
+    mutationFn: async ({
+      draft,
+      ignoreExpectedVersion = false,
+      applySignature = false,
+    }: {
+      draft: MailComposerDraft;
+      ignoreExpectedVersion?: boolean;
+      applySignature?: boolean;
+    }) => {
+      if (!activeMailboxId) throw new Error('No active mailbox');
+      const finalBody = applySignature
+        ? appendSignatureToBody(draft.bodyText, draft.signatureId, signatures)
+        : draft.bodyText;
+      const messages = threadDetailQuery.data?.messages ?? [];
+      const targetMsg =
+        (draft.replyToMessageId
+          ? messages.find((m) => m.id === draft.replyToMessageId)
+          : undefined) ?? messages[messages.length - 1];
+      const inReplyTo =
+        draft.mode !== 'new' ? (targetMsg?.rfcMessageId ?? undefined) : undefined;
+      const referencesIds =
+        draft.mode !== 'new' && targetMsg?.rfcMessageId
+          ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+          : undefined;
+
+      const attachmentsPayload = draft.attachments
+        .filter((a): a is typeof a & { sha256: string; storageKey: string } => Boolean(a.sha256 && a.storageKey))
+        .map((a) => ({
+          filename: a.filename,
+          contentType: a.contentType,
+          sizeBytes: a.sizeBytes,
+          sha256: a.sha256,
+          storageKey: a.storageKey,
+          isInline: false,
+          contentId: null,
+        }));
+
+      return client.mail.draftSave({
+        mailboxId: activeMailboxId,
+        ...(draft.draftId ? { messageId: draft.draftId } : {}),
+        ...(draft.mode !== 'new' && activeThreadId ? { threadId: activeThreadId } : {}),
+        toAddresses: draft.to.map((email) => ({ email })),
+        ccAddresses: draft.cc.map((email) => ({ email })),
+        bccAddresses: draft.bcc.map((email) => ({ email })),
+        subject: draft.subject,
+        bodyText: finalBody,
+        ...(inReplyTo ? { inReplyTo } : {}),
+        ...(referencesIds ? { referencesIds } : {}),
+        draftVisibility: draft.visibility,
+        ...(!ignoreExpectedVersion && draft.draftId ? { expectedDraftVersion: draft.draftVersion } : {}),
+        ...(draft.draftId || attachmentsPayload.length > 0 ? { attachments: attachmentsPayload } : {}),
+      });
+    },
+    onSuccess: (res, vars) => {
+      setComposerConflict(null);
+      setActionError(null);
+      setComposerDraft((prev) => {
+        if (!prev) return prev;
+        const current = latestDraftRef.current ?? prev;
+        const next: MailComposerDraft = {
+          ...prev,
+          ...current,
+          draftId: res.message.id,
+          draftVersion: res.draftVersion,
+          draftContentHash: res.draftContentHash,
+          visibility: res.draftVisibility,
+        };
+        latestDraftRef.current = next;
+        return next;
+      });
+      if (vars.ignoreExpectedVersion) {
+        setSyncBanner({ state: 'synced', message: t('draftConflictOverwritten') });
+      } else {
+        setSyncBanner({ state: 'synced', message: t('draftSavedAnnouncement') });
+      }
+      invalidateMailQueries();
+    },
+    onError: (err) => {
+      const msg = errorMessage(err);
+      const conflict = extractDraftConflict(err, msg);
+      if (conflict) {
+        setComposerConflict(conflict);
+      } else {
+        setActionError(msg);
+      }
+    },
+  });
+
+  const sendMessageMutation = useMutation({
+    mutationFn: async (payload: MailComposerSendPayload) => {
+      if (!activeMailboxId) throw new Error('No active mailbox');
+      const draftToSave: MailComposerDraft = {
+        draftId: payload.draftId ?? null,
+        mode: payload.mode,
+        replyToMessageId: payload.replyToMessageId ?? null,
+        to: payload.to,
+        cc: payload.cc,
+        bcc: payload.bcc,
+        subject: payload.subject,
+        bodyText: payload.bodyText,
+        attachments: payload.attachments,
+        signatureId: payload.signatureId,
+        draftVersion: payload.expectedDraftVersion,
+        draftContentHash: payload.expectedContentHash,
+        visibility: composerDraft?.visibility ?? 'author_only',
+      };
+      const saved = await saveDraftMutation.mutateAsync({
+        draft: draftToSave,
+        ignoreExpectedVersion: false,
+        applySignature: true,
+      });
+      return client.mail.messageSend({
+        messageId: saved.message.id,
+        expectedDraftVersion: saved.draftVersion,
+        expectedContentHash: saved.draftContentHash,
+      });
+    },
+    onSuccess: () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      setPendingSend(null);
+      setComposerDraft(null);
+      latestDraftRef.current = null;
+      setComposerConflict(null);
+      setActionError(null);
+      setSyncBanner({ state: 'synced', message: t('sendQueuedAnnouncement') });
+      invalidateMailQueries();
+      setTimeout(() => invalidateMailQueries(), 1200);
+    },
+    onError: (err) => {
+      setPendingSend(null);
+      const msg = errorMessage(err);
+      const conflict = extractDraftConflict(err, msg);
+      if (conflict) {
+        setComposerConflict(conflict);
+      } else {
+        setActionError(msg || t('sendFailedAnnouncement'));
+      }
+    },
+  });
+
+  const handleComposerFieldChange = useCallback(
+    (nextDraft: MailComposerDraft) => {
+      latestDraftRef.current = nextDraft;
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+      if (composerConflict || saveDraftMutation.isPending || sendMessageMutation.isPending) return;
+      const hasContent =
+        nextDraft.to.length > 0 ||
+        nextDraft.cc.length > 0 ||
+        nextDraft.bcc.length > 0 ||
+        nextDraft.subject.trim().length > 0 ||
+        nextDraft.bodyText.trim().length > 0;
+      if (!hasContent) return;
+      autosaveTimerRef.current = setTimeout(() => {
+        const snapshot = latestDraftRef.current;
+        if (!snapshot || composerConflict) return;
+        saveDraftMutation.mutate({ draft: snapshot });
+      }, AUTOSAVE_DEBOUNCE_MS);
+    },
+    [composerConflict, saveDraftMutation, sendMessageMutation.isPending],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    };
+  }, []);
+
+  const handleReloadDraft = useCallback(async () => {
+    if (!composerDraft?.draftId || !activeThreadId) {
+      setComposerConflict(null);
+      return;
+    }
+    try {
+      const fresh = await client.mail.threadGet({ threadId: activeThreadId });
+      const serverDraft = fresh.messages.find((m) => m.id === composerDraft.draftId && m.status === 'draft');
+      if (serverDraft) {
+        const next = mapServerDraftToComposer(
+          serverDraft,
+          composerDraft.mode,
+          composerDraft.signatureId,
+          (composerDraft.resetNonce ?? 0) + 1,
+        );
+        setComposerDraft(next);
+        latestDraftRef.current = next;
+      }
+      setComposerConflict(null);
+      setSyncBanner({ state: 'synced', message: t('draftConflictReloaded') });
+      invalidateMailQueries();
+    } catch (err) {
+      setActionError(errorMessage(err));
+    }
+  }, [activeThreadId, composerDraft, invalidateMailQueries, t]);
+
+  const handleFileInputChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file || !activeMailboxId) return;
+      if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
+        setActionError(t('attachmentsUploadTooLarge'));
+        return;
+      }
+      const currentDraft = latestDraftRef.current ?? composerDraft;
+      if (!currentDraft) return;
+      try {
+        let messageId = currentDraft.draftId;
+        let draftVersion = currentDraft.draftVersion;
+        if (!messageId) {
+          const saved = await saveDraftMutation.mutateAsync({ draft: currentDraft });
+          messageId = saved.message.id;
+          draftVersion = saved.draftVersion;
+        }
+        const buffer = await file.arrayBuffer();
+        const contentBase64 = arrayBufferToBase64(buffer);
+        const uploaded = await client.mail.attachmentUpload({
+          mailboxId: activeMailboxId,
+          messageId,
+          filename: file.name,
+          contentType: file.type || 'application/octet-stream',
+          contentBase64,
+          expectedDraftVersion: draftVersion,
+        });
+        setComposerConflict(null);
+        setComposerDraft((prev) => {
+          if (!prev) return prev;
+          const current = latestDraftRef.current ?? prev;
+          const next: MailComposerDraft = {
+            ...prev,
+            ...current,
+            draftId: messageId,
+            draftVersion: uploaded.draftVersion,
+            draftContentHash: uploaded.draftContentHash,
+            attachments: [
+              ...current.attachments,
+              {
+                id: uploaded.attachment.id,
+                filename: uploaded.attachment.filename,
+                sizeBytes: uploaded.attachment.sizeBytes,
+                contentType: uploaded.attachment.contentType,
+                sha256: uploaded.attachment.sha256,
+                storageKey: uploaded.attachment.storageKey,
+              },
+            ],
+          };
+          latestDraftRef.current = next;
+          return next;
+        });
+        setSyncBanner({
+          state: 'synced',
+          message: t('attachmentsUploaded', { filename: sanitizeAttachmentFilename(file.name) }),
+        });
+      } catch (err) {
+        const msg = errorMessage(err);
+        const conflict = extractDraftConflict(err, msg);
+        if (conflict) {
+          setComposerConflict(conflict);
+        } else {
+          setActionError(msg || t('attachmentsUploadError'));
+        }
+      }
+    },
+    [activeMailboxId, composerDraft, saveDraftMutation, t],
+  );
+
+  const handleDownloadAttachment = useCallback(
+    async (attachment: Pick<MailAttachmentView, 'id' | 'filename'> | MailAttachmentFinderItem) => {
+      setDownloadingAttachmentId(attachment.id);
+      setActionError(null);
+      try {
+        const res = await client.mail.attachmentDownload({ attachmentId: attachment.id });
+        triggerBase64Download(res.filename, res.contentType, res.contentBase64);
+        setSyncBanner({
+          state: 'synced',
+          message: t('attachmentsDownloaded', { filename: sanitizeAttachmentFilename(res.filename) }),
+        });
+      } catch (err) {
+        setActionError(errorMessage(err) || t('attachmentsDownloadError'));
+      } finally {
+        setDownloadingAttachmentId(null);
+      }
+    },
+    [t],
+  );
+
+  const handleLoadMoreThreads = useCallback(async () => {
+    if (!nextCursor || loadingMore || !activeMailboxId) return;
+    setLoadingMore(true);
+    try {
+      const page = await client.mail.threadList({
+        ...threadListInput,
+        cursor: nextCursor,
+      });
+      setExtraThreads((prev) => [...prev, ...page.items]);
+      setCursorOverride(page.nextCursor);
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [activeMailboxId, loadingMore, nextCursor, threadListInput]);
+
+  const openSettings = (tab: MailSettingsTab) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
+  if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
+    return (
+      <div className="flex h-[calc(100dvh-var(--shell-topbar-h))] items-center justify-center bg-background">
+        <ScreenTitle name={t('pageTitle')} />
+        <Spinner />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      data-testid="mail-route-shell"
+    >
+      <ScreenTitle name={t('pageTitle')} />
+      <input
+        ref={fileInputRef}
+        type="file"
+        aria-label={t('attachmentsNav')}
+        className="sr-only"
+        onChange={handleFileInputChange}
+        data-testid="mail-attachment-file-input"
+      />
+
+      {actionError && (
+        <Alert
+          variant="destructive"
+          className="rounded-none border-x-0 border-t-0"
+          data-testid="mail-route-error-banner"
+        >
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label={t('closeError')}
+              className="max-md:min-h-11 max-md:min-w-11"
+              onClick={() => setActionError(null)}
+            >
+              <NavIcon name="close" className="size-3.5" />
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {rawMailboxes.length === 0 ? (
+        <section
+          aria-label={t('pageTitle')}
+          data-testid="mail-empty-onboarding"
+          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+        >
+          <Card className="w-full max-w-lg space-y-5 p-6">
+            <div className="space-y-2">
+              <div className="inline-flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <NavIcon name="mail" className="size-5" />
+              </div>
+              <h1 className="text-xl font-semibold text-foreground">{t('emptyTitle', brandVars())}</h1>
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {t('emptyDescription', brandVars())}
+              </p>
+            </div>
+
+            {!canConnect ? (
+              <p className="text-sm text-muted-foreground">{t('emptyViewerNote')}</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  onClick={() => openSettings('connect')}
+                  data-testid="mail-empty-connect-btn"
+                  className="max-md:min-h-11"
+                >
+                  <NavIcon name="add" />
+                  <span>{t('emptyConnectCta')}</span>
+                </Button>
+                {providerStatusQuery.data?.sandboxAvailable && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    loading={quickSandboxMutation.isPending}
+                    onClick={() => quickSandboxMutation.mutate()}
+                    data-testid="mail-empty-sandbox-btn"
+                    className="max-md:min-h-11"
+                  >
+                    <span>{t('emptySandboxCta')}</span>
+                  </Button>
+                )}
+              </div>
+            )}
+
+            {togglePin && (
+              <div className="border-t border-border pt-3">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isPinned ? 'secondary' : 'ghost'}
+                  aria-pressed={isPinned}
+                  aria-label={
+                    isPinned ? t('unpinFromRailAria', brandVars()) : t('pinToRailAria', brandVars())
+                  }
+                  onClick={() => togglePin(MAIL_NAV_PATH)}
+                  data-testid="mail-empty-pin-rail-btn"
+                  className="max-md:min-h-11"
+                >
+                  <NavIcon name="mail" />
+                  <span>{isPinned ? t('unpinFromRail') : t('pinToRail')}</span>
+                </Button>
+              </div>
+            )}
+          </Card>
+        </section>
+      ) : (
+        <MailWorkspace
+          className="min-h-0 flex-1"
+          mailboxes={uiMailboxes}
+          selectedMailboxId={activeMailboxId}
+          folders={uiFolders}
+          selectedFolderId={activeFolderId}
+          threads={uiThreads}
+          selectedThreadId={activeThreadId}
+          activeThreadDetail={activeThreadDetail}
+          aiEnabled={aiEnabled}
+          syncStatus={syncBanner}
+          signatures={signatures}
+          composerDraft={composerDraft}
+          composerConflict={composerConflict}
+          composerSending={sendMessageMutation.isPending}
+          composerSaving={saveDraftMutation.isPending}
+          searchQuery={searchInput}
+          onSearchChange={setSearchInput}
+          hasMoreThreads={Boolean(nextCursor)}
+          loadingMoreThreads={loadingMore}
+          onLoadMoreThreads={() => void handleLoadMoreThreads()}
+          onSyncNow={
+            activeMailboxId ? () => syncNowMutation.mutate(activeMailboxId) : undefined
+          }
+          onConnectMailbox={canConnect ? () => openSettings('connect') : undefined}
+          onOpenSettings={() => openSettings('mailboxes')}
+          onOpenAttachments={() => updateSearch({ view: 'attachments' })}
+          attachmentsViewActive={attachmentsViewActive}
+          isPinned={isPinned}
+          onTogglePin={togglePin ? () => togglePin(MAIL_NAV_PATH) : undefined}
+          onSelectMailbox={(mailboxId) => {
+            setComposerDraft(null);
+            latestDraftRef.current = null;
+            setComposerConflict(null);
+            updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
+          }}
+          onSelectFolder={(folderId) => {
+            updateSearch({ folder: folderId, thread: undefined, view: undefined });
+          }}
+          onSelectThread={(threadId) => {
+            updateSearch({ thread: threadId, view: undefined });
+          }}
+          onToggleStar={(threadId, nextFlagged) => {
+            toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
+          }}
+          onMarkThreadsRead={(threadIds) => {
+            markReadMutation.mutate(threadIds);
+          }}
+          onArchiveThreads={(threadIds) => {
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'archive' });
+          }}
+          onTrashThreads={(threadIds) => {
+            moveThreadsMutation.mutate({ threadIds, targetFolderKind: 'trash' });
+          }}
+          onComposerDraftChange={(draft) => {
+            setComposerDraft(draft);
+            latestDraftRef.current = draft;
+            if (!draft) {
+              setComposerConflict(null);
+              if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            }
+          }}
+          onComposerFieldChange={handleComposerFieldChange}
+          onSaveDraft={(draft) => {
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            latestDraftRef.current = draft;
+            saveDraftMutation.mutate({ draft });
+          }}
+          onReloadDraft={() => void handleReloadDraft()}
+          onOverwriteDraft={(draft) => {
+            if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+            latestDraftRef.current = draft;
+            saveDraftMutation.mutate({ draft, ignoreExpectedVersion: true });
+          }}
+          onAttachFiles={() => fileInputRef.current?.click()}
+          onRemoveAttachment={(attachmentId) => {
+            const base = latestDraftRef.current ?? composerDraft;
+            if (!base) return;
+            const next: MailComposerDraft = {
+              ...base,
+              attachments: base.attachments.filter((item) => item.id !== attachmentId),
+            };
+            latestDraftRef.current = next;
+            setComposerDraft(next);
+            if (next.draftId && !composerConflict) {
+              if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+              saveDraftMutation.mutate({ draft: next });
+            }
+          }}
+          onSendEmail={(payload) => {
+            setPendingSend(payload);
+          }}
+          onResendAmbiguous={(messageId, sendAttempt) => {
+            resendAmbiguousMutation.mutate({ messageId, expectedSendAttempt: sendAttempt });
+          }}
+          onAllowRemoteImagesChange={(messageId, allow) => {
+            setRemoteImagesMap((prev) => ({ ...prev, [messageId]: allow }));
+            if (allow) {
+              void mintPreviewTicket(messageId, true);
+            }
+          }}
+          onDownloadAttachment={(att) => void handleDownloadAttachment(att)}
+          readerOverrideSlot={
+            attachmentsViewActive ? (
+              <MailAttachmentsPanel
+                items={attachmentsQuery.data ?? []}
+                loading={attachmentsQuery.isPending}
+                downloadingId={downloadingAttachmentId}
+                search={attachmentSearch}
+                onSearchChange={setAttachmentSearch}
+                onOpenThread={(threadId) => updateSearch({ thread: threadId, view: undefined })}
+                onDownload={(item) => void handleDownloadAttachment(item)}
+                onBack={() => updateSearch({ view: undefined })}
+              />
+            ) : undefined
+          }
+        />
+      )}
+
+      <MailSettingsDialog
+        open={settingsOpen}
+        initialTab={settingsTab}
+        slug={slug}
+        mailboxes={rawMailboxes}
+        providerStatus={providerStatusQuery.data ?? null}
+        orgMembers={orgQuery.data?.members ?? []}
+        canManageShared={canManageShared}
+        canConnect={canConnect}
+        defaultEmail={meQuery.data?.email ?? ''}
+        defaultDisplayName={meQuery.data?.displayName ?? ''}
+        onOpenChange={setSettingsOpen}
+        onMailboxConnected={(mailbox) => {
+          setSyncBanner({ state: 'syncing', message: t('syncing') });
+          updateSearch({ mailbox: mailbox.id, folder: undefined, thread: undefined, view: undefined });
+          setTimeout(() => invalidateMailQueries(), 1200);
+        }}
+        onMailboxDisconnected={(mailboxId) => {
+          if (activeMailboxId === mailboxId) {
+            updateSearch({ mailbox: undefined, folder: undefined, thread: undefined, view: undefined });
+          }
+          invalidateMailQueries();
+        }}
+        onStatusAnnouncement={(msg) => setSyncBanner({ state: 'synced', message: msg })}
+      />
+
+      {/* Explicit human R2 outbound email confirmation dialog */}
+      <Dialog open={Boolean(pendingSend)} onOpenChange={(open) => !open && setPendingSend(null)}>
+        <DialogContent
+          closeLabel={t('sendConfirmCancel')}
+          data-testid="mail-send-confirm-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle>{t('sendConfirmTitle')}</DialogTitle>
+            <DialogDescription>{t('sendConfirmDescription')}</DialogDescription>
+          </DialogHeader>
+          {pendingSend && (
+            <div className="space-y-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+              <div className="space-y-1">
+                <div className="font-medium text-muted-foreground">
+                  {t('sendConfirmRecipients', {
+                    count: pendingSend.to.length + pendingSend.cc.length + pendingSend.bcc.length,
+                  })}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {[...pendingSend.to, ...pendingSend.cc, ...pendingSend.bcc].map((addr, idx) => (
+                    <Badge key={`${addr}-${idx}`} variant="secondary">
+                      {addr}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className="font-medium text-muted-foreground">{t('sendConfirmSubject')}: </span>
+                <span className="text-foreground">
+                  {pendingSend.subject.trim() || t('sendConfirmNoSubject')}
+                </span>
+              </div>
+              {pendingSend.attachments.length > 0 && (
+                <div className="text-muted-foreground">
+                  {t('sendConfirmAttachments', { count: pendingSend.attachments.length })}
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={sendMessageMutation.isPending}
+              onClick={() => setPendingSend(null)}
+              data-testid="mail-send-confirm-cancel-btn"
+              className="max-md:min-h-11"
+            >
+              {t('sendConfirmCancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              loading={sendMessageMutation.isPending}
+              onClick={() => pendingSend && sendMessageMutation.mutate(pendingSend)}
+              data-testid="mail-send-confirm-btn"
+              className="max-md:min-h-11"
+            >
+              {t('sendConfirmSubmit')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

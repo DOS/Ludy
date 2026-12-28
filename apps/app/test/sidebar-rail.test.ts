@@ -174,6 +174,9 @@ describe('hasSecondaryNav (#4519)', () => {
     expect(rail.isSocialInboxPath('/acme/social/inbox')).toBe(true);
     expect(rail.isSocialInboxPath('/o/acme/social/inbox')).toBe(true);
     expect(rail.isSocialInboxPath('/acme/contacts')).toBe(false);
+    expect(rail.isMailPath('/acme/mail')).toBe(true);
+    expect(rail.isMailPath('/o/acme/mail')).toBe(true);
+    expect(rail.isMailPath('/acme/email')).toBe(false);
     expect(rail.hasSecondaryNav('crm', apps, '/acme/social/inbox')).toBe(true);
     expect(rail.hasSecondaryNav('crm', apps, '/o/acme/social/inbox')).toBe(true);
     expect(rail.hasSecondaryNav('crm', apps, '/acme/contacts')).toBe(true);
@@ -219,6 +222,8 @@ describe('resolveShellWidthMode (Navigation & Shell v2 Slice 1, #13300)', () => 
       '/acme/my-work',
       '/acme/notes',
       '/acme/meetings',
+      '/acme/mail',
+      '/o/acme/mail',
       '/acme/projects',
       '/acme/projects/p-123',
     ]) {

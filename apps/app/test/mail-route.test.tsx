@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Ludy Mail Slice 3b (#13558):
+// - Pure contract-to-UI mappers, signature appending, and 409 DRAFT_CONFLICT detection
+// - VI/EN i18n parity for ludyMail and nav.workplace mail quick pin keys
+// - AppRail pin canonical path registration for /$slug/mail
+// - MailAttachmentsPanel and MailSettingsDialog SSR + boundary checks (zero Vy-only violations, zero em dashes)
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it } from 'vitest';
+import type {
+  MailAttachmentFinderItem,
+  MailFolderView,
+  MailMailboxView,
+  MailMessageView,
+  MailThreadDetailView,
+  MailThreadSummaryView,
+} from '@ludy/kernel-contract';
+import { MailAttachmentsPanel } from '../src/components/mail/mail-attachments-panel.tsx';
+import {
+  appendSignatureToBody,
+  buildMailboxSignatures,
+  extractDraftConflict,
+  mapFolderToUi,
+  mapMailboxToUi,
+  mapServerDraftToComposer,
+  mapThreadDetailToUi,
+  mapThreadSummaryToUi,
+} from '../src/components/mail/mail-mappers.ts';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { isCanonicalPinnablePath } from '../src/lib/app-rail-pins.ts';
+import { isAllowedEmailPreviewOriginUrl } from '../src/lib/email-preview-url.ts';
+import { isFullBleedWorkspacePath, resolveShellWidthMode } from '../src/lib/project-nav-prefs.ts';
+import { isMailPath } from '../src/lib/sidebar-rail.ts';
+
+function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const messages = locale === 'vi' ? viMessages : en;
+  return renderToStaticMarkup(
+    createElement(
+      QueryClientProvider,
+      { client: qc },
+      createElement(IntlProvider, { locale, messages }, node),
+    ),
+  );
+}
+
+const SAMPLE_CONTRACT_MAILBOX: MailMailboxView = {
+  id: '11111111-1111-4111-8111-111111111111',
+  scope: 'shared',
+  ownerUserId: null,
+  provider: 'sandbox',
+  emailAddress: 'sales@company.test',
+  displayName: 'Phòng Kinh doanh',
+  signatureMarkdown: 'Trân trọng,\nPhòng Kinh doanh',
+  status: 'active',
+  lastSyncedAt: '2026-12-28T10:00:00.000Z',
+  autoAiTriageEnabled: true,
+  imapHost: null,
+  imapPort: null,
+  smtpHost: null,
+  smtpPort: null,
+  callerRole: 'org_admin',
+  createdAt: '2026-12-28T09:00:00.000Z',
+  updatedAt: '2026-12-28T10:00:00.000Z',
+};
+
+const SAMPLE_CONTRACT_FOLDER: MailFolderView = {
+  id: '22222222-2222-4222-8222-222222222222',
+  mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+  kind: 'inbox',
+  name: 'Inbox',
+  providerFolderId: 'INBOX',
+  unreadCount: 2,
+  sortOrder: 10,
+  createdAt: '2026-12-28T09:00:00.000Z',
+  updatedAt: '2026-12-28T10:00:00.000Z',
+};
+
+const SAMPLE_CONTRACT_THREAD: MailThreadSummaryView = {
+  id: '33333333-3333-4333-8333-333333333333',
+  mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+  providerThreadId: 'thr-1',
+  subject: 'Báo giá Q1',
+  snippet: 'Gửi anh báo giá và hóa đơn XML',
+  participants: [{ email: 'partner@sandbox.example', name: 'Đối tác Mẫu' }],
+  lastMessageAt: '2026-12-28T10:00:00.000Z',
+  messageCount: 1,
+  unreadCount: 1,
+  isFlagged: false,
+  isImportant: false,
+  hasAttachments: true,
+  hasInvoiceCandidate: true,
+  labels: ['Sandbox'],
+  privateDraftAuthorUserId: null,
+  createdAt: '2026-12-28T10:00:00.000Z',
+  updatedAt: '2026-12-28T10:00:00.000Z',
+};
+
+const SAMPLE_CONTRACT_MESSAGE: MailMessageView = {
+  id: '44444444-4444-4444-8444-444444444444',
+  mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+  threadId: SAMPLE_CONTRACT_THREAD.id,
+  folderId: SAMPLE_CONTRACT_FOLDER.id,
+  providerMessageId: 'msg-1',
+  rfcMessageId: '<msg-1@sandbox.example>',
+  inReplyTo: null,
+  referencesIds: [],
+  direction: 'inbound',
+  status: 'received',
+  draftAuthorUserId: null,
+  draftVisibility: 'author_only',
+  draftVersion: 1,
+  draftContentHash: null,
+  fromAddress: 'partner@sandbox.example',
+  fromName: 'Đối tác Mẫu',
+  toAddresses: [{ email: 'sales@company.test', name: 'Phòng Kinh doanh' }],
+  ccAddresses: [],
+  bccAddresses: [],
+  subject: 'Báo giá Q1',
+  bodyText: 'Nội dung mẫu.',
+  hasSanitizedHtml: true,
+  hasRemoteImages: true,
+  isRead: false,
+  sendAttempt: 0,
+  sentAt: '2026-12-28T10:00:00.000Z',
+  tainted: true,
+  errorCode: null,
+  attachments: [
+    {
+      id: '55555555-5555-4555-8555-555555555555',
+      mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+      messageId: '44444444-4444-4444-8444-444444444444',
+      filename: 'hoa-don-mau.xml',
+      contentType: 'application/xml',
+      sizeBytes: 1200,
+      sha256: 'a'.repeat(64),
+      storageKey: `mail/${SAMPLE_CONTRACT_MAILBOX.id}/${'a'.repeat(64)}`,
+      isInline: false,
+      contentId: null,
+      invoiceCandidate: true,
+      createdAt: '2026-12-28T10:00:00.000Z',
+    },
+  ],
+  createdAt: '2026-12-28T10:00:00.000Z',
+  updatedAt: '2026-12-28T10:00:00.000Z',
+};
+
+describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
+  it('registers /$slug/mail as pinnable on AppRail and full-bleed workspace', () => {
+    expect(isCanonicalPinnablePath('/$slug/mail')).toBe(true);
+    expect(isMailPath('/acme/mail')).toBe(true);
+    expect(isMailPath('/o/acme/mail')).toBe(true);
+    expect(isMailPath('/acme/email')).toBe(false);
+    expect(isFullBleedWorkspacePath('/acme/mail')).toBe(true);
+    expect(resolveShellWidthMode('/acme/mail')).toBe('full-bleed');
+  });
+
+  it('maps contract mailbox, folder, thread, and preview URLs safely (rejecting unsafe URLs)', () => {
+    const uiMailbox = mapMailboxToUi(SAMPLE_CONTRACT_MAILBOX, 2);
+    expect(uiMailbox.role).toBe('manager');
+    expect(uiMailbox.unreadCount).toBe(2);
+    expect(uiMailbox.status).toBe('active');
+    expect(mapMailboxToUi({ ...SAMPLE_CONTRACT_MAILBOX, status: 'disconnecting', callerRole: 'viewer' }).status).toBe('disconnected');
+    expect(mapMailboxToUi({ ...SAMPLE_CONTRACT_MAILBOX, callerRole: 'viewer' }).role).toBe('viewer');
+
+    const uiFolder = mapFolderToUi(SAMPLE_CONTRACT_FOLDER);
+    expect(uiFolder.kind).toBe('inbox');
+    expect(uiFolder.unreadCount).toBe(2);
+
+    const uiThread = mapThreadSummaryToUi(SAMPLE_CONTRACT_THREAD);
+    expect(uiThread.participants[0]?.address).toBe('partner@sandbox.example');
+
+    const detail: MailThreadDetailView = {
+      thread: SAMPLE_CONTRACT_THREAD,
+      messages: [SAMPLE_CONTRACT_MESSAGE],
+    };
+    const mappedSafe = mapThreadDetailToUi(detail, {
+      [`${SAMPLE_CONTRACT_MESSAGE.id}:0`]: '/api/mail/message-preview?ticket=abc',
+      [`${SAMPLE_CONTRACT_MESSAGE.id}:1`]: 'javascript:alert(1)',
+    });
+    expect(mappedSafe.messages[0]?.htmlPreviewUrl).toBe('/api/mail/message-preview?ticket=abc');
+    expect(mappedSafe.messages[0]?.htmlPreviewWithImagesUrl).toBeNull();
+
+    // Preview origin validator accepts /api/mail/message-preview when configured with allowedPathname
+    // and rejects mismatched paths or untrusted origins.
+    expect(
+      isAllowedEmailPreviewOriginUrl(
+        '/api/mail/message-preview?ticket=abc',
+        'https://app.ludy.test',
+        '',
+        '/api/mail/message-preview',
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedEmailPreviewOriginUrl(
+        '/api/email/preview?ticket=abc',
+        'https://app.ludy.test',
+        '',
+        '/api/mail/message-preview',
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedEmailPreviewOriginUrl(
+        'https://evil.example/api/mail/message-preview?ticket=abc',
+        'https://app.ludy.test',
+        '',
+        '/api/mail/message-preview',
+      ),
+    ).toBe(false);
+  });
+
+  it('detects 409 DRAFT_CONFLICT across API error shapes and maps reloaded server drafts cleanly', () => {
+    expect(extractDraftConflict({ code: 'DRAFT_CONFLICT' }, 'Xung đột')).toEqual({
+      code: 'DRAFT_CONFLICT',
+      message: 'Xung đột',
+    });
+    expect(extractDraftConflict({ status: 409 }, 'Version changed')).toEqual({
+      code: 'DRAFT_CONFLICT',
+      message: 'Version changed',
+    });
+    expect(extractDraftConflict({ data: { code: 'DRAFT_CONFLICT' } }, 'Conflict')).toEqual({
+      code: 'DRAFT_CONFLICT',
+      message: 'Conflict',
+    });
+    expect(extractDraftConflict({ data: { domainCode: 'DRAFT_CONFLICT' }, status: 409 }, 'Conflict')).toEqual({
+      code: 'DRAFT_CONFLICT',
+      message: 'Conflict',
+    });
+    expect(extractDraftConflict({ code: 'MAILBOX_INACTIVE', status: 409 }, 'Inactive')).toBeNull();
+    expect(extractDraftConflict({ code: 'VALIDATION', status: 422 }, 'Invalid')).toBeNull();
+
+    const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
+    expect(sigs).toHaveLength(1);
+    const bodyWithSig = appendSignatureToBody('Chào anh,', sigs[0]!.id, sigs);
+    expect(bodyWithSig).toContain('Trân trọng,\nPhòng Kinh doanh');
+    // Idempotent when signature already present.
+    expect(appendSignatureToBody(bodyWithSig, sigs[0]!.id, sigs)).toBe(bodyWithSig);
+
+    const draftMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      status: 'draft',
+      draftVersion: 4,
+      draftContentHash: 'b'.repeat(64),
+      draftVisibility: 'author_only',
+    };
+    const composer = mapServerDraftToComposer(draftMsg, 'reply', sigs[0]!.id, 2);
+    expect(composer.draftId).toBe(draftMsg.id);
+    expect(composer.draftVersion).toBe(4);
+    expect(composer.draftContentHash).toBe('b'.repeat(64));
+    expect(composer.resetNonce).toBe(2);
+    expect(composer.attachments).toHaveLength(1);
+  });
+
+  it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {
+    const viKeys = Object.keys(viMessages.ludyMail).sort();
+    const enKeys = Object.keys(en.ludyMail).sort();
+    expect(viKeys).toEqual(enKeys);
+    expect(viKeys.length).toBeGreaterThan(50);
+
+    expect(viMessages.nav.workplace.mailQuickPin).toBeTruthy();
+    expect(en.nav.workplace.mailQuickPin).toBeTruthy();
+    expect(viMessages.nav.mail).toBeTruthy();
+    expect(en.nav.mail).toBeTruthy();
+
+    // Brand placeholder compliance: never hardcode "Ludy" in ludyMail copy where {brand} belongs.
+    expect(viMessages.ludyMail.emptyTitle).toContain('{brand}');
+    expect(en.ludyMail.emptyTitle).toContain('{brand}');
+    expect(viMessages.ludyMail.settingsTitle).toContain('{brand}');
+    expect(en.ludyMail.settingsTitle).toContain('{brand}');
+  });
+
+  it('renders MailAttachmentsPanel cleanly in VI and EN with invoice badge and 44px mobile controls', () => {
+    const items: MailAttachmentFinderItem[] = [
+      {
+        id: 'att-1',
+        mailboxId: SAMPLE_CONTRACT_MAILBOX.id,
+        messageId: SAMPLE_CONTRACT_MESSAGE.id,
+        threadId: SAMPLE_CONTRACT_THREAD.id,
+        threadSubject: 'Báo giá Q1',
+        fromAddress: 'partner@sandbox.example',
+        fromName: 'Đối tác Mẫu',
+        sentAt: '2026-12-28T10:00:00.000Z',
+        filename: 'hoa-don-mau.xml',
+        contentType: 'application/xml',
+        sizeBytes: 1200,
+        sha256: 'a'.repeat(64),
+        invoiceCandidate: true,
+        financeFileId: null,
+        createdAt: '2026-12-28T10:00:00.000Z',
+      },
+    ];
+    const htmlVi = renderWithIntl(
+      <MailAttachmentsPanel
+        items={items}
+        search=""
+        onSearchChange={() => undefined}
+        onOpenThread={() => undefined}
+        onDownload={() => undefined}
+        onBack={() => undefined}
+      />,
+      'vi',
+    );
+    const htmlEn = renderWithIntl(
+      <MailAttachmentsPanel
+        items={items}
+        search=""
+        onSearchChange={() => undefined}
+        onOpenThread={() => undefined}
+        onDownload={() => undefined}
+        onBack={() => undefined}
+      />,
+      'en',
+    );
+    expect(htmlVi).toContain('hoa-don-mau.xml');
+    expect(htmlVi).toContain('max-md:min-h-11');
+    expect(htmlEn).toContain('Attachment finder');
+    expect(htmlEn).toContain('Download');
+  });
+
+  it('enforces SPDX, zero em dashes, zero dangerouslySetInnerHTML, and strict Vy-only boundary across new mail routes', () => {
+    const routeFiles = [
+      fileURLToPath(new URL('../src/routes/mail.tsx', import.meta.url)),
+      fileURLToPath(new URL('../src/routes/mail-oauth.tsx', import.meta.url)),
+      fileURLToPath(new URL('../src/components/mail/mail-mappers.ts', import.meta.url)),
+      fileURLToPath(new URL('../src/components/mail/mail-settings-dialog.tsx', import.meta.url)),
+      fileURLToPath(new URL('../src/components/mail/mail-attachments-panel.tsx', import.meta.url)),
+    ];
+    for (const filePath of routeFiles) {
+      const source = readFileSync(filePath, 'utf8');
+      expect(source, filePath).toContain('// SPDX-License-Identifier: AGPL-3.0-only');
+      expect(source, filePath).not.toMatch(/dangerouslySetInnerHTML/);
+      expect(source, filePath).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)\b/i);
+      expect(source, filePath).not.toMatch(/[\u2014\u2013]/);
+    }
+  });
+});

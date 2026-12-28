@@ -3,8 +3,17 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zMailAttachmentDownloadResult,
+  zMailAttachmentFinderItem,
+  zMailAttachmentGetInput,
+  zMailAttachmentListInput,
+  zMailAttachmentUploadInput,
+  zMailConnectImapInput,
+  zMailConnectSandboxInput,
+  zMailDraftAttachResult,
   zMailDraftSaveInput,
   zMailDraftSaveResult,
+  zMailFinishOAuthInput,
   zMailFolderListInput,
   zMailFolderView,
   zMailMailboxDisconnectInput,
@@ -22,6 +31,9 @@ import {
   zMailMessageResendAmbiguousInput,
   zMailMessageSendInput,
   zMailMessageSendResult,
+  zMailProviderStatusView,
+  zMailStartOAuthInput,
+  zMailStartOAuthResult,
   zMailThreadDetailView,
   zMailThreadGetInput,
   zMailThreadListInput,
@@ -35,6 +47,20 @@ import {
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 
 export const mailContract = {
+  providerStatus: oc.input(z.strictObject({})).output(zMailProviderStatusView),
+  mailboxConnectSandbox: oc
+    .input(zMailConnectSandboxInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailMailboxView),
+  mailboxConnectImap: oc
+    .input(zMailConnectImapInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailMailboxView),
+  mailboxStartOAuth: oc.input(zMailStartOAuthInput).output(zMailStartOAuthResult),
+  mailboxFinishOAuth: oc.input(zMailFinishOAuthInput).output(zMailMailboxView),
+  attachmentUpload: oc
+    .input(zMailAttachmentUploadInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailDraftAttachResult),
+  attachmentList: oc.input(zMailAttachmentListInput).output(z.array(zMailAttachmentFinderItem)),
+  attachmentDownload: oc.input(zMailAttachmentGetInput).output(zMailAttachmentDownloadResult),
   mailboxList: oc.input(zMailMailboxListInput).output(z.array(zMailMailboxView)),
   mailboxGet: oc.input(zMailMailboxGetInput).output(zMailMailboxView),
   mailboxDisconnect: oc

@@ -63,12 +63,15 @@ export interface MailThreadReaderProps {
   onSendAttachmentToFinance?: ((attachment: MailAttachmentView) => void) | undefined;
   onSendEmail?: ((payload: MailComposerSendPayload) => void) | undefined;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
+  onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
   onCloseComposer?: (() => void) | undefined;
+  onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
+  overrideContent?: ReactNode | undefined;
   className?: string | undefined;
 }
 
@@ -97,16 +100,31 @@ export function MailThreadReader({
   onSendAttachmentToFinance,
   onSendEmail,
   onSaveDraft,
+  onDraftChange,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
   onRemoveAttachment,
   onRequestAiDraft,
   onCloseComposer,
+  onResendAmbiguous,
+  overrideContent,
   className,
 }: MailThreadReaderProps) {
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [aiSummaryOpen, setAiSummaryOpen] = useState(true);
+
+  if (overrideContent) {
+    return (
+      <main
+        aria-label="Tệp đính kèm hộp thư"
+        data-testid="mail-thread-reader-pane"
+        className={cn('flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background text-foreground', className)}
+      >
+        {overrideContent}
+      </main>
+    );
+  }
 
   if (!thread) {
     if (composerDraft && onSendEmail) {
@@ -135,7 +153,7 @@ export function MailThreadReader({
             </div>
           )}
           <MailComposer
-            key={`${composerDraft.draftId ?? 'new'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}
@@ -146,6 +164,7 @@ export function MailThreadReader({
             attachmentSlot={attachmentSlot}
             onSend={onSendEmail}
             onSaveDraft={onSaveDraft}
+            onDraftChange={onDraftChange}
             onReloadDraft={onReloadDraft}
             onOverwriteDraft={onOverwriteDraft}
             onAttachFiles={onAttachFiles}
@@ -374,10 +393,25 @@ export function MailThreadReader({
                 ? 'Chưa xác nhận được trạng thái gửi email'
                 : 'Gửi email thất bại'}
             </AlertTitle>
-            <AlertDescription>
-              {msg.status === 'ambiguous'
-                ? 'Kết nối bị gián đoạn trong lúc gửi. Hệ thống không tự động gửi lại để tránh gửi trùng; hãy kiểm tra thư mục Đã gửi trước khi thao tác lại.'
-                : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}. Bạn có thể mở bản nháp và gửi lại.`}
+            <AlertDescription className="flex flex-col gap-2">
+              <span>
+                {msg.status === 'ambiguous'
+                  ? 'Kết nối bị gián đoạn trong lúc gửi. Hệ thống không tự động gửi lại để tránh gửi trùng; hãy kiểm tra thư mục Đã gửi trước khi thao tác lại.'
+                  : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}. Bạn có thể mở bản nháp và gửi lại.`}
+              </span>
+              {msg.status === 'ambiguous' && canSend && onResendAmbiguous && (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => onResendAmbiguous(msg.id, msg.sendAttempt ?? 1)}
+                    data-testid={`mail-resend-ambiguous-${msg.id}`}
+                  >
+                    Xác nhận gửi lại (R2)
+                  </Button>
+                </div>
+              )}
             </AlertDescription>
           </Alert>
         ))}
@@ -543,7 +577,7 @@ export function MailThreadReader({
 
         {composerDraft && onSendEmail && (
           <MailComposer
-            key={`${thread.id}-${composerDraft.draftId ?? 'reply'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            key={`${thread.id}-${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}
@@ -554,6 +588,7 @@ export function MailThreadReader({
             attachmentSlot={attachmentSlot}
             onSend={onSendEmail}
             onSaveDraft={onSaveDraft}
+            onDraftChange={onDraftChange}
             onReloadDraft={onReloadDraft}
             onOverwriteDraft={onOverwriteDraft}
             onAttachFiles={onAttachFiles}
