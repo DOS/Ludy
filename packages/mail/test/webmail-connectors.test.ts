@@ -1176,8 +1176,8 @@ describe('@ludy/mail webmail connectors', () => {
     expect(sanitizeRfcMessageId('<missing-domain@>')).toBeNull();
     expect(sanitizeRfcMessageId('<ok@example.com>\r\nBcc: evil@example.com')).toBeNull();
     // Wrapped length boundary: 510-char bare id wraps to 512 chars (valid); 511-char bare id would wrap to 513 (dropped).
-    const bare510 = `${'a'.repeat(500)}@ex.co.test`;
-    const bare511 = `${'a'.repeat(501)}@ex.co.test`;
+    const bare510 = `${'a'.repeat(499)}@ex.co.test`;
+    const bare511 = `${'a'.repeat(500)}@ex.co.test`;
     expect(bare510.length).toBe(510);
     expect(bare511.length).toBe(511);
     expect(sanitizeRfcMessageId(bare510)).toBe(`<${bare510}>`);
