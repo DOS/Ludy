@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Database integration tests for Ly self-learning expense categorization & costObject rules (Wave 31-2, Refs #13375).
-// Pins: pending_approval-only detection, DB approval CHECK, RBAC/human gate, cross-regime rejection (TT133/TT99/US GAAP),
+// Pins: pending_approval-only detection, cross-run conflict guard, DB approval CHECK, immutable approved targets,
+// RBAC/human gate (including no pending_approval -> disabled -> active bypass), cross-regime rejection (TT133/TT99/US GAAP),
 // deterministic preview_apply (never posting), cross-org RLS isolation, legal_entity_id scope, and ludy_kernel.org_purge cleanup.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +9,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { kernelCommands, kernelQueries } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -23,8 +24,8 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
   const dbName = `ludy_test_expense_cat_rules_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
-  let workerUrl = '';
   let pool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
   let runtime: Runtime;
 
@@ -64,17 +65,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     }
   }
 
-  async function makeUser(email: string): Promise<string> {
-    const c = new pg.Client({ connectionString: appUrl });
-    await c.connect();
-    try {
-      const { rows } = await c.query<{ id: string }>('SELECT ludy_kernel.identity_resolve($1, $2, $3) AS id', ['test', randomUUID(), email]);
-      return String(rows[0]?.id);
-    } finally {
-      await c.end();
-    }
-  }
-
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -94,24 +84,22 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       return url.toString();
     };
     appUrl = login('ludy_app', 'test-app-pw');
-    workerUrl = login('ludy_worker', 'test-worker-pw');
 
     pool = createPool({ connectionString: appUrl, max: 4 });
+    workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 1 });
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
 
-    ownerA = await makeUser('owner-a@exp-cat.test');
-    memberA = await makeUser('member-a@exp-cat.test');
-    viewerA = await makeUser('viewer-a@exp-cat.test');
-    ownerB = await makeUser('owner-b@exp-cat.test');
+    ownerA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'owner-a@exp-cat.test', name: null });
+    memberA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'member-a@exp-cat.test', name: null });
+    viewerA = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'viewer-a@exp-cat.test', name: null });
+    ownerB = await upsertIdentity(db, { issuer: 'test', subject: randomUUID(), email: 'owner-b@exp-cat.test', name: null });
 
-    const createdA = await runtime.execute<{ orgId: string }>('kernel.org.create', { name: 'Org A Rules' }, { actor: asUser(ownerA), idempotencyKey: randomUUID() });
-    orgA = createdA.orgId;
-    const createdB = await runtime.execute<{ orgId: string }>('kernel.org.create', { name: 'Org B Rules' }, { actor: asUser(ownerB), idempotencyKey: randomUUID() });
-    orgB = createdB.orgId;
+    ({ orgId: orgA } = await createOrg(runtime, asUser(ownerA), 'Org A Rules'));
+    ({ orgId: orgB } = await createOrg(runtime, asUser(ownerB), 'Org B Rules'));
 
     await admin(async (c) => {
       await c.query(
@@ -135,10 +123,11 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       vendorA = randomUUID();
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, name) VALUES ($1, $2, 'EVN HCMC')`, [orgA, vendorA]);
     });
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
+    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -146,7 +135,7 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     await root.end();
   });
 
-  it('detects repeated corrections into pending_approval only, skips conflicts, approves via human owner, and previews without posting', async () => {
+  it('detects repeated corrections into pending_approval only, blocks conflicts across runs, approves via human owner, and previews without posting', async () => {
     // Viewer cannot run detect_candidates.
     await expect(
       runtime.execute(
@@ -203,6 +192,40 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     expect(detected.skipped.some((s) => s.reason === 'conflicting_override')).toBe(true);
     const ruleId = detected.created[0]?.id as string;
 
+    // A second detection run with a conflicting account for the same matcher MUST NOT inflate evidenceCount.
+    const conflictRun = await runtime.execute<{
+      updatedPending: Array<{ id: string; evidenceCount: number }>;
+      skipped: Array<{ reason: string }>;
+    }>(
+      'finance.expense_cat_rule.detect_candidates',
+      {
+        legalEntityId: entityTT133,
+        date: '2026-12-01',
+        minOccurrences: 2,
+        samples: [
+          {
+            vendorPartyId: vendorA,
+            payee: 'EVN HCMC',
+            description: 'CK TT tien dien luc T12 2026',
+            expenseAccountCode: '6421',
+            vatRateCode: '10',
+            sourceRef: 'bill-12a',
+          },
+          {
+            vendorPartyId: vendorA,
+            payee: 'EVN HCMC',
+            description: 'CK TT tien dien luc T12 2026',
+            expenseAccountCode: '6421',
+            vatRateCode: '10',
+            sourceRef: 'bill-12b',
+          },
+        ],
+      },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(conflictRun.updatedPending).toEqual([]);
+    expect(conflictRun.skipped.some((s) => s.reason === 'conflicting_override')).toBe(true);
+
     // Unapproved pending_approval rule never matches preview_apply.
     const beforeApproval = await runtime.query<{ matchedCount: number }>(
       'finance.expense_cat_rules.preview_apply',
@@ -215,14 +238,18 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     );
     expect(beforeApproval.matchedCount).toBe(0);
 
-    // Member cannot approve; owner must approve.
+    // Member cannot approve; owner cannot bypass approve via set_enabled(false) -> set_enabled(true).
     await expect(
       runtime.execute('finance.expense_cat_rule.approve', { id: ruleId, date: '2026-12-01' }, { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() }),
     ).rejects.toThrow();
 
     await expect(
-      runtime.execute('finance.expense_cat_rule.set_enabled', { id: ruleId, enabled: true, date: '2026-12-01' }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+      runtime.execute('finance.expense_cat_rule.set_enabled', { id: ruleId, enabled: false }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
     ).rejects.toThrow(/RULE_APPROVAL_REQUIRED|chờ duyệt/);
+
+    await expect(
+      runtime.execute('finance.expense_cat_rule.set_enabled', { id: ruleId, enabled: true, date: '2026-12-01' }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+    ).rejects.toThrow(/RULE_APPROVAL_REQUIRED|chưa được phê duyệt/);
 
     const approved = await runtime.execute<{ status: string }>(
       'finance.expense_cat_rule.approve',
@@ -230,6 +257,13 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(approved.status).toBe('active');
+
+    // Approved target accounting fields are immutable at the DB grant layer.
+    await expect(
+      asApp(ownerA, orgA, (c) =>
+        c.query(`UPDATE ludy_finance.expense_categorization_rule SET expense_account_code = '6421' WHERE org_id = $1 AND id = $2`, [orgA, ruleId]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
 
     // Now preview_apply deterministically pre-fills expenseAccountCode, vatRateCode, and costObject without posting.
     const entriesBefore = await admin(async (c) => (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA])).rows[0]?.n);
@@ -274,7 +308,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
   });
 
   it('rejects cross-regime accounts across TT133, TT99, and US GAAP and blocks revenue accounts', async () => {
-    // US GAAP account refused on TT133 entity.
     await expect(
       runtime.execute(
         'finance.expense_cat_rule.create',
@@ -283,7 +316,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       ),
     ).rejects.toThrow();
 
-    // TT133 account refused on US GAAP entity.
     await expect(
       runtime.execute(
         'finance.expense_cat_rule.create',
@@ -292,7 +324,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       ),
     ).rejects.toThrow();
 
-    // Valid US GAAP account succeeds on US GAAP entity.
     const usRule = await runtime.execute<{ id: string }>(
       'finance.expense_cat_rule.create',
       { legalEntityId: entityUsGaap, keyword: 'cloud hosting', expenseAccountCode: '6200', date: '2026-12-01', approveNow: true },
@@ -300,7 +331,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     );
     expect(usRule.id).toBeTruthy();
 
-    // TT99 selling expense 6417 valid on TT99 entity, rejected on TT133 entity.
     await expect(
       runtime.execute(
         'finance.expense_cat_rule.create',
@@ -308,6 +338,7 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
         { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
       ),
     ).rejects.toThrow();
+
     const tt99Rule = await runtime.execute<{ id: string }>(
       'finance.expense_cat_rule.create',
       { legalEntityId: entityTT99, keyword: 'quang cao', expenseAccountCode: '6417', date: '2026-12-01' },
@@ -315,7 +346,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
     );
     expect(tt99Rule.id).toBeTruthy();
 
-    // Revenue account refused on expense rule.
     await expect(
       runtime.execute(
         'finance.expense_cat_rule.create',
@@ -326,7 +356,6 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
   });
 
   it('enforces DB approval CHECK, cross-org RLS isolation, and org_purge cleanup', async () => {
-    // DB CHECK refuses status='active' without approved_by and approved_at.
     await expect(
       asApp(ownerA, orgA, (c) =>
         c.query(
@@ -338,42 +367,44 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       ),
     ).rejects.toMatchObject({ code: '23514' });
 
-    // Org B cannot see Org A rules under RLS.
     const visibleToB = await asApp(ownerB, orgB, async (c) => {
       const { rows } = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.expense_categorization_rule WHERE org_id = $1', [orgA]);
       return Number(rows[0]?.n ?? '0');
     });
     expect(visibleToB).toBe(0);
 
-    // Purge includes ludy_finance.expense_categorization_rule in function definition.
-    const hasPurge = await admin(async (c) => {
-      const { rows } = await c.query<{ ok: boolean }>(
-        `SELECT pg_catalog.pg_get_functiondef('ludy_kernel.org_purge(integer)'::regprocedure) LIKE '%ludy_finance.expense_categorization_rule%' AS ok`,
-      );
-      return Boolean(rows[0]?.ok);
-    });
-    expect(hasPurge).toBe(true);
-
-    // Verify worker org_purge actually deletes rows for an offboarded org (with retention 0).
+    const dayMs = 86_400_000;
     await admin(async (c) => {
       await c.query(`INSERT INTO ludy_finance.expense_categorization_rule (org_id, keyword, regime, expense_account_code, status, created_by) VALUES ($1, 'purge me', 'tt133', '6422', 'pending_approval', $2)`, [orgB, ownerB]);
-      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding', offboarding_at = pg_catalog.now() - interval '60 days' WHERE org_id = $1`, [orgB]);
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query("UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1 AND status = 'active'", [orgB]);
+      await c.query('COMMIT');
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2","file_count":1}'::jsonb)`,
+        [orgB, new Date(Date.now() - 40 * dayMs), ownerB, randomUUID(), '0'.repeat(64), new Date(Date.now() - 31 * dayMs), randomUUID()],
+      );
     });
-    const wc = new pg.Client({ connectionString: workerUrl });
-    await wc.connect();
+
+    const purgeClient = await workerPool.connect();
     try {
-      await wc.query('BEGIN');
-      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid, $2::text)', [orgB, 'org_purge']);
-      const purged = await wc.query<{ outcome: string }>('SELECT outcome FROM ludy_kernel.org_purge(30)');
-      expect(purged.rows[0]?.outcome).toBe('purged');
-      await wc.query('COMMIT');
+      await purgeClient.query('BEGIN');
+      await purgeClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgB]);
+      const res = await purgeClient.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
+      expect(res.rows[0]?.outcome).toBe('ok');
+      expect(res.rows[0]?.counts.deleted['ludy_finance.expense_categorization_rule']).toBe(1);
+      const remaining = await purgeClient.query<{ n: string }>(
+        'SELECT COUNT(*)::text AS n FROM ludy_finance.expense_categorization_rule WHERE org_id = $1',
+        [orgB],
+      );
+      expect(remaining.rows[0]?.n).toBe('0');
+      await purgeClient.query('ROLLBACK');
     } finally {
-      await wc.end();
+      purgeClient.release();
     }
-    const left = await admin(async (c) => {
-      const { rows } = await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.expense_categorization_rule WHERE org_id = $1', [orgB]);
-      return Number(rows[0]?.n ?? '0');
-    });
-    expect(left).toBe(0);
   });
 });

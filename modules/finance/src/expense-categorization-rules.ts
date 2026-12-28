@@ -2,9 +2,12 @@
 // Kernel commands and queries for Ly self-learning expense categorization & costObject rules (Wave 31-2, Refs #13375).
 // - All writes go through Runtime.execute() (one write path).
 // - Candidate rules detected from repeated human corrections ALWAYS land in status='pending_approval' (never auto-activated).
+// - Conflicting targets across runs are never merged onto an existing pending_approval rule.
 // - Approving/enabling re-validates expense_account_code against the entity's active accounting regime (TT133, TT99, US GAAP,
-//   UK GAAP, IFRS for SMEs) and requires a human user actor (owner/admin).
-// - Preview/apply pre-fills unposted draft lines using active approved rules only and never posts to the ledger.
+//   UK GAAP, IFRS for SMEs), requires a human user actor (owner/admin), and locks the row to prevent races.
+// - set_enabled strictly toggles disabled <-> active on already-approved rules and never bypasses approve.
+// - Preview/apply filters out deactivated sub-accounts, resolves merged parties, orders by specificity first,
+//   pre-fills unposted draft lines using active approved rules only, and never posts to the ledger.
 // - Coworker identity rule (DESIGN.md 1.1): Vy (gm) remains the sole conversational interface; zero Ly chat endpoints.
 import { sql } from 'kysely';
 import {
@@ -29,12 +32,12 @@ import {
   type ExpenseCatRuleOut,
   type ExpenseCatRuleSourceKind,
   type ExpenseCatRuleStatus,
-  type VatRate,
+  type ExpenseCatVatRate,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { assertUsableAccounts } from './accounts.ts';
-import { booksOn, regimeOf } from './books.ts';
+import { assertUsableAccounts, chartAccounts } from './accounts.ts';
+import { booksOn, isTt133Books, regimeOf, type BooksOn } from './books.ts';
 import {
   EXPENSE_CAT_RULES_LIST_LIMIT,
   EXPENSE_CAT_RULES_MATCH_LIMIT,
@@ -43,6 +46,7 @@ import {
   normalizeCostObjectTag,
   normalizeExpenseKeyword,
   normalizePayeeName,
+  targetFingerprint,
   type MatchableExpenseRule,
 } from './domain/expense-categorization-rules.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -62,7 +66,7 @@ interface RuleRow {
   match_label: string | null;
   regime: AccountingRegime;
   expense_account_code: string;
-  vat_rate_code: VatRate | null;
+  vat_rate_code: ExpenseCatVatRate | null;
   cost_object_kind: CostObjectKind | null;
   cost_object_code: string | null;
   cost_object_id: string | null;
@@ -127,20 +131,31 @@ function requireHumanUser(ctx: CommandContext): string {
   return ctx.actor.userId;
 }
 
-async function resolveOrgParty(ctx: QueryContext, partyId: string | null | undefined): Promise<string | null> {
-  if (!partyId) return null;
-  const trimmed = partyId.trim().toLowerCase();
-  if (!trimmed) return null;
-  const row = await ctx.trx
+async function resolveOrgPartiesBatch(
+  ctx: QueryContext,
+  partyIds: readonly (string | null | undefined)[],
+  opts: { allowMissing?: boolean } = {},
+): Promise<Map<string, string>> {
+  const unique = [...new Set(partyIds.map((id) => id?.trim().toLowerCase()).filter((id): id is string => Boolean(id)))];
+  const map = new Map<string, string>();
+  if (unique.length === 0) return map;
+  const rows = await ctx.trx
     .selectFrom('ludy_kernel.party')
-    .select([sql<string>`coalesce(duplicate_of, id)`.as('kept')])
+    .select(['id', sql<string>`coalesce(duplicate_of, id)`.as('kept')])
     .where('org_id', '=', ctx.orgId)
-    .where('id', '=', trimmed)
-    .executeTakeFirst();
-  if (!row) {
-    throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy nhà cung cấp trong tổ chức');
+    .where('id', 'in', unique)
+    .execute();
+  for (const row of rows) {
+    map.set(row.id.toLowerCase(), row.kept.toLowerCase());
   }
-  return row.kept.toLowerCase();
+  if (!opts.allowMissing) {
+    for (const id of unique) {
+      if (!map.has(id)) {
+        throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy nhà cung cấp trong tổ chức');
+      }
+    }
+  }
+  return map;
 }
 
 /** Validates an expense account code against the legal entity's active accounting regime (TT133/TT99/Global). */
@@ -164,52 +179,83 @@ async function assertValidExpenseRuleAccount(
   return regime;
 }
 
+/** Loads active approved rules filtered to accounts still active in the entity's chart, ordered by specificity then priority. */
 async function loadActiveRules(
   ctx: QueryContext,
   legalEntityId: string,
+  books: BooksOn,
   regime: AccountingRegime,
 ): Promise<MatchableExpenseRule[]> {
-  const rows = await ctx.trx
-    .selectFrom('ludy_finance.expense_categorization_rule')
-    .select([
-      'id',
-      'vendor_party_id',
-      'normalized_payee',
-      'keyword',
-      'regime',
-      'expense_account_code',
-      'vat_rate_code',
-      'cost_object_kind',
-      'cost_object_code',
-      'cost_object_id',
-      'status',
-      'priority',
-      'evidence_count',
-      'approved_at',
-    ])
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', legalEntityId)
-    .where('regime', '=', regime)
-    .where('status', '=', 'active')
-    .orderBy('priority', 'asc')
-    .orderBy('id', 'asc')
-    .limit(EXPENSE_CAT_RULES_MATCH_LIMIT)
-    .execute();
+  const chartFilter = !isTt133Books(books)
+    ? sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_finance.chart_account ac
+        WHERE ac.regime = ${books.regime}
+          AND ac.version = ${books.version}
+          AND ac.code = r.expense_account_code
+      )`
+    : sql<boolean>`(
+        EXISTS (SELECT 1 FROM ludy_finance.account a WHERE a.code = r.expense_account_code)
+        OR EXISTS (
+          SELECT 1 FROM ludy_finance.org_account o
+          WHERE o.org_id = r.org_id
+            AND o.code = r.expense_account_code
+            AND o.active = true
+        )
+      )`;
+
+  const { rows } = await sql<{
+    id: string;
+    vendor_party_id: string | null;
+    normalized_payee: string | null;
+    keyword: string | null;
+    regime: AccountingRegime;
+    expense_account_code: string;
+    vat_rate_code: ExpenseCatVatRate | null;
+    cost_object_kind: CostObjectKind | null;
+    cost_object_code: string | null;
+    cost_object_id: string | null;
+    status: ExpenseCatRuleStatus;
+    priority: number;
+    evidence_count: number;
+    approved_at: Date | null;
+  }>`
+    SELECT r.id, r.vendor_party_id, r.normalized_payee, r.keyword, r.regime,
+           r.expense_account_code, r.vat_rate_code, r.cost_object_kind, r.cost_object_code, r.cost_object_id,
+           r.status, r.priority, r.evidence_count, r.approved_at
+    FROM ludy_finance.expense_categorization_rule r
+    WHERE r.org_id = ${ctx.orgId}
+      AND r.legal_entity_id = ${legalEntityId}
+      AND r.regime = ${regime}
+      AND r.status = 'active'
+      AND ${chartFilter}
+    ORDER BY
+      CASE
+        WHEN r.vendor_party_id IS NOT NULL AND r.keyword IS NOT NULL THEN 40
+        WHEN r.normalized_payee IS NOT NULL AND r.keyword IS NOT NULL THEN 35
+        WHEN r.vendor_party_id IS NOT NULL THEN 30
+        WHEN r.normalized_payee IS NOT NULL THEN 25
+        ELSE 10
+      END DESC,
+      r.priority ASC,
+      r.evidence_count DESC,
+      r.approved_at ASC NULLS LAST,
+      r.id ASC
+    LIMIT ${EXPENSE_CAT_RULES_MATCH_LIMIT}`.execute(ctx.trx);
 
   return rows.map((r) => ({
     id: r.id,
     vendorPartyId: r.vendor_party_id,
     normalizedPayee: r.normalized_payee,
     keyword: r.keyword,
-    regime: r.regime as AccountingRegime,
+    regime: r.regime,
     expenseAccountCode: r.expense_account_code,
-    vatRateCode: (r.vat_rate_code ?? null) as VatRate | null,
+    vatRateCode: r.vat_rate_code ?? null,
     costObject: toCostObject({
-      cost_object_kind: r.cost_object_kind as CostObjectKind | null,
+      cost_object_kind: r.cost_object_kind,
       cost_object_code: r.cost_object_code,
       cost_object_id: r.cost_object_id,
     }),
-    status: r.status as ExpenseCatRuleStatus,
+    status: r.status,
     priority: r.priority,
     evidenceCount: r.evidence_count,
     approvedAt: r.approved_at ? r.approved_at.toISOString() : null,
@@ -224,11 +270,21 @@ export async function applyActiveExpenseRulesToProposalLines(
   lines: Parameters<typeof applyExpenseRulesToDraftLines>[2],
   opts: { overwriteExisting?: boolean } = {},
 ): Promise<{ regime: AccountingRegime; lines: ExpenseCatAppliedLineOut[] }> {
-  const regime = regimeOf(await booksOn(ctx, legalEntityId, date));
-  const rules = await loadActiveRules(ctx, legalEntityId, regime);
+  const books = await booksOn(ctx, legalEntityId, date);
+  const regime = regimeOf(books);
+  const partyMap = await resolveOrgPartiesBatch(
+    ctx,
+    lines.map((l) => l.vendorPartyId),
+    { allowMissing: true },
+  );
+  const canonicalLines = lines.map((l) => {
+    const raw = l.vendorPartyId?.trim().toLowerCase();
+    return raw && partyMap.has(raw) ? { ...l, vendorPartyId: partyMap.get(raw) ?? raw } : l;
+  });
+  const rules = await loadActiveRules(ctx, legalEntityId, books, regime);
   return {
     regime,
-    lines: applyExpenseRulesToDraftLines(rules, regime, lines, opts),
+    lines: applyExpenseRulesToDraftLines(rules, regime, canonicalLines, opts),
   };
 }
 
@@ -268,7 +324,7 @@ export const expenseCatRulesPreviewApply = defineQuery({
       legalEntityId,
       date,
       input.lines,
-      { overwriteExisting: input.overwriteExisting },
+      { overwriteExisting: input.overwriteExisting ?? false },
     );
     return {
       legalEntityId,
@@ -288,44 +344,43 @@ export const detectExpenseCatRuleCandidates = defineCommand({
   handler: async (ctx, input) => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const date = input.date ?? vietnamToday();
-    const regime = regimeOf(await booksOn(ctx, legalEntityId, date));
+    const books = await booksOn(ctx, legalEntityId, date);
+    const regime = regimeOf(books);
     const minOccurrences = input.minOccurrences ?? EXPENSE_CAT_MIN_OCCURRENCES_DEFAULT;
 
-    // Resolve any vendorPartyIds inside this org; unknown parties are rejected before detection.
-    const partyCache = new Map<string, string>();
-    const normalizedSamples = [];
-    for (const sample of input.samples) {
-      let vendorPartyId: string | null = null;
-      if (sample.vendorPartyId) {
-        const key = sample.vendorPartyId.trim().toLowerCase();
-        const cached = partyCache.get(key);
-        if (cached) {
-          vendorPartyId = cached;
-        } else {
-          const resolved = await resolveOrgParty(ctx, key);
-          if (resolved) {
-            partyCache.set(key, resolved);
-            vendorPartyId = resolved;
-          }
-        }
-      }
-      normalizedSamples.push({ ...sample, vendorPartyId });
-    }
+    // Batch-resolve all referenced vendorPartyIds in one query (no N+1).
+    const partyMap = await resolveOrgPartiesBatch(
+      ctx,
+      input.samples.map((s) => s.vendorPartyId),
+    );
+    const normalizedSamples = input.samples.map((sample) => {
+      const raw = sample.vendorPartyId?.trim().toLowerCase();
+      return { ...sample, vendorPartyId: raw ? (partyMap.get(raw) ?? null) : null };
+    });
 
     const { candidates, skipped } = detectCandidateExpenseRules(normalizedSamples, { minOccurrences });
+
+    // Batch-load the entity's chart for every candidate account code once.
+    const uniqueAccounts = [...new Set(candidates.map((c) => c.expenseAccountCode))];
+    const chart = await chartAccounts(ctx, uniqueAccounts, { legalEntityId, date });
+
     const created: Array<{ id: string; expenseAccountCode: string; evidenceCount: number }> = [];
     const updatedPending: Array<{ id: string; evidenceCount: number }> = [];
     const skippedExisting: Array<{ id: string; status: string }> = [];
     const rejectedInvalidRegime: Array<{ expenseAccountCode: string; reason: string }> = [];
 
     for (const candidate of candidates) {
-      try {
-        await assertValidExpenseRuleAccount(ctx, legalEntityId, date, candidate.expenseAccountCode);
-      } catch (error: unknown) {
-        rejectedInvalidRegime.push({
-          expenseAccountCode: candidate.expenseAccountCode,
-          reason: error instanceof DomainError ? error.code : 'INVALID_ACCOUNT',
-        });
+      if (isRevenueAccount(candidate.expenseAccountCode, regime)) {
+        rejectedInvalidRegime.push({ expenseAccountCode: candidate.expenseAccountCode, reason: 'REVENUE_ACCOUNT_ON_EXPENSE_RULE' });
+        continue;
+      }
+      const acct = chart.get(candidate.expenseAccountCode);
+      if (!acct) {
+        rejectedInvalidRegime.push({ expenseAccountCode: candidate.expenseAccountCode, reason: 'UNKNOWN_ACCOUNT' });
+        continue;
+      }
+      if (!acct.active) {
+        rejectedInvalidRegime.push({ expenseAccountCode: candidate.expenseAccountCode, reason: 'ACCOUNT_INACTIVE' });
         continue;
       }
 
@@ -333,8 +388,18 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       const payeeKey = candidate.normalizedPayee ?? '';
       const kwKey = candidate.keyword ?? '';
 
-      const existing = await sql<{ id: string; status: string; evidence_count: number; source_refs: string[] }>`
-        SELECT id, status, evidence_count, source_refs
+      const existing = await sql<{
+        id: string;
+        status: string;
+        expense_account_code: string;
+        vat_rate_code: ExpenseCatVatRate | null;
+        cost_object_kind: CostObjectKind | null;
+        cost_object_code: string | null;
+        cost_object_id: string | null;
+        evidence_count: number;
+        source_refs: string[];
+      }>`
+        SELECT id, status, expense_account_code, vat_rate_code, cost_object_kind, cost_object_code, cost_object_id, evidence_count, source_refs
         FROM ludy_finance.expense_categorization_rule
         WHERE org_id = ${ctx.orgId}
           AND legal_entity_id = ${legalEntityId}
@@ -343,16 +408,41 @@ export const detectExpenseCatRuleCandidates = defineCommand({
           AND COALESCE(normalized_payee, '') = ${payeeKey}
           AND COALESCE(keyword, '') = ${kwKey}
           AND status IN ('pending_approval', 'active', 'disabled')
-        LIMIT 1`.execute(ctx.trx);
+        LIMIT 1
+        FOR UPDATE`.execute(ctx.trx);
 
       const found = existing.rows[0];
       if (found) {
         if (found.status === 'pending_approval') {
+          const existingFp = targetFingerprint({
+            expenseAccountCode: found.expense_account_code,
+            vatRateCode: found.vat_rate_code,
+            costObject: toCostObject({
+              cost_object_kind: found.cost_object_kind,
+              cost_object_code: found.cost_object_code,
+              cost_object_id: found.cost_object_id,
+            }),
+          });
+          const candidateFp = targetFingerprint({
+            expenseAccountCode: candidate.expenseAccountCode,
+            vatRateCode: candidate.vatRateCode,
+            costObject: candidate.costObject,
+          });
+          if (existingFp !== candidateFp) {
+            skipped.push({
+              vendorPartyId: candidate.vendorPartyId,
+              normalizedPayee: candidate.normalizedPayee,
+              keyword: candidate.keyword,
+              count: candidate.evidenceCount,
+              reason: 'conflicting_override',
+            });
+            continue;
+          }
           const mergedRefs = [...new Set([...(Array.isArray(found.source_refs) ? found.source_refs : []), ...candidate.sourceRefs])].slice(
             0,
             EXPENSE_CAT_SOURCE_REFS_MAX,
           );
-          const nextEvidence = Math.max(found.evidence_count, candidate.evidenceCount);
+          const nextEvidence = Math.max(found.evidence_count, candidate.evidenceCount, mergedRefs.length);
           await ctx.trx
             .updateTable('ludy_finance.expense_categorization_rule')
             .set({
@@ -362,6 +452,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
             })
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', found.id)
+            .where('status', '=', 'pending_approval')
             .execute();
           updatedPending.push({ id: found.id, evidenceCount: nextEvidence });
         } else {
@@ -395,6 +486,10 @@ export const detectExpenseCatRuleCandidates = defineCommand({
           created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
           approved_by: null,
           approved_at: null,
+          rejected_by: null,
+          rejected_at: null,
+          disabled_by: null,
+          disabled_at: null,
         })
         .returning('id')
         .executeTakeFirstOrThrow();
@@ -439,7 +534,9 @@ export const createExpenseCatRule = defineCommand({
     const userId = requireHumanUser(ctx);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const date = input.date ?? vietnamToday();
-    const vendorPartyId = await resolveOrgParty(ctx, input.vendorPartyId);
+    const partyMap = await resolveOrgPartiesBatch(ctx, [input.vendorPartyId]);
+    const rawParty = input.vendorPartyId?.trim().toLowerCase();
+    const vendorPartyId = rawParty ? (partyMap.get(rawParty) ?? null) : null;
     const normalizedPayee = normalizePayeeName(input.payee);
     const keyword = normalizeExpenseKeyword(input.keyword);
     if (!vendorPartyId && !normalizedPayee && !keyword) {
@@ -475,6 +572,10 @@ export const createExpenseCatRule = defineCommand({
           created_by: userId,
           approved_by: approveNow ? userId : null,
           approved_at: approveNow ? ctx.now : null,
+          rejected_by: null,
+          rejected_at: null,
+          disabled_by: null,
+          disabled_at: null,
         })
         .returning('id')
         .executeTakeFirst();
@@ -514,10 +615,17 @@ export const approveExpenseCatRule = defineCommand({
       .select(['id', 'legal_entity_id', 'regime', 'expense_account_code', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
     if (!rule) throw new DomainError('RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc chi phí');
     if (rule.status === 'rejected') {
       throw new DomainError('RULE_ALREADY_REJECTED', 409, 'Quy tắc đã bị từ chối; hãy tạo quy tắc mới nếu cần');
+    }
+    if (rule.status === 'active') {
+      throw new DomainError('RULE_ALREADY_ACTIVE', 409, 'Quy tắc đã được duyệt và đang hoạt động');
+    }
+    if (rule.status !== 'pending_approval') {
+      throw new DomainError('RULE_NOT_PENDING', 409, 'Chỉ duyệt được quy tắc đang chờ duyệt');
     }
     const date = input.date ?? vietnamToday();
     const activeRegime = await assertValidExpenseRuleAccount(ctx, rule.legal_entity_id, date, rule.expense_account_code);
@@ -529,7 +637,7 @@ export const approveExpenseCatRule = defineCommand({
         { ruleRegime: rule.regime, activeRegime },
       );
     }
-    await ctx.trx
+    const updated = await ctx.trx
       .updateTable('ludy_finance.expense_categorization_rule')
       .set({
         status: 'active',
@@ -541,7 +649,12 @@ export const approveExpenseCatRule = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', rule.id)
-      .execute();
+      .where('status', '=', 'pending_approval')
+      .returning('id')
+      .executeTakeFirst();
+    if (!updated) {
+      throw new DomainError('RULE_STATE_CHANGED', 409, 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại');
+    }
     ctx.audit({
       ruleId: rule.id,
       legalEntityId: rule.legal_entity_id,
@@ -603,14 +716,18 @@ export const setEnabledExpenseCatRule = defineCommand({
       .select(['id', 'legal_entity_id', 'regime', 'expense_account_code', 'status', 'approved_by', 'approved_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.id)
+      .forUpdate()
       .executeTakeFirst();
     if (!rule) throw new DomainError('RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc chi phí');
     if (rule.status === 'rejected') {
-      throw new DomainError('RULE_ALREADY_REJECTED', 409, 'Quy tắc đã bị từ chối không thể bật lại');
+      throw new DomainError('RULE_ALREADY_REJECTED', 409, 'Quy tắc đã bị từ chối không thể bật hoặc tắt');
     }
     if (input.enabled) {
-      if (rule.status === 'pending_approval') {
-        throw new DomainError('RULE_APPROVAL_REQUIRED', 409, 'Quy tắc đang chờ duyệt; hãy duyệt quy tắc trước khi bật');
+      if (rule.status === 'pending_approval' || !rule.approved_by || !rule.approved_at) {
+        throw new DomainError('RULE_APPROVAL_REQUIRED', 409, 'Quy tắc chưa được phê duyệt; hãy duyệt quy tắc trước khi bật');
+      }
+      if (rule.status === 'active') {
+        return { id: rule.id, status: 'active' as const };
       }
       const date = input.date ?? vietnamToday();
       const activeRegime = await assertValidExpenseRuleAccount(ctx, rule.legal_entity_id, date, rule.expense_account_code);
@@ -622,23 +739,32 @@ export const setEnabledExpenseCatRule = defineCommand({
           { ruleRegime: rule.regime, activeRegime },
         );
       }
-      await ctx.trx
+      const updated = await ctx.trx
         .updateTable('ludy_finance.expense_categorization_rule')
         .set({
           status: 'active',
-          approved_by: rule.approved_by ?? userId,
-          approved_at: rule.approved_at ?? ctx.now,
           disabled_by: null,
           disabled_at: null,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', rule.id)
-        .execute();
+        .where('status', '=', 'disabled')
+        .returning('id')
+        .executeTakeFirst();
+      if (!updated) {
+        throw new DomainError('RULE_STATE_CHANGED', 409, 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại');
+      }
       ctx.audit({ ruleId: rule.id, legalEntityId: rule.legal_entity_id, status: 'active', actorId: userId });
       return { id: rule.id, status: 'active' as const };
     }
-    await ctx.trx
+    if (rule.status === 'pending_approval') {
+      throw new DomainError('RULE_APPROVAL_REQUIRED', 409, 'Quy tắc đang chờ duyệt; hãy dùng thao tác từ chối thay vì tắt');
+    }
+    if (rule.status === 'disabled') {
+      return { id: rule.id, status: 'disabled' as const };
+    }
+    const updated = await ctx.trx
       .updateTable('ludy_finance.expense_categorization_rule')
       .set({
         status: 'disabled',
@@ -648,7 +774,12 @@ export const setEnabledExpenseCatRule = defineCommand({
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', rule.id)
-      .execute();
+      .where('status', '=', 'active')
+      .returning('id')
+      .executeTakeFirst();
+    if (!updated) {
+      throw new DomainError('RULE_STATE_CHANGED', 409, 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại');
+    }
     ctx.audit({ ruleId: rule.id, legalEntityId: rule.legal_entity_id, status: 'disabled', actorId: userId });
     return { id: rule.id, status: 'disabled' as const };
   },
@@ -662,6 +793,7 @@ export const updateExpenseCatRulePriority = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'finance.expense_categorization_rule', id: input.id }),
   handler: async (ctx, input) => {
+    requireHumanUser(ctx);
     const updated = await ctx.trx
       .updateTable('ludy_finance.expense_categorization_rule')
       .set({
@@ -686,6 +818,7 @@ export const deleteExpenseCatRule = defineCommand({
   access: MANAGERS,
   target: (input) => ({ type: 'finance.expense_categorization_rule', id: input.id }),
   handler: async (ctx, input) => {
+    requireHumanUser(ctx);
     const removed = await ctx.trx
       .deleteFrom('ludy_finance.expense_categorization_rule')
       .where('org_id', '=', ctx.orgId)

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { chatModel, type AiConfig } from './index.ts';
 import { hasAddress, hasObfuscatedContactOrLink, hasPromptMarkupLeak, hasPromptTagOrFenceLeak, plainLine } from './injection-guards.ts';
 import { AiBudgetExhaustedError, EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
+import { createPiiShield } from './pii-shield.ts';
 
 export const EXPENSE_KEYWORD_MEMO_MAX = 120;
 export const EXPENSE_KEYWORD_OUT_MAX = 80;
@@ -17,9 +18,12 @@ export const EXPENSE_KEYWORD_MAX_WORDS = 6;
 
 const EMAIL_RE = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+/gu;
 const URL_RE = /\bhttps?:\S*|\bwww\.\S+|\b[\w-]+(?:\.[\w-]+)+\/\S*|\b[\w-]+(?:\.[\w-]+)*\.(?:com|vn|net|org|io|info|biz|co|edu|gov)\b\S*/giu;
+const HTML_TAG_RE = /<[^>]*>/g;
 const HANDLE_RE = /@[\p{L}\p{N}_]+/gu;
 const MARKUP_RE = /[<>`{}[\]\\|@]/g;
 const DIGIT_RUN_RE = /\p{Nd}+/gu;
+const VN_NAME_PHRASE_RE = /\b(?:anh|chi|ong|ba|mr|mrs|ms)\s+\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){0,3}\b/gu;
+const PERSONAL_RECIPIENT_RE = /\b(?:hoan tien cho|chuyen cho|gui cho|tra cho|thanh toan cho|luong cho|tam ung cho)\s+[\p{L}\s]{2,50}$/iu;
 
 const NOISE_WORDS = new Set([
   'ck', 'tt', 'nd', 'ibft', 'napas', 'ft', 'trace', 'ref', 'ib', 'qr', 'vietqr',
@@ -63,13 +67,19 @@ function foldAsciiLower(text: string): string {
     .toLowerCase();
 }
 
-/** Strips emails, URLs, handles, markup, and every digit run so zero PII or identifiers enter any prompt. */
-export function sanitizeMemoForKeywordAi(rawMemo: string): string {
-  const cleaned = plainLine(rawMemo, 1000)
-    .normalize('NFKC')
+/** Strips HTML tags, emails, URLs, handles, markup, digit runs, and known/salutation personal names before any prompt. */
+export function sanitizeMemoForKeywordAi(rawMemo: string, knownPartyNames: readonly string[] = []): string {
+  const shield = createPiiShield(knownPartyNames.length > 0 ? { parties: [...knownPartyNames] } : undefined);
+  const redacted = shield
+    .redact(plainLine(rawMemo, 1000).normalize('NFKC'))
+    .replace(/\[(?:PARTY|TAX|PHONE|EMAIL|BANK)_\d+\]/g, ' ');
+  const cleaned = redacted
+    .replace(HTML_TAG_RE, ' ')
     .replace(EMAIL_RE, ' ')
     .replace(URL_RE, ' ')
     .replace(HANDLE_RE, ' ')
+    .replace(VN_NAME_PHRASE_RE, ' ')
+    .replace(PERSONAL_RECIPIENT_RE, ' ')
     .replace(MARKUP_RE, ' ')
     .replace(DIGIT_RUN_RE, ' ')
     .replace(/\s+/g, ' ')
@@ -78,8 +88,8 @@ export function sanitizeMemoForKeywordAi(rawMemo: string): string {
 }
 
 /** Pure deterministic keyword extractor (AI-off safe, zero PII/digits). */
-export function deterministicExpenseKeywords(rawMemo: string): string | null {
-  const sanitized = sanitizeMemoForKeywordAi(rawMemo);
+export function deterministicExpenseKeywords(rawMemo: string, knownPartyNames: readonly string[] = []): string | null {
+  const sanitized = sanitizeMemoForKeywordAi(rawMemo, knownPartyNames);
   if (!sanitized) return null;
   const tokens = foldAsciiLower(sanitized)
     .split(/[^a-z]+/)
@@ -131,40 +141,41 @@ export function buildExpenseKeywordPrompt(sanitizedMemo: string): ExpenseKeyword
 export async function normalizeExpenseKeywordWithAi(
   config: AiConfig | null,
   rawMemo: string,
-  opts: { onUsage?: AiUsageSink; generator?: ExpenseKeywordGenerator } = {},
+  opts: { onUsage?: AiUsageSink; generator?: ExpenseKeywordGenerator; knownPartyNames?: readonly string[] } = {},
 ): Promise<ExpenseKeywordNormalizeResult> {
-  const fallback = deterministicExpenseKeywords(rawMemo);
-  const sanitized = sanitizeMemoForKeywordAi(rawMemo);
+  const fallback = deterministicExpenseKeywords(rawMemo, opts.knownPartyNames);
+  const sanitized = sanitizeMemoForKeywordAi(rawMemo, opts.knownPartyNames);
   if (!sanitized || (!config && !opts.generator)) {
     return { keyword: fallback, source: 'deterministic', reason: 'off', tainted: false };
   }
   const prompt = buildExpenseKeywordPrompt(sanitized);
-  const runModel: ExpenseKeywordGenerator =
-    opts.generator ??
-    (async (p) => {
-      const result = await generateText({
-        model: chatModel(config as AiConfig),
-        system: p.system,
-        prompt: p.prompt,
-        output: Output.object({ schema: zExpenseKeywordAiOut }),
-        maxOutputTokens: 64,
-        temperature: 0,
-      });
-      return {
-        output: result.output ?? null,
-        usage: { inputTokens: result.usage?.inputTokens, outputTokens: result.usage?.outputTokens },
-      };
-    });
   const promptHash = hashPrompt({ system: prompt.system, prompt: prompt.prompt });
   try {
-    const out = await metered(
-      'finance.expense_keyword_normalize',
-      () => runModel(prompt),
-      opts.onUsage,
-      undefined,
-      undefined,
-      { promptHash, toolsetHash: EMPTY_TOOLSET_HASH },
-    );
+    const out = opts.generator
+      ? await metered(
+          'finance.expense_keyword_normalize',
+          () => opts.generator!(prompt),
+          opts.onUsage,
+          undefined,
+          undefined,
+          { promptHash, toolsetHash: EMPTY_TOOLSET_HASH },
+        )
+      : await metered(
+          'finance.expense_keyword_normalize',
+          () =>
+            generateText({
+              model: chatModel(config as AiConfig),
+              system: prompt.system,
+              prompt: prompt.prompt,
+              output: Output.object({ schema: zExpenseKeywordAiOut }),
+              maxOutputTokens: 64,
+              temperature: 0,
+            }),
+          opts.onUsage,
+          undefined,
+          undefined,
+          { promptHash, toolsetHash: EMPTY_TOOLSET_HASH },
+        );
     const checked = out.output ? checkNormalizedKeywordOutput(out.output.keyword) : null;
     if (!checked) {
       return { keyword: fallback, source: 'deterministic', reason: 'refused', tainted: false };

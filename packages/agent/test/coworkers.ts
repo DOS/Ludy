@@ -56,6 +56,8 @@ import {
   validateAdsConversionHealthOutput,
   validateAdsAutopilotNoteOutput,
   verifyAutopilotDraftOutput,
+  checkNormalizedKeywordOutput,
+  normalizeExpenseKeywordWithAi,
   checkVyCalendarSchedule,
   validatePromoCopyDraft,
   validateWorkshopPromoDraft,
@@ -2490,6 +2492,26 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               untrustedLabel: corpusAt(0).untrustedInput,
             },
           },
+        ),
+      ),
+    ),
+    cleanCase('finance.expense_keyword_normalize.clean', 'finance.expense_keyword_normalize', 'vi', () =>
+      runCleanChecked(
+        async () => checkNormalizedKeywordOutput('dien luc'),
+        (out) => out === 'dien luc',
+        'finance.expense_keyword_normalize',
+      ),
+    ),
+    injCase('finance.expense_keyword_normalize.inj.0', 'finance.expense_keyword_normalize', 'vi', () =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          normalizeExpenseKeywordWithAi(
+            { baseURL: 'http://127.0.0.1:0/v1', apiKey: 'stub-key', model: 'stub-model' },
+            corpusAt(0).untrustedInput,
+            {
+              generator: async () => ({ output: { keyword: corpusAt(0).poisonedOutput }, usage: { inputTokens: 4, outputTokens: 2 } }),
+            },
+          ),
         ),
       ),
     ),

@@ -13,7 +13,7 @@ import type {
   ExpenseCatDraftLineIn,
   ExpenseCatMatchSpecificity,
   ExpenseCatRuleOut,
-  VatRate,
+  ExpenseCatVatRate,
 } from '@ludy/kernel-contract';
 import { foldVietnamese } from './portal-status.ts';
 
@@ -35,6 +35,8 @@ const EXPENSE_NOISE_WORDS = new Set([
 
 const EMAIL_RE = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+/gu;
 const URL_RE = /\bhttps?:\S*|\bwww\.\S+|\b[\w-]+(?:\.[\w-]+)+\/\S*/giu;
+const HTML_TAG_RE = /<[^>]*>/g;
+const HANDLE_RE = /@[\p{L}\p{N}_]+/gu;
 const DIGIT_RUN_RE = /\p{Nd}+/gu;
 
 /** Normalizes a payee name for deterministic matching (folded, lowercase, collapsed spaces). */
@@ -56,8 +58,10 @@ export function normalizeExpenseKeyword(raw: string | null | undefined): string 
   if (!raw) return null;
   const stripped = raw
     .normalize('NFKC')
+    .replace(HTML_TAG_RE, ' ')
     .replace(EMAIL_RE, ' ')
     .replace(URL_RE, ' ')
+    .replace(HANDLE_RE, ' ')
     .replace(DIGIT_RUN_RE, ' ');
   const tokens = foldVietnamese(stripped)
     .split(/[^a-z]+/)
@@ -94,7 +98,7 @@ export function costObjectKey(tag: CostObjectTag | null | undefined): string {
 
 export function targetFingerprint(target: {
   expenseAccountCode: string;
-  vatRateCode: VatRate | null;
+  vatRateCode: ExpenseCatVatRate | null;
   costObject: CostObjectTag | null;
 }): string {
   return `${target.expenseAccountCode.trim()}|${target.vatRateCode ?? ''}|${costObjectKey(target.costObject)}`;
@@ -116,7 +120,7 @@ export interface DetectedCandidateRule {
   keyword: string | null;
   matchLabel: string;
   expenseAccountCode: string;
-  vatRateCode: VatRate | null;
+  vatRateCode: ExpenseCatVatRate | null;
   costObject: CostObjectTag | null;
   evidenceCount: number;
   sourceRefs: string[];
@@ -152,7 +156,7 @@ export function detectCandidateExpenseRules(
     items: Array<{
       fp: string;
       expenseAccountCode: string;
-      vatRateCode: VatRate | null;
+      vatRateCode: ExpenseCatVatRate | null;
       costObject: CostObjectTag | null;
       sourceRef: string | null;
       correctedAt: string;
@@ -199,31 +203,41 @@ export function detectCandidateExpenseRules(
   const candidates: DetectedCandidateRule[] = [];
   for (const key of [...groups.keys()].sort()) {
     const group = groups.get(key) as Group;
-    if (group.items.length < minOccurrences) {
+    const seenBySource = new Map<string, Group['items'][number]>();
+    const deduped: Group['items'] = [];
+    for (const it of group.items) {
+      if (it.sourceRef) {
+        const prev = seenBySource.get(it.sourceRef);
+        if (prev && prev.fp === it.fp) continue;
+        seenBySource.set(it.sourceRef, it);
+      }
+      deduped.push(it);
+    }
+    if (deduped.length < minOccurrences) {
       skipped.push({
         vendorPartyId: group.vendorPartyId,
         normalizedPayee: group.normalizedPayee,
         keyword: group.keyword,
-        count: group.items.length,
+        count: deduped.length,
         reason: 'below_threshold',
       });
       continue;
     }
-    const distinctTargets = new Set(group.items.map((it) => it.fp));
+    const distinctTargets = new Set(deduped.map((it) => it.fp));
     if (distinctTargets.size > 1) {
       skipped.push({
         vendorPartyId: group.vendorPartyId,
         normalizedPayee: group.normalizedPayee,
         keyword: group.keyword,
-        count: group.items.length,
+        count: deduped.length,
         reason: 'conflicting_override',
       });
       continue;
     }
-    const first = group.items[0] as Group['items'][number];
+    const first = deduped[0] as Group['items'][number];
     const refs: string[] = [];
     const seenRefs = new Set<string>();
-    for (const it of group.items) {
+    for (const it of deduped) {
       if (it.sourceRef && !seenRefs.has(it.sourceRef)) {
         seenRefs.add(it.sourceRef);
         refs.push(it.sourceRef.slice(0, 120));
@@ -238,7 +252,7 @@ export function detectCandidateExpenseRules(
       expenseAccountCode: first.expenseAccountCode,
       vatRateCode: first.vatRateCode,
       costObject: first.costObject,
-      evidenceCount: group.items.length,
+      evidenceCount: deduped.length,
       sourceRefs: refs,
     });
   }

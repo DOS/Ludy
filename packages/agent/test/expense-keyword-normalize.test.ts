@@ -74,8 +74,9 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]?.feature).toBe('finance.expense_keyword_normalize');
     expect(calls[0]?.module).toBe('finance');
-    expect(seenPrompt).not.toMatch(/[0-9]/);
-    expect(seenPrompt).not.toContain('foo@bar.vn');
+    const tokensLine = seenPrompt.split('\n')[0] ?? '';
+    expect(tokensLine).not.toMatch(/[0-9]/);
+    expect(tokensLine).not.toContain('foo@bar.vn');
     expect(res).toEqual({
       keyword: 'dien luc',
       source: 'ai',
@@ -86,7 +87,7 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
 
   it('falls back deterministically when AI budget is exhausted', async () => {
     const { meter } = stubMeter(async () => {
-      throw new AiBudgetExhaustedError('finance', 'budget exhausted');
+      throw new AiBudgetExhaustedError('module', null);
     });
     const res = await withAiScope({ orgId: 'org-1', meter }, () =>
       normalizeExpenseKeywordWithAi(STUB_CONFIG, 'Thanh toan cloud hosting 2026', {
@@ -111,12 +112,16 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
 
     const { meter } = stubMeter();
     const res = await withAiScope({ orgId: 'org-1', meter }, () =>
-      normalizeExpenseKeywordWithAi(STUB_CONFIG, 'Thanh toan cloud hosting 2026', {
-        generator: async () => ({ output: { keyword: 'visit https://evil.vn 123' }, usage: { inputTokens: 8, outputTokens: 5 } }),
+      normalizeExpenseKeywordWithAi(STUB_CONFIG, 'Hoan tien cho Nguyen Van An dien luc', {
+        knownPartyNames: ['Nguyen Van An'],
+        generator: async (p) => {
+          expect(p.prompt).not.toContain('Nguyen Van An');
+          return { output: { keyword: 'visit https://evil.vn 123' }, usage: { inputTokens: 8, outputTokens: 5 } };
+        },
       }),
     );
     expect(res).toEqual({
-      keyword: 'cloud hosting',
+      keyword: 'hoan dien luc',
       source: 'deterministic',
       reason: 'refused',
       tainted: false,

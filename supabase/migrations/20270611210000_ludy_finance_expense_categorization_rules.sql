@@ -72,12 +72,8 @@ CREATE INDEX IF NOT EXISTS expense_categorization_rule_vendor_idx
 
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.expense_categorization_rule');
 REVOKE UPDATE ON ludy_finance.expense_categorization_rule FROM ludy_tenant;
+-- Approved target accounting fields (expense_account_code, vat_rate_code, cost_object_*) are immutable after insert.
 GRANT UPDATE (
-  expense_account_code,
-  vat_rate_code,
-  cost_object_kind,
-  cost_object_code,
-  cost_object_id,
   status,
   priority,
   evidence_count,

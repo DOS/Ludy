@@ -33,7 +33,7 @@ function makeRule(over: Partial<MatchableExpenseRule> = {}): MatchableExpenseRul
 
 describe('normalizeExpenseKeyword and normalizePayeeName', () => {
   it('folds Vietnamese diacritics and strips digits, emails, URLs, and transfer noise words', () => {
-    expect(normalizeExpenseKeyword('CK TT hóa đơn tiền điện lực T12 2026 contact@evn.vn https://evn.vn/hd/123')).toBe('dien luc');
+    expect(normalizeExpenseKeyword('CK TT hóa đơn tiền điện lực T12 2026 contact@evn.vn https://evn.vn/hd/123 <script>')).toBe('dien luc');
     expect(normalizeExpenseKeyword('123456 7890')).toBeNull();
     expect(normalizePayeeName('  Công Ty TNHH  Điện Lực  HCM ')).toBe('cong ty tnhh dien luc hcm');
     expect(normalizePayeeName(' ')).toBeNull();
@@ -91,6 +91,14 @@ describe('detectCandidateExpenseRules', () => {
     expect(result.candidates).toEqual([]);
     expect(result.skipped).toHaveLength(2);
     expect(result.skipped.map((s) => s.reason).sort()).toEqual(['below_threshold', 'conflicting_override']);
+
+    // Duplicate events sharing the same sourceRef count as one piece of evidence.
+    const dup = detectCandidateExpenseRules([
+      { vendorPartyId: VENDOR_A, description: 'Phi internet thang 10', expenseAccountCode: '6422', vatRateCode: '10', sourceRef: 'bill-dup' },
+      { vendorPartyId: VENDOR_A, description: 'Phi internet thang 10', expenseAccountCode: '6422', vatRateCode: '10', sourceRef: 'bill-dup' },
+    ]);
+    expect(dup.candidates).toEqual([]);
+    expect(dup.skipped[0]).toMatchObject({ reason: 'below_threshold', count: 1 });
   });
 });
 
