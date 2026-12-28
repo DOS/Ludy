@@ -53614,8 +53614,11 @@ export const en = {
       pageTitle: 'Multi-Channel Campaigns',
       subtitle: 'Group social posts, email campaigns, ads, landing pages, QRs, and promo codes under one canonical UTM and unified ROI board.',
       activeQuota: 'Active: {count}/{limit}',
+      activeQuotaShort: '{count}/{limit} active',
       openAttribution: 'Open Attribution Report',
+      openAttributionShort: 'Attribution & ROI',
       newButton: 'New campaign',
+      newButtonShort: 'New campaign',
       dash: '-',
       copy: 'Copy',
       copied: 'Copied',
@@ -53624,12 +53627,18 @@ export const en = {
       presets: {
         title: 'Monthly Vietnamese occasion presets',
         subtitle: 'Start a recurring seasonal campaign with prefilled name, canonical UTM, and default goal in one click.',
+        menuButton: 'Use preset',
+        emptyHint: 'Or start quickly from an occasion preset:',
+        quickPickLabel: 'Quick-fill an occasion preset',
       },
       filters: {
         searchLabel: 'Search campaigns',
-        searchPlaceholder: 'Search by name or utm_campaign...',
+        searchPlaceholder: 'Search name or UTM...',
         statusLabel: 'Status',
         statusAll: 'All statuses',
+        clearFilters: 'Clear filters',
+        noMatchTitle: 'No matching campaigns',
+        noMatchDescription: 'Try a different search term or status filter.',
       },
       statuses: {
         draft: 'Draft',
@@ -53651,8 +53660,9 @@ export const en = {
       },
       empty: {
         title: 'No multi-channel campaigns yet',
-        description: 'Create your first campaign for this month or pick an occasion preset above.',
+        description: 'Group social posts, emails, ads, landing pages, QRs, and promo codes under one canonical UTM to track unified ROI.',
         cta: 'Create 10.10 starter campaign',
+        viewArchived: 'View archived campaigns',
       },
       selectPrompt: {
         title: 'Select a campaign to inspect',

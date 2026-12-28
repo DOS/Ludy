@@ -8,6 +8,7 @@
 //   deterministic parity and zero coworker chat buttons (#1210 / DESIGN.md 1.1).
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
+import { BarChart3, Calendar, ChevronDown, Megaphone, Plus, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
@@ -35,7 +36,7 @@ import {
 } from '@ludy/kernel-contract';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CopyField } from '@ludy/ui/components/copy-field';
@@ -47,7 +48,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@ludy/ui/components/dialog';
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@ludy/ui/components/dropdown-menu';
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -62,7 +69,7 @@ import {
 } from '@ludy/ui/components/table';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
-import { ErrorText, MoneyText, PageHeader, Spinner } from '../components/ui.tsx';
+import { ErrorText, MoneyText, ScreenTitle, Spinner } from '../components/ui.tsx';
 import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 
@@ -79,7 +86,7 @@ const QUICK_PRESET_KEYS: readonly MarketingCampaignPreset[] = [
 const BUDGET_CURRENCIES = ['VND', 'USD', 'EUR', 'SGD'] as const;
 const ACTIVE_STATUS_OPTIONS = ['draft', 'ready', 'active', 'completed'] as const;
 
-interface CampaignFormDraft {
+export interface CampaignFormDraft {
   id: string | null;
   name: string;
   occasionPreset: MarketingCampaignPreset | '';
@@ -92,7 +99,32 @@ interface CampaignFormDraft {
   currency: string;
 }
 
-function emptyCampaignForm(): CampaignFormDraft {
+export type CampaignWorkspaceView =
+  | 'loading'
+  | 'error'
+  | 'unfiltered-empty'
+  | 'filtered-empty'
+  | 'workspace';
+
+export function resolveCampaignWorkspaceView(input: {
+  isPending: boolean;
+  isError: boolean;
+  itemCount: number;
+  hasActiveFilters: boolean;
+  hasSelection: boolean;
+}): CampaignWorkspaceView {
+  if (input.isPending && input.itemCount === 0) return 'loading';
+  if (input.isError && input.itemCount === 0) return 'error';
+  if (input.itemCount === 0 && !input.hasActiveFilters && !input.hasSelection) {
+    return 'unfiltered-empty';
+  }
+  if (input.itemCount === 0 && input.hasActiveFilters && !input.hasSelection) {
+    return 'filtered-empty';
+  }
+  return 'workspace';
+}
+
+export function emptyCampaignForm(): CampaignFormDraft {
   return {
     id: null,
     name: '',
@@ -104,6 +136,43 @@ function emptyCampaignForm(): CampaignFormDraft {
     goalSummary: '',
     budgetAmount: '',
     currency: 'VND',
+  };
+}
+
+function presetDefaults(preset: MarketingCampaignPreset, lang: 'vi' | 'en', year: number) {
+  const meta = getMarketingCampaignPresetMeta(preset);
+  return {
+    name: lang === 'en' ? `${meta.labelEn} ${year}` : `${meta.labelVi} ${year}`,
+    utmCampaign: `${meta.utmPrefix}-${year}`,
+    goalSummary: lang === 'en' ? meta.defaultGoalEn : meta.defaultGoalVi,
+  };
+}
+
+export function applyPresetToForm(
+  prev: CampaignFormDraft,
+  preset: MarketingCampaignPreset | '',
+  lang: 'vi' | 'en',
+  year = new Date().getFullYear(),
+): CampaignFormDraft {
+  if (!preset) {
+    return { ...prev, occasionPreset: '' };
+  }
+  const prevDefaults = prev.occasionPreset ? presetDefaults(prev.occasionPreset, lang, year) : null;
+  const nextDefaults = presetDefaults(preset, lang, year);
+  const canReplaceName =
+    !prev.name.trim() || (prevDefaults !== null && prev.name.trim() === prevDefaults.name);
+  const canReplaceUtm =
+    !prev.utmCampaign.trim() ||
+    (prevDefaults !== null && prev.utmCampaign.trim() === prevDefaults.utmCampaign);
+  const canReplaceGoal =
+    !prev.goalSummary.trim() ||
+    (prevDefaults !== null && prev.goalSummary.trim() === prevDefaults.goalSummary);
+  return {
+    ...prev,
+    occasionPreset: preset,
+    name: canReplaceName ? nextDefaults.name : prev.name,
+    utmCampaign: canReplaceUtm ? nextDefaults.utmCampaign : prev.utmCampaign,
+    goalSummary: canReplaceGoal ? nextDefaults.goalSummary : prev.goalSummary,
   };
 }
 
@@ -282,15 +351,9 @@ export function SocialCampaignsPage() {
   }, [activeSelectedId]);
 
   const openCreateDialog = (preset?: MarketingCampaignPreset) => {
-    const base = emptyCampaignForm();
-    if (preset) {
-      const meta = getMarketingCampaignPresetMeta(preset);
-      const year = new Date().getFullYear();
-      base.occasionPreset = preset;
-      base.name = lang === 'en' ? `${meta.labelEn} ${year}` : `${meta.labelVi} ${year}`;
-      base.utmCampaign = `${meta.utmPrefix}-${year}`;
-      base.goalSummary = lang === 'en' ? meta.defaultGoalEn : meta.defaultGoalVi;
-    }
+    const base = preset
+      ? applyPresetToForm(emptyCampaignForm(), preset, lang)
+      : emptyCampaignForm();
     setForm(base);
     setFormError(null);
     setFormOpen(true);
@@ -590,182 +653,338 @@ export function SocialCampaignsPage() {
     );
   };
 
-  return (
-    <div className="space-y-6" data-testid="social-campaigns-page">
-      <PageHeader
-        title={t('pageTitle')}
-        subtitle={t('subtitle')}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="tabular-nums">
-              {t('activeQuota', { count: f.number(activeCount), limit: f.number(MARKETING_CAMPAIGN_MAX_ACTIVE) })}
-            </Badge>
-            <Link
-              to="/$slug/reports"
-              params={{ slug }}
-              search={{ area: 'attribution' }}
-              className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted md:min-h-9"
-              data-testid="campaigns-attribution-link"
-            >
-              {t('openAttribution')}
-            </Link>
-            {canEdit && (
-              <Button
-                type="button"
-                size="sm"
-                className="min-h-11 md:min-h-9"
-                disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
-                onClick={() => openCreateDialog()}
-                data-testid="campaigns-create-button"
-              >
-                {t('newButton')}
-              </Button>
-            )}
-          </div>
-        }
-      />
+  const hasActiveFilters =
+    statusFilter !== 'all' || searchQuery.trim().length > 0 || debouncedSearch.length > 0;
+  const viewMode = resolveCampaignWorkspaceView({
+    isPending: listQuery.isPending,
+    isError: listQuery.isError,
+    itemCount: items.length,
+    hasActiveFilters,
+    hasSelection: Boolean(activeSelectedId),
+  });
+  const isUnfilteredEmpty = viewMode === 'unfiltered-empty';
 
-      {/* 1-click Vietnamese monthly occasion presets */}
-      {canEdit && (
-        <Card className="p-4" data-testid="campaigns-preset-bar">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">{t('presets.title')}</h2>
-              <p className="text-xs text-muted-foreground">{t('presets.subtitle')}</p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {QUICK_PRESET_KEYS.map((preset) => {
-                const meta = getMarketingCampaignPresetMeta(preset);
-                return (
-                  <Button
-                    key={preset}
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="min-h-11 md:min-h-8"
-                    disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
-                    onClick={() => openCreateDialog(preset)}
-                    data-testid={`campaign-preset-${preset}`}
-                  >
-                    {lang === 'en' ? meta.labelEn : meta.labelVi}
-                  </Button>
-                );
-              })}
-            </div>
-          </div>
-        </Card>
-      )}
+  const clearFilters = () => {
+    setSearchQuery('');
+    setDebouncedSearch('');
+    setStatusFilter('all');
+  };
+
+  const renderFilterBar = (className?: string) => (
+    <div
+      className={className ? `flex items-center gap-2 ${className}` : 'flex items-center gap-2'}
+      data-testid="campaigns-filter-bar"
+    >
+      <div className="relative min-w-0 flex-1">
+        <Search
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+        />
+        <Input
+          id="campaigns-search"
+          aria-label={t('filters.searchLabel')}
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t('filters.searchPlaceholder')}
+          className="min-h-11 pl-8 md:min-h-9"
+          data-testid="campaigns-search-input"
+        />
+      </div>
+      <NativeSelect
+        id="campaigns-status-filter"
+        aria-label={t('filters.statusLabel')}
+        value={statusFilter}
+        onChange={(e) => setStatusFilter(e.target.value as 'all' | MarketingCampaignStatus)}
+        className="min-h-11 w-36 shrink-0 sm:w-40 md:min-h-9"
+        data-testid="campaigns-status-filter"
+      >
+        <NativeSelectOption value="all">{t('filters.statusAll')}</NativeSelectOption>
+        {MARKETING_CAMPAIGN_STATUSES.map((st) => (
+          <NativeSelectOption key={st} value={st}>
+            {t(`statuses.${st}`)}
+          </NativeSelectOption>
+        ))}
+      </NativeSelect>
+    </div>
+  );
+
+  return (
+    <div className="space-y-4" data-testid="social-campaigns-page">
+      <ScreenTitle name={t('pageTitle')} />
+
+      {/* Compact single-row top toolbar (~40-48px on desktop, wraps cleanly on 375px mobile) */}
+      <header
+        className="flex flex-wrap items-center justify-between gap-2"
+        data-testid="campaigns-toolbar"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 className="text-lg font-semibold tracking-tight text-foreground sm:text-xl">
+            {t('pageTitle')}
+          </h1>
+          <Badge
+            variant="outline"
+            className="tabular-nums text-xs"
+            data-testid="campaigns-active-quota"
+          >
+            {t('activeQuotaShort', {
+              count: f.number(activeCount),
+              limit: f.number(MARKETING_CAMPAIGN_MAX_ACTIVE),
+            })}
+          </Badge>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            to="/$slug/reports"
+            params={{ slug }}
+            search={{ area: 'attribution' }}
+            className={buttonVariants({
+              variant: 'outline',
+              size: 'sm',
+              className: 'min-h-11 gap-1.5 md:min-h-9',
+            })}
+            data-testid="campaigns-attribution-link"
+          >
+            <BarChart3 aria-hidden="true" className="size-3.5" />
+            <span>{t('openAttributionShort')}</span>
+          </Link>
+          {canEdit && !isUnfilteredEmpty && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
+                className={buttonVariants({
+                  variant: 'outline',
+                  size: 'sm',
+                  className: 'min-h-11 gap-1.5 md:min-h-9',
+                })}
+                data-testid="campaigns-preset-menu-trigger"
+              >
+                <Calendar aria-hidden="true" className="size-3.5" />
+                <span>{t('presets.menuButton')}</span>
+                <ChevronDown aria-hidden="true" className="size-3.5 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                className="w-auto min-w-52"
+                data-testid="campaigns-preset-menu"
+              >
+                {QUICK_PRESET_KEYS.map((preset) => {
+                  const meta = getMarketingCampaignPresetMeta(preset);
+                  return (
+                    <DropdownMenuItem
+                      key={preset}
+                      onClick={() => openCreateDialog(preset)}
+                      data-testid={`campaign-preset-menu-${preset}`}
+                    >
+                      {lang === 'en' ? meta.labelEn : meta.labelVi}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+          {canEdit && (
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-11 gap-1.5 md:min-h-9"
+              disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
+              onClick={() => openCreateDialog()}
+              data-testid="campaigns-create-button"
+            >
+              <Plus aria-hidden="true" className="size-3.5" />
+              <span>{t('newButtonShort')}</span>
+            </Button>
+          )}
+        </div>
+      </header>
 
       {actionError && <ErrorText>{actionError}</ErrorText>}
 
-      {/* Main 2-column workspace */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left rail: Campaign list */}
-        <section className="space-y-3 lg:col-span-4" aria-label={t('listSectionLabel')}>
-          <Card className="space-y-3 p-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="campaigns-search">{t('filters.searchLabel')}</Label>
-              <Input
-                id="campaigns-search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t('filters.searchPlaceholder')}
-                className="min-h-11 md:min-h-9"
-                data-testid="campaigns-search-input"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="campaigns-status-filter">{t('filters.statusLabel')}</Label>
-              <NativeSelect
-                id="campaigns-status-filter"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as 'all' | MarketingCampaignStatus)}
-                className="min-h-11 w-full md:min-h-9"
-                data-testid="campaigns-status-filter"
+      {viewMode === 'loading' ? (
+        <div className="flex justify-center py-12" data-testid="campaigns-loading">
+          <Spinner />
+        </div>
+      ) : viewMode === 'error' ? (
+        <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
+      ) : viewMode === 'unfiltered-empty' ? (
+        /* Unified zero-campaign empty state: single focused card with primary CTA + 1-click occasion presets */
+        <Card
+          className="flex w-full flex-col items-center px-4 py-8 text-center sm:px-6 sm:py-10"
+          data-testid="campaigns-empty-state"
+        >
+          <div className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted text-foreground">
+            <Megaphone aria-hidden="true" className="size-5" />
+          </div>
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            {t('empty.title')}
+          </h2>
+          <p className="mt-1 max-w-lg text-sm text-muted-foreground">
+            {t('empty.description')}
+          </p>
+          {canEdit && (
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                className="min-h-11 gap-1.5 md:min-h-9"
+                disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
+                onClick={() => openCreateDialog()}
+                data-testid="campaigns-empty-create-button"
               >
-                <NativeSelectOption value="all">{t('filters.statusAll')}</NativeSelectOption>
-                {MARKETING_CAMPAIGN_STATUSES.map((st) => (
-                  <NativeSelectOption key={st} value={st}>
-                    {t(`statuses.${st}`)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
+                <Plus aria-hidden="true" className="size-3.5" />
+                <span>{t('newButton')}</span>
+              </Button>
             </div>
-          </Card>
-
-          {listQuery.isPending ? (
+          )}
+          {canEdit && (
+            <div
+              className="mt-6 w-full max-w-2xl border-t border-border pt-5"
+              data-testid="campaigns-preset-bar"
+            >
+              <p className="mb-2.5 text-xs font-medium text-muted-foreground">
+                {t('presets.emptyHint')}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {QUICK_PRESET_KEYS.map((preset) => {
+                  const meta = getMarketingCampaignPresetMeta(preset);
+                  return (
+                    <Button
+                      key={preset}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 rounded-full px-3 md:min-h-8"
+                      disabled={activeCount >= MARKETING_CAMPAIGN_MAX_ACTIVE}
+                      onClick={() => openCreateDialog(preset)}
+                      data-testid={`campaign-preset-${preset}`}
+                    >
+                      {lang === 'en' ? meta.labelEn : meta.labelVi}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <div className="mt-4">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 text-xs text-muted-foreground hover:text-foreground md:min-h-8"
+              onClick={() => setStatusFilter('archived')}
+              data-testid="campaigns-view-archived-button"
+            >
+              {t('empty.viewArchived')}
+            </Button>
+          </div>
+        </Card>
+      ) : viewMode === 'filtered-empty' ? (
+        <div className="space-y-3" data-testid="campaigns-filtered-empty-view">
+          {renderFilterBar('max-w-lg')}
+          {listQuery.isPlaceholderData && listQuery.isFetching ? (
             <div className="flex justify-center py-8">
               <Spinner />
             </div>
-          ) : listQuery.isError ? (
-            <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
-          ) : items.length === 0 ? (
-            <Empty className="border border-border bg-card">
+          ) : (
+            <Empty className="border border-border bg-card" data-testid="campaigns-filtered-empty">
               <EmptyHeader>
-                <EmptyTitle>{t('empty.title')}</EmptyTitle>
-                <EmptyDescription>{t('empty.description')}</EmptyDescription>
+                <EmptyTitle>{t('filters.noMatchTitle')}</EmptyTitle>
+                <EmptyDescription>{t('filters.noMatchDescription')}</EmptyDescription>
               </EmptyHeader>
-              {canEdit && (
+              <EmptyContent>
                 <Button
                   type="button"
                   size="sm"
+                  variant="outline"
                   className="min-h-11 md:min-h-9"
-                  onClick={() => openCreateDialog('sale_10_10')}
+                  onClick={clearFilters}
+                  data-testid="campaigns-clear-filters-button"
                 >
-                  {t('empty.cta')}
+                  {t('filters.clearFilters')}
                 </Button>
-              )}
+              </EmptyContent>
             </Empty>
-          ) : (
-            <ul className="space-y-2" data-testid="campaigns-list">
-              {items.map((campaign: MarketingCampaignSummary) => {
-                const selected = campaign.id === activeSelectedId;
-                return (
-                  <li key={campaign.id}>
-                    <button
-                      type="button"
-                      aria-current={selected ? 'true' : undefined}
-                      onClick={() => {
-                        setSelectedId(campaign.id);
-                        resetCampaignScopedOutputs();
-                      }}
-                      className={`w-full rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
-                        selected
-                          ? 'border-primary bg-accent/40'
-                          : 'border-border bg-card hover:bg-muted/50'
-                      }`}
-                      data-testid={`campaign-card-${campaign.id}`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-medium text-foreground">{campaign.name}</div>
-                          <div className="mt-1 font-mono text-xs text-muted-foreground">
-                            utm_campaign={campaign.utmCampaign}
-                          </div>
-                        </div>
-                        <Badge variant={statusBadgeVariant(campaign.status)}>
-                          {t(`statuses.${campaign.status}`)}
-                        </Badge>
-                      </div>
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                        <span>{t('card.assetsCount', { count: f.number(campaign.assetCounts.total) })}</span>
-                        {campaign.startsAt && (
-                          <span>
-                            {isoToDayInput(campaign.startsAt)}
-                            {campaign.endsAt ? ` -> ${isoToDayInput(campaign.endsAt)}` : ''}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
           )}
-        </section>
+        </div>
+      ) : (
+        /* Main 2-column workspace starting immediately below the compact toolbar */
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="campaigns-workspace">
+          {/* Left rail: Compact single-row filter bar + Campaign list */}
+          <section className="space-y-3 lg:col-span-4" aria-label={t('listSectionLabel')}>
+            {renderFilterBar()}
 
-        {/* Right pane: Selected campaign detail workspace */}
-        <section className="space-y-6 lg:col-span-8" aria-label={t('detailSectionLabel')}>
+            {items.length === 0 ? (
+              <Empty className="border border-border bg-card py-6" data-testid="campaigns-list-empty">
+                <EmptyHeader>
+                  <EmptyTitle>{t('filters.noMatchTitle')}</EmptyTitle>
+                  <EmptyDescription>{t('filters.noMatchDescription')}</EmptyDescription>
+                </EmptyHeader>
+                {hasActiveFilters && (
+                  <EmptyContent>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 md:min-h-9"
+                      onClick={clearFilters}
+                      data-testid="campaigns-clear-filters-button"
+                    >
+                      {t('filters.clearFilters')}
+                    </Button>
+                  </EmptyContent>
+                )}
+              </Empty>
+            ) : (
+              <ul className="space-y-2" data-testid="campaigns-list">
+                {items.map((campaign: MarketingCampaignSummary) => {
+                  const selected = campaign.id === activeSelectedId;
+                  return (
+                    <li key={campaign.id}>
+                      <button
+                        type="button"
+                        aria-current={selected ? 'true' : undefined}
+                        onClick={() => {
+                          setSelectedId(campaign.id);
+                          resetCampaignScopedOutputs();
+                        }}
+                        className={`w-full rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+                          selected
+                            ? 'border-primary bg-accent/40'
+                            : 'border-border bg-card hover:bg-muted/50'
+                        }`}
+                        data-testid={`campaign-card-${campaign.id}`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-medium text-foreground">{campaign.name}</div>
+                            <div className="mt-1 font-mono text-xs text-muted-foreground">
+                              utm_campaign={campaign.utmCampaign}
+                            </div>
+                          </div>
+                          <Badge variant={statusBadgeVariant(campaign.status)}>
+                            {t(`statuses.${campaign.status}`)}
+                          </Badge>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                          <span>{t('card.assetsCount', { count: f.number(campaign.assetCounts.total) })}</span>
+                          {campaign.startsAt && (
+                            <span>
+                              {isoToDayInput(campaign.startsAt)}
+                              {campaign.endsAt ? ` -> ${isoToDayInput(campaign.endsAt)}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Right pane: Selected campaign detail workspace */}
+          <section className="space-y-4 lg:col-span-8" aria-label={t('detailSectionLabel')}>
           {!activeSelectedId ? (
             <Empty className="border border-border bg-card">
               <EmptyHeader>
@@ -1345,8 +1564,9 @@ export function SocialCampaignsPage() {
               )}
             </>
           ) : null}
-        </section>
-      </div>
+          </section>
+        </div>
+      )}
 
       {/* Create / Edit Campaign Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -1357,6 +1577,37 @@ export function SocialCampaignsPage() {
           </DialogHeader>
           <div className="space-y-3">
             {formError && <ErrorText>{formError}</ErrorText>}
+            {!form.id && (
+              <div className="space-y-1.5" data-testid="campaign-form-preset-chips">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {t('presets.quickPickLabel')}
+                </span>
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label={t('form.presetLabel')}
+                >
+                  {QUICK_PRESET_KEYS.map((preset) => {
+                    const meta = getMarketingCampaignPresetMeta(preset);
+                    const active = form.occasionPreset === preset;
+                    return (
+                      <Button
+                        key={preset}
+                        type="button"
+                        size="xs"
+                        variant={active ? 'secondary' : 'outline'}
+                        aria-pressed={active}
+                        className="min-h-11 rounded-full px-2.5 md:min-h-7"
+                        onClick={() => setForm((prev) => applyPresetToForm(prev, preset, lang))}
+                        data-testid={`campaign-form-preset-${preset}`}
+                      >
+                        {lang === 'en' ? meta.labelEn : meta.labelVi}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <div className="space-y-1">
               <Label htmlFor="campaign-form-preset">{t('form.presetLabel')}</Label>
               <NativeSelect
@@ -1364,23 +1615,7 @@ export function SocialCampaignsPage() {
                 value={form.occasionPreset}
                 onChange={(e) => {
                   const preset = e.target.value as MarketingCampaignPreset | '';
-                  if (!preset) {
-                    setForm((prev) => ({ ...prev, occasionPreset: '' }));
-                    return;
-                  }
-                  const meta = getMarketingCampaignPresetMeta(preset);
-                  const year = new Date().getFullYear();
-                  setForm((prev) => ({
-                    ...prev,
-                    occasionPreset: preset,
-                    name: prev.name.trim() ? prev.name : lang === 'en' ? `${meta.labelEn} ${year}` : `${meta.labelVi} ${year}`,
-                    utmCampaign: prev.utmCampaign.trim() ? prev.utmCampaign : `${meta.utmPrefix}-${year}`,
-                    goalSummary: prev.goalSummary.trim()
-                      ? prev.goalSummary
-                      : lang === 'en'
-                        ? meta.defaultGoalEn
-                        : meta.defaultGoalVi,
-                  }));
+                  setForm((prev) => applyPresetToForm(prev, preset, lang));
                 }}
                 className="min-h-11 w-full md:min-h-9"
               >
