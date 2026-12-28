@@ -5,6 +5,9 @@ import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   zMailAiActionItem,
+  zMailAttachmentFinderItem,
+  zMailAttachmentGetInput,
+  zMailAttachmentListInput,
   zMailAttachmentView,
   zMailFolderListInput,
   zMailFolderView,
@@ -21,6 +24,7 @@ import {
   zMailThreadSummaryView,
   type MailAddress,
   type MailAiActionItem,
+  type MailAttachmentFinderItem,
   type MailAttachmentView,
   type MailFolderKind,
   type MailFolderView,
@@ -915,5 +919,140 @@ export const mailThreadMove = defineCommand({
   },
 });
 
-export const threadQueries = [mailFolderList, mailThreadList, mailThreadGet, mailMessagePreviewSource] as const;
+export const mailAttachmentList = defineQuery({
+  name: 'mail.attachment.list',
+  input: zMailAttachmentListInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailAttachmentFinderItem[]> => {
+    const { userId } = await requireMailboxAccess(ctx, input.mailboxId, 'read');
+    let query = ctx.trx
+      .selectFrom('ludy_mail.message_attachment as a')
+      .innerJoin('ludy_mail.message as m', (join) =>
+        join.onRef('m.org_id', '=', 'a.org_id').onRef('m.id', '=', 'a.message_id'),
+      )
+      .innerJoin('ludy_mail.thread as t', (join) =>
+        join.onRef('t.org_id', '=', 'm.org_id').onRef('t.id', '=', 'm.thread_id'),
+      )
+      .select([
+        'a.id as id',
+        'a.mailbox_id as mailbox_id',
+        'a.message_id as message_id',
+        'm.thread_id as thread_id',
+        't.subject as thread_subject',
+        'm.from_address as from_address',
+        'm.from_name as from_name',
+        'm.sent_at as sent_at',
+        'a.filename as filename',
+        'a.content_type as content_type',
+        'a.size_bytes as size_bytes',
+        'a.sha256 as sha256',
+        'a.invoice_candidate as invoice_candidate',
+        'a.finance_file_id as finance_file_id',
+        'a.created_at as created_at',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.mailbox_id', '=', input.mailboxId)
+      .where('a.is_inline', '=', false)
+      .where((eb) =>
+        eb.or([
+          eb('m.status', '<>', 'draft'),
+          eb('m.draft_visibility', '=', 'shared'),
+          eb('m.draft_author_user_id', '=', userId),
+        ]),
+      );
+
+    if (input.search) {
+      const escaped = input.search.replace(/[%_\\]/g, '\\$&');
+      const pattern = `%${escaped}%`;
+      query = query.where((eb) =>
+        eb.or([
+          sql<boolean>`a.filename ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`t.subject ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`m.from_address ILIKE ${pattern} ESCAPE '\\'`,
+        ]),
+      );
+    }
+
+    const rows = await query
+      .orderBy('a.created_at', 'desc')
+      .limit(input.limit)
+      .execute();
+
+    return rows.map((row) =>
+      zMailAttachmentFinderItem.parse({
+        id: row.id,
+        mailboxId: row.mailbox_id,
+        messageId: row.message_id,
+        threadId: row.thread_id,
+        threadSubject: row.thread_subject,
+        fromAddress: row.from_address,
+        fromName: row.from_name,
+        sentAt: row.sent_at ? isoOf(row.sent_at) : null,
+        filename: row.filename,
+        contentType: row.content_type,
+        sizeBytes: Number(row.size_bytes),
+        sha256: row.sha256,
+        invoiceCandidate: row.invoice_candidate,
+        financeFileId: row.finance_file_id,
+        createdAt: isoOf(row.created_at),
+      }),
+    );
+  },
+});
+
+export const mailAttachmentGet = defineQuery({
+  name: 'mail.attachment.get',
+  input: zMailAttachmentGetInput,
+  access: READERS,
+  handler: async (ctx, input): Promise<MailAttachmentView> => {
+    const { userId } = requireHumanMailUser(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment as a')
+      .innerJoin('ludy_mail.message as m', (join) =>
+        join.onRef('m.org_id', '=', 'a.org_id').onRef('m.id', '=', 'a.message_id'),
+      )
+      .select([
+        'a.id',
+        'a.mailbox_id',
+        'a.message_id',
+        'a.filename',
+        'a.content_type',
+        'a.size_bytes',
+        'a.sha256',
+        'a.storage_key',
+        'a.is_inline',
+        'a.content_id',
+        'a.invoice_candidate',
+        'a.created_at',
+        'm.status as message_status',
+        'm.draft_visibility as message_draft_visibility',
+        'm.draft_author_user_id as message_draft_author_user_id',
+      ])
+      .where('a.org_id', '=', ctx.orgId)
+      .where('a.id', '=', input.attachmentId)
+      .executeTakeFirst();
+
+    if (!row) {
+      throw new DomainError('MAIL_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm');
+    }
+    await requireMailboxAccess(ctx, row.mailbox_id, 'read');
+    if (
+      row.message_status === 'draft' &&
+      row.message_draft_visibility === 'author_only' &&
+      row.message_draft_author_user_id !== userId
+    ) {
+      throw new DomainError('MAIL_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm');
+    }
+    return toAttachmentView(row);
+  },
+});
+
+export const threadQueries = [
+  mailFolderList,
+  mailThreadList,
+  mailThreadGet,
+  mailMessagePreviewSource,
+  mailAttachmentList,
+  mailAttachmentGet,
+] as const;
 export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadMove] as const;

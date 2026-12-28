@@ -1722,6 +1722,27 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
       if (removed > 0) console.log(`[storage] removed ${removed} stale temporary file(s)`);
     }
     const stops: Array<() => Promise<void>> = [];
+    // Shared Ludy Mail provider bundle so API connect/sandbox-seeding and worker sync share the same sandbox instance in `all` mode (#13558).
+    const sharedMailProviders: MailProvidersBundle = {
+      imapSmtp: new LudyMailImapSmtpConnector(),
+      sandbox: new LudyMailSandboxConnector(),
+      ...(config.CRM_GMAIL_CLIENT_ID && config.CRM_GMAIL_CLIENT_SECRET
+        ? {
+            gmail: new LudyMailGmailConnector({
+              clientId: config.CRM_GMAIL_CLIENT_ID,
+              clientSecret: config.CRM_GMAIL_CLIENT_SECRET,
+            }),
+          }
+        : {}),
+      ...(config.CRM_OUTLOOK_CLIENT_ID && config.CRM_OUTLOOK_CLIENT_SECRET
+        ? {
+            outlook: new LudyMailOutlookConnector({
+              clientId: config.CRM_OUTLOOK_CLIENT_ID,
+              clientSecret: config.CRM_OUTLOOK_CLIENT_SECRET,
+            }),
+          }
+        : {}),
+    };
     // Run last (stops run in reverse): the alerts the other stops raised are posted before the process ends, within 5 s
     // in all, so the container's stop grace period holds.
     stops.push(async () => {
@@ -2024,7 +2045,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
                 provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
               });
             })();
-            return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), mailProvisioning, mailDns: createDnsRecordReader(), mailProvisioningDefaults: { mxTarget: config.MAIL_PROVISION_MX_TARGET, spfInclude: config.MAIL_PROVISION_SPF_INCLUDE }, adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), ...(worker && workerUrl && resolved.broker.id !== 'none' ? { meetingHubCreator: { create: (req) => requireMeetingHubCreator().create(req), update: (req) => requireMeetingHubCreator().update(req), cancel: (req) => requireMeetingHubCreator().cancel(req) } } : {}), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}), ...(messengerAiConfig ? { messengerVyResponder: (prompt: Readonly<{ system: string; user: string }>, signal: AbortSignal) => generateMessengerVyReplyText(messengerAiConfig, prompt, signal), projectTriageThreadAi: createProjectTriageThreadAi(messengerAiConfig), mailAi: createMailAiPort(messengerAiConfig) } : {}) };
+            return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), mailProvisioning, mailDns: createDnsRecordReader(), mailProvisioningDefaults: { mxTarget: config.MAIL_PROVISION_MX_TARGET, spfInclude: config.MAIL_PROVISION_SPF_INCLUDE }, adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), ...(worker && workerUrl && resolved.broker.id !== 'none' ? { meetingHubCreator: { create: (req) => requireMeetingHubCreator().create(req), update: (req) => requireMeetingHubCreator().update(req), cancel: (req) => requireMeetingHubCreator().cancel(req) } } : {}), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders: sharedMailProviders, publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}), ...(messengerAiConfig ? { messengerVyResponder: (prompt: Readonly<{ system: string; user: string }>, signal: AbortSignal) => generateMessengerVyReplyText(messengerAiConfig, prompt, signal), projectTriageThreadAi: createProjectTriageThreadAi(messengerAiConfig), mailAi: createMailAiPort(messengerAiConfig) } : {}) };
           })(),
           ...(stream ? { stream } : {}),
           ...(resolved.externalAgentChat ? { externalAgentChat: resolved.externalAgentChat } : {}),
@@ -2111,26 +2132,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
             channels: (() => {
               const oauthHubClient = buildOAuthHubHttpClient(config);
-              const mailProviders: MailProvidersBundle = {
-                imapSmtp: new LudyMailImapSmtpConnector(),
-                sandbox: new LudyMailSandboxConnector(),
-                ...(config.CRM_GMAIL_CLIENT_ID && config.CRM_GMAIL_CLIENT_SECRET
-                  ? {
-                      gmail: new LudyMailGmailConnector({
-                        clientId: config.CRM_GMAIL_CLIENT_ID,
-                        clientSecret: config.CRM_GMAIL_CLIENT_SECRET,
-                      }),
-                    }
-                  : {}),
-                ...(config.CRM_OUTLOOK_CLIENT_ID && config.CRM_OUTLOOK_CLIENT_SECRET
-                  ? {
-                      outlook: new LudyMailOutlookConnector({
-                        clientId: config.CRM_OUTLOOK_CLIENT_ID,
-                        clientSecret: config.CRM_OUTLOOK_CLIENT_SECRET,
-                      }),
-                    }
-                  : {}),
-              };
+              const mailProviders = sharedMailProviders;
               return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders, bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
             })(),
             publicUrl: config.PUBLIC_URL,

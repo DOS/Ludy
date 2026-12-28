@@ -344,10 +344,11 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
-// Ludy Mail Slice 1 (#13414, Refs #13355): webmail module in Teamwork; UI routes land in Slice 3.
+// Ludy Mail Slice 3b (#13558, Refs #13355): 3-pane business webmail in Teamwork + OAuth callback.
 const MAIL_SCREENS = {
-  routes: [],
-  nav: [],
+  routes: [{ path: 'mail' }],
+  outside: [{ path: '/mail/oauth/$provider/callback' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'mail', label: 'mail' }],
 } as const satisfies ModuleScreens;
 
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.

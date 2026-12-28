@@ -191,6 +191,19 @@ export function isTrustedEmailPreviewUrl(rawUrl: string): boolean {
   });
 }
 
+export function isTrustedMailPreviewUrl(rawUrl: string): boolean {
+  const pageOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://ludy.local';
+  const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin(true) : pageOrigin;
+  const canonicalOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
+  return isAllowedEmailPreviewOriginUrl(rawUrl, {
+    userContentUrl: getConfig().userContentUrl,
+    serverOrigin: resolvedServerOrigin,
+    pageOrigin,
+    extraAllowedOrigins: [canonicalOrigin],
+    allowedPathname: '/api/mail/message-preview',
+  });
+}
+
 export async function fetchEmailPreviewTicket(target: EmailPreviewTicketInput): Promise<{ previewUrl: string; expiresInSeconds: number }> {
   const response = await apiFetch('/api/email/preview/ticket', {
     method: 'POST',

@@ -5,6 +5,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
+  zMailDraftAttachInput,
+  zMailDraftAttachResult,
   zMailDraftSaveInput,
   zMailDraftSaveResult,
   zMailMessageBeginSendInput,
@@ -14,6 +16,7 @@ import {
   zMailMessageSendInput,
   zMailMessageSendResult,
   type MailAddress,
+  type MailDraftAttachResult,
   type MailDraftSaveResult,
   type MailDraftVisibility,
   type MailMessageBeginSendResult,
@@ -1270,8 +1273,141 @@ export const mailMessageRecordSend = defineCommand({
   },
 });
 
+export const mailDraftAttach = defineCommand({
+  name: 'mail.draft.attach',
+  input: zMailDraftAttachInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailDraftAttachResult> => {
+    const { mailbox, userId } = await requireMailboxAccess(ctx, input.mailboxId, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
+    }
+    if (hasControlChar(input.filename) || hasControlChar(input.contentType)) {
+      throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Tên hoặc định dạng tệp đính kèm chứa ký tự không hợp lệ');
+    }
+    assertOrgMailStorageKey(ctx.orgId, input.storageKey, input.sha256);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!existing) {
+      throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
+    }
+    if (existing.status !== 'draft') {
+      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
+    }
+    if (existing.draft_visibility === 'author_only' && existing.draft_author_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
+    }
+    if (input.expectedDraftVersion !== undefined && existing.draft_version !== input.expectedDraftVersion) {
+      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
+    }
+
+    const currentAttachments = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', existing.id)
+      .execute();
+
+    if (currentAttachments.length + 1 > MAX_ATTACHMENTS) {
+      throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
+    }
+    const existingBytes = currentAttachments.reduce((sum, item) => sum + Number(item.size_bytes), 0);
+    if (existingBytes + input.sizeBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+      throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+    }
+
+    const ctLower = input.contentType.toLowerCase();
+    const nameLower = input.filename.toLowerCase();
+    const invoiceCandidate =
+      ctLower === 'application/xml' ||
+      ctLower === 'text/xml' ||
+      nameLower.endsWith('.xml') ||
+      ((ctLower === 'application/pdf' || nameLower.endsWith('.pdf')) &&
+        /(hoa.?don|invoice|vat|gtgt|e-?inv)/i.test(nameLower));
+
+    const inserted = await ctx.trx
+      .insertInto('ludy_mail.message_attachment')
+      .values({
+        org_id: ctx.orgId,
+        mailbox_id: mailbox.id,
+        message_id: existing.id,
+        filename: input.filename,
+        content_type: input.contentType,
+        size_bytes: String(input.sizeBytes),
+        sha256: input.sha256.toLowerCase(),
+        storage_key: input.storageKey.toLowerCase(),
+        is_inline: false,
+        content_id: null,
+        invoice_candidate: invoiceCandidate,
+        created_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const allAttachments = [...currentAttachments, inserted];
+    const nextVersion = existing.draft_version + 1;
+    const contentHash = computeDraftContentHash({
+      mailboxId: mailbox.id,
+      threadId: existing.thread_id,
+      to: parseAddressList(existing.to_addresses).map((a) => ({ email: a.email, name: a.name ?? null })),
+      cc: parseAddressList(existing.cc_addresses).map((a) => ({ email: a.email, name: a.name ?? null })),
+      bcc: parseAddressList(existing.bcc_addresses).map((a) => ({ email: a.email, name: a.name ?? null })),
+      subject: existing.subject,
+      bodyText: existing.body_text,
+      sanitizedHtmlKey: existing.sanitized_html_key,
+      inReplyTo: existing.in_reply_to,
+      referencesIds: existing.references_ids ?? [],
+      attachments: allAttachments.map((a) => ({
+        filename: a.filename,
+        contentType: a.content_type,
+        sizeBytes: Number(a.size_bytes),
+        sha256: a.sha256.toLowerCase(),
+        storageKey: a.storage_key.toLowerCase(),
+      })),
+    });
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({
+        draft_version: nextVersion,
+        draft_content_hash: contentHash,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .execute();
+
+    await recomputeThreadMetadata(ctx, mailbox.id, existing.thread_id);
+
+    ctx.audit({
+      mailboxId: mailbox.id,
+      threadId: existing.thread_id,
+      messageId: existing.id,
+      attachmentId: inserted.id,
+      draftVersion: nextVersion,
+    });
+
+    return zMailDraftAttachResult.parse({
+      attachment: toAttachmentView(inserted),
+      draftVersion: nextVersion,
+      draftContentHash: contentHash,
+    });
+  },
+});
+
 export const draftSendCommands = [
   mailDraftSave,
+  mailDraftAttach,
   mailMessageSend,
   mailMessageResendAmbiguous,
   mailMessageBeginSend,

@@ -131,6 +131,13 @@ export function isSocialInboxPath(pathname: string): boolean {
   return parsed.screen === 'social/inbox' || parsed.screen.startsWith('social/inbox/');
 }
 
+/** Whether the current route is Ludy Mail (`/$slug/mail`). */
+export function isMailPath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed) return false;
+  return parsed.screen === 'mail' || parsed.screen.startsWith('mail/');
+}
+
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
 export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
   if (app === 'messenger' || app === 'analytics' || isVyWorkspacePath(pathname)) return false;

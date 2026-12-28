@@ -45,6 +45,9 @@ export interface MailThreadListProps {
   onBulkMarkRead?: ((threadIds: string[]) => void) | undefined;
   onOpenFolders?: (() => void) | undefined;
   onCompose?: (() => void) | undefined;
+  hasMore?: boolean | undefined;
+  loadingMore?: boolean | undefined;
+  onLoadMore?: (() => void) | undefined;
   className?: string | undefined;
 }
 
@@ -146,6 +149,9 @@ export function MailThreadList({
   onBulkMarkRead,
   onOpenFolders,
   onCompose,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   className,
 }: MailThreadListProps) {
   const selectedSet = new Set(selectedIds);
@@ -407,6 +413,21 @@ export function MailThreadList({
                 </button>
               );
             })}
+          </div>
+        )}
+        {hasMore && onLoadMore && (
+          <div className="border-t border-border p-3 text-center">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={loadingMore}
+              onClick={onLoadMore}
+              data-testid="mail-thread-load-more"
+              className="w-full max-md:min-h-11"
+            >
+              Tải thêm hội thoại
+            </Button>
           </div>
         )}
       </div>
