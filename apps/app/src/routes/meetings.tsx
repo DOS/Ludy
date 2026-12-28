@@ -58,6 +58,7 @@ import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switc
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
 import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
+import { MeetingsHubQuickActionsBar } from '../components/meetings-hub-actions.tsx';
 import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
@@ -1521,6 +1522,14 @@ export function MeetingsPage() {
 
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
+
+      {/* Meetings Hub quick actions (Slice 2, #13501): Start instant meeting, Schedule meeting, Join by link. */}
+      <MeetingsHubQuickActionsBar
+        slug={slug}
+        orgRole={orgRole}
+        currentUserId={currentUserId}
+        members={orgQuery.data?.members}
+      />
 
       <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs">
         <TabsList ref={tabsListRef} className="meetings-tablist-scroll w-full max-w-full justify-start sm:w-fit">

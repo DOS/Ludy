@@ -321,6 +321,7 @@ export * from './kickoff-from-note-model.ts';
 export * from './note-ai-model.ts';
 export * from './notes-wiki-sop-audit.ts';
 export * from './messenger-ai-model.ts';
+export * from './org-playbook-context.ts';
 export * from './today.ts';
 export * from './weekly.ts';
 export * from './project-weekly-status.ts';

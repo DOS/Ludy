@@ -250,7 +250,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
             .select(['connection_id', 'external_id'])
             .where('org_id', '=', ctx.orgId)
             .where('user_id', '=', input.userId)
-            .where('state', 'in', ['written', 'error'])
+            .where('state', 'in', ['pending', 'written', 'error'])
             .where(
               'connection_id',
               'in',
