@@ -441,7 +441,8 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         }
       }
       const chatKillTargets = CHAT_PARTICIPATING_COWORKERS.has(coworkerKey) ? ['kernel', 'messenger'] : [];
-      const killModuleTargets = [...new Set([...modules.flatMap(killSwitchTargets), ...chatKillTargets])];
+      const runModuleTargets = [...new Set(modules.flatMap(killSwitchTargets))];
+      const killModuleTargets = [...new Set([...runModuleTargets, ...chatKillTargets])];
       const budgetModuleTargets = [...new Set(modules.flatMap(budgetTargets))];
 
       // 1. Installed org-chart agents & positions for this coworker's modules.
@@ -668,11 +669,11 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         };
       });
 
-      // 9. 7d / 30d KPIs.
+      // 9. 7d / 30d KPIs (scoped strictly to this coworker's own modules and installed agents, never Chat-wide kill targets).
       const runFilterSql =
         agentIds.length > 0
-          ? sql<boolean>`(r.module = ANY(${killModuleTargets}::text[]) OR r.agent_id = ANY(${agentIds}::uuid[]))`
-          : sql<boolean>`r.module = ANY(${killModuleTargets}::text[])`;
+          ? sql<boolean>`(r.module = ANY(${runModuleTargets}::text[]) OR r.agent_id = ANY(${agentIds}::uuid[]))`
+          : sql<boolean>`r.module = ANY(${runModuleTargets}::text[])`;
 
       const { rows: runKpiRows } = await sql<{ runs_7d: number; runs_30d: number }>`
         SELECT
