@@ -509,6 +509,35 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
     expect(html).toContain('Chưa có quy tắc nào được duyệt');
   });
 
+  it('omits step action links for not_applicable rows on Global regimes', async () => {
+    const html = await renderControlCenter({
+      locale: 'en',
+      preview: {
+        ...SAMPLE_PREVIEW,
+        regime: 'ifrs_sme',
+        currency: 'USD',
+        steps: [
+          {
+            key: 'missing_invoices',
+            status: 'not_applicable',
+            count: 0,
+            totalAmount: '0',
+            currency: 'USD',
+            accountCodes: [],
+            eligibleForDraft: false,
+            alreadyPreparedCount: 0,
+            pendingProposalIds: [],
+            blockerCode: null,
+            details: 'Tax portal reconciliation applies to Vietnam books only.',
+          },
+        ],
+      },
+      rules: [],
+    });
+    expect(html).toContain('data-testid="ly-autopilot-step-missing_invoices"');
+    expect(html).not.toContain('href="/demo/portal-invoices');
+  });
+
   it('keeps 1:1 EN/VI i18n key parity and zero em dashes', () => {
     const enKeys = collectKeyPaths(en.lyAutopilot as unknown as Record<string, unknown>);
     const viKeys = collectKeyPaths(viMessages.lyAutopilot as unknown as Record<string, unknown>);

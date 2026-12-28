@@ -52,11 +52,6 @@ export function isPeriodLockedOrClosed(
   return Boolean(preview?.periodLocked || preview?.yearClosed);
 }
 
-export function isZeroDecimal(raw: string | null | undefined): boolean {
-  if (!raw) return true;
-  return /^-?0+(?:\.0+)?$/.test(raw.trim());
-}
-
 export function stepBadgeVariant(
   status: CloseAutopilotStepStatus,
 ): 'success' | 'warning' | 'destructive' | 'proposal' | 'outline' {
@@ -209,34 +204,6 @@ export function resolveAutopilotBriefTone(
     case 'failed':
     case undefined:
       return 'outline';
-  }
-}
-
-export function autopilotStepTargetPath(
-  slug: string,
-  key: CloseAutopilotStepKey,
-  month: string,
-): { to: string; search?: Record<string, string>; hash?: string } | null {
-  switch (key) {
-    case 'bank_reconciliation':
-      return { to: `/${slug}/bank`, search: { month } };
-    case 'uncategorized_expenses':
-    case 'accrual_proposals':
-      return { to: `/${slug}/inbox`, search: { status: 'pending' } };
-    case 'missing_invoices':
-      return { to: `/${slug}/portal-invoices`, search: { period: month } };
-    case 'pending_overhead_allocation':
-      return { to: `/${slug}/accounting/costing` };
-    case 'depreciation_allocation':
-      return { to: `/${slug}/fixed-assets` };
-    case 'recurring_expenses':
-      return { to: `/${slug}/budgets` };
-    case 'vat_offset':
-      return { to: `/${slug}/vat`, search: { period: month } };
-    case 'cit_proposal':
-      return { to: `/${slug}/accounting/form-01-tndn` };
-    case 'lock_blockers':
-      return { to: `/${slug}/ledger` };
   }
 }
 

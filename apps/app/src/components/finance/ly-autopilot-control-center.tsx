@@ -10,11 +10,12 @@
 // switchers. Vy remains the sole conversational assistant across all Ludy apps.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EXPENSE_CAT_RULE_PRIORITY_MAX,
   EXPENSE_CAT_RULE_PRIORITY_MIN,
+  vietnamMonth,
   type CloseAutopilotBriefOut,
   type CloseAutopilotStep,
   type CloseAutopilotStepKey,
@@ -166,24 +167,28 @@ function AiBriefPanel({
   preview,
   aiAvailability,
   isPending,
+  isError,
 }: {
   brief: CloseAutopilotBriefOut | undefined;
   preview: FinanceCloseAutopilotPreviewResult;
   aiAvailability: AiAvailability;
   isPending: boolean;
+  isError: boolean;
 }) {
   const t = useTranslations('lyAutopilot');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
 
   const effectiveState: CloseAutopilotBriefOut['ai'] =
     brief?.ai ??
-    (aiAvailability.status === 'budgetStop'
-      ? 'budget'
-      : aiAvailability.status === 'off'
-        ? 'off'
-        : preview.readyToLock
-          ? 'quiet'
-          : 'off');
+    (isError
+      ? 'failed'
+      : aiAvailability.status === 'budgetStop'
+        ? 'budget'
+        : aiAvailability.status === 'off'
+          ? 'off'
+          : preview.readyToLock
+            ? 'quiet'
+            : 'off');
 
   const isAiUsed = effectiveState === 'used' && brief !== undefined && !brief.fallback;
   const tone = resolveAutopilotBriefTone(effectiveState);
@@ -334,9 +339,11 @@ function CloseStepDisclosureRow({
                 </Link>
               ))}
             </div>
-            <AutopilotStepLink slug={slug} stepKey={step.key} month={month}>
-              {t(`steps.${step.key}.link`)}
-            </AutopilotStepLink>
+            {step.status !== 'not_applicable' && (
+              <AutopilotStepLink slug={slug} stepKey={step.key} month={month}>
+                {t(`steps.${step.key}.link`)}
+              </AutopilotStepLink>
+            )}
           </div>
         </div>
       </DisclosureCard>
@@ -448,6 +455,7 @@ function RulePriorityEditor({
 }) {
   const t = useTranslations('lyAutopilot');
   const inputId = useId();
+  const errorId = useId();
   const [draft, setDraft] = useState(String(rule.priority));
   const [error, setError] = useState<string | null>(null);
   const [seenPriority, setSeenPriority] = useState(rule.priority);
@@ -489,9 +497,16 @@ function RulePriorityEditor({
             setDraft(e.target.value);
             if (error) setError(null);
           }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !disabled && draft.trim() !== String(rule.priority)) {
+              e.preventDefault();
+              handleSubmit();
+            }
+          }}
           disabled={disabled}
           className="min-h-11 w-20 font-mono text-xs tabular-nums focus-visible:ring-2 focus-visible:ring-ring"
           aria-invalid={error ? 'true' : undefined}
+          aria-describedby={error ? errorId : undefined}
         />
         <Button
           type="button"
@@ -505,7 +520,7 @@ function RulePriorityEditor({
         </Button>
       </div>
       {error && (
-        <p className="text-xs text-destructive" role="alert">
+        <p id={errorId} className="text-xs text-destructive" role="alert">
           {error}
         </p>
       )}
@@ -810,6 +825,9 @@ export function LyAutopilotControlCenter({
     slug,
     legalEntityId: entity.legalEntityId,
   }));
+  const scopeKey = `${slug}\0${entity.legalEntityId ?? ''}`;
+  const activeScopeRef = useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
   if (seenScope.slug !== slug || seenScope.legalEntityId !== entity.legalEntityId) {
     setSeenScope({ slug, legalEntityId: entity.legalEntityId });
     setMonth(defaultCloseMonth(today));
@@ -835,9 +853,21 @@ export function LyAutopilotControlCenter({
     enabled: entity.ready && orgMatchesSlug,
   });
 
+  const briefNeeded =
+    entity.ready &&
+    orgMatchesSlug &&
+    Boolean(previewQuery.data) &&
+    aiAvailability.status === 'ready' &&
+    !(
+      previewQuery.data!.readyToLock &&
+      previewQuery.data!.summary.totalOpenItems === 0 &&
+      !previewQuery.data!.periodLocked &&
+      !previewQuery.data!.yearClosed
+    );
+
   const briefQuery = useQuery({
     ...orpc.financeCloseAutopilot.brief.queryOptions({ input: { ...scopedInput, lang: locale } }),
-    enabled: entity.ready && orgMatchesSlug && Boolean(previewQuery.data),
+    enabled: briefNeeded,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -867,20 +897,29 @@ export function LyAutopilotControlCenter({
     void queryClient.invalidateQueries({ queryKey: orpc.financeIntake.efficiencySummary.key() });
   };
 
+  const prepareScopeRef = useRef<string | null>(null);
   const prepareMutation = useMutation(
     orpc.financeCloseAutopilot.prepare.mutationOptions({
+      onMutate: () => {
+        prepareScopeRef.current = activeScopeRef.current;
+      },
       onSuccess: (res) => {
-        setLastPrepare(res);
-        toast.success(
-          t('prepare.successToast', {
-            created: String(res.created.length),
-            reused: String(res.reused.length),
-          }),
-        );
+        const startedScope = prepareScopeRef.current;
+        if (startedScope === activeScopeRef.current) {
+          setLastPrepare(res);
+          toast.success(
+            t('prepare.successToast', {
+              created: String(res.created.length),
+              reused: String(res.reused.length),
+            }),
+          );
+        }
         invalidateAutopilot();
       },
       onError: (err) => {
-        toast.error(errorMessage(err));
+        if (prepareScopeRef.current === activeScopeRef.current) {
+          toast.error(errorMessage(err));
+        }
       },
     }),
   );
@@ -974,7 +1013,8 @@ export function LyAutopilotControlCenter({
     (preview?.summary.draftEligibleCount ?? 0) > 0 &&
     !prepareMutation.isPending;
 
-  const months = useMemo(() => closeMonths(today), [today]);
+  const todayMonth = vietnamMonth(today);
+  const months = useMemo(() => closeMonths(today), [todayMonth]);
 
   const aiValueLabel =
     metrics.aiStatus === 'off'
@@ -1206,7 +1246,9 @@ export function LyAutopilotControlCenter({
                   </div>
                 </div>
 
-                {lastPrepare && lastPrepare.month === preview.month && (
+                {lastPrepare &&
+                  lastPrepare.month === preview.month &&
+                  lastPrepare.legalEntityId === preview.legalEntityId && (
                   <Alert data-testid="ly-autopilot-prepare-result">
                     <AlertTitle>{t('prepare.resultTitle')}</AlertTitle>
                     <AlertDescription className="space-y-2">
@@ -1236,7 +1278,8 @@ export function LyAutopilotControlCenter({
                 brief={briefQuery.data}
                 preview={preview}
                 aiAvailability={aiAvailability}
-                isPending={briefQuery.isPending && aiAvailability.status === 'ready'}
+                isPending={briefQuery.isPending && briefNeeded}
+                isError={briefQuery.isError}
               />
 
               {/* Close steps list with progressive disclosure */}
@@ -1347,6 +1390,7 @@ export function LyAutopilotControlCenter({
                 </div>
 
                 <ManagedRulesList
+                  key={`${scopeKey}:${ruleSearch}`}
                   rules={filteredManaged}
                   canManage={canManage}
                   busyRuleId={busyRuleId}

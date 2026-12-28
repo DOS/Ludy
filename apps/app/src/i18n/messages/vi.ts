@@ -2152,7 +2152,7 @@ export const vi = {
       title: 'Bộ chứng từ nháp kỳ {month}',
       readyToLock: 'Sẵn sàng kiểm tra khóa sổ',
       summary: 'Phát hiện {open} mục đang mở, {eligible} bước đủ điều kiện lập chứng từ nháp.',
-      approvalGuardNotice: 'Không tự động ghi sổ: mọi đề xuất sinh ra đều chờ người phụ trách duyệt R3 trong Hộp thư.',
+      approvalGuardNotice: 'Không tự động ghi sổ: mọi đề xuất sinh ra đều chờ người phụ trách duyệt trong Hộp thư.',
       estimatedTotal: 'Tổng ước tính',
       prepareCta: 'Chuẩn bị bộ chứng từ nháp',
       preparingCta: 'Đang chuẩn bị…',

@@ -2122,7 +2122,7 @@ export const en = {
       title: 'Close pack {month}',
       readyToLock: 'Ready for lock review',
       summary: '{open} open items found, {eligible} steps eligible for draft proposals.',
-      approvalGuardNotice: 'Zero auto-posting: every generated proposal waits for human R3 approval in Inbox.',
+      approvalGuardNotice: 'Zero auto-posting: every generated proposal waits for human approval in Inbox.',
       estimatedTotal: 'Estimated total',
       prepareCta: 'Prepare draft pack',
       preparingCta: 'Preparing drafts…',
