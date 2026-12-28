@@ -546,21 +546,51 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         [org.orgId, jeAp, entityB, vendorId],
       );
 
-      const jeAr = randomUUID();
+      const apDoc2Id = randomUUID();
+      const apDocSplitId = randomUUID();
+      const jeAp2 = randomUUID();
+      const jeApSplit = randomUUID();
+      // Extra open purchase invoices keep vendor AP balance covering EXTRA lines so assertions isolate settledMatchedInvoices.
       await c.query(
         `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
-         VALUES ($1, $2, $3, 'sale', $4, '1C27TEE', '9201', '2027-01-02', 'VND', 2000000, 200000, 2200000)`,
-        [org.orgId, arDocId, entityB, customerId],
+         VALUES ($1, $2, $3, 'purchase', $4, '1C27TDD', '9102', '2027-01-01', 'VND', 9000000, 900000, 9900000),
+                ($1, $5, $3, 'purchase', $4, '1C27TDD', '9103', '2027-01-01', 'VND', 5000000, 500000, 5500000)`,
+        [org.orgId, apDoc2Id, entityB, vendorId, apDocSplitId],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2027-01-02', 'Ban hang guard 13497', 'finance.purchase_document', $3, $4)`,
-        [org.orgId, jeAr, arDocId, entityB],
+         VALUES ($1, $2, '2027-01-01', 'Mua hang phu guard 13497', 'finance.purchase_document', $3, $4),
+                ($1, $5, '2027-01-01', 'Mua hang split guard 13497', 'finance.purchase_document', $6, $4)`,
+        [org.orgId, jeAp2, apDoc2Id, entityB, jeApSplit, apDocSplitId],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
-         VALUES ($1, $2, 1, '131', 2200000, 0, $3, $4), ($1, $2, 2, '511', 0, 2000000, $3, $4), ($1, $2, 3, '3331', 0, 200000, $3, $4)`,
-        [org.orgId, jeAr, entityB, customerId],
+         VALUES ($1, $2, 1, '642', 9000000, 0, $3, $4), ($1, $2, 2, '1331', 900000, 0, $3, $4), ($1, $2, 3, '331', 0, 9900000, $3, $4),
+                ($1, $5, 1, '642', 5000000, 0, $3, $4), ($1, $5, 2, '1331', 500000, 0, $3, $4), ($1, $5, 3, '331', 0, 5500000, $3, $4)`,
+        [org.orgId, jeAp2, entityB, vendorId, jeApSplit],
+      );
+
+      const jeAr = randomUUID();
+      const arDoc2Id = randomUUID();
+      const jeAr2 = randomUUID();
+      // Extra open sales invoice keeps customer AR balance covering FT-131-EXTRA so the assertion isolates settledMatchedInvoices.
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'sale', $4, '1C27TEE', '9201', '2027-01-02', 'VND', 2000000, 200000, 2200000),
+                ($1, $5, $3, 'sale', $4, '1C27TEE', '9202', '2027-01-02', 'VND', 7000000, 700000, 7700000)`,
+        [org.orgId, arDocId, entityB, customerId, arDoc2Id],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2027-01-02', 'Ban hang guard 13497', 'finance.purchase_document', $3, $4),
+                ($1, $5, '2027-01-02', 'Ban hang phu guard 13497', 'finance.purchase_document', $6, $4)`,
+        [org.orgId, jeAr, arDocId, entityB, jeAr2, arDoc2Id],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
+         VALUES ($1, $2, 1, '131', 2200000, 0, $3, $4), ($1, $2, 2, '511', 0, 2000000, $3, $4), ($1, $2, 3, '3331', 0, 200000, $3, $4),
+                ($1, $5, 1, '131', 7700000, 0, $3, $4), ($1, $5, 2, '511', 0, 7000000, $3, $4), ($1, $5, 3, '3331', 0, 700000, $3, $4)`,
+        [org.orgId, jeAr, entityB, customerId, jeAr2],
       );
       await c.query('COMMIT');
     });
@@ -757,5 +787,74 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     expect(groupsAfterAr.status).toBe(200);
     expect(((groupsAfterAr.body.clean as Array<{ line: { reference: string } }>) ?? []).map((r) => r.line.reference)).not.toContain('FT-131-EXTRA');
     expect(((groupsAfterAr.body.look as Array<{ line: { reference: string }; why: string }>) ?? []).find((r) => r.line.reference === 'FT-131-EXTRA')?.why).toBe('no_invoice');
+
+    // 5. Partial 331 + 6422 split on invoice 9103 (5,500,000):
+    //    - partyId-null request strips matchedBy.invoice because control lines do not cover full total.
+    //    - explicit matchedBy.invoice voucher that posts 5,000,000 to 331 and 500,000 to 6422 still blocks
+    //      a duplicate 5,500,000 clean match because settled > 0 (remaining open balance 10,400,000 >= 5,500,000).
+    const importBatchD = await rpc('bank/import', member, {
+      bankAccount: '1121',
+      filename: 'guard-13497-d.xlsx',
+      legalEntityId: entityB,
+      rows: [
+        { rowNo: 1, date: '10/01/2027', description: 'TT HD 9103 MST 9900000030', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-331' },
+        { rowNo: 2, date: '11/01/2027', description: 'TT LAN 2 HD 9103 MST 9900000030', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-EXTRA' },
+        { rowNo: 3, date: '12/01/2027', description: 'TT HD 9103 MST 9900000030', moneyIn: '', moneyOut: '5500000', balance: '', reference: 'FT-SPLIT-NULL' },
+      ] satisfies BankStatementRow[],
+      idempotencyKey: randomUUID(),
+    });
+    expect(importBatchD.status).toBe(200);
+    byRef = await loadLineIds();
+
+    const splitNullReq = await rpc('inbox/request', member, {
+      command: 'finance.voucher.record',
+      input: {
+        type: 'bank_debit',
+        date: '2027-01-12',
+        cashAccount: '1121',
+        partyId: null,
+        description: 'TT HD 9103 MST 9900000030',
+        lines: [
+          { account: '331', amount: '5000000' },
+          { account: '6422', amount: '500000' },
+        ],
+        bankLineId: byRef['FT-SPLIT-NULL'],
+        legalEntityId: entityB,
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(splitNullReq.status, JSON.stringify(splitNullReq.body)).toBe(200);
+    const splitNullPayload = await getProposalPayload(String(splitNullReq.body.proposalId));
+    expect(splitNullPayload?.matchedBy?.kind).toBe('suggested');
+    expect(splitNullPayload?.matchedBy?.invoice).toBeUndefined();
+
+    const splitExplicitReq = await rpc('inbox/request', member, {
+      command: 'finance.voucher.record',
+      input: {
+        type: 'bank_debit',
+        date: '2027-01-10',
+        cashAccount: '1121',
+        partyId: vendorId,
+        description: 'TT HD 9103 MST 9900000030',
+        lines: [
+          { account: '331', amount: '5000000' },
+          { account: '6422', amount: '500000' },
+        ],
+        bankLineId: byRef['FT-SPLIT-331'],
+        matchedBy: { kind: 'suggested', reason: matchedReason, invoice: { series: '1C27TDD', number: '9103' } },
+        legalEntityId: entityB,
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(splitExplicitReq.status, JSON.stringify(splitExplicitReq.body)).toBe(200);
+    const splitExplicitId = String(splitExplicitReq.body.proposalId);
+    const splitExplicitPayload = await getProposalPayload(splitExplicitId);
+    expect(splitExplicitPayload?.matchedBy?.invoice).toEqual({ series: '1C27TDD', number: '9103' });
+
+    expect((await approveProposal(splitExplicitId)).status).toBe(200);
+    const groupsAfterSplit = await matchGroups();
+    expect(groupsAfterSplit.status).toBe(200);
+    expect(((groupsAfterSplit.body.clean as Array<{ line: { reference: string } }>) ?? []).map((r) => r.line.reference)).not.toContain('FT-SPLIT-EXTRA');
+    expect(((groupsAfterSplit.body.look as Array<{ line: { reference: string }; why: string }>) ?? []).find((r) => r.line.reference === 'FT-SPLIT-EXTRA')?.why).toBe('no_invoice');
   });
 });

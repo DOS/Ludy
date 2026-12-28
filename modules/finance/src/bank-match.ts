@@ -689,9 +689,10 @@ export interface LineMatchResult {
   truncated: boolean;
 }
 
-// Checks whether an unreversed voucher in the same legal entity actually clears the matching AR/AP control
-// account for any of the given (partyId, series, number, inflow) invoices, rather than trusting matchedBy.invoice
-// alone (so expense-only or partial non-AR/AP vouchers never mark an invoice settled, #13497).
+// Checks whether an unreversed voucher in the same legal entity actually clears any amount of the matching
+// AR/AP control account for any of the given (partyId, series, number, inflow) invoices, rather than trusting
+// matchedBy.invoice alone (expense-only 642 vouchers have settled = 0 and stay open, while partial or full
+// 131/331 settlements block a duplicate full-amount match, #13497).
 export async function settledMatchedInvoices(
   ctx: QueryContext,
   legalEntityId: string,
@@ -748,10 +749,7 @@ export async function settledMatchedInvoices(
       AND v.party_id = ANY(${partyIds}::uuid[])
       AND p.payload #>> '{matchedBy,invoice,number}' = ANY(${numbers}::text[])
       AND p.payload #>> '{matchedBy,invoice,series}' IS NOT NULL
-      AND (
-        (v.fx_settlements IS NULL AND v.amount > 0 AND x.settled >= v.amount)
-        OR (v.fx_settlements IS NOT NULL AND x.settled > 0)
-      )
+      AND x.settled > 0
       AND NOT EXISTS (
         SELECT 1
         FROM ludy_finance.journal_entry r
