@@ -1313,4 +1313,96 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
       sanitizeSpy.mockRestore();
     }
   });
+
+  it('keeps Latin word fragments together across color and underline style boundaries unless the full word overflows (#13437)', async () => {
+    const drawn: Array<{ text: string; y: number }> = [];
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const drawSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (
+      this: PdfFontContext,
+      page,
+      raw,
+      options,
+    ) {
+      drawn.push({ text: raw, y: options.y });
+      return origDrawText.call(this, page, raw, options);
+    });
+
+    try {
+      // First column width = 1400 twips = 70pt; inner width = 70 - 12 = 58pt.
+      // Case A: "MM ABC" fits line 1 and "ABCDEF" fits line 2 (~45pt <= 58pt), so ABCDEF must move together.
+      // Case B: "M ABCDE" fits line 1 while "ABCDEFGHIJ" (~75pt > 58pt) exceeds inner width, so it breaks cleanly without orphaning "M".
+      const docx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body>',
+          '<w:tbl>',
+          '<w:tblGrid><w:gridCol w:w="1400"/><w:gridCol w:w="8265"/></w:tblGrid>',
+          '<w:tr><w:tc>',
+          '<w:p>',
+          '<w:r><w:t xml:space="preserve">MM </w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>ABC</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>DEF</w:t></w:r>',
+          '</w:p>',
+          '<w:p>',
+          '<w:r><w:t xml:space="preserve">M </w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="0000FF"/></w:rPr><w:t>ABCDE</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>FGHIJ</w:t></w:r>',
+          '</w:p>',
+          '</w:tc><w:tc><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:tc></w:tr>',
+          '</w:tbl>',
+          '</w:body></w:document>',
+        ].join(''),
+      });
+
+      const res = await convertDocxToPdf(docx);
+      expect(res.warnings).toEqual([]);
+
+      const byY = new Map<number, string>();
+      for (const item of drawn) {
+        const yKey = Math.round(item.y * 10);
+        byY.set(yKey, (byY.get(yKey) ?? '') + item.text);
+      }
+      const lines = Array.from(byY.entries())
+        .sort((a, b) => b[0] - a[0])
+        .map((entry) => entry[1].trim())
+        .filter((line) => line.length > 0 && line !== 'OK');
+
+      expect(lines).toEqual(['MM', 'ABCDEF', 'M ABCDE', 'FGHIJ']);
+    } finally {
+      drawSpy.mockRestore();
+    }
+  });
+
+  it('loads the Korean subset for enclosed Hangul symbols regardless of preceding Hangul text (#13437)', async () => {
+    for (const sample of ['㈜한국', '한국㈜', '㈜']) {
+      const embedSpy = vi.spyOn(PDFDocument.prototype, 'embedFont');
+      try {
+        const docx = buildDocx({
+          'word/document.xml': [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+            `<w:body><w:p><w:r><w:t>${sample}</w:t></w:r></w:p></w:body>`,
+            '</w:document>',
+          ].join(''),
+        });
+        const res = await convertDocxToPdf(docx);
+        expect(res.warnings).toEqual([]);
+        // 6 primary Be Vietnam Pro subsets + exactly 1 CJK subset (regular:cjk-kr), never cjk-sc/tc/jp first.
+        expect(embedSpy).toHaveBeenCalledTimes(7);
+
+        const inspected = await parse('pdf_inspect', Buffer.from(res.pdfBase64, 'base64'));
+        expect(inspected).toMatchObject({ ok: true, kind: 'pdf_inspect' });
+        if (inspected.ok && inspected.kind === 'pdf_inspect') {
+          expect(inspected.pages[0]?.text).not.toContain('?');
+          expect(inspected.pages[0]?.text).toContain('㈜');
+          if (sample.includes('한국')) {
+            expect(inspected.pages[0]?.text).toContain('한국');
+          }
+        }
+      } finally {
+        embedSpy.mockRestore();
+      }
+    }
+  });
 });

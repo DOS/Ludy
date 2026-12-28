@@ -68970,7 +68970,7 @@ export const vi = {
       missingSignatureShort: 'Thiếu chữ ký',
       quickAddSignatureButton: '+ Chữ ký',
       quickAddSignatureAria: 'Thêm nhanh ô chữ ký cho {name}',
-      sendDisabledHintAria: 'Lý do chưa thể gửi ký',
+      sendDisabledHintAria: 'Lý do nút {action} chưa khả dụng',
       sendDisabledDefault: 'Mỗi người ký cần ít nhất một ô chữ ký trước khi gửi.',
       searchPlaceholder: 'Tìm ô ký...',
       searchAriaLabel: 'Tìm loại ô ký',

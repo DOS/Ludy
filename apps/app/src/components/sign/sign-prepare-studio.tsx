@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Full-screen 3-pane Prepare Studio and DocuSign/eSign.com 2-column field palette (Slice 87, #8763).
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -198,6 +198,54 @@ function ContactPresetIcon({ presetId, className }: { presetId: StudioContactPre
         </svg>
       );
   }
+}
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect;
+
+function StudioSendDisabledHintButton({
+  btnRef,
+  onUnmountWhileFocused,
+  ariaLabel,
+  ariaExpanded,
+  ariaControls,
+  onClick,
+}: {
+  readonly btnRef: RefObject<HTMLButtonElement | null>;
+  readonly onUnmountWhileFocused: () => void;
+  readonly ariaLabel: string;
+  readonly ariaExpanded: boolean;
+  readonly ariaControls: string;
+  readonly onClick: () => void;
+}) {
+  // Capture focus ownership before React detaches the button node so focus never drops silently to body.
+  useIsomorphicLayoutEffect(() => {
+    const node = btnRef.current;
+    return () => {
+      if (typeof document !== 'undefined' && node && document.activeElement === node) {
+        onUnmountWhileFocused();
+      }
+    };
+  }, [btnRef, onUnmountWhileFocused]);
+
+  return (
+    <Button
+      ref={btnRef}
+      type="button"
+      size="sm"
+      variant="ghost"
+      className="min-h-11 min-w-11 shrink-0 rounded-full p-0 text-warning hover:bg-warning/10 lg:min-h-9 lg:min-w-9"
+      aria-label={ariaLabel}
+      aria-expanded={ariaExpanded}
+      aria-controls={ariaControls}
+      onClick={onClick}
+      data-testid="studio-send-disabled-hint-btn"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v4M12 16h.01" />
+      </svg>
+    </Button>
+  );
 }
 
 export interface SignFieldPalettePanelProps {
@@ -406,6 +454,7 @@ export function SignFieldPalettePanel({
               const sigCount = signerSignatureCounts.get(signer.id) ?? 0;
               const role = normalizeStudioSignerRole(signer.signerRole);
               const missingSignature = role === 'signer' && sigCount === 0;
+              const showQuickAddSignature = missingSignature && editable && Boolean(onQuickAddSignature);
               return (
                 <div
                   key={signer.id}
@@ -442,7 +491,11 @@ export function SignFieldPalettePanel({
                     <span className="flex shrink-0 items-center gap-1">
                       {missingSignature ? (
                         <span
-                          className="sr-only"
+                          className={
+                            showQuickAddSignature
+                              ? 'sr-only'
+                              : 'whitespace-nowrap text-xs font-medium text-warning'
+                          }
                           data-testid={`studio-recipient-missing-sig-${signer.id}`}
                         >
                           {tStudio('missingSignatureShort')}
@@ -456,7 +509,7 @@ export function SignFieldPalettePanel({
                       </Badge>
                     </span>
                   </button>
-                  {missingSignature && editable && onQuickAddSignature ? (
+                  {showQuickAddSignature && onQuickAddSignature ? (
                     <Button
                       type="button"
                       size="sm"
@@ -1102,6 +1155,8 @@ export function SignPrepareStudio({
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const sendHintWrapperRef = useRef<HTMLDivElement | null>(null);
   const sendHintBtnRef = useRef<HTMLButtonElement | null>(null);
+  const primaryActionBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingPrimaryActionFocusRef = useRef(false);
   const rightRailToggleRef = useRef<HTMLButtonElement | null>(null);
   const rightRailExpandRef = useRef<HTMLButtonElement | null>(null);
   const pendingRightRailFocusRef = useRef<'collapse' | 'expand' | null>(null);
@@ -1171,13 +1226,34 @@ export function SignPrepareStudio({
       (signer) => normalizeStudioSignerRole(signer.signerRole) === 'signer' && !sigSignerIds.has(signer.id),
     ).length;
   }, [fields, signers]);
+  const resolvedPrimaryActionLabel = primaryActionLabel?.trim() || tStudio('sendButton');
   const resolvedSendDisabledReason = useMemo(() => {
-    if (canSend || hidePrimaryAction) return null;
+    if (canSend || hidePrimaryAction || primaryActionLoading) return null;
     const explicit = sendDisabledReason?.trim();
     if (explicit) return explicit;
     if (missingSignatureSignerCount > 0) return tStudio('sendDisabledDefault');
     return null;
-  }, [canSend, hidePrimaryAction, missingSignatureSignerCount, sendDisabledReason, tStudio]);
+  }, [canSend, hidePrimaryAction, missingSignatureSignerCount, primaryActionLoading, sendDisabledReason, tStudio]);
+  const handleSendHintUnmountWhileFocused = useCallback(() => {
+    pendingPrimaryActionFocusRef.current = true;
+  }, []);
+
+  // Move focus to the enabled primary action when the focused disabled-reason hint unmounts.
+  useEffect(() => {
+    if (!pendingPrimaryActionFocusRef.current) return;
+    pendingPrimaryActionFocusRef.current = false;
+    if (
+      !open ||
+      nestedDialogOpen ||
+      hidePrimaryAction ||
+      resolvedSendDisabledReason ||
+      !canSend ||
+      primaryActionLoading
+    ) {
+      return;
+    }
+    primaryActionBtnRef.current?.focus();
+  }, [canSend, hidePrimaryAction, nestedDialogOpen, open, primaryActionLoading, resolvedSendDisabledReason]);
 
   // Restore focus between desktop right-rail collapse and expand buttons so focus never drops to body.
   useEffect(() => {
@@ -1868,6 +1944,7 @@ export function SignPrepareStudio({
             {!hidePrimaryAction ? (
               <div ref={sendHintWrapperRef} className="relative flex shrink-0 items-center gap-1">
                 <Button
+                  ref={primaryActionBtnRef}
                   type="button"
                   size="sm"
                   className="min-h-11 shrink-0 text-xs aria-disabled:cursor-not-allowed aria-disabled:opacity-50 lg:min-h-9"
@@ -1881,27 +1958,18 @@ export function SignPrepareStudio({
                   }}
                   data-testid={primaryActionTestId}
                 >
-                  {primaryActionLabel ?? tStudio('sendButton')}
+                  {resolvedPrimaryActionLabel}
                 </Button>
                 {resolvedSendDisabledReason ? (
                   <>
-                    <Button
-                      ref={sendHintBtnRef}
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      className="min-h-11 min-w-11 shrink-0 rounded-full p-0 text-warning hover:bg-warning/10 lg:min-h-9 lg:min-w-9"
-                      aria-label={tStudio('sendDisabledHintAria')}
-                      aria-expanded={sendHintOpen}
-                      aria-controls={sendReasonId}
+                    <StudioSendDisabledHintButton
+                      btnRef={sendHintBtnRef}
+                      onUnmountWhileFocused={handleSendHintUnmountWhileFocused}
+                      ariaLabel={tStudio('sendDisabledHintAria', { action: resolvedPrimaryActionLabel })}
+                      ariaExpanded={sendHintOpen}
+                      ariaControls={sendReasonId}
                       onClick={() => setSendHintOpen((prev) => !prev)}
-                      data-testid="studio-send-disabled-hint-btn"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-4">
-                        <circle cx="12" cy="12" r="9" />
-                        <path d="M12 8v4M12 16h.01" />
-                      </svg>
-                    </Button>
+                    />
                     <div
                       id={sendReasonId}
                       data-testid="studio-send-disabled-reason"

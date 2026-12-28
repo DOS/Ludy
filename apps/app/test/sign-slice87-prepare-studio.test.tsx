@@ -75,7 +75,7 @@ vitest.mock('../src/lib/sign-pdf.ts', () => ({
 }));
 
 import { PdfPageThumbnailsRail } from '../src/components/sign/pdf-page-thumbnails-rail.tsx';
-import { SignPrepareStudio } from '../src/components/sign/sign-prepare-studio.tsx';
+import { SignFieldPalettePanel, SignPrepareStudio } from '../src/components/sign/sign-prepare-studio.tsx';
 
 function makeField(overrides: Partial<DraftFieldPlacement> = {}): DraftFieldPlacement {
   return {
@@ -606,5 +606,142 @@ describe('sign-prepare-studio helpers (#8763)', () => {
     expect(enEmptyHint).toContain('Advanced');
     expect(enEmptyHint).not.toContain('Contact Info');
     expect(enEmptyHint).not.toMatch(/[\u2013\u2014]/);
+  });
+
+  it('keeps missingSignatureShort visible without + Sign, suppresses fallback hint while loading, and parameterizes hint ARIA (#13437)', () => {
+    const basePaletteProps = {
+      signers: [makeSigner({ id: 's1', name: 'An', signerRole: 'signer' })],
+      activeSignerId: 's1',
+      onSelectSigner: () => {},
+      fields: [],
+      onAddField: () => {},
+      onAddAttachmentPack: () => {},
+      effectivePageCount: 1,
+      initialAllPosition: 'bottom-right' as const,
+      onChangeInitialAllPosition: () => {},
+      initialAllScope: 'preceding' as const,
+      onChangeInitialAllScope: () => {},
+      onInitialAllPrecedingPages: () => {},
+      signingSignersCount: 1,
+      onInitialAllSigners: () => {},
+      initialCoverage: { coveredPages: 0, targetPages: 0 },
+      docInitialsCount: 0,
+      onClearPlacedInitials: () => {},
+    };
+
+    // Inline palette without onQuickAddSignature keeps warning text visible (not color-only).
+    const noQuickAddHtml = renderWithIntl(
+      'en',
+      <SignFieldPalettePanel {...basePaletteProps} editable />,
+    );
+    expect(noQuickAddHtml).toContain('data-testid="studio-recipient-missing-sig-s1"');
+    expect(noQuickAddHtml).toContain(en.sign.prepareStudio.missingSignatureShort);
+    expect(noQuickAddHtml).not.toContain('class="sr-only" data-testid="studio-recipient-missing-sig-s1"');
+    expect(noQuickAddHtml).not.toContain('data-testid="studio-recipient-add-sig-s1"');
+
+    // Read-only palette without + Sign button also keeps warning text visible.
+    const readOnlyHtml = renderWithIntl(
+      'vi',
+      <SignFieldPalettePanel
+        {...basePaletteProps}
+        editable={false}
+        onQuickAddSignature={() => {}}
+      />,
+    );
+    expect(readOnlyHtml).toContain(viCatalog.sign.prepareStudio.missingSignatureShort);
+    expect(readOnlyHtml).not.toContain('class="sr-only" data-testid="studio-recipient-missing-sig-s1"');
+
+    // Studio with + Sign keeps screen-reader-only warning text next to the visible + Sign button.
+    const withQuickAddHtml = renderWithIntl(
+      'en',
+      <SignFieldPalettePanel
+        {...basePaletteProps}
+        editable
+        onQuickAddSignature={() => {}}
+      />,
+    );
+    expect(withQuickAddHtml).toContain('data-testid="studio-recipient-add-sig-s1"');
+    expect(withQuickAddHtml).toContain('class="sr-only" data-testid="studio-recipient-missing-sig-s1"');
+
+    const baseStudioProps = {
+      open: true,
+      onClose: () => {},
+      orgKey: 'org-13437',
+      envelopeTitle: 'Test',
+      pdfBytes: null,
+      pageNumber: 1,
+      pageCount: 1,
+      scale: 1,
+      onPageChange: () => {},
+      onScaleChange: () => {},
+      documents: [],
+      activeDocKey: 'd1',
+      onSelectDocument: () => {},
+      signers: [makeSigner({ id: 's1', name: 'An', signerRole: 'signer' })],
+      activeSignerId: 's1',
+      onSelectSigner: () => {},
+      fields: [],
+      fieldsOnDoc: [],
+      proposals: [],
+      selectedFieldId: null,
+      onSelectField: () => {},
+      onAddField: () => {},
+      onUpdateFieldBox: () => {},
+      onDeleteField: () => {},
+      onApplyProposal: () => {},
+      onDismissProposal: () => {},
+      onAddAttachmentPack: () => {},
+      initialAllPosition: 'bottom-right' as const,
+      onChangeInitialAllPosition: () => {},
+      initialAllScope: 'preceding' as const,
+      onChangeInitialAllScope: () => {},
+      onInitialAllPrecedingPages: () => {},
+      signingSignersCount: 1,
+      onInitialAllSigners: () => {},
+      initialCoverage: { coveredPages: 0, targetPages: 0 },
+      docInitialsCount: 0,
+      onClearPlacedInitials: () => {},
+      canUndo: false,
+      canRedo: false,
+      onUndo: () => {},
+      onRedo: () => {},
+      snappingEnabled: true,
+      onToggleSnapping: () => {},
+      fieldsDirty: false,
+      savingFields: false,
+      onSaveDraft: () => {},
+      canSend: false,
+      onOpenSend: () => {},
+      inspectorContent: null,
+    };
+
+    // Pending primaryActionLoading suppresses missing-signature fallback hint.
+    const loadingHtml = renderWithIntl(
+      'en',
+      <SignPrepareStudio {...baseStudioProps} primaryActionLoading />,
+    );
+    expect(loadingHtml).not.toContain('data-testid="studio-send-disabled-hint-btn"');
+    expect(loadingHtml).not.toContain(en.sign.prepareStudio.sendDisabledDefault);
+
+    // Parameterized hint ARIA reflects the active primary action label in EN and VI.
+    const defaultEnHtml = renderWithIntl('en', <SignPrepareStudio {...baseStudioProps} />);
+    expect(defaultEnHtml).toContain('aria-label="Why Send is disabled"');
+
+    const defaultViHtml = renderWithIntl('vi', <SignPrepareStudio {...baseStudioProps} />);
+    expect(defaultViHtml).toContain('aria-label="Lý do nút Gửi ký chưa khả dụng"');
+
+    const customEnHtml = renderWithIntl(
+      'en',
+      <SignPrepareStudio {...baseStudioProps} primaryActionLabel="Activate template" />,
+    );
+    expect(customEnHtml).toContain('aria-label="Why Activate template is disabled"');
+    expect(customEnHtml).not.toContain('Why Send is disabled');
+
+    const customViHtml = renderWithIntl(
+      'vi',
+      <SignPrepareStudio {...baseStudioProps} primaryActionLabel="Kích hoạt mẫu" />,
+    );
+    expect(customViHtml).toContain('aria-label="Lý do nút Kích hoạt mẫu chưa khả dụng"');
+    expect(customViHtml).not.toContain('Lý do nút Gửi ký chưa khả dụng');
   });
 });
