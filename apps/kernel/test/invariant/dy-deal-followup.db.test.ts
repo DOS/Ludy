@@ -47,7 +47,7 @@ import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { emailCommands, emailQueries } from '@ludy/mod-email';
 import { DraftBudget } from '../../src/ai-draft-limit.ts';
 import { sweepDyStaleDealTriage } from '../../src/crm-worker.ts';
-import { draftDealFollowupForDeal, dyCskhAi } from '../../src/dy-cskh-ai.ts';
+import { draftDealFollowupForDeal, dyCskhAi, listStaleDealsForWorkspace } from '../../src/dy-cskh-ai.ts';
 import {
   createDbClient,
   createDbPool,
@@ -952,7 +952,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     expect(byId.get(dealWithOpenStep)?.priority).toBe('high');
 
     const [auditBefore] = await queryAdmin<{ count: string }>(
-      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.stale_deals_triage'`,
       [org.orgId],
     );
     expect(Number(auditBefore?.count ?? 0)).toBe(1);
@@ -961,7 +961,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     const secondSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
     expect(secondSweep.triaged).toBe(0);
     const [auditAfter] = await queryAdmin<{ count: string }>(
-      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.stale_deals_triage'`,
       [org.orgId],
     );
     expect(Number(auditAfter?.count ?? 0)).toBe(1);
@@ -1003,7 +1003,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     await queryAdmin(
       `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
-       VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'bounce')`,
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'hard_bounce')`,
       [org.orgId, suppressedEmail],
     );
 
@@ -1015,11 +1015,10 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     });
 
     const restrictedList = zDyStaleDealsListResult.parse(
-      await rt.query<DyStaleDealsListResult>(
-        'crm.dy_cskh.stale_deals_list',
-        { scope: 'all', limit: 20 },
-        { actor: asUser(org.member), orgId: org.orgId },
-      ),
+      await listStaleDealsForWorkspace(rt, org.orgId, asUser(org.member), {
+        scope: 'all',
+        limit: 20,
+      }),
     );
     expect(restrictedList.items.map((i) => i.dealId)).not.toContain(dealHiddenSuppressed);
     expect(restrictedList.excludedSuppressedCount).toBeGreaterThanOrEqual(1);
@@ -1075,13 +1074,13 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     expect(Number(untriagedRow?.count ?? -1)).toBe(0);
 
     const [auditBefore] = await queryAdmin<{ count: string }>(
-      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.stale_deals_triage'`,
       [org.orgId],
     );
     const secondSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
     expect(secondSweep.triaged).toBe(0);
     const [auditAfter] = await queryAdmin<{ count: string }>(
-      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.stale_deals_triage'`,
       [org.orgId],
     );
     expect(Number(auditAfter?.count ?? -1)).toBe(Number(auditBefore?.count ?? 0));

@@ -29,9 +29,11 @@ import {
   type DyHelpReplyAiState,
   type DyHelpReplyDraftInput,
   type DyHelpReplyDraftResult,
+  type DyStaleDealsListInput,
+  type DyStaleDealsListResult,
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
-import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import { SYSTEM, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
@@ -260,6 +262,54 @@ export async function triageConversationForInbox(
 }
 
 /**
+ * Lists stale open deals for the workspace under caller RLS and post-filters through SYSTEM-only
+ * `kernel.mail.suppressed_parties` (`includeFollowup: true`, fail-closed) so channel-restricted
+ * members never fail open on email suppressions attached only to restricted-channel conversations.
+ */
+export async function listStaleDealsForWorkspace(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  input: DyStaleDealsListInput,
+): Promise<DyStaleDealsListResult> {
+  const result = await runtime.query<DyStaleDealsListResult>('crm.dy_cskh.stale_deals_list', input, {
+    actor,
+    orgId,
+  });
+  if (result.emailGuardPaused || result.items.length === 0) {
+    return result;
+  }
+
+  const partyIds = [...new Set(result.items.map((item) => item.partyId))];
+  let suppressedIds: Set<string>;
+  try {
+    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
+      'kernel.mail.suppressed_parties',
+      { partyIds, includeFollowup: true },
+      { actor: SYSTEM, orgId },
+    );
+    suppressedIds = new Set(check.suppressedPartyIds);
+  } catch {
+    // Fail-closed: if suppression verification fails, exclude all candidate deals rather than leaking suppressed contacts.
+    return {
+      ...result,
+      excludedSuppressedCount: result.excludedSuppressedCount + result.items.length,
+      items: [],
+    };
+  }
+
+  if (suppressedIds.size === 0) return result;
+
+  const kept = result.items.filter((item) => !suppressedIds.has(item.partyId));
+  const filteredOut = result.items.length - kept.length;
+  return {
+    ...result,
+    excludedSuppressedCount: result.excludedSuppressedCount + filteredOut,
+    items: kept,
+  };
+}
+
+/**
  * Dy AI CSKH & Sales Slice 2 (#13463):
  * Drafts a personalized follow-up (email or chat) for an open stale deal.
  * - Strictly excludes closed/won/lost deals, PDPL-erased/suppressed/opted-out parties,
@@ -303,6 +353,36 @@ export async function draftDealFollowupForDeal(
       tainted: false,
       eligible: false,
       blockedReason,
+      subject: null,
+      draft: null,
+    };
+  }
+
+  // Fail-closed SYSTEM suppression check across all email identities (including channels restricted from caller).
+  try {
+    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
+      'kernel.mail.suppressed_parties',
+      { partyIds: [source.partyId], includeFollowup: true },
+      { actor: SYSTEM, orgId },
+    );
+    if (check.suppressedPartyIds.includes(source.partyId)) {
+      return {
+        ...base,
+        ai: 'suppressed',
+        tainted: false,
+        eligible: false,
+        blockedReason: 'suppressed',
+        subject: null,
+        draft: null,
+      };
+    }
+  } catch {
+    return {
+      ...base,
+      ai: 'suppressed',
+      tainted: false,
+      eligible: false,
+      blockedReason: 'suppressed',
       subject: null,
       draft: null,
     };

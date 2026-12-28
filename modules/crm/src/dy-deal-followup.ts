@@ -309,6 +309,7 @@ function dealLastActivityAtSql(
     updatedAt: ReturnType<typeof sql.raw>;
     rawPartyId: ReturnType<typeof sql.raw>;
     canonicalPartyId: ReturnType<typeof sql.raw>;
+    sourceConversationId: ReturnType<typeof sql.raw>;
   },
 ) {
   return sql`GREATEST(
@@ -357,7 +358,29 @@ function dealLastActivityAtSql(
       ${cols.updatedAt}
     ),
     COALESCE(
-      ludy_crm.deal_source_conversation_activity_at(${cols.dealId}),
+      (
+        SELECT COALESCE(c.last_message_at, c.last_inbound_at, c.opened_at)
+        FROM ludy_kernel.conversation c
+        LEFT JOIN ludy_kernel.party cp
+          ON cp.org_id = c.org_id
+         AND cp.id = c.party_id
+         AND cp.erased_at IS NULL
+        WHERE c.org_id = ${orgId}::uuid
+          AND c.id = ${cols.sourceConversationId}
+          AND ${cols.sourceConversationId} IS NOT NULL
+          AND (
+            c.party_id IS NULL
+            OR (
+              cp.id IS NOT NULL
+              AND (
+                cp.id = ${cols.rawPartyId}
+                OR COALESCE(cp.duplicate_of, cp.id) = ${cols.canonicalPartyId}
+                OR cp.company_id = ${cols.canonicalPartyId}
+              )
+            )
+          )
+        LIMIT 1
+      ),
       ${cols.updatedAt}
     )
   )`;
@@ -446,6 +469,7 @@ async function loadStaleDealRows(
           updatedAt: sql.raw('od.updated_at'),
           rawPartyId: sql.raw('od.raw_party_id'),
           canonicalPartyId: sql.raw('od.canonical_party_id'),
+          sourceConversationId: sql.raw('od.source_conversation_id'),
         })} AS last_activity_at,
         EXISTS (
           SELECT 1
@@ -570,7 +594,26 @@ async function loadStaleDealRows(
              AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
             WHERE pm.canonical_party_id = cd.canonical_party_id
           )
-          AND NOT ludy_crm.party_conversation_email_suppressed(cd.canonical_party_id)
+          AND NOT EXISTS (
+            SELECT 1
+            FROM party_members pm
+            JOIN ludy_kernel.conversation c
+              ON c.org_id = ${ctx.orgId}::uuid
+             AND c.party_id = pm.member_party_id
+            JOIN ludy_kernel.conversation_identity ci
+              ON ci.org_id = ${ctx.orgId}::uuid
+             AND ci.id = c.identity_id
+             AND ci.erased_at IS NULL
+             AND ci.provider = 'email'
+             AND ci.external_user_id IS NOT NULL
+             AND pg_catalog.btrim(ci.external_user_id) <> ''
+            JOIN ludy_kernel.mail_suppression ms
+              ON ms.org_id = ${ctx.orgId}::uuid
+             AND ms.lifted_at IS NULL
+             AND ms.scope IN ('all', 'followup', 'marketing')
+             AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+            WHERE pm.canonical_party_id = cd.canonical_party_id
+          )
           ${emailUnsubPredicate}
           ${seqGuardPredicate}
         ) AS is_suppressed,
@@ -807,7 +850,25 @@ async function isPartyMailSuppressed(
          AND ms.scope IN ('all', 'followup', 'marketing')
          AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
       )
-      OR ludy_crm.party_conversation_email_suppressed(${canonicalPartyId}::uuid)
+      OR EXISTS (
+        SELECT 1
+        FROM members m
+        JOIN ludy_kernel.conversation c
+          ON c.org_id = ${ctx.orgId}::uuid
+         AND c.party_id = m.id
+        JOIN ludy_kernel.conversation_identity ci
+          ON ci.org_id = ${ctx.orgId}::uuid
+         AND ci.id = c.identity_id
+         AND ci.erased_at IS NULL
+         AND ci.provider = 'email'
+         AND ci.external_user_id IS NOT NULL
+         AND pg_catalog.btrim(ci.external_user_id) <> ''
+        JOIN ludy_kernel.mail_suppression ms
+          ON ms.org_id = ${ctx.orgId}::uuid
+         AND ms.lifted_at IS NULL
+         AND ms.scope IN ('all', 'followup', 'marketing')
+         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+      )
     ) AS suppressed
   `.execute(ctx.trx);
   return rows[0]?.suppressed === true;
@@ -908,6 +969,7 @@ export const dyDealFollowupSource = defineQuery({
           updatedAt: sql.raw('d.updated_at'),
           rawPartyId: sql.raw('p.id'),
           canonicalPartyId: sql.raw('kp.id'),
+          sourceConversationId: sql.raw('d.source_conversation_id'),
         })} AS last_activity_at,
         d.source_conversation_id,
         d.dy_stale_triage,
@@ -1306,7 +1368,11 @@ export const dyStaleDealsTriage = defineCommand({
 
       // Intentionally updates ONLY `dy_stale_triage` and NEVER touches `updated_at`, so safe internal triage
       // never resets a deal's true activity watermark or suppresses #2381 stale next steps.
-      // Guarded by `version` so a concurrent deal edit/reassignment cannot be overwritten with stale triage.
+      // Guarded by `version` and non-regressing `activityWatermark` (unless forced) so a concurrent edit
+      // or channel-restricted member cannot regress a newer watermark recorded by system/owner.
+      const watermarkGuard = input.force
+        ? sql``
+        : sql`AND (dy_stale_triage IS NULL OR COALESCE((dy_stale_triage->>'activityWatermark')::timestamptz, '-infinity'::timestamptz) <= ${item.lastActivityAt}::timestamptz)`;
       const res = await sql<{ id: string }>`
         UPDATE ludy_crm.deal
         SET dy_stale_triage = ${JSON.stringify(nextTriage)}::jsonb
@@ -1314,6 +1380,7 @@ export const dyStaleDealsTriage = defineCommand({
           AND id = ${item.dealId}::uuid
           AND closed_at IS NULL
           AND version = ${version}
+          ${watermarkGuard}
         RETURNING id
       `.execute(ctx.trx);
 
@@ -1359,11 +1426,12 @@ export const dyStaleDealsPending = defineQuery({
       now: new Date(),
       thresholdDays,
       scope: 'all',
-      limit: 1,
+      limit: DY_STALE_DEALS_TRIAGE_BATCH_MAX,
       pendingTriageFirst: true,
     });
-    const first = eligibleCandidates[0];
-    return { pending: first !== undefined && !isSameTriage(first.item.triage, first.item) };
+    return {
+      pending: eligibleCandidates.some((c) => !isSameTriage(c.item.triage, c.item)),
+    };
   },
 });
 

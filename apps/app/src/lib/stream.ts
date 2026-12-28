@@ -249,7 +249,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'conversations.inboxFacets' ||
         path === 'conversations.postCounts' ||
         path === 'conversations.youtubeComments' ||
-        path === 'conversations.workloadDigest'
+        path === 'conversations.workloadDigest' ||
+        path === 'crm.dyCskh.staleDealsList'
       ) {
         return true;
       }

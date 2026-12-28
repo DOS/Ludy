@@ -28,9 +28,18 @@ import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatMoney } from '../lib/format.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
-import { safeMailtoHref } from './deal-property-rail.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { ErrorText, MoneyText } from './ui.tsx';
+
+const MAILTO_SUBJECT_MAX_CHARS = 200;
+const MAILTO_BODY_MAX_CHARS = 1_800;
+
+function safeMailtoHref(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const trimmed = email.trim();
+  if (!trimmed || !trimmed.includes('@') || /[\s?#&<>]/.test(trimmed)) return null;
+  return `mailto:${trimmed}`;
+}
 
 function isDyStaleDealsListResult(value: unknown): value is DyStaleDealsListResult {
   if (!value || typeof value !== 'object') return false;
@@ -51,17 +60,20 @@ function priorityBadgeVariant(
   return 'outline';
 }
 
-function toWellFormedCodePoints(value: string, max: number): string {
+function stripLoneSurrogates(value: string): string {
   return Array.from(value)
     .filter((ch) => {
       const cp = ch.codePointAt(0);
       return cp !== undefined && (cp < 0xd800 || cp > 0xdfff);
     })
-    .slice(0, max)
     .join('');
 }
 
-/** Builds a safe mailto: URI with URL-encoded subject and full approved body for 1-tap human send. */
+/**
+ * Builds a safe mailto: URI with URL-encoded subject and full approved body for 1-tap human send.
+ * Never silently truncates user-edited text: returns null when subject or body exceeds safe mailto: bounds
+ * so the UI can guide the user to copy the full draft or shorten it before launching the email client.
+ */
 export function buildSafeFollowupMailtoHref(
   email: string | null | undefined,
   subject: string | null | undefined,
@@ -72,13 +84,14 @@ export function buildSafeFollowupMailtoHref(
   const params: string[] = [];
   const trimmedSubject = subject?.trim();
   if (trimmedSubject) {
-    // Code-point-safe + lone-surrogate-safe slice prevents URIError from split emojis in encodeURIComponent.
-    const safeSubject = toWellFormedCodePoints(trimmedSubject, 160);
+    const safeSubject = stripLoneSurrogates(trimmedSubject);
+    if (Array.from(safeSubject).length > MAILTO_SUBJECT_MAX_CHARS) return null;
     if (safeSubject) params.push(`subject=${encodeURIComponent(safeSubject)}`);
   }
   const trimmedBody = body.trim();
   if (trimmedBody) {
-    const safeBody = toWellFormedCodePoints(trimmedBody, 1_800);
+    const safeBody = stripLoneSurrogates(trimmedBody);
+    if (Array.from(safeBody).length > MAILTO_BODY_MAX_CHARS) return null;
     if (safeBody) params.push(`body=${encodeURIComponent(safeBody)}`);
   }
   return params.length > 0 ? `${base}?${params.join('&')}` : base;
@@ -114,7 +127,8 @@ export function DyStaleDealsBanner({
     enabled: hasListApi,
     staleTime: 60_000,
     retry: false,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchInterval: 120_000,
   });
 
   const triageMutation = useMutation({
@@ -451,10 +465,12 @@ export function DyDealFollowupCard({
     toast(t('draft.inserted'), 'success');
   };
 
+  const hasValidEmail = Boolean(result?.eligible && result.channel === 'email' && safeMailtoHref(result.partyEmail));
   const mailtoHref =
     result?.eligible && result.channel === 'email'
       ? buildSafeFollowupMailtoHref(result.partyEmail, subjectDraft, bodyDraft)
       : null;
+  const mailtoTooLong = hasValidEmail && mailtoHref === null;
 
   const isAiDraft = result?.ai === 'used';
 
@@ -624,6 +640,12 @@ export function DyDealFollowupCard({
               </Button>
             )}
           </div>
+
+          {mailtoTooLong && (
+            <p className="text-xs text-muted-foreground" role="status" data-testid="dy-deal-followup-mailto-too-long">
+              {t('draft.mailtoTooLong')}
+            </p>
+          )}
         </div>
       )}
     </ProposalSurface>

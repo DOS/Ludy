@@ -761,6 +761,7 @@ import {
   draftDealFollowupForDeal,
   draftHelpCenterReplyForConversation,
   dyCskhAi,
+  listStaleDealsForWorkspace,
   triageConversationForInbox,
 } from './dy-cskh-ai.ts';
 import { draftOrderPaymentReminderForOrder, orderPaymentAi } from './order-payment-ai.ts';
@@ -7673,7 +7674,7 @@ export function createRpcHandler(
         ),
         staleDealsList: os.crm.dyCskh.staleDealsList.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
-            runtime.query('crm.dy_cskh.stale_deals_list', input, { actor, orgId }),
+            listStaleDealsForWorkspace(runtime, orgId, actor, input),
           ),
         ),
         staleDealsTriage: os.crm.dyCskh.staleDealsTriage.handler(
