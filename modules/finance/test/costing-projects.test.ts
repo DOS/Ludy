@@ -3,11 +3,18 @@
 // range resolution (Month/Quarter/YTD), pure Project P&L engine across VN TT133/TT99
 // and Global regimes, decimal.js precision, overflow tie-out, and expense claim digesting.
 import { describe, expect, it } from 'vitest';
-import { zCostObjectCode, zCostObjectTag } from '@ludy/kernel-contract';
+import {
+  zCostObjectCode,
+  zCostObjectTag,
+  zCostingMinGrossMarginPct,
+  zCostingTargetBudget,
+  zCostingTargetSetInput,
+} from '@ludy/kernel-contract';
 import {
   OTHER_ASSIGNED_COST_OBJECT_CODE,
   UNASSIGNED_COST_OBJECT_CODE,
   buildProjectPnlReport,
+  evaluateProjectTargetThresholds,
   projectPnlPrefixesFor,
   resolveProjectPnlRange,
 } from '../src/domain/costing-projects.ts';
@@ -436,5 +443,195 @@ describe('buildProjectPnlReport (#13187)', () => {
     expect(report.projects.map((p) => p.costObjectCode)).toEqual(['P1']);
     expect(report.otherAssigned).toMatchObject({ costObjectKind: 'project', revenue: '100' });
     expect(report.tieOut.reconciled).toBe(true);
+  });
+
+  it('validates target budget and min gross-margin% contract schemas without JS float math', () => {
+    expect(zCostingTargetBudget.parse('0')).toBe('0');
+    expect(zCostingTargetBudget.parse('1000000000000000.00')).toBe('1000000000000000.00');
+    expect(zCostingTargetBudget.parse('12345.67')).toBe('12345.67');
+    expect(() => zCostingTargetBudget.parse('-1')).toThrow();
+    expect(() => zCostingTargetBudget.parse('10.123')).toThrow();
+    expect(() => zCostingTargetBudget.parse('1000000000000000.01')).toThrow();
+    expect(() => zCostingTargetBudget.parse('9999999999999999')).toThrow();
+
+    expect(zCostingMinGrossMarginPct.parse('-100.00')).toBe('-100.00');
+    expect(zCostingMinGrossMarginPct.parse('0')).toBe('0');
+    expect(zCostingMinGrossMarginPct.parse('25.50')).toBe('25.50');
+    expect(zCostingMinGrossMarginPct.parse('100')).toBe('100');
+    expect(() => zCostingMinGrossMarginPct.parse('-100.01')).toThrow();
+    expect(() => zCostingMinGrossMarginPct.parse('100.01')).toThrow();
+    expect(() => zCostingMinGrossMarginPct.parse('20.555')).toThrow();
+
+    const parsed = zCostingTargetSetInput.parse({
+      kind: 'project',
+      code: ' prj-alpha ',
+      targetBudget: '500000.50',
+      minGrossMarginPct: '22.5',
+    });
+    expect(parsed.code).toBe('PRJ-ALPHA');
+    expect(() =>
+      zCostingTargetSetInput.parse({
+        kind: 'project',
+        code: 'PRJ-ALPHA',
+        targetBudget: '100',
+        minGrossMarginPct: null,
+        extra: true,
+      }),
+    ).toThrow();
+  });
+
+  it('evaluates target thresholds strictly with decimal.js across boundary and dual-breach cases', () => {
+    // Unconfigured (no target row or both null).
+    expect(
+      evaluateProjectTargetThresholds({ revenue: '1000', directCost: '800', opex: '100', target: null }),
+    ).toEqual({
+      targetBudget: null,
+      minGrossMarginPct: null,
+      budgetVariance: null,
+      budgetUsedPct: null,
+      marginVariancePct: null,
+      overBudget: false,
+      lowMargin: false,
+      targetFlags: [],
+      targetStatus: 'unconfigured',
+    });
+
+    // Exact equality on both budget and gross margin is ok (never over_budget or low_margin).
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '1000.00',
+        directCost: '700.00',
+        opex: '100.00',
+        target: { targetBudget: '800.00', minGrossMarginPct: '30.00' },
+      }),
+    ).toEqual({
+      targetBudget: '800',
+      minGrossMarginPct: '30.00',
+      budgetVariance: '0',
+      budgetUsedPct: '100.00',
+      marginVariancePct: '0.00',
+      overBudget: false,
+      lowMargin: false,
+      targetFlags: [],
+      targetStatus: 'ok',
+    });
+
+    // 1-cent over budget + borderline 19.999% < 20.00% triggers BOTH flags via exact cross-multiplication.
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '1000.00',
+        directCost: '800.01',
+        opex: '0.00',
+        target: { targetBudget: '800.00', minGrossMarginPct: '20.00' },
+      }),
+    ).toEqual({
+      targetBudget: '800',
+      minGrossMarginPct: '20.00',
+      budgetVariance: '0.01',
+      budgetUsedPct: '100.00',
+      marginVariancePct: '0.00',
+      overBudget: true,
+      lowMargin: true,
+      targetFlags: ['over_budget', 'low_margin'],
+      targetStatus: 'over_budget',
+    });
+
+    // Zero budget target: spend > 0 flags over_budget without div-by-zero.
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '500.00',
+        directCost: '10.00',
+        opex: '0',
+        target: { targetBudget: '0.00', minGrossMarginPct: null },
+      }),
+    ).toMatchObject({
+      targetBudget: '0',
+      budgetVariance: '10',
+      budgetUsedPct: null,
+      overBudget: true,
+      lowMargin: false,
+      targetFlags: ['over_budget'],
+      targetStatus: 'over_budget',
+    });
+
+    // Zero revenue with minGrossMarginPct configured does not invent a margin percentage.
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '0',
+        directCost: '50',
+        opex: '0',
+        target: { targetBudget: null, minGrossMarginPct: '15.00' },
+      }),
+    ).toMatchObject({
+      lowMargin: false,
+      marginVariancePct: null,
+      targetFlags: [],
+      targetStatus: 'ok',
+    });
+
+    // Negative minGrossMarginPct floor and -0.00 normalization.
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '100',
+        directCost: '105',
+        opex: '0',
+        target: { targetBudget: null, minGrossMarginPct: '-10.00' },
+      }),
+    ).toMatchObject({
+      minGrossMarginPct: '-10.00',
+      marginVariancePct: '5.00',
+      lowMargin: false,
+      targetStatus: 'ok',
+    });
+    expect(
+      evaluateProjectTargetThresholds({
+        revenue: '100',
+        directCost: '100',
+        opex: '0',
+        target: { targetBudget: null, minGrossMarginPct: '-0.00' },
+      }),
+    ).toMatchObject({
+      minGrossMarginPct: '0.00',
+      marginVariancePct: '0.00',
+      lowMargin: false,
+      targetStatus: 'ok',
+    });
+  });
+
+  it('keeps targets isolated by (kind, code) and computes targetAlertCounts across VN and Global regimes', () => {
+    for (const regime of ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const) {
+      const report = buildProjectPnlReport({
+        periodKind: 'month',
+        period: '2026-08',
+        from: '2026-08-01',
+        to: '2026-08-31',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        regime,
+        projectsLookupAvailable: false,
+        rows: [
+          { costObjectKind: 'project', costObjectCode: 'SHARED', costObjectId: null, revenue: '1000', cogs: '600', wip: '0', opex: '100', entryCount: 1 },
+          { costObjectKind: 'contract', costObjectCode: 'SHARED', costObjectId: null, revenue: '1000', cogs: '850', wip: '0', opex: '50', entryCount: 1 },
+          { costObjectKind: 'department', costObjectCode: 'DEPT-A', costObjectId: null, revenue: '500', cogs: '200', wip: '0', opex: '100', entryCount: 1 },
+        ],
+        targets: [
+          { costObjectKind: 'project', costObjectCode: 'shared', targetBudget: '650', minGrossMarginPct: '35' },
+          { costObjectKind: 'contract', costObjectCode: 'SHARED', targetBudget: '1000', minGrossMarginPct: '20' },
+        ],
+        periodTotals: { b02NetRevenue: '2500', b02Cogs: '1650', wipMovement: '0', b02Opex: '250' },
+      });
+      const prj = report.projects.find((p) => p.costObjectKind === 'project' && p.costObjectCode === 'SHARED');
+      const ctr = report.projects.find((p) => p.costObjectKind === 'contract' && p.costObjectCode === 'SHARED');
+      const dept = report.projects.find((p) => p.costObjectKind === 'department' && p.costObjectCode === 'DEPT-A');
+      expect(prj).toMatchObject({ grossMarginPct: '40.00', overBudget: true, lowMargin: false, targetStatus: 'over_budget' });
+      expect(ctr).toMatchObject({ grossMarginPct: '15.00', overBudget: false, lowMargin: true, targetStatus: 'low_margin' });
+      expect(dept).toMatchObject({ grossMarginPct: '60.00', overBudget: false, lowMargin: false, targetStatus: 'unconfigured' });
+      expect(report.unassigned.targetStatus).toBe('unconfigured');
+      expect(report.targetAlertCounts).toEqual({
+        overBudgetCount: 1,
+        lowMarginCount: 1,
+        okCount: 0,
+        unconfiguredCount: 1,
+      });
+    }
   });
 });

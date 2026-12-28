@@ -255,6 +255,7 @@ export const EXPORT_TABLES = {
   // The items an owner entered into the 90-day cash forecast (#5326): planning input, the label in the owner's own words.
   'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },
   // Monthly operating expense budgets and recurring fixed-expense voucher templates + generation log (#7929, Wave 65a; Refs #7892).
+  'finance.cost_object_target': { from: 'ludy_finance.cost_object_target', omit: [] },
   'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
   'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
   'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },

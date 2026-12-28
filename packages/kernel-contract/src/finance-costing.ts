@@ -58,9 +58,107 @@ export const zCostingProfitabilityReport = z.object({
 export type CostingProfitabilityReportOut = z.infer<typeof zCostingProfitabilityReport>;
 
 // Wave 29-2 (Refs #13187): Project/Contract/Department P&L engine (finance.costing.project_pnl).
+// Wave 30-2 (Refs #13357): optional per-project target budget (NUMERIC(18,2)) and minimum
+// gross-margin% (NUMERIC(5,2)) thresholds with deterministic over_budget / low_margin / ok / unconfigured alerts.
 export const COSTING_PROJECT_PNL_PERIOD_KINDS = ['month', 'quarter', 'ytd'] as const;
 export const zCostingProjectPnlPeriodKind = z.enum(COSTING_PROJECT_PNL_PERIOD_KINDS);
 export type CostingProjectPnlPeriodKind = z.infer<typeof zCostingProjectPnlPeriodKind>;
+
+export const COSTING_PROJECT_TARGET_STATUSES = ['over_budget', 'low_margin', 'ok', 'unconfigured'] as const;
+export const zCostingProjectTargetStatus = z.enum(COSTING_PROJECT_TARGET_STATUSES);
+export type CostingProjectTargetStatus = z.infer<typeof zCostingProjectTargetStatus>;
+
+export const COSTING_PROJECT_TARGET_FLAGS = ['over_budget', 'low_margin'] as const;
+export const zCostingProjectTargetFlag = z.enum(COSTING_PROJECT_TARGET_FLAGS);
+export type CostingProjectTargetFlag = z.infer<typeof zCostingProjectTargetFlag>;
+
+const MAX_TARGET_BUDGET_INT = '1000000000000000';
+
+function isWithinMaxBudget(raw: string): boolean {
+  const [intPart = '', fracPart = ''] = raw.split('.');
+  const normInt = intPart.replace(/^0+/, '') || '0';
+  if (normInt.length < MAX_TARGET_BUDGET_INT.length) return true;
+  if (normInt.length > MAX_TARGET_BUDGET_INT.length) return false;
+  if (normInt < MAX_TARGET_BUDGET_INT) return true;
+  if (normInt > MAX_TARGET_BUDGET_INT) return false;
+  return !/[1-9]/.test(fracPart);
+}
+
+function isWithinPctRange100(raw: string): boolean {
+  const unsigned = raw.startsWith('-') ? raw.slice(1) : raw;
+  const [intPart = '', fracPart = ''] = unsigned.split('.');
+  const normInt = intPart.replace(/^0+/, '') || '0';
+  if (normInt.length < 3) return true;
+  if (normInt.length > 3) return false;
+  if (normInt === '100') return !/[1-9]/.test(fracPart);
+  return false;
+}
+
+export const zCostingTargetBudget = z
+  .string()
+  .trim()
+  .regex(/^\d{1,16}(?:\.\d{1,2})?$/, 'Target budget must be a non-negative decimal with at most 2 decimal places')
+  .refine(isWithinMaxBudget, 'Target budget exceeds maximum allowed amount');
+
+export const zCostingMinGrossMarginPct = z
+  .string()
+  .trim()
+  .regex(/^-?\d{1,3}(?:\.\d{1,2})?$/, 'Minimum gross margin% must be a decimal with at most 2 decimal places')
+  .refine(isWithinPctRange100, 'Minimum gross margin% must be between -100 and 100');
+
+export const zCostingTargetItem = z.object({
+  id: zId,
+  legalEntityId: zId,
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  targetBudget: zMoney.nullable(),
+  minGrossMarginPct: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type CostingTargetItemOut = z.infer<typeof zCostingTargetItem>;
+
+export const zCostingTargetListInput = z.object({
+  legalEntityId: zId.optional(),
+  kind: zCostObjectKind.optional(),
+  code: zCostObjectCode.optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+export type CostingTargetListInput = z.infer<typeof zCostingTargetListInput>;
+
+export const zCostingTargetListOutput = z.object({
+  legalEntityId: zId,
+  items: z.array(zCostingTargetItem),
+  truncated: z.boolean(),
+});
+export type CostingTargetListOutput = z.infer<typeof zCostingTargetListOutput>;
+
+export const zCostingTargetSetInput = z.strictObject({
+  legalEntityId: zId.optional(),
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  targetBudget: zCostingTargetBudget.nullable(),
+  minGrossMarginPct: zCostingMinGrossMarginPct.nullable(),
+});
+export type CostingTargetSetInput = z.infer<typeof zCostingTargetSetInput>;
+
+export const zCostingTargetSetOutput = z.object({
+  id: zId.nullable(),
+  legalEntityId: zId,
+  kind: zCostObjectKind,
+  code: zCostObjectCode,
+  targetBudget: zMoney.nullable(),
+  minGrossMarginPct: z.string().nullable(),
+  deleted: z.boolean(),
+});
+export type CostingTargetSetOutput = z.infer<typeof zCostingTargetSetOutput>;
+
+export const zCostingProjectTargetAlertCounts = z.object({
+  overBudgetCount: z.number().int().nonnegative(),
+  lowMarginCount: z.number().int().nonnegative(),
+  okCount: z.number().int().nonnegative(),
+  unconfiguredCount: z.number().int().nonnegative(),
+});
+export type CostingProjectTargetAlertCountsOut = z.infer<typeof zCostingProjectTargetAlertCounts>;
 
 export const zCostingProjectPnlInput = z.object({
   periodKind: zCostingProjectPnlPeriodKind.optional(),
@@ -80,11 +178,21 @@ export const zCostingProjectPnlBucket = z.object({
   revenue: zMoney,
   directCost: zMoney,
   grossProfit: zMoney,
+  grossMarginPct: z.string().nullable().optional(),
   opex: zMoney,
   netProfit: zMoney,
   netMarginPct: z.string().nullable(),
   status: zCostingMarginStatus,
   entryCount: z.number().int().nonnegative(),
+  targetBudget: zMoney.nullable().optional(),
+  minGrossMarginPct: z.string().nullable().optional(),
+  budgetVariance: zMoney.nullable().optional(),
+  budgetUsedPct: z.string().nullable().optional(),
+  marginVariancePct: z.string().nullable().optional(),
+  overBudget: z.boolean().optional(),
+  lowMargin: z.boolean().optional(),
+  targetFlags: z.array(zCostingProjectTargetFlag).optional(),
+  targetStatus: zCostingProjectTargetStatus.optional(),
 });
 export type CostingProjectPnlBucketOut = z.infer<typeof zCostingProjectPnlBucket>;
 
@@ -128,6 +236,7 @@ export const zCostingProjectPnlReport = z.object({
   unassigned: zCostingProjectPnlBucket,
   totals: zCostingProjectPnlTotals,
   tieOut: zCostingProjectPnlTieOut,
+  targetAlertCounts: zCostingProjectTargetAlertCounts.optional(),
   totalAssignedCount: z.number().int().nonnegative(),
   truncated: z.boolean(),
 });

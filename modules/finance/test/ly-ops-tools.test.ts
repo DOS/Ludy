@@ -21,7 +21,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('LY_FINANCE_TOOLS closed catalog', () => {
-  it('contains exactly the 10 read-only Finance tools with VI/EN trace labels', () => {
+  it('contains exactly the 11 read-only Finance tools with VI/EN trace labels', () => {
     expect(LY_FINANCE_TOOL_NAMES).toEqual([
       'ly_finance_overview',
       'ly_receivables_aging',
@@ -31,10 +31,12 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
       'ly_month_close',
       'ly_expense_variance',
       'ly_budget_variance',
+      'ly_project_pnl',
       'ly_unusual_entries',
       'ly_employee_advances',
     ]);
     expect(LY_FINANCE_TOOL_NAMES).toEqual(LY_OPS_TOOL_NAMES);
+    expect(zLyOpsToolName.parse('ly_project_pnl')).toBe('ly_project_pnl');
     expect(zLyOpsToolName.parse('ly_employee_advances')).toBe('ly_employee_advances');
     for (const name of LY_FINANCE_TOOL_NAMES) {
       const def = LY_FINANCE_TOOLS[name];
@@ -87,6 +89,23 @@ describe('LY_FINANCE_TOOLS closed catalog', () => {
 
     await expect(
       executeLyFinanceTool(runner, 'ly_budget_variance', { period: '2026-Q5' }, { actor: USER_ACTOR, orgId: ORG_ID }),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
+
+    await expect(
+      executeLyFinanceTool(runner, 'ly_project_pnl', { period: '2026-Q5' }, { actor: USER_ACTOR, orgId: ORG_ID }),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
+
+    await expect(
+      executeLyFinanceTool(runner, 'ly_project_pnl', { period: '2026-10', limit: 21 }, { actor: USER_ACTOR, orgId: ORG_ID }),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
+
+    await expect(
+      executeLyFinanceTool(
+        runner,
+        'ly_project_pnl',
+        { period: '2026-10', extraField: true },
+        { actor: USER_ACTOR, orgId: ORG_ID },
+      ),
     ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
 
     expect(query).not.toHaveBeenCalled();
@@ -686,5 +705,204 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
     await expect(
       executeLyFinanceTool(runner, 'ly_employee_advances', { limit: 100 }, { actor: USER_ACTOR, orgId: ORG_ID }),
     ).rejects.toMatchObject({ code: 'LY_TOOL_INVALID_INPUT', status: 400 });
+  });
+
+  it('dispatches ly_project_pnl read-only, strips PII labels/ids, surfaces target alerts, and enforces bounds', async () => {
+    const calls: Array<{ name: string; input: unknown; orgId: string; userId: string }> = [];
+    const runner: LyFinanceQueryRunner = {
+      async query<O>(name: string, rawInput: unknown, options: { actor: UserActor; orgId: string }): Promise<O> {
+        calls.push({ name, input: rawInput, orgId: options.orgId, userId: options.actor.userId });
+        if (name === 'finance.costing.project_pnl') {
+          return {
+            periodKind: 'quarter',
+            period: '2026-Q3',
+            from: '2026-07-01',
+            to: '2026-09-30',
+            legalEntityId: LEGAL_ENTITY_ID,
+            regime: 'us_gaap',
+            projectsLookupAvailable: true,
+            projects: [
+              {
+                costObjectKind: 'project',
+                costObjectCode: 'PRJ-ALPHA',
+                costObjectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+                label: 'Secret Client Nguyen Van An 0901234567',
+                revenue: '1000.00',
+                directCost: '820.50',
+                grossProfit: '179.50',
+                grossMarginPct: '17.95',
+                opex: '50.00',
+                netProfit: '129.50',
+                netMarginPct: '12.95',
+                status: 'thin',
+                entryCount: 3,
+                targetBudget: '800.00',
+                minGrossMarginPct: '20.00',
+                budgetVariance: '70.50',
+                budgetUsedPct: '108.81',
+                marginVariancePct: '-2.05',
+                overBudget: true,
+                lowMargin: true,
+                targetFlags: ['over_budget', 'low_margin'],
+                targetStatus: 'over_budget',
+              },
+              {
+                costObjectKind: 'contract',
+                costObjectCode: 'CTR-BETA',
+                costObjectId: null,
+                label: 'Customer Corp Beta tax 0312345678',
+                revenue: '500.00',
+                directCost: '250.00',
+                grossProfit: '250.00',
+                grossMarginPct: '50.00',
+                opex: '50.00',
+                netProfit: '200.00',
+                netMarginPct: '40.00',
+                status: 'healthy',
+                entryCount: 1,
+                targetBudget: null,
+                minGrossMarginPct: null,
+                budgetVariance: null,
+                budgetUsedPct: null,
+                marginVariancePct: null,
+                overBudget: false,
+                lowMargin: false,
+                targetFlags: [],
+                targetStatus: 'unconfigured',
+              },
+            ],
+            otherAssigned: {
+              costObjectKind: null,
+              costObjectCode: 'OTHER_ASSIGNED',
+              costObjectId: null,
+              label: 'Should be stripped',
+              revenue: '100.00',
+              directCost: '50.00',
+              grossProfit: '50.00',
+              grossMarginPct: '50.00',
+              opex: '0',
+              netProfit: '50.00',
+              netMarginPct: '50.00',
+              status: 'healthy',
+              entryCount: 1,
+              targetStatus: 'unconfigured',
+            },
+            unassigned: {
+              costObjectKind: null,
+              costObjectCode: 'UNASSIGNED',
+              costObjectId: null,
+              label: 'Unassigned',
+              revenue: '0',
+              directCost: '0',
+              grossProfit: '0',
+              grossMarginPct: null,
+              opex: '0',
+              netProfit: '0',
+              netMarginPct: null,
+              status: 'no_revenue',
+              entryCount: 0,
+              targetStatus: 'unconfigured',
+            },
+            totals: {
+              revenue: '1600.00',
+              directCost: '1120.50',
+              grossProfit: '479.50',
+              opex: '100.00',
+              netProfit: '379.50',
+              netMarginPct: '23.72',
+            },
+            tieOut: {
+              periodRevenue: '1600.00',
+              periodDirectCost: '1120.50',
+              periodOpex: '100.00',
+              periodOperatingProfit: '379.50',
+              reconciled: true,
+              revenueDiff: '0',
+              directCostDiff: '0',
+              opexDiff: '0',
+              netProfitDiff: '0',
+              b02NetRevenue: '1600.00',
+              b02Cogs: '1120.50',
+              b02Opex: '100.00',
+              wipMovement: '0',
+            },
+            targetAlertCounts: {
+              overBudgetCount: 1,
+              lowMarginCount: 1,
+              okCount: 0,
+              unconfiguredCount: 2,
+            },
+            totalAssignedCount: 3,
+            truncated: true,
+          } as O;
+        }
+        throw new Error(`Unexpected query: ${name}`);
+      },
+    };
+
+    const res = await executeLyFinanceTool(
+      runner,
+      'ly_project_pnl',
+      { period: '2026-Q3', periodKind: 'quarter', limit: 1 },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID, currency: 'USD', step: 2 },
+    );
+
+    expect(calls).toEqual([
+      {
+        name: 'finance.costing.project_pnl',
+        input: { period: '2026-Q3', periodKind: 'quarter', legalEntityId: LEGAL_ENTITY_ID, limit: 1 },
+        orgId: ORG_ID,
+        userId: USER_ACTOR.userId,
+      },
+    ]);
+    expect(res.traceChip).toMatchObject({
+      tool: 'ly_project_pnl',
+      status: 'truncated',
+      periodLabel: '2026-Q3',
+      rowCount: 1,
+      step: 2,
+    });
+    const json = JSON.stringify(res.maskedPayload);
+    expect(json).not.toContain('Nguyen Van An');
+    expect(json).not.toContain('0901234567');
+    expect(json).not.toContain('0312345678');
+    expect(json).not.toContain('Secret Client');
+    expect(json).not.toContain('Should be stripped');
+    expect(json).not.toContain('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1');
+    expect(json).not.toContain('"label"');
+    expect(json).not.toContain('"costObjectId"');
+    expect(res.maskedPayload).toMatchObject({
+      legalEntityId: LEGAL_ENTITY_ID,
+      regime: 'us_gaap',
+      currency: 'USD',
+      truncated: true,
+      targetAlertCounts: { overBudgetCount: 1, lowMarginCount: 1, okCount: 0, unconfiguredCount: 2 },
+      projects: [
+        {
+          costObjectKind: 'project',
+          costObjectCode: 'PRJ-ALPHA',
+          grossMarginPct: '17.95',
+          overBudget: true,
+          lowMargin: true,
+          targetFlags: ['over_budget', 'low_margin'],
+          targetStatus: 'over_budget',
+        },
+      ],
+    });
+
+    // FORBIDDEN surfaces as denied trace chip without leaking details.
+    const deniedRunner: LyFinanceQueryRunner = {
+      async query() {
+        throw new DomainError('FORBIDDEN', 403, 'no access');
+      },
+    };
+    const denied = await executeLyFinanceTool(
+      deniedRunner,
+      'ly_project_pnl',
+      { period: '2026-Q3' },
+      { actor: USER_ACTOR, orgId: ORG_ID },
+    );
+    expect(denied.traceChip.status).toBe('denied');
+    expect(denied.maskedPayload).toEqual({ denied: true, code: 'FORBIDDEN' });
   });
 });
