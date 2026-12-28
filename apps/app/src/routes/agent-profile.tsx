@@ -99,6 +99,9 @@ function ProfileAiMeter({ meter }: { meter: AgentProfile['meter'] }) {
 
 function canQuickApprove(p: AgentProfilePendingProposal): boolean {
   if (!p.canApprove || p.singleApprovalOnly || p.signatureStatus === 'unverified') return false;
+  // Financial postings and cost-object allocations carry amounts/account lines not rendered on the compact profile row;
+  // require opening the full Inbox detail view before approving.
+  if (p.costObjectsCount > 0 || p.kind.startsWith('finance.')) return false;
   const exclusion = bulkExclusion(
     {
       failedChecks: p.failedChecks,
@@ -106,7 +109,7 @@ function canQuickApprove(p: AgentProfilePendingProposal): boolean {
       duplicateOf: p.duplicateOf,
       unclassifiedLines: p.unclassifiedLines,
       anomalyChecks: p.anomalyChecks,
-      costObjects: p.costObjectsCount > 0 ? Array.from({ length: p.costObjectsCount }) : undefined,
+      costObjects: undefined,
     },
     REVERSAL_KIND,
   );

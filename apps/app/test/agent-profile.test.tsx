@@ -225,6 +225,28 @@ const BASE_PROFILE: AgentProfile = {
       selfApproved: false,
       requestedByAgentName: 'Ly',
     },
+    {
+      id: '00000000-0000-7000-8000-000000000105',
+      kind: 'hr.leave.note',
+      command: 'hr.leave.approve',
+      title: 'Duyet don nghi phep nhan vien A',
+      revision: 1,
+      status: 'pending',
+      legalEntityId: '00000000-0000-7000-8000-000000000030',
+      createdAt: '2026-11-12T09:50:00.000Z',
+      failedChecks: 0,
+      warnChecks: 0,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      duplicateOf: null,
+      costObjectsCount: 0,
+      signatureStatus: null,
+      singleApprovalOnly: false,
+      canApprove: true,
+      approvalBlockReason: 'ok',
+      selfApproved: false,
+      requestedByAgentName: 'Ly',
+    },
   ],
   activity: [
     {
@@ -308,13 +330,15 @@ describe('AgentProfilePage (#13441)', () => {
     expect(html).not.toContain('Hỏi Uy');
     expect(html).not.toContain('Hỏi Dy');
 
-    // Pending approvals respect singleApprovalOnly, reversal/review exclusions, and four-eyes rules.
-    expect(html).toContain('profile-approve-00000000-0000-7000-8000-000000000101');
+    // Pending approvals respect financial-detail review, singleApprovalOnly, reversal/review exclusions, and four-eyes rules.
+    expect(html).toContain('profile-review-detail-00000000-0000-7000-8000-000000000101');
+    expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000101');
     expect(html).toContain('profile-review-detail-00000000-0000-7000-8000-000000000102');
     expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000102');
     expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000103');
     expect(html).toContain('profile-review-detail-00000000-0000-7000-8000-000000000104');
     expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000104');
+    expect(html).toContain('profile-approve-00000000-0000-7000-8000-000000000105');
     expect(html).toContain('4 mắt');
     expect(html).toContain('ai-meter');
   });

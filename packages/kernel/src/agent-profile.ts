@@ -51,6 +51,19 @@ const MODULES_BY_COWORKER: Readonly<Record<CoworkerKey, readonly string[]>> = {
   system: ['system'],
 };
 
+// Switchable app availability checked for coworker readiness, aligned 1:1 with loadMessengerCoworkers() in modules/messenger/src/messages.ts.
+const COWORKER_ENTITLEMENT_MODULES: Readonly<Record<CoworkerKey, readonly string[]>> = {
+  gm: [],
+  finance: ['finance', 'hr'],
+  sales: ['crm'],
+  marketing: ['social', 'ads', 'email'],
+  analytics: ['analytics'],
+  system: [],
+};
+
+// Coworkers reachable in Ludy Chat whose replies are also gated by 'kernel' and 'messenger' module kill switches.
+const CHAT_PARTICIPATING_COWORKERS: ReadonlySet<CoworkerKey> = new Set(['gm', 'finance', 'sales', 'marketing']);
+
 const PRIMARY_MODULE_BY_COWORKER: Readonly<Record<CoworkerKey, string | null>> = {
   gm: null,
   finance: 'finance',
@@ -405,7 +418,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
       const isOwner = ctx.role === 'owner';
 
-      // 0. Org disabled apps (ADR-0053) for entitlement parity and proposal filtering.
+      // 0. Org disabled apps (ADR-0053) and appEnabled parity with Ludy Chat.
       const tenant = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['apps_off'])
@@ -413,8 +426,22 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         .executeTakeFirst();
       const appsOff = tenant?.apps_off ?? [];
       const appsOffSet = new Set(appsOff);
-      const activeModules = modules.filter((m) => m === 'kernel' || (ctx.installed(m) && !appsOffSet.has(m)));
-      const killModuleTargets = [...new Set(modules.flatMap(killSwitchTargets))];
+      const isModuleAvailable = async (mod: string): Promise<boolean> =>
+        mod === 'kernel' ? true : ctx.appEnabled ? ctx.appEnabled(mod) : ctx.installed(mod) && !appsOffSet.has(mod);
+      const activeModules: string[] = [];
+      for (const m of modules) {
+        if (await isModuleAvailable(m)) activeModules.push(m);
+      }
+      const entitlementModules = COWORKER_ENTITLEMENT_MODULES[coworkerKey];
+      let hasEnabledEntitlementModule = entitlementModules.length === 0;
+      for (const m of entitlementModules) {
+        if (await isModuleAvailable(m)) {
+          hasEnabledEntitlementModule = true;
+          break;
+        }
+      }
+      const chatKillTargets = CHAT_PARTICIPATING_COWORKERS.has(coworkerKey) ? ['kernel', 'messenger'] : [];
+      const killModuleTargets = [...new Set([...modules.flatMap(killSwitchTargets), ...chatKillTargets])];
       const budgetModuleTargets = [...new Set(modules.flatMap(budgetTargets))];
 
       // 1. Installed org-chart agents & positions for this coworker's modules.
@@ -515,13 +542,13 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           entitlementStatus = 'not_hired';
         } else if (entitlementRow.status !== 'active') {
           entitlementStatus = entitlementRow.status;
-        } else if (coworkerKey !== 'system' && activeModules.length === 0) {
+        } else if (!hasEnabledEntitlementModule) {
           entitlementStatus = 'disabled';
         } else {
           entitlementStatus = 'active';
         }
       } else {
-        entitlementStatus = activeModules.length > 0 ? 'active' : 'not_hired';
+        entitlementStatus = hasEnabledEntitlementModule ? 'active' : 'not_hired';
       }
 
       // 6. Active kill switches covering org, this coworker's modules (including 'conversation'), or its installed agents.
@@ -818,42 +845,73 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       activityItems.sort((a, b) => (a.occurredAt < b.occurredAt ? 1 : a.occurredAt > b.occurredAt ? -1 : 0));
       const trimmedActivity = activityItems.slice(0, ACTIVITY_LIMIT);
 
-      // 11. AI Budget Meter (all roles) & Detailed Budget Rows (owner/admin only).
+      // 11. AI Budget Meter (all roles, aggregated across org + all coworker modules + agent-scoped budgets)
+      // & Detailed Budget Rows (owner/admin only).
       const meterCore = await readAiMeterStatus(ctx, meterModule ?? undefined, options.billingSnapshot);
-      let budgets: AgentProfile['budgets'] = null;
-      if (isAdmin) {
-        const { rows: budgetRows } = await sql<{
-          id: string;
-          scope: AgentScope;
-          target: string;
-          monthly_limit: string;
-          warn_percent: number;
-          hard_stop: boolean;
-          updated_at: Date;
-          spent: string;
-        }>`
-          SELECT b.id, b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop, b.updated_at,
-                 ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)::text AS spent
-          FROM ludy_kernel.budget_policy b
-          WHERE b.org_id = ${ctx.orgId}::uuid
-            AND (
-              b.scope = 'org'
-              OR (b.scope = 'module' AND b.target = ANY(${budgetModuleTargets}::text[]))
-              OR (b.scope = 'agent' AND b.target = ANY(${agentIds}::text[]))
-            )
-          ORDER BY b.scope, b.target`.execute(ctx.trx);
-        budgets = budgetRows.map((b) => ({
-          id: b.id,
-          scope: b.scope,
-          target: b.target,
-          monthlyLimit: b.monthly_limit,
-          warnPercent: b.warn_percent,
-          hardStop: b.hard_stop,
-          spent: b.spent,
-          updatedAt: b.updated_at.toISOString(),
-          currency: options.aiPriceCurrency ?? null,
-        }));
+      const { rows: allScopeBudgetRows } = await sql<{
+        id: string;
+        scope: AgentScope;
+        target: string;
+        monthly_limit: string;
+        warn_percent: number;
+        hard_stop: boolean;
+        updated_at: Date;
+        spent: string;
+        percent: number;
+      }>`
+        SELECT b.id, b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop, b.updated_at,
+               s.spent::text AS spent,
+               CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent
+        FROM ludy_kernel.budget_policy b
+        CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
+        WHERE b.org_id = ${ctx.orgId}::uuid
+          AND (
+            b.scope = 'org'
+            OR (b.scope = 'module' AND b.target = ANY(${budgetModuleTargets}::text[]))
+            OR (b.scope = 'agent' AND b.target = ANY(${agentIds}::text[]))
+          )
+        ORDER BY b.scope, b.target`.execute(ctx.trx);
+
+      // readAiMeterStatus already evaluated the org scope (including commercial ceiling & deployment defaults).
+      // Fold every coworker module budget and agent-scoped budget into the worst-case meter state without exposing amounts.
+      const STATE_RANK: Readonly<Record<AgentProfile['meter']['state'], number>> = {
+        none: 0,
+        ok: 1,
+        warn: 2,
+        stop: 3,
+      };
+      let aggState: AgentProfile['meter']['state'] = meterCore.state;
+      let aggPercent: number | null = meterCore.percent;
+      let aggScope: AgentProfile['meter']['scope'] = meterCore.scope;
+      for (const b of allScopeBudgetRows) {
+        if (b.scope === 'org') continue;
+        const rawPct = Number(b.percent);
+        const pct = Math.min(rawPct, 100);
+        const rowState: AgentProfile['meter']['state'] =
+          rawPct >= 100 && b.hard_stop ? 'stop' : rawPct >= b.warn_percent ? 'warn' : 'ok';
+        if (
+          STATE_RANK[rowState] > STATE_RANK[aggState] ||
+          (STATE_RANK[rowState] === STATE_RANK[aggState] && (aggPercent === null || pct > aggPercent))
+        ) {
+          aggState = rowState;
+          aggPercent = pct;
+          aggScope = b.scope;
+        }
       }
+
+      const budgets: AgentProfile['budgets'] = isAdmin
+        ? allScopeBudgetRows.map((b) => ({
+            id: b.id,
+            scope: b.scope,
+            target: b.target,
+            monthlyLimit: b.monthly_limit,
+            warnPercent: b.warn_percent,
+            hardStop: b.hard_stop,
+            spent: b.spent,
+            updatedAt: b.updated_at.toISOString(),
+            currency: options.aiPriceCurrency ?? null,
+          }))
+        : null;
 
       // 12. Aggregate scope, stopState (running / partial / stopped), safe pauseTarget, and live status.
       const primaryAgent = agentRows[0] ?? null;
@@ -994,7 +1052,10 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         },
         meter: {
           aiOn: false,
-          ...meterCore,
+          state: aggState,
+          percent: aggPercent,
+          scope: aggScope,
+          resetAt: meterCore.resetAt,
         },
         budgets,
         playbook: playbookRow
