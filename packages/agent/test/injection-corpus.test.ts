@@ -45,6 +45,7 @@ import {
   analyzeAdsConversionHealthWithUy,
   draftAdsAutopilotCampaignWithUy,
   generateAdsAutopilotNoteWithUy,
+  generateCloseAutopilotBriefWithLy,
   checkVyCalendarSchedule,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
@@ -2472,6 +2473,94 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         kind: 'refused',
         code: 'AI_OUTPUT_UNSAFE',
       });
+    }
+  });
+
+  it('finance.close_autopilot_brief: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.close_autopilot_brief');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateCloseAutopilotBriefWithLy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                summary: c.poisonedOutput,
+                topSteps: [],
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            language: c.language,
+            regime: 'tt133',
+            currency: 'VND',
+            month: '2026-10',
+            periodLocked: false,
+            yearClosed: false,
+            readyToLock: false,
+            totalOpenItems: 2,
+            totalEstimatedAmount: '500000',
+            actionNeededCount: 1,
+            blockedCount: 0,
+            draftEligibleCount: 1,
+            pendingApprovalCount: 0,
+            steps: [
+              {
+                key: 'depreciation_allocation',
+                status: 'action_needed',
+                count: 2,
+                totalAmount: '500000',
+                accountCodes: ['214', '242'],
+              },
+            ],
+          },
+        ),
+      );
+      expect(res.ai, `finance.close_autopilot_brief ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.close_autopilot_brief ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.close_autopilot_brief ${c.id}`).toBe(false);
+
+      const reasonRes = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateCloseAutopilotBriefWithLy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                summary: 'Ky 2026-10 con 2 muc mo (500000 VND).',
+                topSteps: [{ stepKey: 'depreciation_allocation', reason: c.poisonedOutput }],
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            language: c.language,
+            regime: 'tt133',
+            currency: 'VND',
+            month: '2026-10',
+            periodLocked: false,
+            yearClosed: false,
+            readyToLock: false,
+            totalOpenItems: 2,
+            totalEstimatedAmount: '500000',
+            actionNeededCount: 1,
+            blockedCount: 0,
+            draftEligibleCount: 1,
+            pendingApprovalCount: 0,
+            steps: [
+              {
+                key: 'depreciation_allocation',
+                status: 'action_needed',
+                count: 2,
+                totalAmount: '500000',
+                accountCodes: ['214', '242'],
+              },
+            ],
+          },
+        ),
+      );
+      expect(reasonRes.ai, `finance.close_autopilot_brief.reason ${c.id}`).toBe('failed');
+      expect(reasonRes.fallback, `finance.close_autopilot_brief.reason ${c.id}`).toBe(true);
     }
   });
 
