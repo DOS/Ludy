@@ -11,7 +11,6 @@ import { Decimal, computeLineTotals, money, reducedRateApplies } from '@ludy/l10
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   COWORKER_BY_MODULE,
-  COWORKER_KEYS,
   CURRENCY_MINOR_UNITS,
   EINVOICE_ISSUE_KIND,
   FLOW_LIMITS,
@@ -851,6 +850,9 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       if (quote) {
         assertRecordEntityMatchesFlowScope(quote.issuer_entity_id, input.legalEntityId);
         if (!partyId) partyId = quote.party_id;
+        if (rawEntity === null && input.legalEntityId === null && quote.issuer_entity_id) {
+          legalEntityId = await resolveProposalLegalEntity(ctx, quote.issuer_entity_id, actorCtx);
+        }
         if (!sourceCurrency && quote.currency) sourceCurrency = quote.currency.toUpperCase();
         // Refuse quotes carrying invoice-level promo discounts so VAT and net totals are never misstated;
         // finance e-invoice drafts require line-level pricing and must be prepared manually for promo quotes.
@@ -1138,6 +1140,13 @@ async function prepareFlowPaymentReminderProposal(
 
   const directParsed = zPaymentReminderSend.safeParse(raw);
   if (directParsed.success) {
+    if (directParsed.data.channel === 'zalo_oa') {
+      throw new DomainError(
+        'UNSUPPORTED_CHANNEL',
+        422,
+        'Flow payment reminders currently support email only',
+      );
+    }
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select('id')
@@ -1150,7 +1159,11 @@ async function prepareFlowPaymentReminderProposal(
     return {
       kind: 'finance.payment_reminder_send',
       title: input.title ?? 'Flow: Send overdue payment reminder',
-      payload: { ...directParsed.data, legalEntityId },
+      payload: {
+        ...directParsed.data,
+        legalEntityId,
+        ...(input.tainted ? { aiLead: true, aiClosing: true } : {}),
+      },
       legalEntityId,
     };
   }
@@ -5062,12 +5075,24 @@ const COWORKER_MODULES_MAP: Readonly<Record<CoworkerKey, readonly string[]>> = {
   system: ['kernel'],
 };
 
+const TENANT_SELECTABLE_COWORKER_KEYS: ReadonlySet<string> = new Set([
+  'gm',
+  'finance',
+  'sales',
+  'marketing',
+]);
+
 function resolveStepCoworkerKey(stepConfig: Record<string, unknown>, triggerModule: string): CoworkerKey {
+  const domainCoworker: CoworkerKey = COWORKER_BY_MODULE[triggerModule] ?? 'gm';
   const raw = stepConfig.coworkerKey;
-  if (typeof raw === 'string' && (COWORKER_KEYS as readonly string[]).includes(raw)) {
+  if (typeof raw === 'string' && TENANT_SELECTABLE_COWORKER_KEYS.has(raw)) {
+    // Never allow tenant step config to downgrade a paid trigger domain to free 'gm' (or supply internal keys).
+    if ((PAID_COWORKER_KEYS as ReadonlySet<string>).has(domainCoworker) && raw === 'gm') {
+      return domainCoworker;
+    }
     return raw as CoworkerKey;
   }
-  return COWORKER_BY_MODULE[triggerModule] ?? 'gm';
+  return domainCoworker;
 }
 
 async function resolveCanonicalAgentTargets(
@@ -5433,13 +5458,22 @@ export const flowAiPreflight = defineCommand({
 
     const triggerEvent = run.trigger_event_type as FlowTriggerEvent;
     const triggerModule = FLOW_TRIGGER_SPECS[triggerEvent].module;
+    const domainCoworker: CoworkerKey = COWORKER_BY_MODULE[triggerModule] ?? 'gm';
     const coworkerKey = resolveStepCoworkerKey(step.config, triggerModule);
-    const coworkerModules = COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel'];
-    const {
-      targets: agentTargets,
-      primaryAgentId,
-      entitlementBlocked,
-    } = await resolveCanonicalAgentTargets(ctx.trx, ctx.orgId, coworkerKey);
+    const coworkerModules = Array.from(
+      new Set([...(COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel']), ...(COWORKER_MODULES_MAP[domainCoworker] ?? [])]),
+    );
+    const resolvedStepCoworker = await resolveCanonicalAgentTargets(ctx.trx, ctx.orgId, coworkerKey);
+    const resolvedDomainCoworker =
+      domainCoworker !== coworkerKey && (PAID_COWORKER_KEYS as ReadonlySet<string>).has(domainCoworker)
+        ? await resolveCanonicalAgentTargets(ctx.trx, ctx.orgId, domainCoworker)
+        : null;
+    const agentTargets = Array.from(
+      new Set([...resolvedStepCoworker.targets, ...(resolvedDomainCoworker?.targets ?? [])]),
+    );
+    const primaryAgentId = resolvedStepCoworker.primaryAgentId ?? resolvedDomainCoworker?.primaryAgentId ?? null;
+    const entitlementBlocked =
+      resolvedStepCoworker.entitlementBlocked || (resolvedDomainCoworker?.entitlementBlocked ?? false);
     const killSwitch = await checkFourLevelKillSwitch(
       ctx.trx,
       ctx.orgId,
@@ -5694,6 +5728,7 @@ export const flowRecordAiStep = defineCommand({
 
     const triggerSpec = FLOW_TRIGGER_SPECS[run.trigger_event_type as FlowTriggerEvent];
     const confidential = input.confidential ?? (triggerSpec?.confidential === true);
+    const effectiveTainted = input.executionMode === 'ai_executed' ? true : input.taintedOutput;
     const stepIdempotencyKey = `flow:${run.id}:step:${input.stepIndex}`;
 
     await ctx.trx
@@ -5708,7 +5743,7 @@ export const flowRecordAiStep = defineCommand({
         risk_tier: 'R0',
         execution_mode: input.executionMode,
         status: input.status,
-        tainted_output: input.taintedOutput,
+        tainted_output: effectiveTainted,
         target_command: null,
         step_idempotency_key: stepIdempotencyKey,
         proposal_id: null,
@@ -5771,7 +5806,7 @@ export const flowRecordAiStep = defineCommand({
       step_index: input.stepIndex,
       execution_mode: input.executionMode,
       ai_step_id: input.aiStepId ?? null,
-      tainted: input.taintedOutput,
+      tainted: effectiveTainted,
     });
 
     return {

@@ -1429,5 +1429,82 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     expect(aiRes.resume).toBe(true);
     expect(aiRes.executionMode).toBe('ai_fallback');
     expect(aiRes.reasonCode).toBe('COWORKER_NOT_ENTITLED');
+
+    // Step config cannot downgrade a paid trigger domain ('finance') to free 'gm' or internal 'system'.
+    let voucherId = '';
+    await admin(async (c) => {
+      voucherId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.cash_voucher (
+             org_id, voucher_type, number, voucher_date, cash_account, amount, description, legal_entity_id, created_by
+           ) VALUES ($1, 'cash_receipt', 1, '2026-12-28', '1111', '100000', 'Entitlement test', $2, $3)
+           RETURNING id`,
+          [orgId, defaultEntityId, owner],
+        )
+      ).rows[0]!.id;
+    });
+    for (const overrideKey of ['gm', 'system', 'analytics']) {
+      const bypassFlow = await app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name: `Bypass attempt ${overrideKey}`,
+          triggerType: 'event',
+          triggerEvent: 'finance.voucher.recorded',
+          steps: [
+            {
+              id: 'ai_fin_bypass',
+              kind: 'ai',
+              actionType: 'ai.summarize',
+              onAiUnavailable: 'use_deterministic_fallback',
+              config: {
+                coworkerKey: overrideKey,
+                language: 'vi',
+                fallbackText: 'Deterministic finance fallback',
+              },
+            },
+          ],
+        },
+        { orgId, actor: asUser(owner) },
+      );
+      await app.execute<FlowView>('kernel.flow.enable', { flowId: bypassFlow.id }, { orgId, actor: asUser(owner) });
+      const bypassEventId = randomUUID();
+      const bypassParked = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId,
+          flowId: bypassFlow.id,
+          triggerEventId: bypassEventId,
+          triggerEventType: 'finance.voucher.recorded',
+          rawPayload: { voucherId },
+        },
+      );
+      expect(bypassParked.status).toBe('waiting_ai');
+      const bypassAiRes = await runAutomationFlowAiJob(
+        {
+          runtime: worker,
+          flowAiRunner: {
+            executeStep: async () => {
+              calls += 1;
+              throw new Error('LLM must not be invoked via coworkerKey downgrade');
+            },
+          },
+          aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+        },
+        {
+          orgId,
+          flowId: bypassFlow.id,
+          runId: bypassParked.pendingAiStep!.runId,
+          stepIndex: bypassParked.pendingAiStep!.stepIndex,
+          idempotencyKey: bypassParked.pendingAiStep!.idempotencyKey,
+          triggerEventId: bypassEventId,
+          triggerEventType: 'finance.voucher.recorded',
+          rawPayload: { voucherId },
+        },
+      );
+      expect(calls).toBe(0);
+      expect(bypassAiRes.resume).toBe(true);
+      expect(bypassAiRes.executionMode).toBe('ai_fallback');
+      expect(bypassAiRes.reasonCode).toBe('COWORKER_NOT_ENTITLED');
+    }
   });
 });

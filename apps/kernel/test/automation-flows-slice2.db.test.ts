@@ -714,4 +714,103 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       expect(installed.templateKey).toBe(tpl.templateKey);
     }
   });
+
+  it('scopes org-wide quote e-invoice draft proposals to the quote issuer legal entity', async () => {
+    let entityBId = '';
+    const quoteBId = randomUUID();
+    let dealBId = '';
+    await admin(async (c) => {
+      entityBId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, is_default, created_by)
+           VALUES ($1, 'Chi nhanh Entity B', 'branch', false, $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+      const pipelineId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default)
+           VALUES ($1, 'Entity B Pipeline', false) RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      const wonStageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+          [orgId, pipelineId],
+        )
+      ).rows[0]!.id;
+      dealBId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+           VALUES ($1, $2, 'Entity B Deal', '200000', 'VND', $3, 'z1', $4) RETURNING id`,
+          [orgId, partyId, wonStageId, owner],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         )
+         VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-ENTITY-B-01',
+                 pg_catalog.now(), 'link', $6, '200000', '20000', '220000', 'VND')`,
+        [orgId, quoteBId, dealBId, partyId, owner, entityBId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote_line (
+           org_id, quote_id, line_no, kind, description, unit, quantity, unit_price,
+           discount_percent, vat_rate, amount, vat_amount, optional, selected
+         )
+         VALUES ($1, $2, 1, 'item', 'Dich vu Entity B', 'Goi', '1', '200000',
+                 '0', '10', '200000', '20000', false, true)`,
+        [orgId, quoteBId],
+      );
+    });
+
+    const orgWideFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Org-wide quote -> e-invoice entity scope test',
+        triggerType: 'event',
+        triggerEvent: 'crm.quote.accepted',
+        steps: [
+          {
+            id: 'propose_einvoice_b',
+            kind: 'action',
+            actionType: 'finance.einvoice_draft.create_approved',
+            config: {
+              quoteId: '{{trigger.quote.id}}',
+              partyId: '{{trigger.party.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute('kernel.flow.enable', { flowId: orgWideFlow.id }, { orgId, actor: asUser(owner) });
+
+    const run = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: orgWideFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.quote.accepted',
+        rawPayload: { quoteId: quoteBId, dealId: dealBId, partyId },
+      },
+    );
+    expect(run.status).toBe('waiting_approval');
+    expect(run.proposalsEnqueued).toHaveLength(1);
+
+    const proposalRow = await admin(async (c) => {
+      const res = await c.query<{ legal_entity_id: string; payload: { legalEntityId?: string } }>(
+        `SELECT legal_entity_id, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+        [orgId, run.proposalsEnqueued[0]!],
+      );
+      return res.rows[0];
+    });
+    expect(proposalRow?.legal_entity_id).toBe(entityBId);
+    expect(proposalRow?.payload.legalEntityId).toBe(entityBId);
+  });
 });
