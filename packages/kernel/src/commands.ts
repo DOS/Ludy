@@ -58,6 +58,7 @@ import { conversationProposalCommands, requireApprover } from './engage-proposal
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
+import { haltMemberVyRoutines, vyRoutineCommands } from './vy-routines.ts';
 import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
@@ -363,6 +364,11 @@ export const changeMemberRole = defineCommand({
     await keepingChiefAccountant(() =>
       ctx.trx.updateTable('ludy_kernel.tenant_member').set({ role: input.role }).where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute(),
     );
+    if (input.role === 'viewer') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_role_downgraded');
+    } else if ((previousRole === 'owner' || previousRole === 'admin') && input.role === 'member') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_entity_scope_changed', { onlyIneligible: true });
+    }
     // Pending invites the member could no longer issue are revoked in the same transaction, after the membership locks
     // (the order every invite path uses): an admin or owner who becomes a member or viewer loses every invite, an
     // owner who becomes an admin loses their admin invites (only owners grant admin), their scoped invites (only
@@ -1698,6 +1704,7 @@ const otherKernelCommands = [
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
+  ...vyRoutineCommands,
   ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,

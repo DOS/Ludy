@@ -2270,6 +2270,12 @@ export const KERNEL_ERROR_CODES = [
   'VY_RUN_NOT_LIVE',
   'VY_RUN_BUSY',
   'VY_RUN_ALREADY_ACCEPTED',
+  // Scheduled routines (#13418).
+  'KILL_SWITCH_ACTIVE',
+  'LIMIT_REACHED',
+  'ROUTINE_ARCHIVED',
+  'ROUTINE_HALTED',
+  'ROUTINE_OWNER_INELIGIBLE',
   // The approval rule preset (#1402).
   'UNKNOWN_PRESET',
   // Turning an app on or off for the org (ADR-0053, #3313).

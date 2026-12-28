@@ -14,6 +14,7 @@ import {
   MINUTES_PUBLISHED_EVENT,
   MINUTES_WAKE_TYPE,
   PROJECTS_AUTOMATION_WAKE_TYPE,
+  VY_ROUTINE_WAKE_TYPE,
   PROJECT_AUTOMATION_TASK_STATUSES,
   PROJECT_AUTOMATION_WAKE_EVENT,
   PROPOSAL_DECIDED_EVENT,
@@ -215,7 +216,7 @@ export const zMcpWakeEnqueue = z.strictObject({
   grantId: zMcpWakeGrantRef.shape.grantId,
   // The fixed types, or a line's (`engage.conversation_unanswered`): the body check of the database says which are registered.
   type: z.union([
-    z.enum(['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE]),
+    z.enum(['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE, VY_ROUTINE_WAKE_TYPE]),
     z.string().regex(/^(social|engage|ads)(\.[a-z_]+){1,3}$/),
   ]),
   body: z.record(z.string(), z.unknown()),

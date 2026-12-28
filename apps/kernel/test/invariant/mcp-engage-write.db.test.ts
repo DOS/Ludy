@@ -31,13 +31,10 @@ const ADS = 'ludy.ads.draft';
 // A refused statement ends in one of these (the guard first; a table with a rule of its own or a missing privilege may speak before it). What matters is that it never succeeds.
 const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_IMMUTABLE|[A-Z_]+_FROZEN|NO_ROW|permission denied|row-level security|violates|null value|CHECK|policy/;
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
-// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002), and #11938 Step 1 (`ludy_crm.pipeline`, graduated from Step 0 #11979).
-const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
-// Step 0 (#13385, Refs #13366): bounded Mode B Vy Routines MCP writes under ludy.engage.write (vy_activity_step for routine_run steps capped at 12/run; vy_routine_run_proposal linking grant-owned proposals to active external_mcp runs). Graduate into ENGAGE_TABLES in Step 1.
-const ENGAGE_TABLES_PENDING: readonly string[] = [
-  'ludy_kernel.vy_activity_step',
-  'ludy_kernel.vy_routine_run_proposal',
-];
+// Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002), #11938 Step 1 (`ludy_crm.pipeline`, graduated from Step 0 #11979), and #13418 Step 1 (`ludy_kernel.vy_activity_step`, `ludy_kernel.vy_routine_run_proposal`, graduated from Step 0 #13385 / #13397).
+const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_kernel.vy_activity_step', 'ludy_kernel.vy_routine_run_proposal', 'ludy_social.listening_item'];
+// Graduated into ENGAGE_TABLES in #13418 Step 1 (`ludy_kernel.vy_activity_step`, `ludy_kernel.vy_routine_run_proposal`).
+const ENGAGE_TABLES_PENDING: readonly string[] = [];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -237,8 +234,8 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      // Step 0 (#13385, Refs #13366): optional pending Mode B Vy Routines trigger guard enforcing external_mcp run ownership, wake_deadline_at, step cap (12/run), and grant-owned proposal linkage under ctx_mcp_engage_write().
-      const pendingCallers: readonly string[] = ['ludy_kernel.vy_routine_mcp_guard()'];
+      // Graduated in #13418 Step 1 (from Step 0 #13385 / #13397): ludy_kernel.vy_routine_mcp_guard() is now required.
+      const pendingCallers: readonly string[] = [];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
         'ludy_crm.company_dossier_guard()',
@@ -250,6 +247,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         'ludy_kernel.mcp_deal_grant()',
         'ludy_kernel.mcp_origin_stamp_insert()',
         'ludy_kernel.mcp_origin_stamp_update()',
+        'ludy_kernel.vy_routine_mcp_guard()',
         'ludy_social.listening_item_guard()',
       ];
       const callerNames = callers.map((r) => r.n);
@@ -258,11 +256,8 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
-      // Step 0 (#13385, Refs #13366): optional pending RLS policies for Mode B Vy Routines scoped reads (org-wide routines and active external_mcp non-private runs). Required policies stay exact; graduate in Step 1.
-      const pendingPolicies: readonly string[] = [
-        'ludy_kernel.vy_routine.vy_routine_scope',
-        'ludy_kernel.vy_routine_run.vy_routine_run_parent_visibility',
-      ];
+      // #13418 Step 1: vy_routine_scope and vy_routine_run_parent_visibility bind Mode B MCP visibility directly to external_grant_id = ctx_agent_id() (zero ctx_mcp_engage_write() calls in RLS policies), while vy_routine_mcp_guard() enforces ctx_mcp_engage_write() on writes.
+      const pendingPolicies: readonly string[] = [];
       const requiredPolicies = [
         'ludy_crm.deal_next_step.deal_next_step_update',
         'ludy_crm.quote.quote_insert',

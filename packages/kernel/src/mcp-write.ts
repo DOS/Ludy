@@ -16,6 +16,7 @@ import {
   conversationSetIntent,
 } from './conversations.ts';
 import { createPartyAs, fillPartyContactFromConversation } from './parties.ts';
+import { mcpRoutineLinkProposal, mcpRoutineStepRecord } from './vy-routines.ts';
 import { zMcpConversationNoteAdd, zPartyCreate, zPartyFillContact } from '@ludy/kernel-contract';
 
 const ADMINS = ['owner', 'admin'] as const;
@@ -65,4 +66,5 @@ export const mcpPartyFillContact = defineCommand({
   handler: (ctx, input) => fillPartyContactFromConversation(ctx, input, 'mcp_direct'),
 });
 
-export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact];
+export const mcpEngageWriteCommands = [mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact, mcpRoutineStepRecord, mcpRoutineLinkProposal];
+export { mcpRoutineLinkProposal, mcpRoutineStepRecord };

@@ -15,6 +15,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { lastChiefAccountant } from './approval.ts';
 import { cancelMemberVyRunsUnlessAllowed } from './member-vy.ts';
+import { haltMemberVyRoutines } from './vy-routines.ts';
 import { lockChartChanges, positionsHeldBy, rerouteStrandedTasks } from './task-reroute.ts';
 
 const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
@@ -189,7 +190,9 @@ export const assignRole = defineCommand({
     if (!granted) throw new Error('role_assignment_grant answered no row');
     ctx.audit({ assignment_id: granted.assignment_id, changed: granted.created });
     if (granted.created) {
-      // A first legal-entity assignment narrows the person's scope: open tasks of their seats outside it go up (#1799).
+      // A first legal-entity assignment narrows the person's scope: open tasks of their seats outside it go up (#1799),
+      // and active org-wide Vy routines outside their narrowed scope halt immediately (#13418).
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_entity_scope_changed', { onlyIneligible: true });
       await rerouteStrandedTasks(ctx, await positionsHeldBy(ctx, input.userId));
       await ctx.activity(
         'kernel.member',
@@ -229,6 +232,7 @@ export const revokeRole = defineCommand({
     }
     if (!revoked) throw new Error('role_assignment_revoke answered no row');
     await cancelMemberVyRunsUnlessAllowed(ctx, revoked.user_id, 'VY_USE_REMOVED');
+    await haltMemberVyRoutines(ctx, revoked.user_id, 'owner_lost_vy_use', { onlyIneligible: true });
     ctx.audit({ target_user: revoked.user_id, role_key: revoked.role_key, legal_entity_id: revoked.legal_entity_id, assignment_id: input.assignmentId });
     // Revoking an org-wide or an entity assignment can narrow the person's scope (#1799).
     await rerouteStrandedTasks(ctx, await positionsHeldBy(ctx, revoked.user_id));
@@ -270,7 +274,8 @@ export const setMemberPermission = defineCommand({
     }
     // A deny, or a clear that leaves them without vy.use, ends their live runs of Vy (the store command re-checks too).
     const cancelled = changed ? await cancelMemberVyRunsUnlessAllowed(ctx, input.userId, 'VY_USE_REMOVED') : 0;
-    ctx.audit({ changed, cancelled_vy_runs: cancelled });
+    const haltedRoutines = changed ? await haltMemberVyRoutines(ctx, input.userId, 'owner_lost_vy_use', { onlyIneligible: true }) : 0;
+    ctx.audit({ changed, cancelled_vy_runs: cancelled, halted_vy_routines: haltedRoutines });
     return { userId: input.userId, changed };
   },
 });

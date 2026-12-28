@@ -29,6 +29,8 @@ import {
   SELF_SERVICE_ORDER_VIP_TIERS,
   SELF_SERVICE_ORDER_WAKE_TYPE,
   SERVICE_PACK_WAKE_REASONS,
+  VY_ROUTINE_STARTER_KINDS,
+  VY_ROUTINE_WAKE_TYPE,
   ZNS_UNKNOWN_TARGET_KINDS,
   zProjectAutomationTriggerEvent,
 } from '@ludy/kernel-contract';
@@ -80,6 +82,17 @@ const zEvent = z.discriminatedUnion('type', [
       priority: z.enum(PROJECT_TASK_PRIORITIES).optional(),
       status: z.enum(PROJECT_AUTOMATION_TASK_STATUSES).optional(),
       triggered_at: zInstant,
+    }),
+  }),
+  // Vy Routines Mode B fixed wake (#13418, Refs #13366): strictly IDs, closed starter_kind enum, and YYYY-MM-DD scheduled_on (zero PII).
+  z.strictObject({
+    ...head,
+    type: z.literal(VY_ROUTINE_WAKE_TYPE),
+    data: z.strictObject({
+      routine_id: zId,
+      run_id: zId,
+      starter_kind: z.enum(VY_ROUTINE_STARTER_KINDS),
+      scheduled_on: zDate,
     }),
   }),
 ]);
@@ -205,7 +218,7 @@ export const LINE_WAKE_EVENTS: LineWakeRegistry = Object.freeze({
 
 const LINE_TYPE = /^[a-z]+(\.[a-z_]+){1,3}$/;
 const FIELD_NAME = /^[a-z][a-z_]{0,30}$/;
-const FIXED_TYPES: readonly string[] = ['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE];
+const FIXED_TYPES: readonly string[] = ['signal.fired', 'schedule.due', 'ping', MINUTES_WAKE_TYPE, PROJECTS_AUTOMATION_WAKE_TYPE, VY_ROUTINE_WAKE_TYPE];
 
 // Whether a registry entry is well formed: the type in the namespace of the scope's line and not a fixed type, one to twelve fields, each of a known kind.
 export function lineTypeProblem(type: string, entry: LineWakeEventType): string | null {
