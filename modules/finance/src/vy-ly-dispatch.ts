@@ -560,7 +560,7 @@ async function handleArReminderDraftsDispatch(
     for (let page = 0; page < AR_AUTO_SELECT_MAX_PAGES; page++) {
       // Exclude paused customers (including duplicate-merged parties) in SQL BEFORE applying the batch LIMIT,
       // and paginate by NUMERIC balance descending + party_id ascending using decimal-string keyset cursors.
-      const { rows: pageRows } = await sql<UnpausedCustomerRow>`
+      const pageResult: { rows: UnpausedCustomerRow[] } = await sql<UnpausedCustomerRow>`
         WITH paused_kept AS (
           SELECT DISTINCT coalesce(p.duplicate_of, p.id) AS party_id
           FROM ludy_finance.customer_collection AS c
@@ -597,6 +597,7 @@ async function handleArReminderDraftsDispatch(
         ORDER BY kept.balance DESC, kept.party_id ASC
         LIMIT ${pageSize}
       `.execute(ctx.trx);
+      const pageRows = pageResult.rows;
 
       if (pageRows.length === 0) break;
 
@@ -638,7 +639,7 @@ async function handleArReminderDraftsDispatch(
         scanTruncated = true;
         break;
       }
-      const last = pageRows[pageRows.length - 1]!;
+      const last: UnpausedCustomerRow = pageRows[pageRows.length - 1]!;
       cursorBalance = last.balance;
       cursorPartyId = last.party_id;
     }
