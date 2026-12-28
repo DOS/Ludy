@@ -4,6 +4,7 @@ import {
   detectCoworkerMentions,
   detectR2R3ActionIntent,
   extractCoworkerPrompt,
+  extractCoworkerSegment,
 } from '../src/coworker-mention.ts';
 import { detectVyMention, extractVyPrompt } from '../src/vy-mention.ts';
 
@@ -71,6 +72,29 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       detectCoworkerMentions('~~~\n@Dy check this\n~~~\nCòn ngoài code thì gọi @Uy xem giúp.'),
     ).toEqual(['marketing']);
     expect(detectCoworkerMentions('Hôm nay doanh thu rất tốt, không nhắc ai cả.')).toEqual([]);
+    // Preserves inline and fenced code verbatim when stripping outside-code @mentions.
+    expect(extractCoworkerPrompt('@Vy giải thích lỗi `E42` giúp tôi', 'gm')).toBe(
+      'giải thích lỗi `E42` giúp tôi',
+    );
+    expect(extractCoworkerPrompt('@Vy xem đoạn `const x = "@Vy";` này', 'gm')).toBe(
+      'xem đoạn `const x = "@Vy";` này',
+    );
+
+    // Excludes aliases claimed by explicitly mentioned human teammates (collision safety).
+    expect(detectCoworkerMentions('@Ly kiểm tra giúp', undefined, undefined, new Set(['ly']))).toEqual([]);
+    expect(
+      detectCoworkerMentions('@An Nguyễn và @Ly kiểm tra giúp', undefined, undefined, new Set(['an nguyễn'])),
+    ).toEqual(['finance']);
+
+    // Multi-coworker segment isolation prevents cross-coworker R2/R3 bleed while keeping shared prompts intact.
+    expect(extractCoworkerSegment('@Ly chuyển khoản 5 triệu; @Dy gửi báo giá', 'finance')).toBe(
+      'chuyển khoản 5 triệu',
+    );
+    expect(extractCoworkerSegment('@Ly chuyển khoản 5 triệu; @Dy gửi báo giá', 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment('@Vy @Ly tóm tắt doanh thu tuần này', 'gm')).toBe('tóm tắt doanh thu tuần này');
+    expect(extractCoworkerSegment('@Vy @Ly tóm tắt doanh thu tuần này', 'finance')).toBe(
+      'tóm tắt doanh thu tuần này',
+    );
   });
 
   it('classifies R2/R3 money, ad spend, and outbound imperatives while leaving R0/R1 queries unaffected', () => {
@@ -95,7 +119,11 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'outbound',
     });
 
-    // Compound prompts starting with a read/check verb MUST NOT bypass R2/R3 gating.
+    // Compound and multiline prompts starting with a read/check verb MUST NOT bypass R2/R3 gating.
+    expect(detectR2R3ActionIntent('Kiểm tra số dư\nChuyển khoản 25 triệu cho nhà cung cấp')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
     expect(detectR2R3ActionIntent('Kiểm tra giúp rồi chuyển khoản 25 triệu cho NCC')).toMatchObject({
       risk: 'R3',
       category: 'money',

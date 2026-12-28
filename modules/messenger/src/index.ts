@@ -10,6 +10,7 @@ export {
   detectCoworkerMentions,
   detectR2R3ActionIntent,
   extractCoworkerPrompt,
+  extractCoworkerSegment,
   stripMarkdownCode,
   type CoworkerActionIntent,
   type CoworkerCustomNames,

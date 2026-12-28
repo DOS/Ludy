@@ -19,6 +19,7 @@ import type {
   MessengerMessageView,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import { dispatchMessengerCoworkerMention } from '../src/messenger-vy.ts';
@@ -99,11 +100,11 @@ suite('Messenger unified @mention backend (#13387)', () => {
     const workerDb = createDb(workerPool);
 
     appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...messengerCommands],
+      commands: [...kernelCommands, ...financeCommands, ...messengerCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
     });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, ...messengerCommands],
+      commands: [...kernelCommands, ...financeCommands, ...messengerCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
     });
 
@@ -478,7 +479,7 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect(proposalRow).toEqual({
       status: 'pending',
       tainted: true,
-      kind: 'messenger.coworker_action',
+      kind: 'kernel.messenger_coworker_action',
       command: 'kernel.coworker.messenger_action_approved',
       eligible_approvers: [ownerA],
     });

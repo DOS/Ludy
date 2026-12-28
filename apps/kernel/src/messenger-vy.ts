@@ -21,7 +21,7 @@ import {
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
   detectR2R3ActionIntent,
-  extractCoworkerPrompt,
+  extractCoworkerSegment,
   type CoworkerActionIntent,
 } from '@ludy/mod-messenger';
 import type { DraftBudget } from './ai-draft-limit.ts';
@@ -317,8 +317,9 @@ export async function dispatchMessengerCoworkerMention(
     }
   }
 
-  // Extract clean coworker prompt (supporting custom display name + default roster name).
-  const prompt = extractCoworkerPrompt(opts.body, coworkerKey, { [coworkerKey]: displayName });
+  // Extract the prompt segment scoped specifically to this coworker (preserving inline/fenced code and isolating
+  // multi-coworker messages such as "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá").
+  const prompt = extractCoworkerSegment(opts.body, coworkerKey, { [coworkerKey]: displayName });
 
   // Deterministic R2/R3 guardrail: money, ad spend, or external outbound actions NEVER execute directly.
   // Always enqueue a tainted ludy_kernel.proposal and post a thread reply referencing the proposal card (0 AI tokens).
@@ -326,6 +327,8 @@ export async function dispatchMessengerCoworkerMention(
   if (r2r3Intent) {
     try {
       const proposalIdempotencyKey = `coworker-proposal:${coworkerKey}:${opts.triggerMessageId}`;
+      const compactPrompt = prompt.replace(/\s+/g, ' ').trim();
+      const proposalTitle = `${displayName} (${r2r3Intent.risk} - ${r2r3Intent.labelVi}): ${compactPrompt}`.slice(0, 300);
       const proposal = await opts.runtime.execute<{ proposalId: string; status: 'pending'; tainted: true }>(
         'kernel.coworker.messenger_proposal.create',
         {
@@ -334,7 +337,7 @@ export async function dispatchMessengerCoworkerMention(
           triggerMessageId: opts.triggerMessageId,
           risk: r2r3Intent.risk,
           category: r2r3Intent.category,
-          title: `${displayName} đề xuất (${r2r3Intent.risk}): ${r2r3Intent.labelVi}`.slice(0, 300),
+          title: proposalTitle,
           summary: prompt.slice(0, 1000),
         },
         {

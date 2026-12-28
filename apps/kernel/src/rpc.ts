@@ -22692,34 +22692,38 @@ export function createRpcHandler(
           });
           if (!result.deduplicated) {
             if (result.coworkerDispatches && result.coworkerDispatches.length > 0) {
-              const updatedDispatches: MessengerCoworkerDispatchView[] = await Promise.all(
-                result.coworkerDispatches.map((entry) =>
-                  entry.status !== 'queued'
-                    ? Promise.resolve(entry)
-                    : dispatchMessengerCoworkerMention({
-                        runtime,
-                        orgId,
-                        actor,
-                        channelId: result.message.channelId,
-                        parentMessageId: result.message.parentMessageId,
-                        triggerMessageId: result.message.id,
-                        body: result.message.body,
-                        coworkerKey: entry.coworkerKey,
-                        displayName: entry.displayName,
-                        aiEnabled,
-                        responder: channels?.messengerVyResponder ?? null,
-                        budget: messengerVyBudget,
-                      }),
-                ),
-              );
-              const gmDispatch = updatedDispatches.find((d) => d.coworkerKey === 'gm');
-              const nextVyDispatch = gmDispatch
-                ? {
-                    status: gmDispatch.status,
-                    replyMessageId: gmDispatch.replyMessageId,
-                    note: gmDispatch.note,
-                  }
-                : result.vyDispatch;
+              // Run sequentially (bounded <= 4 coworkers) so DraftBudget's per-user single in-flight guard
+              // does not reject the second coworker with `busy` on multi-coworker mentions like "@Vy @Ly".
+              const updatedDispatches: MessengerCoworkerDispatchView[] = [];
+              let nextVyDispatch = result.vyDispatch;
+              for (const entry of result.coworkerDispatches) {
+                if (entry.status !== 'queued') {
+                  updatedDispatches.push(entry);
+                  continue;
+                }
+                const dispatched = await dispatchMessengerCoworkerMention({
+                  runtime,
+                  orgId,
+                  actor,
+                  channelId: result.message.channelId,
+                  parentMessageId: result.message.parentMessageId,
+                  triggerMessageId: result.message.id,
+                  body: result.message.body,
+                  coworkerKey: entry.coworkerKey,
+                  displayName: entry.displayName,
+                  aiEnabled,
+                  responder: channels?.messengerVyResponder ?? null,
+                  budget: messengerVyBudget,
+                });
+                updatedDispatches.push(dispatched);
+                if (entry.coworkerKey === 'gm') {
+                  nextVyDispatch = {
+                    status: dispatched.status,
+                    replyMessageId: dispatched.replyMessageId,
+                    note: dispatched.note,
+                  };
+                }
+              }
               return { ...result, vyDispatch: nextVyDispatch, coworkerDispatches: updatedDispatches };
             }
             if (result.vyDispatch.status === 'queued') {

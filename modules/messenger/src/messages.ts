@@ -171,8 +171,17 @@ async function loadMessengerCoworkers(
       readiness = 'unhired';
     } else {
       const switchable = COWORKER_SWITCHABLE_MODULES[key];
-      const allOff = switchable.length > 0 && switchable.every((m) => appsOff.has(m));
-      readiness = allOff ? 'disabled' : 'active';
+      let hasEnabledModule = switchable.length === 0;
+      for (const mod of switchable) {
+        const enabled = ctx.appEnabled
+          ? await ctx.appEnabled(mod)
+          : ctx.installed(mod) && !appsOff.has(mod);
+        if (enabled) {
+          hasEnabledModule = true;
+          break;
+        }
+      }
+      readiness = hasEnabledModule ? 'active' : 'disabled';
     }
 
     out[key] = {
@@ -767,11 +776,12 @@ export const messengerMessageSend = defineCommand({
         .execute();
     }
 
-    const mentions = [...new Set(input.mentions ?? [])];
+    const mentions = [...new Set((input.mentions ?? []).map((id) => id.toLowerCase()))];
     if (mentions.length > MESSENGER_MAX_MENTIONS) {
       throw new DomainError('VALIDATION', 422, `At most ${MESSENGER_MAX_MENTIONS} human mentions are allowed per message`);
     }
 
+    const mentionedHumanNames = new Set<string>();
     if (mentions.length > 0) {
       const activeOrgMembers = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
@@ -802,6 +812,17 @@ export const messengerMessageSend = defineCommand({
           );
         }
       }
+      // Resolve explicitly mentioned human teammate names so a human named e.g. "Ly" or "Minh Anh"
+      // never accidentally triggers the AI coworker of the same name.
+      const { rows: mentionedProfiles } = await sql<{ display_name: string | null }>`
+        SELECT display_name
+        FROM ludy_kernel.member_profiles(${mentions}::uuid[])`.execute(ctx.trx);
+      for (const profile of mentionedProfiles) {
+        if (typeof profile.display_name === 'string') {
+          const normalized = profile.display_name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+          if (normalized.length > 0) mentionedHumanNames.add(normalized);
+        }
+      }
     }
 
     const coworkerMap = await loadMessengerCoworkers(ctx);
@@ -811,7 +832,12 @@ export const messengerMessageSend = defineCommand({
       marketing: coworkerMap.marketing.displayName,
       sales: coworkerMap.sales.displayName,
     };
-    const mentionedCoworkers = detectCoworkerMentions(input.body, customNames);
+    const mentionedCoworkers = detectCoworkerMentions(
+      input.body,
+      customNames,
+      MESSENGER_COWORKER_KEYS,
+      mentionedHumanNames.size > 0 ? mentionedHumanNames : undefined,
+    );
     const mentionsVy = mentionedCoworkers.includes('gm');
 
     const inserted = (await ctx.trx
@@ -847,7 +873,8 @@ export const messengerMessageSend = defineCommand({
     }
     const row = inserted;
 
-    const notifyTargets = mentions.filter((mentionedUserId) => mentionedUserId !== userId);
+    const selfUserIdLower = userId.toLowerCase();
+    const notifyTargets = mentions.filter((mentionedUserId) => mentionedUserId !== selfUserIdLower);
     if (notifyTargets.length > 0) {
       await ctx.emit('messenger.message.mentioned', {
         channelId: channel.id,

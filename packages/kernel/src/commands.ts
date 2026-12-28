@@ -810,7 +810,7 @@ export const approveMessengerCoworkerAction = defineCommand({
   risk: 'R3',
   sideEffect: 'internal',
   access: 'proposal',
-  proposalKind: 'messenger.coworker_action',
+  proposalKind: 'kernel.messenger_coworker_action',
   target: (input) => ({ type: 'messenger.message', id: input.payload.triggerMessageId }),
   handler: async (ctx, input) => {
     requireApprover(ctx);
@@ -892,13 +892,14 @@ export const createMessengerCoworkerProposal = defineCommand({
     if (vyCheck.rows[0]?.allowed !== true) {
       throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với đồng nghiệp AI');
     }
-    // Fail-closed check under caller RLS that the triggering message exists inside the named channel.
-    const triggerLookup = await ctx.query<{ id: string; channelId: string }>('messenger.message.get', {
+    // Fail-closed check under caller RLS that the triggering message exists, is not deleted, and belongs to the named channel.
+    const triggerLookup = await ctx.query<{ id: string; channelId: string; deletedAt?: string | null }>('messenger.message.get', {
       channelId: input.channelId,
       messageId: input.triggerMessageId,
     });
     if (
       triggerLookup.status !== 'ok' ||
+      triggerLookup.value.deletedAt != null ||
       triggerLookup.value.channelId.toLowerCase() !== input.channelId.toLowerCase()
     ) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tin nhắn gốc trong kênh này');
@@ -915,11 +916,12 @@ export const createMessengerCoworkerProposal = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Không tìm thấy pháp nhân hợp lệ để tạo đề xuất');
     }
     const proposalCommand = 'kernel.coworker.messenger_action_approved';
+    const proposalKind = 'kernel.messenger_coworker_action';
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
       .values({
         org_id: ctx.orgId,
-        kind: 'messenger.coworker_action',
+        kind: proposalKind,
         command: proposalCommand,
         title: input.title,
         payload: JSON.stringify({
@@ -949,7 +951,7 @@ export const createMessengerCoworkerProposal = defineCommand({
       tainted: true,
     });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Đồng nghiệp AI tạo đề xuất chờ duyệt từ Tin nhắn');
-    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: 'messenger.coworker_action' });
+    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: proposalKind });
     return { proposalId: proposal.id, status: 'pending' as const, tainted: true as const };
   },
 });

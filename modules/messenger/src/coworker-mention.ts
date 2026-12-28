@@ -70,7 +70,7 @@ export function stripMarkdownCode(body: string): string {
             cursor = lineEnd < len ? lineEnd + 1 : len;
             if (trailingOnlySpace) break;
           }
-          out.push(' ');
+          out.push(body.slice(i, cursor).replace(/[^\n]/g, ' '));
           i = cursor;
           continue;
         }
@@ -91,8 +91,9 @@ export function stripMarkdownCode(body: string): string {
         closePos = body.indexOf(needle, closePos + tickLen);
       }
       if (closePos !== -1) {
-        out.push(' ');
-        i = closePos + tickLen;
+        const spanEnd = closePos + tickLen;
+        out.push(body.slice(i, spanEnd).replace(/[^\n]/g, ' '));
+        i = spanEnd;
         continue;
       }
       // Unclosed backtick run: emit literally.
@@ -111,6 +112,7 @@ export function stripMarkdownCode(body: string): string {
 function buildAliasEntries(
   keys: readonly MessengerCoworkerKey[],
   customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
 ): AliasEntry[] {
   // Custom org names take precedence on collision over default roster names.
   const entries: AliasEntry[] = [];
@@ -120,7 +122,7 @@ function buildAliasEntries(
     const custom = customNames?.[key];
     if (typeof custom === 'string') {
       const normalized = normalizeAlias(custom);
-      if (normalized.length > 0 && !seenNormalized.has(normalized)) {
+      if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
         seenNormalized.add(normalized);
         entries.push({ key, raw: custom.trim(), normalized });
       }
@@ -130,7 +132,7 @@ function buildAliasEntries(
   for (const key of keys) {
     const fallback = COWORKER_ROSTER[key];
     const normalized = normalizeAlias(fallback);
-    if (normalized.length > 0 && !seenNormalized.has(normalized)) {
+    if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
       seenNormalized.add(normalized);
       entries.push({ key, raw: fallback, normalized });
     }
@@ -168,8 +170,9 @@ function scanCoworkerMentions(
   source: string,
   keys: readonly MessengerCoworkerKey[],
   customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
 ): MatchedSpan[] {
-  const aliases = buildAliasEntries(keys, customNames);
+  const aliases = buildAliasEntries(keys, customNames, excludeNames);
   if (aliases.length === 0) return [];
 
   const nfc = source.normalize('NFC');
@@ -205,15 +208,17 @@ function scanCoworkerMentions(
 
 /**
  * Returns the ordered unique list of explicitly @mentioned AI coworkers (`gm`, `finance`, `marketing`, `sales`).
- * Ignores emails, fenced/inline code blocks, substrings, and uninvited messages (zero self-interjection).
+ * Ignores emails, fenced/inline code blocks, substrings, uninvited messages, and any alias explicitly claimed by
+ * a validated human teammate mention in `excludeNames`.
  */
 export function detectCoworkerMentions(
   body: string,
   customNames?: CoworkerCustomNames,
   allowedKeys: readonly MessengerCoworkerKey[] = MESSENGER_COWORKER_KEYS,
+  excludeNames?: ReadonlySet<string>,
 ): MessengerCoworkerKey[] {
-  const stripped = stripMarkdownCode(body);
-  const spans = scanCoworkerMentions(stripped, allowedKeys, customNames);
+  const stripped = stripMarkdownCode(body.normalize('NFC'));
+  const spans = scanCoworkerMentions(stripped, allowedKeys, customNames, excludeNames);
   const ordered: MessengerCoworkerKey[] = [];
   const seen = new Set<MessengerCoworkerKey>();
   for (const span of spans) {
@@ -225,9 +230,26 @@ export function detectCoworkerMentions(
   return ordered;
 }
 
+function removeSpansPreservingText(nfc: string, spans: readonly MatchedSpan[]): string {
+  if (spans.length === 0) return nfc.trim();
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const span of spans) {
+    parts.push(nfc.slice(cursor, span.start));
+    cursor = span.end;
+  }
+  parts.push(nfc.slice(cursor));
+  return parts
+    .join(' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim();
+}
+
 /**
- * Removes explicit @<name> tokens for the specified coworker outside code spans and cleans surrounding whitespace.
- * Falls back to the trimmed message body when nothing remains.
+ * Removes explicit @<name> tokens for the specified coworker outside code spans while preserving inline/fenced code
+ * verbatim. Falls back to the trimmed message body when nothing remains.
  */
 export function extractCoworkerPrompt(
   body: string,
@@ -235,26 +257,61 @@ export function extractCoworkerPrompt(
   customNames?: CoworkerCustomNames,
 ): string {
   const nfc = body.normalize('NFC');
-  const spans = scanCoworkerMentions(nfc, [coworkerKey], customNames);
-  if (spans.length === 0) return nfc.trim();
+  const stripped = stripMarkdownCode(nfc);
+  const targetSpans = scanCoworkerMentions(stripped, [coworkerKey], customNames);
+  if (targetSpans.length === 0) return nfc.trim();
 
-  // Only remove spans that are outside code blocks by checking positions in the stripped copy;
-  // for simplicity and exactness, rebuild by replacing matched spans in the stripped text if code was present,
-  // or directly on nfc when no code blocks exist.
-  const hasCode = nfc.includes('`') || /(?:^|\n) {0,3}~~~/.test(nfc);
-  const targetText = hasCode ? stripMarkdownCode(nfc) : nfc;
-  const targetSpans = hasCode ? scanCoworkerMentions(targetText, [coworkerKey], customNames) : spans;
-
-  let cursor = 0;
-  const parts: string[] = [];
-  for (const span of targetSpans) {
-    parts.push(targetText.slice(cursor, span.start));
-    cursor = span.end;
-  }
-  parts.push(targetText.slice(cursor));
-
-  const cleaned = parts.join(' ').replace(/\s{2,}/g, ' ').trim();
+  const cleaned = removeSpansPreservingText(nfc, targetSpans);
   return cleaned.length > 0 ? cleaned : body.trim();
+}
+
+const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
+
+/**
+ * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
+ * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
+ * When only one coworker is mentioned or adjacent mentions share a single instruction ("@Vy @Ly tóm tắt tuần này"),
+ * returns the shared cleaned prompt.
+ */
+export function extractCoworkerSegment(
+  body: string,
+  coworkerKey: MessengerCoworkerKey,
+  customNames?: CoworkerCustomNames,
+): string {
+  const nfc = body.normalize('NFC');
+  const stripped = stripMarkdownCode(nfc);
+  const allSpans = scanCoworkerMentions(stripped, MESSENGER_COWORKER_KEYS, customNames);
+  const distinctKeys = new Set(allSpans.map((s) => s.key));
+  if (distinctKeys.size <= 1) {
+    return extractCoworkerPrompt(body, coworkerKey, customNames);
+  }
+
+  const segments: string[] = [];
+  for (let idx = 0; idx < allSpans.length; idx += 1) {
+    const span = allSpans[idx]!;
+    if (span.key !== coworkerKey) continue;
+    const nextOther = allSpans.slice(idx + 1).find((s) => s.key !== coworkerKey);
+    const endPos = nextOther ? nextOther.start : nfc.length;
+    const rawSlice = nfc.slice(span.end, endPos);
+    const localStripped = stripMarkdownCode(rawSlice);
+    const localSelfSpans = scanCoworkerMentions(localStripped, [coworkerKey], customNames);
+    const cleaned = removeSpansPreservingText(rawSlice, localSelfSpans)
+      .replace(/^[,;:\-\s]+/, '')
+      .replace(/[,;:\-\s]+$/, '')
+      .trim();
+    const normCheck = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+    if (cleaned.length > 0 && !CONNECTOR_ONLY_RE.test(normCheck)) {
+      segments.push(cleaned);
+    }
+  }
+
+  if (segments.length > 0) {
+    return segments.join(' ').trim();
+  }
+
+  // Adjacent mentions sharing one instruction (e.g. "@Vy @Ly tóm tắt doanh thu"): strip all coworker mentions.
+  const shared = removeSpansPreservingText(nfc, allSpans);
+  return shared.length > 0 ? shared : body.trim();
 }
 
 export interface CoworkerActionIntent {
@@ -300,12 +357,14 @@ const R2_OUTBOUND_RE =
  * When matched, the coworker dispatcher MUST enqueue a tainted ludy_kernel.proposal instead of executing directly.
  */
 export function detectR2R3ActionIntent(prompt: string): CoworkerActionIntent | null {
-  const norm = stripDiacritics(prompt).replace(/\s+/g, ' ').trim();
-  if (norm.length === 0) return null;
+  // Split into clauses BEFORE collapsing newlines so multiline prompts like
+  // "Kiểm tra số dư\nChuyển khoản 25 triệu" never bypass R2/R3 gating.
+  const raw = stripDiacritics(prompt).trim();
+  if (raw.length === 0) return null;
 
-  const clauses = norm
+  const clauses = raw
     .split(CLAUSE_SPLIT_RE)
-    .map((c) => c.trim())
+    .map((c) => c.replace(/\s+/g, ' ').trim())
     .filter((c) => c.length > 0);
 
   let matched: CoworkerActionIntent | null = null;

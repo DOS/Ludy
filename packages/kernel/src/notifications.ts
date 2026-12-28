@@ -832,14 +832,22 @@ export const notificationDispatch = defineCommand({
           ...(e.data.parentMessageId ? { parentMessageId: e.data.parentMessageId } : {}),
         };
 
-        let sent = 0;
+        const byEntity = new Map<string | null, string[]>();
         for (const row of eligibleRows) {
+          const entityId = await uploaderEntity(ctx, row.user_id);
+          const group = byEntity.get(entityId) ?? [];
+          group.push(row.user_id);
+          byEntity.set(entityId, group);
+        }
+
+        let sent = 0;
+        for (const [legalEntityId, users] of byEntity) {
           sent += await notifyMembers(ctx, {
             kind: MESSENGER_MENTION,
-            users: [row.user_id],
+            users,
             key: `messenger_mention:${message.id}`,
             subject: { type: 'messenger.message', id: message.id },
-            legalEntityId: await uploaderEntity(ctx, row.user_id),
+            legalEntityId,
             detail,
             eventId: event.id,
             actor: event.actor,
