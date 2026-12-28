@@ -20,8 +20,10 @@ import {
   CLOSE_AUTOPILOT_PENDING_IDS_MAX,
   DEPRECIATION_COMMAND,
   JOURNAL_VOUCHER_COMMAND,
+  JOURNAL_VOUCHER_KIND,
   UNCLASSIFIED_ACCOUNT_CODE,
   closeAutopilotPackKey,
+  costingOverheadPeriodPrefix,
   fiscalYearOfDate,
   zFinanceCloseAutopilotPrepareInput,
   zFinanceCloseAutopilotPrepareResult,
@@ -71,6 +73,7 @@ import { vatPeriod } from './domain/vat-return.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { stockCloseOpen } from './month-close.ts';
 import { databaseToday, dateLabel, monthOf, periodLockedThrough, shiftMonth } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
@@ -109,6 +112,7 @@ export const defaultOverheadAllocationHook: OverheadAllocationHook = async (
   ctx,
   { legalEntityId, month },
 ) => {
+  const prefix = costingOverheadPeriodPrefix(month);
   const { rows: aggRows } = await sql<{ n: string; total: string }>`
     SELECT
       pg_catalog.count(*)::text AS n,
@@ -118,26 +122,20 @@ export const defaultOverheadAllocationHook: OverheadAllocationHook = async (
     FROM ludy_kernel.proposal
     WHERE org_id = ${ctx.orgId}::uuid
       AND legal_entity_id = ${legalEntityId}::uuid
+      AND kind = ${JOURNAL_VOUCHER_KIND}
+      AND command = ${JOURNAL_VOUCHER_COMMAND}
       AND status IN ('pending', 'approved')
-      AND command LIKE 'finance.%'
-      AND (
-        pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead:${month}]`}) > 0
-        OR pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead-alloc:${month}]`}) > 0
-      )`.execute(ctx.trx);
+      AND pg_catalog.strpos(pg_catalog.upper(COALESCE(payload->>'description', '')), ${prefix}) > 0`.execute(ctx.trx);
 
   const idRows = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
+    .where('kind', '=', JOURNAL_VOUCHER_KIND)
+    .where('command', '=', JOURNAL_VOUCHER_COMMAND)
     .where('status', 'in', ['pending', 'approved'])
-    .where('command', 'like', 'finance.%')
-    .where(
-      sql<boolean>`(
-        pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead:${month}]`}) > 0
-        OR pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead-alloc:${month}]`}) > 0
-      )`,
-    )
+    .where(sql<boolean>`pg_catalog.strpos(pg_catalog.upper(COALESCE(payload->>'description', '')), ${prefix}) > 0`)
     .orderBy('created_at', 'desc')
     .orderBy('id', 'asc')
     .limit(CLOSE_AUTOPILOT_PENDING_IDS_MAX)
@@ -1222,6 +1220,7 @@ async function computeAutopilotState(
   const cashNets = await dailyCashNets(ctx, legalEntityId, { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo });
   const openAdvances = await readOpenStaffAdvancesCount(ctx, legalEntityId, bounds, regime);
   const openingDep = await openingDepreciationFor(ctx, legalEntityId);
+  const stockOpen = await stockCloseOpen(ctx, legalEntityId, bounds, today);
 
   const overheadStep: CloseAutopilotStep = {
     key: 'pending_overhead_allocation',
@@ -1247,10 +1246,12 @@ async function computeAutopilotState(
 
   const negCashCount = negativeCashDays(cashNets, bounds.from, cashUpTo).length;
   const openingDepCount = openingDep?.open ?? 0;
+  const stockClosePending = stockOpen === true;
   const blockerCount =
     (periodLocked ? 1 : 0) +
     (yearClosed ? 1 : 0) +
     (earlierPeriodOpen ? 1 : 0) +
+    (stockClosePending ? 1 : 0) +
     (negCashCount > 0 ? 1 : 0) +
     (openAdvances > 0 ? 1 : 0) +
     (openingDepCount > 0 ? 1 : 0);
@@ -1263,18 +1264,20 @@ async function computeAutopilotState(
         ? 'EARLIER_PERIOD_OPEN'
         : !isOver
           ? 'PERIOD_NOT_ENDED'
-          : negCashCount > 0
-            ? 'NEGATIVE_CASH_BALANCE'
-            : openAdvances > 0
-              ? 'OPEN_STAFF_ADVANCES'
-              : openingDepCount > 0
-                ? 'OPENING_DEPRECIATION_MISMATCH'
-                : null;
+          : stockClosePending
+            ? 'STOCK_CLOSE_OPEN'
+            : negCashCount > 0
+              ? 'NEGATIVE_CASH_BALANCE'
+              : openAdvances > 0
+                ? 'OPEN_STAFF_ADVANCES'
+                : openingDepCount > 0
+                  ? 'OPENING_DEPRECIATION_MISMATCH'
+                  : null;
 
   const lockStep: CloseAutopilotStep = {
     key: 'lock_blockers',
     status:
-      periodLocked || yearClosed || earlierPeriodOpen || negCashCount > 0
+      periodLocked || yearClosed || earlierPeriodOpen || stockClosePending || negCashCount > 0
         ? 'blocked'
         : openAdvances > 0 || openingDepCount > 0
           ? 'action_needed'
@@ -1293,11 +1296,13 @@ async function computeAutopilotState(
         ? 'Fiscal year is already closed.'
         : earlierPeriodOpen
           ? `Earlier period ${nextLockMonth ? MONTH_LABEL(nextLockMonth) : ''} must be locked first.`
-          : blockerCount > 0
-            ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
-            : !isOver
-              ? 'Month has not ended yet.'
-              : 'No period lock blockers detected.',
+          : stockClosePending
+            ? 'Run the stock close for this month before locking the period.'
+            : blockerCount > 0
+              ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
+              : !isOver
+                ? 'Month has not ended yet.'
+                : 'No period lock blockers detected.',
   };
 
   const extraPendingIds = [
@@ -1479,6 +1484,13 @@ export async function runCloseAutopilotPrepare(
     });
   }
 
+  const reusedLookupIds = [
+    ...(state.depreciation.pendingProposalId ? [state.depreciation.pendingProposalId] : []),
+    ...(state.vatOffset.pendingProposalId ? [state.vatOffset.pendingProposalId] : []),
+    ...(state.cit.pendingProposalId ? [state.cit.pendingProposalId] : []),
+  ];
+  const storedReusedTotals = await fetchProposalTotalsByIds(ctx, legalEntityId, reusedLookupIds);
+
   // 1) Depreciation & prepaid allocation draft proposal (R3 human approval required).
   if (!shouldRun('depreciation_allocation')) {
     skipped.push({ stepKey: 'depreciation_allocation', reason: 'excluded_by_request', proposalId: null });
@@ -1488,7 +1500,9 @@ export async function runCloseAutopilotPrepare(
       proposalId: state.depreciation.pendingProposalId,
       command: DEPRECIATION_COMMAND,
       kind: 'proposal',
-      amount: state.depreciation.estimatedTotal,
+      amount:
+        storedReusedTotals.get(state.depreciation.pendingProposalId) ??
+        state.depreciation.estimatedTotal,
       reused: true,
     });
     skipped.push({
@@ -1600,7 +1614,9 @@ export async function runCloseAutopilotPrepare(
       proposalId: state.vatOffset.pendingProposalId,
       command: JOURNAL_VOUCHER_COMMAND,
       kind: 'proposal',
-      amount: state.vatOffset.amount,
+      amount:
+        storedReusedTotals.get(state.vatOffset.pendingProposalId) ??
+        state.vatOffset.amount,
       reused: true,
     });
     skipped.push({
@@ -1651,7 +1667,9 @@ export async function runCloseAutopilotPrepare(
       proposalId: state.cit.pendingProposalId,
       command: JOURNAL_VOUCHER_COMMAND,
       kind: 'proposal',
-      amount: state.cit.toBook,
+      amount:
+        storedReusedTotals.get(state.cit.pendingProposalId) ??
+        state.cit.toBook,
       reused: true,
     });
     skipped.push({

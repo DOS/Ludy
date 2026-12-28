@@ -266,5 +266,32 @@ describe('close autopilot domain helpers (#13374)', () => {
       },
     });
     expect(crossDated.summary.pendingApprovalCount).toBe(2);
+
+    const stockBlocked = buildCloseAutopilotPreview({
+      month: '2026-07',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        lock_blockers: {
+          key: 'lock_blockers',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '0',
+          currency: 'VND',
+          accountCodes: ['911'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'STOCK_CLOSE_OPEN',
+          details: 'Run the stock close for this month before locking the period.',
+        },
+      },
+    });
+    expect(stockBlocked.readyToLock).toBe(false);
   });
 });

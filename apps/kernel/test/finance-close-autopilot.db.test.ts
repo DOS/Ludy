@@ -252,6 +252,25 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     expect(second.reused.length).toBeGreaterThanOrEqual(1);
     expect(second.postedEntriesCreated).toBe(0);
 
+    // Reused depreciation proposal must report stored payload.total even if a new asset increases live estimate.
+    await rt.execute(
+      'finance.fixed_asset.create',
+      {
+        kind: 'fixed_asset',
+        name: 'Extra Server',
+        cost: '6000000',
+        assetAccount: '211',
+        accumulatedAccount: '214',
+        expenseAccount: '642',
+        startMonth: '2026-09',
+        months: 12,
+        legalEntityId: defaultEntity,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const third = await prepare('2026-09', o.adminUser, o.orgId, defaultEntity);
+    expect(third.reused.find((r) => r.stepKey === 'depreciation_allocation')?.amount).toBe('1000000');
+
     const afterEntries = Number(
       (
         await admin((c) =>
@@ -263,6 +282,59 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
       ).rows[0]?.n ?? 0,
     );
     expect(afterEntries).toBe(beforeEntries);
+  });
+
+  it('detects Wave 30-3 [OHA:] pending proposals and blocks readyToLock on unclosed stock moves', async () => {
+    const ohaProposalId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, $3, 'finance.journal_voucher', 'finance.journal_voucher.record', 'pending', 'OHA test', $4::jsonb, ARRAY[$5]::uuid[], '[]'::jsonb)`,
+        [
+          o.orgId,
+          ohaProposalId,
+          branchEntity,
+          JSON.stringify({
+            date: '2026-07-31',
+            description: 'Overhead allocation [OHA:2026-07:abcdef123456]',
+            total: '450000',
+          }),
+          o.owner,
+        ],
+      ),
+    );
+
+    const stockItemId = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+             VALUES ($1, $2, 'SKU-CLOSE', 'Close Item', 'pcs', '156') RETURNING id`,
+            [o.orgId, branchEntity],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+         VALUES ($1, $2, $3, '2026-07-10', 5, 'manual')`,
+        [o.orgId, branchEntity, stockItemId],
+      ),
+    );
+
+    const view = await preview('2026-07', o.owner, o.orgId, branchEntity);
+    expect(view.steps.find((s) => s.key === 'pending_overhead_allocation')).toMatchObject({
+      status: 'draft_prepared',
+      count: 1,
+      totalAmount: '450000',
+      pendingProposalIds: [ohaProposalId],
+    });
+    expect(view.steps.find((s) => s.key === 'lock_blockers')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'STOCK_CLOSE_OPEN',
+    });
+    expect(view.readyToLock).toBe(false);
   });
 
   it('blocks locked months with 409 PERIOD_LOCKED', async () => {

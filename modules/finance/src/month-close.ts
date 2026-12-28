@@ -186,7 +186,7 @@ async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds
 // Whether the stock close of the month still has to be run: the month is over, no stock close covers it (a close of this month or a later one: months close in order, so a later close
 // covers it), and the entity has a stock move the close of this month would have to take in, dated from the month after the last closed month up to the end of this month. A month with
 // no move of its own after the last closed one needs no close (as the close command itself says), so it is left out: null.
-async function stockCloseOpen(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
+export async function stockCloseOpen(ctx: QueryContext, entity: string, b: MonthBounds, today: string): Promise<boolean | null> {
   if (!monthOver(b, today)) return null;
   const closed = await ctx.trx.selectFrom('ludy_finance.stock_period').select('id').where('org_id', '=', ctx.orgId).where('legal_entity_id', '=', entity).where('period_month', '>=', b.from).limit(1).executeTakeFirst();
   if (closed !== undefined) return false;
