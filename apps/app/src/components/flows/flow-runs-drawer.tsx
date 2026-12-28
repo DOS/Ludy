@@ -2,7 +2,7 @@
 // Admin-only Run History & Step Trace drawer with confidential-redacted badges, safe deep links, and Approval Inbox bridge (#13542, Refs #13365).
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { FlowRunView, FlowStepRunView, FlowView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -37,9 +37,8 @@ function StepTraceItem({
 }) {
   const t = useTranslations('aiFlowsPage');
   const deepLink = buildStepDeepLink(slug, step);
-  const inputEntries = formatSummaryEntries(step.inputSummary);
   const outputEntries = formatSummaryEntries(step.outputSummary);
-  const isRedacted = confidential || (inputEntries.length === 0 && outputEntries.length === 0);
+  const isRedacted = confidential;
 
   return (
     <li
@@ -165,6 +164,10 @@ export function FlowRunsDrawer({
   const common = useTranslations('common');
   const f = useFormat();
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExpandedRunId(null);
+  }, [flow?.id, open]);
 
   const runsQuery = useQuery({
     ...orpc.flows.runsList.queryOptions({

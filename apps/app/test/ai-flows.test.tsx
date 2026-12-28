@@ -15,6 +15,7 @@ import {
   buildStepDeepLink,
   computeFlowRiskSummary,
   deriveFlowDisplayStatus,
+  extractFlatConditionRules,
   getAllowedOpsForFieldKind,
   isConfidentialTrigger,
 } from '../src/components/flows/flow-catalog.ts';
@@ -562,9 +563,26 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     });
 
     expect(getAllowedOpsForFieldKind('decimal')).toContain('gte');
+    expect(getAllowedOpsForFieldKind('decimal')).toContain('in');
     expect(getAllowedOpsForFieldKind('decimal')).not.toContain('contains');
     expect(getAllowedOpsForFieldKind('string')).toContain('contains');
+    expect(getAllowedOpsForFieldKind('string')).toContain('not_in');
     expect(getAllowedOpsForFieldKind('boolean')).toEqual(['eq', 'neq', 'is_set', 'is_empty']);
+
+    const extracted = extractFlatConditionRules({
+      combinator: 'and',
+      rules: [
+        { kind: 'rule', field: 'deal.currency', op: 'in', value: ['VND', 'USD'] },
+        {
+          kind: 'group',
+          combinator: 'or',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gte', value: '10000000' }],
+        },
+      ],
+    });
+    expect(extracted.rules).toHaveLength(1);
+    expect(extracted.nestedGroups).toHaveLength(1);
+    expect(extracted.nestedGroups[0]?.rules[0]?.field).toBe('deal.amount');
 
     expect(parseInboxSearch({ flow: FLOW_A_ID })).toEqual({ flow: FLOW_A_ID });
     expect(parseInboxSearch({ flow: 'not-a-uuid' })).toEqual({});

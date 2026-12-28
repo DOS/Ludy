@@ -867,6 +867,7 @@ export const en = {
     pausedReasons: {
       consecutiveFailures: 'Auto-paused after consecutive execution failures.',
       actorPermissionLost: 'Auto-paused because the enabling user no longer has permission.',
+      editedRequiresReenable: 'Paused after being edited; review changes and re-enable the flow.',
       manual: 'Paused manually.',
     },
     triggerTypes: {
@@ -992,6 +993,7 @@ export const en = {
       conditionsTitle: 'Conditions (optional)',
       addCondition: 'Add condition',
       noConditionsHint: 'No conditions set. The flow evaluates every readable triggering record.',
+      nestedGroupsPreserved: 'This flow has {count, plural, one {# nested condition group} other {# nested condition groups}} that will be preserved on save.',
       combinatorLabel: 'Match when:',
       combinatorAnd: 'All conditions match (AND)',
       combinatorOr: 'Any condition matches (OR)',
@@ -1047,6 +1049,7 @@ export const en = {
         stepsRequired: 'A flow requires at least one step.',
         invalidDecimal: 'Money condition must be a valid decimal string (e.g. 10000000).',
         invalidNumber: 'Numeric condition must be a valid number.',
+        invalidList: 'List condition requires 1 to 25 comma-separated values.',
       },
     },
     dryRun: {

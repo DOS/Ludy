@@ -39,6 +39,7 @@ import {
   extractFlatConditionRules,
   flowI18nKey,
   getAllowedOpsForFieldKind,
+  type NestedConditionGroup,
   type StarterFlowPreset,
 } from './flow-catalog.ts';
 import { FlowDryRunPanel } from './flow-dry-run-panel.tsx';
@@ -51,7 +52,11 @@ export interface BuilderInitialState {
   readonly templateKey: string | null;
   readonly triggerType: FlowTriggerType;
   readonly triggerEvent: FlowTriggerEvent;
-  readonly conditions: { combinator: 'and' | 'or'; rules: FlowConditionLeaf[] };
+  readonly conditions: {
+    combinator: 'and' | 'or';
+    rules: FlowConditionLeaf[];
+    nestedGroups: NestedConditionGroup[];
+  };
   readonly steps: FlowStep[];
   readonly legalEntityId: string | null;
 }
@@ -64,7 +69,7 @@ export function buildEmptyInitialState(): BuilderInitialState {
     templateKey: null,
     triggerType: 'event',
     triggerEvent: 'crm.deal.won',
-    conditions: { combinator: 'and', rules: [] },
+    conditions: { combinator: 'and', rules: [], nestedGroups: [] },
     steps: [
       {
         id: 'step_1',
@@ -134,10 +139,11 @@ function parseConditionDrafts(
   triggerEvent: FlowTriggerEvent,
   combinator: 'and' | 'or',
   drafts: readonly ConditionDraft[],
-): { ok: true; conditions: FlowConditions } | { ok: false; errorKey: 'invalidDecimal' | 'invalidNumber' } {
+  preservedNestedGroups: readonly NestedConditionGroup[],
+): { ok: true; conditions: FlowConditions } | { ok: false; errorKey: 'invalidDecimal' | 'invalidNumber' | 'invalidList' } {
   const triggerMeta = FLOW_TRIGGER_CATALOG[triggerEvent];
   const fieldKindMap = new Map(triggerMeta.fields.map((f) => [f.key, f.kind]));
-  const rules: FlowConditionLeaf[] = [];
+  const rules: Array<FlowConditionLeaf | { kind: 'group'; combinator: 'and' | 'or'; rules: FlowConditionLeaf[] }> = [];
 
   for (const draft of drafts) {
     const kind = fieldKindMap.get(draft.field);
@@ -147,17 +153,53 @@ function parseConditionDrafts(
       continue;
     }
     const trimmed = draft.valueText.trim();
+    if (draft.op === 'in' || draft.op === 'not_in') {
+      const rawItems = trimmed
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      if (rawItems.length === 0 || rawItems.length > FLOW_LIMITS.MAX_IN_LIST_ITEMS) {
+        return { ok: false, errorKey: 'invalidList' };
+      }
+      if (kind === 'decimal') {
+        if (rawItems.some((item) => !/^-?\d+(\.\d+)?$/.test(item))) {
+          return { ok: false, errorKey: 'invalidDecimal' };
+        }
+        rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: rawItems });
+      } else if (kind === 'number') {
+        const nums: number[] = [];
+        for (const item of rawItems) {
+          if (!/^-?\d+(\.\d+)?$/.test(item)) return { ok: false, errorKey: 'invalidNumber' };
+          const n = Number(item);
+          if (!Number.isFinite(n)) return { ok: false, errorKey: 'invalidNumber' };
+          nums.push(n);
+        }
+        rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: nums });
+      } else {
+        rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: rawItems });
+      }
+      continue;
+    }
     if (kind === 'decimal') {
       if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return { ok: false, errorKey: 'invalidDecimal' };
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
     } else if (kind === 'number') {
       if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return { ok: false, errorKey: 'invalidNumber' };
-      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: Number(trimmed) });
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) return { ok: false, errorKey: 'invalidNumber' };
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: parsed });
     } else if (kind === 'boolean') {
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed === 'true' });
     } else {
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
     }
+  }
+  for (const grp of preservedNestedGroups) {
+    rules.push({
+      kind: 'group',
+      combinator: grp.combinator,
+      rules: [...grp.rules],
+    });
   }
   return { ok: true, conditions: { combinator, rules } };
 }
@@ -398,6 +440,9 @@ export function FlowBuilderSheet({
   const [conditionDrafts, setConditionDrafts] = useState<ConditionDraft[]>(() =>
     toConditionDrafts(initial.conditions.rules),
   );
+  const [nestedGroups, setNestedGroups] = useState<readonly NestedConditionGroup[]>(
+    () => initial.conditions.nestedGroups,
+  );
   const [steps, setSteps] = useState<FlowStep[]>(initial.steps);
   const [legalEntityId, setLegalEntityId] = useState<string>(initial.legalEntityId ?? '');
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -414,6 +459,7 @@ export function FlowBuilderSheet({
     setTriggerEvent(initial.triggerEvent);
     setCombinator(initial.conditions.combinator);
     setConditionDrafts(toConditionDrafts(initial.conditions.rules));
+    setNestedGroups(initial.conditions.nestedGroups);
     setSteps(initial.steps);
     setLegalEntityId(initial.legalEntityId ?? '');
     setValidationError(null);
@@ -431,17 +477,21 @@ export function FlowBuilderSheet({
       nextType === 'schedule' ? FLOW_SCHEDULE_TRIGGER_EVENTS[0] : FLOW_EVENT_TRIGGER_EVENTS[0];
     setTriggerEvent(nextEvent);
     setConditionDrafts([]);
+    setNestedGroups([]);
     setDryRunResult(null);
   }
 
   function handleTriggerEventChange(nextEvent: FlowTriggerEvent) {
     setTriggerEvent(nextEvent);
     setConditionDrafts([]);
+    setNestedGroups([]);
     setDryRunResult(null);
   }
 
+  const nestedLeafCount = nestedGroups.reduce((sum, g) => sum + g.rules.length, 0);
+
   function addConditionRow() {
-    if (conditionDrafts.length >= FLOW_LIMITS.MAX_CONDITION_LEAVES) return;
+    if (conditionDrafts.length + nestedLeafCount >= FLOW_LIMITS.MAX_CONDITION_LEAVES) return;
     const firstField = triggerMeta.fields[0];
     if (!firstField) return;
     const defaultOp = getAllowedOpsForFieldKind(firstField.kind)[0] ?? 'eq';
@@ -530,7 +580,7 @@ export function FlowBuilderSheet({
 
   async function runPreview() {
     setValidationError(null);
-    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts);
+    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts, nestedGroups);
     if (!parsedConds.ok) {
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;
@@ -564,7 +614,7 @@ export function FlowBuilderSheet({
       setValidationError(t('builder.errors.stepsRequired'));
       return;
     }
-    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts);
+    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts, nestedGroups);
     if (!parsedConds.ok) {
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;
@@ -709,7 +759,7 @@ export function FlowBuilderSheet({
                 variant="outline"
                 size="sm"
                 className="min-h-11 md:min-h-8"
-                disabled={conditionDrafts.length >= FLOW_LIMITS.MAX_CONDITION_LEAVES || triggerMeta.fields.length === 0}
+                disabled={conditionDrafts.length + nestedLeafCount >= FLOW_LIMITS.MAX_CONDITION_LEAVES || triggerMeta.fields.length === 0}
                 data-testid="builder-add-condition-btn"
                 onClick={addConditionRow}
               >
@@ -717,7 +767,13 @@ export function FlowBuilderSheet({
               </Button>
             </div>
 
-            {conditionDrafts.length === 0 ? (
+            {nestedGroups.length > 0 && (
+              <p className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                {t('builder.nestedGroupsPreserved', { count: nestedGroups.length })}
+              </p>
+            )}
+
+            {conditionDrafts.length === 0 && nestedGroups.length === 0 ? (
               <p className="text-xs text-muted-foreground">{t('builder.noConditionsHint')}</p>
             ) : (
               <div className="space-y-3">

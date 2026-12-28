@@ -69,10 +69,12 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'deal.id', kind: 'string' },
       { key: 'deal.amount', kind: 'decimal' },
       { key: 'deal.currency', kind: 'string' },
       { key: 'deal.stageId', kind: 'string' },
       { key: 'deal.ownerUserId', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.kind', kind: 'string' },
       { key: 'party.hasTaxCode', kind: 'boolean' },
     ],
@@ -83,11 +85,13 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'deal.id', kind: 'string' },
       { key: 'deal.amount', kind: 'decimal' },
       { key: 'deal.currency', kind: 'string' },
       { key: 'deal.stageKind', kind: 'string' },
       { key: 'deal.stageId', kind: 'string' },
       { key: 'deal.fromStageId', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
     ],
   },
   'crm.quote.accepted': {
@@ -96,8 +100,12 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'quote.id', kind: 'string' },
       { key: 'quote.total', kind: 'decimal' },
       { key: 'quote.currency', kind: 'string' },
+      { key: 'deal.id', kind: 'string' },
+      { key: 'salesOrder.id', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.kind', kind: 'string' },
     ],
   },
@@ -107,9 +115,11 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'booking.id', kind: 'string' },
       { key: 'booking.eventTypeId', kind: 'string' },
       { key: 'booking.hostUserId', kind: 'string' },
       { key: 'booking.hasDeal', kind: 'boolean' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.kind', kind: 'string' },
     ],
   },
@@ -119,8 +129,10 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'booking.id', kind: 'string' },
       { key: 'booking.eventTypeId', kind: 'string' },
       { key: 'booking.hostUserId', kind: 'string' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.kind', kind: 'string' },
     ],
   },
@@ -130,6 +142,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'sign',
     confidential: true,
     fields: [
+      { key: 'envelope.id', kind: 'string' },
       { key: 'envelope.sourceKind', kind: 'string' },
       { key: 'envelope.confidential', kind: 'boolean' },
       { key: 'envelope.hasDeal', kind: 'boolean' },
@@ -142,9 +155,11 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'finance',
     confidential: false,
     fields: [
+      { key: 'collection.intentId', kind: 'string' },
       { key: 'collection.amount', kind: 'decimal' },
       { key: 'collection.currency', kind: 'string' },
       { key: 'collection.provider', kind: 'string' },
+      { key: 'collection.legalEntityId', kind: 'string' },
       { key: 'collection.hasExistingProposal', kind: 'boolean' },
     ],
   },
@@ -154,8 +169,10 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'finance',
     confidential: false,
     fields: [
+      { key: 'voucher.id', kind: 'string' },
       { key: 'voucher.type', kind: 'string' },
       { key: 'voucher.amount', kind: 'decimal' },
+      { key: 'voucher.legalEntityId', kind: 'string' },
     ],
   },
   'projects.task.created': {
@@ -164,10 +181,12 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'projects',
     confidential: false,
     fields: [
+      { key: 'task.id', kind: 'string' },
       { key: 'task.projectId', kind: 'string' },
       { key: 'task.priority', kind: 'string' },
       { key: 'task.issueType', kind: 'string' },
       { key: 'task.status', kind: 'string' },
+      { key: 'task.assigneeUserId', kind: 'string' },
     ],
   },
   'projects.cycle.completed': {
@@ -176,6 +195,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'projects',
     confidential: false,
     fields: [
+      { key: 'cycle.id', kind: 'string' },
       { key: 'cycle.projectId', kind: 'string' },
       { key: 'cycle.completedCount', kind: 'number' },
       { key: 'cycle.totalCount', kind: 'number' },
@@ -199,6 +219,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'meetings',
     confidential: true,
     fields: [
+      { key: 'meeting.id', kind: 'string' },
       { key: 'meeting.actionItemCount', kind: 'number' },
       { key: 'meeting.hasDeal', kind: 'boolean' },
       { key: 'meeting.hasProject', kind: 'boolean' },
@@ -211,8 +232,12 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'hr',
     confidential: false,
     fields: [
+      { key: 'leave.id', kind: 'string' },
+      { key: 'leave.employeeId', kind: 'string' },
       { key: 'leave.daysCount', kind: 'number' },
       { key: 'leave.kind', kind: 'string' },
+      { key: 'leave.departmentId', kind: 'string' },
+      { key: 'leave.legalEntityId', kind: 'string' },
     ],
   },
   'hr.payslip.published': {
@@ -221,7 +246,9 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'hr',
     confidential: false,
     fields: [
+      { key: 'payroll.runId', kind: 'string' },
       { key: 'payroll.period', kind: 'string' },
+      { key: 'payroll.legalEntityId', kind: 'string' },
     ],
   },
   'kernel.conversation.inbound_recorded': {
@@ -230,10 +257,12 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'conversation.id', kind: 'string' },
       { key: 'conversation.provider', kind: 'string' },
       { key: 'conversation.kind', kind: 'string' },
       { key: 'conversation.isUnassigned', kind: 'boolean' },
       { key: 'conversation.isFirstMessage', kind: 'boolean' },
+      { key: 'party.id', kind: 'string' },
       { key: 'party.kind', kind: 'string' },
     ],
   },
@@ -243,7 +272,9 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'social',
     confidential: false,
     fields: [
+      { key: 'variant.id', kind: 'string' },
       { key: 'variant.provider', kind: 'string' },
+      { key: 'variant.postId', kind: 'string' },
       { key: 'variant.ratio', kind: 'number' },
     ],
   },
@@ -253,8 +284,11 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'crm',
     confidential: false,
     fields: [
+      { key: 'deal.id', kind: 'string' },
       { key: 'deal.staleDays', kind: 'number' },
       { key: 'deal.amount', kind: 'decimal' },
+      { key: 'deal.stageId', kind: 'string' },
+      { key: 'deal.ownerUserId', kind: 'string' },
     ],
   },
   'sign.envelope.expiring_soon': {
@@ -263,6 +297,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'sign',
     confidential: true,
     fields: [
+      { key: 'envelope.id', kind: 'string' },
       { key: 'envelope.daysUntilExpiry', kind: 'number' },
       { key: 'envelope.sourceKind', kind: 'string' },
       { key: 'envelope.confidential', kind: 'boolean' },
@@ -274,9 +309,11 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     module: 'finance',
     confidential: false,
     fields: [
+      { key: 'invoice.id', kind: 'string' },
       { key: 'invoice.overdueDays', kind: 'number' },
       { key: 'invoice.amountDue', kind: 'decimal' },
       { key: 'invoice.currency', kind: 'string' },
+      { key: 'invoice.legalEntityId', kind: 'string' },
       { key: 'party.hasZaloConsent', kind: 'boolean' },
     ],
   },
@@ -512,7 +549,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
   {
     templateKey: 'deal_won_handoff',
     category: 'sales',
-    requiredModules: ['crm', 'projects'],
+    requiredModules: ['crm'],
     triggerType: 'event',
     triggerEvent: 'crm.deal.won',
     conditions: { combinator: 'and', rules: [] },
@@ -521,7 +558,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'kickoff_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
-        config: { title: 'Trien khai hop dong {{trigger.deal.id}}' },
+        config: { title: 'Triển khai hợp đồng {{trigger.deal.id}}' },
       },
       {
         id: 'notify_team',
@@ -546,13 +583,13 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'kickoff_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
-        config: { title: 'Chuan bi trien khai bao gia {{trigger.quote.id}}' },
+        config: { title: 'Chuẩn bị triển khai báo giá {{trigger.quote.id}}' },
       },
       {
         id: 'draft_invoice_proposal',
         kind: 'action',
         actionType: 'finance.einvoice_draft.create_approved',
-        config: { title: 'De xuat nhap hoa don tu bao gia {{trigger.quote.id}}' },
+        config: { title: 'Đề xuất nháp hóa đơn từ báo giá {{trigger.quote.id}}' },
       },
     ],
     hasAiStep: false,
@@ -577,7 +614,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'deposit_invoice_proposal',
         kind: 'action',
         actionType: 'finance.einvoice_draft.create_approved',
-        config: { title: 'De xuat nhap hoa don coc sau khi ky eSign' },
+        config: { title: 'Đề xuất nháp hóa đơn đặt cọc sau khi ký eSign' },
       },
     ],
     hasAiStep: false,
@@ -605,7 +642,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'voucher_proposal',
         kind: 'action',
         actionType: 'finance.voucher.record',
-        config: { title: 'De xuat ghi phieu thu tien ve tai khoan' },
+        config: { title: 'Đề xuất ghi phiếu thu tiền về tài khoản' },
       },
     ],
     hasAiStep: false,
@@ -634,7 +671,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'reminder_proposal',
         kind: 'action',
         actionType: 'finance.payment_reminder.send_approved',
-        config: { title: 'De xuat gui nhac thanh toan hoa don qua han' },
+        config: { title: 'Đề xuất gửi nhắc thanh toán hóa đơn quá hạn' },
       },
     ],
     hasAiStep: true,
@@ -653,7 +690,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'block_calendar',
         kind: 'action',
         actionType: 'kernel.calendar.leave_block_add',
-        config: { title: 'Nghi phep (OOO)', allDay: true },
+        config: { title: 'Nghỉ phép (OOO)', allDay: true },
       },
       {
         id: 'notify_lead',
@@ -681,7 +718,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'followup_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
-        config: { title: 'Theo doi dau viec sau cuoc hop' },
+        config: { title: 'Theo dõi đầu việc sau cuộc họp' },
       },
       {
         id: 'notify_attendees',
@@ -747,7 +784,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         actionType: 'kernel.flow.add_conversation_note',
         config: {
           conversationId: '{{trigger.conversation.id}}',
-          body: 'Phan loai tu dong: {{steps.classify_msg.label}}',
+          body: 'Phân loại tự động: {{steps.classify_msg.label}}',
         },
       },
       {
@@ -756,7 +793,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         actionType: 'kernel.conversation.reply_approved',
         config: {
           conversationId: '{{trigger.conversation.id}}',
-          body: 'Cam on ban da lien he. Doi ngu se phan hoi som nhat.',
+          body: 'Cảm ơn bạn đã liên hệ. Đội ngũ sẽ phản hồi sớm nhất.',
         },
       },
     ],
@@ -783,7 +820,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         id: 'prep_task',
         kind: 'action',
         actionType: 'kernel.flow.create_task',
-        config: { title: 'Chuan bi lich hen {{trigger.booking.id}}' },
+        config: { title: 'Chuẩn bị lịch hẹn {{trigger.booking.id}}' },
       },
     ],
     hasAiStep: true,
@@ -885,21 +922,29 @@ export function getAllowedOpsForFieldKind(kind: FlowFieldKind): readonly FlowCon
   switch (kind) {
     case 'decimal':
     case 'number':
-      return ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'is_set', 'is_empty'];
+      return ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'is_set', 'is_empty'];
     case 'boolean':
       return ['eq', 'neq', 'is_set', 'is_empty'];
     case 'string':
-      return ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'is_set', 'is_empty'];
+      return ['eq', 'neq', 'in', 'not_in', 'contains', 'not_contains', 'starts_with', 'is_set', 'is_empty'];
   }
+}
+
+export interface NestedConditionGroup {
+  readonly kind: 'group';
+  readonly combinator: 'and' | 'or';
+  readonly rules: readonly FlowConditionLeaf[];
 }
 
 export function extractFlatConditionRules(raw: Record<string, unknown>): {
   combinator: 'and' | 'or';
   rules: FlowConditionLeaf[];
+  nestedGroups: NestedConditionGroup[];
 } {
   const combinator = raw.combinator === 'or' ? 'or' : 'and';
   const rawRules = Array.isArray(raw.rules) ? raw.rules : [];
   const rules: FlowConditionLeaf[] = [];
+  const nestedGroups: NestedConditionGroup[] = [];
   for (const item of rawRules) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
@@ -910,9 +955,30 @@ export function extractFlatConditionRules(raw: Record<string, unknown>): {
         op: rec.op as FlowConditionOp,
         ...(rec.value !== undefined ? { value: rec.value as FlowConditionLeaf['value'] } : {}),
       });
+    } else if (rec.kind === 'group' && Array.isArray(rec.rules)) {
+      const groupLeaves: FlowConditionLeaf[] = [];
+      for (const child of rec.rules) {
+        if (!child || typeof child !== 'object') continue;
+        const c = child as Record<string, unknown>;
+        if (c.kind === 'rule' && typeof c.field === 'string' && typeof c.op === 'string') {
+          groupLeaves.push({
+            kind: 'rule',
+            field: c.field,
+            op: c.op as FlowConditionOp,
+            ...(c.value !== undefined ? { value: c.value as FlowConditionLeaf['value'] } : {}),
+          });
+        }
+      }
+      if (groupLeaves.length > 0) {
+        nestedGroups.push({
+          kind: 'group',
+          combinator: rec.combinator === 'or' ? 'or' : 'and',
+          rules: groupLeaves,
+        });
+      }
     }
   }
-  return { combinator, rules };
+  return { combinator, rules, nestedGroups };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

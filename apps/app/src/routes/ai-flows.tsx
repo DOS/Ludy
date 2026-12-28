@@ -2,7 +2,7 @@
 // Ludy AI > Flows (Tự động hóa): cross-app automation workspace, starter presets, Visual Step Builder, Dry-Run preview, and Run History & Step Trace drawer (#13542, Refs #13365).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type { FlowCreateInput, FlowDryRunResult, FlowUpdateInput, FlowView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -62,6 +62,7 @@ export function AiFlowsPage() {
   const [dryRunLoading, setDryRunLoading] = useState(false);
   const [dryRunError, setDryRunError] = useState<unknown>(null);
   const [dryRunResult, setDryRunResult] = useState<FlowDryRunResult | null>(null);
+  const dryRunSeqRef = useRef(0);
 
   const [togglingFlowId, setTogglingFlowId] = useState<string | null>(null);
   const [installingKey, setInstallingKey] = useState<string | null>(null);
@@ -157,17 +158,20 @@ export function AiFlowsPage() {
   }
 
   async function handleOpenDryRun(flow: FlowView) {
+    const seq = ++dryRunSeqRef.current;
     setDryRunTarget(flow);
     setDryRunLoading(true);
     setDryRunError(null);
     setDryRunResult(null);
     try {
       const res = await client.flows.dryRun({ flowId: flow.id, limit: 10 });
+      if (dryRunSeqRef.current !== seq) return;
       setDryRunResult(res);
     } catch (err) {
+      if (dryRunSeqRef.current !== seq) return;
       setDryRunError(err);
     } finally {
-      setDryRunLoading(false);
+      if (dryRunSeqRef.current === seq) setDryRunLoading(false);
     }
   }
 

@@ -766,7 +766,7 @@ export function InboxPage() {
                           >
                             {activeFlowLabel
                               ? t('filter.fromFlowNamed', { name: activeFlowLabel, count: listed.length })
-                              : t('filter.fromFlow', { count: flowCount })}
+                              : t('filter.fromFlow', { count: search.flow ? listed.length : flowCount })}
                           </Button>
                         )}
                         {unclassifiedOnly && <span className="text-xs text-subtle-foreground">{t('filter.unclassifiedHint')}</span>}

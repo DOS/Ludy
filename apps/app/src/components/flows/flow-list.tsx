@@ -184,7 +184,9 @@ export function FlowList({
                           ? t('pausedReasons.consecutiveFailures')
                           : flow.pausedReason === 'actor_permission_lost'
                             ? t('pausedReasons.actorPermissionLost')
-                            : t('pausedReasons.manual')}
+                            : flow.pausedReason === 'edited_requires_reenable'
+                              ? t('pausedReasons.editedRequiresReenable')
+                              : t('pausedReasons.manual')}
                       </p>
                     )}
                   </div>

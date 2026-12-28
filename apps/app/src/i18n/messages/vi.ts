@@ -897,6 +897,7 @@ export const vi = {
     pausedReasons: {
       consecutiveFailures: 'Đã tự động tạm dừng sau nhiều lần chạy lỗi liên tiếp.',
       actorPermissionLost: 'Đã tự động tạm dừng vì người bật luồng không còn đủ quyền.',
+      editedRequiresReenable: 'Đã tạm dừng sau khi chỉnh sửa; hãy kiểm tra và bật lại luồng.',
       manual: 'Đang tạm dừng thủ công.',
     },
     triggerTypes: {
@@ -1022,6 +1023,7 @@ export const vi = {
       conditionsTitle: 'Điều kiện lọc (tùy chọn)',
       addCondition: 'Thêm điều kiện',
       noConditionsHint: 'Chưa có điều kiện lọc. Luồng sẽ áp dụng cho mọi bản ghi phù hợp quyền truy cập.',
+      nestedGroupsPreserved: 'Luồng này đang có {count, number} nhóm điều kiện lồng nhau và sẽ được giữ nguyên khi lưu.',
       combinatorLabel: 'Khớp khi:',
       combinatorAnd: 'Thỏa tất cả điều kiện (VÀ)',
       combinatorOr: 'Thỏa ít nhất một điều kiện (HOẶC)',
@@ -1077,6 +1079,7 @@ export const vi = {
         stepsRequired: 'Luồng cần có ít nhất một bước thực hiện.',
         invalidDecimal: 'Điều kiện số tiền phải là số thập phân hợp lệ (ví dụ: 10000000).',
         invalidNumber: 'Điều kiện số phải là giá trị số hợp lệ.',
+        invalidList: 'Danh sách so sánh cần từ 1 đến 25 giá trị, ngăn cách bởi dấu phẩy.',
       },
     },
     dryRun: {
