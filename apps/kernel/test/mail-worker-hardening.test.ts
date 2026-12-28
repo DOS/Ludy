@@ -29,6 +29,12 @@ import {
   type LudyMailOutlookConnector,
   type WebmailSyncedRawMessage,
 } from '@ludy/mail';
+import {
+  digestVisibleMessages,
+  sanitizeInboundThreadingHeader,
+  sanitizeThreadingHeader,
+  type DigestMessageRow,
+} from '@ludy/mod-mail';
 import { runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
@@ -163,6 +169,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
             deletedUids: [],
             flagUpdates: [],
             nextFlagSweepOffset: 0,
+            nextCondstoreAfterUid: 0,
+            nextCondstoreTargetModseq: null,
             hasMore: false,
           };
         }
@@ -178,6 +186,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
           deletedUids: [],
           flagUpdates: [],
           nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
           hasMore: false,
         };
       },
@@ -290,6 +300,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
                 deletedUids: [],
                 flagUpdates: [],
                 nextFlagSweepOffset: 0,
+                nextCondstoreAfterUid: 0,
+                nextCondstoreTargetModseq: null,
                 hasMore: false,
               };
             },
@@ -1456,6 +1468,8 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
             deletedUids: [],
             flagUpdates: [],
             nextFlagSweepOffset: 1,
+            nextCondstoreAfterUid: 0,
+            nextCondstoreTargetModseq: null,
             hasMore: false,
           };
         },
@@ -1596,5 +1610,642 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       expect(applyCalls[0]?.messages.map((m) => m.providerMessageId)).toEqual(['gm-before-outage']);
       expect(applyCalls[0]?.nextCursor).toBeUndefined();
     }
+  });
+});
+
+describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
+  function makeOAuthCtx(
+    broker: CredentialVault,
+    provider: 'gmail' | 'outlook',
+    opts?: { expiresAt?: string | null; refreshToken?: string | null },
+  ): MailMailboxWorkerContextView {
+    const sealed = broker.seal(
+      JSON.stringify({
+        kind: 'oauth',
+        accessToken: 'tok-old',
+        refreshToken: opts?.refreshToken ?? null,
+        scopes: ['mail.read', 'mail.send'],
+        expiresAt: opts?.expiresAt ?? null,
+      }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, provider),
+    );
+    return {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider,
+      emailAddress: 'inbox@example.com',
+      status: 'active',
+      syncCursor: 'cursor-1',
+      lastSyncedAt: null,
+      imapHost: null,
+      imapPort: null,
+      smtpHost: null,
+      smtpPort: null,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: opts?.expiresAt ?? null,
+      },
+    };
+  }
+
+  function makeSyncRuntime(ctxView: MailMailboxWorkerContextView) {
+    const applyCalls: MailSyncApplyInput[] = [];
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        applyCalls.push(parsed);
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+    return { runtime, applyCalls };
+  }
+
+  it('retries extract bad_request body-stall transiently and holds cursor instead of writing [Unreadable message] placeholder', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const ctxView = makeOAuthCtx(broker, 'gmail');
+
+    // Case 1: Transient body-stall `bad_request` succeeds on retry -> real email persisted, no placeholder.
+    {
+      const { runtime, applyCalls } = makeSyncRuntime(ctxView);
+      let attempts = 0;
+      const extractStub: ExtractClient = {
+        async extract() {
+          attempts += 1;
+          if (attempts === 1) {
+            return { ok: false, code: 'bad_request', message: 'request body sent nothing for 15000 ms' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'partner@example.com', name: 'Partner' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'Recovered after body stall',
+              messageId: '<recovered@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:00:00.000Z',
+              bodyText: 'Full body recovered cleanly',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-stall-recover',
+                providerThreadId: 'gt-stall-recover',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('Subject: Stall Recover\r\n\r\nHi', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'cursor-after-stall-recover',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            gmail: gmailStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      expect(attempts).toBe(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('cursor-after-stall-recover');
+      expect(applyCalls[0]?.messages[0]?.subject).toBe('Recovered after body stall');
+    }
+
+    // Case 2: Persistent body-stall `bad_request` across retries holds cursor & throws MAIL_EXTRACT_TRANSIENT (zero placeholder).
+    {
+      const { runtime, applyCalls } = makeSyncRuntime(ctxView);
+      const extractAttempts: string[] = [];
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          extractAttempts.push(text);
+          if (text.includes('STALL_DEADLINE')) {
+            return { ok: false, code: 'bad_request', message: 'request body took longer than 60000 ms' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'alice@example.com', name: 'Alice' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'First Good Msg',
+              messageId: '<good1@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:00:00.000Z',
+              bodyText: 'Good body',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-good-1',
+                providerThreadId: 'gt-good-1',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('GOOD_1', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-stall-2',
+                providerThreadId: 'gt-stall-2',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('STALL_DEADLINE', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'cursor-must-not-advance-on-stall',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await expect(
+        runMailSyncJob(
+          {
+            workerDb: {} as Db,
+            runtime,
+            store: makeMemoryStore(),
+            extract: extractStub,
+            broker,
+            mailProviders: {
+              gmail: gmailStub,
+              imapSmtp: {} as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+          },
+          { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+        ),
+      ).rejects.toMatchObject({ code: 'MAIL_EXTRACT_TRANSIENT' });
+
+      expect(extractAttempts).toEqual(['GOOD_1', 'STALL_DEADLINE', 'STALL_DEADLINE']);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.messages.map((m) => m.providerMessageId)).toEqual(['gm-good-1']);
+      expect(applyCalls[0]?.nextCursor).toBeUndefined();
+    }
+  });
+
+  it('persists rotated OAuth refreshedCredential before rethrowing transient syncIncremental errors', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const nearExpiry = new Date(Date.now() + 60_000).toISOString();
+    const outlookCtx = makeOAuthCtx(broker, 'outlook', {
+      expiresAt: nearExpiry,
+      refreshToken: 'rt-single-use-old',
+    });
+    const { runtime, applyCalls } = makeSyncRuntime(outlookCtx);
+
+    const outlookStub = {
+      provider: 'outlook' as const,
+      async refreshToken() {
+        return {
+          kind: 'oauth' as const,
+          accessToken: 'tok-fresh-2',
+          refreshToken: 'rt-single-use-new',
+          scopes: ['mail.read', 'mail.send'],
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        };
+      },
+      async syncIncremental() {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'Microsoft Graph delta failed (HTTP 503)');
+      },
+    } as unknown as LudyMailOutlookConnector;
+
+    await expect(
+      runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: makeExtractStub(),
+          broker,
+          mailProviders: {
+            outlook: outlookStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      ),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SYNC_FAILED' });
+
+    expect(applyCalls).toHaveLength(1);
+    expect(applyCalls[0]?.refreshedCredential).toBeDefined();
+    expect(applyCalls[0]?.nextCursor).toBeUndefined();
+    expect(applyCalls[0]?.mailboxStatus).toBeUndefined();
+    // Verify the persisted sealed credential actually contains the rotated refresh token.
+    const opened = broker.open(
+      {
+        keyId: applyCalls[0]!.refreshedCredential!.keyId,
+        envelope: Buffer.from(applyCalls[0]!.refreshedCredential!.envelope, 'base64'),
+      },
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'outlook'),
+    );
+    expect(JSON.parse(opened)).toMatchObject({
+      accessToken: 'tok-fresh-2',
+      refreshToken: 'rt-single-use-new',
+    });
+  });
+
+  it('sanitizes non-conforming inbound Message-IDs on sync & reply and tracks updated_at + created_at in AI thread digest', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const ctxView = makeOAuthCtx(broker, 'gmail');
+    const { runtime, applyCalls } = makeSyncRuntime(ctxView);
+
+    const extractStub: ExtractClient = {
+      async extract() {
+        return {
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'quirky@example.com', name: 'Quirky Mailer' },
+            to: [{ address: 'inbox@example.com', name: null }],
+            cc: [],
+            bcc: [],
+            replyTo: [],
+            subject: 'Weird Message-ID',
+            messageId: 'broken-no-at-sign',
+            inReplyTo: '<has space@example.com>',
+            references: ['<valid-1@example.com>', 'not-a-msg-id', '<valid-1@example.com>', '<valid-2@example.com>'],
+            sentAt: '2026-12-28T10:00:00.000Z',
+            bodyText: 'Hello',
+            sanitizedHtml: null,
+            hasRemoteImages: false,
+            strippedTrackingPixels: 0,
+            attachments: [],
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
+          },
+        } as never;
+      },
+    };
+    const gmailStub = {
+      provider: 'gmail' as const,
+      async syncIncremental() {
+        return {
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+          upserts: [
+            {
+              providerMessageId: 'gm-quirky-1',
+              providerThreadId: 'gt-quirky-1',
+              providerFolderIds: ['INBOX'],
+              isRead: false,
+              isFlagged: false,
+              rawRfc822: Buffer.from('Subject: Quirky\r\n\r\nHello', 'utf8'),
+            },
+          ],
+          deletedProviderMessageIds: [],
+          flagUpdates: [],
+          nextCursor: 'cursor-quirky',
+        };
+      },
+    } as unknown as LudyMailGmailConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: extractStub,
+        broker,
+        mailProviders: {
+          gmail: gmailStub,
+          imapSmtp: {} as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(applyCalls[0]?.messages[0]).toMatchObject({
+      // Non-@ single token is preserved at ingest so IMAP exact-header threading stays intact,
+      // while whitespace/malformed tokens are dropped and outbound replies enforce strict RFC 5322 `<local@domain>`.
+      rfcMessageId: '<broken-no-at-sign>',
+      inReplyTo: null,
+      referencesIds: ['<valid-1@example.com>', '<not-a-msg-id>', '<valid-2@example.com>'],
+    });
+
+    // Module threading header helpers: drop non-conforming tokens, still hard-reject CR/LF (including trailing CRLF) on caller path.
+    expect(sanitizeThreadingHeader('broken-no-at', 'In-Reply-To')).toBeNull();
+    expect(sanitizeThreadingHeader('ok@example.com', 'In-Reply-To')).toBe('<ok@example.com>');
+    const bare510 = `${'a'.repeat(499)}@ex.co.test`;
+    const bare511 = `${'a'.repeat(500)}@ex.co.test`;
+    expect(bare510.length).toBe(510);
+    expect(bare511.length).toBe(511);
+    expect(sanitizeThreadingHeader(bare510, 'In-Reply-To')).toBe(`<${bare510}>`);
+    expect(sanitizeThreadingHeader(bare511, 'In-Reply-To')).toBeNull();
+    expect(() => sanitizeThreadingHeader('<ok@example.com>\r\nBcc: x@y.z', 'In-Reply-To')).toThrow(/ký tự không hợp lệ/);
+    expect(() => sanitizeThreadingHeader('<ok@example.com>\r\n', 'In-Reply-To')).toThrow(/ký tự không hợp lệ/);
+    expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\nBcc: x@y.z')).toBeNull();
+    expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\n')).toBeNull();
+
+    // AI thread digest freshness considers created_at, updated_at, sent_at, and recipients.
+    const baseRow: DigestMessageRow = {
+      id: '00000000-0000-4000-8000-000000000099',
+      created_at: '2026-12-28T09:00:00.000Z',
+      updated_at: '2026-12-28T09:00:00.000Z',
+      sent_at: '2026-12-28T09:00:00.000Z',
+      direction: 'inbound',
+      from_address: 'client@example.com',
+      from_name: 'Client',
+      to_addresses: [{ email: 'inbox@example.com', name: null }],
+      cc_addresses: [],
+      subject: 'Order #1',
+      body_text: 'Please confirm',
+    };
+    const emptyAtts = new Map();
+    const dBase = digestVisibleMessages([baseRow], emptyAtts);
+    const dUpdated = digestVisibleMessages([{ ...baseRow, updated_at: '2026-12-28T09:05:00.000Z' }], emptyAtts);
+    const dCreated = digestVisibleMessages([{ ...baseRow, created_at: '2026-12-28T09:01:00.000Z' }], emptyAtts);
+    const dSent = digestVisibleMessages([{ ...baseRow, sent_at: '2026-12-28T09:02:00.000Z' }], emptyAtts);
+    expect(dUpdated).not.toBe(dBase);
+    expect(dCreated).not.toBe(dBase);
+    expect(dSent).not.toBe(dBase);
+  });
+
+  it('classifies Gmail/Outlook definite 4xx send failures as failed and 5xx/408 as ambiguous in runMailSendJob', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const gmailCtx = makeOAuthCtx(broker, 'gmail');
+
+    const beginSendPlan: MailMessageBeginSendResult = {
+      action: 'send',
+      messageId: MESSAGE_ID,
+      mailboxId: MAILBOX_ID,
+      threadId: THREAD_ID,
+      providerThreadId: null,
+      externalCallKey: `mail_send:${MESSAGE_ID}:1`,
+      sendAttempt: 1,
+      rfcMessageId: '<msg-4xx@example.com>',
+      inReplyTo: null,
+      referencesIds: [],
+      fromAddress: 'inbox@example.com',
+      fromName: 'Inbox',
+      toAddresses: [{ email: 'buyer@example.com', name: 'Buyer' }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Quote',
+      bodyText: 'Hello',
+      sanitizedHtmlKey: null,
+      attachments: [],
+    };
+
+    const runWithError = async (sendErr: Error) => {
+      const outcomes: Array<{ outcome: string; errorCode?: string | null | undefined }> = [];
+      const runtime = {
+        async query() {
+          return gmailCtx;
+        },
+        async execute(name: string, input: Record<string, unknown>) {
+          if (name === 'mail.message.begin_send') return beginSendPlan;
+          if (name === 'mail.message.record_send') {
+            outcomes.push({
+              outcome: String(input.outcome),
+              errorCode: input.errorCode as string | null | undefined,
+            });
+            return { messageId: MESSAGE_ID, status: input.outcome };
+          }
+          throw new Error(`unexpected execute ${name}`);
+        },
+      } as unknown as Runtime;
+
+      await runMailSendJob(
+        {
+          runtime,
+          store: makeMemoryStore(),
+          broker,
+          mailProviders: {
+            gmail: {
+              provider: 'gmail' as const,
+              async sendRaw() {
+                throw sendErr;
+              },
+            } as unknown as LudyMailGmailConnector,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, messageId: MESSAGE_ID },
+      );
+      return outcomes;
+    };
+
+    expect(
+      await runWithError(
+        new DomainError('MAILBOX_SEND_FAILED', 503, 'Gmail send failed (HTTP 400)', {
+          definite: true,
+          httpStatus: 400,
+        }),
+      ),
+    ).toEqual([{ outcome: 'failed', errorCode: 'MAILBOX_SEND_FAILED' }]);
+
+    expect(
+      await runWithError(
+        new DomainError('MAILBOX_SEND_FAILED', 503, 'Gmail send failed (HTTP 408)', {
+          definite: false,
+          httpStatus: 408,
+        }),
+      ),
+    ).toEqual([{ outcome: 'ambiguous', errorCode: 'SEND_OUTCOME_AMBIGUOUS' }]);
+
+    expect(
+      await runWithError(
+        new DomainError('MAILBOX_SEND_FAILED', 503, 'Gmail send failed (HTTP 503)', {
+          definite: false,
+          httpStatus: 503,
+        }),
+      ),
+    ).toEqual([{ outcome: 'ambiguous', errorCode: 'SEND_OUTCOME_AMBIGUOUS' }]);
+  });
+
+  it('rotates IMAP starting folder via nextFolderIndex when shared mailbox budget stops between folders', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    let savedCursor: string | null = null;
+    const syncedFoldersPass1: string[] = [];
+    const syncedFoldersPass2: string[] = [];
+
+    const makeCtx = (): MailMailboxWorkerContextView => ({
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      emailAddress: 'inbox@example.com',
+      status: 'active',
+      syncCursor: savedCursor,
+      lastSyncedAt: null,
+      imapHost: 'imap.example.com',
+      imapPort: 993,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 587,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: null,
+      },
+    });
+
+    const makeRuntime = () =>
+      ({
+        async appOn() {
+          return true;
+        },
+        async query(name: string) {
+          if (name === 'mail.mailbox.worker_context') return makeCtx();
+          if (name === 'mail.sync.imap_state') return { folders: [] };
+          throw new Error(`unexpected query ${name}`);
+        },
+        async execute(name: string, input: MailSyncApplyInput) {
+          expect(name).toBe('mail.sync.apply');
+          const parsed = zMailSyncApplyInput.parse(input);
+          if (parsed.nextCursor !== undefined) savedCursor = parsed.nextCursor;
+          return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+        },
+      }) as unknown as Runtime;
+
+    const makeImapStub = (log: string[], delayMs: number) =>
+      ({
+        provider: 'imap_smtp' as const,
+        async verifyAndListFolders() {
+          return [
+            { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+            { providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 },
+            { providerFolderId: 'Archive', name: 'Archive', kind: 'archive' as const, sortOrder: 40 },
+          ];
+        },
+        async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+          log.push(folderName);
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+          return {
+            state: {
+              providerFolderId: folderName,
+              uidvalidity: 10,
+              uidnext: 2,
+              highestmodseq: null,
+              uidvalidityReset: false,
+            },
+            upserts: [],
+            deletedUids: [],
+            flagUpdates: [],
+            nextFlagSweepOffset: 0,
+            nextCondstoreAfterUid: 0,
+            nextCondstoreTargetModseq: null,
+            hasMore: false,
+          };
+        },
+      }) as unknown as LudyMailImapSmtpConnector;
+
+    // Pass 1: INBOX consumes the 25ms mailbox budget, leaving < minFolderSliceMs (15ms) -> stops cleanly & saves nextFolderIndex: 1.
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: makeRuntime(),
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          imapSmtp: makeImapStub(syncedFoldersPass1, 20),
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        imapMailboxSyncBudgetMs: 25,
+        imapMinFolderSliceMs: 15,
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(syncedFoldersPass1).toEqual(['INBOX']);
+    expect(JSON.parse(savedCursor ?? '{}')).toMatchObject({ v: 1, nextFolderIndex: 1 });
+
+    // Pass 2: resumes at Sent -> Archive -> INBOX and resets nextFolderIndex once all folders finish.
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: makeRuntime(),
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          imapSmtp: makeImapStub(syncedFoldersPass2, 0),
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        imapMailboxSyncBudgetMs: 5_000,
+        imapMinFolderSliceMs: 15,
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(syncedFoldersPass2).toEqual(['Sent', 'Archive', 'INBOX']);
+    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
+      v: 1,
+      flagOffsets: { INBOX: 0, Sent: 0, Archive: 0 },
+    });
   });
 });
