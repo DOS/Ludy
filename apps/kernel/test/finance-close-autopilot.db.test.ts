@@ -735,4 +735,49 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
       '1300',
     ]);
   });
+
+  it('exposes entity-scoped canPrepare on preview matching autopilot_prepare authorization (#13541)', async () => {
+    const entityChief = await person('entity-chief');
+    await admin((c) =>
+      c.query(
+        'INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, $3)',
+        [o.orgId, entityChief, 'member'],
+      ),
+    );
+    await rt.execute(
+      'kernel.member.role.assign',
+      {
+        userId: entityChief,
+        roleKey: 'finance.entity_chief_accountant',
+        legalEntityId: branchEntity,
+      },
+      {
+        actor: {
+          type: 'user' as const,
+          userId: o.owner,
+          aal: 'aal2' as const,
+          sessionId: randomUUID(),
+          mfaAt: Math.floor(Date.now() / 1000),
+        },
+        orgId: o.orgId,
+        idempotencyKey: randomUUID(),
+      },
+    );
+
+    const ownerDefault = await preview('2026-09', o.owner, o.orgId, defaultEntity);
+    const adminDefault = await preview('2026-09', o.adminUser, o.orgId, defaultEntity);
+    const memberDefault = await preview('2026-09', o.member, o.orgId, defaultEntity);
+    const viewerDefault = await preview('2026-09', o.viewer, o.orgId, defaultEntity);
+    const chiefBranch = await preview('2026-09', entityChief, o.orgId, branchEntity);
+
+    expect(ownerDefault.canPrepare).toBe(true);
+    expect(adminDefault.canPrepare).toBe(true);
+    expect(memberDefault.canPrepare).toBe(false);
+    expect(viewerDefault.canPrepare).toBe(false);
+    expect(chiefBranch.canPrepare).toBe(true);
+    await expect(preview('2026-09', entityChief, o.orgId, defaultEntity)).rejects.toMatchObject({
+      status: 403,
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+    });
+  });
 });

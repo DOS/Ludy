@@ -22,6 +22,7 @@ import {
   JOURNAL_VOUCHER_COMMAND,
   JOURNAL_VOUCHER_KIND,
   UNCLASSIFIED_ACCOUNT_CODE,
+  VAT_FILE_PERMISSION,
   closeAutopilotPackKey,
   costingOverheadPeriodPrefix,
   fiscalYearOfDate,
@@ -85,6 +86,22 @@ import { isClosed } from './year-closed.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PREPARERS: readonly MemberRole[] = ['owner', 'admin'];
+
+// Matches finance.close.autopilot_prepare authorization exactly (runtime.ts holdsPermission):
+// owners/admins org-wide, or members holding finance.vat.file org-wide ('*') or on legalEntityId.
+async function mayPrepareAutopilot(
+  ctx: QueryContext,
+  legalEntityId: string,
+): Promise<boolean> {
+  if (ctx.actor.type !== 'user' || ctx.role === null) return false;
+  if (PREPARERS.includes(ctx.role)) return true;
+  const { rows } = await sql<{ entities: string[] | null }>`
+    SELECT ludy_kernel.ctx_permission_entities(${VAT_FILE_PERMISSION}::text) AS entities
+  `.execute(ctx.trx);
+  const entities = rows[0]?.entities ?? [];
+  const normalizedTarget = legalEntityId.toLowerCase();
+  return entities.some((e) => e === '*' || e.toLowerCase() === normalizedTarget);
+}
 const PURCHASE_KIND = 'finance.purchase' as const;
 const DATE_RE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
 const DECIMAL_RE = '^-?[0-9]+([.][0-9]+)?$';
@@ -1393,6 +1410,8 @@ async function computeAutopilotState(
     extraPendingIds,
   );
 
+  const canPrepare = await mayPrepareAutopilot(ctx, legalEntityId);
+
   const preview = buildCloseAutopilotPreview({
     month: bounds.month,
     legalEntityId,
@@ -1402,6 +1421,7 @@ async function computeAutopilotState(
     yearClosed,
     lockedThrough,
     monthOver: isOver,
+    canPrepare,
     distinctPendingProposalCount,
     packVersion: input.packVersion ?? CLOSE_AUTOPILOT_PACK_VERSION,
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
