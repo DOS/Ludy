@@ -126,7 +126,7 @@ export const financeManifest = defineModule({
       misa_amis_match_check: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'params', 'state', 'failure', 'requested_by', 'requested_at', 'finished_at']),
       misa_amis_push: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'source_type', 'source_id', 'voucher_type', 'part', 'org_refid', 'org_refno', 'payload_digest', 'params', 'state', 'attempts', 'requested_by', 'requested_at', 'sent_at', 'answered_at', 'updated_at'], { reason: 'pii' }),
       misa_goods_code: columns(['org_id', 'id', 'account_code', 'item_code', 'warehouse_code', 'updated_by', 'updated_at']),
-      misa_master_catalog: columns(['org_id', 'id', 'legal_entity_id', 'catalog_slot', 'entry_count', 'source_sha256', 'sync_mode', 'updated_by', 'created_at', 'updated_at'], { catalog_entries: 'pii' }),
+      misa_master_catalog: columns(['org_id', 'id', 'legal_entity_id', 'catalog_slot', 'entry_count', 'source_sha256', 'sync_mode', 'updated_by', 'created_at', 'updated_at', 'sync_status', 'pending_file_id', 'pending_mode', 'sync_error_code', 'sync_requested_at', 'sync_requested_by'], { catalog_entries: 'pii', pending_file_name: 'pii', sync_error_message: 'sensitive' }),
       // The open invoices behind an opening balance line of a customer or supplier (#6898): invoice numbers, dates and amounts, no names (the party is on the journal line they hang on).
       opening_invoice: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'line_no', 'invoice_number', 'issue_date', 'due_date', 'amount', 'created_by', 'created_at']),
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),

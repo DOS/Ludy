@@ -26,6 +26,8 @@ export const QUEUES = {
   agentProposal: 'kernel-agent-proposal',
   // Created by the portal invoice list migration (20261020060000).
   portalList: 'finance-portal-list',
+  // Created by the MISA catalog async sync migration (20270612230000, #13538).
+  misaCatalogSync: 'finance-misa-catalog-sync',
   // Created by the mail events migration (20261021100000).
   mailEvent: 'kernel-mail-event',
   // Created by the Social link preview migration (20261021150000).
@@ -143,7 +145,7 @@ export const QUEUES = {
   meetingsLiveNotes: 'meetings-live-notes',
   // Created by the transcript extract queue migration (20270514010000): the worker-side crove-extract read of a .docx transcript a member uploaded (#7688, gate T12).
   meetingsTranscriptExtract: 'meetings-transcript-extract',
-  // Created by the closing dossier queue migration (20270612220100): dedicated interactive queue for Closing Dossier PDF rendering (#13539).
+  // Created by the closing dossier queue migration (20270612240100): dedicated interactive queue for Closing Dossier PDF rendering (#13539).
   closingDossierPdf: 'finance-closing-dossier-pdf',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
@@ -312,6 +314,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.agentSweep]: 'none',
   [QUEUES.agentProposal]: 'none',
   [QUEUES.portalList]: 'none',
+  [QUEUES.misaCatalogSync]: 'none',
   [QUEUES.mailEvent]: 'none',
   [QUEUES.socialLinkPreview]: ['tenant_url'],
   [QUEUES.socialChannelOption]: CHANNELS,

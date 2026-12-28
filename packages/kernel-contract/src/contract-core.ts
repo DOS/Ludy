@@ -148,6 +148,11 @@ import {
   zVyActivityListResult,
 } from './vy-activity.ts';
 import {
+  zApproveRunBatchInput,
+  zApproveRunBatchResult,
+  zCoworkerReadinessListResult,
+  zRejectRunBatchInput,
+  zRejectRunBatchResult,
   zVyRoutineCreateInput,
   zVyRoutineEnableInput,
   zVyRoutineIdInput,
@@ -155,6 +160,8 @@ import {
   zVyRoutineRunDetailInput,
   zVyRoutineRunDetailView,
   zVyRoutineRunNowInput,
+  zVyRoutineRunProposalsInput,
+  zVyRoutineRunProposalsResult,
   zVyRoutineRunView,
   zVyRoutineRunsListInput,
   zVyRoutineUpdateInput,
@@ -570,6 +577,10 @@ export const coreContractParts = {
       runNow: oc.input(zVyRoutineRunNowInput).output(zVyRoutineRunView),
       runsList: oc.input(zVyRoutineRunsListInput.optional()).output(z.array(zVyRoutineRunView)),
       runDetail: oc.input(zVyRoutineRunDetailInput).output(zVyRoutineRunDetailView),
+      coworkerReadiness: oc.input(z.object({}).optional()).output(zCoworkerReadinessListResult),
+      runProposals: oc.input(zVyRoutineRunProposalsInput).output(zVyRoutineRunProposalsResult),
+      approveRunBatch: oc.input(zApproveRunBatchInput).output(zApproveRunBatchResult),
+      rejectRunBatch: oc.input(zRejectRunBatchInput).output(zRejectRunBatchResult),
     },
   },
 };

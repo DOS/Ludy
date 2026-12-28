@@ -7,6 +7,7 @@
 // AGENT_GATEWAY_URL is unset, and then startWorker() does not run this sweep at all. A failing org never stops the others, but an answer that
 // says the gateway itself cannot serve (rejected credentials, no payment, the app's cap or owner, rate limit, outage) ends the pass, so one
 // bad day does not turn into a request per org per tick. Logs carry org prefixes and codes only, never a name, an agent id, or a grant id.
+import { randomBytes } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   ExternalAgentHttpError,
@@ -16,7 +17,10 @@ import {
   type ProvisionableCoworkerKey,
 } from '@ludy/agent';
 import type { Db } from '@ludy/db';
-import { DomainError, type Runtime } from '@ludy/kernel-runtime';
+import { MCP_WAKE_PROVIDER } from '@ludy/kernel';
+import { mcpWakeUrlProblem } from '@ludy/kernel-contract';
+import { DomainError, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
+import { assertWakeHostPublic, type WakeResolve } from './mcp-wake-setup.ts';
 
 export const COWORKER_PROVISION_SWEEP_CRON = '*/5 * * * *';
 // A pass that hangs is expired after ten minutes, so the next tick is not held behind it.
@@ -58,6 +62,72 @@ export function markStuckLogged(backoff: CoworkerProvisionBackoff, id: string, m
 }
 
 const ACTOR = { type: 'system' as const, component: 'kernel.coworker_provision' };
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WAKE_SECRET_MIN_LEN = 16;
+const WAKE_SECRET_MAX_LEN = 256;
+
+function isValidProvisionWakeSecret(secret: string): boolean {
+  if (secret.length < WAKE_SECRET_MIN_LEN || secret.length > WAKE_SECRET_MAX_LEN) return false;
+  for (let i = 0; i < secret.length; i += 1) {
+    const code = secret.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+// Optional zero-touch wake auto-registration (#13531, #7289 follow-through).
+// Validates wakeUrl (shape + public DNS) and wakeSecret, seals the secret with CredentialBroker before it ever
+// reaches kernel commands or SQL, and calls worker-only kernel.coworker.provision.bind_wake (which never overwrites
+// an existing owner-configured wake target). Any failure is logged by safe code only and never bricks agent provisioning.
+async function bindProvisionedWakeTarget(deps: {
+  runtime: Runtime;
+  broker?: CredentialBroker | null | undefined;
+  wakeResolve?: WakeResolve | undefined;
+  orgId: string;
+  coworkerKey: ProvisionableCoworkerKey;
+  grantId: string | null;
+  wakeUrl: string | null | undefined;
+  wakeSecret: string | null | undefined;
+}): Promise<boolean> {
+  if (!deps.broker || deps.broker.id === 'none') return false;
+  if (!deps.grantId || !deps.wakeUrl || !deps.wakeSecret) return false;
+  if (!UUID_RE.test(deps.grantId)) {
+    console.warn(`[coworker-provision] org ${deps.orgId.slice(0, 8)} ${deps.coworkerKey} bind-wake invalid_grant_id`);
+    return false;
+  }
+  const normalizedGrantId = deps.grantId.toLowerCase();
+  if (mcpWakeUrlProblem(deps.wakeUrl) !== null || !isValidProvisionWakeSecret(deps.wakeSecret)) {
+    console.warn(`[coworker-provision] org ${deps.orgId.slice(0, 8)} ${deps.coworkerKey} bind-wake invalid_wake_target`);
+    return false;
+  }
+  try {
+    await assertWakeHostPublic(deps.wakeUrl, deps.wakeResolve);
+    const sealed = deps.broker.seal(deps.wakeSecret, {
+      orgId: deps.orgId,
+      provider: MCP_WAKE_PROVIDER,
+      externalAccountId: normalizedGrantId,
+    });
+    const hint = `whk_${randomBytes(4).toString('hex')}`;
+    const result = await deps.runtime.execute<{ grantId: string; bound: boolean }>(
+      'kernel.coworker.provision.bind_wake',
+      {
+        coworkerKey: deps.coworkerKey,
+        grantId: normalizedGrantId,
+        url: deps.wakeUrl,
+        credential: {
+          keyId: sealed.keyId,
+          envelope: sealed.envelope.toString('base64'),
+          hint,
+        },
+      },
+      { actor: ACTOR, orgId: deps.orgId },
+    );
+    return result.bound === true;
+  } catch (error) {
+    console.warn(`[coworker-provision] org ${deps.orgId.slice(0, 8)} ${deps.coworkerKey} bind-wake`, codeOf(error));
+    return false;
+  }
+}
 
 // The code is gateway-supplied text, so only [A-Za-z0-9_.-] is logged (no CR or LF can forge a log line), cut to 64 characters.
 const logSafe = (code: string): string => code.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64);
@@ -144,6 +214,8 @@ export async function sweepCoworkerProvisioning(deps: {
   runtime: Runtime;
   workerDb: Db;
   port: AgentProvisioningPort;
+  broker?: CredentialBroker | null | undefined;
+  wakeResolve?: WakeResolve | undefined;
   backoff?: CoworkerProvisionBackoff;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -236,6 +308,18 @@ export async function sweepCoworkerProvisioning(deps: {
           // Stored agent_id did not match the gateway's answer: defer without clearing retry so we do not spin every tick.
           await recordRetry(deps.workerDb, row.org_id, row.coworker_key, false);
           continue;
+        }
+        if (recorded.recorded && made.externalGrantId && made.wakeUrl && made.wakeSecret) {
+          await bindProvisionedWakeTarget({
+            runtime: deps.runtime,
+            broker: deps.broker,
+            wakeResolve: deps.wakeResolve,
+            orgId: row.org_id,
+            coworkerKey: row.coworker_key,
+            grantId: made.externalGrantId,
+            wakeUrl: made.wakeUrl,
+            wakeSecret: made.wakeSecret,
+          });
         }
         pass.provisioned += 1;
       } else if (row.action === 'remove') {

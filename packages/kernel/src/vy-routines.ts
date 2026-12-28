@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Vy Routines & Multi-Agent Orchestration kernel commands, queries, member-lifecycle halt hooks,
 // and bounded Mode B MCP engage-write twins (#13418, Refs #13366; docs/plan/vy-routines.md).
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import {
+  ADVANCE_REFUND_KIND,
+  ADVANCE_REQUEST_KIND,
+  ANOMALY_CHECK_PREFIX,
+  EXPENSE_CLAIM_KIND,
+  JOURNAL_VOUCHER_KIND,
+  MAX_BULK_APPROVE,
+  SUPPLIER_PAYMENT_KIND,
+  VOUCHER_KIND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
   VY_ROUTINE_MAX_PER_ORG,
+  columns,
   computeNextRoutineRunAt,
+  tableWrite,
   validateRoutineSchedule,
   zId,
+  zLocalDate,
+  zMoney,
+  zSignatureStatus,
   zVyRoutineCreateInput,
   zVyRoutineDelegationStatus,
   zVyRoutineDomainReadKey,
@@ -19,19 +33,24 @@ import {
   zVyRoutineRunDetailInput,
   zVyRoutineRunExecutionMode,
   zVyRoutineRunNowInput,
+  zVyRoutineRunProposalsInput,
   zVyRoutineRunStatus,
   zVyRoutineRunsListInput,
   zVyRoutineStepCoworker,
   zVyRoutineUpdateInput,
+  type SignatureStatus,
   type VyRoutineDomainReadKey,
   type VyRoutineHaltReason,
   type VyRoutinePlanStep,
   type VyRoutineRunDetailView,
+  type VyRoutineRunProposalItem,
   type VyRoutineRunProposalLink,
+  type VyRoutineRunProposalsResult,
   type VyRoutineRunView,
   type VyRoutineView,
 } from '@ludy/kernel-contract';
 import type {
+  Database,
   MemberRole,
   VyActivityCoworkerKey,
   VyActivityDelegationStatus,
@@ -57,8 +76,87 @@ import {
   type QueryDef,
 } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import { decideApproval } from './approval.ts';
 import { offAppsOf } from './org-apps.ts';
+import { SINGLE_APPROVAL_COMMANDS } from './single-approval-commands.ts';
 import { appendVyActivityStep, updateVyActivityStep } from './vy-activity.ts';
+
+const VY_ROUTINE_TABLES = {
+  ludy_kernel: {
+    vy_routine: columns(
+      [
+        'org_id',
+        'id',
+        'owner_user_id',
+        'legal_entity_id',
+        'starter_kind',
+        'schedule_kind',
+        'schedule_cron',
+        'timezone',
+        'coworker_plan',
+        'unhired_policy',
+        'max_proposals_per_run',
+        'status',
+        'halt_reason',
+        'next_run_at',
+        'last_run_at',
+        'last_run_status',
+        'created_by',
+        'created_at',
+        'updated_at',
+      ],
+      { name: 'pii', description: 'pii', instruction: 'pii' },
+    ),
+    vy_routine_run: columns(
+      [
+        'org_id',
+        'id',
+        'routine_id',
+        'owner_user_id',
+        'trigger_kind',
+        'triggered_by_user_id',
+        'scheduled_for',
+        'execution_mode',
+        'execution_owner',
+        'source_scope',
+        'private_read',
+        'status',
+        'attempt_count',
+        'lease_expires_at',
+        'started_at',
+        'finished_at',
+        'wake_deadline_at',
+        'tainted',
+        'deterministic_counts',
+        'ai_run_id',
+        'ai_tokens_used',
+        'ai_cost_microusd',
+        'linked_task_id',
+        'external_grant_id',
+        'external_wake_delivery_id',
+        'error_code',
+        'created_at',
+        'updated_at',
+      ],
+      { summary: 'pii' },
+    ),
+  },
+} as const;
+
+const SINGLE_APPROVAL_SET: ReadonlySet<string> = new Set(SINGLE_APPROVAL_COMMANDS);
+const PURCHASE_KIND = 'finance.purchase';
+const TOP_LEVEL_TOTAL_KINDS: ReadonlySet<string> = new Set([
+  VOUCHER_KIND,
+  JOURNAL_VOUCHER_KIND,
+  ADVANCE_REQUEST_KIND,
+  ADVANCE_REFUND_KIND,
+  EXPENSE_CLAIM_KIND,
+]);
+const PAYLOAD_CURRENCY_KINDS: ReadonlySet<string> = new Set([
+  SUPPLIER_PAYMENT_KIND,
+  ADVANCE_REQUEST_KIND,
+  ADVANCE_REFUND_KIND,
+]);
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDIT_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -1135,6 +1233,13 @@ export const vyRoutineReclaimStale = defineCommand({
       return { action: 'skip', reason: 'not_active' };
     }
 
+    // Acquire canonical per-run vy_activity advisory lock BEFORE locking vy_routine and vy_routine_run
+    // so lock order matches vy_routine_run_settle_proposal and appendVyActivityStep() without AB-BA deadlocks.
+    await acquireAdvisoryXactLock(
+      ctx.trx,
+      advisoryLockKey('ludy.vy_activity', ctx.orgId.toLowerCase(), 'routine_run', input.runId.toLowerCase()),
+    );
+
     const routine = await ctx.trx
       .selectFrom('ludy_kernel.vy_routine')
       .selectAll()
@@ -1493,10 +1598,29 @@ export const vyRoutineFinishRun = defineCommand({
       return { finished: false, run: toRoutineRunView(existing) };
     }
 
+    // If all linked proposals were already decided while the run was still running, finalize directly to
+    // 'completed' instead of stranding the run in 'waiting_approval'.
+    let effectiveStatus: VyRoutineRunStatus = input.status;
+    if (input.status === 'waiting_approval') {
+      const { rows: pendingRows } = await sql<{ has_pending: boolean }>`
+        SELECT EXISTS (
+          SELECT 1
+            FROM ludy_kernel.vy_routine_run_proposal rrp
+            JOIN ludy_kernel.proposal p
+              ON p.org_id = rrp.org_id AND p.id = rrp.proposal_id
+           WHERE rrp.org_id = ${ctx.orgId}::uuid
+             AND rrp.routine_run_id = ${existing.id}::uuid
+             AND p.status = 'pending'
+        ) AS has_pending`.execute(ctx.trx);
+      if (pendingRows[0]?.has_pending !== true) {
+        effectiveStatus = 'completed';
+      }
+    }
+
     const updated = await ctx.trx
       .updateTable('ludy_kernel.vy_routine_run')
       .set({
-        status: input.status,
+        status: effectiveStatus,
         ...(input.executionMode !== undefined ? { execution_mode: input.executionMode } : {}),
         ...(input.privateRead !== undefined
           ? {
@@ -1530,7 +1654,7 @@ export const vyRoutineFinishRun = defineCommand({
         .updateTable('ludy_kernel.vy_routine')
         .set({
           last_run_at: ctx.now,
-          last_run_status: input.status,
+          last_run_status: effectiveStatus,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -2324,6 +2448,379 @@ export const vyRoutineDomainReadSystem = defineQuery({
   },
 });
 
+// ---------------------------------------------------------------------------
+// Slice 2 (#13531, Refs #13366): Add-on Coworker Halt Sync, Run Proposals Query & Settlement Hook
+// ---------------------------------------------------------------------------
+
+/**
+ * Synchronizes add-on coworker disabling/revocation with active or paused `pause_routine` Vy routines.
+ * Invoked via nested `ctx.run('kernel.vy.routine.halt_for_coworker', { coworkerKey })` from
+ * `kernel.coworker.entitlement.set` (owner/admin) and `kernel.coworker.entitlement.reconcile` (system).
+ */
+export const vyRoutineHaltForCoworker = defineCommand({
+  name: 'kernel.vy.routine.halt_for_coworker',
+  input: z.strictObject({
+    coworkerKey: z.enum(['finance', 'sales', 'marketing']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  writes: [
+    tableWrite(VY_ROUTINE_TABLES, 'ludy_kernel', 'vy_routine', [
+      'status',
+      'halt_reason',
+      'next_run_at',
+      'updated_at',
+    ]),
+    tableWrite(VY_ROUTINE_TABLES, 'ludy_kernel', 'vy_routine_run', [
+      'status',
+      'error_code',
+      'lease_expires_at',
+      'wake_deadline_at',
+      'finished_at',
+      'updated_at',
+    ]),
+  ],
+  handler: async (ctx, input): Promise<{ haltedRoutines: number; haltedRuns: number }> => {
+    const { rows: matched } = await sql<{ id: string }>`
+      SELECT id
+        FROM ludy_kernel.vy_routine
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND status IN ('active', 'paused')
+         AND unhired_policy = 'pause_routine'
+         AND EXISTS (
+           SELECT 1
+             FROM pg_catalog.jsonb_array_elements(
+               CASE WHEN pg_catalog.jsonb_typeof(coworker_plan) = 'array' THEN coworker_plan ELSE '[]'::jsonb END
+             ) AS step
+            WHERE step ->> 'coworkerKey' = ${input.coworkerKey}
+         )
+       ORDER BY id ASC
+       FOR UPDATE`.execute(ctx.trx);
+
+    if (matched.length === 0) {
+      ctx.audit({ coworker_key: input.coworkerKey, halted_routines: 0, halted_runs: 0 });
+      return { haltedRoutines: 0, haltedRuns: 0 };
+    }
+
+    const routineIds = matched.map((r) => r.id);
+    await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        status: 'halted_permission',
+        halt_reason: 'coworker_disabled',
+        next_run_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', routineIds)
+      .execute();
+
+    const haltedRunResult = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: 'halted',
+        error_code: 'COWORKER_DISABLED',
+        lease_expires_at: null,
+        wake_deadline_at: null,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_id', 'in', routineIds)
+      .where('status', 'in', ['queued', 'running'])
+      .executeTakeFirst();
+
+    const haltedRuns = Number(haltedRunResult.numUpdatedRows ?? 0);
+    ctx.audit({
+      coworker_key: input.coworkerKey,
+      halted_routines: routineIds.length,
+      halted_runs: haltedRuns,
+    });
+    return { haltedRoutines: routineIds.length, haltedRuns };
+  },
+});
+
+/**
+ * Shared settlement hook invoked at the end of `kernel.proposal.approve`, `kernel.proposal.reject`,
+ * and `kernel.proposal.expire`. Appends a `human_decision` (or `completed` on expiry) `vy_activity_step`
+ * on any linked `routine_run` and transitions `vy_routine_run.status` from `'waiting_approval'` to
+ * `'completed'` once zero pending proposals remain on that run.
+ */
+export async function settleRoutineRunForProposal(
+  trx: Transaction<Database>,
+  input: {
+    proposalId: string;
+    outcome: 'approved' | 'rejected' | 'expired';
+    actorType: 'user' | 'system';
+    actorId: string | null;
+  },
+): Promise<number> {
+  const { rows: available } = await sql<{ exists: boolean }>`
+    SELECT pg_catalog.to_regprocedure('ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)') IS NOT NULL AS exists`.execute(trx);
+  if (!available[0]?.exists) return 0;
+
+  const { rows } = await sql<{ completed: number }>`
+    SELECT ludy_kernel.vy_routine_run_settle_proposal(
+      ${input.proposalId}::uuid,
+      ${input.outcome}::text,
+      ${input.actorType}::text,
+      ${input.actorId}::uuid
+    ) AS completed`.execute(trx);
+  return Number(rows[0]?.completed ?? 0);
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function extractRoutineProposalPreview(
+  kind: string,
+  payload: unknown,
+  orgBookCurrency: string,
+): {
+  total: string | null;
+  currency: string | null;
+  issueDate: string | null;
+  sellerName: string | null;
+  failedChecks: number;
+  warnChecks: number;
+  anomalyChecks: number;
+  signatureStatus: SignatureStatus | null;
+} {
+  if (!isPlainRecord(payload)) {
+    return {
+      total: null,
+      currency: null,
+      issueDate: null,
+      sellerName: null,
+      failedChecks: 0,
+      warnChecks: 0,
+      anomalyChecks: 0,
+      signatureStatus: null,
+    };
+  }
+  const invoice = isPlainRecord(payload.invoice) ? payload.invoice : null;
+  const rawTotal = TOP_LEVEL_TOTAL_KINDS.has(kind)
+    ? payload.total
+    : kind === SUPPLIER_PAYMENT_KIND
+      ? payload.amount
+      : kind === VY_LY_DRAFT_PROPOSAL_KIND
+        ? payload.totalAmount
+        : invoice?.total;
+  const totalStr = typeof rawTotal === 'string' ? rawTotal.trim().slice(0, 30) : null;
+  const total = totalStr && zMoney.safeParse(totalStr).success ? totalStr : null;
+
+  const rawCurrency = PAYLOAD_CURRENCY_KINDS.has(kind)
+    ? payload.currency
+    : kind === PURCHASE_KIND
+      ? invoice?.currency
+      : payload.currency;
+  const trimmedCurrency =
+    typeof rawCurrency === 'string' && rawCurrency.trim().length > 0
+      ? rawCurrency.trim().slice(0, 10).toUpperCase()
+      : null;
+  const hasConvertedForeign = kind === PURCHASE_KIND && isPlainRecord(invoice?.foreign);
+  const currency =
+    total === null
+      ? trimmedCurrency
+      : hasConvertedForeign
+        ? orgBookCurrency
+        : (trimmedCurrency ?? orgBookCurrency);
+
+  const rawDate = TOP_LEVEL_TOTAL_KINDS.has(kind)
+    ? payload.date
+    : kind === VY_LY_DRAFT_PROPOSAL_KIND
+      ? payload.asOfDate
+      : invoice?.issueDate;
+  const dateStr = typeof rawDate === 'string' ? rawDate.trim().slice(0, 10) : null;
+  const issueDate = dateStr && zLocalDate.safeParse(dateStr).success ? dateStr : null;
+
+  const sellerObj = isPlainRecord(payload.seller)
+    ? payload.seller
+    : isPlainRecord(invoice?.seller)
+      ? invoice.seller
+      : null;
+  const rawSellerName = sellerObj?.name;
+  const sellerName =
+    typeof rawSellerName === 'string' && rawSellerName.trim().length > 0
+      ? rawSellerName.trim().slice(0, 500)
+      : null;
+
+  let failedChecks = 0;
+  let warnChecks = 0;
+  let anomalyChecks = 0;
+  if (Array.isArray(payload.checks)) {
+    for (const check of payload.checks) {
+      if (!isPlainRecord(check)) continue;
+      if (check.status === 'fail') failedChecks += 1;
+      else if (check.status === 'warn') warnChecks += 1;
+      if (typeof check.id === 'string' && check.id.startsWith(ANOMALY_CHECK_PREFIX)) {
+        anomalyChecks += 1;
+      }
+    }
+  }
+
+  let signatureStatus: SignatureStatus | null = null;
+  if (kind === PURCHASE_KIND) {
+    const sigObj = isPlainRecord(payload.signature) ? payload.signature : null;
+    const parsedSig = zSignatureStatus.safeParse(sigObj?.status);
+    signatureStatus = parsedSig.success ? parsedSig.data : null;
+    if (payload.extractionMethod === 'einvoice_xml' && signatureStatus !== 'verified') {
+      signatureStatus = 'unverified';
+    }
+  }
+
+  return {
+    total,
+    currency,
+    issueDate,
+    sellerName,
+    failedChecks,
+    warnChecks,
+    anomalyChecks,
+    signatureStatus,
+  };
+}
+
+export const vyRoutineRunProposals = defineQuery({
+  name: 'kernel.vy.routine.run.proposals',
+  input: zVyRoutineRunProposalsInput,
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineRunProposalsResult> => {
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select('base_currency')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const orgBookCurrency =
+      typeof tenant?.base_currency === 'string' && tenant.base_currency.trim().length > 0
+        ? tenant.base_currency.trim().toUpperCase()
+        : 'VND';
+
+    const linkedRows = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal as rrp')
+      .innerJoin('ludy_kernel.proposal as p', (join) =>
+        join.onRef('p.org_id', '=', 'rrp.org_id').onRef('p.id', '=', 'rrp.proposal_id'),
+      )
+      .select([
+        'rrp.step_id as step_id',
+        'rrp.coworker_key as coworker_key',
+        'p.id as id',
+        'p.kind as kind',
+        'p.command as command',
+        'p.status as status',
+        'p.title as title',
+        'p.revision as revision',
+        'p.legal_entity_id as legal_entity_id',
+        'p.payload as payload',
+        'p.eligible_approvers as eligible_approvers',
+        'p.authors as authors',
+        'p.co_authors as co_authors',
+        'p.created_at as created_at',
+        'p.decided_at as decided_at',
+      ])
+      .where('rrp.org_id', '=', ctx.orgId)
+      .where('rrp.routine_run_id', '=', input.runId)
+      .orderBy('rrp.created_at', 'asc')
+      .orderBy('rrp.id', 'asc')
+      .limit(MAX_BULK_APPROVE)
+      .execute();
+
+    const batchEligibleItems: VyRoutineRunProposalItem[] = [];
+    const singleReviewItems: VyRoutineRunProposalItem[] = [];
+    const decidedItems: VyRoutineRunProposalItem[] = [];
+
+    for (const row of linkedRows) {
+      const preview = extractRoutineProposalPreview(row.kind, row.payload, orgBookCurrency);
+      const isSingleApprovalOnly = SINGLE_APPROVAL_SET.has(row.command);
+      let canApprove = false;
+      let approveRefusalCode: string | null = null;
+      if (row.status === 'pending' && ctx.actor.type === 'user') {
+        const decision = await decideApproval(
+          ctx.trx,
+          ctx.orgId,
+          ctx.actor,
+          {
+            command: row.command,
+            status: row.status,
+            eligible_approvers: row.eligible_approvers,
+            authors: row.authors,
+            co_authors: row.co_authors,
+          },
+          { lock: false },
+        );
+        if (decision.reason === 'ok') {
+          canApprove = true;
+        } else {
+          approveRefusalCode =
+            decision.reason === 'four_eyes' ? 'FOUR_EYES_REQUIRED' : 'NOT_ELIGIBLE';
+        }
+      }
+
+      const item: VyRoutineRunProposalItem = {
+        id: row.id,
+        kind: row.kind,
+        command: row.command,
+        status: row.status,
+        title: row.title,
+        revision: row.revision,
+        coworkerKey: row.coworker_key,
+        stepId: row.step_id,
+        legalEntityId: row.legal_entity_id,
+        total: preview.total,
+        currency: preview.currency,
+        issueDate: preview.issueDate,
+        sellerName: preview.sellerName,
+        failedChecks: preview.failedChecks,
+        warnChecks: preview.warnChecks,
+        anomalyChecks: preview.anomalyChecks,
+        signatureStatus: preview.signatureStatus,
+        isSingleApprovalOnly,
+        canApprove,
+        approveRefusalCode,
+        createdAt: toIso(row.created_at),
+        decidedAt: toIsoOrNull(row.decided_at),
+      };
+
+      if (row.status !== 'pending') {
+        decidedItems.push(item);
+      } else if (
+        !isSingleApprovalOnly &&
+        preview.anomalyChecks === 0 &&
+        preview.failedChecks === 0 &&
+        canApprove
+      ) {
+        batchEligibleItems.push(item);
+      } else {
+        singleReviewItems.push(item);
+      }
+    }
+
+    const requiresStepUp =
+      batchEligibleItems.length > 0 || singleReviewItems.some((item) => item.canApprove);
+
+    return {
+      runId: run.id,
+      runStatus: run.status,
+      batchEligibleItems,
+      singleReviewItems,
+      decidedItems,
+      requiresStepUp,
+    };
+  },
+});
+
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() in commands.ts / queries.ts.
 export const vyRoutineCommands: CommandDef<any, any>[] = [
   vyRoutineCreate,
@@ -2337,6 +2834,7 @@ export const vyRoutineCommands: CommandDef<any, any>[] = [
   vyRoutineRecordStep,
   vyRoutineFinishRun,
   vyRoutineHaltSystem,
+  vyRoutineHaltForCoworker,
   vyRoutineLinkProposalSystem,
   createTaskFromRoutineRun,
 ];
@@ -2349,6 +2847,7 @@ export const vyRoutineQueries: QueryDef<any, any>[] = [
   vyRoutineGet,
   vyRoutineRunsList,
   vyRoutineRunDetail,
+  vyRoutineRunProposals,
   vyRoutineDomainRead,
   vyRoutineDomainReadSystem,
 ];
