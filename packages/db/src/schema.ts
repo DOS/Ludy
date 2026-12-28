@@ -1516,7 +1516,7 @@ export type MisaCatalogSyncModeDb = 'merge' | 'replace';
 export type MisaMasterCatalogTable = Refine<
   G.FinanceMisaMasterCatalogTable,
   {
-    catalog_slot: MisaCatalogSlotDb;
+    catalog_slot: ColumnType<MisaCatalogSlotDb, MisaCatalogSlotDb, G.NotGranted>;
     sync_mode: ColumnType<MisaCatalogSyncModeDb, MisaCatalogSyncModeDb | undefined, MisaCatalogSyncModeDb>;
     legal_entity_id: LegalEntityColumn;
   },

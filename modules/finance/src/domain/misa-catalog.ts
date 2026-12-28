@@ -96,27 +96,32 @@ export function normalizeCatalogTaxCode(raw: string | null | undefined): string 
   return raw.replace(/[\s-]/g, '').toUpperCase();
 }
 
+// Strip ASCII control characters from catalog identifiers/keys before building stable entryKey values.
+function stripControls(raw: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return raw.replace(/[\u0000-\u001f\u007f]+/g, '');
+}
+
 function normalizeEntry(
   slot: MisaCatalogSlot,
   raw: Omit<MisaCatalogEntry, 'entryKey'> & { entryKey?: string | undefined },
   occurrenceIndex: number,
   glTupleCounts?: Map<string, number>,
 ): MisaCatalogEntry {
-  const code = raw.code.trim();
+  const code = stripControls(raw.code).trim();
   const amount =
     raw.amount !== null && raw.amount !== undefined && raw.amount.trim() !== ''
       ? canonical(money(raw.amount.trim()))
       : null;
-  let entryKey = raw.entryKey?.trim() || '';
-  if (!entryKey) {
-    if (slot === 'general_ledger') {
-      const tuple = `${raw.entryDate ?? ''}|${raw.voucherNo ?? code}|${raw.debitAccount ?? ''}|${raw.creditAccount ?? ''}|${amount ?? '0'}`;
-      const occ = glTupleCounts ? (glTupleCounts.get(tuple) ?? 0) : occurrenceIndex;
-      if (glTupleCounts) glTupleCounts.set(tuple, occ + 1);
-      entryKey = `${tuple}|#${occ}`;
-    } else {
-      entryKey = normalizeCatalogText(code) || `${slot}-${occurrenceIndex}`;
-    }
+  let entryKey: string;
+  if (slot === 'general_ledger') {
+    const tuple = `${stripControls(raw.entryDate ?? '')}|${stripControls(raw.voucherNo ?? code)}|${stripControls(raw.debitAccount ?? '')}|${stripControls(raw.creditAccount ?? '')}|${amount ?? '0'}`;
+    const occ = glTupleCounts ? (glTupleCounts.get(tuple) ?? 0) : occurrenceIndex;
+    if (glTupleCounts) glTupleCounts.set(tuple, occ + 1);
+    entryKey = `${tuple}|#${occ}`;
+  } else {
+    // Always derive non-GL entryKey server-side from normalized code so caller-supplied keys cannot duplicate codes.
+    entryKey = normalizeCatalogText(code) || `${slot}-${occurrenceIndex}`;
   }
 
   return {

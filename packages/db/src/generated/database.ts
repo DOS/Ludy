@@ -4872,11 +4872,11 @@ export interface FinanceMisaMasterCatalogTable {
   org_id: ColumnType<string, string, NotGranted>;
   id: ColumnType<string, string | undefined, NotGranted>;
   legal_entity_id: ColumnType<string, string, NotGranted>;
-  catalog_slot: string;
+  catalog_slot: ColumnType<string, string, NotGranted>;
   entries: ColumnType<unknown, string | undefined, string>;
-  entry_count: ColumnType<number, number | undefined, number>;
+  entry_count: Generated<number>;
   source_sha256: string | null;
-  sync_mode: ColumnType<string, string | undefined, string>;
+  sync_mode: Generated<string>;
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;

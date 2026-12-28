@@ -156,17 +156,22 @@ export async function loadMisaCatalogCodeIndex(
 
 export const misaMasterCatalogList = defineQuery({
   name: 'finance.misa_master_catalog.list',
-  input: z.object({ legalEntityId: zId.optional() }),
+  input: z.object({
+    legalEntityId: zId.optional(),
+    slots: z.array(zMisaCatalogSlot).min(1).max(5).optional(),
+  }),
   access: ALL,
   handler: async (ctx, input): Promise<MisaMasterCatalogSlotView[]> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const rows = await ctx.trx
+    let query = ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
       .select(['legal_entity_id', 'catalog_slot', 'entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', legalEntityId)
-      .orderBy('catalog_slot', 'asc')
-      .execute();
+      .where('legal_entity_id', '=', legalEntityId);
+    if (input.slots && input.slots.length > 0) {
+      query = query.where('catalog_slot', 'in', input.slots);
+    }
+    const rows = await query.orderBy('catalog_slot', 'asc').execute();
     return rows.map(toSlotView);
   },
 });

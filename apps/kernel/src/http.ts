@@ -14336,10 +14336,10 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
-    const loadCatalogIndexForExport = async (actor: Actor, orgId: string, entity: { legalEntityId?: string }): Promise<MisaCatalogCodeIndex | undefined> => {
+    const loadCatalogIndexForExport = async (actor: ReturnType<typeof actorOf>, orgId: string, entity: { legalEntityId?: string }): Promise<MisaCatalogCodeIndex | undefined> => {
       const slots = await runtime.query<Array<{ catalogSlot: MisaCatalogSlot; entries: MisaCatalogEntry[] }>>(
         'finance.misa_master_catalog.list',
-        { ...entity },
+        { ...entity, slots: ['partners', 'items', 'units', 'accounts'] },
         { actor, orgId },
       );
       if (slots.length === 0) return undefined;

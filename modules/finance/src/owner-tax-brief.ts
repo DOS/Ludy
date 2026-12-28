@@ -670,47 +670,5 @@ export const cfoFlashDraft = defineQuery({
   },
 });
 
-export const cfoFlashQueueDraft = defineCommand({
-  name: 'finance.cfo_flash.queue_draft',
-  input: z.object({
-    period: zMonth,
-    legalEntityId: zId.optional(),
-    payloadSha256: z
-      .string()
-      .transform((v) => v.trim().toLowerCase())
-      .refine((v) => SHA256_HEX_RE.test(v), {
-        message: 'Mã băm SHA-256 báo cáo CFO phải gồm đúng 64 ký tự thập lục phân',
-      }),
-  }),
-  risk: 'R2',
-  sideEffect: 'internal',
-  access: ['owner', 'admin'] as const,
-  handler: async (ctx, input): Promise<{ queued: true; status: 'draft'; autoSent: false; payloadSha256: string }> => {
-    if (ctx.actor.type !== 'user') {
-      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đưa báo cáo CFO vào hàng chờ duyệt');
-    }
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const live = await computeCfoFlashDraft(ctx, input.period, legalEntityId);
-    if (live.payloadSha256 !== input.payloadSha256) {
-      throw new DomainError('CFO_FLASH_STALE', 409, 'Số liệu đã thay đổi; hãy tải lại bản nháp CFO trước khi đưa vào hàng chờ duyệt');
-    }
-    // Metadata-only audit detail (zero PII, zero raw VND amounts, never auto-sent).
-    ctx.audit({
-      legal_entity_id: legalEntityId,
-      period: input.period,
-      payload_sha256: live.payloadSha256,
-      missing_source_count: live.missingSources.length,
-      status: 'draft',
-      auto_sent: false,
-    });
-    return {
-      queued: true,
-      status: 'draft',
-      autoSent: false,
-      payloadSha256: live.payloadSha256,
-    };
-  },
-});
-
-export const ownerTaxBriefCommands = [taxBriefConfirm, cfoFlashQueueDraft] as const;
+export const ownerTaxBriefCommands = [taxBriefConfirm] as const;
 export const ownerTaxBriefQueries = [taxBriefPeriod, cfoFlashDraft] as const;

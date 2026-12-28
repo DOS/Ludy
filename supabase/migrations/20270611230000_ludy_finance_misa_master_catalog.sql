@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS ludy_finance.misa_master_catalog (
   legal_entity_id uuid        NOT NULL,
   catalog_slot    text        NOT NULL CHECK (catalog_slot IN ('partners', 'items', 'units', 'accounts', 'general_ledger')),
   entries         jsonb       NOT NULL DEFAULT '[]'::jsonb CHECK (pg_catalog.jsonb_typeof(entries) = 'array'),
-  entry_count     integer     NOT NULL DEFAULT 0 CHECK (entry_count >= 0),
+  entry_count     integer     NOT NULL DEFAULT 0 CHECK (entry_count >= 0 AND entry_count = pg_catalog.jsonb_array_length(entries)),
   source_sha256   text        CHECK (source_sha256 IS NULL OR source_sha256 ~ '^[0-9a-f]{64}$'),
   sync_mode       text        NOT NULL DEFAULT 'merge' CHECK (sync_mode IN ('merge', 'replace')),
   updated_by      uuid        REFERENCES ludy_kernel.user_account (id),
@@ -23,9 +23,6 @@ CREATE TABLE IF NOT EXISTS ludy_finance.misa_master_catalog (
   FOREIGN KEY (org_id, legal_entity_id) REFERENCES ludy_kernel.legal_entity (org_id, id)
 );
 
-CREATE INDEX IF NOT EXISTS misa_master_catalog_org_entity_idx
-  ON ludy_finance.misa_master_catalog (org_id, legal_entity_id);
-
 DROP TRIGGER IF EXISTS b_legal_entity ON ludy_finance.misa_master_catalog;
 CREATE TRIGGER b_legal_entity BEFORE INSERT OR UPDATE OF legal_entity_id ON ludy_finance.misa_master_catalog
   FOR EACH ROW EXECUTE FUNCTION ludy_finance.legal_entity_fill();
@@ -34,7 +31,9 @@ ALTER TABLE ludy_finance.misa_master_catalog ENABLE ALWAYS TRIGGER b_legal_entit
 SELECT ludy_kernel.apply_tenant_rls('ludy_finance.misa_master_catalog');
 
 REVOKE ALL ON ludy_finance.misa_master_catalog FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_finance.misa_master_catalog TO ludy_tenant;
+REVOKE UPDATE ON ludy_finance.misa_master_catalog FROM ludy_tenant;
+GRANT SELECT, INSERT, DELETE ON ludy_finance.misa_master_catalog TO ludy_tenant;
+GRANT UPDATE (entries, entry_count, source_sha256, sync_mode, updated_by, updated_at) ON ludy_finance.misa_master_catalog TO ludy_tenant;
 
 DROP POLICY IF EXISTS le_scope ON ludy_finance.misa_master_catalog;
 CREATE POLICY le_scope ON ludy_finance.misa_master_catalog AS RESTRICTIVE FOR ALL TO ludy_tenant
