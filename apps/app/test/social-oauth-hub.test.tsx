@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // OAuth callback parameter parsing for direct providers and external OAuth hub callbacks (#8077).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isSafeOAuthBounceOrigin, maybeBounceOAuthCallbackOrigin, rememberOAuthAttempt } from '../src/lib/oauth.ts';
+import {
+  extractOAuthBounceState,
+  isSafeOAuthBounceOrigin,
+  maybeBounceOAuthCallbackOrigin,
+  oauthBounceProviderForSurface,
+  rememberOAuthAttempt,
+} from '../src/lib/oauth.ts';
 
 vi.mock('../src/lib/api.ts', () => ({
   client: {},
@@ -255,5 +261,104 @@ describe('dual-domain OAuth callback bounce (#13286)', () => {
     expect(isSafeOAuthBounceOrigin('javascript:alert(1)', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(false);
     expect(isSafeOAuthBounceOrigin('https://app.ludy.so', { origin: 'https://app.ludy.vn', protocol: 'https:' })).toBe(true);
     expect(replaced).toEqual([]);
+  });
+
+  it('bounces calendar, mail, CRM rep mailbox, meetings, GoCardless ref, and Shopee double-? callbacks across APP_URL_ALIASES (#13595)', async () => {
+    expect(oauthBounceProviderForSurface('calendar', 'google_calendar')).toBe('google_calendar');
+    expect(oauthBounceProviderForSurface('mail', 'gmail')).toBe('mail_gmail');
+    expect(oauthBounceProviderForSurface('mail', 'outlook')).toBe('mail_outlook');
+    expect(oauthBounceProviderForSurface('crm_mailbox', 'gmail')).toBe('rep_mailbox_gmail');
+    expect(oauthBounceProviderForSurface('crm_mailbox', 'outlook')).toBe('rep_mailbox_outlook');
+    expect(oauthBounceProviderForSurface('meetings', 'zoom')).toBe('zoom');
+    expect(oauthBounceProviderForSurface('bank_feed', 'bank_gocardless')).toBe('bank_gocardless');
+    expect(oauthBounceProviderForSurface('marketplace', 'shopee')).toBe('marketplace_shopee');
+    expect(oauthBounceProviderForSurface('mail', 'unknown')).toBeNull();
+    expect(oauthBounceProviderForSurface('marketplace', 'evil')).toBeNull();
+
+    const cases = [
+      {
+        surface: 'calendar' as const,
+        routeProvider: 'google_calendar',
+        expectedProvider: 'google_calendar',
+        pathname: '/calendar/oauth/google_calendar/callback',
+        search: `?code=cal-1&state=${validState}`,
+      },
+      {
+        surface: 'mail' as const,
+        routeProvider: 'gmail',
+        expectedProvider: 'mail_gmail',
+        pathname: '/mail/oauth/gmail/callback',
+        search: `?code=mail-1&state=${validState}`,
+      },
+      {
+        surface: 'crm_mailbox' as const,
+        routeProvider: 'outlook',
+        expectedProvider: 'rep_mailbox_outlook',
+        pathname: '/crm/mailbox/oauth/outlook/callback',
+        search: `?code=crm-1&state=${validState}`,
+      },
+      {
+        surface: 'meetings' as const,
+        routeProvider: 'zoom',
+        expectedProvider: 'zoom',
+        pathname: '/meetings/oauth/zoom/callback',
+        search: `?code=zoom-1&state=${validState}`,
+      },
+      {
+        surface: 'bank_feed' as const,
+        routeProvider: 'bank_gocardless',
+        expectedProvider: 'bank_gocardless',
+        pathname: '/bank-feed/oauth/bank_gocardless/callback',
+        search: `?ref=${validState}`,
+      },
+      {
+        surface: 'marketplace' as const,
+        routeProvider: 'shopee',
+        expectedProvider: 'marketplace_shopee',
+        pathname: '/marketplace/oauth/shopee/callback',
+        search: `?state=${validState}?code=sp-1&shop_id=99`,
+      },
+    ];
+
+    for (const c of cases) {
+      const provider = oauthBounceProviderForSurface(c.surface, c.routeProvider);
+      expect(provider).toBe(c.expectedProvider);
+      expect(extractOAuthBounceState(c.pathname, c.search)).toBe(validState);
+      const replaced: string[] = [];
+      const requests: Array<{ body: string }> = [];
+      const bounced = await maybeBounceOAuthCallbackOrigin(provider!, {
+        location: {
+          origin: 'https://app.ludy.vn',
+          protocol: 'https:',
+          pathname: c.pathname,
+          search: c.search,
+        },
+        endpointUrl: 'https://api.ludy.vn/api/channels/oauth/return-origin',
+        fetchImpl: (async (_input, init) => {
+          requests.push({ body: String(init?.body ?? '') });
+          return new Response(JSON.stringify({ returnOrigin: 'https://app.ludy.so' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as typeof fetch,
+        replace: (url) => replaced.push(url),
+      });
+      expect(bounced, c.pathname).toBe(true);
+      expect(requests).toEqual([{ body: JSON.stringify({ provider: c.expectedProvider, state: validState }) }]);
+      expect(replaced).toEqual([`https://app.ludy.so${c.pathname}${c.search}`]);
+    }
+
+    // Non-callback paths never call return-origin.
+    let called = 0;
+    expect(
+      await maybeBounceOAuthCallbackOrigin('mail_gmail', {
+        location: { origin: 'https://app.ludy.vn', protocol: 'https:', pathname: '/acme/mail', search: `?state=${validState}` },
+        fetchImpl: (async () => {
+          called += 1;
+          return new Response('{}', { status: 200 });
+        }) as typeof fetch,
+      }),
+    ).toBe(false);
+    expect(called).toBe(0);
   });
 });

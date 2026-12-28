@@ -8,14 +8,19 @@ import { useTranslations } from 'use-intl';
 import type { CalendarOAuthProvider } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
 import { needsAdminConsent, takeAdminLink } from '../lib/calendar-oauth.ts';
-import { takeOAuthAttemptDetails, type OAuthAttemptOrigin } from '../lib/oauth.ts';
+import { isValidOAuthState, takeOAuthAttemptDetails, type OAuthAttemptOrigin } from '../lib/oauth.ts';
 
 type Callback =
   | { kind: 'finish'; slug: string; state: string; code: string; adminLink: string | null; origin?: OAuthAttemptOrigin }
+  | { kind: 'recover'; state: string; code: string; adminLink: string | null }
   | { kind: 'cancelled'; slug: string | null; adminConsent: boolean; adminLink: string | null; origin?: OAuthAttemptOrigin }
   | { kind: 'lost' };
+
+function isCalendarOAuthProvider(value: string): value is CalendarOAuthProvider {
+  return value === 'google_calendar' || value === 'microsoft_calendar';
+}
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
 function readCallback(provider: string): Callback {
@@ -33,7 +38,12 @@ function readCallback(provider: string): Callback {
     return { kind: 'cancelled', slug, adminConsent, adminLink: adminConsent ? adminLink : null, ...(origin ? { origin } : {}) };
   }
   const code = params.get('code');
-  if (!slug || !code) return { kind: 'lost' };
+  if (!code) return { kind: 'lost' };
+  if (!slug) {
+    return isCalendarOAuthProvider(provider) && isValidOAuthState(state)
+      ? { kind: 'recover', state, code, adminLink }
+      : { kind: 'lost' };
+  }
   return { kind: 'finish', slug, state, code, adminLink, ...(origin ? { origin } : {}) };
 }
 
@@ -67,16 +77,52 @@ export function CalendarOAuthCallbackPage() {
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
+  const recover = useMutation({
+    mutationFn: (c: Extract<Callback, { kind: 'recover' }>) => {
+      if (!isCalendarOAuthProvider(provider)) throw new Error('Invalid calendar OAuth provider');
+      return orglessClient.channels.oauthResolveAttempt({
+        provider,
+        state: c.state,
+      });
+    },
+    onSuccess: (res, c) => {
+      if (!res.orgSlug) {
+        setCallback({ kind: 'lost' });
+        return;
+      }
+      const next: Extract<Callback, { kind: 'finish' }> = {
+        kind: 'finish',
+        slug: res.orgSlug,
+        state: c.state,
+        code: c.code,
+        adminLink: c.adminLink,
+      };
+      setCallback(next);
+      finish.mutate(next);
+    },
+    onError: () => {
+      setCallback({ kind: 'lost' });
+    },
+  });
   useEffect(() => {
-    if (callback?.kind !== 'finish' || started.current) return;
-    started.current = true;
-    finish.mutate(callback);
-  }, [callback, finish]);
+    if (!callback || started.current) return;
+    if (callback.kind === 'finish') {
+      started.current = true;
+      finish.mutate(callback);
+    } else if (callback.kind === 'recover') {
+      started.current = true;
+      recover.mutate(callback);
+    }
+  }, [callback, finish, recover]);
 
-  const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
-  const fromUnifiedCalendar = callback && callback.kind !== 'lost' && callback.origin === 'unified_calendar';
+  const slug = !callback || callback.kind === 'lost' || callback.kind === 'recover' ? null : callback.slug;
+  const fromUnifiedCalendar =
+    callback && callback.kind !== 'lost' && callback.kind !== 'recover' && callback.origin === 'unified_calendar';
   // Waiting for the first read or for the server.
-  const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const busy =
+    !callback ||
+    callback.kind === 'recover' ||
+    (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const back = slug ? (
     fromUnifiedCalendar ? (
       <Link to="/$slug/calendar" params={{ slug }} className="text-sm font-medium text-primary hover:underline">

@@ -86,6 +86,7 @@ vi.mock('../src/lib/toast.ts', () => ({
 }));
 
 vi.mock('../src/lib/oauth.ts', () => ({
+  isValidOAuthState: (state: string) => /^[A-Za-z0-9_-]{43}$/.test(state),
   takeOAuthAttempt: (state: string) => {
     const val = testState.oauthAttempts.get(state) ?? null;
     testState.oauthAttempts.delete(state);
@@ -134,6 +135,11 @@ vi.mock('../src/lib/api.ts', async () => {
 
   return {
     orpc: makeOrpc([]),
+    orglessClient: {
+      channels: {
+        oauthResolveAttempt: async () => ({ orgSlug: null }),
+      },
+    },
     queryClient: testState.queryClient,
     setCurrentOrg: (slug: string | null) => {
       testState.setCurrentOrgCalls.push(slug);

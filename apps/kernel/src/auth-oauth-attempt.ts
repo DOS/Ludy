@@ -11,24 +11,51 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { OAUTH_AD_PROVIDERS, OAUTH_CHANNEL_PROVIDERS, zOAuthState } from '@ludy/kernel-contract';
+import {
+  isAdWriteProviderId,
+  zOAuthAttemptProvider,
+  zOAuthState,
+  type OAuthAttemptProvider,
+} from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
 
 export const CHANNEL_OAUTH_ATTEMPT_MODEL = 'ChannelOAuthAttempt';
 export const CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS = 600;
 export const OAUTH_RETURN_ORIGIN_PER_MINUTE = 60;
 
-const CALLBACK_BOUNCE_PROVIDERS = [...OAUTH_CHANNEL_PROVIDERS, ...OAUTH_AD_PROVIDERS, 'github_app'] as const;
 export const zOAuthReturnOriginInput = z.strictObject({
-  provider: z.enum(CALLBACK_BOUNCE_PROVIDERS),
+  provider: zOAuthAttemptProvider,
   state: zOAuthState,
 });
+
+// Member-editable personal integrations where non-viewer editors ('owner' | 'admin' | 'member') may start and recover OAuth attempts (#13595).
+const EDITOR_OAUTH_ATTEMPT_PROVIDERS: ReadonlySet<OAuthAttemptProvider> = new Set([
+  'google_calendar',
+  'microsoft_calendar',
+  'google_meet',
+  'zoom',
+  'microsoft_teams',
+  'rep_mailbox_gmail',
+  'rep_mailbox_outlook',
+]);
+
+// Enforces per-provider live membership role eligibility on authenticated cross-tab orgSlug recovery (#13286, #13595).
+export function canResolveOAuthAttemptRole(provider: OAuthAttemptProvider, role: string): boolean {
+  if (isAdWriteProviderId(provider)) return role === 'owner';
+  if (EDITOR_OAUTH_ATTEMPT_PROVIDERS.has(provider)) {
+    return role === 'owner' || role === 'admin' || role === 'member';
+  }
+  return role === 'owner' || role === 'admin';
+}
+
+export type OAuthAttemptMailScope = 'private' | 'shared';
 
 export interface ChannelOAuthAttemptMeta {
   provider: string;
   orgId: string;
   userId: string;
   returnOrigin: string | null;
+  mailScope?: OAuthAttemptMailScope | undefined;
 }
 
 export interface StoredChannelOAuthAttemptMeta extends ChannelOAuthAttemptMeta {
@@ -77,6 +104,7 @@ export async function saveChannelOAuthAttemptMeta(
     orgId: string;
     userId: string;
     returnOrigin: string | null;
+    mailScope?: OAuthAttemptMailScope | undefined;
     ttlSeconds?: number;
   },
 ): Promise<void> {
@@ -84,11 +112,14 @@ export async function saveChannelOAuthAttemptMeta(
   if (typeof runtime.orgless !== 'function') return;
   const rawTtl = input.ttlSeconds ?? CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS;
   const ttlSeconds = Math.min(900, Math.max(60, Math.trunc(Number.isFinite(rawTtl) ? rawTtl : CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS)));
+  const mailScope: OAuthAttemptMailScope | undefined =
+    input.mailScope === 'shared' ? 'shared' : input.mailScope === 'private' ? 'private' : undefined;
   const payload: ChannelOAuthAttemptMeta = {
     provider: input.provider,
     orgId: input.orgId,
     userId: input.userId,
     returnOrigin: input.returnOrigin,
+    ...(mailScope !== undefined ? { mailScope } : {}),
   };
   // Compute expires_at on PostgreSQL's own clock (matching ludy_kernel.oauth_state_create) so JS-vs-DB clock skew
   // or fake JS timers in DB tests never violate oauth_record_upsert's clock_timestamp() expiry guard.
@@ -122,15 +153,19 @@ export async function findChannelOAuthAttemptMeta(
     typeof p['provider'] !== 'string' ||
     typeof p['orgId'] !== 'string' ||
     typeof p['userId'] !== 'string' ||
-    (p['returnOrigin'] !== null && p['returnOrigin'] !== undefined && typeof p['returnOrigin'] !== 'string')
+    (p['returnOrigin'] !== null && p['returnOrigin'] !== undefined && typeof p['returnOrigin'] !== 'string') ||
+    (p['mailScope'] !== undefined && p['mailScope'] !== 'private' && p['mailScope'] !== 'shared')
   ) {
     return null;
   }
+  const mailScope: OAuthAttemptMailScope | undefined =
+    p['mailScope'] === 'shared' ? 'shared' : p['mailScope'] === 'private' ? 'private' : undefined;
   return {
     provider: p['provider'],
     orgId: p['orgId'],
     userId: p['userId'],
     returnOrigin: typeof p['returnOrigin'] === 'string' ? p['returnOrigin'] : null,
+    ...(mailScope !== undefined ? { mailScope } : {}),
     consumedAt: row.consumed_at ?? null,
   };
 }

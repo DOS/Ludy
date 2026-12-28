@@ -8,11 +8,12 @@ import type { MailMailboxScope, MailOAuthProvider } from '@ludy/kernel-contract'
 import { Card } from '@ludy/ui/components/card';
 import { takeMailOAuthScope } from '../components/mail/mail-settings-dialog.tsx';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
-import { takeOAuthAttempt } from '../lib/oauth.ts';
+import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 
 type CallbackState =
   | { kind: 'finish'; slug: string; scope: MailMailboxScope; state: string; code: string }
+  | { kind: 'recover'; state: string; code: string }
   | { kind: 'cancelled'; slug: string | null }
   | { kind: 'lost' };
 
@@ -26,7 +27,10 @@ function readMailOAuthCallback(): CallbackState {
     return { kind: 'cancelled', slug };
   }
   const code = params.get('code');
-  if (!slug || !code) return { kind: 'lost' };
+  if (!code) return { kind: 'lost' };
+  if (!slug) {
+    return isValidOAuthState(state) ? { kind: 'recover', state, code } : { kind: 'lost' };
+  }
   return { kind: 'finish', slug, scope, state, code };
 }
 
@@ -60,15 +64,50 @@ export function MailOAuthCallbackPage() {
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
+  const recover = useMutation({
+    mutationFn: (c: Extract<CallbackState, { kind: 'recover' }>) => {
+      if (!validProvider) throw new Error('Invalid mail OAuth provider');
+      return orglessClient.channels.oauthResolveAttempt({
+        provider: validProvider === 'gmail' ? 'mail_gmail' : 'mail_outlook',
+        state: c.state,
+      });
+    },
+    onSuccess: (res, c) => {
+      if (!res.orgSlug) {
+        setCallback({ kind: 'lost' });
+        return;
+      }
+      const next: Extract<CallbackState, { kind: 'finish' }> = {
+        kind: 'finish',
+        slug: res.orgSlug,
+        scope: res.mailScope ?? 'private',
+        state: c.state,
+        code: c.code,
+      };
+      setCallback(next);
+      finish.mutate(next);
+    },
+    onError: () => {
+      setCallback({ kind: 'lost' });
+    },
+  });
 
   useEffect(() => {
-    if (callback?.kind !== 'finish' || started.current) return;
-    started.current = true;
-    finish.mutate(callback);
-  }, [callback, finish]);
+    if (!callback || started.current) return;
+    if (callback.kind === 'finish') {
+      started.current = true;
+      finish.mutate(callback);
+    } else if (callback.kind === 'recover') {
+      started.current = true;
+      recover.mutate(callback);
+    }
+  }, [callback, finish, recover]);
 
-  const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
-  const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const slug = !callback || callback.kind === 'lost' || callback.kind === 'recover' ? null : callback.slug;
+  const busy =
+    !callback ||
+    callback.kind === 'recover' ||
+    (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const backLink = slug ? (
     <Link
       to="/$slug/mail"

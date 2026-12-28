@@ -26,7 +26,7 @@ vi.mock('../src/lib/api.ts', async () => {
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), client: node(['client']), getCurrentOrg: () => 'acme', queryClient: client.current, errorMessage: (e: unknown) => `ERR:${(e as Error).message}`, claimImportedMedia: vi.fn() };
+  return { orpc: node([]), client: node(['client']), orglessClient: { channels: { oauthResolveAttempt: async () => ({ orgSlug: null }) } }, getCurrentOrg: () => 'acme', queryClient: client.current, errorMessage: (e: unknown) => `ERR:${(e as Error).message}`, claimImportedMedia: vi.fn() };
 });
 vi.mock('../src/lib/auth.ts', () => ({ getConfig: () => ({ modules: config.modules, channels: { sandbox: config.sandbox }, googlePicker: config.googlePicker }) }));
 vi.mock('@tanstack/react-router', async (importOriginal) => {

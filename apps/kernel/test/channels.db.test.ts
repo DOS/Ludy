@@ -12,7 +12,16 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { AD_PROVIDERS } from '@ludy/kernel-contract';
 import { hubGrantLockKey, kernelCommands, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
-import { ConnectorError, ThreadsConnector, type ConnectedAccount, type Fetch, type OAuthConnector } from '@ludy/channel';
+import {
+  ConnectorError,
+  ThreadsConnector,
+  type CalendarAdapter,
+  type ConnectedAccount,
+  type Fetch,
+  type MeetingPlatformAdapter,
+  type MeetingPlatformOAuth,
+  type OAuthConnector,
+} from '@ludy/channel';
 import { createAuthenticator } from '../src/auth.ts';
 import { sweepChannelHubRevokes, type ChannelHubRevoker } from '../src/channel-refresh.ts';
 import { loadConfig } from '../src/config.ts';
@@ -91,7 +100,47 @@ suite('channel connections through the API (ADR-0025)', () => {
   const vault = new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]);
   const owner: Account = { subject: randomUUID(), email: 'owner@channels-api.test', session: randomUUID(), userId: '' };
   const adminMember: Account = { subject: randomUUID(), email: 'admin@channels-api.test', session: randomUUID(), userId: '' };
+  const memberUser: Account = { subject: randomUUID(), email: 'member@channels-api.test', session: randomUUID(), userId: '' };
   const viewer: Account = { subject: randomUUID(), email: 'viewer@channels-api.test', session: randomUUID(), userId: '' };
+  const fakeCalendarAdapter: CalendarAdapter = {
+    provider: 'google',
+    oauthProvider: 'google_calendar',
+    pkce: true,
+    authorizeUrl: ({ state, redirectUri }) =>
+      `https://accounts.google.com/o/oauth2/v2/auth?state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(redirectUri)}`,
+    exchange: async () => ({
+      externalAccount: 'member@channels-api.test',
+      displayName: 'Member Google Calendar',
+      scopes: ['https://www.googleapis.com/auth/calendar.freebusy'],
+      expiresAt: new Date(Date.now() + 3_600_000),
+      secret: JSON.stringify({ accessToken: 'cal-access', refreshToken: 'cal-refresh' }),
+    }),
+    refresh: async () => ({ failed: 'unused' }),
+    busy: async () => ({ busy: [] }),
+    revoke: async () => ({ revoked: true }),
+    events: async () => ({ events: [] }),
+    writeEvent: async () => ({ ok: true }),
+    removeEvent: async () => ({ ok: true }),
+  };
+  const fakeZoomAdapter: MeetingPlatformAdapter & MeetingPlatformOAuth = {
+    provider: 'zoom',
+    oauthProvider: 'zoom_recordings',
+    hosts: ['api.zoom.us'],
+    pkce: true,
+    authorizeUrl: ({ state, redirectUri }) =>
+      `https://zoom.us/oauth/authorize?state=${encodeURIComponent(state)}&redirect_uri=${encodeURIComponent(redirectUri)}`,
+    exchange: async () => ({
+      externalAccount: 'member@channels-api.test',
+      displayName: 'Member Zoom',
+      scopes: ['cloud_recording:read:list_user_recordings'],
+      expiresAt: new Date(Date.now() + 3_600_000),
+      secret: JSON.stringify({ accessToken: 'zoom-access', refreshToken: 'zoom-refresh' }),
+    }),
+    list: async () => [],
+    prepareDownload: async () => {
+      throw new Error('unused');
+    },
+  };
   let org = { slug: '', orgId: '' };
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -199,11 +248,18 @@ suite('channel connections through the API (ADR-0025)', () => {
         authenticate: createAuthenticator(dualConfig, db),
         pool,
         aiEnabled: false,
-        channels: { broker: vault, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://app.ludy.vn' },
+        channels: {
+          broker: vault,
+          sandbox: true,
+          connectors: { facebook_page: fake.connector },
+          calendars: { google_calendar: fakeCalendarAdapter },
+          meetingPlatforms: { zoom: fakeZoomAdapter },
+          publicUrl: 'https://app.ludy.vn',
+        },
       }),
     };
 
-    for (const who of [owner, adminMember, viewer]) {
+    for (const who of [owner, adminMember, memberUser, viewer]) {
       const me = await rpc('me/get', await tokenFor(who), undefined, { slug: null });
       expect(me.status).toBe(200);
       who.userId = String(me.body?.userId);
@@ -219,6 +275,10 @@ suite('channel connections through the API (ADR-0025)', () => {
     expect(inviteAdmin.status).toBe(200);
     const acceptedAdmin = await rpc('invites/accept', await tokenFor(adminMember), { token: String(inviteAdmin.body?.acceptPath).split('#')[1] }, { slug: null });
     expect(acceptedAdmin.status).toBe(200);
+    const inviteMember = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: memberUser.email, role: 'member' });
+    expect(inviteMember.status).toBe(200);
+    const acceptedMember = await rpc('invites/accept', await tokenFor(memberUser), { token: String(inviteMember.body?.acceptPath).split('#')[1] }, { slug: null });
+    expect(acceptedMember.status).toBe(200);
   });
 
   afterAll(async () => {
@@ -1077,6 +1137,102 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(
         await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'facebook_page', state: expiringState }, { app: 'dual', slug: null }),
       ).toMatchObject({ status: 200, body: { orgSlug: null } });
+    });
+
+    it('preserves alias returnOrigin and member cross-tab recovery for calendar and meeting platform OAuth while rejecting spoofed origins (#13595)', async () => {
+      const memberTok = await tokenFor(memberUser);
+      const ownerTok = await tokenFor(owner);
+      const viewerTok = await tokenFor(viewer);
+
+      // 1. Calendar OAuth started by a member on allowlisted alias https://app.ludy.so
+      const calStart = await rpc(
+        'calendar/connectStart',
+        memberTok,
+        { provider: 'google_calendar' },
+        { app: 'dual', origin: 'https://app.ludy.so' },
+      );
+      expect(calStart.status).toBe(200);
+      const calState = String(calStart.body?.state);
+      // Canonical APP_URL redirect_uri is preserved so Google OAuth never hits redirect_uri_mismatch.
+      expect(String(calStart.body?.authorizeUrl)).toContain(
+        encodeURIComponent('https://app.ludy.vn/calendar/oauth/google_calendar/callback'),
+      );
+      expect(await returnOriginOf('google_calendar', calState)).toMatchObject({
+        status: 200,
+        cacheControl: 'no-store',
+        body: { returnOrigin: 'https://app.ludy.so' },
+      });
+      // Wrong provider yields uniform null.
+      expect(await returnOriginOf('microsoft_calendar', calState)).toMatchObject({
+        status: 200,
+        body: { returnOrigin: null },
+      });
+      // Initiating member recovers orgSlug via orgless RPC; other users/viewers cannot.
+      expect(
+        await rpc('channels/oauthResolveAttempt', memberTok, { provider: 'google_calendar', state: calState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: org.slug } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'google_calendar', state: calState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', viewerTok, { provider: 'google_calendar', state: calState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+
+      const calDone = await rpc(
+        'calendar/connectFinish',
+        memberTok,
+        { provider: 'google_calendar', state: calState, code: 'cal-code-1' },
+        { app: 'dual' },
+      );
+      expect(calDone.status).toBe(200);
+      // Consumption destroys the attempt metadata immediately.
+      expect(await returnOriginOf('google_calendar', calState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', memberTok, { provider: 'google_calendar', state: calState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+
+      // Spoofed Origin header on calendar OAuth fails closed to null.
+      const calSpoofed = await rpc(
+        'calendar/connectStart',
+        memberTok,
+        { provider: 'google_calendar' },
+        { app: 'dual', origin: 'https://evil.example' },
+      );
+      expect(calSpoofed.status).toBe(200);
+      expect(await returnOriginOf('google_calendar', String(calSpoofed.body?.state))).toMatchObject({
+        status: 200,
+        body: { returnOrigin: null },
+      });
+
+      // 2. Meeting platform OAuth (Zoom) started by a member on allowlisted alias https://app.ludy.so
+      const zoomStart = await rpc(
+        'meetingPlatform/connectStart',
+        memberTok,
+        { provider: 'zoom' },
+        { app: 'dual', origin: 'https://app.ludy.so' },
+      );
+      expect(zoomStart.status).toBe(200);
+      const zoomState = String(zoomStart.body?.state);
+      expect(String(zoomStart.body?.authorizeUrl)).toContain(
+        encodeURIComponent('https://app.ludy.vn/meetings/oauth/zoom/callback'),
+      );
+      expect(await returnOriginOf('zoom', zoomState)).toMatchObject({
+        status: 200,
+        cacheControl: 'no-store',
+        body: { returnOrigin: 'https://app.ludy.so' },
+      });
+      expect(
+        await rpc('channels/oauthResolveAttempt', memberTok, { provider: 'zoom', state: zoomState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: org.slug } });
+
+      const zoomDone = await rpc(
+        'meetingPlatform/connectFinish',
+        memberTok,
+        { provider: 'zoom', state: zoomState, code: 'zoom-code-1' },
+        { app: 'dual' },
+      );
+      expect(zoomDone.status).toBe(200);
+      expect(await returnOriginOf('zoom', zoomState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
     });
   });
 });
