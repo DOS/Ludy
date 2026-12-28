@@ -110,6 +110,7 @@ interface RawSqlActionResult {
   code?: string;
   httpStatus?: number;
   message?: string;
+  details?: Record<string, unknown>;
   requiredScope?: string;
   retryAfterSeconds?: number;
   items?: unknown[];
@@ -191,7 +192,8 @@ export type SocialApiV1BillingSnapshotPort = (
 ) => Promise<
   | { readonly kind: 'self_host' }
   | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
-  | { readonly kind: 'fresh' | 'stale'; readonly snapshot: { readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined } }
+  | { readonly kind: 'fresh'; readonly snapshot: { readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined } }
+  | { readonly kind: 'stale'; readonly snapshot: { readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined } }
 >;
 
 export type SocialApiV1Outcome<T> =
@@ -205,9 +207,12 @@ function toQuotaReader(port: SocialApiV1BillingSnapshotPort | undefined): Resour
   if (!port) return undefined;
   return async (orgId) => {
     const res = await port(orgId);
-    if (res.kind !== 'fresh' && res.kind !== 'stale') return res;
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
     if (!res.snapshot.quotas) return { kind: 'self_host' };
-    return { kind: res.kind, snapshot: { quotas: res.snapshot.quotas } };
+    return res.kind === 'fresh'
+      ? { kind: 'fresh', snapshot: { quotas: res.snapshot.quotas } }
+      : { kind: 'stale', snapshot: { quotas: res.snapshot.quotas } };
   };
 }
 
@@ -234,9 +239,11 @@ function throwActionError(row: RawSqlActionResult): never {
   const status = toErrorStatus(row.httpStatus);
   const message = row.message ?? 'Request rejected';
   const details =
-    typeof row.retryAfterSeconds === 'number' && Number.isFinite(row.retryAfterSeconds)
-      ? { retryAfterSeconds: row.retryAfterSeconds }
-      : undefined;
+    row.details && isPlainObject(row.details)
+      ? row.details
+      : typeof row.retryAfterSeconds === 'number' && Number.isFinite(row.retryAfterSeconds)
+        ? { retryAfterSeconds: row.retryAfterSeconds }
+        : undefined;
   switch (row.code) {
     case 'IDEMPOTENCY_KEY_REQUIRED':
     case 'CHANNEL_SET_NOT_FOUND':
@@ -244,6 +251,7 @@ function throwActionError(row: RawSqlActionResult): never {
     case 'MEDIA_NOT_FOUND':
     case 'MEDIA_ARCHIVED':
     case 'FILE_IS_DOCUMENT':
+    case 'QUOTA_EXCEEDED':
     case 'UPLOAD_LIMIT_REACHED':
     case 'INVALID_STORAGE_KEY':
     case 'UNSUPPORTED_TYPE':
@@ -451,19 +459,38 @@ export async function runSocialApiV1MediaUpload(
     throw new DomainError('UPLOAD_BUSY', 503, 'Server is busy processing uploads; please retry shortly');
   }
 
-  const admitStorageQuota = async (sizeBytes: number, sha256?: string) => {
+  const callMediaAdmit = async (sizeBytes: number, sha256: string | null): Promise<RawSqlActionResult | undefined> => {
     const storageQuota = await resolveSoftHardQuota(toQuotaReader(options.billingSnapshot), auth.orgId, 'storageBytes');
-    if (!storageQuota) return;
-    await runtime.execute(
-      'social.api_key.storage_admit',
-      {
-        sizeBytes,
-        ...(sha256 ? { sha256 } : {}),
-        hardBytes: storageQuota.hard,
-        softBytes: storageQuota.soft,
-      },
-      { actor: { type: 'system', component: 'social-api-v1' }, orgId: auth.orgId },
-    );
+    const storageHardCfg = storageQuota && storageQuota.hard !== null ? String(storageQuota.hard) : '';
+    const storageSoftCfg = storageQuota && storageQuota.soft !== null ? String(storageQuota.soft) : '';
+    return runtime.orgless(async (db) => {
+      if (storageHardCfg !== '' || storageSoftCfg !== '') {
+        const { rows } = await sql<{ out: RawSqlActionResult }>`
+          WITH _cfg AS MATERIALIZED (
+            SELECT
+              pg_catalog.set_config('ludy_billing.storage_quota_hard', ${storageHardCfg}, true) AS _h,
+              pg_catalog.set_config('ludy_billing.storage_quota_soft', ${storageSoftCfg}, true) AS _s
+          )
+          SELECT ludy_social.api_key_media_admit(
+            ${auth.keySha256}::text,
+            ${sizeBytes}::bigint,
+            ${sha256}::text,
+            ${options.uploadLimitBytes}::bigint
+          ) AS out
+          FROM _cfg
+        `.execute(db);
+        return rows[0]?.out;
+      }
+      const { rows } = await sql<{ out: RawSqlActionResult }>`
+        SELECT ludy_social.api_key_media_admit(
+          ${auth.keySha256}::text,
+          ${sizeBytes}::bigint,
+          ${sha256}::text,
+          ${options.uploadLimitBytes}::bigint
+        ) AS out
+      `.execute(db);
+      return rows[0]?.out;
+    });
   };
 
   try {
@@ -526,18 +553,7 @@ export async function runSocialApiV1MediaUpload(
           throw new DomainError('UNSUPPORTED_TYPE', 415, `${filename}: only video/mp4, video/quicktime, image/jpeg, and image/png are accepted`);
         }
 
-        await admitStorageQuota(declaredLength);
-        const admit = await runtime.orgless(async (db) => {
-          const { rows } = await sql<{ out: RawSqlActionResult }>`
-            SELECT ludy_social.api_key_media_admit(
-              ${auth.keySha256}::text,
-              ${declaredLength}::bigint,
-              ${null}::text,
-              ${options.uploadLimitBytes}::bigint
-            ) AS out
-          `.execute(db);
-          return rows[0]?.out;
-        });
+        const admit = await callMediaAdmit(declaredLength, null);
         if (!admit || admit.status === 'unauthorized') return { status: 'unauthorized' };
         if (admit.status === 'not_found') return { status: 'not_found' };
         if (admit.status === 'forbidden') return { status: 'forbidden', requiredScope: 'social:media' };
@@ -635,6 +651,7 @@ export async function runSocialApiV1MediaUpload(
 
     const video = sniffVideo(bytes);
     const type = video ?? sniffType(bytes);
+    let contentType: string;
     let durationMs: number | null = null;
     let size: ImageSize | null = null;
 
@@ -653,11 +670,13 @@ export async function runSocialApiV1MediaUpload(
         throw new DomainError('VIDEO_TOO_LONG', 422, `${filename}: video exceeds the 3-hour maximum duration`);
       }
       durationMs = ms;
+      contentType = video;
     } else if (type && ALLOWED_API_IMAGE_TYPES.includes(type)) {
       if (bytes.byteLength > MAX_UPLOAD_BYTES) {
         throw new DomainError('TOO_LARGE', 413, `${filename} exceeds 25 MB`);
       }
       size = imageSize(bytes, type);
+      contentType = type;
     } else {
       throw new DomainError(
         'UNSUPPORTED_TYPE',
@@ -669,30 +688,19 @@ export async function runSocialApiV1MediaUpload(
     const sha256 = sha256Hex(bytes);
     const storageKey = fileKey(auth.orgId, sha256);
 
-    await admitStorageQuota(bytes.byteLength, sha256);
-    const admit = await runtime.orgless(async (db) => {
-      const { rows } = await sql<{ out: RawSqlActionResult }>`
-        SELECT ludy_social.api_key_media_admit(
-          ${auth.keySha256}::text,
-          ${bytes.byteLength}::bigint,
-          ${sha256}::text,
-          ${options.uploadLimitBytes}::bigint
-        ) AS out
-      `.execute(db);
-      return rows[0]?.out;
-    });
+    const admit = await callMediaAdmit(bytes.byteLength, sha256);
     if (!admit || admit.status === 'unauthorized') return { status: 'unauthorized' };
     if (admit.status === 'not_found') return { status: 'not_found' };
     if (admit.status === 'forbidden') return { status: 'forbidden', requiredScope: 'social:media' };
     if (admit.status === 'error') throwActionError(admit);
 
-    const generation = await putFile(store, storageKey, bytes, type, sha256);
+    const generation = await putFile(store, storageKey, bytes, contentType, sha256);
     const recorded = await runtime.orgless(async (db) => {
       const { rows } = await sql<{ out: RawSqlActionResult }>`
         SELECT ludy_social.api_key_media_record(
           ${auth.keySha256}::text,
-          ${safeFilename(filename, type)}::text,
-          ${type}::text,
+          ${safeFilename(filename, contentType)}::text,
+          ${contentType}::text,
           ${bytes.byteLength}::bigint,
           ${sha256}::text,
           ${storageKey}::text,
@@ -812,6 +820,9 @@ export async function runSocialApiV1PostCreate(
 
   if (input.perProviderSettings) {
     for (const [providerKey, settingsValue] of Object.entries(input.perProviderSettings)) {
+      if (!isProvider(providerKey)) {
+        throw new DomainError('VALIDATION', 422, `Unknown provider in perProviderSettings: ${providerKey}`);
+      }
       if (!isPlainObject(settingsValue)) {
         throw new DomainError('VALIDATION', 422, `perProviderSettings.${providerKey} must be a JSON object`);
       }
@@ -872,6 +883,19 @@ export async function runSocialApiV1PostCreate(
 
   if (channels.length === 0) {
     throw new DomainError('CHANNEL_NOT_FOUND', 404, 'No active target channels found');
+  }
+
+  if (input.perProviderSettings) {
+    const targetProviders = new Set(channels.map((ch) => ch.provider));
+    for (const providerKey of Object.keys(input.perProviderSettings)) {
+      if (!targetProviders.has(providerKey)) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          `perProviderSettings.${providerKey} does not match any resolved target channel`,
+        );
+      }
+    }
   }
 
   if (coverFile) {

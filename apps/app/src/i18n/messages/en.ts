@@ -67319,6 +67319,11 @@ export const en = {
       },
     },
     social: {
+      api_key: {
+        create: 'Create a scoped Social integration API key',
+        list: 'List workspace Social integration API keys',
+        revoke: 'Revoke a workspace Social integration API key',
+      },
       wake: {
         facts: 'Read the failed posts and low queues that call an AI coworker in',
         occasions: 'Read which big selling occasions are switched off before waking an AI coworker',

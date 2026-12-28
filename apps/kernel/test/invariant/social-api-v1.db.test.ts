@@ -645,7 +645,7 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     // Turning Social app off via kernel.org.set_app -> opaque 404 without bumping last_used_at.
     await runtime.execute(
       'kernel.org.set_app',
-      { app: 'social', enabled: false },
+      { module: 'social', enabled: false },
       { actor: asMfa(owner), orgId: orgA.orgId },
     );
     try {
@@ -660,7 +660,7 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     } finally {
       await runtime.execute(
         'kernel.org.set_app',
-        { app: 'social', enabled: true },
+        { module: 'social', enabled: true },
         { actor: asMfa(owner), orgId: orgA.orgId },
       );
     }
@@ -1037,7 +1037,7 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     const crossOrgGet = await apiGet(`/api/v1/social/posts/${created.postId}`, `Bearer ${orgBSecret}`);
     expect(crossOrgGet.status).toBe(404);
 
-    // Cross-org target channel or media in POST /posts is refused with 404.
+    // Cross-org target channel, media, or cover in POST /posts is refused with 404.
     const crossOrgPost = await apiPostJson(
       '/api/v1/social/posts',
       { connectionIds: [ch.yt], body: 'Org B targeting Org A channel', publishMode: 'draft' },
@@ -1046,10 +1046,67 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     );
     expect(crossOrgPost.status).toBe(404);
 
-    // Restricted key gets 404 on a post whose variants are all outside allowed_channel_set_ids.
+    const crossOrgMediaPost = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.orgBChan], body: 'Org B targeting Org A media', mediaFileIds: [video.fileId], publishMode: 'draft' },
+      `Bearer ${orgBSecret}`,
+      { 'idempotency-key': 'cross-org-media-1' },
+    );
+    expect(crossOrgMediaPost.status).toBe(404);
+    expect(await crossOrgMediaPost.json()).toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+
+    const crossOrgCoverPost = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.orgBChan], body: 'Org B targeting Org A cover', coverFileId: cover.fileId, publishMode: 'draft' },
+      `Bearer ${orgBSecret}`,
+      { 'idempotency-key': 'cross-org-cover-1' },
+    );
+    expect(crossOrgCoverPost.status).toBe(404);
+    expect(await crossOrgCoverPost.json()).toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+
+    // Unknown or non-target perProviderSettings keys are refused with 422 VALIDATION instead of being silently ignored.
+    const badProviderKey = await apiPostJson(
+      '/api/v1/social/posts',
+      {
+        connectionIds: [ch.fb],
+        body: 'Wrong provider settings key',
+        publishMode: 'draft',
+        perProviderSettings: { facebook: { postType: 'reel' } },
+      },
+      `Bearer ${fullSecret}`,
+      { 'idempotency-key': 'bad-provider-key-1' },
+    );
+    expect(badProviderKey.status).toBe(422);
+
+    const unmatchedProviderKey = await apiPostJson(
+      '/api/v1/social/posts',
+      {
+        connectionIds: [ch.fb],
+        body: 'Provider settings not matching target channel',
+        publishMode: 'draft',
+        perProviderSettings: { youtube: { visibility: 'unlisted' } },
+      },
+      `Bearer ${fullSecret}`,
+      { 'idempotency-key': 'unmatched-provider-key-1' },
+    );
+    expect(unmatchedProviderKey.status).toBe(422);
+
+    // Restricted key gets 404 on a post whose variants are all outside allowed_channel_set_ids,
+    // and 404 MEDIA_NOT_FOUND when referencing media attached only to an out-of-scope variant.
+    const hiddenImgBytes = makePng(200, 200, 77);
+    const hiddenImgForm = new FormData();
+    hiddenImgForm.set('file', new File([hiddenImgBytes], 'outside-only.png', { type: 'image/png' }));
+    const hiddenImgRes = await app.request('/api/v1/social/media', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fullSecret}`, 'x-forwarded-for': '198.51.100.50' },
+      body: hiddenImgForm,
+    });
+    expect(hiddenImgRes.status).toBe(201);
+    const hiddenImg = (await hiddenImgRes.json()) as { fileId: string };
+
     const outsideDraft = await apiPostJson(
       '/api/v1/social/posts',
-      { connectionIds: [ch.fourEyes], body: 'Outside restricted set', publishMode: 'draft' },
+      { connectionIds: [ch.fourEyes], body: 'Outside restricted set', mediaFileIds: [hiddenImg.fileId], publishMode: 'draft' },
       `Bearer ${fullSecret}`,
       { 'idempotency-key': 'outside-restricted-post' },
     );
@@ -1057,6 +1114,15 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     const outsidePostId = ((await outsideDraft.json()) as { postId: string }).postId;
     const restrictedReadOutside = await apiGet(`/api/v1/social/posts/${outsidePostId}`, `Bearer ${restrictedSecret}`);
     expect(restrictedReadOutside.status).toBe(404);
+
+    const restrictedHiddenMedia = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.fb], body: 'Trying to reuse out-of-scope media', mediaFileIds: [hiddenImg.fileId], publishMode: 'draft' },
+      `Bearer ${restrictedSecret}`,
+      { 'idempotency-key': 'restricted-hidden-media-1' },
+    );
+    expect(restrictedHiddenMedia.status).toBe(404);
+    expect(await restrictedHiddenMedia.json()).toMatchObject({ code: 'MEDIA_NOT_FOUND' });
 
     // 8. Invalid IANA timeZone -> 422; mandatory review checklist blocks direct publish (403) while allowing drafts;
     //    scheduled future post works with social:publish and idempotently replays even after scheduledAt passes.
@@ -1067,6 +1133,72 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       { 'idempotency-key': 'bad-tz-1' },
     );
     expect(badTzRes.status).toBe(422);
+
+    // Block-level banned words inside perProviderSettings.<provider>.linkCard.title or .description are refused (422 BANNED_WORDS) on immediate and schedule.
+    const bskyConnId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'bluesky', 'did:plc:socialapiv1', 'Bluesky Test', $3)`,
+        [orgA.orgId, bskyConnId, owner.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_social.banned_word (org_id, phrase, normalized, level, created_by)
+         VALUES ($1, 'forbiddenphrase', 'forbiddenphrase', 'block', $2)`,
+        [orgA.orgId, owner.userId],
+      );
+    });
+    try {
+      const linkCardTitleBlocked = await apiPostJson(
+        '/api/v1/social/posts',
+        {
+          connectionIds: [bskyConnId],
+          body: 'Clean body text',
+          linkUrl: 'https://example.com/article',
+          publishMode: 'immediate',
+          perProviderSettings: {
+            bluesky: {
+              linkCard: {
+                title: 'Contains forbiddenphrase in card title',
+                description: 'Clean description',
+              },
+            },
+          },
+        },
+        `Bearer ${fullSecret}`,
+        { 'idempotency-key': 'banned-linkcard-title' },
+      );
+      expect(linkCardTitleBlocked.status).toBe(422);
+      expect(await linkCardTitleBlocked.json()).toMatchObject({ code: 'BANNED_WORDS' });
+
+      const linkCardDescBlocked = await apiPostJson(
+        '/api/v1/social/posts',
+        {
+          connectionIds: [bskyConnId],
+          body: 'Clean body text',
+          linkUrl: 'https://example.com/article',
+          publishMode: 'schedule',
+          scheduledAt: new Date(Date.now() + 3_600_000).toISOString(),
+          perProviderSettings: {
+            bluesky: {
+              linkCard: {
+                title: 'Clean title',
+                description: 'Contains forbiddenphrase in card description',
+              },
+            },
+          },
+        },
+        `Bearer ${fullSecret}`,
+        { 'idempotency-key': 'banned-linkcard-desc' },
+      );
+      expect(linkCardDescBlocked.status).toBe(422);
+      expect(await linkCardDescBlocked.json()).toMatchObject({ code: 'BANNED_WORDS' });
+    } finally {
+      await admin(async (c) => {
+        await c.query(`DELETE FROM ludy_social.banned_word WHERE org_id = $1 AND normalized = 'forbiddenphrase'`, [orgA.orgId]);
+        await c.query(`DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = $2`, [orgA.orgId, bskyConnId]);
+      });
+    }
 
     // Channel with a mandatory review checklist item blocks direct schedule/immediate (403 SOCIAL_APPROVAL_POLICY_BLOCKED), while drafts succeed.
     await admin((c) =>

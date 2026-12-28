@@ -592,6 +592,14 @@ DECLARE
   v_existing record;
   v_used numeric := 0;
   v_wait integer := NULL;
+  v_hard_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_hard', true)), '');
+  v_soft_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_soft', true)), '');
+  v_hard_bytes bigint := NULL;
+  v_soft_bytes bigint := NULL;
+  v_current_storage bigint := 0;
+  v_projected_storage bigint := 0;
+  v_period text;
+  v_event_id uuid;
 BEGIN
   IF p_key_sha256 IS NULL OR p_key_sha256 !~ '^[0-9a-f]{64}$' THEN
     RETURN pg_catalog.jsonb_build_object('status', 'unauthorized');
@@ -667,6 +675,39 @@ BEGIN
     END IF;
   END IF;
 
+  IF v_hard_raw IS NOT NULL AND v_hard_raw ~ '^[0-9]+$' THEN
+    v_hard_bytes := v_hard_raw::bigint;
+  END IF;
+  IF v_soft_raw IS NOT NULL AND v_soft_raw ~ '^[0-9]+$' THEN
+    v_soft_bytes := v_soft_raw::bigint;
+  END IF;
+
+  IF v_hard_bytes IS NOT NULL OR v_soft_bytes IS NOT NULL THEN
+    SELECT (
+      COALESCE((SELECT pg_catalog.sum(f.size_bytes) FROM ludy_kernel.file f WHERE f.org_id = v_ak.org_id AND f.original_deleted_at IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(ca.size_bytes) FROM ludy_kernel.conversation_attachment ca WHERE ca.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(mc.size_bytes) FROM ludy_kernel.member_coworker_attachment mc WHERE mc.org_id = v_ak.org_id AND mc.deleted_at IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(r.size_bytes) FROM ludy_kernel.org_storage_reservation r WHERE r.org_id = v_ak.org_id AND r.expires_at > v_now), 0)
+    )::bigint
+    INTO v_current_storage;
+    v_projected_storage := v_current_storage + p_size_bytes;
+
+    IF v_hard_bytes IS NOT NULL AND (v_current_storage >= v_hard_bytes OR v_projected_storage > v_hard_bytes) THEN
+      RETURN pg_catalog.jsonb_build_object(
+        'status', 'error',
+        'code', 'QUOTA_EXCEEDED',
+        'httpStatus', 403,
+        'message', 'Workspace storage quota exceeded',
+        'details', pg_catalog.jsonb_build_object(
+          'resource', 'storage_bytes',
+          'limit', v_hard_bytes,
+          'current', v_current_storage,
+          'requested', p_size_bytes
+        )
+      );
+    END IF;
+  END IF;
+
   WITH w AS (
     SELECT created_at, amount,
            pg_catalog.sum(amount) OVER (ORDER BY created_at, id) AS prefix,
@@ -706,6 +747,43 @@ BEGIN
 
   INSERT INTO ludy_kernel.org_usage (org_id, metric, amount)
   VALUES (v_ak.org_id, 'upload_bytes', p_size_bytes::numeric);
+
+  IF v_hard_bytes IS NOT NULL OR v_soft_bytes IS NOT NULL THEN
+    DELETE FROM ludy_kernel.org_storage_reservation
+    WHERE org_id = v_ak.org_id AND expires_at <= v_now;
+
+    INSERT INTO ludy_kernel.org_storage_reservation (org_id, size_bytes, sha256, expires_at)
+    VALUES (v_ak.org_id, p_size_bytes, p_sha256, v_now + interval '15 minutes');
+
+    IF v_soft_bytes IS NOT NULL
+       AND ((v_current_storage < v_soft_bytes AND v_projected_storage >= v_soft_bytes) OR (v_soft_bytes = 0 AND v_current_storage = 0)) THEN
+      v_period := pg_catalog.to_char(v_now AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM');
+      IF NOT EXISTS (
+        SELECT 1
+        FROM ludy_kernel.notification n
+        WHERE n.org_id = v_ak.org_id
+          AND n.kind = 'kernel.quota_warning'
+          AND n.dedupe_key = 'quota_warning:storage_bytes:' || v_period
+      ) THEN
+        INSERT INTO ludy_kernel.outbox_event (org_id, type, payload, actor_type)
+        VALUES (
+          v_ak.org_id,
+          'kernel.quota.soft_reached',
+          pg_catalog.jsonb_build_object(
+            'resource', 'storage_bytes',
+            'period', v_period,
+            'limit', v_soft_bytes::text,
+            'current', v_projected_storage::text
+          ),
+          'system'
+        )
+        RETURNING id INTO v_event_id;
+        INSERT INTO ludy_kernel.outbox_pending (org_id, event_id)
+        VALUES (v_ak.org_id, v_event_id);
+        PERFORM pg_catalog.pg_notify('ludy_outbox', '');
+      END IF;
+    END IF;
+  END IF;
 
   RETURN pg_catalog.jsonb_build_object('status', 'ok', 'counted', true);
 END $$;

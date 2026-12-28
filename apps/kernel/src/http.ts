@@ -879,7 +879,46 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
+import type {
+  CoworkerBillingEntitlementItem,
+  CoworkerBillingSnapshotPort,
+  CoworkerBillingSnapshotResult,
+  ResourceQuotasSnapshot,
+} from '@ludy/kernel';
+
+type HttpBillingSnapshotPort = (
+  orgId: string,
+) => Promise<
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+>;
+
+function toCoworkerBillingSnapshotPort(port: HttpBillingSnapshotPort | undefined): CoworkerBillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<CoworkerBillingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.coworkers) return { kind: 'unavailable' };
+    return res.kind === 'fresh'
+      ? { kind: 'fresh', snapshot: { coworkers: res.snapshot.coworkers } }
+      : { kind: 'stale', snapshot: { coworkers: res.snapshot.coworkers } };
+  };
+}
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1055,8 +1094,8 @@ export interface HttpDeps {
     limit?: RateLimiter | undefined;
     now?: (() => number) | undefined;
   };
-  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
-  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  // Server-side billing snapshot reader for Cloud paid coworker gating (#12738 Slice 1D) and resource quotas (#13453).
+  billingSnapshot?: HttpBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -6131,7 +6170,7 @@ export function createHttpApp(deps: HttpDeps) {
   const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
 
   // Scoped external Social REST API (/api/v1/social/*, #13453):
-  // Mirrors /api/v1/sign/* (#4441): Bearer ludy_sk_... key hashed via SHA-256 against ludy_social.api_key_*,
+  // Mirrors /api/v1/sign/* (#4441): Bearer ludy_sk_... key hashed via SHA-256 against the social API key SQL helpers,
   // org_app_on('social') + billing entitlement opaque 404, scope separation (social:read / social:media /
   // social:draft / social:publish), optional allowed_channel_set_ids scoping, strict 403 refusal on
   // four-eyes/client-approval channels for direct schedule/immediate, per-IP + per-key rate limits,
@@ -11801,7 +11840,7 @@ export function createHttpApp(deps: HttpDeps) {
     runtime,
     externalAgentChat,
     agentProvisioning,
-    billingSnapshot: deps.billingSnapshot,
+    billingSnapshot: toCoworkerBillingSnapshotPort(deps.billingSnapshot),
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     store,

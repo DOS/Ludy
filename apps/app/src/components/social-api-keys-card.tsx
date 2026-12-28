@@ -280,7 +280,7 @@ export function SocialApiKeysCard({ canManage }: { canManage: boolean }) {
                               />
                               <span className="min-w-0 flex-1 truncate text-sm font-medium">{set.name}</span>
                               <span className="shrink-0 text-xs text-muted-foreground">
-                                {t('channelSetCount', { count: set.connectionIds.length })}
+                                {t('channelSetCount', { count: f.number(set.connectionIds.length) })}
                               </span>
                             </label>
                           );
