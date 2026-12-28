@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Product-flow DB tests for Ludy Flows Slice 2 (#13534, Refs #13365):
+//   - Template #6 (inbound_triage) preserves already-assigned conversation owner
+//   - Overdue sweep pagination excludes already-reminded customers before LIMIT (> 25) and keys by oldest invoice ID
+//   - Conversation reply proposal preserves the message seq read by AI even if a newer customer message arrives
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import {
+  createOrg,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+  type FlowDispatchResult,
+} from '@ludy/kernel';
+import type { FlowView } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { signCommands, signQueries } from '@ludy/mod-sign';
+import { systemMeter } from '../src/ai-meter.ts';
+import { runAutomationFlowAiJob } from '../src/automation-flows-ai-worker.ts';
+import { runAutomationFlowJob } from '../src/automation-flows-worker.ts';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Ludy Flows Slice 2 product flows (#13534)', () => {
+  const dbName = `ludy_test_flows_s2_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let app: Runtime;
+  let worker: Runtime;
+  let owner = '';
+  let secondAdmin = '';
+  let orgId = '';
+  let defaultEntityId = '';
+  let partyId = '';
+  let channelConnId = '';
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, {
+      ludy_app: 'test-app-pw',
+      ludy_worker: 'test-worker-pw',
+    });
+
+    const login = (user: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = user;
+      url.password = password;
+      return url.toString();
+    };
+
+    const buildRuntime = (url: string) => {
+      const pool = createPool({ connectionString: url, max: 4 });
+      pools.push(pool);
+      const db = createDb(pool);
+      const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [
+          ...kernelCommands,
+          ...crmCommands,
+          ...financeCommands,
+          ...messengerCommands,
+          ...projectsCommands,
+          ...signCommands,
+        ],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...crmQueries,
+          ...financeQueries,
+          ...messengerQueries,
+          ...projectsQueries,
+          ...signQueries,
+        ],
+      });
+      return { rt, db };
+    };
+
+    const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
+    const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
+    app = appBuilt.rt;
+    worker = workerBuilt.rt;
+
+    owner = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-s2-test',
+      subject: randomUUID(),
+      email: 'owner@flows-s2.test',
+      name: 'Owner',
+    });
+    secondAdmin = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-s2-test',
+      subject: randomUUID(),
+      email: 'admin2@flows-s2.test',
+      name: 'Admin Two',
+    });
+
+    ({ orgId } = await createOrg(app, asUser(owner), 'Flows Slice 2 Org'));
+
+    await admin(async (c) => {
+      defaultEntityId = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [orgId],
+        )
+      ).rows[0]!.id;
+
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, secondAdmin],
+      );
+
+      partyId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, email)
+           VALUES ($1, 'organization', 'Cong ty TNHH Minh Phat', 'billing@minhphat.example.test')
+           RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+
+      channelConnId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.channel_connection (
+             org_id, provider, external_account_id, display_name, status, connected_by
+           ) VALUES ($1, 'zalo_oa', 'oa-s2-1', 'Main OA', 'active', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  }, 60_000);
+
+  it('Template #6 (inbound_triage) preserves an already-assigned conversation owner', async () => {
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'inbound_message_triage_reply',
+        name: 'Inbound triage preserve assignee',
+        overrides: { assigneeUserId: owner },
+        enable: true,
+      },
+      { orgId, actor: asUser(owner) },
+    );
+
+    const assignedConvId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (
+           org_id, id, channel_connection_id, kind, external_thread_id, party_id,
+           assignee_user_id, last_seq, last_inbound_at, reply_window_until
+         ) VALUES (
+           $1, $2, $3, 'direct', 'thread-assigned-keep', $4,
+           $5, 2, pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+         )`,
+        [orgId, assignedConvId, channelConnId, partyId, secondAdmin],
+      );
+    });
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: installed.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: assignedConvId, provider: 'zalo_oa', text: 'Toi can ho tro' },
+        deferAiSteps: false,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+
+    await admin(async (c) => {
+      const conv = (
+        await c.query<{ assignee_user_id: string | null }>(
+          `SELECT assignee_user_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`,
+          [orgId, assignedConvId],
+        )
+      ).rows[0]!;
+      expect(conv.assignee_user_id).toBe(secondAdmin);
+    });
+  });
+
+  it('preserves source message seq on conversation reply proposal when a newer customer message arrives during AI drafting', async () => {
+    const replyFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Inbound AI draft -> reply preserves lastSeenSeq',
+        triggerType: 'event',
+        triggerEvent: 'kernel.conversation.inbound_recorded',
+        steps: [
+          {
+            id: 'ai_draft',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              purpose: 'inbound_reply',
+              fallbackBody: 'Chao anh/chi, ben em da tiep nhan yeu cau a.',
+            },
+          },
+          {
+            id: 'propose_reply',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: {
+              conversationId: '{{trigger.conversation.id}}',
+              body: '{{steps.ai_draft.body}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: replyFlow.id }, { orgId, actor: asUser(owner) });
+
+    const convId = randomUUID();
+    const msg1Id = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (
+           org_id, id, channel_connection_id, kind, external_thread_id, party_id,
+           last_seq, last_inbound_at, reply_window_until
+         ) VALUES (
+           $1, $2, $3, 'direct', 'thread-seq-check', $4,
+           1, pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+         )`,
+        [orgId, convId, channelConnId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (
+           org_id, id, conversation_id, seq, direction, sender_kind, body, occurred_at
+         ) VALUES (
+           $1, $2, $3, 1, 'inbound', 'customer', 'Toi muon hoi gia goi dich vu', pg_catalog.now()
+         )`,
+        [orgId, msg1Id, convId],
+      );
+    });
+
+    const eventId = randomUUID();
+    const parked = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: replyFlow.id,
+        triggerEventId: eventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msg1Id },
+      },
+    );
+    expect(parked.status).toBe('waiting_ai');
+
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: worker,
+        flowAiRunner: null,
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId,
+        flowId: replyFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: eventId,
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: convId, messageId: msg1Id },
+      },
+    );
+    expect(aiRes.resume).toBe(true);
+
+    // Simulate customer sending a second message (seq = 2) before the proposal step runs.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation_message (
+           org_id, id, conversation_id, seq, direction, sender_kind, body, occurred_at
+         ) VALUES (
+           $1, $2, $3, 2, 'inbound', 'customer', 'Khoan da, toi doi y roi', pg_catalog.now()
+         )`,
+        [orgId, randomUUID(), convId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.conversation SET last_seq = 2 WHERE org_id = $1 AND id = $2`,
+        [orgId, convId],
+      );
+    });
+
+    const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
+    expect(resumed.status).toBe('waiting_approval');
+    expect(resumed.proposalsEnqueued).toHaveLength(1);
+
+    await admin(async (c) => {
+      const prop = (
+        await c.query<{ payload: { lastSeenSeq?: number } }>(
+          `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+          [orgId, resumed.proposalsEnqueued[0]],
+        )
+      ).rows[0]!;
+      expect(prop.payload.lastSeenSeq).toBe(1);
+    });
+  });
+
+  it('overdue sweep excludes already-reminded customers before LIMIT (> 25 reminded) and keys by oldest invoice ID', async () => {
+    const overdueFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Overdue sweep pagination & invoice key',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.invoice.overdue',
+        triggerConfig: { minOverdueDays: 7 },
+        steps: [
+          {
+            id: 'notify_overdue',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Follow up {{trigger.invoice.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: overdueFlow.id }, { orgId, actor: asUser(owner) });
+
+    // Seed 26 higher-balance overdue customers whose runs already exist, plus 1 smaller-balance fresh customer (#27).
+    const remindedParties: Array<{ partyId: string; invoiceId: string }> = [];
+    const freshPartyId = randomUUID();
+    const freshInvoiceId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        for (let i = 0; i < 27; i += 1) {
+          const isFresh = i === 26;
+          const pid = isFresh ? freshPartyId : randomUUID();
+          const entryId = randomUUID();
+          const invId = isFresh ? freshInvoiceId : randomUUID();
+          const amount = isFresh ? '100000' : String(5000000 - i * 10000);
+          await c.query(
+            `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+             VALUES ($1, $2, 'organization', $3, $4)`,
+            [orgId, pid, `Overdue Customer ${i + 1}`, `overdue${i + 1}@example.test`],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document (
+               org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+               subtotal, vat_amount, total, direction, legal_entity_id
+             )
+             VALUES ($1, $2, $3, 'C25TAA', $4, '2025-02-01', 'VND', $5, 0, $5, 'sale', $6)`,
+            [orgId, invId, pid, `INV-REM-${i + 1}`, amount, defaultEntityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, '2025-02-01', $3, 'finance.purchase_document', $4, $5)`,
+            [orgId, entryId, `Overdue AR ${i + 1}`, invId, defaultEntityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '131', $3, '0', $4, $5),
+                    ($1, $2, 2, '511', '0', $3, NULL, $5)`,
+            [orgId, entryId, amount, pid, defaultEntityId],
+          );
+          if (!isFresh) {
+            remindedParties.push({ partyId: pid, invoiceId: invId });
+            const compact = (id: string) => id.replace(/-/g, '').toLowerCase();
+            const key = `sched:${overdueFlow.id}:od:${compact(pid)}:${compact(defaultEntityId)}:${compact(invId)}:d30`;
+            const triggerEvId = randomUUID();
+            await c.query(
+              `INSERT INTO ludy_kernel.automation_flow_run (
+                 org_id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+                 idempotency_key, causation_root_event_id, acting_user_id, status, finished_at
+               ) VALUES (
+                 $1, $2, 1, $3, 'finance.invoice.overdue', $4, $3, $5, 'succeeded', pg_catalog.now()
+               )`,
+              [orgId, overdueFlow.id, triggerEvId, key, owner],
+            );
+          }
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Despite 26 already-reminded customers ranked above #27, schedule_candidates must return fresh #27.
+    const batch = await worker.execute<{
+      candidates: Array<{
+        idempotencyKey: string;
+        rawPayload: { partyId?: string; invoiceId?: string };
+      }>;
+    }>(
+      'kernel.flow.schedule_candidates',
+      { flowId: overdueFlow.id, limit: 5 },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    const freshHit = batch.candidates.find((c) => c.rawPayload.partyId === freshPartyId);
+    expect(freshHit).toBeDefined();
+    expect(freshHit!.rawPayload.invoiceId).toBe(freshInvoiceId);
+    const compact = (id: string) => id.replace(/-/g, '').toLowerCase();
+    expect(freshHit!.idempotencyKey).toBe(
+      `sched:${overdueFlow.id}:od:${compact(freshPartyId)}:${compact(defaultEntityId)}:${compact(freshInvoiceId)}:d30`,
+    );
+    expect(freshHit!.idempotencyKey.length).toBeLessThanOrEqual(160);
+    for (const reminded of remindedParties) {
+      expect(batch.candidates.some((c) => c.rawPayload.partyId === reminded.partyId)).toBe(false);
+    }
+  });
+});

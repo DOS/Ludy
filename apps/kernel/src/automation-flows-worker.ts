@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Zero-egress worker handlers for Ludy Flows deterministic runs, bounded scheduled sweeps,
 // and 90-day retention sweeps (#13408, #13534, Refs #13365, docs/plan/ludy-flows.md §§2.6, 5.2, 6, 9).
-import { sql, type Kysely } from 'kysely';
-import type { Database } from '@ludy/db';
+import { sql } from 'kysely';
+import type { Db } from '@ludy/db';
 import { FLOW_LIMITS, type FlowTriggerEvent } from '@ludy/kernel-contract';
 import type { FlowDispatchResult, FlowScheduleCandidatesResult } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
@@ -57,7 +57,7 @@ export interface AutomationFlowScheduleSweepResult {
 
 export async function sweepAutomationFlowSchedules(
   deps: {
-    readonly workerDb: Kysely<Database>;
+    readonly workerDb: Db;
     readonly runtime: Runtime;
     readonly enqueueRun: (job: AutomationFlowRunJob) => Promise<void>;
   },
@@ -205,7 +205,7 @@ export interface AutomationFlowRetentionSweepResult {
 }
 
 export async function sweepAutomationFlowRetention(
-  deps: { readonly workerDb: Kysely<Database> },
+  deps: { readonly workerDb: Db },
   options: {
     readonly olderThanDays?: number;
     readonly batchSize?: number;

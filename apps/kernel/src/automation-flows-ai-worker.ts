@@ -188,6 +188,13 @@ export async function runAutomationFlowAiJob(
     }
   }
 
+  const outputSummaryWithSeq =
+    outcome.status === 'succeeded' &&
+    typeof preflight.sourceMessageSeq === 'number' &&
+    preflight.sourceMessageSeq > 0
+      ? { ...outcome.outputSummary, sourceMessageSeq: preflight.sourceMessageSeq }
+      : outcome.outputSummary;
+
   const recorded = await deps.runtime.execute<FlowRecordAiStepResult>(
     'kernel.flow.record_ai_step',
     {
@@ -197,7 +204,7 @@ export async function runAutomationFlowAiJob(
       status: outcome.status,
       taintedOutput: outcome.taintedOutput,
       aiStepId: recordedAiStepId,
-      outputSummary: outcome.outputSummary,
+      outputSummary: outputSummaryWithSeq,
       tokensIn: outcome.tokensIn,
       tokensOut: outcome.tokensOut,
       errorCode: outcome.errorCode,

@@ -564,6 +564,7 @@ async function resolveProposalLegalEntity(
 const zFlowConversationReplyPayload = z.strictObject({
   conversationId: zId,
   body: z.string().trim().min(1).max(4000),
+  lastSeenSeq: z.number().int().positive().optional(),
   savedReplyId: zId.optional(),
   citedItemIds: z.array(zId).min(1).max(20).optional(),
 });
@@ -633,7 +634,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       payload: {
         conversationId: conv.id.toLowerCase(),
         body: parsed.data.body,
-        lastSeenSeq: conv.last_seq,
+        lastSeenSeq: parsed.data.lastSeenSeq ?? conv.last_seq,
         ...(parsed.data.savedReplyId ? { savedReplyId: parsed.data.savedReplyId.toLowerCase() } : {}),
         ...(parsed.data.citedItemIds
           ? { citedItemIds: parsed.data.citedItemIds.map((id) => id.toLowerCase()) }
@@ -2292,6 +2293,7 @@ async function hydrateTriggerSnapshot(
             .executeTakeFirst()
         : undefined;
       let isFirstMessage = conv.last_seq <= 1;
+      let messageSeq: number | null = null;
       if (ref.ids.messageId) {
         const msg = await trx
           .selectFrom('ludy_kernel.conversation_message')
@@ -2302,6 +2304,7 @@ async function hydrateTriggerSnapshot(
           .executeTakeFirst();
         if (msg) {
           isFirstMessage = msg.seq <= 1;
+          messageSeq = msg.seq;
         }
       }
       values['conversation.id'] = conv.id;
@@ -2309,6 +2312,9 @@ async function hydrateTriggerSnapshot(
       values['conversation.provider'] = channel?.provider ?? ref.scalars.provider ?? null;
       values['conversation.isUnassigned'] = conv.assignee_user_id === null;
       values['conversation.isFirstMessage'] = isFirstMessage;
+      if (messageSeq !== null) {
+        values['conversation.messageSeq'] = messageSeq;
+      }
       if (party) {
         values['party.id'] = party.id;
         values['party.kind'] = party.kind;
@@ -3927,6 +3933,28 @@ export const flowDispatch = defineCommand({
       if (mustPropose) {
         const rawProposalPayload = asRecord(step.config.payload ?? step.config);
         const resolved = resolveStepPayloadTemplates(rawProposalPayload, snapshot, taintedStepIds);
+        const proposalPayload: Record<string, unknown> = { ...resolved.payload };
+        if (
+          step.actionType === 'kernel.conversation.reply_approved' &&
+          proposalPayload.lastSeenSeq === undefined
+        ) {
+          let capturedSeq: number | null = null;
+          for (const outMap of stepOutputs.values()) {
+            const candidate = outMap.get('sourceMessageSeq');
+            if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) {
+              capturedSeq = candidate;
+            }
+          }
+          if (capturedSeq === null) {
+            const triggerSeq = triggerMap.get('conversation.messageSeq');
+            if (typeof triggerSeq === 'number' && Number.isInteger(triggerSeq) && triggerSeq > 0) {
+              capturedSeq = triggerSeq;
+            }
+          }
+          if (capturedSeq !== null) {
+            proposalPayload.lastSeenSeq = capturedSeq;
+          }
+        }
         const rawTitle =
           typeof step.config.title === 'string'
             ? resolveStepString(step.config.title, snapshot, taintedStepIds, 200)
@@ -3946,7 +3974,7 @@ export const flowDispatch = defineCommand({
               ...(resolvedTriggerActorUserId ? { triggerActorUserId: resolvedTriggerActorUserId } : {}),
               command: step.actionType,
               ...(rawTitle ? { title: rawTitle.value } : {}),
-              payload: resolved.payload,
+              payload: proposalPayload,
               legalEntityId: entityFromConfig,
               tainted: stepTainted,
             },
@@ -4630,9 +4658,14 @@ export const flowRunsList = defineQuery({
     `.execute(ctx.trx);
     const scopeList = scopeRows[0]?.scope ?? [];
     const entityRestrictedReader = !scopeList.includes('*');
-    const orgWideRunIds = new Set<string>();
-    for (const r of runs) {
-      if (r.legal_entity_id === null) orgWideRunIds.add(r.id);
+    const allowedEntitySet = new Set(scopeList.map((s) => s.toLowerCase()));
+    const redactedRunIds = new Set<string>();
+    if (entityRestrictedReader) {
+      for (const r of runs) {
+        if (r.legal_entity_id === null || !allowedEntitySet.has(r.legal_entity_id.toLowerCase())) {
+          redactedRunIds.add(r.id);
+        }
+      }
     }
     const runIds = runs.map((r) => r.id);
     const stepRows = await ctx.trx
@@ -4645,7 +4678,7 @@ export const flowRunsList = defineQuery({
     const baseRedact = ctx.role !== 'owner' && ctx.role !== 'admin';
     const byRun = new Map<string, FlowStepRunView[]>();
     for (const s of stepRows) {
-      const redactForRun = baseRedact || (entityRestrictedReader && orgWideRunIds.has(s.run_id));
+      const redactForRun = baseRedact || redactedRunIds.has(s.run_id);
       const list = byRun.get(s.run_id) ?? [];
       list.push(mapStepRunRow(s, redactForRun));
       byRun.set(s.run_id, list);
@@ -5114,6 +5147,7 @@ export type FlowAiPreflightResult =
       readonly fallbackTainted: boolean;
       readonly effectiveModule: string;
       readonly resolvedAgentId: string | null;
+      readonly sourceMessageSeq: number | null;
       readonly request: FlowAiPreflightRequestPayload;
     };
 
@@ -5124,9 +5158,13 @@ async function collectTriggerAiContext(
   ref: NormalizedTriggerRef,
   hydratedValues: Readonly<Record<string, unknown>>,
   confidential: boolean,
-): Promise<{ sourceText: string; facts: Record<string, string | number | boolean | null> }> {
+): Promise<{
+  sourceText: string;
+  facts: Record<string, string | number | boolean | null>;
+  sourceMessageSeq: number | null;
+}> {
   if (confidential) {
-    return { sourceText: '', facts: {} };
+    return { sourceText: '', facts: {}, sourceMessageSeq: null };
   }
   const facts: Record<string, string | number | boolean | null> = {};
   for (const [k, v] of Object.entries(hydratedValues)) {
@@ -5136,28 +5174,31 @@ async function collectTriggerAiContext(
   }
 
   let sourceText = '';
+  let sourceMessageSeq: number | null = null;
   if (triggerEvent === 'kernel.conversation.inbound_recorded') {
     const msgId = ref.ids.messageId;
     const convId = ref.ids.conversationId ?? ref.recordId;
     if (msgId && convId) {
       const msg = await trx
         .selectFrom('ludy_kernel.conversation_message')
-        .select('body')
+        .select(['body', 'seq'])
         .where('org_id', '=', orgId)
         .where('conversation_id', '=', convId)
         .where('id', '=', msgId)
         .executeTakeFirst();
       if (msg?.body) sourceText = msg.body;
+      if (typeof msg?.seq === 'number') sourceMessageSeq = msg.seq;
     } else if (convId) {
       const msg = await trx
         .selectFrom('ludy_kernel.conversation_message')
-        .select('body')
+        .select(['body', 'seq'])
         .where('org_id', '=', orgId)
         .where('conversation_id', '=', convId)
         .orderBy('seq', 'desc')
         .limit(1)
         .executeTakeFirst();
       if (msg?.body) sourceText = msg.body;
+      if (typeof msg?.seq === 'number') sourceMessageSeq = msg.seq;
     }
   } else if (triggerEvent === 'crm.booking.scheduled' && typeof hydratedValues['party.id'] === 'string') {
     const party = await trx
@@ -5185,7 +5226,7 @@ async function collectTriggerAiContext(
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
   }
 
-  return { sourceText, facts };
+  return { sourceText, facts, sourceMessageSeq };
 }
 
 export const flowAiPreflight = defineCommand({
@@ -5473,6 +5514,7 @@ export const flowAiPreflight = defineCommand({
       fallbackTainted,
       effectiveModule: triggerModule,
       resolvedAgentId: primaryAgentId,
+      sourceMessageSeq: aiCtx.sourceMessageSeq,
       request,
     };
   },
