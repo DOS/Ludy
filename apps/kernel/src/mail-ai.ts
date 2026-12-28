@@ -152,6 +152,54 @@ async function lookupIdempotencyReplay(
   );
 }
 
+async function lookupSummaryIdempotencyReplay(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  threadId: string,
+  idempotencyKey: string,
+  requestFingerprint: string,
+): Promise<MailAiSummarizeThreadResult | null> {
+  const replay = await lookupIdempotencyReplay(
+    runtime,
+    orgId,
+    actor,
+    'mail.ai.summarize_thread',
+    idempotencyKey,
+    requestFingerprint,
+  );
+  if (!replay.hit) return null;
+  const parsed = zMailAiSummarizeThreadResult.parse(replay.result);
+  if (parsed.threadId !== threadId) {
+    throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+  }
+  return parsed;
+}
+
+async function lookupDraftReplyIdempotencyReplay(
+  runtime: Runtime,
+  orgId: string,
+  actor: UserActor,
+  threadId: string,
+  idempotencyKey: string,
+  requestFingerprint: string,
+): Promise<MailAiDraftReplyResult | null> {
+  const replay = await lookupIdempotencyReplay(
+    runtime,
+    orgId,
+    actor,
+    'mail.ai.draft_reply',
+    idempotencyKey,
+    requestFingerprint,
+  );
+  if (!replay.hit) return null;
+  const parsed = zMailAiDraftReplyResult.parse(replay.result);
+  if (parsed.draft.threadId !== threadId) {
+    throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+  }
+  return parsed;
+}
+
 /**
  * Interactive Vy thread summary (`mail.ai.summarize_thread`):
  * - Checks DB-backed idempotency replay before invoking the LLM so retries never double-spend AI budget.
@@ -181,16 +229,16 @@ export async function summarizeMailThreadInteractive(
 
   try {
     if (input.idempotencyKey && persist) {
-      const replay = await lookupIdempotencyReplay(
+      const replayed = await lookupSummaryIdempotencyReplay(
         deps.runtime,
         orgId,
         actor,
-        'mail.ai.summarize_thread',
+        input.threadId,
         input.idempotencyKey,
         requestFingerprint,
       );
-      if (replay.hit) {
-        return zMailAiSummarizeThreadResult.parse(replay.result);
+      if (replayed) {
+        return replayed;
       }
     }
 
@@ -298,16 +346,16 @@ export async function summarizeMailThreadInteractive(
           return await persistSummary(buildFallbackMailThreadSummary(agentInput), 'deterministic', 'fallback_paused');
         }
         if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
-          const replay = await lookupIdempotencyReplay(
+          const replayed = await lookupSummaryIdempotencyReplay(
             deps.runtime,
             orgId,
             actor,
-            'mail.ai.summarize_thread',
+            input.threadId,
             input.idempotencyKey,
             requestFingerprint,
           );
-          if (replay.hit) {
-            return zMailAiSummarizeThreadResult.parse(replay.result);
+          if (replayed) {
+            return replayed;
           }
         }
         throw error;
@@ -370,16 +418,16 @@ export async function draftMailReplyInteractive(
 
   try {
     if (input.idempotencyKey) {
-      const replay = await lookupIdempotencyReplay(
+      const replayed = await lookupDraftReplyIdempotencyReplay(
         deps.runtime,
         orgId,
         actor,
-        'mail.ai.draft_reply',
+        input.threadId,
         input.idempotencyKey,
         requestFingerprint,
       );
-      if (replay.hit) {
-        return zMailAiDraftReplyResult.parse(replay.result);
+      if (replayed) {
+        return replayed;
       }
     }
 
@@ -491,16 +539,16 @@ export async function draftMailReplyInteractive(
         return await persistDraft(buildFallbackMailReplyDraft(agentInput), 'deterministic', 'fallback_paused');
       }
       if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
-        const replay = await lookupIdempotencyReplay(
+        const replayed = await lookupDraftReplyIdempotencyReplay(
           deps.runtime,
           orgId,
           actor,
-          'mail.ai.draft_reply',
+          input.threadId,
           input.idempotencyKey,
           requestFingerprint,
         );
-        if (replay.hit) {
-          return zMailAiDraftReplyResult.parse(replay.result);
+        if (replayed) {
+          return replayed;
         }
       }
       throw error;
