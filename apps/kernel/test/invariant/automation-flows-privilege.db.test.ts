@@ -449,12 +449,29 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
 
     // 2. Confidential eSign HR contract created by otherUser (owner not in retained_reader_ids).
     const secretEnvelopeId = randomUUID();
+    const secretFileId = randomUUID();
+    const secretSha = randomUUID().replaceAll('-', '').repeat(2);
     await admin(async (c) => {
       await c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation
+         ) VALUES ($1, $2, $3, $4, 'hr-contract.pdf', 'application/pdf', '100', 'sign_document', $5)`,
+        [orgId, secretFileId, secretSha, `org/${orgId}/${secretSha}`, `content:${secretSha}`],
+      );
+      await c.query(
         `INSERT INTO ludy_sign.envelope (
-           org_id, id, title, source_kind, source_sha256, created_by, retained_org_visible, retained_reader_ids
-         ) VALUES ($1, $2, 'Confidential HR Contract', 'hr_contract', repeat('a', 64), $3, false, ARRAY[]::uuid[])`,
-        [orgId, secretEnvelopeId, otherUser],
+           org_id, id, title, status, source_kind, source_file_id, source_storage_key,
+           source_generation, source_sha256, created_by, retained_org_visible, retained_reader_ids
+         ) VALUES ($1, $2, 'Confidential HR Contract', 'draft', 'hr_contract', $3, $4, $5, $6, $7, false, ARRAY[]::uuid[])`,
+        [
+          orgId,
+          secretEnvelopeId,
+          secretFileId,
+          `org/${orgId}/${secretSha}`,
+          `content:${secretSha}`,
+          secretSha,
+          otherUser,
+        ],
       );
     });
 
@@ -514,9 +531,13 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_meetings.meeting (
-           org_id, id, recorder_user_id, visibility, title, consent_method,
-           consent_confirmed_by, audio_retention_date
-         ) VALUES ($1, $2, $3, 'attendees', 'Board Private', 'told_at_start', $3, '2027-01-31')`,
+           org_id, id, title, language, started_at, recorder_user_id, visibility, status,
+           consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version,
+           audio_retention_date, text_retention_date
+         ) VALUES (
+           $1, $2, 'Board Private', 'vi', now(), $3, 'attendees', 'ready',
+           'told_at_start', $3, now(), '1.0', current_date + 30, current_date + 365
+         )`,
         [orgId, privateMeetingId, otherUser],
       );
     });
@@ -556,8 +577,8 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     // Grant owner reader access -> SystemActor meeting snapshot helper now succeeds.
     await admin(async (c) => {
       await c.query(
-        'INSERT INTO ludy_meetings.meeting_reader (org_id, meeting_id, user_id) VALUES ($1, $2, $3)',
-        [orgId, privateMeetingId, owner],
+        'INSERT INTO ludy_meetings.meeting_reader (org_id, id, meeting_id, user_id) VALUES ($1, $2, $3, $4)',
+        [orgId, randomUUID(), privateMeetingId, owner],
       );
     });
     const meetingAllowed = await worker.execute<FlowDispatchResult>(

@@ -264,6 +264,8 @@ const NOT_SHOWN: Record<string, string> = {
   OAUTH_EXPIRED: 'rep mailbox worker token refresh',
   OAUTH_REFRESH_FAILED: 'rep mailbox worker token refresh',
   SANDBOX_ONLY: 'rep mailbox sandbox adapter',
+  // Ludy Flows Slice 1b (#13408): internal system-actor record readability and legal-entity scope refusal caught inside flow dispatch, never returned to the SPA.
+  RECORD_UNREADABLE: 'automation flows worker',
 };
 
 function sources(dir: string): string[] {

@@ -382,32 +382,32 @@ async function actorCanAccessConversation(
   requireWrite: boolean,
 ): Promise<boolean> {
   if (!actorCtx.activeMember || !actorCtx.accountActive) return false;
+  // Owners and admins bypass channel_access restrictions, matching ludy_kernel.conversation_access and mayAssign.
+  if (actorCtx.role === 'owner' || actorCtx.role === 'admin') return true;
   if (requireWrite && actorCtx.role === 'viewer') return false;
-  if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
-    if (
-      conversation.kind === 'direct' ||
-      conversation.kind === 'email' ||
-      conversation.kind === 'lead'
-    ) {
-      const needed = requireWrite
-        ? ['kernel.conversation.direct.read', 'kernel.conversation.direct.write']
-        : ['kernel.conversation.direct.read'];
-      const held = await trx
-        .selectFrom('ludy_kernel.role_assignment as a')
-        .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
-        .select('p.permission')
-        .where('a.org_id', '=', orgId)
-        .where('a.user_id', '=', actorCtx.userId)
-        .where('a.legal_entity_id', 'is', null)
-        .where('p.permission', 'in', needed)
-        .execute();
-      const perms = new Set(held.map((r) => r.permission));
-      for (const req of needed) {
-        if (!perms.has(req)) return false;
-      }
-    } else if (conversation.kind !== 'comment_thread') {
-      return false;
+  if (
+    conversation.kind === 'direct' ||
+    conversation.kind === 'email' ||
+    conversation.kind === 'lead'
+  ) {
+    const needed = requireWrite
+      ? ['kernel.conversation.direct.read', 'kernel.conversation.direct.write']
+      : ['kernel.conversation.direct.read'];
+    const held = await trx
+      .selectFrom('ludy_kernel.role_assignment as a')
+      .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
+      .select('p.permission')
+      .where('a.org_id', '=', orgId)
+      .where('a.user_id', '=', actorCtx.userId)
+      .where('a.legal_entity_id', 'is', null)
+      .where('p.permission', 'in', needed)
+      .execute();
+    const perms = new Set(held.map((r) => r.permission));
+    for (const req of needed) {
+      if (!perms.has(req)) return false;
     }
+  } else if (conversation.kind !== 'comment_thread') {
+    return false;
   }
   const channelRows = await trx
     .selectFrom('ludy_kernel.channel_access')
@@ -794,7 +794,7 @@ export const flowProposalRequest = defineCommand({
     );
     const flowAuthorRow = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow')
-      .select(['updated_by'])
+      .select(['created_by', 'updated_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.flowId)
       .executeTakeFirst();
@@ -824,6 +824,9 @@ export const flowProposalRequest = defineCommand({
     }
     const eligible = await eligibleApprovers(ctx.trx, ctx.orgId, input.command);
     let proposalAuthors = addAuthor([actorRef(ctx.actor)], { type: 'user', id: input.actingUserId });
+    if (flowAuthorRow.created_by) {
+      proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: flowAuthorRow.created_by });
+    }
     if (flowAuthorRow.updated_by) {
       proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: flowAuthorRow.updated_by });
     }
@@ -1691,7 +1694,8 @@ export const flowUpdate = defineCommand({
         max_risk: derived.maxRisk,
         legal_entity_id: legalEntityId,
         version: nextVersion,
-        updated_by: ctx.actor.userId,
+        // Preserve the last logic author across metadata-only edits so four-eyes attribution cannot be cleared by renaming.
+        updated_by: logicChanged ? ctx.actor.userId : current.updated_by,
         updated_at: ctx.now,
         ...(mustPauseForReenable
           ? {
@@ -2045,14 +2049,18 @@ export const flowDispatch = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Only the system actor may dispatch flows');
     }
 
-    const flow = await ctx.trx
+    const initialFlow = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow')
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.flowId)
       .executeTakeFirst();
 
-    if (!flow || flow.status !== 'enabled' || flow.trigger_event !== input.triggerEventType) {
+    if (
+      !initialFlow ||
+      initialFlow.status !== 'enabled' ||
+      initialFlow.trigger_event !== input.triggerEventType
+    ) {
       return {
         runId: null,
         status: 'skipped',
@@ -2063,13 +2071,12 @@ export const flowDispatch = defineCommand({
       };
     }
 
-    const actingUserId = flow.enabled_by;
-    if (!actingUserId) {
+    if (!initialFlow.enabled_by) {
       await ctx.trx
         .updateTable('ludy_kernel.automation_flow')
         .set({ status: 'paused', paused_reason: 'actor_permission_lost', updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', flow.id)
+        .where('id', '=', initialFlow.id)
         .execute();
       return {
         runId: null,
@@ -2080,6 +2087,9 @@ export const flowDispatch = defineCommand({
         proposalsEnqueued: [],
       };
     }
+
+    let flow = initialFlow;
+    let actingUserId: string = initialFlow.enabled_by;
 
     const idempotencyKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
     const leaseExpiresAt = new Date(ctx.now.getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000);
@@ -2266,6 +2276,41 @@ export const flowDispatch = defineCommand({
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('automation_flow_dispatch:' || ${ctx.orgId}::text))`.execute(
         ctx.trx,
       );
+
+      // Re-read the flow row after acquiring the org dispatch lock so concurrent
+      // auto-pauses (circuit breaker, actor_permission_lost) or admin edits are visible.
+      const freshFlow = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .executeTakeFirst();
+      if (
+        !freshFlow ||
+        freshFlow.status !== 'enabled' ||
+        freshFlow.trigger_event !== input.triggerEventType
+      ) {
+        return {
+          runId: null,
+          status: 'skipped',
+          reasonCode: 'FLOW_NOT_ENABLED',
+          deduplicated: false,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+      if (!freshFlow.enabled_by) {
+        return {
+          runId: null,
+          status: 'blocked',
+          reasonCode: 'ACTOR_REVOKED',
+          deduplicated: false,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+      flow = freshFlow;
+      actingUserId = freshFlow.enabled_by;
 
       const lineage = await resolveLineage(ctx.trx, ctx.orgId, flow.id, input.triggerEventId);
       const storedDepth = Math.min(lineage.recursionDepth, FLOW_LIMITS.MAX_RECURSION_DEPTH);
@@ -3541,11 +3586,22 @@ async function loadDryRunSamples(
 
     case 'crm.quote.accepted': {
       let q = ctx.trx
-        .selectFrom('ludy_crm.quote')
-        .select(['id', 'total', 'currency', 'deal_id', 'party_id', 'status'])
-        .where('org_id', '=', ctx.orgId);
-      if (effectiveEntityIds !== null) q = q.where('issuer_entity_id', 'in', [...effectiveEntityIds]);
-      const quotes = await q.orderBy('created_at', 'desc').limit(limit).execute();
+        .selectFrom('ludy_crm.quote as q')
+        .leftJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'q.org_id').onRef('p.id', '=', 'q.party_id'),
+        )
+        .select([
+          'q.id',
+          'q.total',
+          'q.currency',
+          'q.deal_id',
+          'q.party_id',
+          'q.status',
+          'p.kind as party_kind',
+        ])
+        .where('q.org_id', '=', ctx.orgId);
+      if (effectiveEntityIds !== null) q = q.where('q.issuer_entity_id', 'in', [...effectiveEntityIds]);
+      const quotes = await q.orderBy('q.created_at', 'desc').limit(limit).execute();
       return quotes.map((quote) => ({
         recordId: quote.id,
         values: {
@@ -3554,6 +3610,7 @@ async function loadDryRunSamples(
           'quote.currency': quote.currency,
           'deal.id': quote.deal_id,
           'party.id': quote.party_id,
+          ...(quote.party_kind ? { 'party.kind': quote.party_kind } : {}),
         },
         summary: { quoteId: quote.id, total: quote.total, status: quote.status },
       }));

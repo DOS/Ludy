@@ -201,6 +201,28 @@ const zNestedConditionGroup = z.strictObject({
   rules: z.array(zFlowConditionLeaf).max(FLOW_LIMITS.MAX_CONDITION_LEAVES),
 });
 
+const UTF8_ENCODER = new TextEncoder();
+
+// Match PostgreSQL jsonb::text spacing (": " and ", ") so contract size checks never lag behind DB CHECK constraints.
+function serializePgJsonbText(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => serializePgJsonbText(item === undefined ? null : item)).join(', ')}]`;
+  }
+  const entries: string[] = [];
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v === undefined) continue;
+    entries.push(`${JSON.stringify(k)}: ${serializePgJsonbText(v)}`);
+  }
+  return `{${entries.join(', ')}}`;
+}
+
+function pgJsonbByteLength(value: unknown): number {
+  return UTF8_ENCODER.encode(serializePgJsonbText(value)).byteLength;
+}
+
 export const zFlowConditions = z
   .strictObject({
     kind: z.literal('group').optional(),
@@ -222,7 +244,7 @@ export const zFlowConditions = z
         message: `At most ${FLOW_LIMITS.MAX_CONDITION_LEAVES} condition rules are allowed`,
       });
     }
-    const bytes = new TextEncoder().encode(JSON.stringify(group)).byteLength;
+    const bytes = pgJsonbByteLength(group);
     if (bytes > FLOW_LIMITS.MAX_CONDITIONS_BYTES) {
       ctx.addIssue({
         code: 'custom',
@@ -261,7 +283,7 @@ export const zFlowSteps = z
         ctx.addIssue({ code: 'custom', path: [i, 'actionType'], message: `Action step cannot use an ai.* action` });
       }
     }
-    const bytes = new TextEncoder().encode(JSON.stringify(steps)).byteLength;
+    const bytes = pgJsonbByteLength(steps);
     if (bytes > FLOW_LIMITS.MAX_STEPS_BYTES) {
       ctx.addIssue({ code: 'custom', message: `Steps JSON exceeds ${FLOW_LIMITS.MAX_STEPS_BYTES} bytes` });
     }
@@ -271,7 +293,7 @@ const zTriggerConfig = z
   .record(z.string(), z.unknown())
   .default({})
   .superRefine((cfg, ctx) => {
-    const bytes = new TextEncoder().encode(JSON.stringify(cfg)).byteLength;
+    const bytes = pgJsonbByteLength(cfg);
     if (bytes > FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES) {
       ctx.addIssue({ code: 'custom', message: `Trigger config exceeds ${FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES} bytes` });
     }
