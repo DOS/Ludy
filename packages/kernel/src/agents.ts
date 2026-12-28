@@ -949,6 +949,7 @@ export const createTaskFromSource = defineCommand({
       'kernel.conversation',
       'messenger.message',
       'crm.rep_mailbox_message',
+      'mail.thread',
     ]),
     sourceId: zId,
     channelId: zId.optional(),

@@ -49,7 +49,7 @@ const LOCAL_ALLOWED = new Set(
   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-".split(''),
 );
 
-function hasControlChar(raw: string): boolean {
+export function hasControlChar(raw: string): boolean {
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
     if (code < 0x20 || code === 0x7f) return true;
@@ -96,7 +96,7 @@ function isValidRfc5322Email(raw: string): boolean {
   return !allDigits;
 }
 
-function validateAndNormalizeRecipients(
+export function validateAndNormalizeRecipients(
   to: readonly MailAddress[],
   cc: readonly MailAddress[],
   bcc: readonly MailAddress[],
@@ -211,14 +211,14 @@ export function computeDraftContentHash(payload: {
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
-function generateRfcMessageId(fromAddress: string): string {
+export function generateRfcMessageId(fromAddress: string): string {
   const at = fromAddress.indexOf('@');
   const rawDomain = at > 0 ? fromAddress.slice(at + 1).toLowerCase() : 'ludy.local';
   const domain = /^[a-z0-9.-]+$/.test(rawDomain) ? rawDomain : 'ludy.local';
   return `<${randomUUID()}@${domain}>`;
 }
 
-async function ensureFolderByKind(
+export async function ensureFolderByKind(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   mailboxId: string,
   kind: 'drafts' | 'sent',
