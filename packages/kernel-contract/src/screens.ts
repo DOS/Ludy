@@ -29,6 +29,7 @@ const KERNEL_SCREENS = {
     { path: 'apps' },
     { path: 'agents' },
     { path: 'agents/$agentKey', app: 'ai' },
+    { path: 'ai-flows' },
     { path: 'ai-usage' },
     { path: 'ai-connections' },
     { path: 'settings' },
@@ -63,6 +64,7 @@ const KERNEL_SCREENS = {
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
     { app: 'ai', group: 'ai', path: 'apps', label: 'appsHub' },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
+    { app: 'ai', group: 'ai', path: 'ai-flows', label: 'aiFlows' },
     { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
     { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.

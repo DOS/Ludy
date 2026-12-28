@@ -44,9 +44,9 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
-    expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention']);
-    expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'notes.todo_due']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
+    expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice']);
+    expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual([
       'kernel.approval_waiting',
       'kernel.file_unreadable',
@@ -56,6 +56,7 @@ describe('notificationKinds', () => {
       'kernel.ai_budget',
       'kernel.conversation_new',
       'kernel.conversation_note_mention',
+      'kernel.flow_notice',
       'projects.weekly_status',
       'projects.automation_alert',
       'projects.comms_mention',
@@ -67,7 +68,7 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['meetings']).slice(-4)).toEqual(['meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert']);
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
     // An ad account's paused connection is a kind of the Ads module (#2219).
-    expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.channel_expired']);
+    expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'kernel.channel_expired']);
     // Pre-send internal approval notices belong to the Sign module (#6347).
     expect(notificationKinds(['sign']).slice(-4)).toEqual([
       'sign.approval_requested',
@@ -179,6 +180,26 @@ describe('notificationKinds', () => {
       expect(messages.notifications.text.ads_autopilot_escalated_cap).toBeTruthy();
       expect(messages.notifications.text.ads_autopilot_escalated_fatigue).toBeTruthy();
       expect(messages.notifications.text.ads_autopilot_escalated_other).toBeTruthy();
+    }
+
+    // Ludy Flows notifications (#13408, #13542): kernel.flow_notice is toggleable; kernel.flow_paused is required (never muted); both open /$slug/ai-flows under the AI app filter.
+    expect(isKnownKind('kernel.flow_notice')).toBe(true);
+    expect(isKnownKind('kernel.flow_paused')).toBe(true);
+    expect(notificationKinds(['finance'])).toContain('kernel.flow_notice');
+    expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.flow_paused');
+    expect(notificationApp('kernel.flow_notice')).toBe('ai');
+    expect(notificationApp('kernel.flow_paused')).toBe('ai');
+    expect(notificationTarget({ kind: 'kernel.flow_notice', subjectId: '00000000-0000-4000-8000-000000000001', detail: {} })).toEqual({ to: 'aiFlows' });
+    expect(notificationTarget({ kind: 'kernel.flow_paused', subjectId: '00000000-0000-4000-8000-000000000001', detail: { reason: 'consecutive_failures' } })).toEqual({ to: 'aiFlows' });
+    for (const messages of [en, vi]) {
+      expect(messages.notifications.kinds.kernel_flow_notice).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_flow_notice).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_flow_paused).toBeTruthy();
+      expect(messages.notifications.detail.actions.aiFlows).toBeTruthy();
+      expect(messages.notifications.text.flow_notice).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_permission_lost).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_consecutive_failures).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_other).toBeTruthy();
     }
   });
 });

@@ -1068,6 +1068,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const headerActions = (
     pending ? (
       <>
+        {item.sourceFlowId && (
+          <Badge variant="brand" data-testid="proposal-detail-flow-badge">
+            {item.sourceFlowName ? t('flowProposedNamed', { name: item.sourceFlowName }) : t('flowProposed')}
+          </Badge>
+        )}
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
         {item.requestedByMcp && (
           <Badge variant="proposal">
@@ -1206,6 +1211,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       </>
     ) : (
       <>
+        {item.sourceFlowId && (
+          <Badge variant="brand" data-testid="proposal-detail-flow-badge">
+            {item.sourceFlowName ? t('flowProposedNamed', { name: item.sourceFlowName }) : t('flowProposed')}
+          </Badge>
+        )}
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
         {item.requestedByMcp && (
           <Badge variant="proposal">
