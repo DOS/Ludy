@@ -3689,9 +3689,6 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
   'ludy_finance.misa_master_catalog.pending_file_name': {
     reason: 'Uploaded Excel filename shown while a MISA catalog async sync is pending or failed (#13538); cleared on completion or org purge',
   },
-  'ludy_finance.misa_master_catalog.sync_error_message': {
-    reason: 'Bounded parser or validation error message recorded when an async MISA catalog sync fails (#13538); cleared on next sync or org purge',
-  },
   'ludy_finance.portal_invoice_list.skipped': {
     reason: 'Array of { rowNo, reason } parse-failure markers on an imported tax portal invoice list (#465); holds row numbers and failure reasons, no buyer or seller identity',
   },

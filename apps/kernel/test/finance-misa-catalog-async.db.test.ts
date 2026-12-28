@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { kernelCommands, kernelQueries } from '@ludy/kernel';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, fileKey, sha256Hex, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { runMisaCatalogSyncJob } from '../src/finance-misa-catalog.ts';
@@ -86,37 +86,24 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
 
-    const userIdA = randomUUID();
-    const userIdB = randomUUID();
-    orgA = randomUUID();
-    orgB = randomUUID();
-    entityA = randomUUID();
-    const entityB = randomUUID();
+    const userIdA = await upsertIdentity(db, { issuer: ISSUER, subject: randomUUID(), email: 'a@misa.test', name: null });
+    const userIdB = await upsertIdentity(db, { issuer: ISSUER, subject: randomUUID(), email: 'b@misa.test', name: null });
     ownerA = { type: 'user', userId: userIdA, aal: 'aal1' };
     ownerB = { type: 'user', userId: userIdB, aal: 'aal1' };
 
+    const createdA = await createOrg(runtime, ownerA, 'Org A', randomUUID());
+    const createdB = await createOrg(runtime, ownerB, 'Org B', randomUUID());
+    orgA = createdA.orgId;
+    orgB = createdB.orgId;
+
     const seed = new pg.Pool({ connectionString: adminUrl });
     try {
-      await seed.query(
-        `INSERT INTO ludy_kernel.user_account (id, issuer, subject, email)
-         VALUES ($1, $5, $2, 'a@misa.test'), ($3, $5, $4, 'b@misa.test')`,
-        [userIdA, randomUUID(), userIdB, randomUUID(), ISSUER],
+      const entityRow = await seed.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+        [orgA],
       );
-      await seed.query(
-        `INSERT INTO ludy_kernel.tenant (org_id, slug, name, created_by)
-         VALUES ($1, 'misa-a', 'Org A', $3), ($2, 'misa-b', 'Org B', $4)`,
-        [orgA, orgB, userIdA, userIdB],
-      );
-      await seed.query(
-        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'owner'), ($3, $4, 'owner')`,
-        [orgA, userIdA, orgB, userIdB],
-      );
-      await seed.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default, created_by)
-         VALUES ($1, $2, 'Entity A', true, $5), ($3, $4, 'Entity B', true, $6)`,
-        [orgA, entityA, orgB, entityB, userIdA, userIdB],
-      );
+      entityA = entityRow.rows[0]?.id ?? '';
+      expect(entityA).toBeTruthy();
     } finally {
       await seed.end();
     }
@@ -156,7 +143,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       { actor: ownerA, orgId: orgA },
     );
     fileIdA2 = f2.fileId;
-  });
+  }, 120_000);
 
   afterAll(async () => {
     await pool?.end();
