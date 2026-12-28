@@ -1765,6 +1765,7 @@ const UNIONS = unions({
   'ludy_finance.journal_line.cost_object_kind': COST_OBJECT_KINDS,
   'ludy_finance.cash_voucher.cost_object_kind': COST_OBJECT_KINDS,
   'ludy_finance.purchase_line.cost_object_kind': COST_OBJECT_KINDS,
+  'ludy_finance.cost_object_target.cost_object_kind': COST_OBJECT_KINDS,
   'ludy_finance.expense_budget.category': BUDGET_LINE_CATEGORIES,
   'ludy_finance.expense_categorization_rule.regime': EXPENSE_CAT_RULE_REGIMES,
   'ludy_finance.expense_categorization_rule.vat_rate_code': EXPENSE_CAT_RULE_VAT_RATES,

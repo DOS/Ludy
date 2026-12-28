@@ -809,6 +809,12 @@ export type ExpenseCategorizationRuleTable = Refine<
     source_kind: ColumnType<ExpenseCatRuleSourceKind, ExpenseCatRuleSourceKind | undefined, never>;
   }
 >;
+export type CostObjectTargetTable = Refine<
+  G.FinanceCostObjectTargetTable,
+  {
+    cost_object_kind: ColumnType<CostObjectKind, CostObjectKind, never>;
+  }
+>;
 export type ExpenseBudgetTable = Refine<
   G.FinanceExpenseBudgetTable,
   {
@@ -6845,6 +6851,7 @@ type Refined = Tables<{
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
   'ludy_finance.employee_advance': EmployeeAdvanceTable;
+  'ludy_finance.cost_object_target': CostObjectTargetTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
   'ludy_finance.expense_categorization_rule': ExpenseCategorizationRuleTable;
   'ludy_finance.expense_claim': ExpenseClaimTable;

@@ -44,6 +44,7 @@ export const financeManifest = defineModule({
       // What a person told Ludy about an entity and tax year for the CIT estimate (#6774) and Pair 7 tax risk audit (#8644): numbers, dates, flags, and carry-forward years/amounts, no names or free text.
       cit_year_input: columns(['org_id', 'id', 'legal_entity_id', 'tax_year', 'founded_on', 'filed_revenue', 'expected_revenue', 'related_company', 'has_related_party_transactions', 'prior_disallowed_interest_carryforward', 'registered_charter_capital', 'updated_by', 'created_at', 'updated_at']),
       collection_setting: columns(['org_id', 'id', 'terms_days', 'weekly_item', 'stock_lead_days', 'stock_expiry_warn_days', 'pre_due_days', 'enable_pre_due', 'enable_due_day', 'default_channel', 'set_by', 'created_at', 'updated_at']),
+      cost_object_target: columns(['org_id', 'id', 'legal_entity_id', 'cost_object_kind', 'cost_object_code', 'target_budget', 'min_gross_margin_pct', 'created_by', 'created_at', 'updated_at']),
       customer_collection: columns(['org_id', 'id', 'party_id', 'terms_days', 'paused_until', 'set_by', 'created_at', 'updated_at']),
       depreciation_line: columns(['org_id', 'id', 'asset_id', 'month', 'amount', 'entry_id', 'created_at', 'legal_entity_id', 'generation']),
       // Tingee supplier batch payout / disbursement ("Chi ho") tables (#12946, Wave 26-1).
@@ -207,6 +208,7 @@ export const financeManifest = defineModule({
     { type: 'finance.cash_voucher', table: 'cash_voucher', legalEntityScoped: true, numbering: { docType: 'finance.cash_voucher.<voucher_type>' }, audit: 'append_only' },
     { type: 'finance.categorization_rule', table: 'categorization_rule', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.channel_order_line', table: 'channel_order_line', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.cost_object_target', table: 'cost_object_target', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.customer_collection', table: 'customer_collection', legalEntityScoped: false, audit: 'command' },
     { type: 'finance.disbursement_batch', table: 'disbursement_batch', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.disbursement_batch_item', table: 'disbursement_batch_item', legalEntityScoped: true, audit: 'command' },
