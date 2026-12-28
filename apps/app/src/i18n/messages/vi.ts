@@ -53660,8 +53660,11 @@ export const vi = {
       pageTitle: 'Chiến dịch đa kênh',
       subtitle: 'Gom bài đăng, email, quảng cáo, trang đích, QR và mã ưu đãi dưới một mã UTM chuẩn và theo dõi ROI hợp nhất.',
       activeQuota: 'Đang hoạt động: {count}/{limit}',
+      activeQuotaShort: '{count}/{limit} hoạt động',
       openAttribution: 'Xem báo cáo nguồn & ROI',
+      openAttributionShort: 'Báo cáo nguồn & ROI',
       newButton: 'Tạo chiến dịch mới',
+      newButtonShort: 'Tạo chiến dịch',
       dash: '-',
       copy: 'Sao chép',
       copied: 'Đã chép',
@@ -53670,12 +53673,18 @@ export const vi = {
       presets: {
         title: 'Mẫu dịp bán hàng hằng tháng',
         subtitle: 'Tạo nhanh chiến dịch có sẵn tên, mã UTM chuẩn và mục tiêu theo lịch bán hàng tại Việt Nam.',
+        menuButton: 'Dùng mẫu dịp',
+        emptyHint: 'Hoặc bắt đầu nhanh từ mẫu dịp bán hàng:',
+        quickPickLabel: 'Chọn nhanh mẫu dịp bán hàng',
       },
       filters: {
         searchLabel: 'Tìm chiến dịch',
-        searchPlaceholder: 'Tìm theo tên hoặc mã utm_campaign...',
+        searchPlaceholder: 'Tìm theo tên hoặc UTM...',
         statusLabel: 'Trạng thái',
         statusAll: 'Tất cả trạng thái',
+        clearFilters: 'Xóa bộ lọc',
+        noMatchTitle: 'Không tìm thấy chiến dịch phù hợp',
+        noMatchDescription: 'Thử đổi từ khóa tìm kiếm hoặc chọn lại trạng thái khác.',
       },
       statuses: {
         draft: 'Nháp',
@@ -53697,8 +53706,9 @@ export const vi = {
       },
       empty: {
         title: 'Chưa có chiến dịch đa kênh nào',
-        description: 'Tạo chiến dịch đầu tiên cho đợt sale tháng này hoặc chọn mẫu dịp có sẵn phía trên.',
+        description: 'Gom bài đăng, email, quảng cáo, trang đích, QR và mã ưu đãi về một mã UTM chuẩn để đo ROI hợp nhất.',
         cta: 'Tạo chiến dịch 10.10 mẫu',
+        viewArchived: 'Xem chiến dịch đã lưu trữ',
       },
       selectPrompt: {
         title: 'Chọn một chiến dịch để xem chi tiết',
