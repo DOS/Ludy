@@ -230,10 +230,19 @@ export function isAsciiOpenPunctuation(ch: string): boolean {
   return ASCII_OPEN_PUNCTUATION.has(ch);
 }
 
+function isEnclosedHangulCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x3200 && cp <= 0x321e) || // Parenthesized Hangul (includes U+321C ㈜)
+    (cp >= 0x3260 && cp <= 0x327f) || // Circled Hangul and Korean standard symbol
+    (cp >= 0xffa0 && cp <= 0xffdc) // Halfwidth Hangul compatibility jamo
+  );
+}
+
 function candidateCjkSubsetsForCodePoint(cp: number): readonly CjkFontSubset[] {
   if (isPrivateUseCodePoint(cp)) return [];
   if (isHangulCodePoint(cp)) return ['cjk-kr'];
-  if (isCjkBreakableCodePoint(cp)) return ['cjk-sc', 'cjk-tc', 'cjk-jp'];
+  if (isEnclosedHangulCodePoint(cp)) return ['cjk-kr', 'cjk-sc', 'cjk-tc', 'cjk-jp'];
+  if (isCjkBreakableCodePoint(cp)) return CJK_SUBSET_ORDER;
   if (cp >= 0x0080 && cp <= 0xffff) return ['cjk-sc'];
   return [];
 }
