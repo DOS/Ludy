@@ -352,16 +352,20 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
   });
 
   it('announces nothing when the summary failed, was kept out by the store, was switched off or was skipped (#13392)', async () => {
-    const cases = [
-      setupAutoHarness({ summaryWriter: { writePostCallSummary: vi.fn(async () => ({ errorCode: 'SUMMARY_TIMEOUT' })) } }),
-      setupAutoHarness({ summaryStore: { stored: false, status: 'failed' } }),
-      setupAutoHarness({ summaryStore: { stored: true, status: 'failed' } }),
-      setupAutoHarness({ summaryWriter: null }),
-      setupAutoHarness({ summaryStartError: new DomainError('AI_BUDGET_EXHAUSTED', 429, 'budget') }),
-      setupAutoHarness({ transcribeOk: false }),
+    // Each harness is built right before its run: building one replaces the global fetch the transcription uses.
+    const cases: Array<{ build: () => ReturnType<typeof setupAutoHarness>; outcome: string; wrote: boolean }> = [
+      { build: () => setupAutoHarness({ summaryWriter: { writePostCallSummary: vi.fn(async () => ({ errorCode: 'SUMMARY_TIMEOUT' })) } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryStore: { stored: false, status: 'failed' } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryStore: { stored: true, status: 'failed' } }), outcome: 'succeeded', wrote: true },
+      { build: () => setupAutoHarness({ summaryWriter: null }), outcome: 'succeeded', wrote: false },
+      { build: () => setupAutoHarness({ summaryStartError: new DomainError('AI_BUDGET_EXHAUSTED', 429, 'budget') }), outcome: 'succeeded', wrote: false },
+      { build: () => setupAutoHarness({ transcribeOk: false }), outcome: 'failed', wrote: false },
     ];
-    for (const h of cases) {
-      await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+    for (const { build, outcome, wrote } of cases) {
+      const h = build();
+      expect(await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true })).toBe(outcome);
+      // The case reached the step it is about, so an empty list below is the guard's doing.
+      if (h.summaryWriter) expect(h.summaryWriter.writePostCallSummary).toHaveBeenCalledTimes(wrote ? 1 : 0);
       expect(announced(h)).toEqual([]);
     }
   });
