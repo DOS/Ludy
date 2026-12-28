@@ -60332,6 +60332,7 @@ export const vi = {
       INVALID_SUB_ACCOUNT_CODE: 'Mã tài khoản con phải bắt đầu bằng mã tài khoản cha, rồi thêm chữ số hoặc dấu chấm và ký hiệu',
       NOT_STOCK_ACCOUNT: 'Chỉ đặt mã MISA cho tài khoản hàng tồn kho: 152, 153, 156 hoặc tài khoản con của chúng',
       MISA_CODE_CONFLICT: 'Mã MISA của tài khoản này vừa được người khác lưu; hãy tải lại trang rồi thử lại',
+      MISA_CATALOG_EMPTY_REPLACE: 'Tệp tải lên không có dòng dữ liệu hợp lệ nên không thể thay thế toàn bộ danh mục; hãy kiểm tra tệp hoặc dùng nút Xóa',
       MISA_CATALOG_FILE_MISSING: 'Không tìm thấy tệp Excel danh mục đã tải lên; hãy tải lên lại rồi thử lại',
       MISA_CATALOG_INTEGRITY_ERROR: 'Dữ liệu tệp Excel đã thay đổi trước khi kiểm tra; hãy tải lên lại rồi thử lại',
       MISA_CATALOG_INVALID_FILE: 'Tệp tải lên không phải tệp Excel (.xlsx) danh mục MISA hợp lệ',

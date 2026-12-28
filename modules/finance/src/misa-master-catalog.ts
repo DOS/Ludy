@@ -247,6 +247,13 @@ export const misaMasterCatalogSync = defineCommand({
         'Không thể thay thế toàn bộ danh mục bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp (merge)',
       );
     }
+    if (input.mode === 'replace' && input.entries.length === 0) {
+      throw new DomainError(
+        'MISA_CATALOG_EMPTY_REPLACE',
+        422,
+        'Tệp tải lên không có dòng dữ liệu hợp lệ nên không thể thay thế toàn bộ danh mục; hãy kiểm tra tệp hoặc dùng nút Xóa',
+      );
+    }
     if (input.expectedSlot !== input.detectedSlot) {
       throw new DomainError(
         'MISA_CATALOG_SLOT_MISMATCH',

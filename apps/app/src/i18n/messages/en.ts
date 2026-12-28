@@ -60299,6 +60299,7 @@ export const en = {
       INVALID_SUB_ACCOUNT_CODE: "A sub-account code starts with its parent's code, then adds digits or a dot and a tag.",
       NOT_STOCK_ACCOUNT: 'MISA codes are set only for stock accounts: 152, 153, 156 or a sub-account of one.',
       MISA_CODE_CONFLICT: "Someone else just saved this account's MISA codes. Reload the page and try again.",
+      MISA_CATALOG_EMPTY_REPLACE: 'The uploaded file has no valid rows and cannot replace the entire catalog. Check the file or use Clear instead.',
       MISA_CATALOG_FILE_MISSING: 'The uploaded Excel catalog file could not be found. Upload it again and retry.',
       MISA_CATALOG_INTEGRITY_ERROR: 'The uploaded Excel file changed before verification. Upload it again and retry.',
       MISA_CATALOG_INVALID_FILE: 'The uploaded file is not a valid MISA Excel (.xlsx) import file.',

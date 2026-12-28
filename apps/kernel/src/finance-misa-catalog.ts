@@ -115,7 +115,10 @@ export async function runMisaCatalogUploadAndSync(params: {
     { id: input.fileId },
     { actor, orgId },
   );
-  if (file.id.toLowerCase() !== input.fileId.toLowerCase() || file.source !== 'import') {
+  if (
+    file.id.toLowerCase() !== input.fileId.toLowerCase() ||
+    (file.source !== 'import' && file.source !== 'upload')
+  ) {
     throw new DomainError(
       'MISA_CATALOG_INVALID_FILE',
       422,
@@ -213,8 +216,9 @@ export async function runMisaCatalogUploadAndSync(params: {
   }
 
   if (!extracted.ok) {
+    const isSlotMismatch = extracted.message.startsWith('Tệp tải lên không khớp danh mục:');
     throw new DomainError(
-      'MISA_CATALOG_PARSE_FAILED',
+      isSlotMismatch ? 'MISA_CATALOG_SLOT_MISMATCH' : 'MISA_CATALOG_PARSE_FAILED',
       422,
       extracted.message || 'Không đọc được tệp Excel danh mục MISA',
     );
@@ -229,6 +233,13 @@ export async function runMisaCatalogUploadAndSync(params: {
   }
 
   const entries = extracted.rows.map(({ rowNo: _rowNo, ...entry }) => entry);
+  if (input.mode === 'replace' && entries.length === 0) {
+    throw new DomainError(
+      'MISA_CATALOG_EMPTY_REPLACE',
+      422,
+      'Tệp tải lên không có dòng dữ liệu hợp lệ nên không thể thay thế toàn bộ danh mục; hãy kiểm tra tệp hoặc dùng nút Xóa',
+    );
+  }
   const synced = await runtime.execute<StoredMisaCatalogSyncResult>(
     'finance.misa_master_catalog.sync',
     {

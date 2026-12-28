@@ -119,11 +119,11 @@ describe('finance-misa-catalog bridge (#13538)', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('refuses files whose upload source is not import', async () => {
-    const { runtime } = makeRuntime({ source: 'upload' });
+  it('refuses sensitive upload sources while allowing deduplicated upload source', async () => {
+    const { runtime: sensitiveRt } = makeRuntime({ source: 'hr_evidence' });
     await expect(
       runMisaCatalogUploadAndSync({
-        runtime,
+        runtime: sensitiveRt,
         store: makeStore(FAKE_XLSX),
         extract: makeExtract({ ok: true }),
         orgId: ORG_ID,
@@ -131,6 +131,70 @@ describe('finance-misa-catalog bridge (#13538)', () => {
         input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
       }),
     ).rejects.toMatchObject({ code: 'MISA_CATALOG_INVALID_FILE', status: 422 });
+
+    const { runtime: uploadRt, execute } = makeRuntime({ source: 'upload' });
+    const extract = makeExtract({
+      ok: true,
+      kind: 'misa_catalog',
+      slot: 'partners',
+      detectedSlot: 'partners',
+      sheetName: 'NCC',
+      rows: [
+        {
+          rowNo: 2,
+          code: 'NCC01',
+          name: 'Công ty ABC',
+          taxCode: null,
+          address: null,
+          unit: null,
+          warehouseCode: null,
+          stockAccount: null,
+          parentCode: null,
+          entryDate: null,
+          voucherNo: null,
+          debitAccount: null,
+          creditAccount: null,
+          amount: null,
+        },
+      ],
+      skippedCount: 0,
+      truncated: false,
+    });
+    const res = await runMisaCatalogUploadAndSync({
+      runtime: uploadRt,
+      store: makeStore(FAKE_XLSX),
+      extract,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+    });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(res.totalCount).toBe(3);
+  });
+
+  it('refuses empty replace uploads so stored catalogs are never wiped accidentally', async () => {
+    const { runtime, execute } = makeRuntime();
+    const extract = makeExtract({
+      ok: true,
+      kind: 'misa_catalog',
+      slot: 'general_ledger',
+      detectedSlot: 'general_ledger',
+      sheetName: 'NKC',
+      rows: [],
+      skippedCount: 5,
+      truncated: false,
+    });
+    await expect(
+      runMisaCatalogUploadAndSync({
+        runtime,
+        store: makeStore(FAKE_XLSX),
+        extract,
+        orgId: ORG_ID,
+        actor: ACTOR,
+        input: { fileId: FILE_ID, expectedSlot: 'general_ledger', mode: 'replace' },
+      }),
+    ).rejects.toMatchObject({ code: 'MISA_CATALOG_EMPTY_REPLACE', status: 422 });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('refuses non-ZIP bytes and maps ExtractServiceError to 503', async () => {
@@ -166,12 +230,27 @@ describe('finance-misa-catalog bridge (#13538)', () => {
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', status: 503 });
   });
 
-  it('maps real extractor failures ({ ok: false }) to MISA_CATALOG_PARSE_FAILED (422) and handles missing store/extract (503)', async () => {
+  it('maps real extractor failures ({ ok: false }) to MISA_CATALOG_SLOT_MISMATCH / MISA_CATALOG_PARSE_FAILED (422) and handles missing store/extract (503)', async () => {
     const { runtime, execute } = makeRuntime();
-    const parseFailedExtract = makeExtract({
+    const mismatchExtract = makeExtract({
       ok: false,
       code: 'invalid',
       message: 'Tệp tải lên không khớp danh mục: đang chọn NCC/KH (partners) nhưng tệp có cấu trúc Vật tư hàng hóa (items)',
+    });
+    await expect(
+      runMisaCatalogUploadAndSync({
+        runtime,
+        store: makeStore(FAKE_XLSX),
+        extract: mismatchExtract,
+        orgId: ORG_ID,
+        actor: ACTOR,
+        input: { fileId: FILE_ID, expectedSlot: 'partners', mode: 'merge' },
+      }),
+    ).rejects.toMatchObject({ code: 'MISA_CATALOG_SLOT_MISMATCH', status: 422 });
+    const parseFailedExtract = makeExtract({
+      ok: false,
+      code: 'invalid',
+      message: 'Không nhận diện được cấu trúc tiêu đề MISA',
     });
     await expect(
       runMisaCatalogUploadAndSync({
