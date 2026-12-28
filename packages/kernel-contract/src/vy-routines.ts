@@ -12,6 +12,16 @@ export const VY_ROUTINE_MAX_PLAN_STEPS = 6;
 export const VY_ROUTINE_MAX_MCP_STEPS_PER_RUN = 12;
 export const VY_ROUTINE_MAX_PROPOSALS_PER_RUN = 25;
 export const VY_ROUTINE_MIN_CADENCE_MINUTES = 60;
+export const VY_ROUTINE_DRAFT_PROMPT_MAX_CHARS = 1000;
+
+export const VY_ROUTINE_DRAFT_SOURCES = ['ai', 'deterministic'] as const;
+export type VyRoutineDraftSource = (typeof VY_ROUTINE_DRAFT_SOURCES)[number];
+
+export const VY_ROUTINE_DRAFT_AI_STATES = ['used', 'off', 'budget', 'busy', 'fallback'] as const;
+export type VyRoutineDraftAiState = (typeof VY_ROUTINE_DRAFT_AI_STATES)[number];
+
+export const VY_ROUTINE_DRAFT_APPROVAL_MODES = ['safe_default'] as const;
+export type VyRoutineDraftApprovalMode = (typeof VY_ROUTINE_DRAFT_APPROVAL_MODES)[number];
 
 export const VY_ROUTINE_STARTER_KINDS = [
   'morning_executive_brief',
@@ -358,6 +368,32 @@ export const zVyRoutineRunDetailView = z.object({
   proposals: z.array(zVyRoutineRunProposalLink),
 });
 export type VyRoutineRunDetailView = z.infer<typeof zVyRoutineRunDetailView>;
+
+export const zVyRoutineDraftParseInput = z.object({
+  prompt: z.string().trim().min(1).max(VY_ROUTINE_DRAFT_PROMPT_MAX_CHARS),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  locale: z.enum(['vi', 'en']).optional(),
+});
+export type VyRoutineDraftParseInput = z.infer<typeof zVyRoutineDraftParseInput>;
+
+export const zVyRoutineDraftParseResult = z.object({
+  title: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500),
+  scheduleKind: zVyRoutineScheduleKind,
+  cronExpr: z.string().trim().min(9).max(64).nullable(),
+  scheduleSummary: z.string().trim().min(1).max(180),
+  timezone: z.string().trim().min(1).max(64),
+  coworkers: z.array(zVyRoutineStepCoworker).min(1).max(VY_ROUTINE_MAX_PLAN_STEPS),
+  coworkerPlan: z.array(zVyRoutinePlanStep).min(1).max(VY_ROUTINE_MAX_PLAN_STEPS),
+  goalPrompt: z.string().trim().min(1).max(4000),
+  approvalMode: z.enum(VY_ROUTINE_DRAFT_APPROVAL_MODES),
+  unhiredPolicy: zVyRoutineUnhiredPolicy,
+  maxProposalsPerRun: z.number().int().min(1).max(VY_ROUTINE_MAX_PROPOSALS_PER_RUN),
+  source: z.enum(VY_ROUTINE_DRAFT_SOURCES),
+  aiState: z.enum(VY_ROUTINE_DRAFT_AI_STATES),
+  tainted: z.literal(true),
+});
+export type VyRoutineDraftParseResult = z.infer<typeof zVyRoutineDraftParseResult>;
 
 // ---------------------------------------------------------------------------
 // Zero-dependency IANA timezone & cron-next calculator (min cadence >= 60 min)

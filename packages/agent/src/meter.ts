@@ -84,6 +84,8 @@ export const AI_FEATURES = {
   'vy.calendar_schedule': 'kernel',
   // Vy Routines Slice 1 (#13418, Refs #13366): metered Vietnamese executive synthesis over deterministic routine reads with deterministic AI-off fallback; always tainted, human approval required for R2/R3 actions.
   'vy.routine_synthesize': 'kernel',
+  // Vy Routines Slice 3 (#13556, Refs #13366): bounded zero-tool natural-language routine draft parser with deterministic Vietnamese/English AI-off fallback; pure preview, zero DB writes, always tainted=true.
+  'vy.routine_draft_parse': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.
