@@ -20,7 +20,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
 import type { BankStatementRow, CashVoucherProposal } from '@ludy/kernel-contract';
 import { Runtime, fileKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries, loadLifecycleStatusesForEntity } from '@ludy/mod-finance';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
@@ -176,7 +176,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     app = createHttpApp({ config, runtime, store, authenticate: createAuthenticator(config, db), pool, aiEnabled: false });
 
     for (const who of [owner, member]) {
-      const me = await rpc('me', who, {}, null);
+      const me = await rpc('me/get', who, {}, null);
       expect(me.status).toBe(200);
       who.userId = String(me.body.userId);
     }
@@ -300,9 +300,9 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
 
       // Completed portal lists with cancelled rows.
       await c.query(
-        `INSERT INTO ludy_finance.portal_invoice_list (org_id, id, period, direction, legal_entity_id, file_id, filename, status, recorded_at, created_by)
-         VALUES ($1, $2, '2026-10', 'purchase', $3, $4, 'portal-purchase.xlsx', 'done', pg_catalog.now(), $5),
-                ($1, $6, '2026-10', 'sale', $3, $7, 'portal-sale.xlsx', 'done', pg_catalog.now(), $5)`,
+        `INSERT INTO ludy_finance.portal_invoice_list (org_id, id, period, direction, legal_entity_id, file_id, filename, status, row_count, recorded_at, created_by)
+         VALUES ($1, $2, '2026-10', 'purchase', $3, $4, 'portal-purchase.xlsx', 'done', 1, pg_catalog.now(), $5),
+                ($1, $6, '2026-10', 'sale', $3, $7, 'portal-sale.xlsx', 'done', 1, pg_catalog.now(), $5)`,
         [org.orgId, purchaseListId, entityA, file1, owner.userId, saleListId, file2],
       );
       await c.query(
@@ -314,18 +314,14 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       await c.query('COMMIT');
     });
 
-    // Verify SQL normalization parity directly (internal whitespace + uppercase alphanumeric).
-    const loadedAlnum = await runtime.transaction(
-      { actor: { type: 'user', userId: owner.userId, aal: 'aal1', sessionId: owner.session }, orgId: org.orgId },
-      (ctx) =>
-        loadLifecycleStatusesForEntity(ctx, {
-          legalEntityId: entityA,
-          direction: 'sale',
-          invoiceNumbers: ['inv-007'],
-        }),
-    );
-    expect(loadedAlnum).toHaveLength(1);
-    expect(loadedAlnum[0]?.status).toBe('replaced');
+    // Verify SQL normalization parity directly via the exported lifecycle guard query (uppercase alphanumeric).
+    await expect(
+      runtime.query(
+        'finance.einvoice_lifecycle.assert_export_allowed',
+        { legalEntityId: entityA, direction: 'sale', documentIds: [saleDocId] },
+        { actor: { type: 'user', userId: owner.userId, aal: 'aal1', sessionId: owner.session }, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED' });
 
     const headers = { authorization: `Bearer ${await tokenFor(owner)}`, 'x-ludy-org': org.slug };
     const blockedPaths = [
@@ -364,8 +360,8 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
         [org.orgId, unverifiedSellerId, expiredRiskySellerId],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, status_text, source, expires_at, updated_at)
-         VALUES ($1, '0319998887', true, 'NCC Het Han Rui Ro', 'NNT ngung hoat dong', 'test_cache', pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '3 days')`,
+        `INSERT INTO ludy_kernel.tax_lookup_cache (org_id, tax_code, found, name, status_text, source, fetched_at, expires_at, updated_at)
+         VALUES ($1, '0319998887', true, 'NCC Het Han Rui Ro', 'NNT ngung hoat dong', 'test_cache', pg_catalog.now() - interval '3 days', pg_catalog.now() - interval '2 days', pg_catalog.now() - interval '3 days')`,
         [org.orgId],
       );
       await c.query('BEGIN');

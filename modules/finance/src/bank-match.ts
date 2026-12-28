@@ -77,6 +77,7 @@ import {
   type OpenBankingMatchResult,
 } from './domain/open-banking-match.ts';
 import { hasLdyInvoiceTag, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
+import { classifyLine } from './domain/bank-groups.ts';
 import {
   propagateBankMatchMstToDraft,
   type BankMatchPropagationResult,
@@ -92,7 +93,8 @@ import { payrollPaymentMention } from './domain/bank-payroll.ts';
 import { fiscalYearEndMonthForPeriod } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { latestRevision, reversedSource } from './source-entry.ts';
-import { findLinkableVouchersForLine } from './bank-voucher-link.ts';
+import { databaseToday } from './period-lock.ts';
+import { findLinkableVouchersForLine, linesWithLinkableVouchers } from './bank-voucher-link.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -505,7 +507,7 @@ export async function lineMatchFor(
   parties: readonly PartyRow[],
   withBalances = true,
   bookCurrency?: string,
-): Promise<{ made: BankLineVoucher; invoices: Array<{ partyId: string; series: string; number: string; currency: string }>; truncated: boolean }> {
+): Promise<LineMatchResult> {
   const resolvedBookCurrency = bookCurrency ?? (await orgBookCurrency(ctx));
   const amount = new Decimal(line.amount).abs();
   const type = bankVoucherType(line.amount);
@@ -687,12 +689,13 @@ export interface LineMatchResult {
 
 export interface ResolvedBankDraftPropagation {
   readonly result: BankMatchPropagationResult;
-  readonly reason: BankMatchReason;
-  readonly invoice: { series: string; number: string };
+  readonly matchedBy: { kind: 'suggested'; reason: BankMatchReason; invoice: { series: string; number: string } };
 }
 
-// Evaluates pure MST/name propagation onto an unposted bank draft when the bank line has a single,
-// unambiguous, exact-amount book-currency invoice match within the same (orgId, legalEntityId).
+// Evaluates pure MST/name propagation onto an unposted bank draft when the bank line satisfies
+// the same clean-group invariants as finance.bank.match_groups: single strong candidate,
+// single exact-amount book-currency invoice, party open balance covers the line amount,
+// invoice not already settled through a group voucher, and no linkable posted bank voucher exists.
 export async function resolvePropagatedBankDraftParty(
   ctx: QueryContext,
   line: StoredBankLine,
@@ -702,7 +705,7 @@ export async function resolvePropagatedBankDraftParty(
   if (draft.posted || draft.periodLocked || line.ambiguous) return null;
   const bookCurrency = await orgBookCurrency(ctx);
   const partyRows = parties ?? (await readParties(ctx));
-  const matchResult = await lineMatchFor(ctx, line, { status: 'open' }, partyRows, false);
+  const matchResult = await lineMatchFor(ctx, line, { status: 'open' }, partyRows, false, bookCurrency);
   const suggested = matchResult.made.suggested;
   if (!suggested || matchResult.truncated || matchResult.made.candidates.length !== 1) return null;
   if (!STRONG_REASONS.includes(suggested.reason)) return null;
@@ -711,6 +714,58 @@ export async function resolvePropagatedBankDraftParty(
   if (exactInvoices.length !== 1) return null;
   const exact = exactInvoices[0]!;
   if (exact.currency !== bookCurrency) return null;
+
+  // Enforce bank-groups clean invariants before auto-propagating partner identity.
+  const amount = new Decimal(line.amount).abs();
+  const inflow = new Decimal(line.amount).isPositive();
+  const today = await databaseToday(ctx.trx);
+  const regime = regimeOf(await booksOn(ctx, line.legalEntityId, today));
+  const controlPrefix = isInternationalRegime(regime)
+    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+    : inflow
+      ? '131'
+      : '331';
+  const side = inflow
+    ? sql<string>`pg_catalog.sum(l.debit) - pg_catalog.sum(l.credit)`
+    : sql<string>`pg_catalog.sum(l.credit) - pg_catalog.sum(l.debit)`;
+  const balRow = await ctx.trx
+    .selectFrom('ludy_finance.journal_line as l')
+    .select(side.as('balance'))
+    .where('l.org_id', '=', ctx.orgId)
+    .where('l.legal_entity_id', '=', line.legalEntityId)
+    .where('l.party_id', '=', suggested.party.id)
+    .where('l.account_code', 'like', `${controlPrefix}%`)
+    .executeTakeFirst();
+  const openBalance = balRow?.balance != null ? new Decimal(balRow.balance) : null;
+  if (!openBalance || openBalance.lessThan(amount)) return null;
+
+  const settled = await sql<{ found: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_finance.cash_voucher v
+      JOIN ludy_finance.journal_entry j
+        ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE}
+       AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
+      JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
+      WHERE v.org_id = ${ctx.orgId}
+        AND v.party_id = ${suggested.party.id}::uuid
+        AND p.payload #>> '{matchedBy,invoice,series}' = ${exact.series}
+        AND p.payload #>> '{matchedBy,invoice,number}' = ${exact.number}
+        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id)
+    ) AS found`.execute(ctx.trx);
+  if (settled.rows[0]?.found === true) return null;
+
+  const hasExisting = await linesWithLinkableVouchers(ctx, [line]);
+  if (hasExisting.has(line.id)) return null;
+
+  const classified = classifyLine({
+    suggested: { reason: suggested.reason },
+    candidates: matchResult.made.candidates.length,
+    flaggedAtImport: line.ambiguous,
+    exactInvoices: [{ series: exact.series, number: exact.number }],
+    balanceCovers: true,
+  });
+  if (classified.group !== 'clean') return null;
 
   const matchedParty = partyRows.find((p) => p.id === suggested.party.id);
   if (!matchedParty) return null;
@@ -743,10 +798,11 @@ export async function resolvePropagatedBankDraftParty(
   });
 
   if (!result.propagated) return null;
+  // Already verified against lineMatchFor, so callers can reuse matchedBy without re-reading parties/invoices.
+  const invoice = { series: exact.series, number: exact.number };
   return {
     result,
-    reason: suggested.reason,
-    invoice: { series: exact.series, number: exact.number },
+    matchedBy: { kind: 'suggested', reason: suggested.reason, invoice },
   };
 }
 

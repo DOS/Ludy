@@ -118,16 +118,14 @@ function extractTaxCodesForConflictCheck(text: string): string[] {
   }
   const insideMatched = (idx: number): boolean =>
     matchedSpans.some((s) => idx >= s.start && idx < s.end);
-  // Capture malformed branch suffixes (e.g. "9900000010-12" or "9900000010-1234") as explicit conflict tokens
-  // instead of silently stripping the suffix and matching the bare 10-digit HQ MST.
-  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})\s*[-.]+\s*([0-9]+)(?![0-9])/g)) {
+  // Capture malformed branch separators/suffixes (e.g. "9900000010-12", "9900000010-1234",
+  // "9900000010--001", "9900000010- -001", "9900000010  001") as non-colliding sentinel tokens
+  // so they can never equal a valid normalized HQ or branch MST.
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?:[\s]*[-.][\s.-]*([0-9]+)|[ ]{2,}([0-9]{3}))(?![0-9])/g)) {
     const start = m.index ?? 0;
     if (insideMatched(start)) continue;
-    const suffix = m[2] ?? '';
-    if (suffix.length !== 3 || /[-.]{2,}/.test(m[0])) {
-      found.add(`${m[1]}-${suffix}`);
-      matchedSpans.push({ start, end: start + m[0].length });
-    }
+    found.add(`malformed:${m[0].replace(/\s+/g, '')}`);
+    matchedSpans.push({ start, end: start + m[0].length });
   }
   for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?![0-9])/g)) {
     const idx = m.index ?? 0;

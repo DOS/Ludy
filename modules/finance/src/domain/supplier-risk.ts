@@ -118,7 +118,7 @@ export interface SupplierRiskScanResult {
   asOfDate: string;
   findings: SupplierRiskFinding[];
   summary: SupplierRiskScanSummary;
-  unverifiedMstWarnings?: readonly UnverifiedSupplierMstWarning[] | undefined;
+  unverifiedMstWarnings?: UnverifiedSupplierMstWarning[] | undefined;
 }
 
 export interface SupplierRiskScanOptions {

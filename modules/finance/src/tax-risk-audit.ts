@@ -1954,15 +1954,14 @@ async function readSupplierRiskScan(
           AND COALESCE(pg_catalog.array_length(dri.received_file_ids, 1), 0) > 0`.execute(ctx.trx),
       taxCodes.length > 0
         ? sql<{ tax_code: string; found: boolean; status_text: string | null; is_fresh: boolean }>`
-            SELECT DISTINCT ON (t.tax_code)
+            SELECT
               t.tax_code,
               t.found,
               t.status_text,
               (t.expires_at > pg_catalog.now()) AS is_fresh
             FROM ludy_kernel.tax_lookup_cache t
             WHERE t.org_id = ${ctx.orgId}::uuid
-              AND t.tax_code = ANY(${taxCodes}::text[])
-            ORDER BY t.tax_code, t.updated_at DESC`.execute(ctx.trx)
+              AND t.tax_code = ANY(${taxCodes}::text[])`.execute(ctx.trx)
         : Promise.resolve({ rows: [] as { tax_code: string; found: boolean; status_text: string | null; is_fresh: boolean }[] }),
     ]);
 
@@ -2123,7 +2122,8 @@ async function readSupplierRiskScan(
     ...(limit !== undefined ? { limit } : {}),
     sourceTruncated,
   });
-  const unverifiedMstWarnings = collectUnverifiedSupplierMstWarnings(inputs);
+  const inPeriodInputs = inputs.filter((d) => d.invoiceDate >= b.from && d.invoiceDate <= b.last);
+  const unverifiedMstWarnings = collectUnverifiedSupplierMstWarnings(inPeriodInputs);
   return {
     ...scan,
     ...(unverifiedMstWarnings.length > 0 ? { unverifiedMstWarnings } : {}),

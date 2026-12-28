@@ -345,6 +345,7 @@ export async function buildVoucherProposal(
   }
   let partyId = input.partyId ?? null;
   let propagatedPartner: { taxCode: string | null; name: string | null } | null = null;
+  let lockedThrough: string | null | undefined;
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -367,11 +368,17 @@ export async function buildVoucherProposal(
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
-    // Propagate normalized partner MST/name onto unposted bank voucher proposals ONLY when partyId is absent,
-    // period is unlocked, and the bank line has an unambiguous clean single-invoice match (Wave 32-1, #13399).
-    if (partyId === null && (input.type === 'bank_credit' || input.type === 'bank_debit')) {
-      const lockedForMatch = await periodLockedThrough(ctx, legalEntityId);
-      if (!(lockedForMatch && input.date <= lockedForMatch)) {
+    // Propagate normalized partner MST/name onto unposted plain bank voucher proposals ONLY when partyId is absent,
+    // not an internal bank transfer, not an explicit manual request, period is unlocked, and the line is clean (Wave 32-1, #13399).
+    if (
+      options.plainVoucher === true &&
+      !input.counterBankLineId &&
+      input.matchedBy?.kind !== 'manual' &&
+      partyId === null &&
+      (input.type === 'bank_credit' || input.type === 'bank_debit')
+    ) {
+      lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+      if (!(lockedThrough && input.date <= lockedThrough)) {
         const propagated = await resolvePropagatedBankDraftParty(ctx, line, {
           id: input.bankLineId,
           orgId: ctx.orgId,
@@ -397,11 +404,7 @@ export async function buildVoucherProposal(
             taxCode: propagated.result.draft.partnerTaxCode,
             name: propagated.result.draft.partnerName,
           };
-          matchedBy = await verifiedMatch(ctx, line, partyId, {
-            kind: 'suggested',
-            reason: propagated.reason,
-            invoice: propagated.invoice,
-          });
+          matchedBy = propagated.matchedBy;
         }
       }
     }
@@ -419,7 +422,7 @@ export async function buildVoucherProposal(
   }
   const books = await booksOn(ctx, legalEntityId, input.date);
   checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines }, regimeOf(books));
-  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  if (lockedThrough === undefined) lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   if (lockedThrough && input.date <= lockedThrough) {
     throw new DomainError('PERIOD_LOCKED', 409, `Sổ đã khóa đến hết ngày ${dateLabel(lockedThrough)}, nên không ghi được bút toán ngày ${dateLabel(input.date)}`, {
       lockedThrough,

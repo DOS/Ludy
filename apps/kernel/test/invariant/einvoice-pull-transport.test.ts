@@ -10,8 +10,8 @@ import {
   assertAllowedPullUrl,
   assertFixtureAllowed,
   createViettelSInvoicePullProvider,
-  decryptPullCredential,
-  encryptPullCredential,
+  openPullCredential,
+  sealPullCredential,
 } from '@ludy/einvoice';
 import { EgressError, guardedRequest, type EgressOptions } from '@ludy/kernel-runtime';
 import { createGuardedEInvoicePullTransport } from '../../src/einvoice-pull-transport.ts';
@@ -191,8 +191,8 @@ describe('e-invoice pull transport security invariants (Wave 32-1, #13399)', () 
     const key = randomBytes(32);
     const scopeA = { orgId: 'org-a', legalEntityId: 'entity-1', provider: 'viettel_sinvoice' as const };
     const scopeB = { orgId: 'org-b', legalEntityId: 'entity-1', provider: 'viettel_sinvoice' as const };
-    const envelope = encryptPullCredential(JSON.stringify({ accessToken: 'tok-secret' }), scopeA, key);
-    expect(() => decryptPullCredential(envelope, scopeB, key)).toThrowError(EInvoicePullSecurityError);
+    const envelope = sealPullCredential(JSON.stringify({ accessToken: 'tok-secret' }), key, scopeA);
+    expect(() => openPullCredential(envelope, key, scopeB)).toThrowError(EInvoicePullSecurityError);
 
     const xxeProvider = createViettelSInvoicePullProvider({
       transport: async () => ({

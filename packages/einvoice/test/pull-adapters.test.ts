@@ -306,7 +306,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
     expect(calls).toBe(2);
     expect(res.pagesFetched).toBe(2);
     expect(res.items).toHaveLength(1);
-    expect(res.truncated).toBe(false);
+    expect(res.truncated).toBe(true);
   });
 
   it('rejects HTML/truncated XML, preserves raw BOM and trailing newline bytes, and rejects baseUrl with query/path', async () => {

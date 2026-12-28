@@ -286,16 +286,12 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       .innerJoin('ludy_kernel.party as p', (join) =>
         join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
       )
-      .leftJoin('ludy_kernel.legal_entity as le', (join) =>
-        join.onRef('le.org_id', '=', 'd.org_id').onRef('le.id', '=', 'd.legal_entity_id'),
-      )
       .select([
         'd.id',
         'd.invoice_series',
         'd.invoice_number',
         'd.total',
         'p.tax_code as party_tax_code',
-        'le.tax_code as entity_tax_code',
       ])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.legal_entity_id', '=', legalEntityId)
@@ -303,12 +299,14 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
       .execute();
 
+    // Match portal-list.ts:586 for sale documents: leave sellerTaxCode null so a branch's
+    // 13-digit MST cancelled invoice still matches when uniquely identified by (entity, series, number).
     const vouchers: LifecycleExportVoucherInput[] = rows.map((r) => ({
       documentId: r.id,
       voucherNo: r.invoice_number,
       legalEntityId,
       direction: input.direction,
-      sellerTaxCode: input.direction === 'purchase' ? r.party_tax_code : r.entity_tax_code,
+      sellerTaxCode: input.direction === 'purchase' ? r.party_tax_code : null,
       invoiceSeries: r.invoice_series,
       invoiceNumber: r.invoice_number,
       amount: r.total,
