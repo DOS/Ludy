@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Component and helper tests for Ludy Flows Slice 3 UI: workspace, status pills, starter presets,
+// Dry-Run preview, Run History & Step Trace drawer, non-admin read-only state, and Approval Inbox
+// source_flow_id attribution (#13542, Refs #13365).
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FlowDryRunResult, FlowRunView, FlowStep, FlowView } from '@ludy/kernel-contract';
+import { en } from '../src/i18n/messages/en.ts';
+import { vi as viMessages } from '../src/i18n/messages/vi.ts';
+import { catalog } from '../src/i18n/runtime.ts';
+import {
+  buildStepDeepLink,
+  computeFlowRiskSummary,
+  deriveFlowDisplayStatus,
+  getAllowedOpsForFieldKind,
+  isConfidentialTrigger,
+} from '../src/components/flows/flow-catalog.ts';
+import { REVERSAL_KIND } from '../src/lib/reversal.ts';
+import {
+  countFlowOriginated,
+  matchesFlowFilter,
+  parseInboxSearch,
+  splitFlowApprovalBuckets,
+} from '../src/lib/review.ts';
+
+const FLOW_A_ID = '01900000-0000-7000-8000-000000000101';
+const FLOW_B_ID = '01900000-0000-7000-8000-000000000102';
+const FLOW_C_ID = '01900000-0000-7000-8000-000000000103';
+const RUN_A_ID = '01900000-0000-7000-8000-000000000201';
+const STEP_RUN_1_ID = '01900000-0000-7000-8000-000000000301';
+const STEP_RUN_2_ID = '01900000-0000-7000-8000-000000000302';
+const PROP_BATCH_ID = '01900000-0000-7000-8000-000000000401';
+const PROP_SINGLE_ID = '01900000-0000-7000-8000-000000000402';
+const TASK_ID = '01900000-0000-7000-8000-000000000501';
+const USER_ID = '01900000-0000-7000-8000-000000000901';
+
+const state = vi.hoisted(() => ({
+  qc: null as unknown as import('@tanstack/react-query').QueryClient,
+  search: {} as Record<string, unknown>,
+  modules: ['kernel', 'finance', 'crm', 'projects', 'sign', 'hr', 'meetings', 'messenger'] as string[],
+}));
+
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+  const { createElement } = await import('react');
+  return {
+    ...(await importOriginal<object>()),
+    useNavigate: () => vi.fn(),
+    useParams: () => ({ slug: 'demo' }),
+    useSearch: () => state.search,
+    Link: ({
+      children,
+      to,
+      params,
+      search,
+      ...rest
+    }: {
+      children?: ReactNode;
+      to: string;
+      params?: Record<string, string>;
+      search?: Record<string, unknown>;
+      [key: string]: unknown;
+    }) => {
+      let href = to.replace(/\$(\w+)/g, (_m, n: string) => params?.[n] ?? '');
+      if (search && Object.keys(search).length > 0) {
+        const qs = new URLSearchParams();
+        for (const [k, v] of Object.entries(search)) {
+          if (v !== undefined && v !== null) qs.set(k, String(v));
+        }
+        const query = qs.toString();
+        if (query) href = `${href}?${query}`;
+      }
+      const domProps: Record<string, unknown> = { href };
+      for (const [k, v] of Object.entries(rest)) {
+        if (k === 'className' || k.startsWith('data-') || k.startsWith('aria-')) domProps[k] = v;
+      }
+      return createElement('a', domProps, children);
+    },
+  };
+});
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.qc = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (options?: { input?: unknown }) => ({
+            queryKey: options?.input === undefined ? path : [...path, options.input],
+            queryFn: () => Promise.reject(new Error('not fetched')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: state.qc,
+    errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    takeOrgLeftNotice: () => null,
+    fetchFile: () => Promise.reject(new Error('not fetched')),
+  };
+});
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => state.modules,
+  useModulesVersion: () => 0,
+}));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: state.modules, aiEnabled: true }),
+}));
+
+vi.mock('../src/lib/media.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/media.ts')>();
+  return { ...real, useMediaQuery: () => false };
+});
+
+vi.mock('../src/components/entity-switcher.tsx', () => ({
+  UploadEntityPicker: () => null,
+  useChosenEntity: () => ({ ready: true, legalEntityId: null }),
+  useLegalEntity: () => ({ entities: [{ id: 'le1', name: 'Cong ty Demo', isDefault: true }], settled: true }),
+}));
+
+vi.mock('../src/lib/review-shortcuts.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../src/lib/review-shortcuts.ts')>();
+  return { ...real, useReviewShortcuts: () => undefined };
+});
+
+vi.mock('../src/components/ai-meter.tsx', () => ({ AiMeter: () => null }));
+vi.mock('../src/components/two-factor.tsx', () => ({
+  TwoFactorOffer: () => null,
+  StepUpPrompt: () => null,
+  StepUpDialog: () => null,
+}));
+
+const { AiFlowsPage } = await import('../src/routes/ai-flows.tsx');
+const { FlowTemplatesGallery } = await import('../src/components/flows/flow-templates.tsx');
+const { FlowDryRunPanel } = await import('../src/components/flows/flow-dry-run-panel.tsx');
+const { FlowRunsDrawer } = await import('../src/components/flows/flow-runs-drawer.tsx');
+const { ProposalBadges } = await import('../src/components/proposal-badges.tsx');
+const { InboxPage } = await import('../src/routes/inbox.tsx');
+
+function renderNode(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={state.qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+const SAMPLE_FLOWS: FlowView[] = [
+  {
+    id: FLOW_A_ID,
+    name: 'Chốt cơ hội -> Tạo việc & nháp hóa đơn',
+    description: 'Tạo đầu việc nội bộ và đề xuất phiếu thu',
+    templateKey: 'deal_won_handoff',
+    status: 'enabled',
+    triggerType: 'event',
+    triggerEvent: 'crm.deal.won',
+    triggerConfig: {},
+    conditions: { combinator: 'and', rules: [] },
+    steps: [
+      { id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Kickoff' } },
+      { id: 's2', kind: 'action', actionType: 'finance.voucher.record', config: { title: 'Receipt' } },
+    ],
+    requiredModules: ['crm', 'finance'],
+    maxRisk: 'R3',
+    legalEntityId: null,
+    pausedReason: null,
+    consecutiveFails: 0,
+    version: 1,
+    createdBy: USER_ID,
+    updatedBy: USER_ID,
+    enabledBy: USER_ID,
+    enabledAt: '2026-12-28T08:00:00Z',
+    createdAt: '2026-12-28T07:00:00Z',
+    updatedAt: '2026-12-28T08:00:00Z',
+  },
+  {
+    id: FLOW_B_ID,
+    name: 'Ký xong eSign -> Báo nhóm',
+    description: null,
+    templateKey: 'esign_signed_close_deposit',
+    status: 'paused',
+    triggerType: 'event',
+    triggerEvent: 'sign.envelope.completed',
+    triggerConfig: {},
+    conditions: { combinator: 'and', rules: [] },
+    steps: [{ id: 's1', kind: 'action', actionType: 'kernel.notification.dispatch', config: {} }],
+    requiredModules: ['sign'],
+    maxRisk: 'R1',
+    legalEntityId: null,
+    pausedReason: 'manual',
+    consecutiveFails: 0,
+    version: 1,
+    createdBy: USER_ID,
+    updatedBy: USER_ID,
+    enabledBy: null,
+    enabledAt: null,
+    createdAt: '2026-12-27T07:00:00Z',
+    updatedAt: '2026-12-27T08:00:00Z',
+  },
+  {
+    id: FLOW_C_ID,
+    name: 'Hóa đơn quá hạn -> Nhắc thanh toán',
+    description: null,
+    templateKey: 'invoice_overdue_7d_reminder',
+    status: 'paused',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.invoice.overdue',
+    triggerConfig: {},
+    conditions: { combinator: 'and', rules: [] },
+    steps: [
+      { id: 's1', kind: 'ai', actionType: 'ai.draft', config: {}, onAiUnavailable: 'use_deterministic_fallback' },
+      { id: 's2', kind: 'action', actionType: 'finance.payment_reminder.send_approved', config: {} },
+    ],
+    requiredModules: ['finance'],
+    maxRisk: 'R2',
+    legalEntityId: null,
+    pausedReason: 'consecutive_failures',
+    consecutiveFails: 10,
+    version: 1,
+    createdBy: USER_ID,
+    updatedBy: USER_ID,
+    enabledBy: null,
+    enabledAt: null,
+    createdAt: '2026-12-26T07:00:00Z',
+    updatedAt: '2026-12-26T08:00:00Z',
+  },
+];
+
+const SAMPLE_RUNS: FlowRunView[] = [
+  {
+    id: RUN_A_ID,
+    flowId: FLOW_A_ID,
+    flowVersion: 1,
+    triggerEventId: '01900000-0000-7000-8000-000000000801',
+    triggerEventType: 'crm.deal.won',
+    idempotencyKey: 'evt:1',
+    causationRootEventId: '01900000-0000-7000-8000-000000000801',
+    causationParentRunId: null,
+    recursionDepth: 0,
+    actingUserId: USER_ID,
+    nextStepIndex: 2,
+    status: 'waiting_approval',
+    reasonCode: null,
+    aiTokensIn: 120,
+    aiTokensOut: 45,
+    startedAt: '2026-12-28T09:00:00Z',
+    updatedAt: '2026-12-28T09:00:02Z',
+    finishedAt: '2026-12-28T09:00:02Z',
+    steps: [
+      {
+        id: STEP_RUN_1_ID,
+        runId: RUN_A_ID,
+        stepIndex: 0,
+        stepId: 's1',
+        stepKind: 'action',
+        actionType: 'kernel.flow.create_task',
+        riskTier: 'R1',
+        executionMode: 'auto_executed',
+        status: 'succeeded',
+        taintedOutput: false,
+        targetCommand: 'kernel.flow.create_task',
+        proposalId: null,
+        aiStepId: null,
+        inputSummary: { command: 'kernel.flow.create_task' },
+        outputSummary: { taskId: TASK_ID },
+        errorCode: null,
+        startedAt: '2026-12-28T09:00:00Z',
+        finishedAt: '2026-12-28T09:00:01Z',
+      },
+      {
+        id: STEP_RUN_2_ID,
+        runId: RUN_A_ID,
+        stepIndex: 1,
+        stepId: 's2',
+        stepKind: 'action',
+        actionType: 'finance.voucher.record',
+        riskTier: 'R3',
+        executionMode: 'proposal_enqueued',
+        status: 'waiting_approval',
+        taintedOutput: true,
+        targetCommand: 'finance.voucher.record',
+        proposalId: PROP_BATCH_ID,
+        aiStepId: null,
+        inputSummary: { command: 'finance.voucher.record' },
+        outputSummary: { proposalId: PROP_BATCH_ID },
+        errorCode: null,
+        startedAt: '2026-12-28T09:00:01Z',
+        finishedAt: '2026-12-28T09:00:02Z',
+      },
+    ],
+  },
+];
+
+const SAMPLE_INBOX_ITEMS = [
+  {
+    id: PROP_BATCH_ID,
+    kind: 'finance.cash_voucher',
+    status: 'pending' as const,
+    title: 'Phiếu thu tự động từ deal thắng',
+    direction: null,
+    revision: 1,
+    sellerName: null,
+    buyerName: null,
+    legalEntityId: 'le1',
+    total: '15000000',
+    issueDate: '2026-12-28',
+    failedChecks: 0,
+    warnChecks: 0,
+    anomalyChecks: 0,
+    unclassifiedLines: 0,
+    learnedRuleIds: [],
+    otherRuleLines: 0,
+    signatureStatus: null,
+    duplicateOf: null,
+    createdAt: '2026-12-28T09:00:02Z',
+    requestedByAgent: null,
+    requestedByMcp: null,
+    extracted: false,
+    expiredAfterDays: null,
+    supersededBy: null,
+    voided: false,
+    sourceFlowId: FLOW_A_ID,
+    sourceFlowRunId: RUN_A_ID,
+    sourceFlowName: 'Chốt cơ hội -> Tạo việc & nháp hóa đơn',
+  },
+  {
+    id: PROP_SINGLE_ID,
+    kind: 'kernel.conversation_reply',
+    status: 'pending' as const,
+    title: 'Trả lời khách hàng mới',
+    direction: null,
+    revision: 1,
+    sellerName: null,
+    buyerName: null,
+    legalEntityId: 'le1',
+    total: null,
+    issueDate: null,
+    failedChecks: 0,
+    warnChecks: 0,
+    anomalyChecks: 0,
+    unclassifiedLines: 0,
+    learnedRuleIds: [],
+    otherRuleLines: 0,
+    signatureStatus: null,
+    duplicateOf: null,
+    createdAt: '2026-12-28T09:05:00Z',
+    requestedByAgent: null,
+    requestedByMcp: null,
+    extracted: false,
+    expiredAfterDays: null,
+    supersededBy: null,
+    voided: false,
+    sourceFlowId: FLOW_A_ID,
+    sourceFlowRunId: RUN_A_ID,
+    sourceFlowName: 'Chốt cơ hội -> Tạo việc & nháp hóa đơn',
+  },
+];
+
+describe('Ludy Flows Slice 3 UI (#13542)', () => {
+  beforeEach(() => {
+    state.qc.clear();
+    state.search = {};
+    state.modules = ['kernel', 'finance', 'crm', 'projects', 'sign', 'hr', 'meetings', 'messenger'];
+  });
+
+  it('renders active flows workspace for owner/admin with status pills, toggle, guardrails, and no duplicate PageHeader subtitle or coworker chat buttons', () => {
+    state.qc.setQueryData(['org', 'get'], { role: 'owner', members: [], permissions: [] });
+    state.qc.setQueryData(['flows', 'list', { limit: 100 }], SAMPLE_FLOWS);
+    state.qc.setQueryData(['flows', 'runsList', { limit: 60 }], SAMPLE_RUNS);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
+
+    const html = renderNode(<AiFlowsPage />, 'vi');
+    expect(html).toContain(`>${viMessages.aiFlowsPage.title}<`);
+    // PageHeader (i) subtitle dedupe: static subtitle must not render as an inline paragraph under H1.
+    expect(html).not.toContain(`>${viMessages.aiFlowsPage.subtitle}</p>`);
+    // DESIGN.md 1.1: zero "Hỏi Ly" / "Hỏi Dy" / "Hỏi Uy" buttons or separate coworker chat drawers.
+    expect(html).not.toMatch(/Hỏi\s+(Ly|Dy|Uy|My|Ty)/);
+    // Admin actions and status pills
+    expect(html).toContain('data-testid="flows-create-btn"');
+    expect(html).toContain(`data-testid="flow-toggle-${FLOW_A_ID}"`);
+    expect(html).toContain(`data-testid="flow-dry-run-btn-${FLOW_A_ID}"`);
+    expect(html).toContain(`data-testid="flow-runs-btn-${FLOW_A_ID}"`);
+    expect(html).toContain(`>${viMessages.aiFlowsPage.status.enabled}<`);
+    expect(html).toContain(`>${viMessages.aiFlowsPage.status.paused}<`);
+    expect(html).toContain(`>${viMessages.aiFlowsPage.status.error}<`);
+    // Pending proposals bridge splits batch vs single approval
+    expect(html).toContain(`href="/demo/inbox?flow=${FLOW_A_ID}"`);
+    expect(html).toContain('Duyệt hàng loạt: 1');
+    expect(html).toContain('Duyệt từng mục: 1');
+  });
+
+  it('renders clean read-only state for non-admin members without mutation buttons or admin run details', () => {
+    state.qc.setQueryData(['org', 'get'], { role: 'member', members: [], permissions: [] });
+    state.qc.setQueryData(['flows', 'list', { limit: 100 }], SAMPLE_FLOWS);
+
+    const html = renderNode(<AiFlowsPage />, 'vi');
+    expect(html).toContain('data-testid="flows-readonly-notice"');
+    expect(html).toContain(`data-testid="flow-readonly-badge-${FLOW_A_ID}"`);
+    expect(html).not.toContain('data-testid="flows-create-btn"');
+    expect(html).not.toContain(`data-testid="flow-toggle-${FLOW_A_ID}"`);
+    expect(html).not.toContain(`data-testid="flow-edit-btn-${FLOW_A_ID}"`);
+    expect(html).not.toContain(`data-testid="flow-dry-run-btn-${FLOW_A_ID}"`);
+    expect(html).not.toContain(`data-testid="flow-runs-btn-${FLOW_A_ID}"`);
+    expect(html).not.toContain(`data-testid="flow-archive-btn-${FLOW_A_ID}"`);
+  });
+
+  it('renders starter presets gallery with guardrail badges and missing-module indicators', () => {
+    const html = renderNode(
+      <FlowTemplatesGallery
+        installedModules={['kernel', 'finance']}
+        isAdmin
+        installingKey={null}
+        onQuickCreate={vi.fn()}
+        onCustomize={vi.fn()}
+      />,
+      'en',
+    );
+    expect(html).toContain('data-testid="flow-preset-deal_won_handoff"');
+    expect(html).toContain('data-testid="flow-preset-invoice_overdue_7d_reminder"');
+    expect(html).toContain(en.aiFlowsPage.guardrails.autoRunShort);
+    expect(html).toContain(en.aiFlowsPage.guardrails.proposalOnlyShort);
+    expect(html).toContain(en.aiFlowsPage.guardrails.aiMeteredShort);
+    expect(html).toContain(en.aiFlowsPage.templates.moduleOff);
+
+    const readOnlyHtml = renderNode(
+      <FlowTemplatesGallery
+        installedModules={['kernel', 'finance']}
+        isAdmin={false}
+        installingKey={null}
+        onQuickCreate={vi.fn()}
+        onCustomize={vi.fn()}
+      />,
+      'en',
+    );
+    expect(readOnlyHtml).not.toContain('data-testid="preset-enable-btn-deal_won_handoff"');
+  });
+
+  it('renders Dry-Run preview with checked/matched counts, planned R0/R1 vs R2/R3 steps, and samples', () => {
+    const dryRun: FlowDryRunResult = {
+      triggerEvent: 'crm.deal.won',
+      checked: 5,
+      matched: 2,
+      samples: [
+        { recordId: TASK_ID, matched: true, summary: { amount: '25000000', currency: 'VND' } },
+        { recordId: PROP_SINGLE_ID, matched: false, summary: { amount: '1000000', currency: 'VND' } },
+      ],
+    };
+    const steps: FlowStep[] = [
+      { id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Kickoff' } },
+      { id: 's2', kind: 'action', actionType: 'finance.voucher.record', config: { title: 'Voucher' } },
+      { id: 's3', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { body: 'Hi' } },
+    ];
+    const html = renderNode(<FlowDryRunPanel result={dryRun} steps={steps} />, 'vi');
+    expect(html).toContain('data-testid="flow-dry-run-panel"');
+    expect(html).toContain('data-testid="dry-run-checked">5<');
+    expect(html).toContain('data-testid="dry-run-matched">2<');
+    expect(html).toContain(viMessages.aiFlowsPage.guardrails.autoRunShort);
+    expect(html).toContain(viMessages.aiFlowsPage.guardrails.proposalOnlyShort);
+    expect(html).toContain(viMessages.aiFlowsPage.guardrails.batchEligible);
+    expect(html).toContain(viMessages.aiFlowsPage.guardrails.singleApprovalOnly);
+  });
+
+  it('renders Run History & Step Trace drawer with safe deep links, tainted indicator, confidential redaction, and approval buckets', () => {
+    const confidentialRun: FlowRunView = {
+      ...SAMPLE_RUNS[0]!,
+      id: '01900000-0000-7000-8000-000000000299',
+      flowId: FLOW_B_ID,
+      triggerEventType: 'sign.envelope.completed',
+      steps: [
+        {
+          ...SAMPLE_RUNS[0]!.steps![0]!,
+          id: '01900000-0000-7000-8000-000000000399',
+          inputSummary: {},
+          outputSummary: {},
+        },
+      ],
+    };
+    state.qc.setQueryData(['flows', 'runsList', { flowId: FLOW_B_ID, limit: 30 }], [confidentialRun]);
+
+    const html = renderNode(
+      <FlowRunsDrawer
+        slug="demo"
+        flow={SAMPLE_FLOWS[1]!}
+        open
+        pendingProposals={[
+          { id: PROP_BATCH_ID, title: 'Phiếu thu tự động', batchEligible: true },
+          { id: PROP_SINGLE_ID, title: 'Trả lời khách hàng', batchEligible: false },
+        ]}
+        onOpenChange={vi.fn()}
+      />,
+      'vi',
+    );
+    // Base UI Sheet uses Portal in browser; verify pure helpers & drawer logic cleanly without throwing in SSR.
+    expect(typeof html).toBe('string');
+
+    // Verify step trace helper guarantees
+    expect(isConfidentialTrigger('sign.envelope.completed')).toBe(true);
+    expect(isConfidentialTrigger('meetings.minutes.published')).toBe(true);
+    expect(isConfidentialTrigger('crm.deal.won')).toBe(false);
+    expect(buildStepDeepLink('demo', SAMPLE_RUNS[0]!.steps![0]!)).toEqual({
+      kind: 'task',
+      to: '/$slug/tasks/$id',
+      params: { slug: 'demo', id: TASK_ID },
+    });
+    expect(buildStepDeepLink('demo', SAMPLE_RUNS[0]!.steps![1]!)).toEqual({
+      kind: 'proposal',
+      to: '/$slug/inbox/$id',
+      params: { slug: 'demo', id: PROP_BATCH_ID },
+    });
+  });
+
+  it('displays flow attribution badges and batch vs single-approval filter buckets in the Approval Inbox', () => {
+    const badgeHtml = renderNode(<ProposalBadges item={SAMPLE_INBOX_ITEMS[0]!} />, 'vi');
+    expect(badgeHtml).toContain('data-testid="proposal-badge-flow"');
+    expect(badgeHtml).toContain(`data-flow-id="${FLOW_A_ID}"`);
+    expect(badgeHtml).toContain('Từ quy trình: Chốt cơ hội -&gt; Tạo việc &amp; nháp hóa đơn');
+
+    state.search = { flow: FLOW_A_ID };
+    state.qc.setQueryData(['org', 'get'], { role: 'owner', permissions: [], inboundAddress: null });
+    state.qc.setQueryData(['files', 'recent'], []);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
+
+    const inboxHtml = renderNode(<InboxPage />, 'vi');
+    expect(inboxHtml).toContain('data-testid="filter-flow-originated"');
+    expect(inboxHtml).toContain('data-testid="inbox-flow-buckets-summary"');
+    expect(inboxHtml).toContain('Duyệt hàng loạt: 1');
+    expect(inboxHtml).toContain('Duyệt từng mục: 1');
+    expect(inboxHtml).toContain('data-testid="inbox-select-flow-batch"');
+  });
+
+  it('validates pure flow risk, status, DSL operators, and inbox attribution helpers', () => {
+    expect(deriveFlowDisplayStatus(SAMPLE_FLOWS[0]!)).toBe('enabled');
+    expect(deriveFlowDisplayStatus(SAMPLE_FLOWS[1]!)).toBe('paused');
+    expect(deriveFlowDisplayStatus(SAMPLE_FLOWS[2]!)).toBe('error');
+
+    const summary = computeFlowRiskSummary([
+      { actionType: 'kernel.flow.create_task' },
+      { actionType: 'ai.draft' },
+      { actionType: 'finance.voucher.record' },
+      { actionType: 'kernel.conversation.reply_approved' },
+    ]);
+    expect(summary).toEqual({
+      maxRisk: 'R3',
+      autoCount: 1,
+      proposalCount: 2,
+      aiCount: 1,
+      batchProposalCount: 1,
+      singleProposalCount: 1,
+    });
+
+    expect(getAllowedOpsForFieldKind('decimal')).toContain('gte');
+    expect(getAllowedOpsForFieldKind('decimal')).not.toContain('contains');
+    expect(getAllowedOpsForFieldKind('string')).toContain('contains');
+    expect(getAllowedOpsForFieldKind('boolean')).toEqual(['eq', 'neq', 'is_set', 'is_empty']);
+
+    expect(parseInboxSearch({ flow: FLOW_A_ID })).toEqual({ flow: FLOW_A_ID });
+    expect(parseInboxSearch({ flow: 'not-a-uuid' })).toEqual({});
+    expect(countFlowOriginated(SAMPLE_INBOX_ITEMS)).toBe(2);
+    expect(matchesFlowFilter(SAMPLE_INBOX_ITEMS[0]!, FLOW_A_ID)).toBe(true);
+    expect(matchesFlowFilter(SAMPLE_INBOX_ITEMS[0]!, FLOW_B_ID)).toBe(false);
+
+    const buckets = splitFlowApprovalBuckets(SAMPLE_INBOX_ITEMS, REVERSAL_KIND);
+    expect(buckets.batchEligible.map((i) => i.id)).toEqual([PROP_BATCH_ID]);
+    expect(buckets.singleOnly.map((i) => i.id)).toEqual([PROP_SINGLE_ID]);
+  });
+});

@@ -1,0 +1,1034 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Linear Visual Step Builder Sheet (Trigger -> Safe Conditions DSL -> Ordered Steps 1..8) with inline Dry-Run preview (#13542, Refs #13365).
+import { useEffect, useState } from 'react';
+import { useTranslations } from 'use-intl';
+import {
+  FLOW_AI_ACTIONS,
+  FLOW_AI_UNAVAILABLE_MODES,
+  FLOW_AUTO_RUN_ACTIONS,
+  FLOW_EVENT_TRIGGER_EVENTS,
+  FLOW_LIMITS,
+  FLOW_PROPOSAL_ACTIONS,
+  FLOW_SCHEDULE_TRIGGER_EVENTS,
+  type FlowAiUnavailableMode,
+  type FlowAllowedAction,
+  type FlowConditionLeaf,
+  type FlowConditionOp,
+  type FlowConditions,
+  type FlowCreateInput,
+  type FlowDryRunResult,
+  type FlowStep,
+  type FlowTriggerEvent,
+  type FlowTriggerType,
+  type FlowUpdateInput,
+  type FlowView,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Input } from '@ludy/ui/components/input';
+import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOptGroup, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { Textarea } from '@ludy/ui/components/textarea';
+import { ErrorText, Field } from '../ui.tsx';
+import { client, errorMessage } from '../../lib/api.ts';
+import {
+  FLOW_ACTION_CATALOG,
+  FLOW_TRIGGER_CATALOG,
+  extractFlatConditionRules,
+  flowI18nKey,
+  getAllowedOpsForFieldKind,
+  type StarterFlowPreset,
+} from './flow-catalog.ts';
+import { FlowDryRunPanel } from './flow-dry-run-panel.tsx';
+
+export interface BuilderInitialState {
+  readonly mode: 'create' | 'edit';
+  readonly flowId?: string | undefined;
+  readonly name: string;
+  readonly description: string;
+  readonly templateKey: string | null;
+  readonly triggerType: FlowTriggerType;
+  readonly triggerEvent: FlowTriggerEvent;
+  readonly conditions: { combinator: 'and' | 'or'; rules: FlowConditionLeaf[] };
+  readonly steps: FlowStep[];
+  readonly legalEntityId: string | null;
+}
+
+export function buildEmptyInitialState(): BuilderInitialState {
+  return {
+    mode: 'create',
+    name: '',
+    description: '',
+    templateKey: null,
+    triggerType: 'event',
+    triggerEvent: 'crm.deal.won',
+    conditions: { combinator: 'and', rules: [] },
+    steps: [
+      {
+        id: 'step_1',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: { title: '' },
+      },
+    ],
+    legalEntityId: null,
+  };
+}
+
+export function buildInitialStateFromFlow(flow: FlowView): BuilderInitialState {
+  const triggerEvent = (
+    flow.triggerEvent in FLOW_TRIGGER_CATALOG ? flow.triggerEvent : 'crm.deal.won'
+  ) as FlowTriggerEvent;
+  return {
+    mode: 'edit',
+    flowId: flow.id,
+    name: flow.name,
+    description: flow.description ?? '',
+    templateKey: flow.templateKey,
+    triggerType: flow.triggerType,
+    triggerEvent,
+    conditions: extractFlatConditionRules(flow.conditions),
+    steps:
+      flow.steps.length > 0
+        ? flow.steps.map((s) => ({ ...s, config: { ...s.config } }))
+        : buildEmptyInitialState().steps,
+    legalEntityId: flow.legalEntityId,
+  };
+}
+
+export function buildInitialStateFromPreset(
+  preset: StarterFlowPreset,
+  localizedTitle: string,
+  localizedSummary: string,
+): BuilderInitialState {
+  return {
+    mode: 'create',
+    name: localizedTitle,
+    description: localizedSummary,
+    templateKey: preset.templateKey,
+    triggerType: preset.triggerType,
+    triggerEvent: preset.triggerEvent,
+    conditions: extractFlatConditionRules(preset.conditions as unknown as Record<string, unknown>),
+    steps: preset.steps.map((s) => ({ ...s, config: { ...s.config } })),
+    legalEntityId: null,
+  };
+}
+
+interface ConditionDraft {
+  field: string;
+  op: FlowConditionOp;
+  valueText: string;
+}
+
+function toConditionDrafts(rules: readonly FlowConditionLeaf[]): ConditionDraft[] {
+  return rules.map((r) => ({
+    field: r.field,
+    op: r.op,
+    valueText: r.value === undefined ? '' : Array.isArray(r.value) ? r.value.join(', ') : String(r.value),
+  }));
+}
+
+function parseConditionDrafts(
+  triggerEvent: FlowTriggerEvent,
+  combinator: 'and' | 'or',
+  drafts: readonly ConditionDraft[],
+): { ok: true; conditions: FlowConditions } | { ok: false; errorKey: 'invalidDecimal' | 'invalidNumber' } {
+  const triggerMeta = FLOW_TRIGGER_CATALOG[triggerEvent];
+  const fieldKindMap = new Map(triggerMeta.fields.map((f) => [f.key, f.kind]));
+  const rules: FlowConditionLeaf[] = [];
+
+  for (const draft of drafts) {
+    const kind = fieldKindMap.get(draft.field);
+    if (!kind) continue;
+    if (draft.op === 'is_set' || draft.op === 'is_empty') {
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op });
+      continue;
+    }
+    const trimmed = draft.valueText.trim();
+    if (kind === 'decimal') {
+      if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return { ok: false, errorKey: 'invalidDecimal' };
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
+    } else if (kind === 'number') {
+      if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return { ok: false, errorKey: 'invalidNumber' };
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: Number(trimmed) });
+    } else if (kind === 'boolean') {
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed === 'true' });
+    } else {
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
+    }
+  }
+  return { ok: true, conditions: { combinator, rules } };
+}
+
+function StepConfigFields({
+  step,
+  index,
+  onConfigChange,
+}: {
+  step: FlowStep;
+  index: number;
+  onConfigChange: (nextConfig: Record<string, unknown>) => void;
+}) {
+  const t = useTranslations('aiFlowsPage');
+  const readStr = (key: string): string => (typeof step.config[key] === 'string' ? (step.config[key] as string) : '');
+  const setStr = (key: string, value: string) => onConfigChange({ ...step.config, [key]: value });
+
+  switch (step.actionType) {
+    case 'kernel.flow.create_task':
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-title`} label={t('builder.fields.taskTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.taskTitlePlaceholder')}
+                onChange={(e) => setStr('title', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-desc`} label={t('builder.fields.description')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('description')}
+                placeholder={t('builder.fields.descriptionPlaceholder')}
+                onChange={(e) => setStr('description', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      );
+
+    case 'projects.flow.create_task':
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-projectId`} label={t('builder.fields.projectId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('projectId')}
+                placeholder={t('builder.fields.uuidPlaceholder')}
+                onChange={(e) => setStr('projectId', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-title`} label={t('builder.fields.taskTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.taskTitlePlaceholder')}
+                onChange={(e) => setStr('title', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      );
+
+    case 'projects.flow.create_project_from_template':
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-builtinKey`} label={t('builder.fields.templateKey')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('builtinKey')}
+                placeholder="client_onboarding"
+                onChange={(e) => setStr('builtinKey', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-name`} label={t('builder.fields.projectName')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('name')}
+                placeholder={t('builder.fields.projectNamePlaceholder')}
+                onChange={(e) => setStr('name', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      );
+
+    case 'messenger.message.system_post':
+      return (
+        <div className="space-y-3">
+          <Field id={`step-${index}-channelId`} label={t('builder.fields.channelId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('channelId')}
+                placeholder={t('builder.fields.uuidPlaceholder')}
+                onChange={(e) => setStr('channelId', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-body`} label={t('builder.fields.messageBody')}>
+            {(ctrl) => (
+              <Textarea
+                {...ctrl}
+                rows={2}
+                value={readStr('body')}
+                placeholder={t('builder.fields.messageBodyPlaceholder')}
+                onChange={(e) => setStr('body', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      );
+
+    case 'kernel.flow.add_conversation_note':
+    case 'kernel.conversation.reply_approved':
+      return (
+        <Field id={`step-${index}-body`} label={t('builder.fields.messageBody')}>
+          {(ctrl) => (
+            <Textarea
+              {...ctrl}
+              rows={2}
+              value={readStr('body')}
+              placeholder={t('builder.fields.messageBodyPlaceholder')}
+              onChange={(e) => setStr('body', e.target.value)}
+            />
+          )}
+        </Field>
+      );
+
+    case 'kernel.calendar.leave_block_add':
+      return (
+        <Field id={`step-${index}-title`} label={t('builder.fields.calendarTitle')}>
+          {(ctrl) => (
+            <Input
+              {...ctrl}
+              value={readStr('title')}
+              placeholder={t('builder.fields.calendarTitlePlaceholder')}
+              onChange={(e) => setStr('title', e.target.value)}
+            />
+          )}
+        </Field>
+      );
+
+    case 'crm.flow.move_deal':
+      return (
+        <Field id={`step-${index}-stageId`} label={t('builder.fields.stageId')}>
+          {(ctrl) => (
+            <Input
+              {...ctrl}
+              value={readStr('stageId')}
+              placeholder={t('builder.fields.uuidPlaceholder')}
+              onChange={(e) => setStr('stageId', e.target.value)}
+            />
+          )}
+        </Field>
+      );
+
+    case 'kernel.flow.assign_conversation':
+      return (
+        <Field id={`step-${index}-assigneeUserId`} label={t('builder.fields.assigneeUserId')}>
+          {(ctrl) => (
+            <Input
+              {...ctrl}
+              value={readStr('assigneeUserId')}
+              placeholder={t('builder.fields.uuidPlaceholder')}
+              onChange={(e) => setStr('assigneeUserId', e.target.value)}
+            />
+          )}
+        </Field>
+      );
+
+    case 'kernel.notification.dispatch':
+      return (
+        <p className="text-xs text-muted-foreground">{t('builder.fields.notificationHint')}</p>
+      );
+
+    case 'ai.classify':
+    case 'ai.extract':
+    case 'ai.summarize':
+    case 'ai.draft':
+      return (
+        <p className="text-xs text-muted-foreground">{t('builder.fields.aiStepHint')}</p>
+      );
+
+    default:
+      return (
+        <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+          {(ctrl) => (
+            <Input
+              {...ctrl}
+              value={readStr('title')}
+              placeholder={t('builder.fields.proposalTitlePlaceholder')}
+              onChange={(e) => setStr('title', e.target.value)}
+            />
+          )}
+        </Field>
+      );
+  }
+}
+
+export function FlowBuilderSheet({
+  open,
+  initial,
+  entities,
+  saving,
+  saveError,
+  onOpenChange,
+  onSaveCreate,
+  onSaveUpdate,
+}: {
+  open: boolean;
+  initial: BuilderInitialState;
+  entities: ReadonlyArray<{ id: string; name: string }>;
+  saving: boolean;
+  saveError: unknown;
+  onOpenChange: (open: boolean) => void;
+  onSaveCreate: (input: FlowCreateInput) => void;
+  onSaveUpdate: (input: FlowUpdateInput) => void;
+}) {
+  const t = useTranslations('aiFlowsPage');
+  const common = useTranslations('common');
+
+  const [name, setName] = useState(initial.name);
+  const [description, setDescription] = useState(initial.description);
+  const [triggerType, setTriggerType] = useState<FlowTriggerType>(initial.triggerType);
+  const [triggerEvent, setTriggerEvent] = useState<FlowTriggerEvent>(initial.triggerEvent);
+  const [combinator, setCombinator] = useState<'and' | 'or'>(initial.conditions.combinator);
+  const [conditionDrafts, setConditionDrafts] = useState<ConditionDraft[]>(() =>
+    toConditionDrafts(initial.conditions.rules),
+  );
+  const [steps, setSteps] = useState<FlowStep[]>(initial.steps);
+  const [legalEntityId, setLegalEntityId] = useState<string>(initial.legalEntityId ?? '');
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const [dryRunLoading, setDryRunLoading] = useState(false);
+  const [dryRunError, setDryRunError] = useState<unknown>(null);
+  const [dryRunResult, setDryRunResult] = useState<FlowDryRunResult | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(initial.name);
+    setDescription(initial.description);
+    setTriggerType(initial.triggerType);
+    setTriggerEvent(initial.triggerEvent);
+    setCombinator(initial.conditions.combinator);
+    setConditionDrafts(toConditionDrafts(initial.conditions.rules));
+    setSteps(initial.steps);
+    setLegalEntityId(initial.legalEntityId ?? '');
+    setValidationError(null);
+    setDryRunError(null);
+    setDryRunResult(null);
+  }, [open, initial]);
+
+  const triggerMeta = FLOW_TRIGGER_CATALOG[triggerEvent];
+  const triggerOptions: readonly FlowTriggerEvent[] =
+    triggerType === 'schedule' ? FLOW_SCHEDULE_TRIGGER_EVENTS : FLOW_EVENT_TRIGGER_EVENTS;
+
+  function handleTriggerTypeChange(nextType: FlowTriggerType) {
+    setTriggerType(nextType);
+    const nextEvent: FlowTriggerEvent =
+      nextType === 'schedule' ? FLOW_SCHEDULE_TRIGGER_EVENTS[0] : FLOW_EVENT_TRIGGER_EVENTS[0];
+    setTriggerEvent(nextEvent);
+    setConditionDrafts([]);
+    setDryRunResult(null);
+  }
+
+  function handleTriggerEventChange(nextEvent: FlowTriggerEvent) {
+    setTriggerEvent(nextEvent);
+    setConditionDrafts([]);
+    setDryRunResult(null);
+  }
+
+  function addConditionRow() {
+    if (conditionDrafts.length >= FLOW_LIMITS.MAX_CONDITION_LEAVES) return;
+    const firstField = triggerMeta.fields[0];
+    if (!firstField) return;
+    const defaultOp = getAllowedOpsForFieldKind(firstField.kind)[0] ?? 'eq';
+    setConditionDrafts((prev) => [
+      ...prev,
+      {
+        field: firstField.key,
+        op: defaultOp,
+        valueText: firstField.kind === 'boolean' ? 'true' : '',
+      },
+    ]);
+  }
+
+  function updateConditionRow(index: number, patch: Partial<ConditionDraft>) {
+    setConditionDrafts((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const next = { ...row, ...patch };
+        if (patch.field && patch.field !== row.field) {
+          const fieldSpec = triggerMeta.fields.find((f) => f.key === patch.field);
+          if (fieldSpec) {
+            const ops = getAllowedOpsForFieldKind(fieldSpec.kind);
+            if (!ops.includes(next.op)) next.op = ops[0] ?? 'eq';
+            next.valueText = fieldSpec.kind === 'boolean' ? 'true' : '';
+          }
+        }
+        return next;
+      }),
+    );
+  }
+
+  function removeConditionRow(index: number) {
+    setConditionDrafts((prev) => prev.filter((_, idx) => idx !== index));
+  }
+
+  function addStep() {
+    if (steps.length >= FLOW_LIMITS.MAX_STEPS_PER_FLOW) return;
+    const usedIds = new Set(steps.map((s) => s.id));
+    let n = steps.length + 1;
+    while (usedIds.has(`step_${n}`)) n += 1;
+    setSteps((prev) => [
+      ...prev,
+      {
+        id: `step_${n}`,
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: { ...FLOW_ACTION_CATALOG['kernel.notification.dispatch'].defaultConfig },
+      },
+    ]);
+  }
+
+  function changeStepAction(index: number, actionType: FlowAllowedAction) {
+    const meta = FLOW_ACTION_CATALOG[actionType];
+    setSteps((prev) =>
+      prev.map((step, idx) => {
+        if (idx !== index) return step;
+        return {
+          id: step.id,
+          kind: meta.kind,
+          actionType,
+          config: { ...meta.defaultConfig },
+          ...(meta.kind === 'ai' ? { onAiUnavailable: step.onAiUnavailable ?? 'use_deterministic_fallback' } : {}),
+        };
+      }),
+    );
+  }
+
+  function moveStep(index: number, dir: -1 | 1) {
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= steps.length) return;
+    setSteps((prev) => {
+      const copy = [...prev];
+      const item = copy[index];
+      const other = copy[nextIdx];
+      if (!item || !other) return prev;
+      copy[index] = other;
+      copy[nextIdx] = item;
+      return copy;
+    });
+  }
+
+  function removeStep(index: number) {
+    if (steps.length <= 1) return;
+    setSteps((prev) => prev.filter((_, idx) => idx !== index));
+  }
+
+  async function runPreview() {
+    setValidationError(null);
+    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts);
+    if (!parsedConds.ok) {
+      setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
+      return;
+    }
+    setDryRunLoading(true);
+    setDryRunError(null);
+    try {
+      const res = await client.flows.dryRun({
+        triggerType,
+        triggerEvent,
+        conditions: parsedConds.conditions,
+        ...(legalEntityId ? { legalEntityId } : {}),
+        limit: 10,
+      });
+      setDryRunResult(res);
+    } catch (err) {
+      setDryRunError(err);
+    } finally {
+      setDryRunLoading(false);
+    }
+  }
+
+  function handleSubmit() {
+    setValidationError(null);
+    const trimmedName = name.trim();
+    if (trimmedName.length === 0) {
+      setValidationError(t('builder.errors.nameRequired'));
+      return;
+    }
+    if (steps.length === 0) {
+      setValidationError(t('builder.errors.stepsRequired'));
+      return;
+    }
+    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts);
+    if (!parsedConds.ok) {
+      setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
+      return;
+    }
+
+    const trimmedDesc = description.trim();
+    if (initial.mode === 'edit' && initial.flowId) {
+      onSaveUpdate({
+        flowId: initial.flowId,
+        name: trimmedName,
+        description: trimmedDesc.length > 0 ? trimmedDesc : null,
+        triggerType,
+        triggerEvent,
+        conditions: parsedConds.conditions,
+        steps,
+        legalEntityId: legalEntityId || null,
+      });
+    } else {
+      onSaveCreate({
+        name: trimmedName,
+        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+        ...(initial.templateKey ? { templateKey: initial.templateKey } : {}),
+        triggerType,
+        triggerEvent,
+        conditions: parsedConds.conditions,
+        steps,
+        ...(legalEntityId ? { legalEntityId } : {}),
+      });
+    }
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent closeLabel={common('close')} className="sm:max-w-2xl" data-testid="flow-builder-sheet">
+        <SheetHeader>
+          <SheetTitle>
+            {initial.mode === 'edit' ? t('builder.editTitle') : t('builder.createTitle')}
+          </SheetTitle>
+          <SheetDescription>{t('builder.description')}</SheetDescription>
+        </SheetHeader>
+
+        <SheetBody className="space-y-5">
+          {validationError && <ErrorText>{validationError}</ErrorText>}
+          {saveError != null && <ErrorText>{errorMessage(saveError)}</ErrorText>}
+
+          <div className="space-y-3">
+            <Field id="flow-name" label={t('builder.nameLabel')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  maxLength={120}
+                  value={name}
+                  placeholder={t('builder.namePlaceholder')}
+                  onChange={(e) => setName(e.target.value)}
+                />
+              )}
+            </Field>
+            <Field id="flow-description" label={t('builder.descLabel')}>
+              {(ctrl) => (
+                <Textarea
+                  {...ctrl}
+                  rows={2}
+                  maxLength={500}
+                  value={description}
+                  placeholder={t('builder.descPlaceholder')}
+                  onChange={(e) => setDescription(e.target.value)}
+                />
+              )}
+            </Field>
+            {entities.length > 1 && (
+              <Field id="flow-entity" label={t('builder.legalEntityLabel')}>
+                {(ctrl) => (
+                  <NativeSelect
+                    {...ctrl}
+                    className="w-full"
+                    value={legalEntityId}
+                    onChange={(e) => setLegalEntityId(e.target.value)}
+                  >
+                    <NativeSelectOption value="">{t('builder.allEntities')}</NativeSelectOption>
+                    {entities.map((entity) => (
+                      <NativeSelectOption key={entity.id} value={entity.id}>
+                        {entity.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
+            )}
+          </div>
+
+          <Card padding="md" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge variant="brand">1</Badge>
+                <h3 className="text-sm font-semibold text-foreground">{t('builder.triggerTitle')}</h3>
+              </div>
+              {triggerMeta.confidential && (
+                <Badge variant="warning">{t('builder.confidentialTrigger')}</Badge>
+              )}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field id="flow-trigger-type" label={t('builder.triggerTypeLabel')}>
+                {(ctrl) => (
+                  <NativeSelect
+                    {...ctrl}
+                    className="w-full"
+                    value={triggerType}
+                    onChange={(e) => handleTriggerTypeChange(e.target.value as FlowTriggerType)}
+                  >
+                    <NativeSelectOption value="event">{t('triggerTypes.event')}</NativeSelectOption>
+                    <NativeSelectOption value="schedule">{t('triggerTypes.schedule')}</NativeSelectOption>
+                  </NativeSelect>
+                )}
+              </Field>
+              <Field id="flow-trigger-event" label={t('builder.triggerEventLabel')}>
+                {(ctrl) => (
+                  <NativeSelect
+                    {...ctrl}
+                    className="w-full"
+                    value={triggerEvent}
+                    onChange={(e) => handleTriggerEventChange(e.target.value as FlowTriggerEvent)}
+                  >
+                    {triggerOptions.map((ev) => (
+                      <NativeSelectOption key={ev} value={ev}>
+                        {t(`triggers.${flowI18nKey(ev)}` as never)}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
+            </div>
+          </Card>
+
+          <Card padding="md" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge variant="brand">2</Badge>
+                <h3 className="text-sm font-semibold text-foreground">{t('builder.conditionsTitle')}</h3>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-8"
+                disabled={conditionDrafts.length >= FLOW_LIMITS.MAX_CONDITION_LEAVES || triggerMeta.fields.length === 0}
+                data-testid="builder-add-condition-btn"
+                onClick={addConditionRow}
+              >
+                {t('builder.addCondition')}
+              </Button>
+            </div>
+
+            {conditionDrafts.length === 0 ? (
+              <p className="text-xs text-muted-foreground">{t('builder.noConditionsHint')}</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Label htmlFor="flow-combinator" className="text-xs text-muted-foreground">
+                    {t('builder.combinatorLabel')}
+                  </Label>
+                  <NativeSelect
+                    id="flow-combinator"
+                    size="sm"
+                    value={combinator}
+                    onChange={(e) => setCombinator(e.target.value === 'or' ? 'or' : 'and')}
+                  >
+                    <NativeSelectOption value="and">{t('builder.combinatorAnd')}</NativeSelectOption>
+                    <NativeSelectOption value="or">{t('builder.combinatorOr')}</NativeSelectOption>
+                  </NativeSelect>
+                </div>
+
+                <div className="space-y-2">
+                  {conditionDrafts.map((row, idx) => {
+                    const fieldSpec = triggerMeta.fields.find((f) => f.key === row.field) ?? triggerMeta.fields[0];
+                    const allowedOps = fieldSpec ? getAllowedOpsForFieldKind(fieldSpec.kind) : (['eq'] as const);
+                    const needsValue = row.op !== 'is_set' && row.op !== 'is_empty';
+                    return (
+                      <div
+                        key={`${row.field}-${idx}`}
+                        className="grid gap-2 rounded-lg border border-border bg-muted/25 p-2.5 sm:grid-cols-[1fr_auto_1fr_auto]"
+                        data-testid={`builder-condition-row-${idx}`}
+                      >
+                        <NativeSelect
+                          aria-label={t('builder.conditionFieldAria')}
+                          className="w-full"
+                          size="sm"
+                          value={row.field}
+                          onChange={(e) => updateConditionRow(idx, { field: e.target.value })}
+                        >
+                          {triggerMeta.fields.map((f) => (
+                            <NativeSelectOption key={f.key} value={f.key}>
+                              {f.key}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                        <NativeSelect
+                          aria-label={t('builder.conditionOpAria')}
+                          className="w-full sm:w-auto"
+                          size="sm"
+                          value={row.op}
+                          onChange={(e) => updateConditionRow(idx, { op: e.target.value as FlowConditionOp })}
+                        >
+                          {allowedOps.map((op) => (
+                            <NativeSelectOption key={op} value={op}>
+                              {t(`operators.${op}` as never)}
+                            </NativeSelectOption>
+                          ))}
+                        </NativeSelect>
+                        {needsValue ? (
+                          fieldSpec?.kind === 'boolean' ? (
+                            <NativeSelect
+                              aria-label={t('builder.conditionValueAria')}
+                              className="w-full"
+                              size="sm"
+                              value={row.valueText === 'false' ? 'false' : 'true'}
+                              onChange={(e) => updateConditionRow(idx, { valueText: e.target.value })}
+                            >
+                              <NativeSelectOption value="true">{t('builder.boolTrue')}</NativeSelectOption>
+                              <NativeSelectOption value="false">{t('builder.boolFalse')}</NativeSelectOption>
+                            </NativeSelect>
+                          ) : (
+                            <Input
+                              aria-label={t('builder.conditionValueAria')}
+                              value={row.valueText}
+                              placeholder={
+                                fieldSpec?.kind === 'decimal'
+                                  ? '10000000'
+                                  : fieldSpec?.kind === 'number'
+                                    ? '7'
+                                    : t('builder.valuePlaceholder')
+                              }
+                              onChange={(e) => updateConditionRow(idx, { valueText: e.target.value })}
+                            />
+                          )
+                        ) : (
+                          <div className="flex items-center text-xs text-muted-foreground">
+                            {t('builder.noValueNeeded')}
+                          </div>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="min-h-11 text-destructive hover:text-destructive md:min-h-8"
+                          aria-label={t('builder.removeConditionAria')}
+                          onClick={() => removeConditionRow(idx)}
+                        >
+                          {t('builder.remove')}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card padding="md" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge variant="brand">3</Badge>
+                <h3 className="text-sm font-semibold text-foreground">
+                  {t('builder.stepsTitle', { count: steps.length, max: FLOW_LIMITS.MAX_STEPS_PER_FLOW })}
+                </h3>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-8"
+                disabled={steps.length >= FLOW_LIMITS.MAX_STEPS_PER_FLOW}
+                data-testid="builder-add-step-btn"
+                onClick={addStep}
+              >
+                {t('builder.addStep')}
+              </Button>
+            </div>
+
+            <div className="space-y-3">
+              {steps.map((step, idx) => {
+                const meta = FLOW_ACTION_CATALOG[step.actionType];
+                return (
+                  <div
+                    key={step.id}
+                    className="space-y-3 rounded-lg border border-border bg-muted/20 p-3"
+                    data-testid={`builder-step-card-${idx}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant="outline">{t('builder.stepNumber', { index: idx + 1 })}</Badge>
+                        {meta.mode === 'auto' && (
+                          <Badge variant="success" data-testid={`step-guardrail-${idx}`}>
+                            {t('guardrails.autoRunBadge', { risk: meta.risk })}
+                          </Badge>
+                        )}
+                        {meta.mode === 'proposal' && (
+                          <>
+                            <Badge variant="proposal" data-testid={`step-guardrail-${idx}`}>
+                              {t('guardrails.proposalBadge', { risk: meta.risk })}
+                            </Badge>
+                            <Badge variant="outline">
+                              {meta.batchEligible ? t('guardrails.batchEligible') : t('guardrails.singleApprovalOnly')}
+                            </Badge>
+                          </>
+                        )}
+                        {meta.mode === 'ai' && (
+                          <Badge variant="brand" data-testid={`step-guardrail-${idx}`}>
+                            {t('guardrails.aiMeteredBadge')}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="max-md:min-h-11 max-md:min-w-11"
+                          disabled={idx === 0}
+                          aria-label={t('builder.moveUpAria')}
+                          onClick={() => moveStep(idx, -1)}
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="max-md:min-h-11 max-md:min-w-11"
+                          disabled={idx === steps.length - 1}
+                          aria-label={t('builder.moveDownAria')}
+                          onClick={() => moveStep(idx, 1)}
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          className="text-destructive hover:text-destructive max-md:min-h-11"
+                          disabled={steps.length <= 1}
+                          aria-label={t('builder.removeStepAria')}
+                          onClick={() => removeStep(idx)}
+                        >
+                          {t('builder.remove')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    <Field id={`step-${idx}-action`} label={t('builder.actionLabel')}>
+                      {(ctrl) => (
+                        <NativeSelect
+                          {...ctrl}
+                          className="w-full"
+                          value={step.actionType}
+                          onChange={(e) => changeStepAction(idx, e.target.value as FlowAllowedAction)}
+                        >
+                          <NativeSelectOptGroup label={t('builder.actionGroups.auto')}>
+                            {FLOW_AUTO_RUN_ACTIONS.map((act) => (
+                              <NativeSelectOption key={act} value={act}>
+                                {t(`actions.${flowI18nKey(act)}` as never)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelectOptGroup>
+                          <NativeSelectOptGroup label={t('builder.actionGroups.proposal')}>
+                            {FLOW_PROPOSAL_ACTIONS.map((act) => (
+                              <NativeSelectOption key={act} value={act}>
+                                {t(`actions.${flowI18nKey(act)}` as never)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelectOptGroup>
+                          <NativeSelectOptGroup label={t('builder.actionGroups.ai')}>
+                            {FLOW_AI_ACTIONS.map((act) => (
+                              <NativeSelectOption key={act} value={act}>
+                                {t(`actions.${flowI18nKey(act)}` as never)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelectOptGroup>
+                        </NativeSelect>
+                      )}
+                    </Field>
+
+                    {meta.mode === 'ai' && (
+                      <Field id={`step-${idx}-fallback`} label={t('builder.aiFallbackLabel')}>
+                        {(ctrl) => (
+                          <NativeSelect
+                            {...ctrl}
+                            className="w-full"
+                            value={step.onAiUnavailable ?? 'use_deterministic_fallback'}
+                            onChange={(e) => {
+                              const mode = e.target.value as FlowAiUnavailableMode;
+                              setSteps((prev) =>
+                                prev.map((s, i) => (i === idx ? { ...s, onAiUnavailable: mode } : s)),
+                              );
+                            }}
+                          >
+                            {FLOW_AI_UNAVAILABLE_MODES.map((mode) => (
+                              <NativeSelectOption key={mode} value={mode}>
+                                {t(`aiFallback.${mode}` as never)}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        )}
+                      </Field>
+                    )}
+
+                    <StepConfigFields
+                      step={step}
+                      index={idx}
+                      onConfigChange={(nextConfig) =>
+                        setSteps((prev) =>
+                          prev.map((s, i) => (i === idx ? { ...s, config: nextConfig } : s)),
+                        )
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-muted-foreground">{t('builder.dryRunHint')}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 md:min-h-8"
+                loading={dryRunLoading}
+                disabled={dryRunLoading}
+                data-testid="builder-dry-run-btn"
+                onClick={() => void runPreview()}
+              >
+                {t('actionsUi.dryRun')}
+              </Button>
+            </div>
+            {dryRunError != null && <ErrorText>{errorMessage(dryRunError)}</ErrorText>}
+            {dryRunResult && <FlowDryRunPanel result={dryRunResult} steps={steps} />}
+          </div>
+        </SheetBody>
+
+        <SheetFooter>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 md:min-h-9"
+            disabled={saving}
+            onClick={() => onOpenChange(false)}
+          >
+            {common('cancel')}
+          </Button>
+          <Button
+            type="button"
+            className="min-h-11 md:min-h-9"
+            loading={saving}
+            disabled={saving}
+            data-testid="builder-save-btn"
+            onClick={handleSubmit}
+          >
+            {initial.mode === 'edit' ? t('builder.saveChanges') : t('builder.saveDraft')}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
