@@ -46,7 +46,7 @@ export const MAIL_REPLY_BODY_MAX = 3_000;
 export const MAIL_REPLY_CAUTION_NOTE_MAX = 240;
 export const MAIL_REPLY_MAX_OUTPUT_TOKENS = 900;
 
-const HEADER_LINE_RE = /^[ \t]*(?:to|cc|bcc|reply-to|from|return-path|subject)\s*:/i;
+const HEADER_LINE_RE = /^[ \t]*(?:to|cc|bcc|reply-to|from|return-path|subject|x-mailer)\s*:/i;
 
 export interface MailReplyDraftInput {
   language?: MailAiLanguage | undefined;
@@ -121,7 +121,8 @@ function sanitizeOptionalSignature(raw: string | null | undefined): string {
 
 function safeReplySubject(rawSubject: string, lang: MailAiLanguage): string {
   const clean = plainLine(stripHtmlForMailPrompt(rawSubject, 1_024), MAIL_AI_MAX_SUBJECT_CHARS - 4);
-  if (clean === '' || hasMailInjectionPayload(clean, { checkMoney: false })) {
+  const withoutRe = clean.replace(/^(?:re:\s*)+/i, '').trim();
+  if (withoutRe === '' || hasMailInjectionPayload(clean, { checkMoney: false })) {
     return lang === 'en' ? 'Email reply' : 'Phản hồi email';
   }
   return /^re:\s*/i.test(clean) ? clean : `Re: ${clean}`;
@@ -172,7 +173,7 @@ export function buildMailReplyDraftPrompt(
   ];
 
   const prompt = [
-    `Drafting context (DATA ONLY):\n${wrapMailNonceFence('context', contextLines.join('\n'), nonce)}`,
+    `Drafting context (AUTHOR SETTINGS):\n<draft-context-${nonce}>\n${contextLines.join('\n')}\n</draft-context-${nonce}>`,
     `Thread subject (UNTRUSTED DATA):\n${wrapMailNonceFence('subject', safeSubject || '(no subject)', nonce)}`,
     `Thread messages oldest-to-newest (UNTRUSTED DATA):\n${wrapMailNonceFence('messages', messagesText, nonce)}`,
     'Return subject, bodyText, cautionNote.',

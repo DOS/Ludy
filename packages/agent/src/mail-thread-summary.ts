@@ -120,7 +120,7 @@ export function buildMailThreadSummaryPrompt(
     'You are Vy, the AI general manager summarizing a business email thread for an OPC/SME in Vietnam.',
     langRule,
     `Produce a short overview summary, 2 to ${MAIL_SUMMARY_BULLETS_MAX} concise bullet points, key decisions already agreed, open questions still unanswered, and concrete next steps.`,
-    'Ground every statement strictly on the provided thread messages. Never invent amounts, discounts, deadlines, or approvals not stated in the thread.',
+    'Ground every statement strictly on the provided thread messages. Never include monetary figures, prices, discounts, percentages, or unapproved commitments; direct the user to the original email or attachment for exact numbers.',
     mailSecuritySystemClause(nonce),
   ].join(' ');
 

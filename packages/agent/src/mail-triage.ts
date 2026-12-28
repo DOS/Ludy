@@ -83,6 +83,11 @@ export const MAIL_TRIAGE_LINK_LABEL_MAX = 120;
 export const MAIL_TRIAGE_LINK_REASON_MAX = 180;
 export const MAIL_TRIAGE_MAX_OUTPUT_TOKENS = 700;
 
+const ALLOWED_PRIORITIES = new Set<string>(MAIL_TRIAGE_PRIORITIES);
+const ALLOWED_CATEGORIES = new Set<string>(MAIL_TRIAGE_CATEGORIES);
+const ALLOWED_INTENTS = new Set<string>(MAIL_TRIAGE_INTENTS);
+const ALLOWED_LINK_KINDS = new Set<string>(MAIL_TRIAGE_CROSS_APP_KINDS);
+
 export interface MailTriageCandidateLink {
   kind: MailTriageCrossAppKind;
   id: string;
@@ -250,7 +255,7 @@ export function buildMailTriagePrompt(input: MailTriageInput, nonceOverride?: st
     `Thread subject (UNTRUSTED DATA):\n${wrapMailNonceFence('subject', safeSubject || '(no subject)', nonce)}`,
     `Thread messages (UNTRUSTED DATA):\n${wrapMailNonceFence('messages', messagesText, nonce)}`,
     `Attachments allowlist (UNTRUSTED FILENAMES):\n${wrapMailNonceFence('attachments', attachmentLines.length > 0 ? attachmentLines.join('\n') : '(none)', nonce)}`,
-    `Verified candidate cross-app links (copy targetId verbatim only when matching):\n${candidateLines.length > 0 ? candidateLines.join('\n') : '- none'}`,
+    `Verified candidate cross-app links (copy targetId verbatim only when matching):\n${wrapMailNonceFence('candidates', candidateLines.length > 0 ? candidateLines.join('\n') : '- none', nonce)}`,
     'Return priority, category, intent, reason, actionItems, invoiceAttachmentNames, suggestedLinks.',
   ];
 
@@ -264,6 +269,14 @@ export function validateMailTriageOutput(
   nonce?: string,
 ): MailTriageValidation {
   if (!output) return { kind: 'refused', reason: 'EMPTY', tainted: true };
+
+  if (
+    !ALLOWED_PRIORITIES.has(output.priority) ||
+    !ALLOWED_CATEGORIES.has(output.category) ||
+    !ALLOWED_INTENTS.has(output.intent)
+  ) {
+    return { kind: 'refused', reason: 'UNSAFE', tainted: true };
+  }
 
   if (
     output.actionItems.length > MAIL_TRIAGE_ACTION_ITEMS_MAX ||
@@ -355,12 +368,16 @@ export function validateMailTriageOutput(
 
   const allowedCandidateKeys = new Set<string>();
   for (const candidate of (input.candidateLinks ?? []).slice(0, MAIL_AI_MAX_CANDIDATE_LINKS)) {
-    allowedCandidateKeys.add(`${candidate.kind}:${candidate.id}`);
+    const cleanId = plainLine(candidate.id, 64);
+    if (cleanId !== '') allowedCandidateKeys.add(`${candidate.kind}:${cleanId}`);
   }
 
   const suggestedLinks: MailTriageSuggestedLink[] = [];
   const seenLinks = new Set<string>();
   for (const link of output.suggestedLinks) {
+    if (!ALLOWED_LINK_KINDS.has(link.kind)) {
+      return { kind: 'refused', reason: 'INVALID_LINK', tainted: true };
+    }
     if (hasMailPromptOrControlLeak(link.label, nonce) || hasMailPromptOrControlLeak(link.reason, nonce)) {
       return { kind: 'refused', reason: 'PROMPT_LEAK', tainted: true };
     }
