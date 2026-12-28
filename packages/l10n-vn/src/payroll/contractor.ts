@@ -134,15 +134,14 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
       : CONTRACTOR_PIT_RATE_NON_RESIDENT;
     const pitAmount = gross.times(nonResidentRate).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
     const netAmount = gross.minus(pitAmount);
-    const nonResidentMeta = hasDate
-      ? {
-          ruleId: nonResidentRule?.id ?? 'pit_non_resident.default@2026-01-01',
-          ruleStatus: nonResidentRule?.status ?? ('commentary' as RuleStatus),
-          sourceCite:
-            nonResidentRule?.source.cite ??
-            'Law 109/2025/QH15: non-resident flat 20% PIT without threshold; pending accountant confirmation (#2535)',
-        }
-      : {};
+    const nonResidentMeta =
+      hasDate && nonResidentRule !== undefined
+        ? {
+            ruleId: nonResidentRule.id,
+            ruleStatus: nonResidentRule.status,
+            sourceCite: nonResidentRule.source.cite,
+          }
+        : {};
     return {
       grossAmount: gross.toFixed(0),
       pitRate: nonResidentRate,

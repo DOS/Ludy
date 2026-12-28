@@ -233,6 +233,25 @@ describe('payroll rule data', () => {
     });
     expect(nonRes.thresholdApplied).toBeUndefined();
 
+    // Pre-2026 non-resident payout still computes 20% without attaching 2026 pit_non_resident metadata
+    const pre2026NonRes = computeContractorPit({
+      grossAmount: '3000000',
+      residencyStatus: 'non_resident',
+      hasTaxCode: true,
+      activeCommitmentId: 'ignored',
+      existingMonthlyNonVoidGross: '0',
+      payoutDate: '2025-12-31',
+    });
+    expect(pre2026NonRes).toMatchObject({
+      pitRate: '0.2000',
+      pitAmount: '600000',
+      netAmount: '2400000',
+    });
+    expect(pre2026NonRes.ruleId).toBeUndefined();
+    expect(pre2026NonRes.ruleStatus).toBeUndefined();
+    expect(pre2026NonRes.sourceCite).toBeUndefined();
+    expect(pre2026NonRes.thresholdApplied).toBeUndefined();
+
     // Omitting payoutDate preserves exact legacy 2M behavior for backward compatibility
     expect(
       computeContractorPit({
