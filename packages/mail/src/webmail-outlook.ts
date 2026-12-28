@@ -10,12 +10,16 @@ import {
 } from './mailbox-oauth.ts';
 import {
   zWebmailOAuthSecret,
+  type WebmailFlagUpdate,
   type WebmailFolderKind,
   type WebmailFolderSummary,
   type WebmailOAuthAuthorizeArgs,
   type WebmailOAuthExchangeResult,
   type WebmailOAuthSecret,
   type WebmailRevokeResult,
+  type WebmailSentLookupResult,
+  type WebmailSyncBatchResult,
+  type WebmailSyncedRawMessage,
 } from './webmail-types.ts';
 
 export const LUDY_MAIL_OUTLOOK_SCOPES = [
@@ -360,5 +364,193 @@ export class LudyMailOutlookConnector {
     if (res.status < 200 || res.status >= 300) {
       throw new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph sendMail failed (HTTP ${res.status})`);
     }
+  }
+
+  private async getMessageMime(accessToken: string, providerMessageId: string): Promise<Uint8Array | null> {
+    const url = `https://graph.microsoft.com/v1.0/me/messages/${encodeURIComponent(providerMessageId)}/$value`;
+    const validated = assertAllowedOAuthMailboxUrl('outlook', url);
+    const res = await this.requestFn(
+      validated.toString(),
+      {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          'user-agent': 'Ludy-Mail/1',
+        },
+      },
+      {
+        timeoutMs: 20_000,
+        maxBytes: 25 * 1024 * 1024,
+        maxRedirects: 0,
+        ...this.egressOverrides,
+      },
+    );
+    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+    if (res.status === 404) return null;
+    if (res.status < 200 || res.status >= 300) {
+      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph MIME fetch failed (HTTP ${res.status})`);
+    }
+    return new Uint8Array(res.body);
+  }
+
+  async syncIncremental(
+    accessToken: string,
+    cursor: string | null,
+    opts?: { maxMessages?: number },
+  ): Promise<WebmailSyncBatchResult> {
+    const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    const folders = await this.listFolders(accessToken);
+
+    let deltaByFolder: Record<string, string> = {};
+    if (cursor) {
+      try {
+        const parsed = JSON.parse(cursor) as { folderDeltaLinks?: Record<string, string> };
+        if (parsed && typeof parsed === 'object' && parsed.folderDeltaLinks && typeof parsed.folderDeltaLinks === 'object') {
+          deltaByFolder = { ...parsed.folderDeltaLinks };
+        }
+      } catch {
+        deltaByFolder = {};
+      }
+    }
+
+    const upserts: WebmailSyncedRawMessage[] = [];
+    const deletedProviderMessageIds: string[] = [];
+    const flagUpdates: WebmailFlagUpdate[] = [];
+    const nextDeltaByFolder: Record<string, string> = {};
+
+    const syncFolders = folders
+      .filter((f) => f.kind === 'inbox' || f.kind === 'sent' || f.kind === 'archive' || f.kind === 'trash' || f.kind === 'spam')
+      .slice(0, 6);
+
+    for (const folder of syncFolders) {
+      let url: string | undefined =
+        deltaByFolder[folder.providerFolderId] ??
+        `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
+
+      for (let page = 0; page < 5 && url; page += 1) {
+        const validated = assertAllowedOAuthMailboxUrl('outlook', url);
+        if (validated.hostname.toLowerCase() !== 'graph.microsoft.com') {
+          throw new DomainError('MAILBOX_HOST_BLOCKED', 400, 'Microsoft Graph delta link must target graph.microsoft.com');
+        }
+        const res = await providerOAuthJsonRequest<{
+          value?: Array<{
+            id?: string;
+            conversationId?: string;
+            isRead?: boolean;
+            flag?: { flagStatus?: string };
+            parentFolderId?: string;
+            receivedDateTime?: string;
+            '@removed'?: { reason?: string };
+          }>;
+          '@odata.nextLink'?: string;
+          '@odata.deltaLink'?: string;
+        }>(
+          'outlook',
+          validated.toString(),
+          {
+            method: 'GET',
+            headers: { authorization: `Bearer ${accessToken}` },
+          },
+          this.requestFn,
+          this.egressOverrides,
+          'Ludy-Mail/1',
+        );
+        if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+        if (res.status === 410) {
+          // Expired deltaLink -> reset and re-fetch from scratch on next pass.
+          delete deltaByFolder[folder.providerFolderId];
+          url = `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
+          continue;
+        }
+        if (res.status < 200 || res.status >= 300) {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph delta failed (HTTP ${res.status})`);
+        }
+
+        for (const item of res.data?.value ?? []) {
+          if (!item.id) continue;
+          if (item['@removed']) {
+            deletedProviderMessageIds.push(item.id);
+            continue;
+          }
+          const isRead = item.isRead === true;
+          const isFlagged = item.flag?.flagStatus === 'flagged';
+          if (upserts.length < maxMessages) {
+            const mimeBytes = await this.getMessageMime(accessToken, item.id);
+            if (mimeBytes) {
+              upserts.push({
+                providerMessageId: item.id,
+                providerThreadId: item.conversationId ?? item.id,
+                providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
+                rawRfc822: mimeBytes,
+                isRead,
+                isFlagged,
+                internalDate: item.receivedDateTime ?? null,
+                direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
+              });
+              continue;
+            }
+          }
+          flagUpdates.push({
+            providerMessageId: item.id,
+            isRead,
+            isFlagged,
+            providerFolderIds: [item.parentFolderId ?? folder.providerFolderId],
+          });
+        }
+
+        if (typeof res.data?.['@odata.deltaLink'] === 'string') {
+          const deltaValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.deltaLink']);
+          if (deltaValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
+            nextDeltaByFolder[folder.providerFolderId] = deltaValidated.toString();
+          }
+          url = undefined;
+        } else if (typeof res.data?.['@odata.nextLink'] === 'string') {
+          url = res.data['@odata.nextLink'];
+        } else {
+          url = undefined;
+        }
+      }
+    }
+
+    const serializedCursor = JSON.stringify({ folderDeltaLinks: nextDeltaByFolder });
+    return {
+      folders,
+      upserts,
+      deletedProviderMessageIds,
+      flagUpdates,
+      nextCursor: serializedCursor.length <= 4096 ? serializedCursor : null,
+    };
+  }
+
+  async findSentByRfcMessageId(accessToken: string, rfcMessageId: string): Promise<WebmailSentLookupResult> {
+    const trimmed = rfcMessageId.trim();
+    if (!trimmed || /[\r\n]/.test(trimmed)) return { kind: 'not_found' };
+    const escaped = trimmed.replace(/'/g, "''");
+    const filter = `internetMessageId eq '${escaped}'`;
+    const url = `https://graph.microsoft.com/v1.0/me/mailFolders/sentitems/messages?$filter=${encodeURIComponent(filter)}&$select=id,conversationId&$top=1`;
+    const res = await providerOAuthJsonRequest<{
+      value?: Array<{ id?: string; conversationId?: string }>;
+    }>(
+      'outlook',
+      url,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` },
+      },
+      this.requestFn,
+      this.egressOverrides,
+      'Ludy-Mail/1',
+    );
+    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+    if (res.status < 200 || res.status >= 300) {
+      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph sent lookup failed (HTTP ${res.status})`);
+    }
+    const hit = res.data?.value?.[0];
+    if (!hit?.id) return { kind: 'not_found' };
+    return {
+      kind: 'found',
+      providerMessageId: hit.id,
+      providerThreadId: hit.conversationId ?? null,
+    };
   }
 }

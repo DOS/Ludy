@@ -1,0 +1,1112 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
+// Draft save (R1, author_only default, canonical draft_content_hash), outbound send (R2 human-only,
+// 409 DRAFT_CONFLICT, linear-time RFC 5322 validation, external_call crash idempotency), and resend_ambiguous.
+import { createHash, randomUUID } from 'node:crypto';
+import type { MemberRole } from '@ludy/db';
+import {
+  zMailDraftSaveInput,
+  zMailDraftSaveResult,
+  zMailMessageBeginSendInput,
+  zMailMessageBeginSendResult,
+  zMailMessageRecordSendInput,
+  zMailMessageResendAmbiguousInput,
+  zMailMessageSendInput,
+  zMailMessageSendResult,
+  type MailAddress,
+  type MailDraftSaveResult,
+  type MailDraftVisibility,
+  type MailMessageBeginSendResult,
+  type MailMessageSendResult,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import {
+  parseAddressList,
+  recomputeThreadMetadata,
+  refreshFolderUnreadCounts,
+  requireHumanMailUser,
+  requireMailboxAccess,
+  requireSystemMailActor,
+  toAttachmentView,
+  toMessageView,
+} from './threads.ts';
+
+const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+export const MAIL_MESSAGE_SEND_QUEUED_EVENT = 'mail.message.send_queued';
+export const MAIL_MESSAGE_SENT_EVENT = 'mail.message.sent';
+export const MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT = 'mail.message.send_ambiguous';
+export const MAIL_MESSAGE_SEND_FAILED_EVENT = 'mail.message.send_failed';
+
+const MAX_TOTAL_RECIPIENTS = 100;
+const MAX_ATTACHMENTS = 20;
+const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024;
+
+const LOCAL_ALLOWED = new Set(
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-".split(''),
+);
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidRfc5322Email(raw: string): boolean {
+  if (raw.length < 3 || raw.length > 254 || raw !== raw.trim() || hasControlChar(raw)) return false;
+  const at = raw.indexOf('@');
+  if (at <= 0 || at !== raw.lastIndexOf('@') || at >= raw.length - 1) return false;
+  const local = raw.slice(0, at);
+  const domain = raw.slice(at + 1);
+  if (local.length === 0 || local.length > 64 || domain.length < 3 || domain.length > 253) return false;
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  for (let i = 0; i < local.length; i += 1) {
+    if (!LOCAL_ALLOWED.has(local[i]!)) return false;
+  }
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (label.length === 0 || label.length > 63 || label.startsWith('-') || label.endsWith('-')) return false;
+    for (let i = 0; i < label.length; i += 1) {
+      const ch = label.charCodeAt(i);
+      const ok =
+        (ch >= 0x30 && ch <= 0x39) ||
+        (ch >= 0x41 && ch <= 0x5a) ||
+        (ch >= 0x61 && ch <= 0x7a) ||
+        ch === 0x2d;
+      if (!ok) return false;
+    }
+  }
+  const tld = labels[labels.length - 1]!;
+  if (tld.length < 2) return false;
+  let allDigits = true;
+  for (let i = 0; i < tld.length; i += 1) {
+    const ch = tld.charCodeAt(i);
+    if (ch < 0x30 || ch > 0x39) {
+      allDigits = false;
+      break;
+    }
+  }
+  return !allDigits;
+}
+
+function validateAndNormalizeRecipients(
+  to: readonly MailAddress[],
+  cc: readonly MailAddress[],
+  bcc: readonly MailAddress[],
+  requireAtLeastOne: boolean,
+): {
+  to: Array<{ email: string; name: string | null }>;
+  cc: Array<{ email: string; name: string | null }>;
+  bcc: Array<{ email: string; name: string | null }>;
+} {
+  const norm = (list: readonly MailAddress[], field: string) => {
+    const out: Array<{ email: string; name: string | null }> = [];
+    for (const item of list) {
+      if (hasControlChar(item.email)) {
+        throw new DomainError('MAIL_HEADER_INJECTION', 422, `${field}: địa chỉ email chứa ký tự điều khiển`);
+      }
+      const email = item.email.trim().toLowerCase();
+      if (!isValidRfc5322Email(email)) {
+        throw new DomainError('MAIL_INVALID_RECIPIENT', 422, `${field}: địa chỉ email không hợp lệ`);
+      }
+      let name: string | null = null;
+      if (typeof item.name === 'string') {
+        if (hasControlChar(item.name)) {
+          throw new DomainError('MAIL_HEADER_INJECTION', 422, `${field}: tên người nhận chứa ký tự điều khiển`);
+        }
+        const trimmed = item.name.trim();
+        if (trimmed.length > 200) {
+          throw new DomainError('MAIL_INVALID_RECIPIENT', 422, `${field}: tên người nhận quá dài`);
+        }
+        name = trimmed.length > 0 ? trimmed : null;
+      }
+      out.push({ email, name });
+    }
+    return out;
+  };
+
+  const nTo = norm(to, 'to');
+  const nCc = norm(cc, 'cc');
+  const nBcc = norm(bcc, 'bcc');
+  const total = nTo.length + nCc.length + nBcc.length;
+  if (requireAtLeastOne && total === 0) {
+    throw new DomainError('MAIL_RECIPIENT_REQUIRED', 422, 'Cần ít nhất một người nhận để gửi email');
+  }
+  if (total > MAX_TOTAL_RECIPIENTS) {
+    throw new DomainError('MAIL_TOO_MANY_RECIPIENTS', 422, `Tối đa ${MAX_TOTAL_RECIPIENTS} người nhận cho mỗi email`);
+  }
+  return { to: nTo, cc: nCc, bcc: nBcc };
+}
+
+function validateThreadingHeader(value: string | null | undefined, label: string): string | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (hasControlChar(trimmed) || trimmed.length > 512) {
+    throw new DomainError('MAIL_HEADER_INJECTION', 422, `${label} chứa ký tự không hợp lệ`);
+  }
+  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  if (inner.length < 3 || inner.includes('<') || inner.includes('>') || /\s/.test(inner) || !inner.includes('@')) {
+    throw new DomainError('MAIL_HEADER_INJECTION', 422, `${label} không đúng định dạng Message-ID`);
+  }
+  return `<${inner}>`;
+}
+
+function assertOrgMailStorageKey(orgId: string, storageKey: string, expectedSha256?: string): void {
+  const prefix = `mail/${orgId.toLowerCase()}/`;
+  const normalized = storageKey.toLowerCase();
+  if (!normalized.startsWith(prefix)) {
+    throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa lưu trữ không thuộc tổ chức hiện tại');
+  }
+  const digest = normalized.slice(prefix.length);
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new DomainError('MAIL_STORAGE_KEY_INVALID', 422, 'Khóa lưu trữ mail không hợp lệ');
+  }
+  if (expectedSha256 && digest !== expectedSha256.toLowerCase()) {
+    throw new DomainError('MAIL_STORAGE_KEY_MISMATCH', 422, 'Khóa lưu trữ không khớp mã băm tệp');
+  }
+}
+
+export function computeDraftContentHash(payload: {
+  mailboxId: string;
+  threadId: string;
+  to: Array<{ email: string; name: string | null }>;
+  cc: Array<{ email: string; name: string | null }>;
+  bcc: Array<{ email: string; name: string | null }>;
+  subject: string;
+  bodyText: string;
+  sanitizedHtmlKey: string | null;
+  inReplyTo: string | null;
+  referencesIds: readonly string[];
+  attachments: ReadonlyArray<{ filename: string; contentType: string; sizeBytes: number; sha256: string; storageKey: string }>;
+}): string {
+  const canonical = JSON.stringify({
+    mailboxId: payload.mailboxId.toLowerCase(),
+    threadId: payload.threadId.toLowerCase(),
+    to: payload.to,
+    cc: payload.cc,
+    bcc: payload.bcc,
+    subject: payload.subject,
+    bodyText: payload.bodyText,
+    sanitizedHtmlKey: payload.sanitizedHtmlKey,
+    inReplyTo: payload.inReplyTo,
+    referencesIds: payload.referencesIds,
+    attachments: [...payload.attachments]
+      .map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        sizeBytes: a.sizeBytes,
+        sha256: a.sha256.toLowerCase(),
+        storageKey: a.storageKey.toLowerCase(),
+      }))
+      .sort((a, b) => a.storageKey.localeCompare(b.storageKey) || a.filename.localeCompare(b.filename)),
+  });
+  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+function generateRfcMessageId(fromAddress: string): string {
+  const at = fromAddress.indexOf('@');
+  const rawDomain = at > 0 ? fromAddress.slice(at + 1).toLowerCase() : 'ludy.local';
+  const domain = /^[a-z0-9.-]+$/.test(rawDomain) ? rawDomain : 'ludy.local';
+  return `<${randomUUID()}@${domain}>`;
+}
+
+async function ensureFolderByKind(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  mailboxId: string,
+  kind: 'drafts' | 'sent',
+): Promise<string> {
+  const existing = await ctx.trx
+    .selectFrom('ludy_mail.folder')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('kind', '=', kind)
+    .orderBy('sort_order', 'asc')
+    .executeTakeFirst();
+  if (existing) return existing.id;
+
+  const meta =
+    kind === 'drafts'
+      ? { providerFolderId: 'DRAFTS', name: 'Drafts', sortOrder: 30 }
+      : { providerFolderId: 'SENT', name: 'Sent', sortOrder: 20 };
+  const inserted = await ctx.trx
+    .insertInto('ludy_mail.folder')
+    .values({
+      org_id: ctx.orgId,
+      mailbox_id: mailboxId,
+      kind,
+      name: meta.name,
+      provider_folder_id: meta.providerFolderId,
+      sort_order: meta.sortOrder,
+      created_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  return inserted.id;
+}
+
+// ============================================================================
+// Commands
+// ============================================================================
+
+export const mailDraftSave = defineCommand({
+  name: 'mail.draft.save',
+  input: zMailDraftSaveInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailDraftSaveResult> => {
+    const { mailbox, userId } = await requireMailboxAccess(ctx, input.mailboxId, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
+    }
+    if (hasControlChar(input.subject)) {
+      throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Tiêu đề thư chứa ký tự điều khiển không hợp lệ');
+    }
+
+    const recipients = validateAndNormalizeRecipients(
+      input.toAddresses,
+      input.ccAddresses,
+      input.bccAddresses,
+      false,
+    );
+    const inReplyTo = validateThreadingHeader(input.inReplyTo, 'In-Reply-To');
+    const referencesIds = (input.referencesIds ?? [])
+      .map((r) => validateThreadingHeader(r, 'References'))
+      .filter((r): r is string => r !== null);
+
+    if (input.sanitizedHtmlKey) {
+      assertOrgMailStorageKey(ctx.orgId, input.sanitizedHtmlKey);
+    }
+
+    if (input.attachments !== undefined) {
+      if (input.attachments.length > MAX_ATTACHMENTS) {
+        throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
+      }
+      let totalBytes = 0;
+      for (const att of input.attachments) {
+        assertOrgMailStorageKey(ctx.orgId, att.storageKey, att.sha256);
+        totalBytes += att.sizeBytes;
+        if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+          throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+        }
+      }
+    }
+
+    const draftsFolderId = await ensureFolderByKind(ctx, mailbox.id, 'drafts');
+
+    if (input.messageId) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', '=', input.messageId)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (!existing) {
+        throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
+      }
+      if (existing.status !== 'draft') {
+        throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
+      }
+      if (existing.draft_visibility === 'author_only' && existing.draft_author_user_id !== userId) {
+        throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
+      }
+      if (input.expectedDraftVersion !== undefined && existing.draft_version !== input.expectedDraftVersion) {
+        throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
+      }
+
+      const nextVisibility: MailDraftVisibility = input.draftVisibility ?? existing.draft_visibility;
+      const nextSanitizedHtmlKey =
+        input.sanitizedHtmlKey === undefined ? existing.sanitized_html_key : input.sanitizedHtmlKey;
+      const nextHasRemoteImages = input.hasRemoteImages ?? existing.has_remote_images;
+      const nextVersion = existing.draft_version + 1;
+
+      if (input.attachments !== undefined) {
+        await ctx.trx
+          .deleteFrom('ludy_mail.message_attachment')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('message_id', '=', existing.id)
+          .execute();
+        for (const att of input.attachments) {
+          await ctx.trx
+            .insertInto('ludy_mail.message_attachment')
+            .values({
+              org_id: ctx.orgId,
+              mailbox_id: mailbox.id,
+              message_id: existing.id,
+              filename: att.filename,
+              content_type: att.contentType,
+              size_bytes: String(att.sizeBytes),
+              sha256: att.sha256.toLowerCase(),
+              storage_key: att.storageKey.toLowerCase(),
+              is_inline: att.isInline ?? false,
+              content_id: att.contentId ?? null,
+              invoice_candidate: false,
+              created_at: ctx.now,
+            })
+            .execute();
+        }
+      }
+
+      const attRows = await ctx.trx
+        .selectFrom('ludy_mail.message_attachment')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('message_id', '=', existing.id)
+        .orderBy('created_at', 'asc')
+        .execute();
+
+      const nextHash = computeDraftContentHash({
+        mailboxId: mailbox.id,
+        threadId: existing.thread_id,
+        to: recipients.to,
+        cc: recipients.cc,
+        bcc: recipients.bcc,
+        subject: input.subject,
+        bodyText: input.bodyText,
+        sanitizedHtmlKey: nextSanitizedHtmlKey,
+        inReplyTo,
+        referencesIds,
+        attachments: attRows.map((a) => ({
+          filename: a.filename,
+          contentType: a.content_type,
+          sizeBytes: Number(a.size_bytes),
+          sha256: a.sha256,
+          storageKey: a.storage_key,
+        })),
+      });
+
+      const updated = await ctx.trx
+        .updateTable('ludy_mail.message')
+        .set({
+          to_addresses: JSON.stringify(recipients.to),
+          cc_addresses: JSON.stringify(recipients.cc),
+          bcc_addresses: JSON.stringify(recipients.bcc),
+          subject: input.subject,
+          body_text: input.bodyText,
+          sanitized_html_key: nextSanitizedHtmlKey,
+          has_remote_images: nextHasRemoteImages,
+          in_reply_to: inReplyTo,
+          references_ids: referencesIds,
+          draft_visibility: nextVisibility,
+          draft_version: nextVersion,
+          draft_content_hash: nextHash,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+
+      await recomputeThreadMetadata(ctx, mailbox.id, existing.thread_id);
+
+      ctx.audit({
+        mailboxId: mailbox.id,
+        threadId: existing.thread_id,
+        messageId: updated.id,
+        draftVersion: nextVersion,
+        draftVisibility: nextVisibility,
+      });
+
+      return zMailDraftSaveResult.parse({
+        message: toMessageView(updated, attRows.map(toAttachmentView)),
+        threadId: existing.thread_id,
+        draftVersion: nextVersion,
+        draftContentHash: nextHash,
+        draftVisibility: nextVisibility,
+      });
+    }
+
+    // Create new draft (default visibility: 'author_only').
+    const draftVisibility: MailDraftVisibility = input.draftVisibility ?? 'author_only';
+    let threadId = input.threadId ?? null;
+
+    if (threadId) {
+      const existingThread = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select(['id', 'mailbox_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', '=', threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!existingThread) {
+        throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email để trả lời');
+      }
+    } else {
+      const createdThread = await ctx.trx
+        .insertInto('ludy_mail.thread')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: mailbox.id,
+          provider_thread_id: `draft:${randomUUID()}`,
+          subject: input.subject.slice(0, 1000),
+          snippet: input.bodyText.replace(/\s+/g, ' ').trim().slice(0, 600),
+          participants: JSON.stringify([{ email: mailbox.email_address, name: mailbox.display_name }]),
+          last_message_at: ctx.now,
+          message_count: 1,
+          unread_count: 0,
+          is_flagged: false,
+          is_important: false,
+          has_attachments: (input.attachments?.length ?? 0) > 0,
+          has_invoice_candidate: false,
+          labels: [],
+          private_draft_author_user_id: draftVisibility === 'author_only' ? userId : null,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      threadId = createdThread.id;
+
+      await ctx.trx
+        .insertInto('ludy_mail.thread_folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: mailbox.id,
+          folder_id: draftsFolderId,
+          thread_id: threadId,
+          last_message_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doNothing())
+        .execute();
+    }
+
+    const attachments = input.attachments ?? [];
+    const contentHash = computeDraftContentHash({
+      mailboxId: mailbox.id,
+      threadId,
+      to: recipients.to,
+      cc: recipients.cc,
+      bcc: recipients.bcc,
+      subject: input.subject,
+      bodyText: input.bodyText,
+      sanitizedHtmlKey: input.sanitizedHtmlKey ?? null,
+      inReplyTo,
+      referencesIds,
+      attachments,
+    });
+
+    const insertedMsg = await ctx.trx
+      .insertInto('ludy_mail.message')
+      .values({
+        org_id: ctx.orgId,
+        mailbox_id: mailbox.id,
+        thread_id: threadId,
+        folder_id: draftsFolderId,
+        provider_message_id: null,
+        rfc_message_id: generateRfcMessageId(mailbox.email_address),
+        in_reply_to: inReplyTo,
+        references_ids: referencesIds,
+        direction: 'outbound',
+        status: 'draft',
+        draft_author_user_id: userId,
+        draft_visibility: draftVisibility,
+        draft_version: 1,
+        draft_content_hash: contentHash,
+        from_address: mailbox.email_address,
+        from_name: mailbox.display_name,
+        to_addresses: JSON.stringify(recipients.to),
+        cc_addresses: JSON.stringify(recipients.cc),
+        bcc_addresses: JSON.stringify(recipients.bcc),
+        subject: input.subject,
+        body_text: input.bodyText,
+        sanitized_html_key: input.sanitizedHtmlKey ?? null,
+        has_remote_images: input.hasRemoteImages ?? false,
+        is_read: true,
+        send_attempt: 0,
+        sent_at: null,
+        tainted: false,
+        external_call_key: null,
+        error_code: null,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    const attViews = [];
+    for (const att of attachments) {
+      const insertedAtt = await ctx.trx
+        .insertInto('ludy_mail.message_attachment')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: mailbox.id,
+          message_id: insertedMsg.id,
+          filename: att.filename,
+          content_type: att.contentType,
+          size_bytes: String(att.sizeBytes),
+          sha256: att.sha256.toLowerCase(),
+          storage_key: att.storageKey.toLowerCase(),
+          is_inline: att.isInline ?? false,
+          content_id: att.contentId ?? null,
+          invoice_candidate: false,
+          created_at: ctx.now,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      attViews.push(toAttachmentView(insertedAtt));
+    }
+
+    // Recomputes thread metadata strictly preserving author_only isolation:
+    // if attached to an existing shared thread, shared thread subject/snippet/participants remain UNCHANGED.
+    await recomputeThreadMetadata(ctx, mailbox.id, threadId);
+
+    ctx.audit({
+      mailboxId: mailbox.id,
+      threadId,
+      messageId: insertedMsg.id,
+      draftVersion: 1,
+      draftVisibility,
+    });
+
+    return zMailDraftSaveResult.parse({
+      message: toMessageView(insertedMsg, attViews),
+      threadId,
+      draftVersion: 1,
+      draftContentHash: contentHash,
+      draftVisibility,
+    });
+  },
+});
+
+export const mailMessageSend = defineCommand({
+  name: 'mail.message.send',
+  input: zMailMessageSendInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailMessageSendResult> => {
+    // Hard-refuse agents, MCP callers, and workers: only an interactive human user can send mail.
+    const { userId } = requireHumanMailUser(ctx);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      throw new DomainError('MAIL_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy bản nháp cần gửi');
+    }
+
+    const { mailbox } = await requireMailboxAccess(ctx, msg.mailbox_id, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động để gửi thư');
+    }
+    if (msg.status !== 'draft') {
+      throw new DomainError('DRAFT_CONFLICT', 409, 'Email này không còn ở trạng thái bản nháp');
+    }
+    if (msg.draft_visibility === 'author_only' && msg.draft_author_user_id !== userId) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác giả mới được gửi bản nháp riêng');
+    }
+    if (
+      msg.draft_version !== input.expectedDraftVersion ||
+      msg.draft_content_hash !== input.expectedContentHash
+    ) {
+      throw new DomainError(
+        'DRAFT_CONFLICT',
+        409,
+        'Bản nháp đã thay đổi kể từ lần xem gần nhất; vui lòng kiểm tra lại trước khi gửi',
+      );
+    }
+
+    if (hasControlChar(msg.subject)) {
+      throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Tiêu đề thư chứa ký tự điều khiển không hợp lệ');
+    }
+    validateAndNormalizeRecipients(
+      parseAddressList(msg.to_addresses),
+      parseAddressList(msg.cc_addresses),
+      parseAddressList(msg.bcc_addresses),
+      true,
+    );
+    validateThreadingHeader(msg.in_reply_to, 'In-Reply-To');
+    for (const ref of msg.references_ids ?? []) {
+      validateThreadingHeader(ref, 'References');
+    }
+    if (msg.sanitized_html_key) {
+      assertOrgMailStorageKey(ctx.orgId, msg.sanitized_html_key);
+    }
+
+    const attachments = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment')
+      .select(['id', 'size_bytes', 'sha256', 'storage_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('message_id', '=', msg.id)
+      .execute();
+
+    if (attachments.length > MAX_ATTACHMENTS) {
+      throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
+    }
+    let totalBytes = 0;
+    for (const att of attachments) {
+      assertOrgMailStorageKey(ctx.orgId, att.storage_key, att.sha256);
+      totalBytes += Number(att.size_bytes);
+      if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+        throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+      }
+    }
+
+    const sendAttempt = msg.send_attempt + 1;
+    const externalCallKey = `mail_send:${msg.id}:${sendAttempt}`;
+    const rfcMessageId = msg.rfc_message_id ?? generateRfcMessageId(mailbox.email_address);
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({
+        status: 'queued',
+        send_attempt: sendAttempt,
+        external_call_key: externalCallKey,
+        rfc_message_id: rfcMessageId,
+        error_code: null,
+        is_read: true,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', msg.id)
+      .execute();
+
+    // Once queued for outbound send, the message leaves draft state and becomes visible to mailbox readers.
+    await recomputeThreadMetadata(ctx, mailbox.id, msg.thread_id);
+
+    await ctx.emit(MAIL_MESSAGE_SEND_QUEUED_EVENT, {
+      messageId: msg.id,
+      mailboxId: mailbox.id,
+      externalCallKey,
+      sendAttempt,
+    });
+
+    ctx.audit({
+      messageId: msg.id,
+      mailboxId: mailbox.id,
+      threadId: msg.thread_id,
+      externalCallKey,
+      sendAttempt,
+    });
+
+    return zMailMessageSendResult.parse({
+      messageId: msg.id,
+      threadId: msg.thread_id,
+      status: 'queued',
+      externalCallKey,
+      rfcMessageId,
+      sendAttempt,
+    });
+  },
+});
+
+export const mailMessageResendAmbiguous = defineCommand({
+  name: 'mail.message.resend_ambiguous',
+  input: zMailMessageResendAmbiguousInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailMessageSendResult> => {
+    // Explicit human-only R2 re-send for messages left in `ambiguous` state after a worker crash.
+    requireHumanMailUser(ctx);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      throw new DomainError('MAIL_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email');
+    }
+    const { mailbox } = await requireMailboxAccess(ctx, msg.mailbox_id, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
+    }
+    if (msg.status !== 'ambiguous' || msg.send_attempt !== input.expectedSendAttempt) {
+      throw new DomainError(
+        'DRAFT_CONFLICT',
+        409,
+        'Chỉ có thể gửi lại thủ công các email đang ở trạng thái chưa rõ kết quả (ambiguous)',
+      );
+    }
+
+    const nextAttempt = msg.send_attempt + 1;
+    const externalCallKey = `mail_send:${msg.id}:${nextAttempt}`;
+    const rfcMessageId = generateRfcMessageId(mailbox.email_address);
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({
+        status: 'queued',
+        send_attempt: nextAttempt,
+        external_call_key: externalCallKey,
+        rfc_message_id: rfcMessageId,
+        error_code: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', msg.id)
+      .execute();
+
+    await ctx.emit(MAIL_MESSAGE_SEND_QUEUED_EVENT, {
+      messageId: msg.id,
+      mailboxId: mailbox.id,
+      externalCallKey,
+      sendAttempt: nextAttempt,
+    });
+
+    ctx.audit({
+      messageId: msg.id,
+      mailboxId: mailbox.id,
+      threadId: msg.thread_id,
+      externalCallKey,
+      sendAttempt: nextAttempt,
+      resendFromAmbiguous: true,
+    });
+
+    return zMailMessageSendResult.parse({
+      messageId: msg.id,
+      threadId: msg.thread_id,
+      status: 'queued',
+      externalCallKey,
+      rfcMessageId,
+      sendAttempt: nextAttempt,
+    });
+  },
+});
+
+export const mailMessageBeginSend = defineCommand({
+  name: 'mail.message.begin_send',
+  input: zMailMessageBeginSendInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailMessageBeginSendResult> => {
+    requireSystemMailActor(ctx);
+
+    const empty = (action: 'noop'): MailMessageBeginSendResult =>
+      zMailMessageBeginSendResult.parse({
+        action,
+        messageId: input.messageId,
+        mailboxId: null,
+        threadId: null,
+        providerThreadId: null,
+        externalCallKey: null,
+        sendAttempt: 0,
+        rfcMessageId: null,
+        inReplyTo: null,
+        referencesIds: [],
+        fromAddress: null,
+        fromName: null,
+        toAddresses: [],
+        ccAddresses: [],
+        bccAddresses: [],
+        subject: '',
+        bodyText: '',
+        sanitizedHtmlKey: null,
+        attachments: [],
+      });
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg || !msg.external_call_key) return empty('noop');
+    if (msg.status !== 'queued' && msg.status !== 'sending') return empty('noop');
+
+    const priorCall = await ctx.trx
+      .selectFrom('ludy_kernel.external_call')
+      .select(['id', 'state', 'external_ref', 'calls'])
+      .where('org_id', '=', ctx.orgId)
+      .where('key', '=', msg.external_call_key)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (priorCall && priorCall.state === 'succeeded') {
+      await ctx.trx
+        .updateTable('ludy_mail.message')
+        .set({
+          status: 'sent',
+          provider_message_id: priorCall.external_ref ?? msg.provider_message_id,
+          sent_at: msg.sent_at ?? ctx.now,
+          error_code: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', msg.id)
+        .execute();
+      return empty('noop');
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select('provider_thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', msg.thread_id)
+      .executeTakeFirst();
+
+    const attRows = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', msg.mailbox_id)
+      .where('message_id', '=', msg.id)
+      .orderBy('created_at', 'asc')
+      .execute();
+
+    // Crash-safe idempotency: if a prior worker already recorded `state = 'started'` for this
+    // `mail_send:<message_id>:<attempt>` key, NEVER send again! Only reconcile by Message-ID
+    // (or mark `ambiguous` when provider lookup is unsupported/not found).
+    if (priorCall && priorCall.state === 'started') {
+      await ctx.trx
+        .updateTable('ludy_mail.message')
+        .set({ status: 'sending', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', msg.id)
+        .execute();
+
+      ctx.audit({ messageId: msg.id, externalCallKey: msg.external_call_key, action: 'reconcile_only' });
+      return zMailMessageBeginSendResult.parse({
+        action: 'reconcile_only',
+        messageId: msg.id,
+        mailboxId: msg.mailbox_id,
+        threadId: msg.thread_id,
+        providerThreadId: thread?.provider_thread_id?.startsWith('draft:') ? null : (thread?.provider_thread_id ?? null),
+        externalCallKey: msg.external_call_key,
+        sendAttempt: msg.send_attempt,
+        rfcMessageId: msg.rfc_message_id,
+        inReplyTo: msg.in_reply_to,
+        referencesIds: msg.references_ids ?? [],
+        fromAddress: msg.from_address,
+        fromName: msg.from_name,
+        toAddresses: parseAddressList(msg.to_addresses),
+        ccAddresses: parseAddressList(msg.cc_addresses),
+        bccAddresses: parseAddressList(msg.bcc_addresses),
+        subject: msg.subject,
+        bodyText: msg.body_text,
+        sanitizedHtmlKey: msg.sanitized_html_key,
+        attachments: attRows.map(toAttachmentView),
+      });
+    }
+
+    if (priorCall && (priorCall.state === 'ambiguous' || priorCall.state === 'failed')) {
+      return empty('noop');
+    }
+
+    // First attempt for this external_call_key: claim `started` inside the transaction BEFORE any provider call.
+    const requestHash =
+      msg.draft_content_hash ?? createHash('sha256').update(msg.external_call_key, 'utf8').digest('hex');
+
+    await ctx.trx
+      .insertInto('ludy_kernel.external_call')
+      .values({
+        org_id: ctx.orgId,
+        key: msg.external_call_key,
+        module: 'mail',
+        target: 'mail_send',
+        step: 'send',
+        retry_safety: 'unsafe',
+        request_hash: requestHash,
+        state: 'started',
+        calls: 1,
+        started_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .execute();
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({ status: 'sending', updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', msg.id)
+      .execute();
+
+    ctx.audit({ messageId: msg.id, externalCallKey: msg.external_call_key, action: 'send' });
+
+    return zMailMessageBeginSendResult.parse({
+      action: 'send',
+      messageId: msg.id,
+      mailboxId: msg.mailbox_id,
+      threadId: msg.thread_id,
+      providerThreadId: thread?.provider_thread_id?.startsWith('draft:') ? null : (thread?.provider_thread_id ?? null),
+      externalCallKey: msg.external_call_key,
+      sendAttempt: msg.send_attempt,
+      rfcMessageId: msg.rfc_message_id,
+      inReplyTo: msg.in_reply_to,
+      referencesIds: msg.references_ids ?? [],
+      fromAddress: msg.from_address,
+      fromName: msg.from_name,
+      toAddresses: parseAddressList(msg.to_addresses),
+      ccAddresses: parseAddressList(msg.cc_addresses),
+      bccAddresses: parseAddressList(msg.bcc_addresses),
+      subject: msg.subject,
+      bodyText: msg.body_text,
+      sanitizedHtmlKey: msg.sanitized_html_key,
+      attachments: attRows.map(toAttachmentView),
+    });
+  },
+});
+
+export const mailMessageRecordSend = defineCommand({
+  name: 'mail.message.record_send',
+  input: zMailMessageRecordSendInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  runsWhenOff: 'Recording the outcome of an in-flight mail send must succeed even if Mail is turned off.',
+  handler: async (ctx, input): Promise<{ messageId: string; status: 'sent' | 'ambiguous' | 'failed' }> => {
+    requireSystemMailActor(ctx);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      throw new DomainError('MAIL_MESSAGE_NOT_FOUND', 404, 'Không tìm thấy email');
+    }
+
+    const callState = input.outcome === 'sent' ? 'succeeded' : input.outcome;
+    await ctx.trx
+      .updateTable('ludy_kernel.external_call')
+      .set({
+        state: callState,
+        external_ref: input.providerMessageId ?? null,
+        error_code: input.errorCode ?? null,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('key', '=', input.externalCallKey)
+      .execute();
+
+    let nextFolderId = msg.folder_id;
+    if (input.outcome === 'sent') {
+      nextFolderId = await ensureFolderByKind(ctx, msg.mailbox_id, 'sent');
+    }
+
+    const sentAt =
+      input.outcome === 'sent' ? (input.sentAt ? new Date(input.sentAt) : ctx.now) : msg.sent_at;
+
+    await ctx.trx
+      .updateTable('ludy_mail.message')
+      .set({
+        status: input.outcome,
+        folder_id: nextFolderId,
+        provider_message_id: input.providerMessageId ?? msg.provider_message_id,
+        error_code: input.outcome === 'sent' ? null : (input.errorCode ?? null),
+        sent_at: sentAt,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', msg.id)
+      .execute();
+
+    if (input.outcome === 'sent') {
+      await ctx.trx
+        .insertInto('ludy_mail.thread_folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: msg.mailbox_id,
+          folder_id: nextFolderId,
+          thread_id: msg.thread_id,
+          last_message_at: sentAt ?? ctx.now,
+        })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+            last_message_at: sentAt ?? ctx.now,
+          }),
+        )
+        .execute();
+
+      if (input.providerThreadId) {
+        const thread = await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select(['id', 'provider_thread_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', msg.thread_id)
+          .executeTakeFirst();
+        if (thread?.provider_thread_id.startsWith('draft:')) {
+          const collision = await ctx.trx
+            .selectFrom('ludy_mail.thread')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', msg.mailbox_id)
+            .where('provider_thread_id', '=', input.providerThreadId)
+            .executeTakeFirst();
+          if (!collision) {
+            await ctx.trx
+              .updateTable('ludy_mail.thread')
+              .set({ provider_thread_id: input.providerThreadId, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', msg.thread_id)
+              .execute();
+          }
+        }
+      }
+
+      await recomputeThreadMetadata(ctx, msg.mailbox_id, msg.thread_id);
+      await refreshFolderUnreadCounts(ctx, msg.mailbox_id);
+      await ctx.emit(MAIL_MESSAGE_SENT_EVENT, {
+        messageId: msg.id,
+        mailboxId: msg.mailbox_id,
+        threadId: msg.thread_id,
+        providerMessageId: input.providerMessageId ?? null,
+      });
+    } else if (input.outcome === 'ambiguous') {
+      await ctx.emit(MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT, {
+        messageId: msg.id,
+        mailboxId: msg.mailbox_id,
+        threadId: msg.thread_id,
+        externalCallKey: input.externalCallKey,
+        errorCode: input.errorCode ?? 'SEND_OUTCOME_AMBIGUOUS',
+      });
+    } else {
+      await ctx.emit(MAIL_MESSAGE_SEND_FAILED_EVENT, {
+        messageId: msg.id,
+        mailboxId: msg.mailbox_id,
+        threadId: msg.thread_id,
+        externalCallKey: input.externalCallKey,
+        errorCode: input.errorCode ?? 'SEND_FAILED',
+      });
+    }
+
+    ctx.audit({
+      messageId: msg.id,
+      mailboxId: msg.mailbox_id,
+      externalCallKey: input.externalCallKey,
+      outcome: input.outcome,
+      providerMessageId: input.providerMessageId ?? null,
+      errorCode: input.errorCode ?? null,
+    });
+
+    return { messageId: msg.id, status: input.outcome };
+  },
+});
+
+export const draftSendCommands = [
+  mailDraftSave,
+  mailMessageSend,
+  mailMessageResendAmbiguous,
+  mailMessageBeginSend,
+  mailMessageRecordSend,
+] as const;

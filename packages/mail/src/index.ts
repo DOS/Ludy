@@ -8,6 +8,7 @@ export * from './types.ts';
 export * from './dns.ts';
 export * from './mailbox-oauth.ts';
 export * from './webmail-types.ts';
+export * from './webmail-rfc5322.ts';
 export * from './webmail-gmail.ts';
 export * from './webmail-outlook.ts';
 export * from './webmail-imap-smtp.ts';

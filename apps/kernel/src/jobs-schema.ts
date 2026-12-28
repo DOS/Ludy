@@ -253,6 +253,10 @@ export const QUEUES = {
   projectsAutomationWebhook: 'projects-automation-webhook',
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): mailbox incremental sync, crash-safe outbound send, and member-removal revocation.
+  mailSync: 'mail-sync',
+  mailSend: 'mail-send',
+  mailRevoke: 'mail-revoke',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',
 } as const;
@@ -514,6 +518,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate.
   [QUEUES.projectsPortalZnsDeliver]: CHANNELS,
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): Gmail/Outlook OAuth APIs and DNS-pinned IMAP/SMTP through channels.mailProviders; mail-revoke touches Postgres only.
+  [QUEUES.mailSync]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailSend]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailRevoke]: 'none',
   [QUEUES.deadLetter]: 'none',
 };
 

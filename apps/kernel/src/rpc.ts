@@ -4,6 +4,8 @@ import {
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
+  type MailMailboxMemberView,
+  type MailMailboxView,
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
@@ -1729,6 +1731,13 @@ export function createRpcHandler(
   dealBookingBroker?: DealBookingKeyBroker,
   // Optional server-side billing snapshot reader for pre-lock seat ceiling resolution on invite.accept (#12738).
   billingSnapshot?: SeatCeilingSnapshotReader,
+  // Optional ticket minter for GET /api/mail/message-preview (#13487, Refs #13355).
+  mintMailPreviewTicket?: (args: {
+    orgId: string;
+    user: AuthUser;
+    messageId: string;
+    allowRemoteImages: boolean;
+  }) => { previewUrl: string; expiresInSeconds: number },
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -4058,6 +4067,30 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inMessenger(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const mail = runtime.installed('mail');
+  const inMail = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!mail) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Mail chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const mailCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inMail(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const mailQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMail(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -23227,6 +23260,64 @@ export function createRpcHandler(
       outgoingWebhookDelete: os.messenger.outgoingWebhookDelete.handler(messengerCommand('messenger.outgoing_webhook.delete')),
       outgoingWebhookPing: os.messenger.outgoingWebhookPing.handler(messengerCommand('messenger.outgoing_webhook.ping')),
       outgoingWebhookDeliveries: os.messenger.outgoingWebhookDeliveries.handler(messengerQuery('messenger.outgoing_webhook.deliveries')),
+    },
+    mail: {
+      mailboxList: os.mail.mailboxList.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const res = await runtime.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', input, {
+            actor,
+            orgId,
+          });
+          return res.mailboxes;
+        }),
+      ),
+      mailboxGet: os.mail.mailboxGet.handler(mailQuery('mail.mailbox.get')),
+      mailboxDisconnect: os.mail.mailboxDisconnect.handler(mailCommand('mail.mailbox.disconnect')),
+      mailboxSyncNow: os.mail.mailboxSyncNow.handler(mailCommand('mail.mailbox.sync_now')),
+      mailboxMembers: os.mail.mailboxMembers.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const res = await runtime.query<{ members: MailMailboxMemberView[] }>('mail.mailbox.members', input, {
+            actor,
+            orgId,
+          });
+          return res.members;
+        }),
+      ),
+      mailboxMemberSet: os.mail.mailboxMemberSet.handler(mailCommand('mail.mailbox.member_set')),
+      mailboxMemberRemove: os.mail.mailboxMemberRemove.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const res = await runtime.execute<{ removed: boolean }>('mail.mailbox.member_remove', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return { removed: res.removed };
+        }),
+      ),
+      folderList: os.mail.folderList.handler(mailQuery('mail.folder.list')),
+      threadList: os.mail.threadList.handler(mailQuery('mail.thread.list')),
+      threadGet: os.mail.threadGet.handler(mailQuery('mail.thread.get')),
+      threadMarkRead: os.mail.threadMarkRead.handler(mailCommand('mail.thread.mark_read')),
+      threadSetFlagged: os.mail.threadSetFlagged.handler(mailCommand('mail.thread.set_flagged')),
+      threadMove: os.mail.threadMove.handler(mailCommand('mail.thread.move')),
+      draftSave: os.mail.draftSave.handler(mailCommand('mail.draft.save')),
+      messageSend: os.mail.messageSend.handler(mailCommand('mail.message.send')),
+      messageResendAmbiguous: os.mail.messageResendAmbiguous.handler(mailCommand('mail.message.resend_ambiguous')),
+      messagePreviewTicket: os.mail.messagePreviewTicket.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!mintMailPreviewTicket) {
+            throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+          }
+          await runtime.query('mail.message.preview_source', { messageId: input.messageId }, { actor, orgId });
+          return mintMailPreviewTicket({
+            orgId,
+            user: context.user,
+            messageId: input.messageId,
+            allowRemoteImages: input.allowRemoteImages,
+          });
+        }),
+      ),
     },
   });
 

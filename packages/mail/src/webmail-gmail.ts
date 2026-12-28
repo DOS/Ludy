@@ -9,6 +9,7 @@ import {
 } from './mailbox-oauth.ts';
 import {
   zWebmailOAuthSecret,
+  type WebmailFlagUpdate,
   type WebmailFolderKind,
   type WebmailFolderSummary,
   type WebmailOAuthAuthorizeArgs,
@@ -16,6 +17,9 @@ import {
   type WebmailOAuthSecret,
   type WebmailRawSendResult,
   type WebmailRevokeResult,
+  type WebmailSentLookupResult,
+  type WebmailSyncBatchResult,
+  type WebmailSyncedRawMessage,
 } from './webmail-types.ts';
 
 export const LUDY_MAIL_GMAIL_SCOPES = [
@@ -313,6 +317,235 @@ export class LudyMailGmailConnector {
     return {
       providerMessageId: res.data.id,
       providerThreadId: res.data.threadId ?? args.providerThreadId ?? null,
+    };
+  }
+
+  private mapGmailFolders(labelIds: readonly string[]): string[] {
+    const folderIds: string[] = [];
+    for (const id of labelIds) {
+      if (GMAIL_SYSTEM_FOLDER_MAP[id]) {
+        folderIds.push(id);
+      } else if (!GMAIL_IGNORED_LABELS.has(id)) {
+        folderIds.push(id);
+      }
+    }
+    if (folderIds.length === 0) folderIds.push('ARCHIVE');
+    return [...new Set(folderIds)];
+  }
+
+  private async getMessageRaw(accessToken: string, providerMessageId: string): Promise<WebmailSyncedRawMessage | null> {
+    const res = await providerOAuthJsonRequest<{
+      id?: string;
+      threadId?: string;
+      labelIds?: string[];
+      internalDate?: string;
+      raw?: string;
+    }>(
+      'gmail',
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(providerMessageId)}?format=raw`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` },
+      },
+      this.requestFn,
+      this.egressOverrides,
+      'Ludy-Mail/1',
+    );
+    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+    if (res.status === 404) return null;
+    if (res.status < 200 || res.status >= 300 || !res.data?.id || !res.data.raw) {
+      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail message fetch failed (HTTP ${res.status})`);
+    }
+    const labelIds = Array.isArray(res.data.labelIds) ? res.data.labelIds : [];
+    const internalMs = res.data.internalDate && /^\d+$/.test(res.data.internalDate) ? Number(res.data.internalDate) : null;
+    const isSent = labelIds.includes('SENT');
+    return {
+      providerMessageId: res.data.id,
+      providerThreadId: res.data.threadId ?? res.data.id,
+      providerFolderIds: this.mapGmailFolders(labelIds),
+      rawRfc822: Buffer.from(res.data.raw, 'base64url'),
+      isRead: !labelIds.includes('UNREAD'),
+      isFlagged: labelIds.includes('STARRED'),
+      labels: labelIds.filter((l) => !GMAIL_IGNORED_LABELS.has(l)).slice(0, 50),
+      internalDate: internalMs !== null ? new Date(internalMs).toISOString() : null,
+      direction: isSent ? 'outbound' : 'inbound',
+    };
+  }
+
+  async syncIncremental(
+    accessToken: string,
+    cursor: string | null,
+    opts?: { maxMessages?: number },
+  ): Promise<WebmailSyncBatchResult> {
+    const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    const folders = await this.listFolders(accessToken);
+
+    const addedIds = new Set<string>();
+    const deletedIds = new Set<string>();
+    const flagUpdatesMap = new Map<string, WebmailFlagUpdate>();
+    let nextCursor: string | null = null;
+    let needsFullSync = !cursor || !/^\d+$/.test(cursor);
+
+    if (!needsFullSync && cursor) {
+      let pageToken: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const params = new URLSearchParams({
+          startHistoryId: cursor,
+          maxResults: '100',
+        });
+        params.append('historyTypes', 'messageAdded');
+        params.append('historyTypes', 'messageDeleted');
+        params.append('historyTypes', 'labelAdded');
+        params.append('historyTypes', 'labelRemoved');
+        if (pageToken) params.set('pageToken', pageToken);
+
+        const histRes = await providerOAuthJsonRequest<{
+          historyId?: string;
+          nextPageToken?: string;
+          history?: Array<{
+            messagesAdded?: Array<{ message?: { id?: string } }>;
+            messagesDeleted?: Array<{ message?: { id?: string } }>;
+            labelsAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }>;
+            labelsRemoved?: Array<{ message?: { id?: string; labelIds?: string[] } }>;
+          }>;
+        }>(
+          'gmail',
+          `https://gmail.googleapis.com/gmail/v1/users/me/history?${params.toString()}`,
+          {
+            method: 'GET',
+            headers: { authorization: `Bearer ${accessToken}` },
+          },
+          this.requestFn,
+          this.egressOverrides,
+          'Ludy-Mail/1',
+        );
+        if (histRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+        if (histRes.status === 404) {
+          needsFullSync = true;
+          break;
+        }
+        if (histRes.status < 200 || histRes.status >= 300) {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail history sync failed (HTTP ${histRes.status})`);
+        }
+        if (histRes.data?.historyId) nextCursor = String(histRes.data.historyId);
+        for (const item of histRes.data?.history ?? []) {
+          for (const added of item.messagesAdded ?? []) {
+            if (added.message?.id) {
+              deletedIds.delete(added.message.id);
+              addedIds.add(added.message.id);
+            }
+          }
+          for (const deleted of item.messagesDeleted ?? []) {
+            if (deleted.message?.id) {
+              addedIds.delete(deleted.message.id);
+              deletedIds.add(deleted.message.id);
+            }
+          }
+          for (const changed of [...(item.labelsAdded ?? []), ...(item.labelsRemoved ?? [])]) {
+            const msgId = changed.message?.id;
+            const labelIds = changed.message?.labelIds;
+            if (msgId && Array.isArray(labelIds)) {
+              flagUpdatesMap.set(msgId, {
+                providerMessageId: msgId,
+                isRead: !labelIds.includes('UNREAD'),
+                isFlagged: labelIds.includes('STARRED'),
+                labels: labelIds.filter((l) => !GMAIL_IGNORED_LABELS.has(l)).slice(0, 50),
+                providerFolderIds: this.mapGmailFolders(labelIds),
+              });
+            }
+          }
+        }
+        pageToken = histRes.data?.nextPageToken;
+        if (!pageToken) break;
+      }
+    }
+
+    if (needsFullSync) {
+      addedIds.clear();
+      deletedIds.clear();
+      flagUpdatesMap.clear();
+      const profileRes = await providerOAuthJsonRequest<{ historyId?: string }>(
+        'gmail',
+        'https://gmail.googleapis.com/gmail/v1/users/me/profile',
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${accessToken}` },
+        },
+        this.requestFn,
+        this.egressOverrides,
+        'Ludy-Mail/1',
+      );
+      if (profileRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (profileRes.status >= 200 && profileRes.status < 300 && profileRes.data?.historyId) {
+        nextCursor = String(profileRes.data.historyId);
+      }
+
+      const listRes = await providerOAuthJsonRequest<{
+        messages?: Array<{ id?: string }>;
+      }>(
+        'gmail',
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=${maxMessages}`,
+        {
+          method: 'GET',
+          headers: { authorization: `Bearer ${accessToken}` },
+        },
+        this.requestFn,
+        this.egressOverrides,
+        'Ludy-Mail/1',
+      );
+      if (listRes.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (listRes.status < 200 || listRes.status >= 300) {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail message list failed (HTTP ${listRes.status})`);
+      }
+      for (const m of listRes.data?.messages ?? []) {
+        if (m.id) addedIds.add(m.id);
+      }
+    }
+
+    const upserts: WebmailSyncedRawMessage[] = [];
+    for (const id of [...addedIds].slice(0, maxMessages)) {
+      const fetched = await this.getMessageRaw(accessToken, id);
+      if (fetched) upserts.push(fetched);
+    }
+
+    return {
+      folders,
+      upserts,
+      deletedProviderMessageIds: [...deletedIds],
+      flagUpdates: [...flagUpdatesMap.values()],
+      nextCursor: nextCursor ?? cursor,
+    };
+  }
+
+  async findSentByRfcMessageId(accessToken: string, rfcMessageId: string): Promise<WebmailSentLookupResult> {
+    const cleaned = rfcMessageId.trim().replace(/^<|>$/g, '');
+    if (!cleaned || /[\r\n\s"']/.test(cleaned)) {
+      return { kind: 'not_found' };
+    }
+    const q = `rfc822msgid:${cleaned}`;
+    const res = await providerOAuthJsonRequest<{
+      messages?: Array<{ id?: string; threadId?: string }>;
+    }>(
+      'gmail',
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${encodeURIComponent(q)}&maxResults=1`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${accessToken}` },
+      },
+      this.requestFn,
+      this.egressOverrides,
+      'Ludy-Mail/1',
+    );
+    if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+    if (res.status < 200 || res.status >= 300) {
+      throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail sent lookup failed (HTTP ${res.status})`);
+    }
+    const hit = res.data?.messages?.[0];
+    if (!hit?.id) return { kind: 'not_found' };
+    return {
+      kind: 'found',
+      providerMessageId: hit.id,
+      providerThreadId: hit.threadId ?? null,
     };
   }
 }

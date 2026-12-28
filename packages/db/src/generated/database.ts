@@ -9639,6 +9639,9 @@ export interface MailMessageTable {
   external_call_key: string | null;
   error_code: string | null;
   search_tsv: string | null;
+  is_read: Generated<boolean>;
+  send_attempt: Generated<number>;
+  provider_uid: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -9687,6 +9690,7 @@ export interface MailThreadTable {
   ai_category: string | null;
   ai_tainted: Generated<boolean>;
   ai_updated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  private_draft_author_user_id: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

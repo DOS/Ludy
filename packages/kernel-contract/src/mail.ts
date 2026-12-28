@@ -217,3 +217,400 @@ export const zMailMailboxWorkerContextView = z.strictObject({
     .nullable(),
 });
 export type MailMailboxWorkerContextView = z.infer<typeof zMailMailboxWorkerContextView>;
+
+// ============================================================================
+// Slice 2b (#13487): Folders, threads, messages, drafts, send, preview & sync
+// ============================================================================
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const MAIL_STORAGE_KEY_RE = /^mail\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{64}$/i;
+
+export const zMailAddress = z.strictObject({
+  email: z.string().trim().min(3).max(254),
+  name: z.string().trim().max(200).nullable().optional(),
+});
+export type MailAddress = z.infer<typeof zMailAddress>;
+
+export const zMailFolderListInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailFolderListInput = z.infer<typeof zMailFolderListInput>;
+
+export const zMailFolderView = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  kind: zMailFolderKind,
+  name: z.string(),
+  providerFolderId: z.string(),
+  unreadCount: z.number().int().nonnegative(),
+  sortOrder: z.number().int(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type MailFolderView = z.infer<typeof zMailFolderView>;
+
+export const MAIL_VIRTUAL_FOLDERS = ['inbox', 'sent', 'drafts', 'starred', 'archive', 'trash', 'spam'] as const;
+export type MailVirtualFolder = (typeof MAIL_VIRTUAL_FOLDERS)[number];
+export const zMailVirtualFolder = z.enum(MAIL_VIRTUAL_FOLDERS);
+
+export const zMailThreadCursor = z.strictObject({
+  lastMessageAt: z.iso.datetime(),
+  id: zId,
+});
+export type MailThreadCursor = z.infer<typeof zMailThreadCursor>;
+
+export const zMailThreadListInput = z.strictObject({
+  mailboxId: zId.optional(),
+  folder: zMailVirtualFolder.optional(),
+  folderId: zId.optional(),
+  unreadOnly: z.boolean().optional(),
+  flaggedOnly: z.boolean().optional(),
+  search: z.string().trim().max(200).optional(),
+  cursor: zMailThreadCursor.optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type MailThreadListInput = z.infer<typeof zMailThreadListInput>;
+
+export const zMailThreadSummaryView = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  providerThreadId: z.string(),
+  subject: z.string(),
+  snippet: z.string(),
+  participants: z.array(zMailAddress),
+  lastMessageAt: z.iso.datetime(),
+  messageCount: z.number().int().nonnegative(),
+  unreadCount: z.number().int().nonnegative(),
+  isFlagged: z.boolean(),
+  isImportant: z.boolean(),
+  hasAttachments: z.boolean(),
+  hasInvoiceCandidate: z.boolean(),
+  labels: z.array(z.string()),
+  privateDraftAuthorUserId: zId.nullable(),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type MailThreadSummaryView = z.infer<typeof zMailThreadSummaryView>;
+
+export const zMailThreadListResult = z.strictObject({
+  items: z.array(zMailThreadSummaryView),
+  nextCursor: zMailThreadCursor.nullable(),
+});
+export type MailThreadListResult = z.infer<typeof zMailThreadListResult>;
+
+export const zMailAttachmentView = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  messageId: zId,
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  isInline: z.boolean(),
+  contentId: z.string().nullable(),
+  invoiceCandidate: z.boolean(),
+  createdAt: z.iso.datetime(),
+});
+export type MailAttachmentView = z.infer<typeof zMailAttachmentView>;
+
+export const zMailMessageView = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  threadId: zId,
+  folderId: zId,
+  providerMessageId: z.string().nullable(),
+  rfcMessageId: z.string().nullable(),
+  inReplyTo: z.string().nullable(),
+  referencesIds: z.array(z.string()),
+  direction: zMailMessageDirection,
+  status: zMailMessageStatus,
+  draftAuthorUserId: zId.nullable(),
+  draftVisibility: zMailDraftVisibility,
+  draftVersion: z.number().int().min(1),
+  draftContentHash: z.string().regex(SHA256_RE).nullable(),
+  fromAddress: z.string(),
+  fromName: z.string().nullable(),
+  toAddresses: z.array(zMailAddress),
+  ccAddresses: z.array(zMailAddress),
+  bccAddresses: z.array(zMailAddress),
+  subject: z.string(),
+  bodyText: z.string(),
+  hasSanitizedHtml: z.boolean(),
+  hasRemoteImages: z.boolean(),
+  isRead: z.boolean(),
+  sendAttempt: z.number().int().nonnegative(),
+  sentAt: z.iso.datetime().nullable(),
+  tainted: z.boolean(),
+  errorCode: z.string().nullable(),
+  attachments: z.array(zMailAttachmentView),
+  createdAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+});
+export type MailMessageView = z.infer<typeof zMailMessageView>;
+
+export const zMailThreadGetInput = z.strictObject({
+  threadId: zId,
+});
+export type MailThreadGetInput = z.infer<typeof zMailThreadGetInput>;
+
+export const zMailThreadDetailView = z.strictObject({
+  thread: zMailThreadSummaryView,
+  messages: z.array(zMailMessageView),
+});
+export type MailThreadDetailView = z.infer<typeof zMailThreadDetailView>;
+
+export const zMailThreadMarkReadInput = z.strictObject({
+  threadId: zId,
+  read: z.boolean(),
+});
+export type MailThreadMarkReadInput = z.infer<typeof zMailThreadMarkReadInput>;
+
+export const zMailThreadSetFlaggedInput = z.strictObject({
+  threadId: zId,
+  flagged: z.boolean(),
+});
+export type MailThreadSetFlaggedInput = z.infer<typeof zMailThreadSetFlaggedInput>;
+
+export const zMailThreadMoveInput = z.strictObject({
+  threadId: zId,
+  targetFolderKind: z.enum(['inbox', 'archive', 'trash', 'spam']).optional(),
+  targetFolderId: zId.optional(),
+}).superRefine((v, ctx) => {
+  if (!v.targetFolderKind && !v.targetFolderId) {
+    ctx.addIssue({ code: 'custom', message: 'Either targetFolderKind or targetFolderId is required' });
+  }
+  if (v.targetFolderKind && v.targetFolderId) {
+    ctx.addIssue({ code: 'custom', message: 'Specify either targetFolderKind or targetFolderId, not both' });
+  }
+});
+export type MailThreadMoveInput = z.infer<typeof zMailThreadMoveInput>;
+
+export const zMailDraftAttachmentInput = z.strictObject({
+  filename: z.string().trim().min(1).max(512),
+  contentType: z.string().trim().min(1).max(255),
+  sizeBytes: z.number().int().min(0).max(25 * 1024 * 1024),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  isInline: z.boolean().optional(),
+  contentId: z.string().max(255).nullable().optional(),
+});
+export type MailDraftAttachmentInput = z.infer<typeof zMailDraftAttachmentInput>;
+
+export const zMailDraftSaveInput = z.strictObject({
+  mailboxId: zId,
+  messageId: zId.optional(),
+  threadId: zId.optional(),
+  toAddresses: z.array(zMailAddress).max(100).default([]),
+  ccAddresses: z.array(zMailAddress).max(100).default([]),
+  bccAddresses: z.array(zMailAddress).max(100).default([]),
+  subject: z.string().max(1000).default(''),
+  bodyText: z.string().max(200_000).default(''),
+  sanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable().optional(),
+  hasRemoteImages: z.boolean().optional(),
+  inReplyTo: z.string().max(512).nullable().optional(),
+  referencesIds: z.array(z.string().max(512)).max(100).optional(),
+  draftVisibility: zMailDraftVisibility.optional(),
+  expectedDraftVersion: z.number().int().min(1).optional(),
+  attachments: z.array(zMailDraftAttachmentInput).max(20).optional(),
+});
+export type MailDraftSaveInput = z.infer<typeof zMailDraftSaveInput>;
+
+export const zMailDraftSaveResult = z.strictObject({
+  message: zMailMessageView,
+  threadId: zId,
+  draftVersion: z.number().int().min(1),
+  draftContentHash: z.string().regex(SHA256_RE),
+  draftVisibility: zMailDraftVisibility,
+});
+export type MailDraftSaveResult = z.infer<typeof zMailDraftSaveResult>;
+
+export const zMailMessageSendInput = z.strictObject({
+  messageId: zId,
+  expectedDraftVersion: z.number().int().min(1),
+  expectedContentHash: z.string().regex(SHA256_RE),
+});
+export type MailMessageSendInput = z.infer<typeof zMailMessageSendInput>;
+
+export const zMailMessageSendResult = z.strictObject({
+  messageId: zId,
+  threadId: zId,
+  status: z.enum(['queued', 'sending', 'sent', 'ambiguous', 'failed']),
+  externalCallKey: z.string(),
+  rfcMessageId: z.string(),
+  sendAttempt: z.number().int().min(1),
+});
+export type MailMessageSendResult = z.infer<typeof zMailMessageSendResult>;
+
+export const zMailMessageResendAmbiguousInput = z.strictObject({
+  messageId: zId,
+  expectedSendAttempt: z.number().int().min(1),
+});
+export type MailMessageResendAmbiguousInput = z.infer<typeof zMailMessageResendAmbiguousInput>;
+
+export const zMailMessagePreviewTicketInput = z.strictObject({
+  messageId: zId,
+  allowRemoteImages: z.boolean().default(false),
+});
+export type MailMessagePreviewTicketInput = z.infer<typeof zMailMessagePreviewTicketInput>;
+
+export const zMailMessagePreviewTicketResult = z.strictObject({
+  previewUrl: z.string(),
+  expiresInSeconds: z.number().int().min(1).max(600),
+});
+export type MailMessagePreviewTicketResult = z.infer<typeof zMailMessagePreviewTicketResult>;
+
+export const zMailMessagePreviewSourceInput = z.strictObject({
+  messageId: zId,
+});
+export type MailMessagePreviewSourceInput = z.infer<typeof zMailMessagePreviewSourceInput>;
+
+export const zMailMessagePreviewSourceView = z.strictObject({
+  messageId: zId,
+  mailboxId: zId,
+  sanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable(),
+  bodyText: z.string(),
+  hasRemoteImages: z.boolean(),
+});
+export type MailMessagePreviewSourceView = z.infer<typeof zMailMessagePreviewSourceView>;
+
+export const zMailMailboxSyncNowInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailMailboxSyncNowInput = z.infer<typeof zMailMailboxSyncNowInput>;
+
+// ============================================================================
+// Worker / System Commands (internal sync & outbound send state transitions)
+// ============================================================================
+
+export const zMailMessageBeginSendInput = z.strictObject({
+  messageId: zId,
+});
+export type MailMessageBeginSendInput = z.infer<typeof zMailMessageBeginSendInput>;
+
+export const zMailMessageBeginSendResult = z.strictObject({
+  action: z.enum(['send', 'reconcile_only', 'noop']),
+  messageId: zId,
+  mailboxId: zId.nullable(),
+  threadId: zId.nullable(),
+  providerThreadId: z.string().nullable(),
+  externalCallKey: z.string().nullable(),
+  sendAttempt: z.number().int().nonnegative(),
+  rfcMessageId: z.string().nullable(),
+  inReplyTo: z.string().nullable(),
+  referencesIds: z.array(z.string()),
+  fromAddress: z.string().nullable(),
+  fromName: z.string().nullable(),
+  toAddresses: z.array(zMailAddress),
+  ccAddresses: z.array(zMailAddress),
+  bccAddresses: z.array(zMailAddress),
+  subject: z.string(),
+  bodyText: z.string(),
+  sanitizedHtmlKey: z.string().nullable(),
+  attachments: z.array(zMailAttachmentView),
+});
+export type MailMessageBeginSendResult = z.infer<typeof zMailMessageBeginSendResult>;
+
+export const zMailMessageRecordSendInput = z.strictObject({
+  messageId: zId,
+  externalCallKey: z.string().min(1).max(256),
+  outcome: z.enum(['sent', 'ambiguous', 'failed']),
+  providerMessageId: z.string().min(1).max(256).nullable().optional(),
+  providerThreadId: z.string().min(1).max(256).nullable().optional(),
+  errorCode: z.string().min(1).max(128).nullable().optional(),
+  sentAt: z.iso.datetime().nullable().optional(),
+});
+export type MailMessageRecordSendInput = z.infer<typeof zMailMessageRecordSendInput>;
+
+export const zMailSyncFolderItem = z.strictObject({
+  providerFolderId: z.string().min(1).max(256),
+  name: z.string().min(1).max(200),
+  kind: zMailFolderKind,
+  sortOrder: z.number().int(),
+  imapUidvalidity: z.number().int().nullable().optional(),
+  imapUidnext: z.number().int().nullable().optional(),
+  imapHighestmodseq: z.string().max(64).nullable().optional(),
+  uidvalidityReset: z.boolean().optional(),
+});
+
+export const zMailSyncAttachmentItem = z.strictObject({
+  filename: z.string().min(1).max(512),
+  contentType: z.string().min(1).max(255),
+  sizeBytes: z.number().int().min(0),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  isInline: z.boolean().default(false),
+  contentId: z.string().max(255).nullable().optional(),
+  invoiceCandidate: z.boolean().default(false),
+});
+
+export const zMailSyncMessageItem = z.strictObject({
+  providerMessageId: z.string().min(1).max(256),
+  providerThreadId: z.string().min(1).max(256),
+  providerFolderIds: z.array(z.string().min(1).max(256)).min(1).max(20),
+  providerUid: z.number().int().nullable().optional(),
+  rfcMessageId: z.string().max(512).nullable().optional(),
+  inReplyTo: z.string().max(512).nullable().optional(),
+  referencesIds: z.array(z.string().max(512)).max(100).default([]),
+  direction: zMailMessageDirection,
+  fromAddress: z.string().min(1).max(254),
+  fromName: z.string().max(200).nullable().optional(),
+  toAddresses: z.array(zMailAddress).max(200).default([]),
+  ccAddresses: z.array(zMailAddress).max(200).default([]),
+  bccAddresses: z.array(zMailAddress).max(200).default([]),
+  subject: z.string().max(1000).default(''),
+  bodyText: z.string().max(200_000).default(''),
+  sanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable().optional(),
+  hasRemoteImages: z.boolean().default(false),
+  isRead: z.boolean().default(false),
+  isFlagged: z.boolean().default(false),
+  labels: z.array(z.string().max(128)).max(50).default([]),
+  sentAt: z.iso.datetime().nullable().optional(),
+  attachments: z.array(zMailSyncAttachmentItem).max(50).default([]),
+});
+
+export const zMailSyncFlagUpdateItem = z.strictObject({
+  providerMessageId: z.string().min(1).max(256).optional(),
+  providerUid: z.number().int().optional(),
+  providerFolderId: z.string().min(1).max(256).optional(),
+  isRead: z.boolean().optional(),
+  isFlagged: z.boolean().optional(),
+  labels: z.array(z.string().max(128)).max(50).optional(),
+  providerFolderIds: z.array(z.string().min(1).max(256)).max(20).optional(),
+});
+
+export const zMailSyncApplyInput = z.strictObject({
+  mailboxId: zId,
+  folders: z.array(zMailSyncFolderItem).max(500).default([]),
+  messages: z.array(zMailSyncMessageItem).max(100).default([]),
+  deletedProviderMessageIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  deletedProviderUids: z
+    .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
+    .max(500)
+    .default([]),
+  flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
+  nextCursor: z.string().max(4096).nullable().optional(),
+  mailboxStatus: z.enum(['active', 'needs_reauth']).optional(),
+  refreshedCredential: zMailSealedCredentialInput.optional(),
+});
+export type MailSyncApplyInput = z.infer<typeof zMailSyncApplyInput>;
+
+export const zMailSyncImapStateInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailSyncImapStateInput = z.infer<typeof zMailSyncImapStateInput>;
+
+export const zMailSyncImapStateView = z.strictObject({
+  folders: z.array(
+    z.strictObject({
+      folderId: zId,
+      providerFolderId: z.string(),
+      kind: zMailFolderKind,
+      imapUidvalidity: z.number().int().nullable(),
+      imapUidnext: z.number().int().nullable(),
+      imapHighestmodseq: z.string().nullable(),
+      knownUids: z.array(z.number().int()),
+    }),
+  ),
+});
+export type MailSyncImapStateView = z.infer<typeof zMailSyncImapStateView>;
