@@ -769,13 +769,15 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     const memberDefault = await preview('2026-09', o.member, o.orgId, defaultEntity);
     const viewerDefault = await preview('2026-09', o.viewer, o.orgId, defaultEntity);
     const chiefBranch = await preview('2026-09', entityChief, o.orgId, branchEntity);
-    const chiefDefault = await preview('2026-09', entityChief, o.orgId, defaultEntity);
 
     expect(ownerDefault.canPrepare).toBe(true);
     expect(adminDefault.canPrepare).toBe(true);
     expect(memberDefault.canPrepare).toBe(false);
     expect(viewerDefault.canPrepare).toBe(false);
     expect(chiefBranch.canPrepare).toBe(true);
-    expect(chiefDefault.canPrepare).toBe(false);
+    await expect(preview('2026-09', entityChief, o.orgId, defaultEntity)).rejects.toMatchObject({
+      status: 403,
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+    });
   });
 });
