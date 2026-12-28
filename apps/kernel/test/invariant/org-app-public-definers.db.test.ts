@@ -197,26 +197,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0b #13288): ludy_hr.managed_interview_event_ids(uuid[]) graduated to EXEMPT below.
   // #13333 (Unified Calendar Slice 3, graduated from Step 0 #13337): ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
-  [
-    'ludy_mail.can_read_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 cycle-free RLS helper, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.can_manage_shared_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 cycle-free shared-mailbox write helper, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)',
-    'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 sealed credential put definer, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_drop(uuid)',
-    'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 keeping credential drop definer, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
+  // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -837,6 +818,10 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.hook_for_publish(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_get()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_put(text,jsonb,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_mail.can_manage_shared_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.can_read_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)', 'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414, graduated from Step 0 #13404)'],
   ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_test()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hooks_drop_all()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],

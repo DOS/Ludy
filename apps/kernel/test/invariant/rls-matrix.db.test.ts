@@ -340,16 +340,7 @@ const PENDING_TABLES = new Set<string>([
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
-  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): tenant-scoped private/shared mailbox tables plus definer-only mailbox_credential (MACHINERY). Land before their Slice 1 migration.
-  'ludy_mail.folder',
-  'ludy_mail.mailbox_account',
-  'ludy_mail.mailbox_credential',
-  'ludy_mail.mailbox_member',
-  'ludy_mail.message',
-  'ludy_mail.message_attachment',
-  'ludy_mail.thread',
-  'ludy_mail.thread_folder',
-  'ludy_mail.thread_link',
+  // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 9 ludy_mail.* tables (8 tenant tables + definer-only mailbox_credential MACHINERY) graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.

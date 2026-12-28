@@ -2130,7 +2130,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.api_key_post_get(text, uuid) TO ludy_app;
 -- ---------------------------------------------------------------------------
 -- 4. Restate ludy_kernel.org_purge(integer) adding ludy_social.api_key
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #13453 org_purge restates the full cross-module table list from 20270611280000_ludy_finance_expense_categorization_rules.sql verbatim, adding ludy_social.api_key to v_social
+-- migration-lint: cross-module #13453 org_purge restates the full cross-module table list from 20270612000000_ludy_mail_core.sql verbatim, adding ludy_social.api_key to v_social
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2162,10 +2162,14 @@ DECLARE
   v_project_attachment_keys text[];
   v_hr_cv_keys text[];
   v_coworker_attachment_keys text[];
+  v_mail_keys text[];
   v_prev_lc_messages text;
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
+    'ludy_mail.thread_link', 'ludy_mail.message_attachment', 'ludy_mail.message',
+    'ludy_mail.thread_folder', 'ludy_mail.thread', 'ludy_mail.folder',
+    'ludy_mail.mailbox_credential', 'ludy_mail.mailbox_member', 'ludy_mail.mailbox_account',
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
@@ -2680,6 +2684,16 @@ BEGIN
   v_coworker_attachment_keys := ARRAY(
     SELECT DISTINCT a.storage_key FROM ludy_kernel.member_coworker_attachment a
     WHERE a.org_id = v_org AND a.storage_key LIKE 'coworker/' || v_org::text || '/%' ORDER BY 1);
+  v_mail_keys := ARRAY(
+    SELECT DISTINCT k FROM (
+      SELECT m.sanitized_html_key AS k FROM ludy_mail.message m
+      WHERE m.org_id = v_org AND m.sanitized_html_key IS NOT NULL
+        AND m.sanitized_html_key LIKE 'mail/' || v_org::text || '/%'
+      UNION
+      SELECT ma.storage_key AS k FROM ludy_mail.message_attachment ma
+      WHERE ma.org_id = v_org
+        AND ma.storage_key LIKE 'mail/' || v_org::text || '/%'
+    ) s ORDER BY 1);
 
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)
   SELECT e.org_id, e.coworker_key, e.external_agent_id
@@ -2769,7 +2783,7 @@ BEGIN
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.file', v_n);
   v_keys := ARRAY(
     SELECT DISTINCT x FROM pg_catalog.unnest(COALESCE(v_keys, ARRAY[]::text[]) || v_hr_cv_keys) AS x ORDER BY 1
-  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys || v_coworker_attachment_keys;
+  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys || v_coworker_attachment_keys || v_mail_keys;
 
   DELETE FROM ludy_kernel.inbound_message m WHERE m.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
