@@ -268,6 +268,10 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   },
   // Vy Routines Mode B wake dispatch (#13366, Step 0 #13385): hands zero-PII vy.routine_due wakes to kernel-mcp-wake only for org-wide owner/admin routines in orgs with an active gm company grant whose receiver an owner or admin configured via kernel.mcp.wake.set (R2 external).
   [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
+  // Ludy Mail Step 0 (#13355, #13404, ADR-0071): scheduled cron tick for mailbox incremental sync (mail-sync); syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared (uses reason until @ludy/mod-mail lands and job-egress.test.ts imports mailCommands in Slice 2).
+  [otherSendKey('startWorker', 'mail-sync')]: {
+    reason: 'scheduled cron tick for Ludy Mail mailbox sync sweep (#13355, #13404, ADR-0071): syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared; tightened to commands once @ludy/mod-mail is imported in Slice 2',
+  },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -278,6 +282,7 @@ const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
   [otherSendKey('startWorker', 'vy-routine-sweep')]: '#13366',
   [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: '#13366',
+  [otherSendKey('startWorker', 'mail-sync')]: '#13355',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
