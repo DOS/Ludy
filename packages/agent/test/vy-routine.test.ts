@@ -121,6 +121,22 @@ describe('parseVyRoutineDraft deterministic Vietnamese & English fallback (#1355
     });
     expect(projectOnly.cronExpr).toBe('0 8 * * *');
     expect(projectOnly.coworkers).toEqual(['gm']);
+
+    // Regression: "Thứ Sáu" must not collide with English "thu", and "tối ưu" must not shift 8h to 20:00.
+    const friday = parseVyRoutineDraftDeterministic({
+      prompt: 'Thứ Sáu 2h chiều tổng kết tuần',
+      locale: 'vi',
+    });
+    expect(friday.scheduleKind).toBe('weekly');
+    expect(friday.cronExpr).toBe('0 14 * * 5');
+
+    const optimizeAds = parseVyRoutineDraftDeterministic({
+      prompt: 'Hàng ngày 8h tối ưu quảng cáo với Uy',
+      locale: 'vi',
+    });
+    expect(optimizeAds.scheduleKind).toBe('daily');
+    expect(optimizeAds.cronExpr).toBe('0 8 * * *');
+    expect(optimizeAds.coworkers).toEqual(['gm', 'marketing']);
   });
 
   it('sanitizes prompt-injection attempts and enforces safe_default in deterministic mode', () => {

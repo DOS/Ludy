@@ -66742,7 +66742,7 @@ export const en = {
           create: 'Create a scheduled routine',
           domain_read: 'Read deterministic metrics for a scheduled routine',
           domain_read_system: 'Read deterministic org-wide metrics for a scheduled routine (system)',
-          draft_parse_gate: 'Check Vy permission and AI kill switches before parsing a routine draft',
+          draft_parse_gate: 'Check {gm} permission and AI kill switches before parsing a routine draft',
           enable: 'Enable a paused or halted scheduled routine',
           finish_run: 'Record the completion outcome of a scheduled routine run (system)',
           get: 'View a scheduled routine',

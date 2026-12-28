@@ -568,7 +568,7 @@ function detectPartOfDayHint(accentedLower: string, folded: string): 'morning' |
     if (/(?<![\p{L}\p{N}])(?:buổi\s+chiều|(?<!đối\s)chiều|afternoon)(?![\p{L}\p{N}])/u.test(accentedLower)) {
       return 'afternoon';
     }
-    if (/(?<![\p{L}\p{N}])(?:buổi\s+tối|tối(?!\s+(?:đa|thiểu))|cuối\s+ngày|evening)(?![\p{L}\p{N}])/u.test(accentedLower)) {
+    if (/(?<![\p{L}\p{N}])(?:buổi\s+tối|tối(?!\s+(?:đa|thiểu|ưu))|cuối\s+ngày|evening)(?![\p{L}\p{N}])/u.test(accentedLower)) {
       return 'evening';
     }
     if (/(?<![\p{L}\p{N}])(?:trưa|buổi\s+trưa|noon)(?![\p{L}\p{N}])/u.test(accentedLower)) {
@@ -577,9 +577,9 @@ function detectPartOfDayHint(accentedLower: string, folded: string): 'morning' |
     return null;
   }
 
-  // Unaccented fallback: strip common non-time compounds first ("doi chieu", "toi da", "cho toi", "thu 2 toi").
+  // Unaccented fallback: strip common non-time compounds first ("doi chieu", "toi da", "toi uu", "cho toi", "thu 2 toi").
   const safeUnaccented = folded
-    .replace(/\b(?:doi\s+chieu|chieu\s+ngang|chieu\s+dai|chieu\s+rong|toi\s+da|toi\s+thieu|cho\s+toi|nhac\s+toi|gui\s+toi|cua\s+toi|thu\s+[2-7]\s+toi|t[2-7]\s+toi)\b/g, ' ');
+    .replace(/\b(?:doi\s+chieu|chieu\s+ngang|chieu\s+dai|chieu\s+rong|toi\s+da|toi\s+thieu|toi\s+uu|cho\s+toi|nhac\s+toi|gui\s+toi|cua\s+toi|thu\s+[2-7]\s+toi|t[2-7]\s+toi)\b/g, ' ');
   if (/\b(?:sang|buoi\s+sang|dau\s+ngay|morning)\b/.test(safeUnaccented)) return 'morning';
   if (/\b(?:buoi\s+chieu|chieu|afternoon)\b/.test(safeUnaccented)) return 'afternoon';
   if (/\b(?:buoi\s+toi|toi|cuoi\s+ngay|evening)\b/.test(safeUnaccented)) return 'evening';
@@ -605,14 +605,18 @@ function extractTimeFromPrompt(
 
   // Match explicit clock times like "8h", "8h30", "08:00", "8 gio 30", "8g15", "2pm", "8:30 am".
   const clockRe =
-    /(?<![\d/.-])(\d{1,2})(?::(\d{2})|(?:h|g)(\d{2})?|\s*gio(?:\s*(\d{2}))?)\b(?:\s*(am|pm|sang|trua|chieu|toi)\b)?|\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
+    /(?<![\d/.-])(\d{1,2})(?::(\d{2})|(?:h|g)(\d{2})?|\s*gio(?:\s*(\d{2}))?)\b(?:\s*(am|pm|sang|trua|chieu|toi(?!\s+(?:da|thieu|uu)\b))\b)?|\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
   const match = folded.match(clockRe);
   if (match) {
     const rawHour = Number(match[1] ?? match[6]);
     const rawMin = Number(match[2] ?? match[3] ?? match[4] ?? match[7] ?? '0');
     let suffix = (match[5] ?? match[8] ?? '').toLowerCase();
-    // Guard against unaccented/accented suffix "toi" meaning "tôi" or "tới" when accented text says otherwise.
-    if (suffix === 'toi' && VI_ACCENT_RE.test(accentedLower) && !/(?<![\p{L}\p{N}])tối(?![\p{L}\p{N}])/u.test(accentedLower)) {
+    // Guard against unaccented/accented suffix "toi" meaning "tôi"/"tới"/"tối ưu" when accented text says otherwise.
+    if (
+      suffix === 'toi' &&
+      VI_ACCENT_RE.test(accentedLower) &&
+      !/(?<![\p{L}\p{N}])tối(?!\s+(?:đa|thiểu|ưu))(?![\p{L}\p{N}])/u.test(accentedLower)
+    ) {
       suffix = '';
     }
     if (suffix === 'chieu' && VI_ACCENT_RE.test(accentedLower) && !/(?<![\p{L}\p{N}])chiều(?![\p{L}\p{N}])/u.test(accentedLower)) {
@@ -637,19 +641,38 @@ function extractTimeFromPrompt(
   return { hour: 8, minute: 0, explicit: false };
 }
 
-function extractWeekdaysFromFolded(folded: string): number[] {
+const VI_PROMPT_CUE_RE =
+  /\b(?:thu\s*(?:hai|ba|tu|nam|sau|bay|[2-7])|chu\s*nhat|hang\s+(?:ngay|tuan|thang)|moi\s+(?:ngay|sang|chieu|toi|tuan|thang)|ngay|thang|tuan|phai\s+thu|doanh\s+thu|thu\s+hoi|thu\s+chi|cong\s+no|theo\s+sat|bam\s+sat|mon\s+(?:an|hang)|nho|tong\s+hop|de\s+xuat|duyet)\b/;
+
+function extractWeekdaysFromPrompt(accentedLower: string, folded: string): number[] {
   const days = new Set<number>();
-  const patterns: readonly [number, RegExp][] = [
-    [1, /\b(?:thu\s*(?:hai|2)|t2|monday|mon)\b/],
-    [2, /\b(?:thu\s*(?:ba|3)|t3|tuesday|tue)\b/],
-    [3, /\b(?:thu\s*(?:tu|4)|t4|wednesday|wed)\b/],
-    [4, /\b(?:thu\s*(?:nam|5)|t5|thursday|thu)\b/],
-    [5, /\b(?:thu\s*(?:sau|6)|t6|friday|fri)\b/],
-    [6, /\b(?:thu\s*(?:bay|7)|t7|saturday|sat)\b/],
-    [0, /\b(?:chu\s*nhat|cn|sunday|sun)\b/],
+  const basePatterns: readonly [number, RegExp][] = [
+    [1, /\b(?:thu\s*(?:hai|2)|t2|monday)\b/],
+    [2, /\b(?:thu\s*(?:ba|3)|t3|tuesday)\b/],
+    [3, /\b(?:thu\s*(?:tu|4)|t4|wednesday)\b/],
+    [4, /\b(?:thu\s*(?:nam|5)|t5|thursday)\b/],
+    [5, /\b(?:thu\s*(?:sau|6)|t6|friday)\b/],
+    [6, /\b(?:thu\s*(?:bay|7)|t7|saturday)\b/],
+    [0, /\b(?:chu\s*nhat|cn|sunday)\b/],
   ];
-  for (const [dayNum, re] of patterns) {
+  for (const [dayNum, re] of basePatterns) {
     if (re.test(folded)) days.add(dayNum);
+  }
+  // Only match 3-letter English weekday abbreviations (mon/thu/sat/...) when the prompt is not Vietnamese,
+  // avoiding collisions with Vietnamese "thứ" (folded to "thu"), "phải thu", "món", or "theo sát".
+  if (!VI_ACCENT_RE.test(accentedLower) && !VI_PROMPT_CUE_RE.test(folded)) {
+    const enShortPatterns: readonly [number, RegExp][] = [
+      [1, /\bmon\b/],
+      [2, /\btue\b/],
+      [3, /\bwed\b/],
+      [4, /\bthu\b/],
+      [5, /\bfri\b/],
+      [6, /\bsat\b/],
+      [0, /\bsun\b/],
+    ];
+    for (const [dayNum, re] of enShortPatterns) {
+      if (re.test(folded)) days.add(dayNum);
+    }
   }
   return Array.from(days).sort((a, b) => a - b);
 }
@@ -691,7 +714,7 @@ function extractScheduleFromPrompt(
   }
 
   // Specific weekday(s).
-  const weekdays = extractWeekdaysFromFolded(folded);
+  const weekdays = extractWeekdaysFromPrompt(accentedLower, folded);
   if (weekdays.length === 1) {
     return { scheduleKind: 'weekly', cronExpr: `${minute} ${hour} * * ${weekdays[0]}` };
   }
