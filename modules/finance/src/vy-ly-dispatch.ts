@@ -21,7 +21,6 @@ import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
   CLOSE_AUTOPILOT_PACK_VERSION,
-  CLOSE_AUTOPILOT_PREPARE_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_LY_NOTE_MAX_CHARS,
@@ -354,7 +353,7 @@ async function handleMonthEndCloseDispatch(
   input: Extract<VyLyDispatchInput, { kind: 'month_end_close_pack' }>,
 ): Promise<VyLyDispatchResult> {
   const packVersion = input.packVersion ?? CLOSE_AUTOPILOT_PACK_VERSION;
-  const res = await ctx.run<FinanceCloseAutopilotPrepareResult>(CLOSE_AUTOPILOT_PREPARE_COMMAND, {
+  const res = await ctx.run<FinanceCloseAutopilotPrepareResult>('finance.close.autopilot_prepare', {
     month: input.month,
     legalEntityId,
     packVersion,
