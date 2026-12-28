@@ -601,6 +601,7 @@ import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { calendarVyScheduleAi, proposeCalendarSchedule } from './calendar-vy-schedule-ai.ts';
+import { parseVyRoutineDraftRpc, vyRoutineDraftParseAi } from './vy-routine-draft-parse-ai.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import {
@@ -2675,6 +2676,12 @@ export function createRpcHandler(
   const calendarVyCoworker = calendarVyScheduleAi(
     conversationReader?.vyCalendarSchedule
       ? { vyCalendarSchedule: conversationReader.vyCalendarSchedule.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const vyRoutineDraftCoworker = vyRoutineDraftParseAi(
+    conversationReader?.parseVyRoutineDraft
+      ? { parseVyRoutineDraft: conversationReader.parseVyRoutineDraft.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -11109,6 +11116,11 @@ export function createRpcHandler(
               { actor, orgId, idempotencyKey },
             );
           }),
+        ),
+        draftParse: os.vy.routines.draftParse.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) =>
+            parseVyRoutineDraftRpc(vyRoutineDraftCoworker, runtime, input, { actor, orgId }, { meter: aiMeter ? aiMeter(actor) : null }),
+          ),
         ),
       },
     },
