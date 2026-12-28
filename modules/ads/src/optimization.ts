@@ -47,7 +47,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 import { accountOf, contextBase, planOf } from './campaign-draft.ts';
 import { addDays, todayIn } from './domain.ts';
 import { launchAccountOf, launchSelect } from './launch-run.ts';
-import { budgetProblem, heldValues, objectStatusOf, statusProblem, stopConditions, unclearOpen } from './manage-rules.ts';
+import { BUDGET_KINDS, budgetProblem, heldValues, objectStatusOf, statusProblem, stopConditions, unclearOpen } from './manage-rules.ts';
 import { changesOf, changesOfMany, objectsOf, objectsOfMany, type ChangeRecord, type ManagedObject } from './manage-state.ts';
 import { lockedSetting } from './write.ts';
 
@@ -111,6 +111,7 @@ export interface AdsOptimizationCampaignSource {
   canRotateCreative: boolean;
   isDeliveryActive: boolean;
   hasQueuedBudgetChange: boolean;
+  hasActiveRefreshLaunch: boolean;
   hasConversionTracking: boolean;
   windowDays: AdsOptimizationDayRecord[];
   baselineDays: AdsOptimizationDayRecord[];
@@ -263,6 +264,22 @@ function extractResultCountAndRevenue(
     results: count.toFixed(),
     revenue: revenue ? revenue.toFixed() : null,
   };
+}
+
+function guardrailsEqual(a: AdsOptimizationGuardrails, b: AdsOptimizationGuardrails): boolean {
+  return (
+    a.targetCpaVnd === b.targetCpaVnd &&
+    a.cpaAlertMultiplier === b.cpaAlertMultiplier &&
+    a.minRoas === b.minRoas &&
+    a.maxZeroResultSpendVnd === b.maxZeroResultSpendVnd &&
+    a.scaleWinnerRoas === b.scaleWinnerRoas &&
+    a.maxScaleStepPct === b.maxScaleStepPct &&
+    a.minResultsForScale === b.minResultsForScale &&
+    a.fatigueCtrDropPct === b.fatigueCtrDropPct &&
+    a.fatigueFrequencyThreshold === b.fatigueFrequencyThreshold &&
+    a.fatigueMinImpressions === b.fatigueMinImpressions &&
+    a.evaluationWindowDays === b.evaluationWindowDays
+  );
 }
 
 async function loadGuardrailsOf(
@@ -525,7 +542,7 @@ export const adsOptimizationSource = defineQuery({
 
     const launchIds = liveLaunches.map((l) => l.id);
     const draftIds = liveLaunches.map((l) => l.draft_id).filter((id): id is string => Boolean(id));
-    const [objectsByLaunch, changesByLaunch, draftRows, spendRows, openProposals, openRefreshDrafts] = await Promise.all([
+    const [objectsByLaunch, changesByLaunch, draftRows, spendRows, openProposals, openRefreshDrafts, inFlightRefreshDrafts] = await Promise.all([
       launchIds.length > 0 ? objectsOfMany(ctx, launchIds) : Promise.resolve(new Map<string, ManagedObject[]>()),
       launchIds.length > 0 ? changesOfMany(ctx, launchIds) : Promise.resolve(new Map<string, ChangeRecord[]>()),
       draftIds.length > 0
@@ -607,10 +624,27 @@ export const adsOptimizationSource = defineQuery({
         .where('status', '=', 'draft')
         .limit(200)
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_launch as l')
+        .innerJoin('ludy_ads.ad_campaign_draft as d', (j) =>
+          j.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.draft_id'),
+        )
+        .select(['d.name'])
+        .where('l.org_id', '=', ctx.orgId)
+        .where('l.ad_account_id', '=', account.id)
+        .where('l.state', 'in', ['queued', 'launching'])
+        .where('d.name', 'like', '%[L:%]')
+        .limit(200)
+        .execute(),
     ]);
 
     const draftById = new Map(draftRows.map((d) => [d.id, d]));
     const openRefreshDraftNameById = new Map(openRefreshDrafts.map((d) => [d.id.toLowerCase(), d.name]));
+    const activeRefreshTags = new Set<string>();
+    for (const row of inFlightRefreshDrafts) {
+      const m = row.name.match(/\[L:[0-9a-f]{12}\]$/);
+      if (m) activeRefreshTags.add(m[0]);
+    }
 
     // Map external campaign ID -> live launch metadata (including live pause/archive/queued state).
     const launchByExternalId = new Map<
@@ -644,12 +678,16 @@ export const adsOptimizationSource = defineQuery({
         adSetState?.status === 'archived';
       const hasQueuedPause = campaignState.pending === 'pause' || adSetState?.pending === 'pause';
       const isFlightEnded = held.endOn < today;
+      const isDeliveryActive = !isPausedOrArchived && !hasQueuedPause && !isFlightEnded;
       const hasQueuedBudgetChange =
         changes.some((c) => c.state === 'queued' && c.kind.startsWith('budget_')) ||
-        unclearOpen(changes, 'budget_lower') ||
-        unclearOpen(changes, 'budget_raise');
+        unclearOpen(changes, BUDGET_KINDS);
 
       const draftRow = draftById.get(launch.draft_id);
+      if (isDeliveryActive && draftRow?.name) {
+        const refreshTagMatch = draftRow.name.match(/\[L:[0-9a-f]{12}\]$/);
+        if (refreshTagMatch) activeRefreshTags.add(refreshTagMatch[0]);
+      }
       let existingDraftCopy: AdsOptimizationCampaignSource['existingDraftCopy'] = null;
       let canRotateCreative = false;
       if (draftRow) {
@@ -671,7 +709,7 @@ export const adsOptimizationSource = defineQuery({
         currentDailyBudget: held.dailyBudget,
         hasManageableObject: Boolean(adSetObj || campaignObj),
         canRotateCreative,
-        isDeliveryActive: !isPausedOrArchived && !hasQueuedPause && !isFlightEnded,
+        isDeliveryActive,
         hasQueuedBudgetChange,
         existingDraftCopy,
       });
@@ -816,6 +854,7 @@ export const adsOptimizationSource = defineQuery({
         canRotateCreative: live?.canRotateCreative ?? false,
         isDeliveryActive,
         hasQueuedBudgetChange: live?.hasQueuedBudgetChange ?? false,
+        hasActiveRefreshLaunch: activeRefreshTags.has(refreshTag),
         hasConversionTracking: campaignHasConversionTracking,
         windowDays: windowDayRows,
         baselineDays: baselineDayRows,
@@ -1123,7 +1162,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
     if (!Number.isFinite(snapshotAgeMs) || snapshotAgeMs > SNAPSHOT_MAX_AGE_MS) {
       throw new DomainError('ADS_OPTIMIZATION_STALE_SNAPSHOT', 409, 'Bản đánh giá tối ưu đã quá 24 giờ; hãy chạy đánh giá lại trước khi gửi duyệt');
     }
-    if (guardrailsState.updatedAt && guardrailsState.updatedAt > rawSnapshot.evaluatedAt) {
+    if (!guardrailsEqual(guardrailsState.effective, rawSnapshot.guardrails)) {
       throw new DomainError('ADS_OPTIMIZATION_STALE_SNAPSHOT', 409, 'Ngưỡng tối ưu vừa thay đổi; hãy chạy đánh giá lại trước khi gửi duyệt');
     }
     const snapshot = await reconcileSnapshotProposals(ctx, rawSnapshot);
@@ -1340,6 +1379,61 @@ export const adsOptimizationSubmitProposal = defineCommand({
         });
       }
 
+      // Also block stacking a second refresh campaign when a queued, launching, or active live refresh
+      // already exists for the same source campaign tag.
+      const existingRefreshLaunches = await ctx.trx
+        .selectFrom('ludy_ads.ad_launch as l')
+        .innerJoin('ludy_ads.ad_campaign_draft as d', (j) =>
+          j.onRef('d.org_id', '=', 'l.org_id').onRef('d.id', '=', 'l.draft_id'),
+        )
+        .select([
+          'l.id',
+          'l.state',
+          sql<string>`l.daily_budget::text`.as('daily_budget'),
+          sql<string>`l.end_on::text`.as('end_text'),
+        ])
+        .where('l.org_id', '=', ctx.orgId)
+        .where('l.ad_account_id', '=', adAccountId)
+        .where('l.state', 'in', ['queued', 'launching', 'live'])
+        .where('d.name', 'like', `%${refreshTag}`)
+        .limit(20)
+        .execute();
+      for (const refreshLaunch of existingRefreshLaunches) {
+        if (refreshLaunch.state === 'queued' || refreshLaunch.state === 'launching') {
+          throw new DomainError(
+            'ADS_OPTIMIZATION_REFRESH_ACTIVE',
+            409,
+            'Đã có chiến dịch làm mới sáng tạo đang chờ chạy cho chiến dịch này',
+          );
+        }
+        const [refreshObjs, refreshChanges] = await Promise.all([
+          objectsOf(ctx, refreshLaunch.id),
+          changesOf(ctx, refreshLaunch.id),
+        ]);
+        const refreshHeld = heldValues(
+          { dailyBudget: refreshLaunch.daily_budget, endOn: refreshLaunch.end_text },
+          refreshChanges,
+        );
+        const refreshCampState = objectStatusOf('campaign', refreshChanges);
+        const refreshAdSetObj = refreshObjs.find((o) => o.slot === 'ad_set');
+        const refreshAdSetState = refreshAdSetObj ? objectStatusOf('ad_set', refreshChanges) : null;
+        const refreshInactive =
+          refreshHeld.endOn < startOn ||
+          refreshCampState.status === 'paused' ||
+          refreshCampState.status === 'archived' ||
+          refreshCampState.pending === 'pause' ||
+          refreshAdSetState?.status === 'paused' ||
+          refreshAdSetState?.status === 'archived' ||
+          refreshAdSetState?.pending === 'pause';
+        if (!refreshInactive) {
+          throw new DomainError(
+            'ADS_OPTIMIZATION_REFRESH_ACTIVE',
+            409,
+            'Đã có chiến dịch làm mới sáng tạo đang chạy cho chiến dịch này',
+          );
+        }
+      }
+
       const sourceVariants = sourcePlan?.variants ?? [];
       // Filter out archived creative assets (draft_save rejects archived assets) while keeping mediaFileId intact.
       const candidateAssetIds = Array.from(
@@ -1482,7 +1576,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
       if (changes.some((c) => c.state === 'queued' && c.kind.startsWith('budget_'))) {
         throw new DomainError('ADS_CHANGE_OPEN', 409, 'Đã có một thay đổi ngân sách đang chờ nền tảng xác nhận');
       }
-      if (unclearOpen(changes, 'budget_lower')) {
+      if (unclearOpen(changes, BUDGET_KINDS)) {
         throw new DomainError('ADS_CHANGE_UNCLEAR', 409, 'Có một thay đổi ngân sách chưa xác nhận được với nền tảng');
       }
       const budgetIssue = budgetProblem('budget_lower', held.dailyBudget, proposal.proposedDailyBudget, launch.currency);

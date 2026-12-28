@@ -726,7 +726,154 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(subB.approvalProposalId).not.toBe(subA.approvalProposalId);
     expect(subB.draftId).not.toBe(subA.draftId);
 
-    // 9. Reset guardrails back to defaults
+    // 9. Unclear budget_raise blocks lower_budget submit & evaluation, while a superseding applied budget_lower unblocks it;
+    //    and touching unrelated ad_flag_setting.updated_at does NOT invalidate a fresh snapshot.
+    const budgetCamp = await seedLiveLaunch(o, 'unclear', '400000');
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: budgetCamp.campaignExtId,
+      objectName: 'Campaign unclear',
+      day: addDays(today, -1),
+      spend: '300000',
+      impressions: 4000,
+      clicks: 80,
+      reach: 2800,
+      results: { purchase: '2', revenue: '360000' },
+    });
+    const budgetEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const budgetLowerProp = budgetEval.proposals.find(
+      (p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget',
+    );
+    expect(budgetLowerProp).toBeDefined();
+
+    // Unrelated update to ad_flag_setting.updated_at (without changing optimization_guardrails) must NOT make snapshot stale.
+    await rows(
+      `UPDATE ludy_ads.ad_flag_setting SET updated_at = pg_catalog.now() + interval '5 minutes' WHERE org_id = $1`,
+      [o.orgId],
+    );
+
+    const budgetAdSet = (
+      await rows<{ external_id: string }>(
+        `SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`,
+        [o.orgId, budgetCamp.launchId],
+      )
+    )[0]!;
+    // Seed an unclear budget_raise -> submit must fail with ADS_CHANGE_UNCLEAR (NOT ADS_OPTIMIZATION_STALE_SNAPSHOT),
+    // and re-evaluation must suppress lower_budget.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, requested_by)
+         VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, '400000', '500000', 'unclear', $7)`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, o.owner],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+    await expect(
+      rt.execute(
+        'ads.optimization.submit_proposal',
+        { adAccountId: o.accountId, proposalKey: budgetLowerProp!.proposalKey },
+        { actor: asUser(o.owner), orgId: o.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'ADS_CHANGE_UNCLEAR' });
+
+    const unclearEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(unclearEval.proposals.find((p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget')).toBeUndefined();
+
+    // Superseding applied budget_lower settles the unclear budget_raise across BUDGET_KINDS -> evaluation proposes lower_budget again.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_manage_change
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, requested_by, settled_at)
+         VALUES ($1, $2, $3, $4, $5, 'budget_lower', 'ad_set', 'ad_set', $6, '400000', '350000', 'applied', $7, pg_catalog.now())`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, o.owner],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
+      await c.query('COMMIT');
+    });
+    const settledEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const settledLower = settledEval.proposals.find(
+      (p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget',
+    );
+    expect(settledLower).toBeDefined();
+
+    // Now submitting settledLower succeeds despite the earlier unrelated ad_flag_setting.updated_at bump.
+    const settledSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: settledLower!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(settledSub.status).toBe('pending');
+
+    // 10. Queued refresh launch with [L:<hash>] suppresses duplicate rotate_creative on evaluation and rejects submit
+    const refreshSourceDraft = (
+      await rows<{ name: string }>(
+        `SELECT name FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`,
+        [o.orgId, subA.draftId!],
+      )
+    )[0]!;
+    const refreshLaunchId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+      await c.query(
+        `INSERT INTO ludy_ads.ad_launch
+           (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', 'queued', 'VND', '250000', $8, $9, '1750000', $9, $10)`,
+        [o.orgId, refreshLaunchId, o.accountId, o.entityId, subA.draftId!, subA.approvalProposalId, PLAN_HASH, today, addDays(today, 6), o.owner],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+      await c.query('COMMIT');
+    });
+    expect(refreshSourceDraft.name).toMatch(/\[L:[0-9a-f]{12}\]$/);
+    // Re-seed spend for v7A and clear its pending proposal so only the queued refresh launch prevents re-proposing.
+    await rows(`UPDATE ludy_kernel.proposal SET status = 'approved' WHERE org_id = $1 AND id = $2`, [o.orgId, subA.approvalProposalId]);
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: v7A.campaignExtId,
+      objectName: 'Campaign same',
+      day: addDays(today, -10),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 100,
+      reach: 2800,
+      results: { purchase: '3', revenue: '600000' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: v7A.campaignExtId,
+      objectName: 'Campaign same',
+      day: addDays(today, -1),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 40,
+      reach: 1000,
+      results: { purchase: '2', revenue: '450000' },
+    });
+    const activeRefreshEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(activeRefreshEval.proposals.find((p) => p.launchId === v7A.launchId && p.actionKind === 'rotate_creative')).toBeUndefined();
+
+    // 11. Reset guardrails back to defaults
     const reset = await rt.execute<AdsOptimizationStateView>(
       'ads.optimization.guardrails_set',
       { adAccountId: o.accountId },

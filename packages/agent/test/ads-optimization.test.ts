@@ -361,7 +361,7 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     expect(missingUrlRes.proposals[0]?.canSubmitApproval).toBe(false);
     expect(missingUrlRes.proposals[0]?.submitBlockedReason).toBe('missing_destination_url');
 
-    // 2. MAX_PROPOSALS (20) sorts by priority + projected daily impact BEFORE slicing and summing.
+    // 2. MAX_PROPOSALS (12) sorts by priority + projected daily impact BEFORE slicing and summing.
     const manyCampaigns = Array.from({ length: 25 }, (_, i) => ({
       launchId: null,
       externalObjectId: `camp_many_${i}`,
@@ -374,12 +374,12 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       baselineDays: [],
     }));
     const ranked = evaluateAdsOptimizationMetrics(makeEvalInput({ campaigns: manyCampaigns }));
-    expect(ranked.proposals).toHaveLength(20);
-    // Highest daily budget (25 * 100000 = 2500000) must be first, and lowest 5 (100000..500000) dropped.
+    expect(ranked.proposals).toHaveLength(12);
+    // Highest daily budget (25 * 100000 = 2500000) must be first, and lowest 13 (100000..1300000) dropped.
     expect(ranked.proposals[0]?.externalObjectId).toBe('camp_many_24');
-    expect(ranked.proposals[19]?.externalObjectId).toBe('camp_many_5');
-    // Sum of 600000..2500000 = 20 * (600000 + 2500000) / 2 = 31000000
-    expect(ranked.summary.projectedDailySavings).toBe('31000000');
+    expect(ranked.proposals[11]?.externalObjectId).toBe('camp_many_13');
+    // Sum of 1400000..2500000 = 12 * (1400000 + 2500000) / 2 = 23400000
+    expect(ranked.summary.projectedDailySavings).toBe('23400000');
   });
 
   it('skips VND CPA and zero-result guardrails on non-VND (USD) accounts while keeping dimensionless ROAS and fatigue checks', () => {
@@ -517,6 +517,118 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       expect(v.headline.length).toBeLessThanOrEqual(40);
       expect(v.primaryText.length).toBeLessThanOrEqual(100);
     }
+  });
+
+  it('ignores tiny-impression frequency noise, respects currency scales (JPY/unknown), and suppresses duplicate refresh when active', () => {
+    // 1. A day with 4 impressions / 1 reach (4.0x) must NOT falsely flag a healthy winner as fatigued.
+    const noisyDayRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        campaigns: [
+          {
+            launchId: LAUNCH_WINNER,
+            externalObjectId: 'camp_noisy_freq',
+            campaignName: 'Healthy Winner With Tiny Noisy Day',
+            currentDailyBudget: '500000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-24', spend: '400000', results: '8', revenue: '2000000', impressions: '1600', clicks: '48', reach: '1200' },
+              { day: '2026-12-25', spend: '1000', results: '0', revenue: '0', impressions: '4', clicks: '0', reach: '1' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(noisyDayRes.summary.fatiguedCount).toBe(0);
+    expect(noisyDayRes.campaigns[0]?.fatigueSeverity).toBe('none');
+    expect(noisyDayRes.proposals.find((p) => p.actionKind === 'rotate_creative')).toBeUndefined();
+    expect(noisyDayRes.proposals.find((p) => p.actionKind === 'scale_winner')).toBeDefined();
+
+    // 2. Active refresh launch suppresses duplicate rotate_creative while keeping fatigued status (blocking scale).
+    const activeRefreshRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        campaigns: [
+          {
+            launchId: LAUNCH_FATIGUED,
+            externalObjectId: 'camp_already_refreshed',
+            campaignName: 'Fatigued Already Refreshed',
+            currentDailyBudget: '250000',
+            hasManageableObject: true,
+            hasActiveRefreshLaunch: true,
+            windowDays: [
+              { day: '2026-12-24', spend: '120000', results: '6', revenue: '600000', impressions: '4000', clicks: '40', reach: '1000' },
+            ],
+            baselineDays: [
+              { day: '2026-12-10', spend: '120000', results: '6', revenue: '600000', impressions: '4000', clicks: '100', reach: '2500' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(activeRefreshRes.summary.fatiguedCount).toBe(1);
+    expect(activeRefreshRes.campaigns[0]?.fatigueSeverity).toBe('fatigued');
+    expect(activeRefreshRes.proposals).toHaveLength(0);
+
+    // 3. JPY account uses JPY-scaled floor (750) and ROAS min spend (3000), not VND 25000 or USD 20.
+    const jpyRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        currency: 'JPY',
+        campaigns: [
+          {
+            // ¥20 low-ROAS spend is below ¥3,000 minimum -> must NOT propose pause or lower
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'jpy_tiny_spend',
+            campaignName: 'JPY Tiny Spend',
+            currentDailyBudget: '5000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '20', results: '1', revenue: '10', impressions: '500', clicks: '5', reach: '400' },
+            ],
+            baselineDays: [],
+          },
+          {
+            // ¥5,000 low-ROAS spend with ¥5,000 daily budget (> ¥750 floor) -> lower_budget to ¥3,750 (NOT pause!)
+            launchId: LAUNCH_ROAS,
+            externalObjectId: 'jpy_low_roas',
+            campaignName: 'JPY Low ROAS',
+            currentDailyBudget: '5000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '5000', results: '2', revenue: '4000', impressions: '4000', clicks: '60', reach: '3000' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(jpyRes.proposals.find((p) => p.externalObjectId === 'jpy_tiny_spend')).toBeUndefined();
+    expect(jpyRes.proposals.find((p) => p.externalObjectId === 'jpy_low_roas')).toMatchObject({
+      actionKind: 'lower_budget',
+      reasonCode: 'roas_below_guardrail',
+      proposedDailyBudget: '3750',
+      projectedDailyImpact: '1250',
+    });
+
+    // 4. Unconfigured currency (CHF) skips ROAS stop-loss rather than applying a mis-scaled floor.
+    const chfRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        currency: 'CHF',
+        campaigns: [
+          {
+            launchId: LAUNCH_ROAS,
+            externalObjectId: 'chf_low_roas',
+            campaignName: 'CHF Low ROAS',
+            currentDailyBudget: '50.00',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '100.00', results: '2', revenue: '50.00', impressions: '3000', clicks: '40', reach: '2500' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(chfRes.proposals).toHaveLength(0);
   });
 });
 

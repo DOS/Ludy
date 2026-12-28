@@ -44,10 +44,26 @@ const ZERO = new D(0);
 const HUNDRED = new D(100);
 const SEVEN = new D(7);
 const THIRTY_ONE = new D(31);
-const NON_VND_DAILY_FLOOR = '5.00';
 const MAX_PROPOSALS = 12;
 const BASELINE_MIN_IMPRESSIONS = 500n;
 const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR']);
+// Per-currency minimum daily budget floor and minimum window spend for ROAS stop-loss (~$5 / ~$20 USD scale).
+// Unknown currencies skip ROAS stop-loss rules rather than applying a mis-scaled floor.
+const CURRENCY_OPTIMIZATION_SCALES: Record<string, { dailyFloor: string; roasMinSpend: string }> = {
+  VND: { dailyFloor: AUTOPILOT_VND_DAILY_FLOOR, roasMinSpend: '0' },
+  USD: { dailyFloor: '5.00', roasMinSpend: '20.00' },
+  EUR: { dailyFloor: '5.00', roasMinSpend: '20.00' },
+  GBP: { dailyFloor: '5.00', roasMinSpend: '15.00' },
+  SGD: { dailyFloor: '7.00', roasMinSpend: '25.00' },
+  AUD: { dailyFloor: '8.00', roasMinSpend: '30.00' },
+  CAD: { dailyFloor: '7.00', roasMinSpend: '25.00' },
+  THB: { dailyFloor: '150.00', roasMinSpend: '700.00' },
+  MYR: { dailyFloor: '20.00', roasMinSpend: '90.00' },
+  PHP: { dailyFloor: '250.00', roasMinSpend: '1100.00' },
+  JPY: { dailyFloor: '750', roasMinSpend: '3000' },
+  KRW: { dailyFloor: '7000', roasMinSpend: '28000' },
+  IDR: { dailyFloor: '75000', roasMinSpend: '320000' },
+};
 
 export type OptimizationActionKind = 'pause_bleeder' | 'lower_budget' | 'scale_winner' | 'rotate_creative';
 export type OptimizationReasonCode =
@@ -105,6 +121,8 @@ export interface AdsOptimizationCampaignInput {
   isDeliveryActive?: boolean | undefined;
   /** True when a budget change is already queued or unclear on this live launch. */
   hasQueuedBudgetChange?: boolean | undefined;
+  /** True when a queued, launching, or active live refresh campaign already exists for this campaign. */
+  hasActiveRefreshLaunch?: boolean | undefined;
   /** Per-campaign conversion tracking flag (overrides account-level hasConversionTracking when set). */
   hasConversionTracking?: boolean | undefined;
   windowDays: readonly AdsOptimizationDaySample[];
@@ -269,8 +287,6 @@ function parseBigIntNonNeg(raw: string | null | undefined): bigint {
   if (!raw || !/^\d+$/.test(raw.trim())) return 0n;
   return BigInt(raw.trim());
 }
-
-const NON_VND_ROAS_MIN_SPEND = new D('20');
 
 function trimCopy(text: string, max: number): string {
   const clean = text.replace(/\u2014/g, '-').replace(/\s+/g, ' ').trim();
@@ -515,8 +531,10 @@ function computeBlockedReason(params: {
 }
 
 export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput): AdsOptimizationDeterministicEval {
-  const decimals = currencyDecimals(input.currency);
-  const isVndCurrency = (input.currency ?? 'VND').trim().toUpperCase() === 'VND';
+  const currencyCode = (input.currency ?? 'VND').trim().toUpperCase();
+  const decimals = currencyDecimals(currencyCode);
+  const isVndCurrency = currencyCode === 'VND';
+  const currencyScale = CURRENCY_OPTIMIZATION_SCALES[currencyCode] ?? null;
   const hasConversionTracking = input.hasConversionTracking !== false;
   const windowKey = `${input.windowFrom}_${input.windowTo}`;
   const targetCpa = parseNonNegDecimal(input.guardrails.targetCpaVnd);
@@ -534,7 +552,13 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   const fatigueFreqThreshold = parseNonNegDecimal(input.guardrails.fatigueFrequencyThreshold);
   const fatigueFreqWatch = fatigueFreqThreshold.times(new D('0.85'));
   const fatigueMinImpr = BigInt(input.guardrails.fatigueMinImpressions);
-  const minDailyFloor = new D(decimals === 0 ? AUTOPILOT_VND_DAILY_FLOOR : NON_VND_DAILY_FLOOR);
+  const freqDayMinImpr = BigInt(Math.max(250, Math.ceil(input.guardrails.fatigueMinImpressions / 4)));
+  const minDailyFloor = currencyScale ? new D(currencyScale.dailyFloor) : null;
+  const roasMinSpend = isVndCurrency
+    ? halfZeroResultSpend
+    : currencyScale
+      ? new D(currencyScale.roasMinSpend)
+      : null;
 
   // Strictest active cap ceiling when caller is authorized to see caps (matches Slice 1 privacy rule).
   let strictestDailyCap: DecimalValue | null = null;
@@ -599,9 +623,11 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         if (dayReach > 0n) {
           hasReach = true;
           reachTotal += dayReach;
-          const dayFreq = new D(dayImpr.toString()).div(new D(dayReach.toString()));
-          if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) {
-            peakDailyFreq = dayFreq;
+          if (dayImpr >= freqDayMinImpr) {
+            const dayFreq = new D(dayImpr.toString()).div(new D(dayReach.toString()));
+            if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) {
+              peakDailyFreq = dayFreq;
+            }
           }
         }
       }
@@ -766,7 +792,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         isBleeder = true;
         campaignStatus = 'bleeder';
         bleederCount++;
-        if (cpaDec.gte(cpaSevereLimit) || !currentBudgetDec || currentBudgetDec.lte(minDailyFloor)) {
+        if (cpaDec.gte(cpaSevereLimit) || !currentBudgetDec || !minDailyFloor || currentBudgetDec.lte(minDailyFloor)) {
           const dailyImpact = currentBudgetDec ?? spendVelocity;
           pushProposal({
             actionKind: 'pause_bleeder',
@@ -797,9 +823,11 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         roasDec !== null &&
         minRoas.gt(0) &&
         roasDec.lt(minRoas) &&
-        (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gte(NON_VND_ROAS_MIN_SPEND))
+        roasMinSpend !== null &&
+        minDailyFloor !== null &&
+        spend.gte(roasMinSpend)
       ) {
-        // Rule 3: ROAS below guardrail
+        // Rule 3: ROAS below guardrail (requires currency-scaled minimum spend & floor)
         isBleeder = true;
         campaignStatus = 'bleeder';
         bleederCount++;
@@ -836,27 +864,29 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       if (fatigueSeverity === 'fatigued' && !isZeroResultBleeder) {
         fatiguedCount++;
         if (campaignStatus === 'healthy') campaignStatus = 'fatigued';
-        const reasonCode: OptimizationReasonCode =
-          ctrFatigued && freqFatigued
-            ? 'creative_fatigue_combined'
-            : ctrFatigued
-              ? 'creative_fatigue_ctr_drop'
-              : 'creative_fatigue_high_frequency';
-        const dailyAtRisk = currentBudgetDec ?? spendVelocity;
-        pushProposal({
-          actionKind: 'rotate_creative',
-          priority: ctrFatigued && freqFatigued ? 'high' : 'medium',
-          reasonCode,
-          proposedDailyBudget: currentBudgetStr,
-          projectedDailyDec: dailyAtRisk,
-          impactDirection: 'refresh',
-          creativeRefreshVariants: buildDeterministicRefreshVariants(
-            cleanName,
-            input.provider,
-            input.language,
-            camp.existingDraftCopy,
-          ),
-        });
+        if (!camp.hasActiveRefreshLaunch) {
+          const reasonCode: OptimizationReasonCode =
+            ctrFatigued && freqFatigued
+              ? 'creative_fatigue_combined'
+              : ctrFatigued
+                ? 'creative_fatigue_ctr_drop'
+                : 'creative_fatigue_high_frequency';
+          const dailyAtRisk = currentBudgetDec ?? spendVelocity;
+          pushProposal({
+            actionKind: 'rotate_creative',
+            priority: ctrFatigued && freqFatigued ? 'high' : 'medium',
+            reasonCode,
+            proposedDailyBudget: currentBudgetStr,
+            projectedDailyDec: dailyAtRisk,
+            impactDirection: 'refresh',
+            creativeRefreshVariants: buildDeterministicRefreshVariants(
+              cleanName,
+              input.provider,
+              input.language,
+              camp.existingDraftCopy,
+            ),
+          });
+        }
       }
 
       // Rule 5: Winner scale-up (strictly requires active delivery, non-bleeder, non-fatigued,
