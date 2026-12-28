@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Single message row for Ludy Messenger (#9639, Refs #9274):
-// renders sender identity (human, Vy AI coworker, or system), body, inline Approval Card,
-// object-linked record badge, reactions, edit/delete controls, and thread reply button.
+// Single message row for Ludy Messenger (#9639, #13436, Refs #9274, #13378):
+// renders sender identity (human, AI coworker Vy/Ly/Uy/Dy with avatar + role + link to /$slug/agents,
+// or system/app), @mention pills (@me, teammates, AI coworkers), unhired coworker notice card,
+// inline R2/R3 Approval Card, object-linked record badge, reactions, edit/delete, and thread trigger.
 import { Link } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import type { MessengerMessageView, ProjectMessengerCardPreviewCard } from '@ludy/kernel-contract';
+import {
+  COWORKER_ROSTER,
+  type MessengerCoworkerKey,
+  type MessengerMentionCandidateCoworker,
+  type MessengerMessageView,
+  type ProjectMessengerCardPreviewCard,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -18,6 +25,12 @@ import {
   isOptimisticMessageId,
   objectRecordPath,
 } from '../../lib/messenger.ts';
+import {
+  coworkerAvatarTone,
+  coworkerInitial,
+  detectUnhiredCoworkerNotice,
+  tokenizeMessageMentions,
+} from '../../lib/messenger-mentions.ts';
 import { MessengerAppCard } from './app-card.tsx';
 import { MessengerApprovalCard } from './approval-card.tsx';
 import { MessengerRecordPreviewCard } from './record-preview-card.tsx';
@@ -28,7 +41,10 @@ export interface MessengerMessageItemProps {
   gmName: string;
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
+  coworkers?: readonly MessengerMentionCandidateCoworker[] | undefined;
   canApprove: boolean;
+  isOrgAdmin?: boolean | undefined;
+  canManageCoworkers?: boolean | undefined;
   canReact?: boolean | undefined;
   canModify?: boolean | undefined;
   canCreateTask?: boolean | undefined;
@@ -50,7 +66,10 @@ export function MessengerMessageItem({
   gmName,
   currentUserId,
   memberNames,
+  coworkers,
   canApprove,
+  isOrgAdmin,
+  canManageCoworkers = false,
   canReact = true,
   canModify = true,
   canCreateTask = false,
@@ -68,6 +87,9 @@ export function MessengerMessageItem({
   const t = useTranslations('messenger.message');
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
+  const tCoworkerRole = useTranslations('messenger.coworkers.roles');
+  const tMentions = useTranslations('messenger.mentions');
+  const tApproval = useTranslations('messenger.approval');
   const f = useFormat();
 
   const [editing, setEditing] = useState(false);
@@ -94,8 +116,17 @@ export function MessengerMessageItem({
     currentUserId !== undefined &&
     message.authorUserId === currentUserId;
 
+  const coworkerKey: MessengerCoworkerKey = message.coworkerKey ?? 'gm';
+  const coworkerMeta = useMemo(
+    () => (isVy ? coworkers?.find((cw) => cw.coworkerKey === coworkerKey) ?? null : null),
+    [isVy, coworkers, coworkerKey],
+  );
+  const coworkerDisplayName =
+    coworkerMeta?.displayName?.trim() ||
+    (coworkerKey === 'gm' ? gmName : COWORKER_ROSTER[coworkerKey]);
+
   const senderLabel = isVy
-    ? gmName
+    ? coworkerDisplayName
     : isApp
       ? message.appName?.trim() || t('appBadge')
       : isSystem
@@ -104,6 +135,25 @@ export function MessengerMessageItem({
           ? t('you')
           : (message.authorUserId ? memberNames.get(message.authorUserId) : null) ??
             t('unknownMember');
+
+  const unhiredNoticeKind = useMemo(
+    () => (isVy && !isDeleted && !message.approvalCard ? detectUnhiredCoworkerNotice(message.body) : null),
+    [isVy, isDeleted, message.approvalCard, message.body],
+  );
+
+  const bodySegments = useMemo(
+    () =>
+      isDeleted || unhiredNoticeKind !== null
+        ? []
+        : tokenizeMessageMentions(message.body, {
+            mentionedUserIds: message.mentions,
+            currentUserId,
+            memberNames,
+            coworkers,
+            gmName,
+          }),
+    [isDeleted, unhiredNoticeKind, message.body, message.mentions, currentUserId, memberNames, coworkers, gmName],
+  );
 
   const handleSaveEdit = () => {
     const trimmed = editDraft.trim();
@@ -119,30 +169,55 @@ export function MessengerMessageItem({
     <article
       className={cn(
         'group rounded-lg px-3 py-2.5 transition-colors hover:bg-muted/35 motion-reduce:transition-none',
-        isVy && 'bg-primary/5',
+        isVy && 'bg-proposal/5',
         optimistic && 'opacity-70',
       )}
       data-testid={`messenger-message-${message.id}`}
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span
-            className={cn(
-              'text-sm font-semibold',
-              isVy ? 'text-primary' : 'text-foreground',
-            )}
-          >
-            {senderLabel}
-          </span>
           {isVy ? (
-            <Badge variant="secondary" className="px-1.5 py-0 text-xs">
-              {t('vyBadge')}
-            </Badge>
-          ) : isApp ? (
-            <Badge variant="outline" className="px-1.5 py-0 text-xs">
-              {t('appBadge')}
-            </Badge>
-          ) : null}
+            <>
+              <Link
+                to="/$slug/agents"
+                params={{ slug }}
+                aria-label={t('openCoworkerProfile', { name: coworkerDisplayName })}
+                className="inline-flex min-h-11 items-center gap-2 rounded-md py-0.5 pr-1 text-sm font-semibold text-primary hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
+                data-testid={`messenger-coworker-link-${message.id}`}
+                data-coworker-key={coworkerKey}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'inline-flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold',
+                    coworkerAvatarTone(coworkerKey),
+                  )}
+                >
+                  {coworkerInitial(coworkerDisplayName, coworkerKey)}
+                </span>
+                <span>{coworkerDisplayName}</span>
+              </Link>
+              <Badge
+                variant="outline"
+                className="px-1.5 py-0 text-xs font-normal"
+                data-testid={`messenger-coworker-role-${message.id}`}
+              >
+                {tCoworkerRole(coworkerKey)}
+              </Badge>
+              <Badge variant="proposal" className="px-1.5 py-0 text-xs">
+                {t('vyBadge')}
+              </Badge>
+            </>
+          ) : (
+            <>
+              <span className="text-sm font-semibold text-foreground">{senderLabel}</span>
+              {isApp ? (
+                <Badge variant="outline" className="px-1.5 py-0 text-xs">
+                  {t('appBadge')}
+                </Badge>
+              ) : null}
+            </>
+          )}
           <time
             dateTime={message.createdAt}
             className="text-xs tabular-nums text-muted-foreground"
@@ -268,9 +343,79 @@ export function MessengerMessageItem({
             </Button>
           </div>
         </div>
+      ) : unhiredNoticeKind ? (
+        <div
+          className="mt-2 max-w-lg rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm text-foreground"
+          data-testid={`messenger-unhired-notice-${message.id}`}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant={unhiredNoticeKind === 'unhired' ? 'warning' : 'outline'} className="text-xs">
+              {unhiredNoticeKind === 'unhired' ? tMentions('notHiredBadge') : tMentions('disabledBadge')}
+            </Badge>
+            <span className="text-xs text-muted-foreground">{t('unhiredZeroTokenBadge')}</span>
+          </div>
+          <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+            {message.body}
+          </p>
+          <div className="mt-2.5">
+            {canManageCoworkers ? (
+              <Link
+                to="/$slug/agents"
+                params={{ slug }}
+                className="inline-flex min-h-11 items-center rounded-md border border-border bg-background px-3 text-xs font-medium text-link hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8"
+                data-testid={`messenger-unhired-cta-${message.id}`}
+              >
+                {t('unhiredManageCta', { name: coworkerDisplayName })}
+              </Link>
+            ) : (
+              <p
+                className="text-xs text-muted-foreground"
+                data-testid={`messenger-unhired-readonly-${message.id}`}
+              >
+                {t('unhiredReadOnlyHint')}
+              </p>
+            )}
+          </div>
+        </div>
       ) : (
         <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
-          {message.body}
+          {bodySegments.map((segment, index) => {
+            if (segment.kind === 'text') {
+              return <span key={index}>{segment.text}</span>;
+            }
+            if (segment.kind === 'me') {
+              return (
+                <span
+                  key={index}
+                  data-mention-kind="me"
+                  className="inline-block rounded-md bg-primary/15 px-1.5 py-0.5 font-medium text-primary ring-1 ring-primary/30"
+                >
+                  {segment.text}
+                </span>
+              );
+            }
+            if (segment.kind === 'coworker') {
+              return (
+                <span
+                  key={index}
+                  data-mention-kind="coworker"
+                  data-coworker-key={segment.coworkerKey}
+                  className="inline-block rounded-md bg-proposal/15 px-1.5 py-0.5 font-medium text-proposal ring-1 ring-proposal/30"
+                >
+                  {segment.text}
+                </span>
+              );
+            }
+            return (
+              <span
+                key={index}
+                data-mention-kind="human"
+                className="inline-block rounded-md bg-secondary px-1.5 py-0.5 font-medium text-secondary-foreground"
+              >
+                {segment.text}
+              </span>
+            );
+          })}
         </p>
       )}
 
@@ -314,8 +459,24 @@ export function MessengerMessageItem({
           slug={slug}
           card={message.approvalCard}
           canApprove={canApprove}
+          isOrgAdmin={isOrgAdmin}
+          coworkerName={isVy ? coworkerDisplayName : undefined}
           onDecided={onApprovalDecided}
         />
+      ) : !isDeleted && message.approvalId ? (
+        <div className="mt-2">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: message.approvalId }}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-proposal/40 bg-proposal/10 px-2.5 py-1 text-xs font-medium text-link hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8"
+            data-testid={`messenger-approval-fallback-link-${message.approvalId}`}
+          >
+            <Badge variant="proposal" className="px-1.5 py-0 text-xs">
+              {tApproval('badge')}
+            </Badge>
+            <span>{tApproval('openInboxForReview')}</span>
+          </Link>
+        </div>
       ) : null}
 
       {!isDeleted && message.appCard ? (
