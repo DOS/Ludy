@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
   TASK_DONE_COUNT_READ,
   auditValue,
@@ -2637,20 +2638,120 @@ async function emittedBy(
   return rows[0]?.bound === true;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isUuidString(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
 // The users who created tasks in the chain up from a task: authors of what the agent proposes (P10: the creator chain
 // of a task counts as authors), and whether the chain started from a human (otherwise P07, an untrusted trigger).
+// For system-created Ludy Flow tasks (where task_before_insert sets created_by_type = 'system' and clears
+// created_by_id), recover every verified human flow author, enabling actor, and triggering user from the trusted
+// automation_flow / automation_flow_run / outbox_event lineage plus system-stamped source_ref fallback.
 async function taskChain(trx: Trx, orgId: string, taskId: string): Promise<{ users: string[]; humanRoot: boolean }> {
-  const { rows } = await sql<{ created_by_type: string; created_by_id: string | null; source: string; parent_task_id: string | null }>`
-    WITH RECURSIVE chain (id, created_by_type, created_by_id, source, parent_task_id, depth) AS (
-      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.parent_task_id, 0
+  const { rows } = await sql<{
+    created_by_type: string;
+    created_by_id: string | null;
+    source: string;
+    source_ref: unknown;
+    parent_task_id: string | null;
+  }>`
+    WITH RECURSIVE chain (id, created_by_type, created_by_id, source, source_ref, parent_task_id, depth) AS (
+      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.source_ref, t.parent_task_id, 0
       FROM ludy_kernel.task t WHERE t.org_id = ${orgId}::uuid AND t.id = ${taskId}::uuid
       UNION ALL
-      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.parent_task_id, c.depth + 1
+      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.source_ref, t.parent_task_id, c.depth + 1
       FROM chain c JOIN ludy_kernel.task t ON t.org_id = ${orgId}::uuid AND t.id = c.parent_task_id
       WHERE c.depth < 20
     )
-    SELECT created_by_type, created_by_id, source, parent_task_id FROM chain ORDER BY depth`.execute(trx);
-  const users = [...new Set(rows.flatMap((r) => (r.created_by_type === 'user' && r.created_by_id ? [r.created_by_id] : [])))];
+    SELECT created_by_type, created_by_id, source, source_ref, parent_task_id FROM chain ORDER BY depth`.execute(trx);
+
+  const userIds = new Set<string>();
+  const flowIds = new Set<string>();
+  const flowRunIds = new Set<string>();
+
+  for (const r of rows) {
+    if (r.created_by_type === 'user' && r.created_by_id) {
+      userIds.add(r.created_by_id);
+      continue;
+    }
+    if (
+      r.created_by_type === 'system' &&
+      r.source_ref &&
+      typeof r.source_ref === 'object' &&
+      !Array.isArray(r.source_ref)
+    ) {
+      const ref = r.source_ref as Record<string, unknown>;
+      if (ref.type === 'kernel.automation_flow') {
+        if (isUuidString(ref.flowId)) flowIds.add(ref.flowId);
+        if (isUuidString(ref.flowRunId)) flowRunIds.add(ref.flowRunId);
+        if (isUuidString(ref.actingUserId)) userIds.add(ref.actingUserId);
+        if (isUuidString(ref.triggerActorUserId)) userIds.add(ref.triggerActorUserId);
+      }
+    }
+  }
+
+  if (flowRunIds.size > 0) {
+    const runIdList = [...flowRunIds];
+    const { rows: runLineage } = await sql<{
+      flow_id: string;
+      acting_user_id: string;
+      trigger_event_id: string;
+      causation_root_event_id: string;
+    }>`
+      WITH RECURSIVE rchain (id, flow_id, acting_user_id, trigger_event_id, causation_root_event_id, causation_parent_run_id, depth) AS (
+        SELECT r.id, r.flow_id, r.acting_user_id, r.trigger_event_id, r.causation_root_event_id, r.causation_parent_run_id, 0
+        FROM ludy_kernel.automation_flow_run r
+        WHERE r.org_id = ${orgId}::uuid AND r.id = ANY(${runIdList}::uuid[])
+        UNION ALL
+        SELECT p.id, p.flow_id, p.acting_user_id, p.trigger_event_id, p.causation_root_event_id, p.causation_parent_run_id, rc.depth + 1
+        FROM rchain rc
+        JOIN ludy_kernel.automation_flow_run p ON p.org_id = ${orgId}::uuid AND p.id = rc.causation_parent_run_id
+        WHERE rc.depth < 5
+      )
+      SELECT flow_id, acting_user_id, trigger_event_id, causation_root_event_id FROM rchain`.execute(trx);
+
+    const triggerEventIds = new Set<string>();
+    for (const rl of runLineage) {
+      flowIds.add(rl.flow_id);
+      userIds.add(rl.acting_user_id);
+      triggerEventIds.add(rl.trigger_event_id);
+      triggerEventIds.add(rl.causation_root_event_id);
+    }
+
+    if (triggerEventIds.size > 0) {
+      const eventRows = await trx
+        .selectFrom('ludy_kernel.outbox_event')
+        .select('actor_id')
+        .where('org_id', '=', orgId)
+        .where('id', 'in', [...triggerEventIds])
+        .where('actor_type', '=', 'user')
+        .where('actor_id', 'is not', null)
+        .execute();
+      for (const ev of eventRows) {
+        if (ev.actor_id) userIds.add(ev.actor_id);
+      }
+    }
+  }
+
+  if (flowIds.size > 0) {
+    const flows = await trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .select(['created_by', 'updated_by', 'enabled_by', 'logic_author_ids'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', [...flowIds])
+      .execute();
+    for (const f of flows) {
+      if (f.created_by) userIds.add(f.created_by);
+      if (f.updated_by) userIds.add(f.updated_by);
+      if (f.enabled_by) userIds.add(f.enabled_by);
+      for (const authorId of f.logic_author_ids ?? []) {
+        userIds.add(authorId);
+      }
+    }
+  }
+
+  const users = [...userIds];
   const root = rows.at(-1);
   return { users, humanRoot: root !== undefined && root.parent_task_id === null && root.source === 'human' && root.created_by_type === 'user' };
 }
@@ -2878,6 +2979,80 @@ export const executeAgentApproval = defineCommand({
   },
 });
 
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): creates an internal kernel task on behalf
+// of a live verified actingUserId without calling user-only kernel.task.create. Explicitly persists tainted, status,
+// legalEntityId, and sourceRef so downstream agents and RLS honor provenance and entity scope.
+export const flowCreateTask = defineCommand({
+  name: 'kernel.flow.create_task',
+  input: z.strictObject({
+    actingUserId: zId,
+    triggerActorUserId: zId.nullable().optional(),
+    flowId: zId,
+    flowRunId: zId,
+    title: zTaskTitle,
+    description: z.string().max(10000).nullable().optional(),
+    assigneePositionId: zId.nullable().optional(),
+    due: z.iso.datetime({ offset: true }).nullable().optional(),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).optional(),
+    legalEntityId: zId.nullable().optional(),
+    sourceRef: z.record(z.string(), z.unknown()).nullable().optional(),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ taskId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member'], input.legalEntityId ?? null);
+    const assigneePositionId = input.assigneePositionId ?? null;
+    if (assigneePositionId) {
+      const position = await lockPosition(ctx.trx, ctx.orgId, assigneePositionId);
+      if (position.status === 'archived') {
+        throw new DomainError('POSITION_ARCHIVED', 409, 'Vị trí này đã ngừng sử dụng');
+      }
+    }
+    const safeSourceRef: Record<string, unknown> = {
+      type: 'kernel.automation_flow',
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      ...(input.triggerActorUserId ? { triggerActorUserId: input.triggerActorUserId } : {}),
+      ...(input.sourceRef ? { ref: input.sourceRef } : {}),
+    };
+    const task = await ctx.trx
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        description: input.description ?? null,
+        assignee_position_id: assigneePositionId,
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        source: 'human',
+        source_ref: JSON.stringify(safeSourceRef),
+        created_by_type: 'system',
+        created_by_id: null,
+        due: input.due ?? null,
+        legal_entity_id: input.legalEntityId ?? null,
+        checklist: serializeTaskChecklist([]),
+        tainted: input.tainted,
+      })
+      .returning(['id', 'tainted', 'request_depth'])
+      .executeTakeFirstOrThrow();
+    if (input.status !== 'done') {
+      await requestWakeup(ctx, assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+    }
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: assigneePositionId });
+    ctx.audit({
+      taskId: task.id,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      assigneePositionId,
+      tainted: input.tainted,
+    });
+    return { taskId: task.id };
+  },
+});
+
 export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     createPosition,
@@ -2889,6 +3064,7 @@ export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshot
     engageKillSwitch,
     releaseKillSwitch,
     createTask,
+    flowCreateTask,
     createTaskFromTodo,
     createTaskFromMeeting,
     createTaskFromConversation,

@@ -370,11 +370,13 @@ export function deterministicCloseAutopilotBriefFallback(
     .slice(0, CLOSE_AUTOPILOT_TOP_STEPS_MAX);
 
   if (facts.language === 'en') {
-    const summary = facts.periodLocked
-      ? `Period ${facts.month} (${regime}) is locked; draft preparation is disabled.`
-      : facts.readyToLock
-        ? `Period ${facts.month} (${regime}) shows 0 open items and is ready for human lock review.`
-        : `Period ${facts.month} (${regime}) has ${facts.totalOpenItems} open items (${facts.totalEstimatedAmount} ${currency}), ${facts.draftEligibleCount} draft-eligible steps, and ${facts.pendingApprovalCount} pending approvals. All drafts require human R3 approval.`;
+    const summary = facts.yearClosed
+      ? `Fiscal year for period ${facts.month} (${regime}) is closed; draft preparation is disabled.`
+      : facts.periodLocked
+        ? `Period ${facts.month} (${regime}) is locked; draft preparation is disabled.`
+        : facts.readyToLock
+          ? `Period ${facts.month} (${regime}) shows 0 open items and is ready for human lock review.`
+          : `Period ${facts.month} (${regime}) has ${facts.totalOpenItems} open items (${facts.totalEstimatedAmount} ${currency}), ${facts.draftEligibleCount} draft-eligible steps, and ${facts.pendingApprovalCount} pending approvals. All drafts require human R3 approval.`;
     return {
       summary: summary.slice(0, CLOSE_AUTOPILOT_BRIEF_MAX),
       topSteps: prioritized.map((s) => ({
@@ -387,11 +389,13 @@ export function deterministicCloseAutopilotBriefFallback(
     };
   }
 
-  const summary = facts.periodLocked
-    ? `Kỳ ${facts.month} (${regime}) đã khóa sổ; không tạo thêm đề xuất nháp.`
-    : facts.readyToLock
-      ? `Kỳ ${facts.month} (${regime}) còn 0 mục mở và sẵn sàng để người phụ trách kiểm tra khóa sổ.`
-      : `Kỳ ${facts.month} (${regime}) còn ${facts.totalOpenItems} mục mở (${facts.totalEstimatedAmount} ${currency}), ${facts.draftEligibleCount} bước có thể lập nháp và ${facts.pendingApprovalCount} đề xuất chờ duyệt R3.`;
+  const summary = facts.yearClosed
+    ? `Năm tài chính của kỳ ${facts.month} (${regime}) đã đóng sổ; không tạo thêm đề xuất nháp.`
+    : facts.periodLocked
+      ? `Kỳ ${facts.month} (${regime}) đã khóa sổ; không tạo thêm đề xuất nháp.`
+      : facts.readyToLock
+        ? `Kỳ ${facts.month} (${regime}) còn 0 mục mở và sẵn sàng để người phụ trách kiểm tra khóa sổ.`
+        : `Kỳ ${facts.month} (${regime}) còn ${facts.totalOpenItems} mục mở (${facts.totalEstimatedAmount} ${currency}), ${facts.draftEligibleCount} bước có thể lập nháp và ${facts.pendingApprovalCount} đề xuất chờ duyệt R3.`;
 
   return {
     summary: summary.slice(0, CLOSE_AUTOPILOT_BRIEF_MAX),

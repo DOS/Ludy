@@ -325,10 +325,19 @@ export const zSupplierRiskScanAsk = z.object({
 });
 export type SupplierRiskScanAsk = z.infer<typeof zSupplierRiskScanAsk>;
 
+export const zUnverifiedSupplierMstWarning = z.object({
+  code: z.literal('SUPPLIER_MST_STATUS_UNVERIFIED'),
+  status: z.literal('missing_source'),
+  documentId: z.string(),
+  sellerTaxCode: z.string().nullable(),
+});
+export type UnverifiedSupplierMstWarningContract = z.infer<typeof zUnverifiedSupplierMstWarning>;
+
 export const zSupplierRiskScanOut = z.object({
   asOfDate: zIsoDateContract,
   findings: z.array(zSupplierRiskFinding),
   summary: zSupplierRiskScanSummary,
+  unverifiedMstWarnings: z.array(zUnverifiedSupplierMstWarning).optional(),
 });
 export type SupplierRiskScanOut = z.infer<typeof zSupplierRiskScanOut>;
 

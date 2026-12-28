@@ -27,6 +27,7 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
+import { parseAccountingOverviewSearch } from './lib/finance-overview.ts';
 import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
 import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
@@ -163,6 +164,7 @@ const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'),
 const AdsCampaignsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
 const AppsPage = lazyPage(['core', 'settings'], () => import('./routes/apps.tsx'), 'AppsPage');
 const AgentsPage = lazyPage(['core', 'settings'], () => import('./routes/agents.tsx'), 'AgentsPage');
+const AgentProfilePage = lazyPage(['core', 'settings'], () => import('./routes/agent-profile.tsx'), 'AgentProfilePage');
 const AiConnectionsPage = lazyPage(['core', 'settings'], () => import('./routes/ai-connections.tsx'), 'AiConnectionsPage');
 const AiUsagePage = lazyPage(['core', 'settings'], () => import('./routes/ai-usage.tsx'), 'AiUsagePage');
 const AuditPage = lazyPage(['core', 'commands', 'settings'], () => import('./routes/audit.tsx'), 'AuditPage');
@@ -1347,6 +1349,7 @@ const customersRoute = createRoute({
 const accountingOverviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting',
+  validateSearch: parseAccountingOverviewSearch,
   loader: ({ params }) => {
     const entityId = cachedChosenEntityId(params.slug);
     if (entityId === undefined) return;
@@ -1809,6 +1812,7 @@ const notificationsRoute = createRoute({
 const appsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'apps', component: AppsPage });
 // kernel.chart.get reads the full org chart and member profiles, so AgentsPage fetches it on open rather than hover (#7905).
 const agentsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents', component: AgentsPage });
+const agentProfileRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents/$agentKey', component: AgentProfilePage });
 // The AI use and budgets and the AI apps connected over MCP: screens of the Ludy AI app (#3225), moved off the org chart screen and Settings.
 const aiUsageRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-usage', component: AiUsagePage });
 const aiConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-connections', component: AiConnectionsPage });
@@ -2333,7 +2337,7 @@ const routeTree = rootRoute.addChildren([
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, appsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, helpCenterRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, appsRoute, agentsRoute, agentProfileRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, helpCenterRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

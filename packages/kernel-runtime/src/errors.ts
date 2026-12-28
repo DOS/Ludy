@@ -1,4 +1,4 @@
-export type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503;
+export type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 413 | 415 | 422 | 429 | 500 | 503;
 
 export interface DomainErrorOptions {
   // Facts about the refusal for the denied/failed audit row only (plan §4.10), for example the roles a LAST_OWNER

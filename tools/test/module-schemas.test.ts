@@ -99,6 +99,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['notes', 'projects'],
     why: 'kernel.notes_share.otp_cleanup, kernel.projects_roadmap.otp_cleanup, and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through ludy_notes.cleanup_note_share_otp_org (#8344, ADR-0062), crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057), and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not notes or projects is switched on',
   },
+  'packages/kernel/src/automation-flows.ts': {
+    modules: ['ads', 'crm', 'email', 'finance', 'hr', 'messenger', 'projects', 'sign', 'social'],
+    why: 'Ludy Flows (#13408, Refs #13365) hydrates authoritative trigger fields across modules, verifies live actor/entity/channel/confidentiality visibility, and prepares R2/R3 approval proposals only after checking ctx.installed and org_app_on module enablement for the trigger/action module (ADR-0031, fail-closed when a module is uninstalled or disabled)',
+  },
   'packages/kernel/src/calendar-connections.ts': {
     modules: ['notes'],
     why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",
@@ -178,6 +182,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
   'packages/kernel/src/queries.ts': {
     modules: ['finance', 'hr', 'sign'],
     why: 'kernel.file.get checks crove_sign.can_read_sign_file for sign_document, sign_sealed, sign_certificate, sign_attachment and sign_deposit_qr rows (#3553, #3818, #4723) whatever is installed now, so a confidential HR contract PDF, certificate, signer attachment or org deposit QR stored by an earlier install of sign stays restricted to its allowed roles even when sign is off; checks ludy_hr.employee_certificate RLS for hr_evidence rows (#13235) whatever is installed now so HR certificate/training/skill evidence stays restricted to HR managers in scope and the linked employee even when hr is off; and kernel.inbox.get checks ludy_finance.recurring_expense_generation for expired finance.voucher.record proposals (#8255) whatever is installed now so superseded recurring voucher drafts never advertise canResubmit',
+  },
+  'packages/kernel/src/vy-routines.ts': {
+    modules: ['projects'],
+    why: 'kernel.vy.routine.domain_read_system enforces private-project task visibility (ludy_projects.project, project_task, project_member, ADR-0056) during AI-off deterministic fallback for non-owner/admin routine owners whatever is installed now, so tasks linked to private projects left by an earlier install of projects stay hidden from non-members even when projects is off',
   },
   'apps/kernel/src/meta-deletion.ts': { modules: ['ads'], why: "Meta's one data deletion callback fans a verified request out to the Ads side (crove_ads.deletion_request) as well as to the conversations (CV6, #2305): the Ads definers are called only for a secret the deployment holds for the Ads app" },
   'apps/kernel/src/minutes-link.ts': { modules: ['meetings'], why: "the public read of published minutes by link (#4822): POST /api/minutes/view has no org and no member, so it calls the one definer ludy_meetings.minutes_link_view with the token and returns its page; it reads no table and takes no org from the caller" },

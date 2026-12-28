@@ -279,11 +279,9 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
-// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), and enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223).
+// Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223), and startWorker -> vy-routine-sweep plus vy-routine-sweep handler -> kernel-mcp-wake in #13418 Step 1 (Step 0 #13385 / #13397).
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
-  [otherSendKey('startWorker', 'vy-routine-sweep')]: '#13366',
-  [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: '#13366',
   [otherSendKey('startWorker', 'mail-sync')]: '#13355',
 };
 
@@ -365,7 +363,8 @@ describe('job egress (#1653)', () => {
     expect(queueEgress('kernel-mail-send')).toEqual(['provider:mail']);
     expect(queueEgress(QUEUES.signPdfSeal)).toBe('none');
     expect(queueEgress(QUEUES.signPdfSealCsc)).toEqual(['tenant_url']);
-    // Ludy Flows queues (#13365, Slice 1a Step 0 #13386): pin expected egress from base once Slice 1b/2 declares them in jobs-schema.ts.
+    // Ludy Flows queues (#13365, Slice 1a Step 0 #13386, Slice 1b #13408): pin expected egress from base once Slice 1b/2 declares them in jobs-schema.ts.
+    expect(queueEgress(QUEUES.automationFlowRun)).toBe('none');
     if (ALL_QUEUES.includes('automation-flow-run')) expect(queueEgress('automation-flow-run')).toBe('none');
     if (ALL_QUEUES.includes('automation-flow-ai')) expect(queueEgress('automation-flow-ai')).toEqual(['provider:ai']);
     if (ALL_QUEUES.includes('automation-flow-schedule')) expect(queueEgress('automation-flow-schedule')).toBe('none');

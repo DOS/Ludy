@@ -1,0 +1,2354 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Vy Routines & Multi-Agent Orchestration kernel commands, queries, member-lifecycle halt hooks,
+// and bounded Mode B MCP engage-write twins (#13418, Refs #13366; docs/plan/vy-routines.md).
+import { sql } from 'kysely';
+import { z } from 'zod';
+import {
+  VY_ROUTINE_MAX_PER_ORG,
+  computeNextRoutineRunAt,
+  validateRoutineSchedule,
+  zId,
+  zVyRoutineCreateInput,
+  zVyRoutineDelegationStatus,
+  zVyRoutineDomainReadKey,
+  zVyRoutineEnableInput,
+  zVyRoutineHaltReason,
+  zVyRoutineIdInput,
+  zVyRoutineListInput,
+  zVyRoutinePlanStep,
+  zVyRoutineRunDetailInput,
+  zVyRoutineRunExecutionMode,
+  zVyRoutineRunNowInput,
+  zVyRoutineRunStatus,
+  zVyRoutineRunsListInput,
+  zVyRoutineStepCoworker,
+  zVyRoutineUpdateInput,
+  type VyRoutineDomainReadKey,
+  type VyRoutineHaltReason,
+  type VyRoutinePlanStep,
+  type VyRoutineRunDetailView,
+  type VyRoutineRunProposalLink,
+  type VyRoutineRunView,
+  type VyRoutineView,
+} from '@ludy/kernel-contract';
+import type {
+  MemberRole,
+  VyActivityCoworkerKey,
+  VyActivityDelegationStatus,
+  VyActivityStepKind,
+  VyActivityStepStatus,
+  VyRoutineRunExecutionMode,
+  VyRoutineRunExecutionOwner,
+  VyRoutineRunSourceScope,
+  VyRoutineRunStatus,
+  VyRoutineRunTriggerKind,
+  VyRoutineScheduleKind,
+  VyRoutineStarterKind,
+  VyRoutineStatus,
+  VyRoutineUnhiredPolicy,
+} from '@ludy/db';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
+import { offAppsOf } from './org-apps.ts';
+import { appendVyActivityStep, updateVyActivityStep } from './vy-activity.ts';
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const EDIT_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member'];
+const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
+const ENGAGE_SCOPE = 'ludy.engage.write' as const;
+const WORKER_LEASE_MS = 15 * 60_000;
+const MCP_WAKE_DEADLINE_MS = 10 * 60_000;
+const MAX_WORKER_ATTEMPTS = 3;
+const MAX_CONCURRENT_RUNS_PER_ORG = 2;
+
+function requireUser(ctx: Pick<CommandContext, 'actor'>): string {
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới thực hiện được thao tác này');
+  }
+  return ctx.actor.userId;
+}
+
+function requireSystem(ctx: Pick<CommandContext, 'actor'>): void {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được thao tác này');
+  }
+}
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function toIsoOrNull(value: Date | string | null | undefined): string | null {
+  return value == null ? null : toIso(value);
+}
+
+function parseCoworkerPlan(raw: unknown): VyRoutinePlanStep[] {
+  const parsed = z.array(zVyRoutinePlanStep).safeParse(raw);
+  return parsed.success ? parsed.data : [];
+}
+
+function parseDeterministicCounts(
+  raw: unknown,
+): Record<string, number | string | boolean | null> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  const out: Record<string, number | string | boolean | null> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (
+      value === null ||
+      typeof value === 'number' ||
+      typeof value === 'string' ||
+      typeof value === 'boolean'
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+interface RawRoutineRow {
+  id: string;
+  owner_user_id: string | null;
+  legal_entity_id: string | null;
+  name: string;
+  description: string;
+  instruction: string;
+  starter_kind: VyRoutineStarterKind | null;
+  schedule_kind: VyRoutineScheduleKind;
+  schedule_cron: string | null;
+  timezone: string;
+  coworker_plan: unknown;
+  unhired_policy: VyRoutineUnhiredPolicy;
+  max_proposals_per_run: number;
+  status: VyRoutineStatus;
+  halt_reason: VyRoutineHaltReason | null;
+  next_run_at: Date | string | null;
+  last_run_at: Date | string | null;
+  last_run_status: VyRoutineRunStatus | null;
+  created_by: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface RawRoutineRunRow {
+  id: string;
+  routine_id: string;
+  owner_user_id: string | null;
+  trigger_kind: VyRoutineRunTriggerKind;
+  triggered_by_user_id: string | null;
+  scheduled_for: Date | string;
+  execution_mode: VyRoutineRunExecutionMode;
+  execution_owner: VyRoutineRunExecutionOwner;
+  source_scope: VyRoutineRunSourceScope;
+  private_read: boolean;
+  status: VyRoutineRunStatus;
+  attempt_count: number;
+  lease_expires_at: Date | string | null;
+  started_at: Date | string | null;
+  finished_at: Date | string | null;
+  wake_deadline_at: Date | string | null;
+  tainted: boolean;
+  summary: string | null;
+  deterministic_counts: unknown;
+  ai_run_id: string | null;
+  ai_tokens_used: number;
+  ai_cost_microusd: string | number;
+  linked_task_id: string | null;
+  external_grant_id: string | null;
+  external_wake_delivery_id: string | null;
+  error_code: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+function toRoutineView(row: RawRoutineRow): VyRoutineView {
+  return {
+    id: row.id,
+    ownerUserId: row.owner_user_id,
+    legalEntityId: row.legal_entity_id,
+    name: row.name,
+    description: row.description,
+    instruction: row.instruction,
+    starterKind: row.starter_kind,
+    scheduleKind: row.schedule_kind,
+    scheduleCron: row.schedule_cron,
+    timezone: row.timezone,
+    coworkerPlan: parseCoworkerPlan(row.coworker_plan),
+    unhiredPolicy: row.unhired_policy,
+    maxProposalsPerRun: row.max_proposals_per_run,
+    status: row.status,
+    haltReason: row.halt_reason,
+    nextRunAt: toIsoOrNull(row.next_run_at),
+    lastRunAt: toIsoOrNull(row.last_run_at),
+    lastRunStatus: row.last_run_status,
+    createdBy: row.created_by,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function toRoutineRunView(row: RawRoutineRunRow, routineName?: string | null): VyRoutineRunView {
+  return {
+    id: row.id,
+    routineId: row.routine_id,
+    ...(routineName !== undefined ? { routineName } : {}),
+    ownerUserId: row.owner_user_id,
+    triggerKind: row.trigger_kind,
+    triggeredByUserId: row.triggered_by_user_id,
+    scheduledFor: toIso(row.scheduled_for),
+    executionMode: row.execution_mode,
+    executionOwner: row.execution_owner,
+    sourceScope: row.source_scope,
+    privateRead: row.private_read,
+    status: row.status,
+    attemptCount: row.attempt_count,
+    leaseExpiresAt: toIsoOrNull(row.lease_expires_at),
+    startedAt: toIsoOrNull(row.started_at),
+    finishedAt: toIsoOrNull(row.finished_at),
+    wakeDeadlineAt: toIsoOrNull(row.wake_deadline_at),
+    tainted: row.tainted,
+    summary: row.summary,
+    deterministicCounts: parseDeterministicCounts(row.deterministic_counts),
+    aiRunId: row.ai_run_id,
+    aiTokensUsed: row.ai_tokens_used,
+    aiCostMicrousd: String(row.ai_cost_microusd ?? '0'),
+    linkedTaskId: row.linked_task_id,
+    externalGrantId: row.external_grant_id,
+    externalWakeDeliveryId: row.external_wake_delivery_id,
+    errorCode: row.error_code,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+async function callerMayUseVy(ctx: Pick<CommandContext, 'trx'>): Promise<boolean> {
+  const { rows } = await sql<{ ok: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS ok`.execute(ctx.trx);
+  return rows[0]?.ok === true;
+}
+
+async function callerEntityScope(ctx: Pick<CommandContext, 'trx'>): Promise<readonly string[]> {
+  const { rows } = await sql<{ scope: string[] }>`SELECT ludy_kernel.ctx_le_scope() AS scope`.execute(ctx.trx);
+  return rows[0]?.scope ?? [];
+}
+
+async function memberHasVyUse(ctx: Pick<CommandContext, 'trx' | 'orgId'>, userId: string): Promise<boolean> {
+  const { rows } = await sql<{ ok: boolean }>`
+    SELECT ludy_kernel.member_has_permission(${ctx.orgId}::uuid, ${userId}::uuid, 'vy.use') AS ok`.execute(ctx.trx);
+  return rows[0]?.ok === true;
+}
+
+async function resolveMemberEntityScope(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  userId: string,
+): Promise<{ exists: boolean; role: MemberRole | null; wholeOrg: boolean; entityIds: ReadonlySet<string> }> {
+  const member = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (!member) {
+    return { exists: false, role: null, wholeOrg: false, entityIds: new Set() };
+  }
+  if (member.role === 'owner' || member.role === 'admin') {
+    return { exists: true, role: member.role, wholeOrg: true, entityIds: new Set() };
+  }
+  const assignments = await ctx.trx
+    .selectFrom('ludy_kernel.role_assignment')
+    .select('legal_entity_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .execute();
+  const scopedIds = assignments
+    .map((a) => a.legal_entity_id)
+    .filter((id): id is string => id !== null);
+  if (scopedIds.length === 0 || assignments.some((a) => a.legal_entity_id === null)) {
+    return { exists: true, role: member.role, wholeOrg: true, entityIds: new Set() };
+  }
+  return {
+    exists: true,
+    role: member.role,
+    wholeOrg: false,
+    entityIds: new Set(scopedIds.map((id) => id.toLowerCase())),
+  };
+}
+
+function entityCoveredByScope(
+  scope: { wholeOrg: boolean; entityIds: ReadonlySet<string> },
+  legalEntityId: string | null,
+): boolean {
+  if (scope.wholeOrg) return true;
+  if (legalEntityId === null) return false;
+  return scope.entityIds.has(legalEntityId.toLowerCase());
+}
+
+async function orgKillSwitchActive(ctx: Pick<CommandContext, 'trx' | 'orgId'>): Promise<boolean> {
+  const { rows } = await sql<{ active: boolean }>`
+    SELECT EXISTS (
+      SELECT 1 FROM ludy_kernel.kill_switch
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND released_at IS NULL
+        AND scope = 'org'
+    ) AS active`.execute(ctx.trx);
+  return rows[0]?.active === true;
+}
+
+export interface VyRoutineRunRuntimeContext {
+  modeBGrantId: string | null;
+  globalAiKilled: boolean;
+  killedModules: string[];
+  hiredCoworkers: string[];
+}
+
+async function resolveRoutineRuntimeContext(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  options: {
+    checkModeB: boolean;
+    ownerRole: MemberRole | null;
+    legalEntityId: string | null;
+  },
+): Promise<VyRoutineRunRuntimeContext> {
+  const [{ rows: globalRows }, { rows: switchRows }, entitlements] = await Promise.all([
+    sql<{ killed: boolean }>`SELECT ludy_kernel.global_kill_switch_on('ai') AS killed`.execute(ctx.trx),
+    sql<{ scope: string; target: string }>`
+      SELECT scope, target
+        FROM ludy_kernel.kill_switch
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND released_at IS NULL
+         AND scope IN ('module', 'agent')`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_grant_id'])
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+  ]);
+
+  const globalAiKilled = globalRows[0]?.killed === true;
+  const killedModules = switchRows.filter((r) => r.scope === 'module').map((r) => r.target);
+  const killedAgents = new Set(
+    switchRows.filter((r) => r.scope === 'agent').map((r) => r.target.toLowerCase()),
+  );
+  const hiredCoworkers = entitlements
+    .filter((e) => e.status === 'active' && e.billing_entitled && !e.billing_disabled)
+    .map((e) => e.coworker_key);
+
+  let modeBGrantId: string | null = null;
+  if (
+    options.checkModeB &&
+    !globalAiKilled &&
+    !killedModules.includes('kernel') &&
+    options.legalEntityId === null &&
+    (options.ownerRole === 'owner' || options.ownerRole === 'admin')
+  ) {
+    const gmEnt = entitlements.find((e) => e.coworker_key === 'gm');
+    const gmActive =
+      gmEnt !== undefined &&
+      gmEnt.status === 'active' &&
+      !gmEnt.billing_disabled &&
+      gmEnt.external_grant_id !== null &&
+      !killedAgents.has(gmEnt.external_grant_id.toLowerCase());
+    if (gmActive && gmEnt.external_grant_id) {
+      const { rows: targetRows } = await sql<{ grant_id: string }>`
+        SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, 20)`.execute(ctx.trx);
+      const targets = targetRows.map((r) => r.grant_id);
+      if (targets.includes(gmEnt.external_grant_id)) {
+        modeBGrantId = gmEnt.external_grant_id;
+      }
+    }
+  }
+
+  return {
+    modeBGrantId,
+    globalAiKilled,
+    killedModules,
+    hiredCoworkers,
+  };
+}
+
+function rethrowRoutineOwnerDisabled(error: unknown): never {
+  const pg = error as { code?: string; message?: string };
+  if (pg?.code === '42501' && pg.message?.includes('ROUTINE_OWNER_DISABLED')) {
+    throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, 'Tài khoản người phụ trách đã bị vô hiệu hóa', {
+      haltReason: 'owner_lost_vy_use',
+    });
+  }
+  throw error;
+}
+
+async function assertOwnerEligibleForRoutine(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor'>,
+  ownerUserId: string | null,
+  legalEntityId: string | null,
+): Promise<{ eligible: true } | { eligible: false; haltReason: VyRoutineHaltReason; message: string }> {
+  if (!ownerUserId) {
+    return {
+      eligible: false,
+      haltReason: 'owner_removed',
+      message: 'Lịch chạy chưa có người phụ trách hợp lệ; hãy chỉ định lại người phụ trách trước khi bật',
+    };
+  }
+  const scope = await resolveMemberEntityScope(ctx, ownerUserId);
+  if (!scope.exists) {
+    return {
+      eligible: false,
+      haltReason: 'owner_removed',
+      message: 'Người phụ trách lịch chạy không còn trong tổ chức',
+    };
+  }
+  if (scope.role === 'viewer') {
+    return {
+      eligible: false,
+      haltReason: 'owner_role_downgraded',
+      message: 'Thành viên chỉ xem (viewer) không thể phụ trách lịch chạy Vy',
+    };
+  }
+  if (!(await memberHasVyUse(ctx, ownerUserId))) {
+    return {
+      eligible: false,
+      haltReason: 'owner_lost_vy_use',
+      message: 'Người phụ trách không còn quyền sử dụng Vy',
+    };
+  }
+  if (ctx.actor.type === 'system') {
+    const { rows: activeRows } = await sql<{ active: boolean }>`
+      SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${ownerUserId}::uuid) AS active`.execute(ctx.trx);
+    if (activeRows[0]?.active !== true) {
+      return {
+        eligible: false,
+        haltReason: 'owner_lost_vy_use',
+        message: 'Tài khoản người phụ trách đã bị vô hiệu hóa hoặc không còn hoạt động',
+      };
+    }
+  }
+  if (!entityCoveredByScope(scope, legalEntityId)) {
+    return {
+      eligible: false,
+      haltReason: 'owner_entity_scope_changed',
+      message: 'Phạm vi pháp nhân của người phụ trách không còn khớp với lịch chạy',
+    };
+  }
+  return { eligible: true };
+}
+
+/**
+ * Member lifecycle hook called synchronously inside membership, role, and permission change transactions
+ * (`kernel.member.change_role`, `kernel.member.role.assign`, `kernel.member.role.revoke`, `kernel.member.permission.set`).
+ * Halts active/paused Vy routines owned by `userId` when their authority no longer covers the routine.
+ */
+export async function haltMemberVyRoutines(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  userId: string,
+  reason: VyRoutineHaltReason,
+  options: { onlyIneligible?: boolean } = {},
+): Promise<number> {
+  const routines = await ctx.trx
+    .selectFrom('ludy_kernel.vy_routine')
+    .select(['id', 'legal_entity_id'])
+    .where('org_id', '=', ctx.orgId)
+    .where('owner_user_id', '=', userId)
+    .where('status', 'in', ['active', 'paused'])
+    .forUpdate()
+    .execute();
+  if (routines.length === 0) return 0;
+
+  let toHalt: Array<{ id: string; reason: VyRoutineHaltReason }> = [];
+  if (options.onlyIneligible) {
+    const scope = await resolveMemberEntityScope(ctx, userId);
+    const vyUse = scope.exists ? await memberHasVyUse(ctx, userId) : false;
+    for (const r of routines) {
+      if (!scope.exists) {
+        toHalt.push({ id: r.id, reason: 'owner_removed' });
+      } else if (scope.role === 'viewer') {
+        toHalt.push({ id: r.id, reason: 'owner_role_downgraded' });
+      } else if (!vyUse) {
+        toHalt.push({ id: r.id, reason: 'owner_lost_vy_use' });
+      } else if (!entityCoveredByScope(scope, r.legal_entity_id)) {
+        toHalt.push({ id: r.id, reason: 'owner_entity_scope_changed' });
+      }
+    }
+  } else {
+    toHalt = routines.map((r) => ({ id: r.id, reason }));
+  }
+
+  if (toHalt.length === 0) return 0;
+  for (const item of toHalt) {
+    await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        status: 'halted_permission',
+        halt_reason: item.reason,
+        next_run_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', item.id)
+      .execute();
+    await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: 'halted',
+        error_code: item.reason.toUpperCase(),
+        lease_expires_at: null,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_id', '=', item.id)
+      .where('status', 'in', ['queued', 'running'])
+      .execute();
+  }
+  return toHalt.length;
+}
+
+function mapMcpGuardError(error: unknown): never {
+  const pg = error as { code?: string; message?: string };
+  if (pg?.code === '54000' || pg?.code === 'P0001' || pg?.code === '42501') {
+    switch (pg.message) {
+      case 'VY_ROUTINE_STEP_CAP':
+      case 'VY_ROUTINE_MCP_STEP_CAP':
+        throw new DomainError('RATE_LIMITED', 429, 'Lượt chạy đã đạt tối đa 12 bước ghi nhận qua MCP');
+      case 'VY_ROUTINE_PROPOSAL_CAP':
+      case 'VY_ROUTINE_MCP_PROPOSAL_CAP':
+        throw new DomainError('RATE_LIMITED', 429, 'Lượt chạy đã đạt giới hạn số đề xuất cho phép');
+      case 'VY_ROUTINE_MCP_WAKE_EXPIRED':
+        throw new DomainError('CONFLICT', 409, 'Đã quá thời hạn xử lý wake của lượt chạy định kỳ');
+      case 'VY_ROUTINE_MCP_RUN_NOT_ACTIVE':
+        throw new DomainError('CONFLICT', 409, 'Lượt chạy định kỳ không còn đang hoạt động dưới quyền MCP');
+      case 'VY_ROUTINE_MCP_PROPOSAL_NOT_OWNED':
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ được liên kết đề xuất đang chờ duyệt do chính kết nối MCP này tạo');
+      case 'VY_ROUTINE_MCP_FORBIDDEN':
+      case 'VY_ROUTINE_MCP_LEGACY_SUBJECT_FORBIDDEN':
+      case 'AGENT_FORBIDDEN':
+        throw new DomainError('FORBIDDEN', 403, 'Kết nối MCP không được phép thực hiện thao tác này');
+    }
+  }
+  throw error;
+}
+
+// ---------------------------------------------------------------------------
+// 1. User Routine Lifecycle Commands
+// ---------------------------------------------------------------------------
+
+export const vyRoutineCreate = defineCommand({
+  name: 'kernel.vy.routine.create',
+  input: zVyRoutineCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  handler: async (ctx, input): Promise<VyRoutineView> => {
+    const userId = requireUser(ctx);
+    if (!(await callerMayUseVy(ctx))) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    }
+    const schedule = validateRoutineSchedule(input.scheduleKind, input.scheduleCron ?? null, input.timezone);
+    if (!schedule.ok) {
+      throw new DomainError('VALIDATION', 422, schedule.message);
+    }
+    const legalEntityId = input.legalEntityId ?? null;
+    const scope = await callerEntityScope(ctx);
+    const hasWholeOrg = scope.includes('*');
+    if (legalEntityId === null) {
+      if (!hasWholeOrg) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn chỉ có thể tạo lịch chạy trong phạm vi pháp nhân được phân quyền');
+      }
+    } else {
+      if (!hasWholeOrg && !scope.some((id) => id.toLowerCase() === legalEntityId.toLowerCase())) {
+        throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền tạo lịch chạy cho pháp nhân này');
+      }
+      const entity = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) {
+        throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Không tìm thấy pháp nhân');
+      }
+    }
+
+    await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_create', ctx.orgId));
+    const { rows: countRows } = await sql<{ n: string }>`
+      SELECT count(*)::text AS n
+        FROM ludy_kernel.vy_routine
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND status <> 'archived'`.execute(ctx.trx);
+    if (Number(countRows[0]?.n ?? 0) >= VY_ROUTINE_MAX_PER_ORG) {
+      throw new DomainError('LIMIT_REACHED', 422, `Mỗi tổ chức chỉ tạo tối đa ${VY_ROUTINE_MAX_PER_ORG} lịch chạy định kỳ`);
+    }
+
+    const status: VyRoutineStatus = input.startPaused ? 'paused' : 'active';
+    const nextRunAt =
+      status === 'active'
+        ? computeNextRoutineRunAt(input.scheduleKind, schedule.normalizedCron, input.timezone, ctx.now)
+        : null;
+
+    let inserted: RawRoutineRow;
+    try {
+      inserted = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine')
+        .values({
+          org_id: ctx.orgId,
+          owner_user_id: userId,
+          legal_entity_id: legalEntityId,
+          name: input.name,
+          description: input.description,
+          instruction: input.instruction,
+          starter_kind: input.starterKind ?? null,
+          schedule_kind: input.scheduleKind,
+          schedule_cron: schedule.normalizedCron,
+          timezone: input.timezone,
+          coworker_plan: JSON.stringify(input.coworkerPlan),
+          unhired_policy: input.unhiredPolicy,
+          max_proposals_per_run: input.maxProposalsPerRun,
+          status,
+          halt_reason: null,
+          next_run_at: nextRunAt,
+          created_by: userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      const pg = error as { code?: string; message?: string };
+      if (pg.code === '54000' && pg.message?.includes('VY_ROUTINE_ORG_CAP')) {
+        throw new DomainError('LIMIT_REACHED', 422, `Mỗi tổ chức chỉ tạo tối đa ${VY_ROUTINE_MAX_PER_ORG} lịch chạy định kỳ`);
+      }
+      rethrowRoutineOwnerDisabled(error);
+    }
+
+    ctx.audit({
+      routine_id: inserted.id,
+      starter_kind: inserted.starter_kind,
+      schedule_kind: inserted.schedule_kind,
+      status: inserted.status,
+      legal_entity_id: inserted.legal_entity_id,
+    });
+    return toRoutineView(inserted);
+  },
+});
+
+export const vyRoutineUpdate = defineCommand({
+  name: 'kernel.vy.routine.update',
+  input: zVyRoutineUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<VyRoutineView> => {
+    requireUser(ctx);
+    if (!(await callerMayUseVy(ctx))) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    if (existing.status === 'archived') {
+      throw new DomainError('ROUTINE_ARCHIVED', 409, 'Lịch chạy đã lưu trữ không thể chỉnh sửa');
+    }
+
+    const nextScheduleKind = input.scheduleKind ?? existing.schedule_kind;
+    const nextScheduleCron =
+      input.scheduleCron !== undefined
+        ? input.scheduleCron
+        : nextScheduleKind === 'manual'
+          ? null
+          : existing.schedule_cron;
+    const nextTimezone = input.timezone ?? existing.timezone;
+    const schedule = validateRoutineSchedule(nextScheduleKind, nextScheduleCron, nextTimezone);
+    if (!schedule.ok) {
+      throw new DomainError('VALIDATION', 422, schedule.message);
+    }
+
+    const nextRunAt =
+      existing.status === 'active'
+        ? computeNextRoutineRunAt(nextScheduleKind, schedule.normalizedCron, nextTimezone, ctx.now)
+        : null;
+
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.instruction !== undefined ? { instruction: input.instruction } : {}),
+        schedule_kind: nextScheduleKind,
+        schedule_cron: schedule.normalizedCron,
+        timezone: nextTimezone,
+        ...(input.coworkerPlan !== undefined ? { coworker_plan: JSON.stringify(input.coworkerPlan) } : {}),
+        ...(input.unhiredPolicy !== undefined ? { unhired_policy: input.unhiredPolicy } : {}),
+        ...(input.maxProposalsPerRun !== undefined ? { max_proposals_per_run: input.maxProposalsPerRun } : {}),
+        next_run_at: nextRunAt,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ routine_id: updated.id, schedule_kind: updated.schedule_kind });
+    return toRoutineView(updated);
+  },
+});
+
+export const vyRoutineEnable = defineCommand({
+  name: 'kernel.vy.routine.enable',
+  input: zVyRoutineEnableInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<VyRoutineView> => {
+    const userId = requireUser(ctx);
+    if (!(await callerMayUseVy(ctx))) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    if (existing.status === 'archived') {
+      throw new DomainError('ROUTINE_ARCHIVED', 409, 'Lịch chạy đã lưu trữ không thể bật lại');
+    }
+
+    let targetOwnerId = existing.owner_user_id;
+    if (input.ownerUserId !== undefined) {
+      if (ctx.role !== 'owner' && ctx.role !== 'admin' && input.ownerUserId !== userId) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên mới có thể chuyển giao người phụ trách lịch chạy');
+      }
+      targetOwnerId = input.ownerUserId;
+    } else if (targetOwnerId === null && (ctx.role === 'owner' || ctx.role === 'admin')) {
+      targetOwnerId = userId;
+    }
+
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, targetOwnerId, existing.legal_entity_id);
+    if (!eligibility.eligible) {
+      throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, eligibility.message, {
+        haltReason: eligibility.haltReason,
+      });
+    }
+    if (await orgKillSwitchActive(ctx)) {
+      throw new DomainError('KILL_SWITCH_ACTIVE', 422, 'Công tắc dừng AI toàn tổ chức đang bật; hãy tắt trước khi bật lịch chạy');
+    }
+
+    const nextRunAt = computeNextRoutineRunAt(
+      existing.schedule_kind,
+      existing.schedule_cron,
+      existing.timezone,
+      ctx.now,
+    );
+
+    let updated: RawRoutineRow;
+    try {
+      updated = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          owner_user_id: targetOwnerId,
+          status: 'active',
+          halt_reason: null,
+          next_run_at: nextRunAt,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      rethrowRoutineOwnerDisabled(error);
+    }
+
+    ctx.audit({ routine_id: updated.id, owner_user_id: updated.owner_user_id, status: updated.status });
+    return toRoutineView(updated);
+  },
+});
+
+export const vyRoutinePause = defineCommand({
+  name: 'kernel.vy.routine.pause',
+  input: zVyRoutineIdInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<VyRoutineView> => {
+    requireUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    if (existing.status === 'archived') {
+      throw new DomainError('ROUTINE_ARCHIVED', 409, 'Lịch chạy đã lưu trữ');
+    }
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        status: 'paused',
+        halt_reason: null,
+        next_run_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ routine_id: updated.id, status: updated.status });
+    return toRoutineView(updated);
+  },
+});
+
+export const vyRoutineArchive = defineCommand({
+  name: 'kernel.vy.routine.archive',
+  input: zVyRoutineIdInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<VyRoutineView> => {
+    requireUser(ctx);
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        status: 'archived',
+        next_run_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: 'halted',
+        error_code: 'ROUTINE_ARCHIVED',
+        lease_expires_at: null,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_id', '=', existing.id)
+      .where('status', 'in', ['queued', 'running'])
+      .execute();
+
+    ctx.audit({ routine_id: updated.id, status: updated.status });
+    return toRoutineView(updated);
+  },
+});
+
+export const vyRoutineRunNow = defineCommand({
+  name: 'kernel.vy.routine.run_now',
+  input: zVyRoutineRunNowInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDIT_ROLES,
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<VyRoutineRunView> => {
+    const userId = requireUser(ctx);
+    if (!(await callerMayUseVy(ctx))) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với Vy');
+    }
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!routine) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    if (routine.status === 'archived') {
+      throw new DomainError('ROUTINE_ARCHIVED', 409, 'Lịch chạy đã lưu trữ không thể chạy thủ công');
+    }
+    if (routine.status === 'halted_permission' || routine.status === 'halted_kill_switch') {
+      throw new DomainError('ROUTINE_HALTED', 409, 'Lịch chạy đang tạm dừng do quyền hạn hoặc công tắc dừng AI; hãy kiểm tra và bật lại');
+    }
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, routine.owner_user_id, routine.legal_entity_id);
+    if (!eligibility.eligible) {
+      throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, eligibility.message, {
+        haltReason: eligibility.haltReason,
+      });
+    }
+    if (await orgKillSwitchActive(ctx)) {
+      throw new DomainError('KILL_SWITCH_ACTIVE', 422, 'Công tắc dừng AI toàn tổ chức đang bật');
+    }
+
+    const triggerKind: VyRoutineRunTriggerKind = input.dryRun ? 'manual_test' : 'manual_run';
+    let inserted: RawRoutineRunRow;
+    try {
+      inserted = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine_run')
+        .values({
+          org_id: ctx.orgId,
+          routine_id: routine.id,
+          owner_user_id: routine.owner_user_id,
+          trigger_kind: triggerKind,
+          triggered_by_user_id: userId,
+          scheduled_for: ctx.now,
+          execution_mode: 'open_core_deterministic',
+          execution_owner: 'worker',
+          source_scope: 'org',
+          private_read: false,
+          status: 'queued',
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      rethrowRoutineOwnerDisabled(error);
+    }
+
+    ctx.audit({ routine_id: routine.id, run_id: inserted.id, trigger_kind: triggerKind });
+    return toRoutineRunView(inserted, routine.name);
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 2. System / Worker Commands
+// ---------------------------------------------------------------------------
+
+export const vyRoutineClaimTick = defineCommand({
+  name: 'kernel.vy.routine.claim_tick',
+  input: z.strictObject({
+    routineId: zId,
+    modeBEligible: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (
+    ctx,
+    input,
+  ): Promise<
+    | { claimed: true; routine: VyRoutineView; routineRun: VyRoutineRunView; runtimeContext: VyRoutineRunRuntimeContext }
+    | { claimed: false; reason: string; haltReason?: VyRoutineHaltReason }
+  > => {
+    requireSystem(ctx);
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!routine) return { claimed: false, reason: 'locked_or_missing' };
+    if (routine.status !== 'active' || routine.next_run_at === null || routine.next_run_at > ctx.now) {
+      return { claimed: false, reason: 'not_due' };
+    }
+
+    const ownerScope = routine.owner_user_id
+      ? await resolveMemberEntityScope(ctx, routine.owner_user_id)
+      : { exists: false, role: null as MemberRole | null, wholeOrg: false, entityIds: new Set<string>() };
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, routine.owner_user_id, routine.legal_entity_id);
+    if (!eligibility.eligible) {
+      await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          status: 'halted_permission',
+          halt_reason: eligibility.haltReason,
+          next_run_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', routine.id)
+        .execute();
+      ctx.audit({ routine_id: routine.id, halted: true, halt_reason: eligibility.haltReason });
+      return { claimed: false, reason: 'halted_permission', haltReason: eligibility.haltReason };
+    }
+
+    if (await orgKillSwitchActive(ctx)) {
+      await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          status: 'halted_kill_switch',
+          halt_reason: 'kill_switch',
+          next_run_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', routine.id)
+        .execute();
+      ctx.audit({ routine_id: routine.id, halted: true, halt_reason: 'kill_switch' });
+      return { claimed: false, reason: 'halted_kill_switch', haltReason: 'kill_switch' };
+    }
+
+    await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_run_slot', ctx.orgId));
+    const { rows: runningRows } = await sql<{ n: string }>`
+      SELECT count(*)::text AS n
+        FROM ludy_kernel.vy_routine_run
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND status = 'running'`.execute(ctx.trx);
+    if (Number(runningRows[0]?.n ?? 0) >= MAX_CONCURRENT_RUNS_PER_ORG) {
+      return { claimed: false, reason: 'org_concurrency_cap' };
+    }
+
+    const runtimeContext = await resolveRoutineRuntimeContext(ctx, {
+      checkModeB: input.modeBEligible === true,
+      ownerRole: ownerScope.role,
+      legalEntityId: routine.legal_entity_id,
+    });
+
+    const scheduledFor = routine.next_run_at;
+    const afterBase = scheduledFor > ctx.now ? scheduledFor : ctx.now;
+    const nextRunAt = computeNextRoutineRunAt(
+      routine.schedule_kind,
+      routine.schedule_cron,
+      routine.timezone,
+      afterBase,
+    );
+
+    const modeB = runtimeContext.modeBGrantId !== null;
+    await sql`SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
+    let run: RawRoutineRunRow;
+    try {
+      run = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine_run')
+        .values({
+          org_id: ctx.orgId,
+          routine_id: routine.id,
+          owner_user_id: routine.owner_user_id,
+          trigger_kind: 'scheduled',
+          triggered_by_user_id: null,
+          scheduled_for: scheduledFor,
+          execution_mode: modeB ? 'dos_claw_wake' : 'open_core_deterministic',
+          execution_owner: modeB ? 'external_mcp' : 'worker',
+          external_grant_id: modeB ? runtimeContext.modeBGrantId : null,
+          source_scope: 'org',
+          private_read: false,
+          status: 'running',
+          attempt_count: 1,
+          started_at: ctx.now,
+          lease_expires_at: modeB ? null : new Date(ctx.now.getTime() + WORKER_LEASE_MS),
+          wake_deadline_at: modeB ? new Date(ctx.now.getTime() + MCP_WAKE_DEADLINE_MS) : null,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await sql`RELEASE SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
+    } catch (error: unknown) {
+      const pg = error as { code?: string; constraint?: string };
+      if (pg.code === '23505' && pg.constraint === 'vy_routine_run_schedule_slot_uq') {
+        await sql`ROLLBACK TO SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
+        await sql`RELEASE SAVEPOINT vy_routine_claim_slot`.execute(ctx.trx);
+        await ctx.trx
+          .updateTable('ludy_kernel.vy_routine')
+          .set({ next_run_at: nextRunAt, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', routine.id)
+          .execute();
+        return { claimed: false, reason: 'duplicate_slot' };
+      }
+      throw error;
+    }
+
+    const updatedRoutine = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({ next_run_at: nextRunAt, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', routine.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      routine_id: routine.id,
+      run_id: run.id,
+      execution_mode: run.execution_mode,
+      execution_owner: run.execution_owner,
+    });
+    return {
+      claimed: true,
+      routine: toRoutineView(updatedRoutine),
+      routineRun: toRoutineRunView(run, updatedRoutine.name),
+      runtimeContext,
+    };
+  },
+});
+
+export const vyRoutineReclaimStale = defineCommand({
+  name: 'kernel.vy.routine.reclaim_stale',
+  input: z.strictObject({
+    runId: zId,
+    forceFallbackFromMcp: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (
+    ctx,
+    input,
+  ): Promise<
+    | { action: 'skip'; reason: string }
+    | { action: 'failed_max_attempts'; routine: VyRoutineView; routineRun: VyRoutineRunView }
+    | { action: 'halted'; routine: VyRoutineView; routineRun: VyRoutineRunView }
+    | {
+        action: 'execute_worker';
+        fallbackFromMcp: boolean;
+        routine: VyRoutineView;
+        routineRun: VyRoutineRunView;
+        runtimeContext: VyRoutineRunRuntimeContext;
+      }
+  > => {
+    requireSystem(ctx);
+    // Always lock parent vy_routine before child vy_routine_run to avoid AB-BA deadlocks with halt/archive/claim.
+    const runLookup = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'routine_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!runLookup || (runLookup.status !== 'queued' && runLookup.status !== 'running')) {
+      return { action: 'skip', reason: 'not_active' };
+    }
+
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', runLookup.routine_id)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!routine) {
+      return { action: 'skip', reason: 'routine_locked_or_missing' };
+    }
+
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!run || (run.status !== 'queued' && run.status !== 'running')) {
+      return { action: 'skip', reason: 'not_active' };
+    }
+
+    // Re-check owner & kill-switch before reclaiming or starting any queued run.
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, routine.owner_user_id, routine.legal_entity_id);
+    if (!eligibility.eligible || (await orgKillSwitchActive(ctx))) {
+      const haltStatus: VyRoutineStatus = !eligibility.eligible ? 'halted_permission' : 'halted_kill_switch';
+      const haltReason: VyRoutineHaltReason = !eligibility.eligible ? eligibility.haltReason : 'kill_switch';
+      const updatedRoutine = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          status: haltStatus,
+          halt_reason: haltReason,
+          next_run_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', routine.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      const haltedRun = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine_run')
+        .set({
+          status: 'halted',
+          error_code: haltReason.toUpperCase(),
+          lease_expires_at: null,
+          finished_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      ctx.audit({ routine_id: routine.id, run_id: run.id, halted: true, halt_reason: haltReason });
+      return { action: 'halted', routine: toRoutineView(updatedRoutine), routineRun: toRoutineRunView(haltedRun, routine.name) };
+    }
+
+    // Case 1: Freshly queued manual_run / manual_test row -> lease for worker (respecting org concurrency cap).
+    if (run.status === 'queued' && run.execution_owner === 'worker') {
+      await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_run_slot', ctx.orgId));
+      const { rows: runningRows } = await sql<{ n: string }>`
+        SELECT count(*)::text AS n
+          FROM ludy_kernel.vy_routine_run
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND status = 'running'`.execute(ctx.trx);
+      if (Number(runningRows[0]?.n ?? 0) >= MAX_CONCURRENT_RUNS_PER_ORG) {
+        return { action: 'skip', reason: 'org_concurrency_cap' };
+      }
+
+      const leased = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine_run')
+        .set({
+          status: 'running',
+          attempt_count: run.attempt_count + 1,
+          started_at: run.started_at ?? ctx.now,
+          lease_expires_at: new Date(ctx.now.getTime() + WORKER_LEASE_MS),
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .where('status', '=', 'queued')
+        .returningAll()
+        .executeTakeFirst();
+      if (!leased) return { action: 'skip', reason: 'race' };
+      const runtimeContext = await resolveRoutineRuntimeContext(ctx, {
+        checkModeB: false,
+        ownerRole: null,
+        legalEntityId: routine.legal_entity_id,
+      });
+      ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'lease_queued' });
+      return {
+        action: 'execute_worker',
+        fallbackFromMcp: false,
+        routine: toRoutineView(routine),
+        routineRun: toRoutineRunView(leased, routine.name),
+        runtimeContext,
+      };
+    }
+
+    // Case 2: Mode B external_mcp run passed wake_deadline_at (or wake enqueue failed) -> atomic CAS ownership transfer to worker.
+    if (run.execution_owner === 'external_mcp') {
+      if (!input.forceFallbackFromMcp && (run.wake_deadline_at === null || run.wake_deadline_at > ctx.now)) {
+        return { action: 'skip', reason: 'wake_deadline_not_reached' };
+      }
+      const transferred = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine_run')
+        .set({
+          execution_owner: 'worker',
+          execution_mode: 'open_core_deterministic',
+          external_grant_id: null,
+          wake_deadline_at: null,
+          lease_expires_at: new Date(ctx.now.getTime() + WORKER_LEASE_MS),
+          attempt_count: run.attempt_count + 1,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .where('status', '=', 'running')
+        .where('execution_owner', '=', 'external_mcp')
+        .returningAll()
+        .executeTakeFirst();
+      if (!transferred) return { action: 'skip', reason: 'cas_lost' };
+
+      const runtimeContext = await resolveRoutineRuntimeContext(ctx, {
+        checkModeB: false,
+        ownerRole: null,
+        legalEntityId: routine.legal_entity_id,
+      });
+      await appendVyActivityStep(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'routine_run',
+        subjectId: run.id,
+        kind: 'checkpoint',
+        status: 'done',
+        coworkerKey: 'gm',
+        actorType: 'system',
+        actorId: null,
+        summary: 'Chuyển sang chế độ xử lý dự phòng trên hệ thống do không nhận được phản hồi MCP',
+        detail: { reason: input.forceFallbackFromMcp ? 'wake_enqueue_failed' : 'wake_deadline_expired' },
+      });
+      ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'cas_mcp_to_worker' });
+      return {
+        action: 'execute_worker',
+        fallbackFromMcp: true,
+        routine: toRoutineView(routine),
+        routineRun: toRoutineRunView(transferred, routine.name),
+        runtimeContext,
+      };
+    }
+
+    // Case 3: Stale worker lease -> fail after MAX_WORKER_ATTEMPTS or extend lease.
+    const leaseExpired =
+      (run.lease_expires_at !== null && run.lease_expires_at <= ctx.now) ||
+      (run.lease_expires_at === null && run.started_at !== null && run.started_at.getTime() <= ctx.now.getTime() - 35 * 60_000);
+    if (!leaseExpired) {
+      return { action: 'skip', reason: 'lease_still_valid' };
+    }
+
+    if (run.attempt_count >= MAX_WORKER_ATTEMPTS) {
+      const failedRun = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine_run')
+        .set({
+          status: 'failed',
+          error_code: 'WORKER_LEASE_EXPIRED',
+          lease_expires_at: null,
+          finished_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          last_run_at: ctx.now,
+          last_run_status: 'failed',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', routine.id)
+        .execute();
+      ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'failed_max_attempts' });
+      return {
+        action: 'failed_max_attempts',
+        routine: toRoutineView(routine),
+        routineRun: toRoutineRunView(failedRun, routine.name),
+      };
+    }
+
+    const reclaimed = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        attempt_count: run.attempt_count + 1,
+        lease_expires_at: new Date(ctx.now.getTime() + WORKER_LEASE_MS),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', run.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    const runtimeContext = await resolveRoutineRuntimeContext(ctx, {
+      checkModeB: false,
+      ownerRole: null,
+      legalEntityId: routine.legal_entity_id,
+    });
+    ctx.audit({ routine_id: routine.id, run_id: run.id, action: 'reclaim_worker_lease', attempt: reclaimed.attempt_count });
+    return {
+      action: 'execute_worker',
+      fallbackFromMcp: false,
+      routine: toRoutineView(routine),
+      routineRun: toRoutineRunView(reclaimed, routine.name),
+      runtimeContext,
+    };
+  },
+});
+
+const zRecordStepInput = z.strictObject({
+  runId: zId,
+  stepId: zId.optional(),
+  kind: z.enum([
+    'started',
+    'tool_run',
+    'coworker_handoff',
+    'checkpoint',
+    'proposal_created',
+    'human_decision',
+    'completed',
+    'failed',
+  ]),
+  status: z.enum(['done', 'active', 'needs_attention', 'upcoming', 'failed']),
+  coworkerKey: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']).nullable().optional(),
+  actorType: z.enum(['system', 'agent']).default('system'),
+  summary: z.string().trim().min(1).max(300),
+  detail: z.record(z.string(), z.unknown()).optional(),
+  delegatedFromCoworker: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']).nullable().optional(),
+  delegatedToCoworker: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']).nullable().optional(),
+  delegationStatus: zVyRoutineDelegationStatus.nullable().optional(),
+  recordsReadCount: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  tokenCost: z.number().int().min(0).max(100_000_000).nullable().optional(),
+});
+
+export const vyRoutineRecordStep = defineCommand({
+  name: 'kernel.vy.routine.record_step',
+  input: zRecordStepInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ stepId: string; stepOrder: number }> => {
+    requireSystem(ctx);
+    if (input.stepId) {
+      const updated = await updateVyActivityStep(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'routine_run',
+        subjectId: input.runId,
+        stepId: input.stepId,
+        status: input.status as VyActivityStepStatus,
+        summary: input.summary,
+        ...(input.detail !== undefined ? { detail: input.detail } : {}),
+        ...(input.delegationStatus !== undefined
+          ? { delegationStatus: input.delegationStatus as VyActivityDelegationStatus | null }
+          : {}),
+        ...(input.recordsReadCount !== undefined ? { recordsReadCount: input.recordsReadCount } : {}),
+        ...(input.tokenCost !== undefined ? { tokenCost: input.tokenCost } : {}),
+      });
+      return { stepId: updated.id, stepOrder: updated.stepOrder };
+    }
+
+    const inserted = await appendVyActivityStep(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'routine_run',
+      subjectId: input.runId,
+      kind: input.kind as VyActivityStepKind,
+      status: input.status as VyActivityStepStatus,
+      coworkerKey: (input.coworkerKey ?? 'gm') as VyActivityCoworkerKey | null,
+      actorType: input.actorType,
+      actorId: null,
+      summary: input.summary,
+      ...(input.detail !== undefined ? { detail: input.detail } : {}),
+      ...(input.delegatedFromCoworker !== undefined
+        ? { delegatedFromCoworker: input.delegatedFromCoworker as VyActivityCoworkerKey | null }
+        : {}),
+      ...(input.delegatedToCoworker !== undefined
+        ? { delegatedToCoworker: input.delegatedToCoworker as VyActivityCoworkerKey | null }
+        : {}),
+      ...(input.delegationStatus !== undefined
+        ? { delegationStatus: input.delegationStatus as VyActivityDelegationStatus | null }
+        : {}),
+      ...(input.recordsReadCount !== undefined ? { recordsReadCount: input.recordsReadCount } : {}),
+      ...(input.tokenCost !== undefined ? { tokenCost: input.tokenCost } : {}),
+    });
+    return { stepId: inserted.id, stepOrder: inserted.stepOrder };
+  },
+});
+
+export const vyRoutineFinishRun = defineCommand({
+  name: 'kernel.vy.routine.finish_run',
+  input: z.strictObject({
+    runId: zId,
+    status: zVyRoutineRunStatus,
+    executionMode: zVyRoutineRunExecutionMode.optional(),
+    privateRead: z.boolean().optional(),
+    tainted: z.boolean().optional(),
+    summary: z.string().max(4000).nullable().optional(),
+    deterministicCounts: z
+      .record(z.string(), z.union([z.number(), z.string(), z.boolean(), z.null()]))
+      .optional(),
+    aiRunId: zId.nullable().optional(),
+    aiTokensUsed: z.number().int().min(0).optional(),
+    aiCostMicrousd: z.string().regex(/^\d+$/).optional(),
+    linkedTaskId: zId.nullable().optional(),
+    externalWakeDeliveryId: zId.nullable().optional(),
+    errorCode: z.string().max(80).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ finished: boolean; run: VyRoutineRunView | null }> => {
+    requireSystem(ctx);
+    const lookup = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'routine_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!lookup) {
+      return { finished: false, run: null };
+    }
+
+    // Always lock parent vy_routine before child vy_routine_run to avoid AB-BA deadlocks.
+    const isTerminal = input.status !== 'queued' && input.status !== 'running';
+    if (isTerminal) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.vy_routine')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', lookup.routine_id)
+        .forUpdate()
+        .executeTakeFirst();
+    }
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      return { finished: false, run: null };
+    }
+    if (existing.status !== 'queued' && existing.status !== 'running') {
+      return { finished: false, run: toRoutineRunView(existing) };
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: input.status,
+        ...(input.executionMode !== undefined ? { execution_mode: input.executionMode } : {}),
+        ...(input.privateRead !== undefined
+          ? {
+              private_read: input.privateRead,
+              source_scope: input.privateRead ? 'member_private' : 'org',
+            }
+          : {}),
+        ...(input.tainted !== undefined ? { tainted: input.tainted } : {}),
+        ...(input.summary !== undefined ? { summary: input.summary } : {}),
+        ...(input.deterministicCounts !== undefined
+          ? { deterministic_counts: JSON.stringify(input.deterministicCounts) }
+          : {}),
+        ...(input.aiRunId !== undefined ? { ai_run_id: input.aiRunId } : {}),
+        ...(input.aiTokensUsed !== undefined ? { ai_tokens_used: input.aiTokensUsed } : {}),
+        ...(input.aiCostMicrousd !== undefined ? { ai_cost_microusd: input.aiCostMicrousd } : {}),
+        ...(input.linkedTaskId !== undefined ? { linked_task_id: input.linkedTaskId } : {}),
+        ...(input.externalWakeDeliveryId !== undefined
+          ? { external_wake_delivery_id: input.externalWakeDeliveryId }
+          : {}),
+        ...(input.errorCode !== undefined ? { error_code: input.errorCode } : {}),
+        ...(isTerminal ? { lease_expires_at: null, finished_at: ctx.now } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', existing.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    if (isTerminal) {
+      await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          last_run_at: ctx.now,
+          last_run_status: input.status,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.routine_id)
+        .execute();
+    }
+
+    ctx.audit({
+      routine_id: existing.routine_id,
+      run_id: existing.id,
+      status: updated.status,
+      execution_mode: updated.execution_mode,
+      ai_tokens_used: updated.ai_tokens_used,
+      error_code: updated.error_code,
+    });
+    return { finished: true, run: toRoutineRunView(updated) };
+  },
+});
+
+export const vyRoutineHaltSystem = defineCommand({
+  name: 'kernel.vy.routine.halt_system',
+  input: z.strictObject({
+    routineId: zId,
+    status: z.enum(['halted_permission', 'halted_kill_switch']),
+    haltReason: zVyRoutineHaltReason,
+    runId: zId.optional(),
+    errorCode: z.string().max(80).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine', id: input.routineId }),
+  handler: async (ctx, input): Promise<{ halted: boolean }> => {
+    requireSystem(ctx);
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.vy_routine')
+      .set({
+        status: input.status,
+        halt_reason: input.haltReason,
+        next_run_at: null,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .returning('id')
+      .executeTakeFirst();
+    if (!updated) return { halted: false };
+
+    let runUpdate = ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({
+        status: 'halted',
+        error_code: input.errorCode ?? input.haltReason.toUpperCase(),
+        lease_expires_at: null,
+        finished_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_id', '=', input.routineId)
+      .where('status', 'in', ['queued', 'running']);
+    if (input.runId) {
+      runUpdate = runUpdate.where('id', '=', input.runId);
+    }
+    await runUpdate.execute();
+
+    ctx.audit({ routine_id: input.routineId, status: input.status, halt_reason: input.haltReason });
+    return { halted: true };
+  },
+});
+
+export const vyRoutineLinkProposalSystem = defineCommand({
+  name: 'kernel.vy.routine.link_proposal_system',
+  input: z.strictObject({
+    runId: zId,
+    proposalId: zId,
+    stepId: zId.nullable().optional(),
+    coworkerKey: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ linked: boolean; linkId: string | null }> => {
+    requireSystem(ctx);
+    const lookup = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'routine_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!lookup) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .select(['id', 'max_proposals_per_run'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', lookup.routine_id)
+      .forShare()
+      .executeTakeFirst();
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!routine || !run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+    if (input.stepId) {
+      const step = await ctx.trx
+        .selectFrom('ludy_kernel.vy_activity_step')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.stepId)
+        .where('subject_type', '=', 'routine_run')
+        .where('subject_id', '=', run.id)
+        .executeTakeFirst();
+      if (!step) {
+        throw new DomainError('VALIDATION', 422, 'Bước hoạt động không thuộc lượt chạy này');
+      }
+    }
+    const { rows: cntRows } = await sql<{ n: string }>`
+      SELECT count(*)::text AS n
+        FROM ludy_kernel.vy_routine_run_proposal
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND routine_run_id = ${input.runId}::uuid`.execute(ctx.trx);
+    if (Number(cntRows[0]?.n ?? 0) >= routine.max_proposals_per_run) {
+      return { linked: false, linkId: null };
+    }
+
+    const inserted = await ctx.trx
+      .insertInto('ludy_kernel.vy_routine_run_proposal')
+      .values({
+        org_id: ctx.orgId,
+        routine_run_id: input.runId,
+        proposal_id: input.proposalId,
+        step_id: input.stepId ?? null,
+        coworker_key: input.coworkerKey,
+      })
+      .onConflict((oc) => oc.columns(['org_id', 'routine_run_id', 'proposal_id']).doNothing())
+      .returning('id')
+      .executeTakeFirst();
+
+    ctx.audit({ run_id: input.runId, proposal_id: input.proposalId, linked: inserted !== undefined });
+    return { linked: inserted !== undefined, linkId: inserted?.id ?? null };
+  },
+});
+
+export const createTaskFromRoutineRun = defineCommand({
+  name: 'kernel.task.create_from_routine_run',
+  input: z.strictObject({
+    runId: zId,
+    title: z.string().trim().min(1).max(300),
+    description: z.string().max(10000).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ taskId: string; created: boolean }> => {
+    requireSystem(ctx);
+    const lookup = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'routine_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!lookup) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+    const routine = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .select(['id', 'owner_user_id', 'legal_entity_id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', lookup.routine_id)
+      .forShare()
+      .executeTakeFirst();
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select(['id', 'linked_task_id', 'status', 'execution_owner', 'private_read', 'trigger_kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!routine || !run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+    if (run.linked_task_id !== null) {
+      return { taskId: run.linked_task_id, created: false };
+    }
+    if (run.status !== 'running' || run.execution_owner !== 'worker') {
+      throw new DomainError('CONFLICT', 409, 'Lượt chạy không còn ở trạng thái đang thực thi trên worker');
+    }
+    if (run.private_read) {
+      throw new DomainError('FORBIDDEN', 403, 'Không được tạo công việc chung từ lượt chạy có đọc dữ liệu riêng tư');
+    }
+    if (routine.status === 'archived' || routine.status === 'halted_permission' || routine.status === 'halted_kill_switch') {
+      throw new DomainError('ROUTINE_HALTED', 409, 'Lịch chạy đã bị tạm dừng hoặc lưu trữ');
+    }
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, routine.owner_user_id, routine.legal_entity_id);
+    if (!eligibility.eligible) {
+      throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, eligibility.message);
+    }
+
+    const task = await ctx.trx
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        description: input.description ?? null,
+        kind: 'general',
+        source: 'schedule',
+        source_ref: JSON.stringify({ type: 'vy.routine_run', id: run.id }),
+        tainted: true,
+        legal_entity_id: routine.legal_entity_id,
+        created_by_type: 'system',
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .updateTable('ludy_kernel.vy_routine_run')
+      .set({ linked_task_id: task.id, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', run.id)
+      .execute();
+
+    ctx.audit({ run_id: run.id, task_id: task.id });
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: null });
+    return { taskId: task.id, created: true };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 3. Mode B Bounded MCP Engage-Write Commands (ludy.engage.write, R1 internal)
+// ---------------------------------------------------------------------------
+
+export const zMcpRoutineStepRecordInput = z.strictObject({
+  runId: zId,
+  kind: z.enum(['tool_run', 'coworker_handoff', 'checkpoint', 'proposal_created', 'completed', 'failed']),
+  status: z.enum(['done', 'active', 'needs_attention', 'failed']),
+  coworkerKey: zVyRoutineStepCoworker.nullable().optional(),
+  summary: z.string().trim().min(1).max(300),
+  delegatedFromCoworker: zVyRoutineStepCoworker.nullable().optional(),
+  delegatedToCoworker: zVyRoutineStepCoworker.nullable().optional(),
+  delegationStatus: zVyRoutineDelegationStatus.nullable().optional(),
+  recordsReadCount: z.number().int().min(0).max(100_000).nullable().optional(),
+  tokenCost: z.number().int().min(0).max(10_000_000).nullable().optional(),
+});
+
+export const mcpRoutineStepRecord = defineCommand({
+  name: 'kernel.mcp.routine_step_record',
+  input: zMcpRoutineStepRecordInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  mcp: { scope: ENGAGE_SCOPE },
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ stepId: string; runId: string; stepOrder: number; kind: string; status: string }> => {
+    try {
+      const inserted = await appendVyActivityStep(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'routine_run',
+        subjectId: input.runId,
+        kind: input.kind,
+        status: input.status,
+        coworkerKey: input.coworkerKey ?? 'gm',
+        actorType: 'agent',
+        actorId: null,
+        summary: input.summary,
+        detail: {},
+        ...(input.delegatedFromCoworker !== undefined
+          ? { delegatedFromCoworker: input.delegatedFromCoworker }
+          : {}),
+        ...(input.delegatedToCoworker !== undefined
+          ? { delegatedToCoworker: input.delegatedToCoworker }
+          : {}),
+        ...(input.delegationStatus !== undefined
+          ? { delegationStatus: input.delegationStatus }
+          : {}),
+        ...(input.recordsReadCount !== undefined ? { recordsReadCount: input.recordsReadCount } : {}),
+        ...(input.tokenCost !== undefined ? { tokenCost: input.tokenCost } : {}),
+      });
+      ctx.audit({
+        run_id: input.runId,
+        step_id: inserted.id,
+        kind: inserted.kind,
+        status: inserted.status,
+      });
+      return {
+        stepId: inserted.id,
+        runId: input.runId,
+        stepOrder: inserted.stepOrder,
+        kind: inserted.kind,
+        status: inserted.status,
+      };
+    } catch (error) {
+      mapMcpGuardError(error);
+    }
+  },
+});
+
+export const zMcpRoutineLinkProposalInput = z.strictObject({
+  runId: zId,
+  proposalId: zId,
+  stepId: zId.nullable().optional(),
+  coworkerKey: zVyRoutineStepCoworker,
+});
+
+export const mcpRoutineLinkProposal = defineCommand({
+  name: 'kernel.mcp.routine_link_proposal',
+  input: zMcpRoutineLinkProposalInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMINS,
+  mcp: { scope: ENGAGE_SCOPE },
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{ linkId: string; runId: string; proposalId: string; coworkerKey: string }> => {
+    try {
+      const inserted = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine_run_proposal')
+        .values({
+          org_id: ctx.orgId,
+          routine_run_id: input.runId,
+          proposal_id: input.proposalId,
+          step_id: input.stepId ?? null,
+          coworker_key: input.coworkerKey,
+        })
+        .returning(['id', 'routine_run_id', 'proposal_id', 'coworker_key'])
+        .executeTakeFirstOrThrow();
+
+      ctx.audit({
+        run_id: input.runId,
+        proposal_id: input.proposalId,
+        link_id: inserted.id,
+        coworker_key: inserted.coworker_key,
+      });
+      return {
+        linkId: inserted.id,
+        runId: inserted.routine_run_id,
+        proposalId: inserted.proposal_id,
+        coworkerKey: inserted.coworker_key,
+      };
+    } catch (error) {
+      const pg = error as { code?: string; constraint?: string };
+      if (pg.code === '23505' && pg.constraint === 'vy_routine_run_proposal_uq') {
+        throw new DomainError('CONFLICT', 409, 'Đề xuất này đã được liên kết với lượt chạy');
+      }
+      mapMcpGuardError(error);
+    }
+  },
+});
+
+// ---------------------------------------------------------------------------
+// 4. Queries (under caller RLS)
+// ---------------------------------------------------------------------------
+
+export const vyRoutineList = defineQuery({
+  name: 'kernel.vy.routine.list',
+  input: zVyRoutineListInput.default({}),
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineView[]> => {
+    const limit = input.limit ?? 50;
+    let query = ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('created_at', 'desc')
+      .limit(limit);
+    if (input.status) {
+      query = query.where('status', '=', input.status);
+    } else if (!input.includeArchived) {
+      query = query.where('status', '<>', 'archived');
+    }
+    const rows = await query.execute();
+    return rows.map(toRoutineView);
+  },
+});
+
+export const vyRoutineGet = defineQuery({
+  name: 'kernel.vy.routine.get',
+  input: zVyRoutineIdInput,
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineView> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.routineId)
+      .executeTakeFirst();
+    if (!row) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
+    }
+    return toRoutineView(row);
+  },
+});
+
+export const vyRoutineRunsList = defineQuery({
+  name: 'kernel.vy.routine.runs.list',
+  input: zVyRoutineRunsListInput.default({}),
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineRunView[]> => {
+    const limit = input.limit ?? 20;
+    let query = ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run as rr')
+      .leftJoin('ludy_kernel.vy_routine as r', (j) =>
+        j.onRef('r.org_id', '=', 'rr.org_id').onRef('r.id', '=', 'rr.routine_id'),
+      )
+      .selectAll('rr')
+      .select('r.name as routine_name')
+      .where('rr.org_id', '=', ctx.orgId)
+      .orderBy('rr.created_at', 'desc')
+      .limit(limit);
+    if (input.routineId) {
+      query = query.where('rr.routine_id', '=', input.routineId);
+    }
+    const rows = await query.execute();
+    return rows.map((row) => toRoutineRunView(row, row.routine_name));
+  },
+});
+
+export const vyRoutineRunDetail = defineQuery({
+  name: 'kernel.vy.routine.run_detail',
+  input: zVyRoutineRunDetailInput,
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineRunDetailView> => {
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run as rr')
+      .leftJoin('ludy_kernel.vy_routine as r', (j) =>
+        j.onRef('r.org_id', '=', 'rr.org_id').onRef('r.id', '=', 'rr.routine_id'),
+      )
+      .selectAll('rr')
+      .select('r.name as routine_name')
+      .where('rr.org_id', '=', ctx.orgId)
+      .where('rr.id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+    const links = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal')
+      .select(['id', 'routine_run_id', 'proposal_id', 'step_id', 'coworker_key', 'created_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_run_id', '=', run.id)
+      .orderBy('created_at', 'asc')
+      .limit(25)
+      .execute();
+
+    const proposals: VyRoutineRunProposalLink[] = links.map((l) => ({
+      id: l.id,
+      routineRunId: l.routine_run_id,
+      proposalId: l.proposal_id,
+      stepId: l.step_id,
+      coworkerKey: l.coworker_key,
+      createdAt: toIso(l.created_at),
+    }));
+
+    return {
+      run: toRoutineRunView(run, run.routine_name),
+      proposals,
+    };
+  },
+});
+
+export interface VyRoutineDomainReadResult {
+  recordsReadCount: number;
+  counts: Record<string, number | string | boolean | null>;
+  summary: string;
+  privateRead: boolean;
+}
+
+interface EntityFilter {
+  wholeOrg: boolean;
+  allowedEntityIds: readonly string[];
+  targetLegalEntityId: string | null;
+}
+
+async function executeRoutineDomainReadSql(
+  trx: QueryContext['trx'],
+  orgId: string,
+  domainRead: VyRoutineDomainReadKey,
+  entityFilter: EntityFilter,
+  offApps: ReadonlySet<string>,
+): Promise<VyRoutineDomainReadResult> {
+  const targetLe = entityFilter.targetLegalEntityId;
+  const restrictedIds = !entityFilter.wholeOrg ? [...entityFilter.allowedEntityIds] : null;
+  const offList = [...offApps];
+
+  const proposalEntitySql = targetLe
+    ? sql`AND p.legal_entity_id = ${targetLe}::uuid`
+    : restrictedIds
+      ? sql`AND p.legal_entity_id = ANY(${restrictedIds}::uuid[])`
+      : sql``;
+
+  const taskEntitySql = targetLe
+    ? sql`AND t.legal_entity_id = ${targetLe}::uuid`
+    : restrictedIds
+      ? sql`AND t.legal_entity_id = ANY(${restrictedIds}::uuid[])`
+      : sql``;
+
+  // Match member_vy (ludy_projects.task_visible) 1:1 across both AI-on and AI-off paths:
+  // Slice 1 routines always run in org-visible scope (privateRead: false) and never include
+  // tasks linked to private projects (p.visibility <> 'org') in counts or shared review tasks.
+  const taskPrivateProjectSql = sql`AND NOT EXISTS (
+    SELECT 1
+    FROM ludy_projects.project_task pt
+    JOIN ludy_projects.project p
+      ON p.org_id = pt.org_id AND p.id = pt.project_id
+    WHERE pt.org_id = t.org_id
+      AND pt.task_id = t.id
+      AND p.visibility <> 'org'
+  )`;
+
+  const activityEntitySql = targetLe
+    ? sql`AND a.legal_entity_id = ${targetLe}::uuid`
+    : restrictedIds
+      ? sql`AND a.legal_entity_id = ANY(${restrictedIds}::uuid[])`
+      : sql``;
+
+  const fileEntitySql = targetLe
+    ? sql`AND f.upload_entity_id = ${targetLe}::uuid`
+    : restrictedIds
+      ? sql`AND f.upload_entity_id = ANY(${restrictedIds}::uuid[])`
+      : sql``;
+
+  const offFilterSql =
+    offList.length > 0 ? sql`AND NOT (pg_catalog.split_part(p.command, '.', 1) = ANY(${offList}::text[]))` : sql``;
+
+  const countModuleWork = async (moduleKey: string) => {
+    if (offApps.has(moduleKey)) return { pendingProposals: 0, recentActivities: 0 };
+    const { rows } = await sql<{ pending_proposals: string; recent_activities: string }>`
+      SELECT
+        (SELECT count(*)::text FROM ludy_kernel.proposal p
+          WHERE p.org_id = ${orgId}::uuid
+            AND p.status = 'pending'
+            AND pg_catalog.split_part(p.command, '.', 1) = ${moduleKey}
+            ${proposalEntitySql}) AS pending_proposals,
+        (SELECT count(*)::text FROM ludy_kernel.activity a
+          WHERE a.org_id = ${orgId}::uuid
+            AND pg_catalog.split_part(a.record_type, '.', 1) = ${moduleKey}
+            AND a.occurred_at >= pg_catalog.now() - interval '7 days'
+            ${activityEntitySql}) AS recent_activities`.execute(trx);
+    return {
+      pendingProposals: Number(rows[0]?.pending_proposals ?? 0),
+      recentActivities: Number(rows[0]?.recent_activities ?? 0),
+    };
+  };
+
+  switch (domainRead) {
+    case 'today_summary': {
+      const { rows } = await sql<{ pending_proposals: string; open_tasks: string; overdue_tasks: string }>`
+        SELECT
+          (SELECT count(*)::text FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${orgId}::uuid
+              AND p.status = 'pending'
+              ${offFilterSql}
+              ${proposalEntitySql}) AS pending_proposals,
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS open_tasks,
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+              AND t.due IS NOT NULL
+              AND t.due < pg_catalog.now()
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks`.execute(trx);
+      const pendingProposals = Number(rows[0]?.pending_proposals ?? 0);
+      const openTasks = Number(rows[0]?.open_tasks ?? 0);
+      const overdueTasks = Number(rows[0]?.overdue_tasks ?? 0);
+      const total = pendingProposals + openTasks;
+      return {
+        recordsReadCount: total,
+        counts: { pending_proposals: pendingProposals, open_tasks: openTasks, overdue_tasks: overdueTasks },
+        summary: `Tổng hợp hôm nay: ${pendingProposals} đề xuất chờ duyệt, ${openTasks} việc đang mở (${overdueTasks} quá hạn)`,
+        privateRead: false,
+      };
+    }
+    case 'today_weekly': {
+      const { rows } = await sql<{ week_activities: string; week_tasks_done: string }>`
+        SELECT
+          (SELECT count(*)::text FROM ludy_kernel.activity a
+            WHERE a.org_id = ${orgId}::uuid
+              AND a.occurred_at >= pg_catalog.now() - interval '7 days'
+              ${activityEntitySql}) AS week_activities,
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status = 'done'
+              AND t.done_at >= pg_catalog.now() - interval '7 days'
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS week_tasks_done`.execute(trx);
+      const weekActivities = Number(rows[0]?.week_activities ?? 0);
+      const weekTasksDone = Number(rows[0]?.week_tasks_done ?? 0);
+      return {
+        recordsReadCount: weekActivities + weekTasksDone,
+        counts: { week_activities: weekActivities, week_tasks_done: weekTasksDone },
+        summary: `Tổng kết 7 ngày qua: ${weekActivities} hoạt động ghi nhận, ${weekTasksDone} công việc đã hoàn thành`,
+        privateRead: false,
+      };
+    }
+    case 'finance_overview': {
+      const fin = await countModuleWork('finance');
+      const { rows } = await sql<{ failed_files: string }>`
+        SELECT count(*)::text AS failed_files
+          FROM ludy_kernel.file f
+         WHERE f.org_id = ${orgId}::uuid
+           AND f.hold_error IS NOT NULL
+           AND f.created_at >= pg_catalog.now() - interval '7 days'
+           ${fileEntitySql}`.execute(trx);
+      const failedFiles = Number(rows[0]?.failed_files ?? 0);
+      return {
+        recordsReadCount: fin.pendingProposals + failedFiles,
+        counts: {
+          finance_pending_proposals: fin.pendingProposals,
+          finance_week_activities: fin.recentActivities,
+          failed_files: failedFiles,
+        },
+        summary: `Tổng quan tài chính: ${fin.pendingProposals} đề xuất chờ duyệt, ${failedFiles} tệp chứng từ lỗi`,
+        privateRead: false,
+      };
+    }
+    case 'finance_receivables': {
+      const fin = await countModuleWork('finance');
+      return {
+        recordsReadCount: fin.pendingProposals + fin.recentActivities,
+        counts: {
+          finance_receivables_proposals: fin.pendingProposals,
+          finance_receivables_activities: fin.recentActivities,
+        },
+        summary: `Công nợ và chứng từ tài chính: ${fin.pendingProposals} đề xuất chờ duyệt, ${fin.recentActivities} cập nhật trong 7 ngày`,
+        privateRead: false,
+      };
+    }
+    case 'crm_sales_week': {
+      const crm = await countModuleWork('crm');
+      return {
+        recordsReadCount: crm.pendingProposals + crm.recentActivities,
+        counts: { crm_pending_proposals: crm.pendingProposals, crm_week_activities: crm.recentActivities },
+        summary: `Bán hàng (CRM) 7 ngày qua: ${crm.pendingProposals} đề xuất chờ duyệt, ${crm.recentActivities} cập nhật khách hàng`,
+        privateRead: false,
+      };
+    }
+    case 'social_summary': {
+      const social = await countModuleWork('social');
+      return {
+        recordsReadCount: social.pendingProposals + social.recentActivities,
+        counts: { social_pending_proposals: social.pendingProposals, social_week_activities: social.recentActivities },
+        summary: `Mạng xã hội 7 ngày qua: ${social.pendingProposals} đề xuất bài đăng chờ duyệt, ${social.recentActivities} hoạt động`,
+        privateRead: false,
+      };
+    }
+    case 'ads_summary': {
+      const ads = await countModuleWork('ads');
+      return {
+        recordsReadCount: ads.pendingProposals + ads.recentActivities,
+        counts: { ads_pending_proposals: ads.pendingProposals, ads_week_activities: ads.recentActivities },
+        summary: `Quảng cáo 7 ngày qua: ${ads.pendingProposals} đề xuất chiến dịch chờ duyệt, ${ads.recentActivities} hoạt động`,
+        privateRead: false,
+      };
+    }
+    case 'projects_today': {
+      const { rows } = await sql<{ open_tasks: string; overdue_tasks: string }>`
+        SELECT
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS open_tasks,
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+              AND t.due IS NOT NULL
+              AND t.due < pg_catalog.now()
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks`.execute(trx);
+      const openTasks = Number(rows[0]?.open_tasks ?? 0);
+      const overdueTasks = Number(rows[0]?.overdue_tasks ?? 0);
+      return {
+        recordsReadCount: openTasks,
+        counts: { projects_open_tasks: openTasks, projects_overdue_tasks: overdueTasks },
+        summary: `Dự án và công việc: ${openTasks} việc đang mở (${overdueTasks} quá hạn)`,
+        privateRead: false,
+      };
+    }
+    case 'signals_open': {
+      const { rows } = await sql<{ overdue_tasks: string; flagged_proposals: string; failed_files: string }>`
+        SELECT
+          (SELECT count(*)::text FROM ludy_kernel.task t
+            WHERE t.org_id = ${orgId}::uuid
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+              AND t.due IS NOT NULL
+              AND t.due < pg_catalog.now()
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks,
+          (SELECT count(*)::text FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${orgId}::uuid
+              AND p.status = 'pending'
+              AND (
+                (p.policy_flags IS NOT NULL AND pg_catalog.cardinality(p.policy_flags) > 0)
+                OR p.created_at < pg_catalog.now() - interval '24 hours'
+              )
+              ${offFilterSql}
+              ${proposalEntitySql}) AS flagged_proposals,
+          (SELECT count(*)::text FROM ludy_kernel.file f
+            WHERE f.org_id = ${orgId}::uuid
+              AND f.hold_error IS NOT NULL
+              AND f.created_at >= pg_catalog.now() - interval '7 days'
+              ${fileEntitySql}) AS failed_files`.execute(trx);
+      const overdueTasks = Number(rows[0]?.overdue_tasks ?? 0);
+      const flaggedProposals = Number(rows[0]?.flagged_proposals ?? 0);
+      const failedFiles = Number(rows[0]?.failed_files ?? 0);
+      const total = overdueTasks + flaggedProposals + failedFiles;
+      return {
+        recordsReadCount: total,
+        counts: {
+          overdue_tasks: overdueTasks,
+          flagged_proposals: flaggedProposals,
+          failed_files: failedFiles,
+        },
+        summary: `Tín hiệu ưu tiên: ${total} cảnh báo (${overdueTasks} việc quá hạn, ${flaggedProposals} đề xuất cần xử lý sớm, ${failedFiles} tệp lỗi)`,
+        privateRead: false,
+      };
+    }
+  }
+}
+
+export const vyRoutineDomainRead = defineQuery({
+  name: 'kernel.vy.routine.domain_read',
+  input: z.strictObject({
+    domainRead: zVyRoutineDomainReadKey,
+    legalEntityId: zId.nullable().optional(),
+  }),
+  access: EDIT_ROLES,
+  memberVy: { reads: [] },
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineDomainReadResult> => {
+    const scope = await callerEntityScope(ctx);
+    const hasWholeOrg = scope.includes('*');
+    const targetLe = input.legalEntityId ?? null;
+    if (targetLe !== null && !hasWholeOrg && !scope.some((id) => id.toLowerCase() === targetLe.toLowerCase())) {
+      throw new DomainError('FORBIDDEN', 403, 'Phạm vi pháp nhân không cho phép đọc dữ liệu này');
+    }
+    const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+    return executeRoutineDomainReadSql(
+      ctx.trx,
+      ctx.orgId,
+      input.domainRead,
+      { wholeOrg: hasWholeOrg, allowedEntityIds: hasWholeOrg ? [] : scope, targetLegalEntityId: targetLe },
+      offApps,
+    );
+  },
+});
+
+export const vyRoutineDomainReadSystem = defineQuery({
+  name: 'kernel.vy.routine.domain_read_system',
+  input: z.strictObject({
+    ownerUserId: zId,
+    domainRead: zVyRoutineDomainReadKey,
+    legalEntityId: zId.nullable().optional(),
+  }),
+  access: 'system',
+  handler: async (ctx: QueryContext, input): Promise<VyRoutineDomainReadResult> => {
+    requireSystem(ctx);
+    const targetLe = input.legalEntityId ?? null;
+    const eligibility = await assertOwnerEligibleForRoutine(ctx, input.ownerUserId, targetLe);
+    if (!eligibility.eligible) {
+      throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, eligibility.message);
+    }
+    const ownerScope = await resolveMemberEntityScope(ctx, input.ownerUserId);
+    const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+    return executeRoutineDomainReadSql(
+      ctx.trx,
+      ctx.orgId,
+      input.domainRead,
+      {
+        wholeOrg: ownerScope.wholeOrg,
+        allowedEntityIds: [...ownerScope.entityIds],
+        targetLegalEntityId: targetLe,
+      },
+      offApps,
+    );
+  },
+});
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() in commands.ts / queries.ts.
+export const vyRoutineCommands: CommandDef<any, any>[] = [
+  vyRoutineCreate,
+  vyRoutineUpdate,
+  vyRoutineEnable,
+  vyRoutinePause,
+  vyRoutineArchive,
+  vyRoutineRunNow,
+  vyRoutineClaimTick,
+  vyRoutineReclaimStale,
+  vyRoutineRecordStep,
+  vyRoutineFinishRun,
+  vyRoutineHaltSystem,
+  vyRoutineLinkProposalSystem,
+  createTaskFromRoutineRun,
+];
+
+export const vyRoutineMcpWriteCommands = [mcpRoutineStepRecord, mcpRoutineLinkProposal];
+
+// oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() in queries.ts.
+export const vyRoutineQueries: QueryDef<any, any>[] = [
+  vyRoutineList,
+  vyRoutineGet,
+  vyRoutineRunsList,
+  vyRoutineRunDetail,
+  vyRoutineDomainRead,
+  vyRoutineDomainReadSystem,
+];

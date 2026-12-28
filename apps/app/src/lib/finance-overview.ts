@@ -7,6 +7,17 @@ import { toUnits } from './decimal.ts';
 export type OverviewCard = 'cash' | 'profit' | 'receivables' | 'payables';
 export const OVERVIEW_CARDS: readonly OverviewCard[] = ['cash', 'profit', 'receivables', 'payables'];
 
+export const OVERVIEW_TABS = ['overview', 'workingCapital', 'books', 'autopilot'] as const;
+export type OverviewTab = (typeof OVERVIEW_TABS)[number];
+
+export function parseAccountingOverviewSearch(search: Record<string, unknown>): { tab?: OverviewTab } {
+  const raw = search['tab'];
+  if (typeof raw === 'string' && (OVERVIEW_TABS as readonly string[]).includes(raw)) {
+    return { tab: raw as OverviewTab };
+  }
+  return {};
+}
+
 export type Direction = 'up' | 'down' | 'flat';
 export type Tone = 'good' | 'bad' | 'neutral';
 

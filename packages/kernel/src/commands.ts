@@ -39,6 +39,8 @@ import {
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
 import { buildAgentCommands } from './agents.ts';
+import { agentProfileCommands } from './agent-profile.ts';
+import { SINGLE_APPROVAL_COMMANDS } from './single-approval-commands.ts';
 import {
   countActiveOrgStorageBytes,
   quotaWarnCommand,
@@ -56,6 +58,7 @@ import { conversationProposalCommands, requireApprover } from './engage-proposal
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
+import { haltMemberVyRoutines, vyRoutineCommands } from './vy-routines.ts';
 import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
@@ -139,6 +142,7 @@ import {
 } from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
+import { automationFlowCommands } from './automation-flows.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
 
@@ -361,6 +365,11 @@ export const changeMemberRole = defineCommand({
     await keepingChiefAccountant(() =>
       ctx.trx.updateTable('ludy_kernel.tenant_member').set({ role: input.role }).where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute(),
     );
+    if (input.role === 'viewer') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_role_downgraded');
+    } else if ((previousRole === 'owner' || previousRole === 'admin') && input.role === 'member') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_entity_scope_changed', { onlyIneligible: true });
+    }
     // Pending invites the member could no longer issue are revoked in the same transaction, after the membership locks
     // (the order every invite path uses): an admin or owner who becomes a member or viewer loses every invite, an
     // owner who becomes an admin loses their admin invites (only owners grant admin), their scoped invites (only
@@ -1402,10 +1411,8 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'SOURCE_LEGAL_ENTITY',
 ]);
 
-// The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
-// #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
-// item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', 'kernel.coworker.messenger_action_approved', 'finance.vy_ly.draft_acknowledge', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+// The proposals approved one at a time, never in a batch: imported from ./single-approval-commands.ts
+// so bulk approval and agent profile share the exact same list without duplication.
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {
@@ -1698,6 +1705,7 @@ const otherKernelCommands = [
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
+  ...vyRoutineCommands,
   ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,
@@ -1727,6 +1735,7 @@ const otherKernelCommands = [
   ...partnerConnectCommands,
   ...externalConnectorCommands,
   ...externalMcpCommands,
+  ...automationFlowCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,
 ];
@@ -1863,6 +1872,7 @@ export function buildKernelCommands(
       billingCommercial: options.billingCommercial,
     }),
     ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...agentProfileCommands,
     ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,

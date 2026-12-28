@@ -32,6 +32,7 @@ export * from './offboarding.ts';
 export * from './personal-data.ts';
 export * from './subject-key-reseal.ts';
 export * from './agents.ts';
+export * from './agent-profile.ts';
 export * from './channels.ts';
 export * from './conversations.ts';
 export * from './conversation-faq.ts';
@@ -60,10 +61,52 @@ export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export {
+  actorHasEntityAccess,
+  assertAutomationActor,
+  loadAutomationActorContext,
+  type AutomationActorContext,
+} from './automation-flow-actor.ts';
+export {
+  evaluateFlowConditions,
+  interpolateFlowTemplate,
+  type FlowFieldAllowlist,
+  type FlowFieldKind,
+  type FlowFieldSpec,
+  type FlowSnapshotContext,
+  type InterpolateResult,
+} from './automation-flow-dsl.ts';
+export {
+  FLOW_TRIGGER_SPECS,
+  normalizeTriggerEvent,
+  type NormalizedTriggerRef,
+  type TriggerSpec,
+} from './automation-flow-triggers.ts';
+export {
+  FLOW_ACTION_REGISTRY,
+  FLOW_PROPOSAL_PREPARERS,
+  automationFlowCommands,
+  automationFlowQueries,
+  computeFlowDerivedMeta,
+  flowArchive,
+  flowCreate,
+  flowDispatch,
+  flowDryRun,
+  flowEnable,
+  flowGet,
+  flowList,
+  flowPause,
+  flowProposalRequest,
+  flowRunsList,
+  flowUpdate,
+  type FlowActionMeta,
+  type FlowDispatchResult,
+} from './automation-flows.ts';
+export {
   buildCalendarCommands,
   buildCalendarQueries,
   buildCalendarUnifiedRangeQuery,
   busyOf,
+  calendarLeaveBlockAdd,
   insertInternalCalendarEvent,
   workingHoursOf,
   type CalendarCommandsOptions,
@@ -109,7 +152,7 @@ export {
   type McpPartyTimelineItem,
 } from './mcp-party-timeline.ts';
 export { zMcpSeatsInput } from './mcp-seats.ts';
-export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from './mcp-write.ts';
+export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact, mcpRoutineLinkProposal, mcpRoutineStepRecord } from './mcp-write.ts';
 export { MCP_PROPOSAL_NOTICE_SWEEP_MS, sweepMcpProposalNotices } from './mcp-proposal-notice.ts';
 export { MCP_ENGAGE_READS_NOTICE_SWEEP_MS, sweepMcpEngageReadsNotices } from './mcp-engage-reads-notice.ts';
 export {
@@ -166,6 +209,7 @@ export {
   coworkerEntitlementReconcile,
   coworkerEntitlementSet,
   coworkerKillSwitchCheck,
+  coworkerMcpStatus,
   coworkerProvisionNotify,
   coworkerProvisionRecord,
   coworkerThreadArchive,
@@ -193,6 +237,8 @@ export {
   type CoworkerEntitlementStatus,
   type CoworkerEntitlementView,
   type CoworkerExternalGrantMode,
+  type CoworkerMcpStatusScope,
+  type CoworkerMcpStatusView,
   type CoworkerThreadView,
 } from './coworker-chat.ts';
 export {
@@ -252,12 +298,43 @@ export {
   appendVyActivityStep,
   appendVyActivityStepIfAvailable,
   lockVyActivityParent,
+  updateVyActivityStep,
   vyActivityDetail,
   vyActivityList,
   vyActivityQueries,
   type AppendVyActivityStepInput,
+  type UpdateVyActivityStepInput,
   type VyActivityStepRow,
 } from './vy-activity.ts';
+export {
+  createTaskFromRoutineRun,
+  haltMemberVyRoutines,
+  vyRoutineArchive,
+  vyRoutineClaimTick,
+  vyRoutineCommands,
+  vyRoutineCreate,
+  vyRoutineDomainRead,
+  vyRoutineDomainReadSystem,
+  vyRoutineEnable,
+  vyRoutineFinishRun,
+  vyRoutineGet,
+  vyRoutineHaltSystem,
+  vyRoutineLinkProposalSystem,
+  vyRoutineList,
+  vyRoutineMcpWriteCommands,
+  vyRoutinePause,
+  vyRoutineQueries,
+  vyRoutineReclaimStale,
+  vyRoutineRecordStep,
+  vyRoutineRunDetail,
+  vyRoutineRunNow,
+  vyRoutineRunsList,
+  vyRoutineUpdate,
+  zMcpRoutineLinkProposalInput,
+  zMcpRoutineStepRecordInput,
+  type VyRoutineDomainReadResult,
+  type VyRoutineRunRuntimeContext,
+} from './vy-routines.ts';
 export {
   EXTERNAL_CONNECTOR_ID_RE,
   externalConnectorCommands,

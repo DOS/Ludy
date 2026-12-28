@@ -11,6 +11,7 @@ import {
   resetAppRailOrder,
   resetAppRailWidth,
 } from './app-rail-prefs.ts';
+import { clearLastActiveVyThreadIds } from './coworker-chat-cache.ts';
 import { parseOrgPathname } from './org-path.ts';
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY, resetVyDockMinimized } from './vy-floating-dock.ts';
@@ -211,6 +212,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     resetAppRailHidden();
     resetVyDockMinimized();
     resetVyWorkspaceChrome();
+    clearLastActiveVyThreadIds();
     if (hadChanges) notify();
   } else {
     // Also wipe companion shell chrome keys when an explicit storage handle is passed (unit tests).

@@ -542,4 +542,111 @@ suite('coworker chat company-mode vs member-mode grants (#12695)', () => {
       externalGrantMode: 'member',
     });
   });
+
+  it('reports non-secret mcpConnected status on GET /api/orgs/:orgId/coworkers across approve and revoke (#13485)', async () => {
+    const ownerToken = await tokenFor(accounts.owner);
+    const memberAToken = await tokenFor(accounts.memberA);
+
+    const beforeRes = await app.request(`/api/orgs/${orgId}/coworkers`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(beforeRes.status).toBe(200);
+    const beforeJson = (await beforeRes.json()) as Record<string, unknown>;
+    expect(beforeJson).toMatchObject({
+      enabled: true,
+      mcpConnected: false,
+      mcpStatusScope: 'org',
+    });
+
+    // A personal member MCP grant must NOT falsely mark org-level Vy MCP as connected for the owner.
+    const { grantId: memberGrantDbId } = await appRuntime.execute<{ grantId: string }>(
+      'kernel.mcp.grant.approve',
+      {
+        clientId: `member-client-${randomUUID()}`,
+        clientName: 'Personal MCP',
+        clientHost: 'personal.example.com',
+        scopes: ['ludy.read'],
+        oauthGrantId: `member-og-${randomUUID()}`,
+        kind: 'member',
+      },
+      { actor: asUser(accounts.owner.userId), orgId },
+    );
+    const ownerWithMemberGrantOnly = await app.request(`/api/orgs/${orgId}/coworkers`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(ownerWithMemberGrantOnly.status).toBe(200);
+    expect(await ownerWithMemberGrantOnly.json()).toMatchObject({
+      enabled: true,
+      mcpConnected: false,
+      mcpStatusScope: 'org',
+    });
+    await appRuntime.execute(
+      'kernel.mcp.grant.revoke',
+      { grantId: memberGrantDbId },
+      { actor: asUser(accounts.owner.userId), orgId },
+    );
+
+    // Approve an org-scoped MCP grant as owner; response must flip to mcpConnected: true without leaking client/grant ids.
+    const oauthGrantId = `oauth-grant-secret-${randomUUID()}`;
+    const clientId = `client-secret-${randomUUID()}`;
+    const { grantId } = await appRuntime.execute<{ grantId: string }>(
+      'kernel.mcp.grant.approve',
+      {
+        clientId,
+        clientName: 'DOS Claw MCP',
+        clientHost: 'claw.example.com',
+        scopes: ['ludy.read'],
+        oauthGrantId,
+        kind: 'company',
+      },
+      { actor: asUser(accounts.owner.userId), orgId },
+    );
+
+    const connectedOwnerRes = await app.request(`/api/orgs/${orgId}/coworkers`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(connectedOwnerRes.status).toBe(200);
+    const connectedOwnerText = await connectedOwnerRes.text();
+    expect(connectedOwnerText).not.toContain(oauthGrantId);
+    expect(connectedOwnerText).not.toContain(clientId);
+    expect(connectedOwnerText).not.toContain(grantId);
+    expect(JSON.parse(connectedOwnerText)).toMatchObject({
+      enabled: true,
+      mcpConnected: true,
+      mcpStatusScope: 'org',
+    });
+
+    // Non-admin member sees member-scoped status (cannot enumerate company grants owned by admins).
+    const memberRes = await app.request(`/api/orgs/${orgId}/coworkers`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${memberAToken}` },
+    });
+    expect(memberRes.status).toBe(200);
+    expect(await memberRes.json()).toMatchObject({
+      enabled: true,
+      mcpConnected: false,
+      mcpStatusScope: 'member',
+    });
+
+    // Revoking the grant flips owner status back to mcpConnected: false.
+    await appRuntime.execute(
+      'kernel.mcp.grant.revoke',
+      { grantId },
+      { actor: asUser(accounts.owner.userId), orgId },
+    );
+
+    const afterRevokeRes = await app.request(`/api/orgs/${orgId}/coworkers`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(afterRevokeRes.status).toBe(200);
+    expect(await afterRevokeRes.json()).toMatchObject({
+      enabled: true,
+      mcpConnected: false,
+      mcpStatusScope: 'org',
+    });
+  });
 });

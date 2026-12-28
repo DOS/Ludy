@@ -1,9 +1,13 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
 import {
   parseAccountingPartnerDirectory,
+  type AgentProfile,
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
+  type FlowDryRunResult,
+  type FlowRunView,
+  type FlowView,
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
@@ -93,6 +97,9 @@ import type {
   MeetingHubScheduleResult,
   MeetingHubStartInstantResult,
   MeetingResearchSourceOutput,
+  ExpenseCatRuleOut,
+  FinanceCloseAutopilotPrepareResult,
+  FinanceCloseAutopilotPreviewResult,
 } from '@ludy/kernel-contract';
 import { noCredentialBroker } from './credentials.ts';
 import { makePairingCode } from './mcp-endpoint.ts';
@@ -830,6 +837,7 @@ import { explainOrOff, withKillSwitchOff } from './finance-explain-guard.ts';
 import { MonthEndReportCache } from './finance-month-end-cache.ts';
 import { explainOverview, overviewAi } from './finance-overview-ai.ts';
 import { explainMonthClose, monthCloseAi } from './finance-month-close-ai.ts';
+import { closeAutopilotBriefAi, explainCloseAutopilotBrief } from './finance-close-autopilot-ai.ts';
 import { explainMonthEndSummary, monthEndSummaryAi } from './finance-month-end-summary-ai.ts';
 import { explainTaxCalendarBrief, taxCalendarBriefAi } from './finance-tax-calendar-ai.ts';
 import { draftTaxRiskExplanation, taxRiskExplanationDraftAi } from './finance-tax-risk-explanation-draft-ai.ts';
@@ -1815,6 +1823,12 @@ export function createRpcHandler(
   const financeOverviewAi = overviewAi(conversationReader?.overviewSentence ? { overviewSentence: conversationReader.overviewSentence.bind(conversationReader) } : null, suggestionBudget());
   // The finance coworker's note on the month-close checklist: the same reader and model, a budget of its own; told which items are open and no count or date.
   const financeMonthCloseAi = monthCloseAi(conversationReader?.monthCloseNote ? { monthCloseNote: conversationReader.monthCloseNote.bind(conversationReader) } : null, suggestionBudget());
+  const financeCloseAutopilotBriefAi = closeAutopilotBriefAi(
+    conversationReader?.closeAutopilotBrief
+      ? { closeAutopilotBrief: conversationReader.closeAutopilotBrief.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
   const financeMonthEndSummaryAi = monthEndSummaryAi(conversationReader?.monthEndSummary ? { monthEndSummary: conversationReader.monthEndSummary.bind(conversationReader) } : null, suggestionBudget());
   const financeTaxCalendarBriefAi = taxCalendarBriefAi(
     conversationReader?.taxCalendarBrief ? { taxCalendarBrief: conversationReader.taxCalendarBrief.bind(conversationReader) } : null,
@@ -10927,6 +10941,38 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.detail', input, { actor, orgId })),
         ),
       },
+      routines: {
+        list: os.vy.routines.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.list', input ?? {}, { actor, orgId })),
+        ),
+        get: os.vy.routines.get.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.get', input, { actor, orgId })),
+        ),
+        create: os.vy.routines.create.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.create', input, { actor, orgId })),
+        ),
+        update: os.vy.routines.update.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.update', input, { actor, orgId })),
+        ),
+        enable: os.vy.routines.enable.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.enable', input, { actor, orgId })),
+        ),
+        pause: os.vy.routines.pause.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.pause', input, { actor, orgId })),
+        ),
+        archive: os.vy.routines.archive.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.archive', input, { actor, orgId })),
+        ),
+        runNow: os.vy.routines.runNow.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.routine.run_now', input, { actor, orgId })),
+        ),
+        runsList: os.vy.routines.runsList.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.runs.list', input ?? {}, { actor, orgId })),
+        ),
+        runDetail: os.vy.routines.runDetail.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.run_detail', input, { actor, orgId })),
+        ),
+      },
     },
     // The org's legal entities (#1278): owners and admins.
     legalEntities: {
@@ -11840,6 +11886,70 @@ export function createRpcHandler(
       setShared: os.savedViews.setShared.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.saved_view.set_shared', input, { actor, orgId }))),
       remove: os.savedViews.remove.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.saved_view.delete', input, { actor, orgId }))),
     },
+    flows: {
+      list: os.flows.list.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowView[]>('kernel.flow.list', input, { actor, orgId })),
+      ),
+      get: os.flows.get.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowView>('kernel.flow.get', input, { actor, orgId })),
+      ),
+      create: os.flows.create.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.create', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      update: os.flows.update.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.update', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      enable: os.flows.enable.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.enable', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      pause: os.flows.pause.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.pause', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      archive: os.flows.archive.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.archive', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      runsList: os.flows.runsList.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowRunView[]>('kernel.flow.runs.list', input, { actor, orgId })),
+      ),
+      dryRun: os.flows.dryRun.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowDryRunResult>('kernel.flow.dry_run', input, { actor, orgId })),
+      ),
+    },
     search: {
       query: os.search.query.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.query('finance.search', input, { actor, orgId })),
@@ -12293,6 +12403,70 @@ export function createRpcHandler(
               explainMonthClose(financeMonthCloseAi, orgId, actor.userId, checklist, lang ?? 'vi', Date.now, isGlobalPack),
           });
         }),
+      ),
+    },
+    financeCloseAutopilot: {
+      preview: os.financeCloseAutopilot.preview.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<FinanceCloseAutopilotPreviewResult>('finance.close.autopilot_preview', input, { actor, orgId }),
+        ),
+      ),
+      prepare: os.financeCloseAutopilot.prepare.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<FinanceCloseAutopilotPrepareResult>('finance.close.autopilot_prepare', input, { actor, orgId }),
+        ),
+      ),
+      brief: os.financeCloseAutopilot.brief.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { lang, ...previewInput } = input;
+          const preview = await runtime.execute<FinanceCloseAutopilotPreviewResult>(
+            'finance.close.autopilot_preview',
+            previewInput,
+            { actor, orgId },
+          );
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeCloseAutopilotBriefAi);
+          return explainCloseAutopilotBrief(ai, orgId, actor.userId, preview, lang ?? 'vi', Date.now);
+        }),
+      ),
+    },
+    financeExpenseCatRules: {
+      list: os.financeExpenseCatRules.list.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<ExpenseCatRuleOut[]>('finance.expense_cat_rules.list', input, { actor, orgId }),
+        ),
+      ),
+      approve: os.financeExpenseCatRules.approve.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ id: string; status: 'active' }>('finance.expense_cat_rule.approve', input, { actor, orgId }),
+        ),
+      ),
+      reject: os.financeExpenseCatRules.reject.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ id: string; status: 'rejected' }>('finance.expense_cat_rule.reject', input, { actor, orgId }),
+        ),
+      ),
+      setEnabled: os.financeExpenseCatRules.setEnabled.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ id: string; status: 'active' | 'disabled' }>(
+            'finance.expense_cat_rule.set_enabled',
+            input,
+            { actor, orgId },
+          ),
+        ),
+      ),
+      updatePriority: os.financeExpenseCatRules.updatePriority.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ id: string; priority: number }>(
+            'finance.expense_cat_rule.update_priority',
+            input,
+            { actor, orgId },
+          ),
+        ),
+      ),
+      delete: os.financeExpenseCatRules.delete.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute<{ id: string }>('finance.expense_cat_rule.delete', input, { actor, orgId }),
+        ),
       ),
     },
     financePeriodic: {
@@ -17632,6 +17806,19 @@ export function createRpcHandler(
       installTemplate: os.chart.installTemplate.handler(({ context, input }) => keyed(context, 'kernel.agent.template.install', input)),
     },
     agents: {
+      profile: os.agents.profile.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const profile = await runtime.query<AgentProfile>('kernel.agent.profile.get', input, { actor, orgId });
+          return {
+            ...profile,
+            aiOn: aiEnabled,
+            meter: { ...profile.meter, aiOn: aiEnabled },
+          };
+        }),
+      ),
+      upsertPlaybook: os.agents.upsertPlaybook.handler(({ context, input }) =>
+        keyed(context, 'kernel.agent.playbook.upsert', input),
+      ),
       update: os.agents.update.handler(({ context, input }) => keyed(context, 'kernel.agent.update', input)),
       budgets: os.agents.budgets.handler(({ context }) =>
         inOrg(context, async (orgId, actor) => (await runtime.query<{ budgets: z.infer<typeof zAgentBudget>[] }>('kernel.agent.budgets.list', {}, { actor, orgId })).budgets),

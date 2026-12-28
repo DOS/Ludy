@@ -104,8 +104,9 @@ function skip(
 function extractTaxCodesForConflictCheck(text: string): string[] {
   const found = new Set<string>();
   const matchedSpans: Array<{ start: number; end: number }> = [];
-  // Match 13-digit branch MSTs first (hyphen, whitespace, dot, or contiguous) so we never collapse them to 10-digit HQ codes.
-  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?:[\s.-]+([0-9]{3})|([0-9]{3}))(?![0-9])/g)) {
+  // Match 13-digit branch MSTs first (single hyphen/dot with optional spaces, single space, or contiguous)
+  // so we never collapse branch codes to 10-digit HQ MSTs or accept malformed repeated separators like "--".
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?:(?:\s*[-.]\s*|\s)([0-9]{3})|([0-9]{3}))(?![0-9])/g)) {
     const start = m.index ?? 0;
     const end = start + m[0].length;
     const branch = m[2] ?? m[3];
@@ -115,11 +116,20 @@ function extractTaxCodesForConflictCheck(text: string): string[] {
       matchedSpans.push({ start, end });
     }
   }
-  const insideBranch = (idx: number): boolean =>
+  const insideMatched = (idx: number): boolean =>
     matchedSpans.some((s) => idx >= s.start && idx < s.end);
+  // Capture malformed branch separators/suffixes (e.g. "9900000010-12", "9900000010-1234",
+  // "9900000010--001", "9900000010- -001", "9900000010  001") as non-colliding sentinel tokens
+  // so they can never equal a valid normalized HQ or branch MST.
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?:[\s]*[-.][\s.-]*([0-9]+)|[ ]{2,}([0-9]{3}))(?![0-9])/g)) {
+    const start = m.index ?? 0;
+    if (insideMatched(start)) continue;
+    found.add(`malformed:${m[0].replace(/\s+/g, '')}`);
+    matchedSpans.push({ start, end: start + m[0].length });
+  }
   for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?![0-9])/g)) {
     const idx = m.index ?? 0;
-    if (insideBranch(idx)) continue;
+    if (insideMatched(idx)) continue;
     const normalized = normalizeEnterpriseOrBranchMst(m[1]);
     if (normalized) found.add(normalized);
   }
@@ -182,18 +192,32 @@ export function propagateBankMatchMstToDraft(
 
   const prevTaxCode = normalizeEnterpriseOrBranchMst(draft.partnerTaxCode);
   const prevName = normalizeName(draft.partnerName);
+  const headerPartyMatches = draft.partyId === invoice.partyId;
+  const headerTaxMatches = prevTaxCode === nextTaxCode;
+  const headerNameMatches = prevName === nextName;
   const changedFieldSet = new Set<'partyId' | 'partnerTaxCode' | 'partnerName'>();
-  if (draft.partyId !== invoice.partyId) changedFieldSet.add('partyId');
-  if (prevTaxCode !== nextTaxCode) changedFieldSet.add('partnerTaxCode');
-  if (prevName !== nextName) changedFieldSet.add('partnerName');
+  if (!headerPartyMatches) changedFieldSet.add('partyId');
+  if (!headerTaxMatches) changedFieldSet.add('partnerTaxCode');
+  if (!headerNameMatches) changedFieldSet.add('partnerName');
 
-  // Include line-level partner identity changes so an approved draft can never keep its approval
-  // when a line's MST or name is overwritten.
+  // Distinguish empty line metadata inheriting an already-approved matching header
+  // from conflicting (or malformed) line-level identity, which must invalidate prior approval.
+  const headerFullyMatches = headerPartyMatches && headerTaxMatches && headerNameMatches;
   for (const line of draft.lines) {
-    const lineTax = normalizeEnterpriseOrBranchMst(line.partnerTaxCode);
-    const lineName = normalizeName(line.partnerName);
-    if (lineTax !== nextTaxCode) changedFieldSet.add('partnerTaxCode');
-    if (lineName !== nextName) changedFieldSet.add('partnerName');
+    const hasLineTax = typeof line.partnerTaxCode === 'string' && line.partnerTaxCode.trim() !== '';
+    const hasLineName = typeof line.partnerName === 'string' && line.partnerName.trim() !== '';
+    if (hasLineTax) {
+      const lineTax = normalizeEnterpriseOrBranchMst(line.partnerTaxCode);
+      if (lineTax !== nextTaxCode) changedFieldSet.add('partnerTaxCode');
+    } else if (!headerFullyMatches) {
+      changedFieldSet.add('partnerTaxCode');
+    }
+    if (hasLineName) {
+      const lineName = normalizeName(line.partnerName);
+      if (lineName !== nextName) changedFieldSet.add('partnerName');
+    } else if (!headerFullyMatches) {
+      changedFieldSet.add('partnerName');
+    }
   }
 
   const changedFields = [...changedFieldSet];

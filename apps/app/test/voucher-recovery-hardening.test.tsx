@@ -979,10 +979,11 @@ describe('VoucherRecoveryPage tenant hardening, state reset, exposure strip, syn
         </QueryClientProvider>,
       );
 
-      // Verify every button/link with aria-label starts verbatim with its visible text (WCAG 2.5.3)
+      // Verify every text-labelled button/link with aria-label starts verbatim with its visible text (WCAG 2.5.3);
+      // icon-only InfoPopover triggers intentionally carry no visible text and are labelled via aria-label (WCAG 4.1.2).
       const labelledControls = [
         ...html.matchAll(/<(button|a)\b([^>]*aria-label="([^"]+)"[^>]*)>([\s\S]*?)<\/\1>/g),
-      ];
+      ].filter((match) => !match[2]!.includes('data-slot="info-popover-trigger"'));
       expect(labelledControls.length).toBeGreaterThanOrEqual(3);
       for (const match of labelledControls) {
         const ariaLabel = match[3]!.trim();

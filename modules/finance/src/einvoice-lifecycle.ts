@@ -4,6 +4,7 @@
 // `ludy_finance.purchase_document`, and `ludy_finance.purchase_document_void` tables (zero new tables).
 // Blocks PMKT exports when a cancelled or replaced invoice still carries an approved/posted voucher.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
   applyLifecycleUpdate,
   mapVietnameseLifecycleLabel,
@@ -11,10 +12,11 @@ import {
   type LifecycleUpdateResult,
   type RetainedLifecycleRecord,
 } from '@ludy/einvoice';
+import type { MemberRole } from '@ludy/db';
+import { zId } from '@ludy/kernel-contract';
 import { normalizeNumber } from '@ludy/l10n-vn';
-import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
-  EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
   evaluateLifecycleExportGate,
   lifecycleMatchKey,
   mergeLifecycleStatus,
@@ -22,9 +24,13 @@ import {
   type LifecycleExportVoucherInput,
   type LifecycleStatusRecordInput,
 } from './domain/einvoice-lifecycle.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { JOURNAL_EXPORT_LIMIT } from './queries.ts';
 import { latestRevision } from './source-entry.ts';
 
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const LIFECYCLE_PORTAL_ROW_LIMIT = 10_000;
+export const LIFECYCLE_EXPORT_GUARD_QUERY = 'finance.einvoice_lifecycle.assert_export_allowed';
 
 function portalRowToLifecycleStatus(status: string, statusLabel: string | null): EInvoiceLifecycleStatus {
   const normalized = status.trim().toLowerCase();
@@ -85,10 +91,10 @@ export async function loadLifecycleStatusesForEntity(
     .limit(rowLimit + 1);
 
   if (numberFilter && numberFilter.length > 0) {
-    // Normalize invoice numbers identically to @ludy/l10n-vn normalizeNumber() in SQL so arbitrary leading zeros match.
-    query = query.where(
-      sql<boolean>`COALESCE(NULLIF(pg_catalog.ltrim(pg_catalog.btrim(r.number), '0'), ''), '0') = ANY(${numberFilter}::text[])`,
-    );
+    // Normalize invoice numbers identically to @ludy/l10n-vn normalizeNumber() and fx-settlement.ts:306 in SQL:
+    // strip all whitespace, strip leading zeros only when all digits, otherwise uppercase without dropping leading '0'.
+    const normalizedNumberSql = sql<string>`CASE WHEN pg_catalog.regexp_replace(r.number, '[[:space:]]+', '', 'g') ~ '^[0-9]+$' THEN pg_catalog.regexp_replace(pg_catalog.regexp_replace(r.number, '[[:space:]]+', '', 'g'), '^0+(?=[0-9])', '') ELSE pg_catalog.upper(pg_catalog.regexp_replace(r.number, '[[:space:]]+', '', 'g')) END`;
+    query = query.where(sql<boolean>`${normalizedNumberSql} = ANY(${numberFilter}::text[])`);
   }
 
   const rows = await query.execute();
@@ -168,7 +174,7 @@ export async function checkLifecycleExportGate(
     .select('document_id')
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', input.legalEntityId)
-    .where('document_id', 'in', docIds)
+    .where(sql<boolean>`document_id = ANY(${docIds}::uuid[])`)
     .execute();
   const voidedIds = new Set(voidedRows.map((r) => r.document_id.toLowerCase()));
 
@@ -183,7 +189,7 @@ export async function checkLifecycleExportGate(
     .select('e.source_id')
     .where('e.org_id', '=', ctx.orgId)
     .where('e.legal_entity_id', '=', input.legalEntityId)
-    .where('e.source_id', 'in', docIds)
+    .where(sql<boolean>`e.source_id = ANY(${docIds}::uuid[])`)
     .where('e.reverses_entry_id', 'is', null)
     .where(latestRevision('e'))
     .where('e.source_type', '=', 'finance.purchase_document')
@@ -216,7 +222,7 @@ export async function assertLifecycleExportAllowed(
   const result = await checkLifecycleExportGate(ctx, input);
   if (result.blocked) {
     throw new DomainError(
-      EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
+      'EINVOICE_LIFECYCLE_EXPORT_BLOCKED',
       409,
       `Có ${result.blockingFindings.length} hóa đơn đã hủy/thay thế vẫn đang ghi sổ; hãy đảo chứng từ trước khi xuất PMKT`,
       {
@@ -251,3 +257,65 @@ export function mergeLifecycleSnapshotBatch(
   }
   return { records, results };
 }
+
+// Read-only kernel query invoked by HTTP PMKT/MISA/custom export routes before generating workbooks.
+// Loads canonical document metadata server-side under org + legalEntity scope so callers cannot spoof invoice keys.
+export const einvoiceLifecycleExportCheckQuery = defineQuery({
+  name: LIFECYCLE_EXPORT_GUARD_QUERY,
+  input: z.object({
+    legalEntityId: zId.optional(),
+    direction: z.enum(['purchase', 'sale']),
+    documentIds: z.array(zId).max(JOURNAL_EXPORT_LIMIT),
+  }),
+  access: ALL,
+  handler: async (ctx, input): Promise<LifecycleExportGateResult> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const uniqueDocIds = [...new Set(input.documentIds)];
+    if (uniqueDocIds.length === 0) {
+      return {
+        blocked: false,
+        checkedVoucherCount: 0,
+        blockingFindings: [],
+        blockedTotalAmount: '0',
+      };
+    }
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_finance.purchase_document as d')
+      .innerJoin('ludy_kernel.party as p', (join) =>
+        join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+      )
+      .select([
+        'd.id',
+        'd.invoice_series',
+        'd.invoice_number',
+        'd.total',
+        'p.tax_code as party_tax_code',
+      ])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.legal_entity_id', '=', legalEntityId)
+      .where('d.direction', '=', input.direction)
+      .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
+      .execute();
+
+    // Match portal-list.ts:586 for sale documents: leave sellerTaxCode null so a branch's
+    // 13-digit MST cancelled invoice still matches when uniquely identified by (entity, series, number).
+    const vouchers: LifecycleExportVoucherInput[] = rows.map((r) => ({
+      documentId: r.id,
+      voucherNo: r.invoice_number,
+      legalEntityId,
+      direction: input.direction,
+      sellerTaxCode: input.direction === 'purchase' ? r.party_tax_code : null,
+      invoiceSeries: r.invoice_series,
+      invoiceNumber: r.invoice_number,
+      amount: r.total,
+      approvedOrPosted: true,
+    }));
+
+    return assertLifecycleExportAllowed(ctx, {
+      legalEntityId,
+      direction: input.direction,
+      vouchers,
+    });
+  },
+});

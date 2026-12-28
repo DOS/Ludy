@@ -73,11 +73,22 @@ import {
   DEFAULT_CIT_EXPOSURE_RATE,
   SUPPLIER_RISK_FINDINGS_CAP,
   SUPPLIER_RISK_SCAN_DOC_LIMIT,
+  collectUnverifiedSupplierMstWarnings,
   normalizeSellerKey,
   scanSupplierRisk,
   type SupplierRiskDocumentInput,
   type SupplierRiskScanResult,
 } from './domain/supplier-risk.ts';
+import {
+  DEFAULT_SUPPLIER_MST_HIT_TTL_MS,
+  SupplierMstStatusCache,
+  isRiskySupplierMstStatus,
+  lookupSupplierMstStatus,
+  validateSupplierMst,
+  type SupplierMstLookupDeps,
+  type SupplierMstStatusRecord,
+} from './domain/supplier-mst-status.ts';
+import { classifyMstOperatingStatus } from '@ludy/kernel-contract';
 import {
   attachTaxRiskExplanations,
   parseTaxRiskEvidenceSnapshot,
@@ -1584,15 +1595,24 @@ async function resolveSupplierRiskCitRate(
   }
 }
 
+export interface SupplierRiskScanDeps {
+  readonly mstStatusCache?: SupplierMstStatusCache | undefined;
+  readonly fetchMstStatus?: SupplierMstLookupDeps['fetchStatus'];
+}
+
 // Wave 7A-1A (#10814): bounded, tenant-scoped (org_id + legal_entity_id under caller RLS)
 // Supplier Risk & 5M Split-Invoice Scanner. Zero N+1 loops: 1 bounded document query + batched
 // SQL-aggregated enrichment queries over scanned docIds and normalized seller tax codes.
+// Wave 32-1 (#13399): resolves supplier MST operating status via entity-scoped SupplierMstStatusCache
+// and lookupSupplierMstStatus (zero-egress safe when unconfigured), preserving expired risky statuses
+// and emitting SUPPLIER_MST_STATUS_UNVERIFIED / missing_source warnings rather than fabricating 'active'.
 async function readSupplierRiskScan(
   ctx: QueryContext,
   entity: string,
   b: MonthBounds,
   today: string,
   limit?: number,
+  deps?: SupplierRiskScanDeps,
 ): Promise<SupplierRiskScanResult> {
   // Use actual current date for overdue evaluation so mid-month checks never flag future due dates as overdue.
   const asOfDate = today;
@@ -1933,17 +1953,16 @@ async function readSupplierRiskScan(
           AND dri.matched_document_id = ANY(${docIds}::uuid[])
           AND COALESCE(pg_catalog.array_length(dri.received_file_ids, 1), 0) > 0`.execute(ctx.trx),
       taxCodes.length > 0
-        ? sql<{ tax_code: string; found: boolean; status_text: string | null }>`
-            SELECT DISTINCT ON (t.tax_code)
+        ? sql<{ tax_code: string; found: boolean; status_text: string | null; is_fresh: boolean }>`
+            SELECT
               t.tax_code,
               t.found,
-              t.status_text
+              t.status_text,
+              (t.expires_at > pg_catalog.now()) AS is_fresh
             FROM ludy_kernel.tax_lookup_cache t
             WHERE t.org_id = ${ctx.orgId}::uuid
-              AND t.tax_code = ANY(${taxCodes}::text[])
-              AND t.expires_at > pg_catalog.now()
-            ORDER BY t.tax_code, t.updated_at DESC`.execute(ctx.trx)
-        : Promise.resolve({ rows: [] as { tax_code: string; found: boolean; status_text: string | null }[] }),
+              AND t.tax_code = ANY(${taxCodes}::text[])`.execute(ctx.trx)
+        : Promise.resolve({ rows: [] as { tax_code: string; found: boolean; status_text: string | null; is_fresh: boolean }[] }),
     ]);
 
   const paidByCheck = new Set<string>();
@@ -1980,11 +1999,72 @@ async function readSupplierRiskScan(
   const stockMoveDocs = new Set<string>(stockMoveRes.rows.map((r) => r.document_id));
   const supportFileDocs = new Set<string>(supportFilesRes.rows.map((r) => r.document_id));
 
-  const mstCacheByCode = new Map<string, { found: boolean; statusText: string | null }>();
+  const mstScope = { orgId: ctx.orgId, legalEntityId: entity };
+  let cacheClockMs = Date.now();
+  const mstCache = deps?.mstStatusCache ?? new SupplierMstStatusCache({ now: () => cacheClockMs });
+  const seededExpiredRisky = new Map<string, SupplierMstStatusRecord>();
+
   for (const r of taxCacheRes.rows) {
-    const normalized = normalizeSellerKey(r.tax_code, null)?.normalizedTaxCode ?? r.tax_code.trim();
-    mstCacheByCode.set(normalized, { found: r.found, statusText: r.status_text });
-    mstCacheByCode.set(r.tax_code.trim(), { found: r.found, statusText: r.status_text });
+    const validated = validateSupplierMst(r.tax_code);
+    if (!validated.valid) continue;
+    const status = r.found ? classifyMstOperatingStatus(r.status_text) : 'not_found';
+    if (r.is_fresh) {
+      if (status !== 'unknown') {
+        mstCache.set(mstScope, {
+          canonicalMst: validated.canonicalMst,
+          status,
+          statusText: r.found ? r.status_text : null,
+          source: 'tax_lookup_cache',
+        });
+      }
+    } else if (isRiskySupplierMstStatus(status)) {
+      if (deps?.mstStatusCache) {
+        // Keep caller-supplied cache clean while still preserving expired risky DB snapshots on outage.
+        seededExpiredRisky.set(validated.canonicalMst, {
+          orgId: ctx.orgId,
+          legalEntityId: entity,
+          canonicalMst: validated.canonicalMst,
+          status,
+          statusText: r.found ? r.status_text : null,
+          source: 'tax_lookup_cache',
+          verified: true,
+          fetchedAtMs: cacheClockMs - 2 * DEFAULT_SUPPLIER_MST_HIT_TTL_MS,
+          expiresAtMs: cacheClockMs - 1,
+          stale: true,
+          preservedRiskyStatus: true,
+          warningCode: 'SUPPLIER_MST_STATUS_UNVERIFIED',
+        });
+      } else {
+        const savedClock = cacheClockMs;
+        cacheClockMs = savedClock - 2 * DEFAULT_SUPPLIER_MST_HIT_TTL_MS;
+        mstCache.set(mstScope, {
+          canonicalMst: validated.canonicalMst,
+          status,
+          statusText: r.found ? r.status_text : null,
+          source: 'tax_lookup_cache',
+        });
+        cacheClockMs = savedClock;
+      }
+    }
+  }
+
+  const distinctDocTaxCodes = [...new Set(docs.map((d) => d.tax_code?.trim() ?? '').filter((c) => c.length > 0))];
+  const mstOutcomeByCode = new Map<string, SupplierMstStatusRecord | null>();
+  for (const rawCode of distinctDocTaxCodes) {
+    const outcome = await lookupSupplierMstStatus(mstScope, rawCode, {
+      cache: mstCache,
+      fetchStatus: deps?.fetchMstStatus ?? null,
+    });
+    if (!outcome.ok) {
+      mstOutcomeByCode.set(rawCode, null);
+      continue;
+    }
+    if (outcome.record.status === 'missing_source') {
+      const preserved = seededExpiredRisky.get(outcome.record.canonicalMst);
+      mstOutcomeByCode.set(rawCode, preserved ?? outcome.record);
+      continue;
+    }
+    mstOutcomeByCode.set(rawCode, outcome.record);
   }
 
   const inputs: SupplierRiskDocumentInput[] = docs.map((d) => {
@@ -2000,8 +2080,17 @@ async function readSupplierRiskScan(
     const hasFiles = supportFileDocs.has(d.id);
 
     const rawCode = d.tax_code?.trim() ?? '';
-    const normCode = rawCode ? (normalizeSellerKey(rawCode, null)?.normalizedTaxCode ?? rawCode) : '';
-    const cachedMst = normCode ? (mstCacheByCode.get(normCode) ?? mstCacheByCode.get(rawCode)) : undefined;
+    const resolvedMst = rawCode ? mstOutcomeByCode.get(rawCode) : undefined;
+    const isNotFound = resolvedMst?.status === 'not_found';
+    const isMissingSource =
+      rawCode === '' ||
+      resolvedMst === undefined ||
+      resolvedMst === null ||
+      resolvedMst.status === 'missing_source';
+    const operatingStatus =
+      resolvedMst && resolvedMst.status !== 'not_found' && resolvedMst.status !== 'missing_source'
+        ? resolvedMst.status
+        : null;
 
     return {
       id: d.id,
@@ -2018,12 +2107,14 @@ async function readSupplierRiskScan(
       isServiceOrExpense: !hasStockMove && (flags?.hasExpense ?? false) && !(flags?.hasInventoryOrAsset ?? false),
       hasSupportingEvidence: hasPo || hasFiles,
       hasContractOrPoRef: hasPo,
-      sellerMstStatusText: cachedMst?.statusText ?? null,
-      sellerMstNotFound: cachedMst !== undefined && cachedMst.found === false,
+      sellerMstStatus: operatingStatus,
+      sellerMstStatusText: resolvedMst?.statusText ?? null,
+      sellerMstNotFound: isNotFound,
+      sellerMstMissingSource: isMissingSource || resolvedMst?.warningCode === 'SUPPLIER_MST_STATUS_UNVERIFIED',
     };
   });
 
-  return scanSupplierRisk(inputs, {
+  const scan = scanSupplierRisk(inputs, {
     asOfDate,
     periodFrom: b.from,
     periodTo: b.last,
@@ -2031,16 +2122,23 @@ async function readSupplierRiskScan(
     ...(limit !== undefined ? { limit } : {}),
     sourceTruncated,
   });
+  const inPeriodInputs = inputs.filter((d) => d.invoiceDate >= b.from && d.invoiceDate <= b.last);
+  const unverifiedMstWarnings = collectUnverifiedSupplierMstWarnings(inPeriodInputs);
+  return {
+    ...scan,
+    ...(unverifiedMstWarnings.length > 0 ? { unverifiedMstWarnings } : {}),
+  };
 }
 
 export async function financeSupplierRiskScan(
   ctx: QueryContext,
   input: SupplierRiskScanInput,
+  deps?: SupplierRiskScanDeps,
 ): Promise<SupplierRiskScanResult> {
   const entity = await resolveLegalEntity(ctx, input.legalEntityId);
   const b = monthBounds(input.month);
   const today = await databaseToday(ctx.trx);
-  return readSupplierRiskScan(ctx, entity, b, today, input.limit);
+  return readSupplierRiskScan(ctx, entity, b, today, input.limit, deps);
 }
 
 export async function evaluateFinanceTaxRiskAuditPeriodRaw(

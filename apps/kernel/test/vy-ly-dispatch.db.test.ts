@@ -15,6 +15,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { orchestrateVyToLyDispatch } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -755,5 +756,352 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'AR_INVOICE_LIMIT_EXCEEDED', status: 422 });
+  });
+
+  it('validates full explicit-request payload equality in dispatch_lookup and orchestrateVyToLyDispatch (#13498)', async () => {
+    const owner = await person('lookup-eq-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `LookupEqOrg ${randomUUID().slice(0, 6)}`);
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const branchEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Branch LookupEq', 'branch', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+    );
+    await setLyEntitlement(orgId, 'active', true);
+
+    const customerId = await seedOverdueCustomer(orgId, entityId, 'KH Lookup Eq', '1800000', '2026-08-01');
+    const arKey = 'lookup-eq-ar-key-01';
+    const baseArReq = {
+      kind: 'ar_reminder_drafts' as const,
+      legalEntityId: entityId,
+      stage: 'overdue' as const,
+      asOfDate: '2026-10-31',
+      maxCustomers: 10,
+      idempotencyKey: arKey,
+      taintedAiInput: true,
+    };
+
+    const created = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      baseArReq,
+      { actor: asUser(owner), orgId, idempotencyKey: arKey },
+    );
+    expect(created.status).toBe('prepared');
+    expect(created.createdProposalIds).toHaveLength(1);
+
+    // Exact match returns stored result.
+    const exactMatch = await rt.query<VyLyDispatchResult | null>(
+      VY_LY_DISPATCH_LOOKUP_QUERY,
+      { idempotencyKey: arKey, legalEntityId: entityId, expectedRequest: baseArReq },
+      { actor: asUser(owner), orgId },
+    );
+    expect(exactMatch).toMatchObject({
+      kind: 'ar_reminder_drafts',
+      idempotencyKey: arKey,
+      createdProposalIds: created.createdProposalIds,
+    });
+
+    // Omitted defaults matching defaulted stored request also match.
+    const defaultedMatch = await rt.query<VyLyDispatchResult | null>(
+      VY_LY_DISPATCH_LOOKUP_QUERY,
+      {
+        idempotencyKey: arKey,
+        legalEntityId: entityId,
+        expectedRequest: {
+          kind: 'ar_reminder_drafts',
+          legalEntityId: entityId,
+          asOfDate: '2026-10-31',
+          idempotencyKey: arKey,
+          taintedAiInput: true,
+        },
+      },
+      { actor: asUser(owner), orgId },
+    );
+    expect(defaultedMatch?.createdProposalIds).toEqual(created.createdProposalIds);
+
+    // Same kind with mismatched stage, maxCustomers, asOfDate, candidates, taintedAiInput, or legalEntityId returns null.
+    const mismatches = [
+      { ...baseArReq, stage: 'due' as const },
+      { ...baseArReq, maxCustomers: 5 },
+      { ...baseArReq, asOfDate: '2026-10-30' },
+      { ...baseArReq, candidates: [{ partyId: customerId, expectedTotal: '1800000' }] },
+      { ...baseArReq, taintedAiInput: false },
+      { ...baseArReq, idempotencyKey: 'lookup-eq-other-key' },
+      { ...baseArReq, legalEntityId: branchEntityId },
+    ];
+    for (const expectedRequest of mismatches) {
+      const got = await rt.query<VyLyDispatchResult | null>(
+        VY_LY_DISPATCH_LOOKUP_QUERY,
+        { idempotencyKey: arKey, legalEntityId: entityId, expectedRequest },
+        { actor: asUser(owner), orgId },
+      );
+      expect(got).toBeNull();
+    }
+
+    // End-to-end orchestrateVyToLyDispatch rejects same-kind mismatched explicit retry with IDEMPOTENCY_MISMATCH.
+    const port = {
+      query: <O = unknown>(name: string, input: unknown) =>
+        rt.query<O>(name, input, { actor: asUser(owner), orgId }),
+      execute: <O = unknown>(name: string, input: unknown, idempotencyKey?: string) =>
+        rt.execute<O>(name, input, {
+          actor: asUser(owner),
+          orgId,
+          idempotencyKey: idempotencyKey ?? randomUUID(),
+        }),
+    };
+    await expect(
+      orchestrateVyToLyDispatch(
+        { runtime: port, config: null },
+        {
+          taskText: 'Nhac no den han',
+          idempotencyKey: arKey,
+          legalEntityId: entityId,
+          todayIso: '2026-10-31',
+          defaultMonth: '2026-10',
+          explicitRequest: {
+            kind: 'ar_reminder_drafts',
+            legalEntityId: entityId,
+            stage: 'due',
+            asOfDate: '2026-10-31',
+            maxCustomers: 10,
+            idempotencyKey: arKey,
+            taintedAiInput: true,
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH', status: 422 });
+
+    // Matching explicit retry replays the stored result without creating a duplicate proposal.
+    const replay = await orchestrateVyToLyDispatch(
+      { runtime: port, config: null },
+      {
+        taskText: 'Nhac no qua han',
+        idempotencyKey: arKey,
+        legalEntityId: entityId,
+        todayIso: '2026-10-31',
+        defaultMonth: '2026-10',
+        explicitRequest: baseArReq,
+      },
+    );
+    expect(replay.dispatched).toBe(true);
+    if (replay.dispatched) {
+      expect(replay.result.createdProposalIds).toEqual(created.createdProposalIds);
+    }
+
+    // Month-end close dispatch_lookup also rejects mismatched month with same kind.
+    const closeKey = 'lookup-eq-close-k01';
+    const closeCreated = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'month_end_close_pack',
+        month: '2026-09',
+        legalEntityId: entityId,
+        idempotencyKey: closeKey,
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: closeKey },
+    );
+    expect(closeCreated.kind).toBe('month_end_close_pack');
+    expect(
+      await rt.query<VyLyDispatchResult | null>(
+        VY_LY_DISPATCH_LOOKUP_QUERY,
+        {
+          idempotencyKey: closeKey,
+          legalEntityId: entityId,
+          expectedRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-09',
+            legalEntityId: entityId,
+            idempotencyKey: closeKey,
+          },
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).toMatchObject({ kind: 'month_end_close_pack', idempotencyKey: closeKey });
+    expect(
+      await rt.query<VyLyDispatchResult | null>(
+        VY_LY_DISPATCH_LOOKUP_QUERY,
+        {
+          idempotencyKey: closeKey,
+          legalEntityId: entityId,
+          expectedRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-10',
+            legalEntityId: entityId,
+            idempotencyKey: closeKey,
+          },
+        },
+        { actor: asUser(owner), orgId },
+      ),
+    ).toBeNull();
+  });
+
+  it('auto-select skips paused (including merged duplicates) and non-matching stage customers before top-N cap (#13498)', async () => {
+    const owner = await person('autoselect-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `AutoSelOrg ${randomUUID().slice(0, 6)}`);
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    await setLyEntitlement(orgId, 'active', true);
+
+    const pausedKeptIds: string[] = [];
+    const dueIds: string[] = [];
+    const eligiblePartyId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      // 30 high-balance overdue customers that are paused (10 via a merged duplicate row).
+      for (let i = 0; i < 30; i++) {
+        const partyId = randomUUID();
+        const docId = randomUUID();
+        const entryId = randomUUID();
+        const amount = String(10_000_000 - i * 10_000);
+        pausedKeptIds.push(partyId);
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+           VALUES ($1, $2, 'organization', $3, $4)`,
+          [orgId, partyId, `KH Paused ${i}`, `paused-${i}@example.test`],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'C26TP', $4, '2026-08-01', 'VND', $5::numeric, 0, $5::numeric, 'sale', $6)`,
+          [orgId, docId, partyId, `P-${i}`, amount, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-08-01', 'AR paused seed', 'finance.purchase_document', $3, $4)`,
+          [orgId, entryId, docId, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', $3::numeric, 0, $4, $5),
+                  ($1, $2, 2, '511', 0, $3::numeric, NULL, $5)`,
+          [orgId, entryId, amount, partyId, entityId],
+        );
+        if (i < 10) {
+          const dupId = randomUUID();
+          await c.query(
+            `INSERT INTO ludy_kernel.party (org_id, id, kind, name, duplicate_of)
+             VALUES ($1, $2, 'organization', $3, $4)`,
+            [orgId, dupId, `KH Paused Dup ${i}`, partyId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.customer_collection (org_id, party_id, paused_until)
+             VALUES ($1, $2, '2026-12-31')`,
+            [orgId, dupId],
+          );
+        } else {
+          await c.query(
+            `INSERT INTO ludy_finance.customer_collection (org_id, party_id, paused_until)
+             VALUES ($1, $2, '2026-12-31')`,
+            [orgId, partyId],
+          );
+        }
+      }
+
+      // 55 unpaused customers with larger balances than the eligible overdue customer, all in stage 'due' (not 'overdue').
+      for (let i = 0; i < 55; i++) {
+        const partyId = randomUUID();
+        const docId = randomUUID();
+        const entryId = randomUUID();
+        const amount = String(5_000_000 - i * 10_000);
+        dueIds.push(partyId);
+        await c.query(
+          `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+           VALUES ($1, $2, 'organization', $3, $4)`,
+          [orgId, partyId, `KH Due ${i}`, `due-${i}@example.test`],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+           VALUES ($1, $2, $3, 'C26TD', $4, '2026-10-01', 'VND', $5::numeric, 0, $5::numeric, 'sale', $6)`,
+          [orgId, docId, partyId, `D-${i}`, amount, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, '2026-10-01', 'AR due seed', 'finance.purchase_document', $3, $4)`,
+          [orgId, entryId, docId, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+           VALUES ($1, $2, 1, '131', $3::numeric, 0, $4, $5),
+                  ($1, $2, 2, '511', 0, $3::numeric, NULL, $5)`,
+          [orgId, entryId, amount, partyId, entityId],
+        );
+      }
+
+      // Rank #86 overall (and #56 among unpaused customers): eligible overdue customer with smallest balance.
+      const docId = randomUUID();
+      const entryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'KH Eligible Beyond 50', 'eligible@example.test')`,
+        [orgId, eligiblePartyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, legal_entity_id)
+         VALUES ($1, $2, $3, 'C26TO', 'ELIG-1', '2026-08-01', 'VND', 500000::numeric, 0, 500000::numeric, 'sale', $4)`,
+        [orgId, docId, eligiblePartyId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-01', 'AR eligible seed', 'finance.purchase_document', $3, $4)`,
+        [orgId, entryId, docId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 500000::numeric, 0, $3, $4),
+                ($1, $2, 2, '511', 0, 500000::numeric, NULL, $4)`,
+        [orgId, entryId, eligiblePartyId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const autoRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'ar_reminder_drafts',
+        legalEntityId: entityId,
+        stage: 'overdue',
+        asOfDate: '2026-10-31',
+        maxCustomers: 5,
+        idempotencyKey: 'ar-autoselect-page2-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(autoRes.status).toBe('prepared');
+    expect(autoRes.itemCount).toBe(1);
+    expect(autoRes.totalAmount).toBe('500000');
+    expect(autoRes.createdProposalIds).toHaveLength(1);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: autoRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft?.draftType).toBe('ar_reminder_drafts');
+    if (detail.vyLyDraft?.draftType === 'ar_reminder_drafts') {
+      expect(detail.vyLyDraft.items.map((i) => i.partyId)).toEqual([eligiblePartyId]);
+      for (const id of [...pausedKeptIds, ...dueIds]) {
+        expect(detail.vyLyDraft.items.map((i) => i.partyId)).not.toContain(id);
+      }
+    }
   });
 });

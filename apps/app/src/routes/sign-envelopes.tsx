@@ -4288,7 +4288,7 @@ export function SignEnvelopesPage() {
       <PageHeader
         breadcrumb={t('title')}
         title={greetingTitle}
-        subtitle={dashboardSummary}
+        inlineSubtitle={dashboardSummary}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Button

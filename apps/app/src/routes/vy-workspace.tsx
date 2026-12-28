@@ -35,6 +35,7 @@ import {
   updateThread,
   type CoworkerThreadView,
 } from '../lib/coworker-chat.ts';
+import { readLastActiveVyThreadId, writeLastActiveVyThreadId } from '../lib/coworker-chat-cache.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import { OPEN_TASK_STATUSES, aiConnectionsVisible } from '../lib/agents.ts';
@@ -254,24 +255,42 @@ export function VyWorkspacePage() {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
 
-  const readCachedThreads = (targetOrgId: string): readonly CoworkerThreadView[] => {
-    if (!targetOrgId) return EMPTY_THREADS_SNAPSHOT.threads;
+  const readCachedThreadsOrUndefined = (targetOrgId: string): readonly CoworkerThreadView[] | undefined => {
+    if (!targetOrgId) return undefined;
     const cached = activeQueryClient.getQueryData<{ threads?: readonly CoworkerThreadView[] }>([
       'coworker-chat',
       'threads',
       targetOrgId,
       'gm',
     ]);
-    return cached?.threads ?? EMPTY_THREADS_SNAPSHOT.threads;
+    return Array.isArray(cached?.threads) ? cached.threads : undefined;
+  };
+
+  const canSeedCachedVyThreads = !permissionsLoaded || canUseVy;
+
+  const readInitialActiveThreadId = (targetOrgId: string): string | null => {
+    if (!targetOrgId || !canSeedCachedVyThreads) return null;
+    const cachedThreads = readCachedThreadsOrUndefined(targetOrgId);
+    const remembered = readLastActiveVyThreadId(targetOrgId);
+    if (remembered) {
+      if (
+        cachedThreads === undefined ||
+        cachedThreads.length >= 20 ||
+        cachedThreads.some((th) => th.id === remembered)
+      ) {
+        return remembered;
+      }
+    }
+    return cachedThreads?.[0]?.id ?? null;
   };
 
   // Controlled Vy thread bridge between VyLeftSidebar and CoworkerChatPanel.
-  // Hydrate initial activeThreadId & threads from the IndexedDB-backed query cache on Frame 1 (#13280).
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readCachedThreads(orgId)[0]?.id ?? null);
+  // Hydrate initial activeThreadId & threads from the scoped cache on Frame 1 (#13280, #13507).
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readInitialActiveThreadId(orgId));
   const [draftNewThread, setDraftNewThread] = useState(false);
   const [newThreadNonce, setNewThreadNonce] = useState(0);
   const [threadsSnapshot, setThreadsSnapshot] = useState<CoworkerChatThreadsSnapshot>(() => {
-    const cachedThreads = readCachedThreads(orgId);
+    const cachedThreads = canSeedCachedVyThreads ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads) : EMPTY_THREADS_SNAPSHOT.threads;
     if (cachedThreads.length === 0) return EMPTY_THREADS_SNAPSHOT;
     return {
       threads: cachedThreads,
@@ -298,11 +317,11 @@ export function VyWorkspacePage() {
   const [prevSlug, setPrevSlug] = useState(slug);
   if (slug !== prevSlug) {
     setPrevSlug(slug);
-    const nextCachedThreads = readCachedThreads(orgId);
+    const nextCachedThreads = canSeedCachedVyThreads ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads) : EMPTY_THREADS_SNAPSHOT.threads;
     setFilter('all');
     setSelectedActivity(null);
     setBriefPinnedOpen(!briefCollapsed);
-    setActiveThreadId(nextCachedThreads[0]?.id ?? null);
+    setActiveThreadId(readInitialActiveThreadId(orgId));
     setDraftNewThread(false);
     setNewThreadNonce(0);
     setThreadsSnapshot(
@@ -312,6 +331,29 @@ export function VyWorkspacePage() {
     );
     setMobileSidebarOpen(false);
     setMobileRailOpen(false);
+  }
+
+  // Hydrate remembered activeThreadId & cached threads on cold mount as soon as me.get resolves orgId,
+  // and reset tenant-specific sidebar thread state unconditionally whenever orgId changes (#13507).
+  const [prevHydratedOrgId, setPrevHydratedOrgId] = useState(orgId);
+  if (orgId !== prevHydratedOrgId) {
+    setPrevHydratedOrgId(orgId);
+    if (!orgId) {
+      setActiveThreadId(null);
+      setDraftNewThread(false);
+      setThreadsSnapshot(EMPTY_THREADS_SNAPSHOT);
+    } else {
+      const nextCachedThreads = canSeedCachedVyThreads
+        ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads)
+        : EMPTY_THREADS_SNAPSHOT.threads;
+      setDraftNewThread(false);
+      setActiveThreadId(canSeedCachedVyThreads ? readInitialActiveThreadId(orgId) : null);
+      setThreadsSnapshot(
+        nextCachedThreads.length > 0
+          ? { threads: nextCachedThreads, isLoading: false, isError: false, error: null, canCreate: false }
+          : EMPTY_THREADS_SNAPSHOT,
+      );
+    }
   }
 
   const layoutState = resolveVyWorkspaceLayout({
@@ -375,19 +417,21 @@ export function VyWorkspacePage() {
 
   const handleSelectThread = useCallback(
     (threadId: string | null) => {
+      if (orgId) writeLastActiveVyThreadId(orgId, threadId);
       setDraftNewThread(false);
       setActiveThreadId(threadId);
     },
-    [],
+    [orgId],
   );
 
   const handleSidebarSelectThread = useCallback(
     (threadId: string) => {
       handleChatActivity();
+      if (orgId) writeLastActiveVyThreadId(orgId, threadId);
       setDraftNewThread(false);
       setActiveThreadId(threadId);
     },
-    [handleChatActivity],
+    [handleChatActivity, orgId],
   );
 
   const handleNewThread = useCallback(() => {
@@ -775,6 +819,7 @@ export function VyWorkspacePage() {
             threads: [thread, ...prev.threads.filter((th) => th.id !== thread.id)],
           }));
           handleChatActivity();
+          writeLastActiveVyThreadId(requestOrgId, thread.id);
           setDraftNewThread(false);
           setActiveThreadId(thread.id);
           await chatPanelRef.current?.sendToThread(thread.id, title);
@@ -903,6 +948,7 @@ export function VyWorkspacePage() {
         return;
       }
       handleChatActivity();
+      writeLastActiveVyThreadId(requestOrgId, ensured.threadId);
       setDraftNewThread(false);
       setActiveThreadId(ensured.threadId);
       setMobileRailOpen(false);
@@ -923,6 +969,7 @@ export function VyWorkspacePage() {
       const sent = (await chatPanelRef.current?.sendToThread(ensured.threadId, messageText)) ?? false;
       if (sent && activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
         handleChatActivity();
+        writeLastActiveVyThreadId(requestOrgId, ensured.threadId);
         setDraftNewThread(false);
         setActiveThreadId(ensured.threadId);
       }

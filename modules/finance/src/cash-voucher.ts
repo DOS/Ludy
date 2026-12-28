@@ -27,6 +27,7 @@ import {
   VOUCHER_PAGE_SIZE,
   isInflow,
   isInternationalRegime,
+  levelOneAccount,
   voucherCode,
   zCashVoucherProposal,
   zCashVoucherRequest,
@@ -48,13 +49,14 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
+import { assertAutomationActor } from '@ludy/kernel';
+import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, sum, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, resolvePropagatedBankDraftParty, type StoredBankLine } from './bank-match.ts';
 import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { duplicateBankVoucherCheck } from './bank-voucher-link.ts';
 import {
@@ -343,7 +345,10 @@ export async function buildVoucherProposal(
     assertBookAmount(input.feeSettlement.feeAmount, bookCurrency, { account: input.feeSettlement.feeAccount });
     assertBookAmount(input.feeSettlement.invoiceOpenAmount, bookCurrency);
   }
-  const partyId = input.partyId ?? null;
+  let partyId = input.partyId ?? null;
+  let propagatedPartner: { taxCode: string | null; name: string | null } | null = null;
+  let lockedThrough: string | null | undefined;
+  let books: Awaited<ReturnType<typeof booksOn>> | undefined;
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -366,7 +371,67 @@ export async function buildVoucherProposal(
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
-    matchedBy = await verifiedMatch(ctx, line, partyId, input.matchedBy);
+    // Propagate normalized partner MST/name onto unposted plain bank voucher proposals ONLY when partyId is absent,
+    // not an internal bank transfer, not an explicit manual request, period is unlocked, and the line is clean (Wave 32-1, #13399).
+    if (
+      options.plainVoucher === true &&
+      !input.counterBankLineId &&
+      input.matchedBy?.kind !== 'manual' &&
+      partyId === null &&
+      (input.type === 'bank_credit' || input.type === 'bank_debit')
+    ) {
+      lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+      if (!(lockedThrough && input.date <= lockedThrough)) {
+        const propagated = await resolvePropagatedBankDraftParty(ctx, line, {
+          id: input.bankLineId,
+          orgId: ctx.orgId,
+          legalEntityId,
+          posted: false,
+          periodLocked: false,
+          partyId: null,
+          partnerTaxCode: null,
+          partnerName: null,
+          approvalStatus: 'pending',
+          approvedBy: null,
+          approvedAt: null,
+          lines: input.lines.map((l, idx) => ({
+            lineNo: idx + 1,
+            account: l.account,
+            amount: l.amount,
+            memo: l.memo ?? null,
+          })),
+        });
+        if (propagated?.result.propagated && propagated.result.draft.partyId) {
+          partyId = propagated.result.draft.partyId;
+          propagatedPartner = {
+            taxCode: propagated.result.draft.partnerTaxCode,
+            name: propagated.result.draft.partnerName,
+          };
+          books = await booksOn(ctx, legalEntityId, input.date);
+          const regime = regimeOf(books);
+          const intl = isInternationalRegime(regime);
+          const inflow = isInflow(input.type);
+          const controlRoot = intl
+            ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+            : inflow
+              ? '131'
+              : '331';
+          const isControlLine = (account: string) =>
+            intl
+              ? account === controlRoot || account.startsWith(`${controlRoot}.`)
+              : levelOneAccount(account) === controlRoot;
+          const controlAmount = sum(input.lines.filter((l) => isControlLine(l.account)).map((l) => l.amount));
+          const settlesControl = controlAmount.greaterThan(0);
+          // Only attach matchedBy.invoice when the voucher lines touch the matching AR/AP control account:
+          // pure expense vouchers (e.g. 642) never mark the invoice settled, while partial AR/AP splits keep
+          // the link so settledMatchedInvoices still blocks duplicate full-amount matches (#13497).
+          matchedBy = settlesControl
+            ? propagated.matchedBy
+            : { kind: 'suggested', reason: propagated.matchedBy.reason };
+        }
+      }
+    }
+    matchedBy = matchedBy ?? (await verifiedMatch(ctx, line, partyId, input.matchedBy));
     if (
       partyId !== null &&
       matchedBy.kind === 'manual' &&
@@ -378,9 +443,9 @@ export async function buildVoucherProposal(
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
-  const books = await booksOn(ctx, legalEntityId, input.date);
+  books = books ?? (await booksOn(ctx, legalEntityId, input.date));
   checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines }, regimeOf(books));
-  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  if (lockedThrough === undefined) lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   if (lockedThrough && input.date <= lockedThrough) {
     throw new DomainError('PERIOD_LOCKED', 409, `Sổ đã khóa đến hết ngày ${dateLabel(lockedThrough)}, nên không ghi được bút toán ngày ${dateLabel(input.date)}`, {
       lockedThrough,
@@ -437,7 +502,13 @@ export async function buildVoucherProposal(
     type: input.type,
     date: input.date,
     cashAccount: input.cashAccount,
-    party: party ? { id: party.id, name: party.name, taxCode: party.tax_code } : null,
+    party: party
+      ? {
+          id: party.id,
+          name: propagatedPartner?.name ?? party.name,
+          taxCode: propagatedPartner?.taxCode ?? party.tax_code,
+        }
+      : null,
     personName: input.personName?.trim() || null,
     description: input.description.trim(),
     lines: proposalLines,
@@ -474,6 +545,24 @@ export const prepareVoucher = defineCommand({
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: (ctx, input) => buildVoucherProposal(ctx, input, [], { plainVoucher: true }),
+});
+
+// SystemActor voucher preparer for Ludy Flows (#13408): runs the full buildVoucherProposal + voucherChecks
+// server-side (anomaly detection, duplicate bank checks, books validation) so flow-created voucher proposals
+// never bypass Finance checks or single-approval anomaly guards.
+export const flowPrepareVoucher = defineCommand({
+  name: 'finance.flow.prepare_voucher',
+  input: z.strictObject({
+    actingUserId: zId,
+    request: zCashVoucherRequest,
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (ctx, input) => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin'], input.request.legalEntityId ?? null);
+    return buildVoucherProposal(ctx, input.request, [], { plainVoucher: true });
+  },
 });
 
 // A stored voucher proposal checked again and posted: shared by finance.voucher.record, finance.payroll_payment.record, which names the pay run and what it pays on the voucher (`payroll`), and
