@@ -240,10 +240,20 @@ function isPrivateOrReservedIpv4(host: string): boolean {
 function isPrivateOrReservedIpv6(host: string): boolean {
   const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   const lower = bare.toLowerCase();
-  if (lower === '::' || lower === '::1' || lower === '0:0:0:0:0:0:0:0' || lower === '0:0:0:0:0:0:0:1') return true;
-  if (lower.startsWith('::ffff:')) return true;
-  if (/^(?:fc|fd|fe[89ab]|ff)[0-9a-f]{0,2}:/i.test(lower)) return true;
-  if (lower.startsWith('2001:db8:')) return true;
+  // Reject unspecified, loopback, IPv4-mapped (::ffff:), and deprecated IPv4-compatible (::/96, e.g. ::7f00:1).
+  if (lower.startsWith('::') || lower === '0:0:0:0:0:0:0:0' || lower === '0:0:0:0:0:0:0:1') return true;
+  // Reject NAT64 (64:ff9b::/96), discard (100::/64), Teredo (2001::/32), documentation (2001:db8::/32), 6to4 (2002::/16).
+  if (
+    lower.startsWith('64:ff9b:') ||
+    lower.startsWith('100::') ||
+    lower.startsWith('2001::') ||
+    lower.startsWith('2001:db8:') ||
+    lower.startsWith('2002:')
+  ) {
+    return true;
+  }
+  // Reject ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
+  if (/^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]|ff[0-9a-f]{2}):/i.test(lower)) return true;
   return false;
 }
 
@@ -272,10 +282,10 @@ export function isSafeAdsHttpsUrl(raw: string): boolean {
 }
 
 const PROHIBITED_AD_CLAIM_PATTERNS: readonly RegExp[] = [
-  /\b(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm)\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn)?/iu,
-  /\b(?:100%\s*cure|miracle\s*cure|guaranteed\s*cure|cure\s*cancer|cure\s*diabetes)\b/i,
-  /\b(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo)\b/iu,
-  /\b(?:guaranteed\s*(?:profit|returns?|roi|income)|get\s*rich\s*quick|zero\s*risk\s*guaranteed|100%\s*roi\s*guaranteed)\b/i,
+  /(?<![\p{L}\p{N}])(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm)(?:\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn))?(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:100%\s*cure|miracle\s*cure|guaranteed\s*cure|cure\s*cancer|cure\s*diabetes)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:guaranteed\s*(?:profit|returns?|roi|income)|get\s*rich\s*quick|zero\s*risk\s*guaranteed|100%\s*roi\s*guaranteed)(?![\p{L}\p{N}])/iu,
 ];
 
 const SPAM_PUNCTUATION_PATTERN = /(?:!{3,}|\?{3,}|\${3,})/;
@@ -361,11 +371,8 @@ export const zAdsCampaignPlan = z.strictObject({
   endOn: zLocalDate,
   targeting: zAdsTargeting,
   // Traffic and Engagement send people to a page; Messenger opens a conversation with the Page instead.
-  linkUrl: z
-    .url({ protocol: /^https$/ })
-    .max(2000)
-    .refine((value) => isSafeAdsHttpsUrl(value), 'must be a safe public https URL')
-    .nullable(),
+  // Keep schema permissive for reading legacy saved drafts; deterministic validatePlan() rejects unsafe or private URLs with link_unsafe before launch.
+  linkUrl: z.url({ protocol: /^https$/ }).max(2000).nullable(),
   // The Facebook Page every ad runs as, a channel connection of the org. The launch job stops a plan without one (page_required), so local validation asks for it for every objective.
   pageConnectionId: zId.nullable(),
   // Where the creative comes from: a Social post of the org (its id is kept, never its text) and/or a file of the media library.
@@ -394,12 +401,27 @@ export type AdsCampaignPlanDraft = z.infer<typeof zAdsCampaignPlanDraft>;
 
 // Saving a draft: every save names its ad account (the account never changes: an edit names the draft too, and the account must be the draft's own).
 // An edit may carry the revision it was made from: a draft someone saved since is refused (ADS_DRAFT_STALE) instead of overwritten.
+export const ADS_CAMPAIGN_AI_FIELDS = [
+  'name',
+  'objective',
+  'dailyBudget',
+  'startOn',
+  'endOn',
+  'targeting',
+  'linkUrl',
+  'pageConnectionId',
+  'variants',
+] as const;
+export type AdsCampaignAiField = (typeof ADS_CAMPAIGN_AI_FIELDS)[number];
+
 export const zAdsCampaignDraftSave = z.strictObject({
   draftId: zId.optional(),
   adAccountId: zId,
   bundleId: zId.nullable().optional(),
   plan: zAdsCampaignPlanDraft,
   expectedRevision: z.number().int().positive().optional(),
+  // Optional list of plan fields that originated from Uy AI drafting and were not edited by the human before initial save (#13370).
+  aiGeneratedFields: z.array(z.enum(ADS_CAMPAIGN_AI_FIELDS)).max(ADS_CAMPAIGN_AI_FIELDS.length).optional(),
 });
 export type AdsCampaignDraftSave = z.infer<typeof zAdsCampaignDraftSave>;
 export const zAdsCampaignDraftSaveCall = zAdsCampaignDraftSave.extend({ idempotencyKey: zId });

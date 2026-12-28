@@ -18,7 +18,6 @@ import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { runAdsAutopilotDraft } from '../src/ads-autopilot-draft-ai.ts';
 import { memberMeter } from '../src/ai-meter.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
-import { contextToken } from './context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -117,18 +116,17 @@ suite('Uy AI Ads Autopilot Slice 1 on PostgreSQL (#13370)', () => {
     app.username = 'ludy_app';
     app.password = 'test-app-pw';
     appUrl = app.toString();
-    pool = createPool(appUrl);
+    pool = createPool({ connectionString: appUrl, max: 4 });
     db = createDb(pool);
-    rt = new Runtime(
-      db,
-      [...kernelCommands, ...adsCommands],
-      [...kernelQueries, ...adsQueries],
-      {
-        contextToken: contextToken(),
-        sessions: createSessionStatusSource(pool),
-        manifests: TEST_MANIFESTS,
-      },
-    );
+    const registered = {
+      commands: [...kernelCommands, ...adsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...adsQueries],
+    };
+    rt = new Runtime(db, {
+      manifests: TEST_MANIFESTS,
+      sessions: createSessionStatusSource('off'),
+      stepUp: 'required',
+    }).register(registered);
   }, 60_000);
 
   afterAll(async () => {
@@ -174,10 +172,10 @@ suite('Uy AI Ads Autopilot Slice 1 on PostgreSQL (#13370)', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
   });
 
-  it('supports AI-off deterministic fallback, VND decimal cap clamping, and blocks unsafe private-IP URLs', async () => {
+  it('supports AI-off deterministic fallback, member cap privacy, owner VND decimal cap clamping, and blocks unsafe private-IP URLs', async () => {
     const orgA = await seedOrg();
 
-    const result = await runAdsAutopilotDraft(
+    const memberResult = await runAdsAutopilotDraft(
       { runtime: rt },
       { orgId: orgA.orgId, actor: asUser(orgA.member) },
       {
@@ -194,21 +192,39 @@ suite('Uy AI Ads Autopilot Slice 1 on PostgreSQL (#13370)', () => {
       },
     );
 
-    expect(result.aiState).toBe('ai_off');
-    expect(result.deterministicFallback).toBe(true);
-    expect(result.variants).toHaveLength(3);
-    // Clamped from 350000 to org daily cap 161290 (monthly 5000000 / 31 = 161290, stricter than daily 200000).
-    expect(result.dailyBudget).toBe('161290');
-    expect(result.maxSpend).toBe('1129030');
+    expect(memberResult.aiState).toBe('ai_off');
+    expect(memberResult.deterministicFallback).toBe(true);
+    expect(memberResult.variants).toHaveLength(3);
+    // Member role must NOT have secret org cap amounts leaked into dailyBudget or issue params.
+    expect(memberResult.dailyBudget).toBe('350000');
+    expect(memberResult.maxSpend).toBe('2450000');
     // Unsafe private IP blocked and stripped from plan.
-    expect(result.plan.linkUrl).toBeNull();
-    expect(result.checks.find((c) => c.code === 'url_safety')?.status).toBe('fail');
-    expect(result.checks.find((c) => c.code === 'human_approval_required')?.status).toBe('pass');
-    expect(result.issues.some((i) => i.code === 'link_unsafe')).toBe(true);
-    // Member role never receives raw org cap amounts in issue params.
-    for (const issue of result.issues) {
+    expect(memberResult.plan.linkUrl).toBeNull();
+    expect(memberResult.checks.find((c) => c.code === 'url_safety')?.status).toBe('fail');
+    expect(memberResult.checks.find((c) => c.code === 'human_approval_required')?.status).toBe('pass');
+    expect(memberResult.issues.some((i) => i.code === 'link_unsafe')).toBe(true);
+    for (const issue of memberResult.issues) {
       expect('cap' in issue.params).toBe(false);
     }
+
+    // Owner role DOES get clamped to org spend caps (monthly 5000000 / 31 = 161290, stricter than daily 200000).
+    const ownerResult = await runAdsAutopilotDraft(
+      { runtime: rt },
+      { orgId: orgA.orgId, actor: asUser(orgA.owner) },
+      {
+        adAccountId: orgA.accountId,
+        brief: 'Cà phê Arabica Đà Lạt rang mộc cho quán nhỏ tại TP.HCM',
+        objective: 'traffic',
+        dailyBudgetCap: '350000',
+        totalBudgetCap: '3000000',
+        durationDays: 7,
+        destinationUrl: 'https://moc.example.com/arabica',
+        language: 'vi',
+        mode: 'deterministic',
+      },
+    );
+    expect(ownerResult.dailyBudget).toBe('161290');
+    expect(ownerResult.maxSpend).toBe('1129030');
   });
 
   it('meters AI calls under ads.autopilot_draft and falls back deterministically when budget is exhausted or AI is paused', async () => {
@@ -369,13 +385,19 @@ suite('Uy AI Ads Autopilot Slice 1 on PostgreSQL (#13370)', () => {
     expect(beforeDrafts[0]?.count).toBe('0');
     expect(beforeLaunches[0]?.count).toBe('0');
 
-    // Saving through Runtime.execute writes a draft row only, still ZERO launches.
+    // Saving through Runtime.execute writes a draft row only, preserves AI origin when aiGeneratedFields provided, still ZERO launches.
     const saved = await rt.execute<AdsCampaignDraftView>(
       'ads.campaign.draft_save',
-      { adAccountId: orgA.accountId, plan: preview.plan },
+      {
+        adAccountId: orgA.accountId,
+        plan: preview.plan,
+        aiGeneratedFields: ['name', 'variants'],
+      },
       { actor, orgId: orgA.orgId },
     );
     expect(saved.status).toBe('draft');
+    expect(saved.origin).toBe('ai');
+    expect(saved.aiFields).toEqual(['name', 'variants']);
     expect(saved.issues.filter((i) => i.severity === 'error')).toEqual([]);
 
     const afterSaveLaunches = await rows<{ count: string }>(

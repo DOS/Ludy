@@ -415,6 +415,15 @@ export async function saveCampaignDraft(
     const merged = input.plan;
     const maxSpend = merged.dailyBudget && days ? maxSpendOf(merged.dailyBudget, days) : null;
     const bundleId = input.bundleId ? input.bundleId.toLowerCase() : null;
+    const aiFieldsForInsert =
+      origin === 'ai'
+        ? Object.entries(input.plan)
+            .filter(([, v]) => v !== undefined)
+            .map(([k]) => k)
+        : input.aiGeneratedFields && input.aiGeneratedFields.length > 0
+          ? [...new Set(input.aiGeneratedFields)].filter((k) => input.plan[k] !== undefined)
+          : [];
+    const effectiveOrigin: 'human' | 'ai' = origin === 'ai' || aiFieldsForInsert.length > 0 ? 'ai' : 'human';
     const inserted = await ctx.trx
       .insertInto('ludy_ads.ad_campaign_draft')
       .values({
@@ -425,7 +434,7 @@ export async function saveCampaignDraft(
         ...columns,
         max_spend: maxSpend,
         created_by: userId,
-        ...(origin === 'ai' ? { origin: 'ai' as const, ai_fields: Object.entries(input.plan).filter(([, v]) => v !== undefined).map(([k]) => k) } : {}),
+        ...(effectiveOrigin === 'ai' ? { origin: 'ai' as const, ai_fields: aiFieldsForInsert } : {}),
       })
       .returning('id')
       .executeTakeFirstOrThrow();
@@ -721,7 +730,7 @@ export const adsCampaignAutopilotDraftSource = defineQuery({
             .where('org_id', '=', ctx.orgId)
             .where('provider', '=', 'facebook_page')
             .where('status', '=', 'active')
-            .orderBy('created_at', 'asc')
+            .orderBy('connected_at', 'asc')
             .limit(1)
             .executeTakeFirst()
         : Promise.resolve(undefined),

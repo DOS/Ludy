@@ -16887,7 +16887,7 @@ export function createRpcHandler(
             {
               runtime,
               ...(socialWriter?.draftAdsAutopilotCampaign
-                ? { draft: socialWriter.draftAdsAutopilotCampaign }
+                ? { draft: (arg) => socialWriter.draftAdsAutopilotCampaign!(arg) }
                 : {}),
               takeDraft: () => drafts.take(orgId, actor.userId),
             },

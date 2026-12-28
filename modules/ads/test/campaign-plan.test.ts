@@ -335,6 +335,8 @@ describe('multi-platform campaign validation (W6d, #9085)', () => {
       'https://192.168.1.5/landing',
       'https://169.254.169.254/latest/meta-data',
       'https://[::1]/landing',
+      'https://[::127.0.0.1]/landing',
+      'https://[64:ff9b::127.0.0.1]/landing',
       'https://service.internal/landing',
     ]) {
       expect(codes({ ...plan, linkUrl: unsafeUrl }), unsafeUrl).toContain('error:link_unsafe');
@@ -346,6 +348,16 @@ describe('multi-platform campaign validation (W6d, #9085)', () => {
         variants: [{ headline: 'Cam kết lãi 100%', primaryText: 'MUA NGAY HÔM NAY KẺO LỠ!!!', callToAction: 'learn_more' }],
       }),
     ).toEqual(['warning:policy_prohibited_claim', 'warning:policy_excessive_caps']);
+
+    for (const claim of ['Đặc trị dứt điểm nám da', 'Đầu tư lãi suất 100% mỗi tháng', 'Cam kết không bao giờ thua lỗ']) {
+      expect(
+        codes({
+          ...plan,
+          variants: [{ headline: 'Ưu đãi tháng này', primaryText: claim, callToAction: 'learn_more' }],
+        }),
+        claim,
+      ).toContain('warning:policy_prohibited_claim');
+    }
 
     expect(codes({ ...plan, dailyBudget: '24999' })).toContain('warning:vnd_budget_below_floor');
     expect(codes({ ...plan, dailyBudget: '25000' })).not.toContain('warning:vnd_budget_below_floor');

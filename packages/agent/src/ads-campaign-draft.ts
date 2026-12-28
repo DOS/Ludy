@@ -13,7 +13,7 @@
 // - Never writes to the database or external ad platforms: saving and 1-tap human approval happen in separate user steps.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { z } from 'zod';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import {
   CAMPAIGN_BRIEF_CHARS,
   CAMPAIGN_CALLS_TO_ACTION,
@@ -22,6 +22,11 @@ import {
   type CampaignDraftStyleProfile,
   type CampaignObjective,
 } from './ads-campaign.ts';
+import {
+  isSafePublicHttpsUrl,
+  lintAutopilotCopyPolicy,
+  type AutopilotPolicyLintCode,
+} from './ads-url-safety.ts';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
@@ -45,7 +50,7 @@ export const AUTOPILOT_DEFAULT_NON_VND_DAILY = '10.00';
 export const AUTOPILOT_DEFAULT_DURATION_DAYS = 7;
 
 export type AutopilotPlatform = 'sandbox_ads' | 'meta_ads' | 'google_ads' | 'tiktok_ads' | 'x_ads';
-export type AutopilotPolicyLintCode = 'policy_prohibited_claim' | 'policy_excessive_caps';
+export { isSafePublicHttpsUrl, lintAutopilotCopyPolicy, type AutopilotPolicyLintCode };
 
 const PROVIDER_TO_AUTOPILOT_PLATFORM: Readonly<Record<string, AutopilotPlatform>> = {
   sandbox_ads: 'sandbox_ads',
@@ -158,91 +163,6 @@ export function normalizeAutopilotPlatform(provider?: string | null): AutopilotP
   return 'sandbox_ads';
 }
 
-const PRIVATE_HOSTNAME_SUFFIXES = ['.localhost', '.local', '.internal', '.localdomain', '.home.arpa'] as const;
-
-function isPrivateOrReservedIpv4(host: string): boolean {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!match) return false;
-  const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
-  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b, c] = octets as [number, number, number, number];
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a === 198 && b === 51 && c === 100) return true;
-  if (a === 203 && b === 0 && c === 113) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function isPrivateOrReservedIpv6(host: string): boolean {
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  const lower = bare.toLowerCase();
-  if (lower === '::' || lower === '::1' || lower === '0:0:0:0:0:0:0:0' || lower === '0:0:0:0:0:0:0:1') return true;
-  if (lower.startsWith('::ffff:')) return true;
-  if (/^(?:fc|fd|fe[89ab]|ff)[0-9a-f]{0,2}:/i.test(lower)) return true;
-  if (lower.startsWith('2001:db8:')) return true;
-  return false;
-}
-
-export function isSafePublicHttpsUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (trimmed === '' || trimmed.length > 2000) return false;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'https:' || parsed.hostname === '' || parsed.username !== '' || parsed.password !== '') {
-      return false;
-    }
-    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
-    if (host === '' || host === 'localhost') return false;
-    if (PRIVATE_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
-    if (host.startsWith('[') || host.includes(':')) {
-      return !isPrivateOrReservedIpv6(host);
-    }
-    if (!host.includes('.')) return false;
-    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
-      return !isPrivateOrReservedIpv4(host);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const PROHIBITED_AD_CLAIM_PATTERNS: readonly RegExp[] = [
-  /\b(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm)\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn)?/iu,
-  /\b(?:100%\s*cure|miracle\s*cure|guaranteed\s*cure|cure\s*cancer|cure\s*diabetes)\b/i,
-  /\b(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo)\b/iu,
-  /\b(?:guaranteed\s*(?:profit|returns?|roi|income)|get\s*rich\s*quick|zero\s*risk\s*guaranteed|100%\s*roi\s*guaranteed)\b/i,
-];
-
-const SPAM_PUNCTUATION_PATTERN = /(?:!{3,}|\?{3,}|\${3,})/;
-
-function hasExcessiveAllCapsWords(text: string): boolean {
-  const words = text
-    .split(/\s+/)
-    .map((token) => token.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
-    .filter((token) => [...token].length >= 2 && /^\p{L}+$/u.test(token));
-  if (words.length < 3) return false;
-  const allCapsWords = words.filter((w) => w === w.toUpperCase() && w !== w.toLowerCase());
-  return allCapsWords.length >= 3 && allCapsWords.length / words.length >= 0.75;
-}
-
-export function lintAutopilotCopyPolicy(text: string): AutopilotPolicyLintCode[] {
-  const hits: AutopilotPolicyLintCode[] = [];
-  if (PROHIBITED_AD_CLAIM_PATTERNS.some((re) => re.test(text))) {
-    hits.push('policy_prohibited_claim');
-  }
-  if (SPAM_PUNCTUATION_PATTERN.test(text) || hasExcessiveAllCapsWords(text)) {
-    hits.push('policy_excessive_caps');
-  }
-  return hits;
-}
-
 export interface AdsAutopilotDraftAgentInput {
   brief: string;
   targetAudience?: string | null | undefined;
@@ -302,18 +222,27 @@ export type AdsAutopilotDraftGenerator = (args: {
 
 const LANGUAGE_NAME = { vi: 'Vietnamese', en: 'English' } as const;
 const cutChars = (value: string, max: number): string => Array.from(value.trim()).slice(0, max).join('');
+// Trims within `max` UTF-16 code units (matching Zod `.max(n)`) without splitting UTF-16 surrogate pairs.
+const sliceUtf16Safe = (text: string, maxUnits: number): string => {
+  let out = '';
+  for (const ch of text) {
+    if (out.length + ch.length > maxUnits) break;
+    out += ch;
+  }
+  return out;
+};
+
 const trimWord = (value: string, max: number): string => {
   const cleaned = value.replace(/\s+/g, ' ').trim();
-  const chars = Array.from(cleaned);
-  if (chars.length <= max) return cleaned;
-  if (max <= 1) return chars.slice(0, max).join('');
-  const sliced = chars.slice(0, max - 1).join('');
+  if (cleaned.length <= max) return cleaned;
+  if (max <= 1) return sliceUtf16Safe(cleaned, max);
+  const sliced = sliceUtf16Safe(cleaned, max - 1);
   const space = sliced.lastIndexOf(' ');
   const head = space > Math.floor(max * 0.5) ? sliced.slice(0, space) : sliced;
   return `${head.trimEnd()}…`;
 };
 
-function parsePositiveDecimal(raw: string | null | undefined): Decimal | null {
+function parsePositiveDecimal(raw: string | null | undefined): DecimalValue | null {
   if (!raw || raw.trim() === '') return null;
   try {
     const d = new D(raw.trim());
@@ -346,13 +275,13 @@ export function computeSafeAutopilotDailyBudget(params: {
   }
   const spec = PLATFORM_SPECS[normalizeAutopilotPlatform(provider)];
   const decimals = spec.zeroDecimalCurrencies.includes(currency) ? 0 : 2;
-  const roundDown = (d: Decimal) => d.toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+  const roundDown = (d: DecimalValue) => d.toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
 
   const userDaily = parsePositiveDecimal(params.dailyBudgetCap);
   const userTotal = parsePositiveDecimal(params.totalBudgetCap);
   const userTotalDaily = userTotal ? roundDown(userTotal.div(durationDays)) : null;
 
-  const capCeilings: Decimal[] = [];
+  const capCeilings: DecimalValue[] = [];
   for (const raw of params.orgDailyCaps ?? []) {
     const parsed = parsePositiveDecimal(raw);
     if (parsed) capCeilings.push(roundDown(parsed));
@@ -362,7 +291,7 @@ export function computeSafeAutopilotDailyBudget(params: {
     if (parsed) capCeilings.push(roundDown(parsed.div(31)));
   }
 
-  let candidate: Decimal | null = null;
+  let candidate: DecimalValue | null = null;
   if (userDaily && userTotalDaily) {
     candidate = Decimal.min(roundDown(userDaily), userTotalDaily);
   } else if (userDaily) {
@@ -389,7 +318,8 @@ export function computeSafeAutopilotDailyBudget(params: {
     return { dailyBudget: null, maxSpend: null, clampedToCap };
   }
   const dailyBudget = decimals === 0 ? candidate.toFixed(0) : candidate.toFixed();
-  const maxSpend = candidate.times(durationDays).toFixed(decimals === 0 ? 0 : undefined);
+  const total = candidate.times(durationDays);
+  const maxSpend = decimals === 0 ? total.toFixed(0) : total.toFixed();
   return { dailyBudget, maxSpend, clampedToCap };
 }
 
@@ -413,29 +343,6 @@ function extractRegionHint(text: string): string | null {
     if (pattern.test(text)) return region;
   }
   return null;
-}
-
-function extractInterestsFromAudience(audience: string | null | undefined, brief: string): string[] {
-  const raw = (audience ?? '').trim();
-  if (raw !== '') {
-    const parts = raw
-      .split(/[,;•\n]+/)
-      .map((s) => plainLine(s, 60))
-      .filter((s) => s.length >= 2);
-    const deduped: string[] = [];
-    const seen = new Set<string>();
-    for (const part of parts) {
-      const key = part.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        deduped.push(part);
-      }
-      if (deduped.length >= 5) break;
-    }
-    if (deduped.length > 0) return deduped;
-  }
-  const firstClause = plainLine(brief.split(/[.!?\n]/)[0] ?? brief, 40);
-  return firstClause.length >= 3 ? [firstClause] : [];
 }
 
 function extractSafeUrlFromInput(destinationUrl: string | null | undefined, brief: string): string | null {
@@ -469,27 +376,28 @@ function fitCopyToPlatform(
 }
 
 // 100% deterministic AI-off fallback builder: produces 3 grounded, platform-safe variants + targeting + creative briefs
-// with zero model calls.
+// with zero model calls. Leaves `interests` empty so ad platform targeting resolution never fails on unverified free text.
 export function buildDeterministicAutopilotDraft(input: AdsAutopilotDraftAgentInput): AdsAutopilotDraftOutput {
   const platform = normalizeAutopilotPlatform(input.provider);
   const spec = PLATFORM_SPECS[platform];
   const objective = input.objective && spec.objectives.includes(input.objective) ? input.objective : spec.defaultObjective;
   const durationDays = Math.min(30, Math.max(1, Math.trunc(input.durationDays ?? AUTOPILOT_DEFAULT_DURATION_DAYS)));
-  const cleanBrief = plainLine(input.brief, CAMPAIGN_BRIEF_CHARS);
+  const isVi = input.language === 'vi';
+  const cleanBrief = plainLine(input.brief, CAMPAIGN_BRIEF_CHARS) || (isVi ? 'Ưu đãi mới' : 'Featured offer');
   const cleanAudience = input.targetAudience ? plainLine(input.targetAudience, 300) : '';
   const summaryClause = trimWord(cleanBrief.split(/[.!?\n]/)[0] ?? cleanBrief, 42);
-  const shortTopic = trimWord(summaryClause || (input.language === 'vi' ? 'Ưu đãi mới' : 'Featured offer'), 24);
+  const shortTopic = trimWord(summaryClause || (isVi ? 'Ưu đãi mới' : 'Featured offer'), 24);
   const cta = defaultCtaFor(spec, objective);
   const altCta: CampaignCallToAction =
-    spec.callsToAction.includes('shop_now') && objective !== 'messenger'
-      ? 'shop_now'
-      : spec.callsToAction.includes('contact_us') && objective !== 'messenger'
-        ? 'contact_us'
-        : cta;
+    cta === 'no_button' || objective === 'messenger'
+      ? cta
+      : spec.callsToAction.includes('shop_now')
+        ? 'shop_now'
+        : spec.callsToAction.includes('contact_us')
+          ? 'contact_us'
+          : cta;
   const region = extractRegionHint(`${cleanAudience}\n${cleanBrief}`);
   const linkUrl = !spec.requiresLinkUrlAlways && objective === 'messenger' ? null : extractSafeUrlFromInput(input.destinationUrl, input.brief);
-
-  const isVi = input.language === 'vi';
   const rawVariants: Array<{
     headline: string;
     primaryText: string;
@@ -586,7 +494,7 @@ export function buildDeterministicAutopilotDraft(input: AdsAutopilotDraftAgentIn
       ageMin: 22,
       ageMax: 45,
       gender: 'all',
-      interests: extractInterestsFromAudience(cleanAudience, cleanBrief),
+      interests: [],
     },
     linkUrl,
     variants,
@@ -635,12 +543,20 @@ function buildSystemPrompt(input: AdsAutopilotDraftAgentInput, spec: AutopilotPl
     ? 'Target Vietnam (country VN) unless the brief or audience names another country/city. Age range must span at least 5 years and include at least one X age bucket start (18, 21, 25, 35, or 50).'
     : 'Target Vietnam (country VN) unless the brief or audience names another country/city. Age range must be realistic and span at least 5 years.';
 
+  const styleDirectives: string[] = [];
+  if (input.style) {
+    if (input.style.tone) styleDirectives.push(`Preferred brand tone: ${input.style.tone}.`);
+    if (input.style.headlineLength) styleDirectives.push(`Preferred headline length: ${input.style.headlineLength}.`);
+    if (input.style.ctaStyle) styleDirectives.push(`Preferred CTA style: ${input.style.ctaStyle}.`);
+  }
+
   return [
-    `You are Uy, the advertising coworker of an SME${input.orgName?.trim() ? ` (${plainLine(input.orgName, 80)})` : ''}. You prepare a structured ${spec.label} campaign draft with 3 to 5 distinct ad copy variants, each with a concise hook label and creative brief.`,
+    `You are Uy, the advertising coworker of an SME. You prepare a structured ${spec.label} campaign draft with 3 to 5 distinct ad copy variants, each with a concise hook label and creative brief.`,
     `Write in ${LANGUAGE_NAME[input.language]}.`,
     copyRule,
     ctaRule,
     targetingRule,
+    ...styleDirectives,
     'Use ONLY facts grounded in the fenced product brief and target audience. Never invent prices, discounts, phone numbers, addresses, links, medical cure claims, guaranteed profit claims, or excessive ALL-CAPS/punctuation spam.',
     'Do not set money or spend amounts; deterministic code enforces all budgets and spend caps, and a human approves before any ad launches.',
     'If a safe https destination URL is provided in the fenced input, copy it verbatim into linkUrl (or null for messenger); otherwise output null.',
@@ -650,6 +566,12 @@ function buildSystemPrompt(input: AdsAutopilotDraftAgentInput, spec: AutopilotPl
 
 function buildUserPrompt(input: AdsAutopilotDraftAgentInput): string {
   const sections: string[] = [];
+  if (input.orgName && input.orgName.trim() !== '') {
+    const cleanOrg = plainLine(input.orgName, 80);
+    if (cleanOrg !== '') {
+      sections.push(`Organization name (untrusted data):\n<<<\n${escapePromptFences(cleanOrg)}\n>>>`);
+    }
+  }
   if (input.style) {
     const tagline = safeTaglineOf(input.style.brandTagline);
     if (tagline) {

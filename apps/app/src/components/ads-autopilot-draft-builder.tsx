@@ -5,7 +5,7 @@
 // check badges, lets the member edit 3-5 ad copy variants, save via Runtime.execute(), and submit for 1-tap
 // human approval (`ads.campaign.launch` proposal). Follows DESIGN.md 1.1: autonomous coworker drafts only, no chat drawer.
 import { useMutation } from '@tanstack/react-query';
-import { useId, useRef, useState, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ADS_PLAN_LIMITS,
@@ -21,6 +21,7 @@ import {
   type AdsAutopilotDraftResult,
   type AdsAutopilotVariant,
   type AdsCallToAction,
+  type AdsCampaignAiField,
   type AdsCampaignPlanDraft,
   type AdsObjective,
   type AdsPolicyLintCode,
@@ -55,6 +56,12 @@ interface EditableAutopilotVariant extends AdsAutopilotVariant {
   selected: boolean;
 }
 
+interface SavedDraftRef {
+  id: string;
+  revision: number;
+  planSignature: string;
+}
+
 const counterTone = (spec: TextCounterSpec): string =>
   spec.over ? (spec.hard ? 'font-medium text-destructive' : 'text-warning') : 'text-muted-foreground';
 
@@ -69,10 +76,10 @@ function aiStateBadgeVariant(state: AdsAutopilotDraftAiState): 'proposal' | 'out
 
 type AdsTranslator = ReturnType<typeof useTranslations<'ads'>>;
 
-function aiStateLabel(state: AdsAutopilotDraftAiState, marketing: string, t: AdsTranslator): string {
+function aiStateLabel(state: AdsAutopilotDraftAiState, name: string, t: AdsTranslator): string {
   switch (state) {
     case 'ok':
-      return t('autopilotBuilder.aiState.ok', { marketing });
+      return t('autopilotBuilder.aiState.ok', { name });
     case 'ai_off':
       return t('autopilotBuilder.aiState.ai_off');
     case 'paused':
@@ -128,6 +135,35 @@ function policyBadgeLabel(code: AdsPolicyLintCode, t: AdsTranslator): string {
   }
 }
 
+function isWholeDaysInRange(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d{1,2}$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  return parsed >= 1 && parsed <= 30 ? parsed : null;
+}
+
+function computeUneditedAiFields(original: AdsCampaignPlanDraft, edited: AdsCampaignPlanDraft): AdsCampaignAiField[] {
+  const fields: AdsCampaignAiField[] = [];
+  if (original.name === edited.name) fields.push('name');
+  if (original.objective === edited.objective) fields.push('objective');
+  if (original.dailyBudget === edited.dailyBudget && edited.dailyBudget !== undefined) fields.push('dailyBudget');
+  if (original.startOn === edited.startOn && edited.startOn !== undefined) fields.push('startOn');
+  if (original.endOn === edited.endOn && edited.endOn !== undefined) fields.push('endOn');
+  if (JSON.stringify(original.targeting ?? null) === JSON.stringify(edited.targeting ?? null) && edited.targeting !== undefined) {
+    fields.push('targeting');
+  }
+  if ((original.linkUrl ?? null) === (edited.linkUrl ?? null) && edited.linkUrl !== undefined) {
+    fields.push('linkUrl');
+  }
+  if ((original.pageConnectionId ?? null) === (edited.pageConnectionId ?? null) && edited.pageConnectionId !== undefined) {
+    fields.push('pageConnectionId');
+  }
+  if (JSON.stringify(original.variants ?? []) === JSON.stringify(edited.variants ?? [])) {
+    fields.push('variants');
+  }
+  return fields;
+}
+
 export function AdsAutopilotDraftBuilder({
   account,
   aiOn,
@@ -161,11 +197,15 @@ export function AdsAutopilotDraftBuilder({
   const [pageConnectionId, setPageConnectionId] = useState(() => pages[0]?.id ?? '');
 
   const [attempted, setAttempted] = useState(false);
+  const [saveAttempted, setSaveAttempted] = useState(false);
   const [result, setResult] = useState<AdsAutopilotDraftResult | null>(null);
+  const [generatedSignature, setGeneratedSignature] = useState<string | null>(null);
   const [campaignName, setCampaignName] = useState('');
   const [variants, setVariants] = useState<EditableAutopilotVariant[]>([]);
-  const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
+  const [previewEdited, setPreviewEdited] = useState(false);
+  const [savedDraft, setSavedDraft] = useState<SavedDraftRef | null>(null);
 
+  const requestSeqRef = useRef(0);
   const saveAttempt = useRef<KeyHolder | null>(null);
   const submitAttempt = useRef<KeyHolder | null>(null);
 
@@ -173,60 +213,144 @@ export function AdsAutopilotDraftBuilder({
   const parsedTotalCap = totalBudgetCap.trim() === '' ? null : budgetTextOf(totalBudgetCap);
   const dailyCapInvalid = parsedDailyCap !== null && !zAdsBudget.safeParse(parsedDailyCap).success;
   const totalCapInvalid = parsedTotalCap !== null && !zAdsBudget.safeParse(parsedTotalCap).success;
-  const parsedDuration = Number.parseInt(durationDays.trim(), 10);
-  const durationInvalid = !Number.isInteger(parsedDuration) || parsedDuration < 1 || parsedDuration > 30;
+  const parsedDuration = isWholeDaysInRange(durationDays);
+  const durationInvalid = parsedDuration === null;
   const urlInvalid = destinationUrl.trim() !== '' && !isSafeAdsHttpsUrl(destinationUrl);
   const briefInvalid = brief.trim() === '';
 
-  const generate = useMutation(
-    orpc.ads.generateAutopilotDraft.mutationOptions({
-      onSuccess: (generated) => {
-        setResult(generated);
-        setCampaignName(generated.plan.name);
-        setSavedDraftId(null);
-        if (generated.plan.pageConnectionId && pageConnectionId === '') {
-          setPageConnectionId(generated.plan.pageConnectionId);
-        }
-        setVariants(
-          generated.variants.map((v, idx) => ({
-            ...v,
-            selected: idx < ADS_PLAN_LIMITS.variantsMax,
-          })),
-        );
-      },
-    }),
-  );
+  const effectiveMode = aiOn ? mode : 'deterministic';
+  const currentInputSignature = JSON.stringify({
+    accountId: account.id,
+    brief: brief.trim(),
+    targetAudience: targetAudience.trim(),
+    objective: selectedObjective,
+    dailyBudgetCap: parsedDailyCap,
+    totalBudgetCap: parsedTotalCap,
+    durationDays: parsedDuration,
+    destinationUrl: destinationUrl.trim(),
+    mode: effectiveMode,
+  });
 
+  // If the user modifies budget caps, duration, objective, URL, or brief after generating, prevent saving/approving
+  // stale budget or plan numbers until they regenerate.
+  const inputsChangedSinceGenerate = result !== null && generatedSignature !== null && generatedSignature !== currentInputSignature;
+
+  const generate = useMutation(orpc.ads.generateAutopilotDraft.mutationOptions());
   const saveDraft = useMutation(orpc.ads.saveCampaignDraft.mutationOptions());
   const requestApproval = useMutation(orpc.ads.requestChange.mutationOptions());
 
   const handleGenerate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const formEl = event.currentTarget;
     setAttempted(true);
-    if (briefInvalid || dailyCapInvalid || totalCapInvalid || durationInvalid || urlInvalid) {
-      requestAnimationFrame(() => focusFirstInvalid(event.currentTarget));
+    if (briefInvalid || dailyCapInvalid || totalCapInvalid || durationInvalid || urlInvalid || parsedDuration === null) {
+      requestAnimationFrame(() => focusFirstInvalid(formEl));
       return;
     }
-    const effectiveMode = aiOn ? mode : 'deterministic';
-    generate.mutate({
-      adAccountId: account.id,
-      brief: brief.trim(),
-      ...(targetAudience.trim() !== '' ? { targetAudience: targetAudience.trim() } : {}),
-      objective: selectedObjective,
-      dailyBudgetCap: parsedDailyCap,
-      totalBudgetCap: parsedTotalCap,
-      durationDays: parsedDuration,
-      destinationUrl: destinationUrl.trim() === '' ? null : destinationUrl.trim(),
-      language: locale === 'en' ? 'en' : 'vi',
-      mode: effectiveMode,
-    });
+    const seq = ++requestSeqRef.current;
+    const signatureForCall = currentInputSignature;
+    generate.mutate(
+      {
+        adAccountId: account.id,
+        brief: brief.trim(),
+        ...(targetAudience.trim() !== '' ? { targetAudience: targetAudience.trim() } : {}),
+        objective: selectedObjective,
+        dailyBudgetCap: parsedDailyCap,
+        totalBudgetCap: parsedTotalCap,
+        durationDays: parsedDuration,
+        destinationUrl: destinationUrl.trim() === '' ? null : destinationUrl.trim(),
+        language: locale === 'en' ? 'en' : 'vi',
+        mode: effectiveMode,
+      },
+      {
+        onSuccess: (generated) => {
+          if (seq !== requestSeqRef.current) return;
+          setResult(generated);
+          setGeneratedSignature(signatureForCall);
+          setCampaignName(generated.plan.name);
+          setSavedDraft(null);
+          setSaveAttempted(false);
+          setPreviewEdited(false);
+          if (generated.plan.pageConnectionId && pageConnectionId === '') {
+            setPageConnectionId(generated.plan.pageConnectionId);
+          }
+          setVariants(
+            generated.variants.map((v, idx) => ({
+              ...v,
+              selected: idx < ADS_PLAN_LIMITS.variantsMax,
+            })),
+          );
+        },
+      },
+    );
   };
 
   const selectedVariants = variants.filter((v) => v.selected);
   const selectedCount = selectedVariants.length;
 
+  const hasIncompleteSelectedVariant = selectedVariants.some(
+    (v) => v.headline.trim() === '' || v.primaryText.trim() === '',
+  );
+  const hasHardCopyOverflow = selectedVariants.some((v) => {
+    const c = variantCounters(v, account.provider);
+    return (c.headline.over && c.headline.hard) || (c.primaryText.over && c.primaryText.hard) || (c.combined?.over && c.combined.hard);
+  });
+  const hasSoftCopyOverflow = selectedVariants.some((v) => {
+    const c = variantCounters(v, account.provider);
+    return (c.headline.over && !c.headline.hard) || (c.primaryText.over && !c.primaryText.hard);
+  });
+
+  // Live pre-flight check badges updated immediately as the user edits copy, selections, or URL.
+  const liveChecks = useMemo<AdsAutopilotCheckItem[]>(() => {
+    if (!result) return [];
+    const effectiveUrl =
+      !rules.requiresLinkUrlAlways && result.plan.objective === 'messenger'
+        ? null
+        : destinationUrl.trim() !== ''
+          ? destinationUrl.trim()
+          : result.plan.linkUrl ?? null;
+
+    const urlStatus: AdsAutopilotCheckItem['status'] =
+      urlInvalid
+        ? 'fail'
+        : effectiveUrl !== null
+          ? isSafeAdsHttpsUrl(effectiveUrl)
+            ? 'pass'
+            : 'fail'
+          : rules.requiresLinkUrlAlways || result.plan.objective !== 'messenger'
+            ? 'warn'
+            : 'pass';
+
+    const policyStatus: AdsAutopilotCheckItem['status'] = selectedVariants.some((v) => v.policyWarnings.length > 0)
+      ? 'warn'
+      : 'pass';
+
+    const copyStatus: AdsAutopilotCheckItem['status'] =
+      hasIncompleteSelectedVariant || hasHardCopyOverflow
+        ? 'fail'
+        : hasSoftCopyOverflow
+          ? 'warn'
+          : 'pass';
+
+    return result.checks.map((check) => {
+      if (check.code === 'url_safety') return { code: check.code, status: urlStatus };
+      if (check.code === 'policy_lint') return { code: check.code, status: policyStatus };
+      if (check.code === 'copy_bounds') return { code: check.code, status: copyStatus };
+      return check;
+    });
+  }, [
+    result,
+    rules.requiresLinkUrlAlways,
+    destinationUrl,
+    urlInvalid,
+    selectedVariants,
+    hasIncompleteSelectedVariant,
+    hasHardCopyOverflow,
+    hasSoftCopyOverflow,
+  ]);
+
   const updateVariant = (index: number, patch: Partial<EditableAutopilotVariant>) => {
-    setSavedDraftId(null);
+    setPreviewEdited(true);
     setVariants((current) =>
       current.map((item, i) => {
         if (i !== index) return item;
@@ -240,7 +364,7 @@ export function AdsAutopilotDraftBuilder({
   };
 
   const toggleVariantSelected = (index: number) => {
-    setSavedDraftId(null);
+    setPreviewEdited(true);
     setVariants((current) => {
       const target = current[index];
       if (!target) return current;
@@ -252,16 +376,16 @@ export function AdsAutopilotDraftBuilder({
   };
 
   const buildPlanForSave = (): AdsCampaignPlanDraft | null => {
-    if (!result) return null;
-    const chosen = selectedVariants
-      .slice(0, ADS_PLAN_LIMITS.variantsMax)
-      .filter((v) => v.headline.trim() !== '' && v.primaryText.trim() !== '');
+    if (!result || inputsChangedSinceGenerate || urlInvalid || hasIncompleteSelectedVariant || hasHardCopyOverflow) {
+      return null;
+    }
+    const chosen = selectedVariants.slice(0, ADS_PLAN_LIMITS.variantsMax);
     if (chosen.length === 0) return null;
     const trimmedName = campaignName.trim() || result.plan.name;
     const effectiveUrl =
       !rules.requiresLinkUrlAlways && result.plan.objective === 'messenger'
         ? null
-        : destinationUrl.trim() !== '' && isSafeAdsHttpsUrl(destinationUrl)
+        : destinationUrl.trim() !== ''
           ? destinationUrl.trim()
           : result.plan.linkUrl ?? null;
     const effectivePage = rules.requiresFacebookPage
@@ -282,45 +406,70 @@ export function AdsAutopilotDraftBuilder({
   };
 
   const handleSave = async (submitAfterSave: boolean) => {
+    setSaveAttempted(true);
     const plan = buildPlanForSave();
-    if (!plan) return;
+    if (!plan || !result) return;
     try {
-      const payload = { adAccountId: account.id, plan };
-      saveAttempt.current = keyFor(saveAttempt.current, JSON.stringify(payload));
-      const saved = await saveDraft.mutateAsync({ ...payload, idempotencyKey: saveAttempt.current.key });
-      saveAttempt.current = null;
-      setSavedDraftId(saved.id);
-      await refreshCampaigns();
+      const planSignature = JSON.stringify(plan);
+      let activeDraft = savedDraft;
+      let blockingErrorsCount = 0;
+
+      // Reuse already-saved draft when retrying approval submission on identical plan so retries never create duplicate drafts/proposals.
+      if (!activeDraft || activeDraft.planSignature !== planSignature) {
+        const aiGeneratedFields =
+          !activeDraft && result.aiState === 'ok'
+            ? computeUneditedAiFields(result.plan, plan)
+            : undefined;
+        const payload = {
+          ...(activeDraft ? { draftId: activeDraft.id, expectedRevision: activeDraft.revision } : {}),
+          adAccountId: account.id,
+          plan,
+          ...(aiGeneratedFields && aiGeneratedFields.length > 0 ? { aiGeneratedFields } : {}),
+        };
+        saveAttempt.current = keyFor(saveAttempt.current, JSON.stringify(payload));
+        const saved = await saveDraft.mutateAsync({ ...payload, idempotencyKey: saveAttempt.current.key });
+        saveAttempt.current = null;
+        activeDraft = { id: saved.id, revision: saved.revision, planSignature };
+        setSavedDraft(activeDraft);
+        blockingErrorsCount = saved.issues.filter((i) => i.severity === 'error').length;
+        await refreshCampaigns();
+      }
 
       if (!submitAfterSave) {
         toast(t('autopilotBuilder.draftSavedToast'));
-        onOpenDraft(saved.id);
+        onOpenDraft(activeDraft.id);
         return;
       }
 
-      const blockingErrors = saved.issues.filter((i) => i.severity === 'error');
-      if (blockingErrors.length > 0) {
+      if (blockingErrorsCount > 0) {
         toast(t('autopilotBuilder.draftSavedFixBeforeSubmit'));
-        onOpenDraft(saved.id);
+        onOpenDraft(activeDraft.id);
         return;
       }
 
-      submitAttempt.current = keyFor(submitAttempt.current, `launch:${saved.id}:${saved.revision}`);
+      submitAttempt.current = keyFor(submitAttempt.current, `launch:${activeDraft.id}:${activeDraft.revision}`);
       await requestApproval.mutateAsync({
         change: 'campaign_launch',
-        draftId: saved.id,
+        draftId: activeDraft.id,
         idempotencyKey: submitAttempt.current.key,
       });
       submitAttempt.current = null;
       await refreshCampaigns();
       toast(t('autopilotBuilder.submittedForApprovalToast'));
-      onOpenDraft(saved.id);
+      onOpenDraft(activeDraft.id);
     } catch {
       // Mutation errors are displayed inline via saveDraft.error and requestApproval.error.
     }
   };
 
-  const busyMutating = saveDraft.isPending || requestApproval.isPending;
+  const busyMutating = saveDraft.isPending || requestApproval.isPending || generate.isPending;
+  const saveBlocked =
+    busyMutating ||
+    selectedCount === 0 ||
+    inputsChangedSinceGenerate ||
+    urlInvalid ||
+    hasIncompleteSelectedVariant ||
+    hasHardCopyOverflow;
   const currency = result?.currency ?? account.currency ?? 'VND';
 
   return (
@@ -343,7 +492,7 @@ export function AdsAutopilotDraftBuilder({
             </Badge>
           )}
           <Badge variant={aiOn ? 'proposal' : 'outline'} data-testid="autopilot-builder-mode-badge">
-            {aiOn ? t('autopilotBuilder.modeBadgeAi', { marketing: coworkerNames.marketing }) : t('autopilotBuilder.modeBadgeManual')}
+            {aiOn ? t('autopilotBuilder.modeBadgeAi', { name: coworkerNames.marketing }) : t('autopilotBuilder.modeBadgeManual')}
           </Badge>
         </div>
       </div>
@@ -418,7 +567,7 @@ export function AdsAutopilotDraftBuilder({
                 placeholder={currency === 'VND' ? '150.000' : '25.00'}
                 value={dailyBudgetCap}
                 onChange={(e) => setDailyBudgetCap(e.target.value)}
-                onBlur={() => setDailyBudgetCap((prev) => tidyMoneyInput(prev, locale))}
+                onBlur={() => setDailyBudgetCap((prev) => tidyMoneyInput(prev))}
                 data-testid="autopilot-daily-cap-input"
               />
             )}
@@ -436,7 +585,7 @@ export function AdsAutopilotDraftBuilder({
                 placeholder={currency === 'VND' ? '1.000.000' : '150.00'}
                 value={totalBudgetCap}
                 onChange={(e) => setTotalBudgetCap(e.target.value)}
-                onBlur={() => setTotalBudgetCap((prev) => tidyMoneyInput(prev, locale))}
+                onBlur={() => setTotalBudgetCap((prev) => tidyMoneyInput(prev))}
                 data-testid="autopilot-total-cap-input"
               />
             )}
@@ -452,6 +601,7 @@ export function AdsAutopilotDraftBuilder({
                 type="number"
                 min={1}
                 max={30}
+                step={1}
                 value={durationDays}
                 onChange={(e) => setDurationDays(e.target.value)}
                 data-testid="autopilot-duration-input"
@@ -462,7 +612,7 @@ export function AdsAutopilotDraftBuilder({
           <Field
             label={t('autopilotBuilder.urlLabel')}
             hint={rules.requiresLinkUrlAlways ? t('campaigns.linkHintRequired') : t('autopilotBuilder.urlHint')}
-            error={attempted && urlInvalid ? t('autopilotBuilder.urlInvalid') : undefined}
+            error={(attempted || saveAttempted) && urlInvalid ? t('autopilotBuilder.urlInvalid') : undefined}
           >
             {(control) => (
               <Input
@@ -488,7 +638,7 @@ export function AdsAutopilotDraftBuilder({
                   data-testid="autopilot-mode-select"
                 >
                   <NativeSelectOption value="auto">
-                    {t('autopilotBuilder.modes.auto', { marketing: coworkerNames.marketing })}
+                    {t('autopilotBuilder.modes.auto', { name: coworkerNames.marketing })}
                   </NativeSelectOption>
                   <NativeSelectOption value="deterministic">
                     {t('autopilotBuilder.modes.deterministic')}
@@ -517,6 +667,12 @@ export function AdsAutopilotDraftBuilder({
 
       {result && (
         <div className="space-y-4 border-t border-border pt-4" data-testid="autopilot-draft-preview">
+          {inputsChangedSinceGenerate && (
+            <Alert role="status" data-testid="autopilot-inputs-changed-alert">
+              {t('autopilotBuilder.inputsChangedNotice')}
+            </Alert>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={aiStateBadgeVariant(result.aiState)} data-testid="autopilot-ai-state">
@@ -540,12 +696,17 @@ export function AdsAutopilotDraftBuilder({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2" role="list" aria-label={t('autopilotBuilder.checksTitle')} data-testid="autopilot-checks">
-            {result.checks.map((check) => (
-              <Badge key={check.code} variant={checkVariant(check.status)} role="listitem">
-                {checkLabel(check.code, check.status, t)}
-              </Badge>
-            ))}
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2" role="list" aria-label={t('autopilotBuilder.checksTitle')} data-testid="autopilot-checks">
+              {liveChecks.map((check) => (
+                <Badge key={check.code} variant={checkVariant(check.status)} role="listitem">
+                  {checkLabel(check.code, check.status, t)}
+                </Badge>
+              ))}
+            </div>
+            {previewEdited && (
+              <p className="text-xs text-muted-foreground">{t('autopilotBuilder.checksEditedNote')}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -556,7 +717,7 @@ export function AdsAutopilotDraftBuilder({
                   maxLength={ADS_PLAN_LIMITS.nameMax}
                   value={campaignName}
                   onChange={(e) => {
-                    setSavedDraftId(null);
+                    setPreviewEdited(true);
                     setCampaignName(e.target.value);
                   }}
                   data-testid="autopilot-campaign-name-input"
@@ -571,7 +732,7 @@ export function AdsAutopilotDraftBuilder({
                     className="w-full"
                     value={pageConnectionId}
                     onChange={(e) => {
-                      setSavedDraftId(null);
+                      setPreviewEdited(true);
                       setPageConnectionId(e.target.value);
                     }}
                     disabled={pages.length === 0}
@@ -614,6 +775,7 @@ export function AdsAutopilotDraftBuilder({
                         type="button"
                         size="sm"
                         variant={variant.selected ? 'secondary' : 'outline'}
+                        aria-pressed={variant.selected}
                         disabled={disableToggle}
                         className={TOUCH_BUTTON}
                         onClick={() => toggleVariantSelected(index)}
@@ -699,7 +861,17 @@ export function AdsAutopilotDraftBuilder({
             </div>
           </div>
 
-          {result.issues.length > 0 && (
+          {hasIncompleteSelectedVariant && (
+            <ErrorText>{t('autopilotBuilder.variantIncompleteError')}</ErrorText>
+          )}
+          {!hasIncompleteSelectedVariant && hasHardCopyOverflow && (
+            <ErrorText>{t('autopilotBuilder.variantTooLongError')}</ErrorText>
+          )}
+          {urlInvalid && (
+            <ErrorText>{t('autopilotBuilder.urlUnsafeSaveError')}</ErrorText>
+          )}
+
+          {result.issues.length > 0 && !previewEdited && (
             <div className="space-y-1.5 rounded-lg border border-border bg-card p-3" data-testid="autopilot-issues">
               <p className="text-xs font-semibold text-foreground">{t('autopilotBuilder.serverChecksTitle')}</p>
               <ul className="space-y-1 text-xs">
@@ -721,7 +893,7 @@ export function AdsAutopilotDraftBuilder({
               variant="outline"
               size="lg"
               loading={saveDraft.isPending && !requestApproval.isPending}
-              disabled={busyMutating || selectedCount === 0}
+              disabled={saveBlocked}
               className={TOUCH_BUTTON}
               onClick={() => void handleSave(false)}
               data-testid="autopilot-save-draft-button"
@@ -733,7 +905,7 @@ export function AdsAutopilotDraftBuilder({
                 type="button"
                 size="lg"
                 loading={requestApproval.isPending}
-                disabled={busyMutating || selectedCount === 0}
+                disabled={saveBlocked}
                 className={TOUCH_BUTTON}
                 onClick={() => void handleSave(true)}
                 data-testid="autopilot-submit-approval-button"
@@ -741,13 +913,13 @@ export function AdsAutopilotDraftBuilder({
                 {t('autopilotBuilder.submitApprovalButton')}
               </Button>
             )}
-            {savedDraftId && (
+            {savedDraft && (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 className={TOUCH_BUTTON}
-                onClick={() => onOpenDraft(savedDraftId)}
+                onClick={() => onOpenDraft(savedDraft.id)}
               >
                 {t('campaigns.openDraft')}
               </Button>

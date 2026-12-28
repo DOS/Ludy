@@ -196,9 +196,11 @@ export async function runAdsAutopilotDraft(
   const startOn = addDays(source.today, 1);
   const endOn = addDays(startOn, days - 1);
 
-  const matchingCaps = source.currency
-    ? source.caps.filter((c) => c.currency === source.currency)
-    : [];
+  // Only owners/admins may see or have budgets automatically clamped to org spend caps (matches campaign-draft.ts cap privacy).
+  const matchingCaps =
+    source.canSeeCaps && source.currency
+      ? source.caps.filter((c) => c.currency === source.currency)
+      : [];
   const orgDailyCaps = matchingCaps.filter((c) => c.period === 'daily').map((c) => c.amount);
   const orgMonthlyCaps = matchingCaps.filter((c) => c.period === 'monthly').map((c) => c.amount);
 
