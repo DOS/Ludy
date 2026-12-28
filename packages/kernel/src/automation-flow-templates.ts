@@ -254,6 +254,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'assign_teammate',
         kind: 'action',
         actionType: 'kernel.flow.assign_conversation',
+        when: { kind: 'rule', field: 'conversation.isUnassigned', op: 'eq', value: true },
         config: {
           conversationId: '{{trigger.conversation.id}}',
           assigneeUserId: d.assigneeUserId ?? null,

@@ -27,10 +27,14 @@ SELECT ludy_jobs.create_queue('automation-flow-retention', '{"policy":"standard"
 ALTER TABLE ludy_kernel.automation_flow
   ADD COLUMN IF NOT EXISTS last_swept_at TIMESTAMPTZ;
 
--- Read-only fair listing of enabled scheduled flows: prioritizes hourly schedule.cron flows
--- first (so cron ticks are never starved out of their matching hour) and then round-robins
--- across orgs by last_swept_at ASC. Each flow's last_swept_at is stamped ONLY after
--- kernel.flow.schedule_candidates actually evaluates it with available org capacity.
+-- Read-only fair listing of enabled scheduled flows:
+-- 1) Selects schedule.cron flows not yet swept in the current UTC hour so cron flows evaluated
+--    once in the current hour step aside for remaining cron flows and non-cron sweeps.
+-- 2) Reserves at least half of p_limit for non-cron scheduled flows (overdue, stale-deal,
+--    expiring-envelope) when both classes are present, while letting either class use unused
+--    slots up to p_limit so neither class can starve the other across tenants.
+-- 3) Each flow's last_swept_at is stamped ONLY after kernel.flow.schedule_candidates evaluates
+--    it with available org capacity.
 CREATE OR REPLACE FUNCTION ludy_kernel.automation_scheduled_flows_list(p_limit integer DEFAULT 200)
 RETURNS TABLE(org_id uuid, flow_id uuid)
 LANGUAGE plpgsql
@@ -45,26 +49,84 @@ BEGIN
     RAISE EXCEPTION 'AUTOMATION_SCHEDULED_FLOWS_LIMIT_INVALID' USING ERRCODE = '22023';
   END IF;
   RETURN QUERY
-    WITH ranked AS (
+    WITH cron_due AS (
       SELECT
         f.org_id,
         f.id AS flow_id,
-        CASE WHEN f.trigger_event = 'schedule.cron' THEN 0 ELSE 1 END AS cron_priority,
         pg_catalog.row_number() OVER (
           PARTITION BY f.org_id
-          ORDER BY
-            CASE WHEN f.trigger_event = 'schedule.cron' THEN 0 ELSE 1 END ASC,
-            COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC,
-            f.id
+          ORDER BY COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
         ) AS org_rank,
         COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_swept
       FROM ludy_kernel.automation_flow f
       WHERE f.status = 'enabled'
         AND f.trigger_type = 'schedule'
+        AND f.trigger_event = 'schedule.cron'
+        AND (f.last_swept_at IS NULL OR f.last_swept_at < pg_catalog.date_trunc('hour', pg_catalog.now()))
+    ),
+    cron_ordered AS (
+      SELECT
+        c.org_id,
+        c.flow_id,
+        pg_catalog.row_number() OVER (
+          ORDER BY c.org_rank ASC, c.last_swept ASC, c.org_id, c.flow_id
+        ) AS seq
+      FROM cron_due c
+    ),
+    other_flows AS (
+      SELECT
+        f.org_id,
+        f.id AS flow_id,
+        pg_catalog.row_number() OVER (
+          PARTITION BY f.org_id
+          ORDER BY COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
+        ) AS org_rank,
+        COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_swept
+      FROM ludy_kernel.automation_flow f
+      WHERE f.status = 'enabled'
+        AND f.trigger_type = 'schedule'
+        AND f.trigger_event <> 'schedule.cron'
+    ),
+    other_ordered AS (
+      SELECT
+        o.org_id,
+        o.flow_id,
+        pg_catalog.row_number() OVER (
+          ORDER BY o.org_rank ASC, o.last_swept ASC, o.org_id, o.flow_id
+        ) AS seq
+      FROM other_flows o
+    ),
+    counts AS (
+      SELECT
+        (SELECT pg_catalog.count(*)::integer FROM cron_ordered) AS cron_total,
+        (SELECT pg_catalog.count(*)::integer FROM other_ordered) AS other_total
+    ),
+    quotas AS (
+      SELECT
+        LEAST(
+          c.cron_total,
+          GREATEST((p_limit + 1) / 2, p_limit - c.other_total)
+        ) AS cron_limit,
+        LEAST(
+          c.other_total,
+          p_limit - LEAST(c.cron_total, GREATEST((p_limit + 1) / 2, p_limit - c.other_total))
+        ) AS other_limit
+      FROM counts c
+    ),
+    selected AS (
+      SELECT c.org_id, c.flow_id, 0 AS bucket, c.seq
+      FROM cron_ordered c
+      CROSS JOIN quotas q
+      WHERE c.seq <= q.cron_limit
+      UNION ALL
+      SELECT o.org_id, o.flow_id, 1 AS bucket, o.seq
+      FROM other_ordered o
+      CROSS JOIN quotas q
+      WHERE o.seq <= q.other_limit
     )
-    SELECT r.org_id, r.flow_id
-    FROM ranked r
-    ORDER BY r.cron_priority ASC, r.org_rank ASC, r.last_swept ASC, r.org_id, r.flow_id
+    SELECT s.org_id, s.flow_id
+    FROM selected s
+    ORDER BY s.bucket ASC, s.seq ASC
     LIMIT p_limit;
 END $$;
 

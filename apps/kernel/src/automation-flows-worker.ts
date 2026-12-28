@@ -130,8 +130,19 @@ export async function sweepAutomationFlowSchedules(
           });
           candidatesEnqueued += 1;
         }
-      } catch {
+      } catch (err: unknown) {
         failures += 1;
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+            ? err.code
+            : err instanceof Error
+              ? err.name
+              : typeof err;
+        console.warn('[automation-flows] schedule sweep flow failed', {
+          orgId: target.org_id,
+          flowId: target.flow_id,
+          error: code,
+        });
       }
     }
   };

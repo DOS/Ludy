@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { Decimal, computeLineTotals, money } from '@ludy/l10n-vn';
+import { Decimal, computeLineTotals, money, reducedRateApplies } from '@ludy/l10n-vn';
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   COWORKER_BY_MODULE,
@@ -985,16 +985,18 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       typeof raw.description === 'string' && raw.description.trim().length > 0
         ? raw.description.trim().slice(0, 500)
         : 'Doanh thu bán hàng / cung cấp dịch vụ';
+    const dateStr =
+      typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
+        ? raw.date
+        : vietnamDateIso(ctx.now);
     const rawVat =
       typeof raw.vatRate === 'string' && raw.vatRate.trim().length > 0 && raw.vatRate.trim().length <= 20
         ? raw.vatRate.trim()
         : isUuid(raw.quoteId)
           ? '0'
-          : '8';
-    const dateStr =
-      typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
-        ? raw.date
-        : vietnamDateIso(ctx.now);
+          : reducedRateApplies(dateStr)
+            ? '8'
+            : '10';
 
     const synthesized = zEInvoiceDraftSave.safeParse({
       draftId: null,
@@ -3384,7 +3386,7 @@ export const flowDispatch = defineCommand({
     // Recompute their safe, non-confidential deterministic fallback output in memory so downstream
     // {{steps.<ai>.*}} templates resolve cleanly without writing unredacted text to step traces.
     if (startStepIndex > 0 && hydrated.confidential) {
-      const resumeSnapshot: FlowTemplateSnapshot = { trigger: triggerMap, steps: stepOutputs };
+      const resumeSnapshot: FlowSnapshotContext = { trigger: triggerMap, steps: stepOutputs };
       for (let i = 0; i < Math.min(startStepIndex, steps.length); i += 1) {
         const priorStep = steps[i]!;
         if (priorStep.kind !== 'ai') continue;
@@ -5550,10 +5552,14 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.minOverdueDays === 'number' && Number.isFinite(cfg.minOverdueDays) && cfg.minOverdueDays >= 1
             ? Math.min(Math.floor(cfg.minOverdueDays), 365)
             : 7;
-        // Skip parties that already have a pending proposal from this flow, and key dedupe by
-        // overdue notice bucket (d7 / d15 / d30) per docs/plan/ludy-flows.md §3.2 so unchanged
-        // overdue customers never fire duplicate AI drafts or approval cards every day.
-        const keyPrefix = `sched:${flow.id}:overdue:`;
+        // Skip parties that already have a pending proposal from this flow, and exclude
+        // already-dispatched (party, entity, oldestInvoice, bucket) keys BEFORE the candidate
+        // LIMIT so top-balance reminded customers cannot starve freshly overdue customers ranked
+        // below them, and a customer's next overdue invoice is not suppressed by an earlier run.
+        // Compact UUIDs without hyphens so the full idempotency_key stays strictly <= 160 chars
+        // (6 + 36 + 4 + 32 + 1 + 32 + 1 + 32 + 4 = 148 chars).
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:od:`;
         const { rows: pendingParties } = await sql<{ party_id: string; legal_entity_id: string | null }>`
           SELECT DISTINCT
             p.payload ->> 'partyId' AS party_id,
@@ -5574,6 +5580,20 @@ export const flowScheduleCandidates = defineCommand({
             excludePartyEntityKeys.push(`${pid}:${row.legal_entity_id.toLowerCase()}`);
           }
         }
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.created_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
         const overdue = await ctx.run<
           Array<{
             readonly partyId: string;
@@ -5589,13 +5609,14 @@ export const flowScheduleCandidates = defineCommand({
           minOverdueDays,
           limit: Math.min(25, effectiveLimit * 5),
           excludePartyEntityKeys,
+          excludeRunKeys,
         });
         for (const row of overdue) {
           if (candidates.length >= effectiveLimit) break;
           if (pendingPartySet.has(row.partyId.toLowerCase())) continue;
           const overdueBucket =
             row.overdueDays >= 30 ? 'd30' : row.overdueDays >= 15 ? 'd15' : 'd7';
-          const idempotencyKey = `${keyPrefix}${row.partyId}:${row.legalEntityId}:${overdueBucket}`;
+          const idempotencyKey = `${keyPrefix}${compactUuid(row.partyId)}:${compactUuid(row.legalEntityId)}:${compactUuid(row.invoiceId)}:${overdueBucket}`;
           if (await alreadyHasRun(idempotencyKey)) continue;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),

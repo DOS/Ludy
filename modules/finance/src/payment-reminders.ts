@@ -1569,6 +1569,7 @@ export const flowOverdueCandidates = defineCommand({
     minOverdueDays: z.number().int().min(1).max(365).default(7),
     limit: z.number().int().min(1).max(50).default(25),
     excludePartyEntityKeys: z.array(z.string().max(128)).max(500).default([]),
+    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
   }),
   risk: 'R0',
   sideEffect: 'none',
@@ -1581,6 +1582,7 @@ export const flowOverdueCandidates = defineCommand({
       readonly partyId: string;
       readonly legalEntityId: string;
       readonly invoiceId: string;
+      readonly invoiceSource: 'purchase_document' | 'opening_invoice';
       readonly overdueDays: number;
       readonly amountDue: string;
       readonly currency: string;
@@ -1588,7 +1590,8 @@ export const flowOverdueCandidates = defineCommand({
   > => {
     const today = await databaseToday(ctx.trx);
     const orgSetting = await readCollectionSetting(ctx);
-    const excluded = new Set(input.excludePartyEntityKeys);
+    const excluded = new Set(input.excludePartyEntityKeys.map((k) => k.toLowerCase()));
+    const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
 
     const entityIds: string[] = [];
     if (input.legalEntityId) {
@@ -1626,7 +1629,7 @@ export const flowOverdueCandidates = defineCommand({
       for (const customer of customers) {
         if (results.length >= input.limit) break;
         if (customer.paused) continue;
-        const pairKey = `${customer.partyId}:${entity}`;
+        const pairKey = `${customer.partyId.toLowerCase()}:${entity.toLowerCase()}`;
         if (excluded.has(pairKey)) continue;
         const overdueInvoices = invoicesForStage(customer.receivable, 'overdue', orgSetting.preDueDays).filter(
           (inv) => inv.daysOverdue >= input.minOverdueDays,
@@ -1635,6 +1638,11 @@ export const flowOverdueCandidates = defineCommand({
         const oldest = overdueInvoices.reduce((best, cur) =>
           cur.daysOverdue > best.daysOverdue ? cur : best,
         );
+        const overdueBucket =
+          oldest.daysOverdue >= 30 ? 'd30' : oldest.daysOverdue >= 15 ? 'd15' : 'd7';
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const runKey = `${compactUuid(customer.partyId)}:${compactUuid(entity)}:${compactUuid(oldest.id)}:${overdueBucket}`;
+        if (excludedRunKeys.has(runKey)) continue;
         const totalDue = totalOf(overdueInvoices);
         if (!money(totalDue).gt(0)) continue;
         results.push({

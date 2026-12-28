@@ -1341,4 +1341,165 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       expect(hrTask?.title).toBe('Ho so bao mat da ky xong, vui long luu tru HR');
     });
   });
+
+  it('Template #6 (inbound_triage) preserves an already-assigned conversation owner', async () => {
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'inbound_triage',
+        name: 'Inbound triage preserve assignee',
+        overrides: { assigneeUserId: owner },
+        enable: true,
+      },
+      { orgId, actor: asUser(owner) },
+    );
+
+    const assignedConvId = randomUUID();
+    await admin(async (c) => {
+      const connId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.channel_connection WHERE org_id = $1 LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_kernel.conversation (
+           org_id, id, channel_connection_id, kind, external_thread_id, party_id,
+           assignee_user_id, last_seq, last_inbound_at, reply_window_until
+         ) VALUES (
+           $1, $2, $3, 'direct', 'thread-assigned-keep', $4,
+           $5, 2, pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+         )`,
+        [orgId, assignedConvId, connId, partyId, secondAdmin],
+      );
+    });
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: installed.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'kernel.conversation.inbound_recorded',
+        rawPayload: { conversationId: assignedConvId, provider: 'zalo_oa', text: 'Toi can ho tro' },
+        deferAiSteps: false,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+
+    await admin(async (c) => {
+      const conv = (
+        await c.query<{ assignee_user_id: string | null }>(
+          `SELECT assignee_user_id FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2`,
+          [orgId, assignedConvId],
+        )
+      ).rows[0]!;
+      expect(conv.assignee_user_id).toBe(secondAdmin);
+    });
+  });
+
+  it('overdue sweep excludes already-reminded customers before LIMIT (> 25 reminded) and keys by oldest invoice ID', async () => {
+    const overdueFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Overdue sweep pagination & invoice key',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.invoice.overdue',
+        triggerConfig: { minOverdueDays: 7 },
+        steps: [
+          {
+            id: 'notify_overdue',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Follow up {{trigger.invoice.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: overdueFlow.id }, { orgId, actor: asUser(owner) });
+
+    // Seed 26 higher-balance overdue customers whose runs already exist, plus 1 smaller-balance fresh customer (#27).
+    const remindedParties: Array<{ partyId: string; invoiceId: string }> = [];
+    const freshPartyId = randomUUID();
+    const freshInvoiceId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        for (let i = 0; i < 27; i += 1) {
+          const isFresh = i === 26;
+          const pid = isFresh ? freshPartyId : randomUUID();
+          const entryId = randomUUID();
+          const invId = isFresh ? freshInvoiceId : randomUUID();
+          // Higher balances for the 26 already-reminded customers so loadCustomers ranks them first.
+          const amount = isFresh ? '100000' : String(5000000 - i * 10000);
+          await c.query(
+            `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+             VALUES ($1, $2, 'organization', $3, $4)`,
+            [orgId, pid, `Overdue Customer ${i + 1}`, `overdue${i + 1}@example.test`],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+             VALUES ($1, $2, '2025-01-01', $3, 'finance.opening_balance', $4, $5)`,
+            [orgId, entryId, `Opening AR ${i + 1}`, randomUUID(), defaultEntityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+             VALUES ($1, $2, 1, '131', $3, '0', $4, $5),
+                    ($1, $2, 2, '421', '0', $3, NULL, $5)`,
+            [orgId, entryId, amount, pid, defaultEntityId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.opening_invoice (org_id, id, legal_entity_id, entry_id, line_no, invoice_number, issue_date, due_date, amount)
+             VALUES ($1, $2, $3, $4, 1, $5, '2024-12-01', '2024-12-15', $6)`,
+            [orgId, invId, defaultEntityId, entryId, `OB-REM-${i + 1}`, amount],
+          );
+          if (!isFresh) {
+            remindedParties.push({ partyId: pid, invoiceId: invId });
+            const compact = (id: string) => id.replace(/-/g, '').toLowerCase();
+            const key = `sched:${overdueFlow.id}:od:${compact(pid)}:${compact(defaultEntityId)}:${compact(invId)}:d30`;
+            await c.query(
+              `INSERT INTO ludy_kernel.automation_flow_run (
+                 org_id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+                 idempotency_key, status, finished_at
+               ) VALUES (
+                 $1, $2, 1, $3, 'finance.invoice.overdue', $4, 'succeeded', pg_catalog.now()
+               )`,
+              [orgId, overdueFlow.id, randomUUID(), key],
+            );
+          }
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Despite 26 already-reminded customers ranked above #27, schedule_candidates must return fresh #27.
+    const batch = await worker.execute<{
+      candidates: Array<{
+        idempotencyKey: string;
+        rawPayload: { partyId?: string; invoiceId?: string };
+      }>;
+    }>(
+      'kernel.flow.schedule_candidates',
+      { flowId: overdueFlow.id, limit: 5 },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    const freshHit = batch.candidates.find((c) => c.rawPayload.partyId === freshPartyId);
+    expect(freshHit).toBeDefined();
+    expect(freshHit!.rawPayload.invoiceId).toBe(freshInvoiceId);
+    const compact = (id: string) => id.replace(/-/g, '').toLowerCase();
+    expect(freshHit!.idempotencyKey).toBe(
+      `sched:${overdueFlow.id}:od:${compact(freshPartyId)}:${compact(defaultEntityId)}:${compact(freshInvoiceId)}:d30`,
+    );
+    expect(freshHit!.idempotencyKey.length).toBeLessThanOrEqual(160);
+    for (const reminded of remindedParties) {
+      expect(batch.candidates.some((c) => c.rawPayload.partyId === reminded.partyId)).toBe(false);
+    }
+  });
 });
