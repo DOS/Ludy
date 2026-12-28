@@ -470,7 +470,7 @@ BEGIN
     ON cp.org_id = cc.org_id AND cp.channel_connection_id = cc.id
   WHERE cc.org_id = v_ak.org_id
     AND cc.status <> 'revoked'
-    AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+    AND cc.provider IN ('sandbox', 'facebook_page', 'instagram', 'zalo_oa', 'tiktok', 'youtube', 'threads', 'linkedin', 'linkedin_page', 'x', 'bluesky', 'google_business', 'telegram', 'mastodon', 'pinterest', 'discord', 'wordpress')
     AND (v_ak.allowed_channel_set_ids IS NULL OR cc.id = ANY (v_allowed_conns));
 
   RETURN pg_catalog.jsonb_build_object(
@@ -550,7 +550,7 @@ BEGIN
               ON cc.org_id = v_ak.org_id
              AND cc.id = u.cid
              AND cc.status <> 'revoked'
-             AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+             AND cc.provider IN ('sandbox', 'facebook_page', 'instagram', 'zalo_oa', 'tiktok', 'youtube', 'threads', 'linkedin', 'linkedin_page', 'x', 'bluesky', 'google_business', 'telegram', 'mastodon', 'pinterest', 'discord', 'wordpress')
           ),
           '[]'::jsonb
         )
@@ -592,8 +592,8 @@ DECLARE
   v_existing record;
   v_used numeric := 0;
   v_wait integer := NULL;
-  v_hard_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_hard', true)), '');
-  v_soft_raw text := pg_catalog.nullif(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_soft', true)), '');
+  v_hard_raw text := NULLIF(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_hard', true)), '');
+  v_soft_raw text := NULLIF(pg_catalog.btrim(pg_catalog.current_setting('ludy_billing.storage_quota_soft', true)), '');
   v_hard_bytes bigint := NULL;
   v_soft_bytes bigint := NULL;
   v_current_storage bigint := 0;
@@ -660,7 +660,6 @@ BEGIN
     FROM ludy_kernel.file f
     WHERE f.org_id = v_ak.org_id
       AND f.sha256 = p_sha256
-      AND f.original_deleted_at IS NULL
     LIMIT 1;
     IF FOUND THEN
       IF v_existing.source <> 'social' THEN
@@ -671,7 +670,9 @@ BEGIN
           'message', 'File already exists in this workspace under another source'
         );
       END IF;
-      RETURN pg_catalog.jsonb_build_object('status', 'ok', 'counted', false);
+      IF v_existing.original_deleted_at IS NULL THEN
+        RETURN pg_catalog.jsonb_build_object('status', 'ok', 'counted', false);
+      END IF;
     END IF;
   END IF;
 
@@ -687,6 +688,18 @@ BEGIN
       COALESCE((SELECT pg_catalog.sum(f.size_bytes) FROM ludy_kernel.file f WHERE f.org_id = v_ak.org_id AND f.original_deleted_at IS NULL), 0)
       + COALESCE((SELECT pg_catalog.sum(ca.size_bytes) FROM ludy_kernel.conversation_attachment ca WHERE ca.org_id = v_ak.org_id), 0)
       + COALESCE((SELECT pg_catalog.sum(mc.size_bytes) FROM ludy_kernel.member_coworker_attachment mc WHERE mc.org_id = v_ak.org_id AND mc.deleted_at IS NULL), 0)
+      + COALESCE((SELECT pg_catalog.sum(na.size_bytes) FROM ludy_notes.attachment na WHERE na.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(hc.cv_size_bytes) FROM ludy_hr.candidate hc WHERE hc.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pta.size_bytes) FROM ludy_projects.task_attachment pta WHERE pta.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pca.size_bytes) FROM ludy_projects.project_comms_attachment pca WHERE pca.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pdp.size_bytes) FROM ludy_projects.project_deliverable_proof_revision pdp WHERE pdp.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pdr.byte_size) FROM ludy_projects.project_drawing_revisions pdr WHERE pdr.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pep.byte_size) FROM ludy_projects.project_equipment_photos pep WHERE pep.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(ppp.size_bytes) FROM ludy_projects.project_punch_item_photos ppp WHERE ppp.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(psl.size_bytes) FROM ludy_projects.project_site_log_photo psl WHERE psl.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pwo.size_bytes) FROM ludy_projects.project_work_order_attachment pwo WHERE pwo.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(pdrq.size_bytes) FROM ludy_projects.portal_document_request pdrq WHERE pdrq.org_id = v_ak.org_id), 0)
+      + COALESCE((SELECT pg_catalog.sum(psn.photo_size_bytes) FROM ludy_projects.project_snag psn WHERE psn.org_id = v_ak.org_id), 0)
       + COALESCE((SELECT pg_catalog.sum(r.size_bytes) FROM ludy_kernel.org_storage_reservation r WHERE r.org_id = v_ak.org_id AND r.expires_at > v_now), 0)
     )::bigint
     INTO v_current_storage;
@@ -1114,7 +1127,7 @@ BEGIN
         ON cc.org_id = v_ak.org_id
        AND cc.id = u.cid
        AND cc.status <> 'revoked'
-       AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+       AND cc.provider IN ('sandbox', 'facebook_page', 'instagram', 'zalo_oa', 'tiktok', 'youtube', 'threads', 'linkedin', 'linkedin_page', 'x', 'bluesky', 'google_business', 'telegram', 'mastodon', 'pinterest', 'discord', 'wordpress')
       ORDER BY u.ord ASC
     ), ARRAY[]::uuid[])
     INTO v_set_conns
@@ -1211,7 +1224,7 @@ BEGIN
     ON cc.org_id = v_ak.org_id
    AND cc.id = t.cid
    AND cc.status <> 'revoked'
-   AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+   AND cc.provider IN ('sandbox', 'facebook_page', 'instagram', 'zalo_oa', 'tiktok', 'youtube', 'threads', 'linkedin', 'linkedin_page', 'x', 'bluesky', 'google_business', 'telegram', 'mastodon', 'pinterest', 'discord', 'wordpress')
   LEFT JOIN ludy_social.channel_policy cp
     ON cp.org_id = cc.org_id AND cp.channel_connection_id = cc.id;
 
@@ -1256,24 +1269,51 @@ BEGIN
       ON f.org_id = v_ak.org_id
      AND f.id = m.fid
      AND f.source = 'social'
+     AND f.original_deleted_at IS NULL
      AND (
        v_ak.allowed_channel_set_ids IS NULL
        OR NOT (
-         EXISTS (
-           SELECT 1 FROM ludy_social.post_variant pv
-           WHERE pv.org_id = f.org_id
-             AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
-             AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+         (
+           EXISTS (
+             SELECT 1
+             FROM ludy_social.post_media pm
+             JOIN ludy_social.post_variant pv
+               ON pv.org_id = pm.org_id AND pv.post_id = pm.post_id
+             WHERE pm.org_id = f.org_id
+               AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+               AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+           )
+           OR EXISTS (
+             SELECT 1
+             FROM ludy_social.post_variant pv
+             WHERE pv.org_id = f.org_id
+               AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+               AND (
+                 pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                 OR pg_catalog.lower(pv.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                 OR pg_catalog.lower(pv.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+               )
+           )
          )
          AND NOT EXISTS (
-           SELECT 1 FROM ludy_social.post_media pm
-           WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM ludy_social.post_variant pv2
-           WHERE pv2.org_id = f.org_id
-             AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+           SELECT 1
+           FROM ludy_social.post_media pm2
+           JOIN ludy_social.post_variant pv2
+             ON pv2.org_id = pm2.org_id AND pv2.post_id = pm2.post_id
+           WHERE pm2.org_id = f.org_id
+             AND (pm2.file_id = f.id OR pm2.thumb_file_id = f.id)
              AND pv2.channel_connection_id = ANY (v_allowed_conns)
+         )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM ludy_social.post_variant pv2
+           WHERE pv2.org_id = f.org_id
+             AND pv2.channel_connection_id = ANY (v_allowed_conns)
+             AND (
+               pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+               OR pg_catalog.lower(pv2.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+               OR pg_catalog.lower(pv2.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+             )
          )
        )
      )
@@ -1297,24 +1337,51 @@ BEGIN
     WHERE f.org_id = v_ak.org_id
       AND f.id = p_cover_file_id
       AND f.source = 'social'
+      AND f.original_deleted_at IS NULL
       AND (
         v_ak.allowed_channel_set_ids IS NULL
         OR NOT (
-          EXISTS (
-            SELECT 1 FROM ludy_social.post_variant pv
-            WHERE pv.org_id = f.org_id
-              AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
-              AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+          (
+            EXISTS (
+              SELECT 1
+              FROM ludy_social.post_media pm
+              JOIN ludy_social.post_variant pv
+                ON pv.org_id = pm.org_id AND pv.post_id = pm.post_id
+              WHERE pm.org_id = f.org_id
+                AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+                AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM ludy_social.post_variant pv
+              WHERE pv.org_id = f.org_id
+                AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+                AND (
+                  pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                  OR pg_catalog.lower(pv.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                  OR pg_catalog.lower(pv.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+                )
+            )
           )
           AND NOT EXISTS (
-            SELECT 1 FROM ludy_social.post_media pm
-            WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_social.post_variant pv2
-            WHERE pv2.org_id = f.org_id
-              AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+            SELECT 1
+            FROM ludy_social.post_media pm2
+            JOIN ludy_social.post_variant pv2
+              ON pv2.org_id = pm2.org_id AND pv2.post_id = pm2.post_id
+            WHERE pm2.org_id = f.org_id
+              AND (pm2.file_id = f.id OR pm2.thumb_file_id = f.id)
               AND pv2.channel_connection_id = ANY (v_allowed_conns)
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_social.post_variant pv2
+            WHERE pv2.org_id = f.org_id
+              AND pv2.channel_connection_id = ANY (v_allowed_conns)
+              AND (
+                pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                OR pg_catalog.lower(pv2.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                OR pg_catalog.lower(pv2.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+              )
           )
         )
       );
@@ -1515,25 +1582,52 @@ BEGIN
       WHERE f.org_id = v_ak.org_id
         AND f.id = p_cover_file_id
         AND f.source = 'social'
+        AND f.original_deleted_at IS NULL
         AND ma.id IS NULL
         AND (
           v_ak.allowed_channel_set_ids IS NULL
           OR NOT (
-            EXISTS (
-              SELECT 1 FROM ludy_social.post_variant pv
-              WHERE pv.org_id = f.org_id
-                AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
-                AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+            (
+              EXISTS (
+                SELECT 1
+                FROM ludy_social.post_media pm
+                JOIN ludy_social.post_variant pv
+                  ON pv.org_id = pm.org_id AND pv.post_id = pm.post_id
+                WHERE pm.org_id = f.org_id
+                  AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+                  AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_social.post_variant pv
+                WHERE pv.org_id = f.org_id
+                  AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+                  AND (
+                    pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                    OR pg_catalog.lower(pv.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                    OR pg_catalog.lower(pv.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+                  )
+              )
             )
             AND NOT EXISTS (
-              SELECT 1 FROM ludy_social.post_media pm
-              WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_social.post_variant pv2
-              WHERE pv2.org_id = f.org_id
-                AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+              SELECT 1
+              FROM ludy_social.post_media pm2
+              JOIN ludy_social.post_variant pv2
+                ON pv2.org_id = pm2.org_id AND pv2.post_id = pm2.post_id
+              WHERE pm2.org_id = f.org_id
+                AND (pm2.file_id = f.id OR pm2.thumb_file_id = f.id)
                 AND pv2.channel_connection_id = ANY (v_allowed_conns)
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_social.post_variant pv2
+              WHERE pv2.org_id = f.org_id
+                AND pv2.channel_connection_id = ANY (v_allowed_conns)
+                AND (
+                  pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                  OR pg_catalog.lower(pv2.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                  OR pg_catalog.lower(pv2.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+                )
             )
           )
         )
@@ -1554,25 +1648,52 @@ BEGIN
         WHERE f.org_id = v_ak.org_id
           AND f.id = v_media_id
           AND f.source = 'social'
+          AND f.original_deleted_at IS NULL
           AND ma.id IS NULL
           AND (
             v_ak.allowed_channel_set_ids IS NULL
             OR NOT (
-              EXISTS (
-                SELECT 1 FROM ludy_social.post_variant pv
-                WHERE pv.org_id = f.org_id
-                  AND pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
-                  AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+              (
+                EXISTS (
+                  SELECT 1
+                  FROM ludy_social.post_media pm
+                  JOIN ludy_social.post_variant pv
+                    ON pv.org_id = pm.org_id AND pv.post_id = pm.post_id
+                  WHERE pm.org_id = f.org_id
+                    AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
+                    AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM ludy_social.post_variant pv
+                  WHERE pv.org_id = f.org_id
+                    AND NOT (pv.channel_connection_id = ANY (v_allowed_conns))
+                    AND (
+                      pv.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                      OR pg_catalog.lower(pv.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                      OR pg_catalog.lower(pv.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+                    )
+                )
               )
               AND NOT EXISTS (
-                SELECT 1 FROM ludy_social.post_media pm
-                WHERE pm.org_id = f.org_id AND (pm.file_id = f.id OR pm.thumb_file_id = f.id)
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_social.post_variant pv2
-                WHERE pv2.org_id = f.org_id
-                  AND pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                SELECT 1
+                FROM ludy_social.post_media pm2
+                JOIN ludy_social.post_variant pv2
+                  ON pv2.org_id = pm2.org_id AND pv2.post_id = pm2.post_id
+                WHERE pm2.org_id = f.org_id
+                  AND (pm2.file_id = f.id OR pm2.thumb_file_id = f.id)
                   AND pv2.channel_connection_id = ANY (v_allowed_conns)
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_social.post_variant pv2
+                WHERE pv2.org_id = f.org_id
+                  AND pv2.channel_connection_id = ANY (v_allowed_conns)
+                  AND (
+                    pv2.media @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('fileId', f.id::text))
+                    OR pg_catalog.lower(pv2.settings -> 'cover' ->> 'fileId') = pg_catalog.lower(f.id::text)
+                    OR pg_catalog.lower(pv2.settings -> 'linkCard' ->> 'thumbFileId') = pg_catalog.lower(f.id::text)
+                  )
               )
             )
           )
@@ -1619,7 +1740,7 @@ BEGIN
     WHERE cc.org_id = v_ak.org_id
       AND cc.id = v_conn_id
       AND cc.status <> 'revoked'
-      AND cc.provider NOT IN ('whatsapp', 'web_chat', 'bio_inquiry', 'web_inquiry', 'landing_page', 'email', 'tiktok_shop')
+      AND cc.provider IN ('sandbox', 'facebook_page', 'instagram', 'zalo_oa', 'tiktok', 'youtube', 'threads', 'linkedin', 'linkedin_page', 'x', 'bluesky', 'google_business', 'telegram', 'mastodon', 'pinterest', 'discord', 'wordpress')
     FOR SHARE OF cc;
 
     IF NOT FOUND OR v_conn_row.provider IS DISTINCT FROM v_provider THEN

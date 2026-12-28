@@ -87,6 +87,7 @@ const DRAFT_REFUSED_ISSUES = new Set<string>([
   'COVER_NEEDS_VIDEO',
   'COVER_NOT_SUPPORTED',
   'COVER_OUT_OF_RANGE',
+  'LINK_CARD_INVALID',
   'REEL_COVER_NOT_SUPPORTED',
   'REMOVE_AT_INVALID',
   'REMOVE_AT_NOT_SUPPORTED',
@@ -826,9 +827,18 @@ export async function runSocialApiV1PostCreate(
       if (!isPlainObject(settingsValue)) {
         throw new DomainError('VALIDATION', 422, `perProviderSettings.${providerKey} must be a JSON object`);
       }
+      if (Buffer.byteLength(JSON.stringify(settingsValue), 'utf8') > 16_384) {
+        throw new DomainError('VALIDATION', 422, `perProviderSettings.${providerKey} exceeds the 16 KB settings limit`);
+      }
+      if (isPlainObject(settingsValue.cover) && 'fileId' in settingsValue.cover) {
+        throw new DomainError('COVER_INVALID', 422, 'Specify video cover images via top-level coverFileId instead of perProviderSettings.cover.fileId');
+      }
       const cover = coverOf(settingsValue);
       if (cover && 'fileId' in cover) {
         throw new DomainError('COVER_INVALID', 422, 'Specify video cover images via top-level coverFileId instead of perProviderSettings.cover.fileId');
+      }
+      if (isPlainObject(settingsValue.linkCard) && 'thumbFileId' in settingsValue.linkCard) {
+        throw new DomainError('LINK_CARD_INVALID', 422, 'perProviderSettings.linkCard.thumbFileId is not supported on this endpoint');
       }
       if (linkCardThumbOf(settingsValue) !== null) {
         throw new DomainError('LINK_CARD_INVALID', 422, 'perProviderSettings.linkCard.thumbFileId is not supported on this endpoint');

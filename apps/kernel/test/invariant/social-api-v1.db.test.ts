@@ -672,17 +672,56 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       assertNoStoreHeaders(res);
     }
 
-    // Unrestricted read key sees all 6 Org A channels and both Org A channel sets (never Org B).
-    const allChannelsRes = await apiGet('/api/v1/social/channels', `Bearer ${readSecret}`);
-    expect(allChannelsRes.status).toBe(200);
-    assertNoStoreHeaders(allChannelsRes);
-    const allChannels = (await allChannelsRes.json()) as { items: Array<{ id: string; fourEyes: boolean; clientApproval: boolean; approvalsRequired: number }> };
-    expect(allChannels.items.map((x) => x.id).sort()).toEqual(
-      [ch.yt, ch.fb, ch.tiktok, ch.fourEyes, ch.clientApproval, ch.twoApprovers].sort(),
-    );
-    expect(allChannels.items.find((x) => x.id === ch.fourEyes)?.fourEyes).toBe(true);
-    expect(allChannels.items.find((x) => x.id === ch.clientApproval)?.clientApproval).toBe(true);
-    expect(allChannels.items.find((x) => x.id === ch.twoApprovers)?.approvalsRequired).toBe(2);
+    // Non-social integrations in ludy_kernel.channel_connection (ads, accounting, developer apps) are excluded by the explicit Social provider allowlist.
+    const nonSocialIds = {
+      metaAds: randomUUID(),
+      accountingMisa: randomUUID(),
+      githubApp: randomUUID(),
+    };
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES
+           ($1, $2, 'meta_ads', 'act_123456', 'Meta Ads Account', $5),
+           ($1, $3, 'accounting_misa_amis', 'misa-org-1', 'MISA AMIS', $5),
+           ($1, $4, 'github_app', 'gh-inst-1', 'GitHub App', $5)`,
+        [orgA.orgId, nonSocialIds.metaAds, nonSocialIds.accountingMisa, nonSocialIds.githubApp, owner.userId],
+      );
+    });
+    try {
+      // Unrestricted read key sees all 6 Org A Social channels (never non-social integrations or Org B) and both Org A channel sets.
+      const allChannelsRes = await apiGet('/api/v1/social/channels', `Bearer ${readSecret}`);
+      expect(allChannelsRes.status).toBe(200);
+      assertNoStoreHeaders(allChannelsRes);
+      const allChannels = (await allChannelsRes.json()) as {
+        items: Array<{ id: string; provider: string; fourEyes: boolean; clientApproval: boolean; approvalsRequired: number }>;
+      };
+      expect(allChannels.items.map((x) => x.id).sort()).toEqual(
+        [ch.yt, ch.fb, ch.tiktok, ch.fourEyes, ch.clientApproval, ch.twoApprovers].sort(),
+      );
+      expect(allChannels.items.map((x) => x.provider)).not.toContain('meta_ads');
+      expect(allChannels.items.map((x) => x.provider)).not.toContain('accounting_misa_amis');
+      expect(allChannels.items.map((x) => x.provider)).not.toContain('github_app');
+      expect(allChannels.items.find((x) => x.id === ch.fourEyes)?.fourEyes).toBe(true);
+      expect(allChannels.items.find((x) => x.id === ch.clientApproval)?.clientApproval).toBe(true);
+      expect(allChannels.items.find((x) => x.id === ch.twoApprovers)?.approvalsRequired).toBe(2);
+
+      const nonSocialPostRes = await apiPostJson(
+        '/api/v1/social/posts',
+        { connectionIds: [nonSocialIds.metaAds], body: 'Targeting non-social connection', publishMode: 'draft' },
+        `Bearer ${fullSecret}`,
+        { 'idempotency-key': 'non-social-channel-1' },
+      );
+      expect(nonSocialPostRes.status).toBe(404);
+      expect(await nonSocialPostRes.json()).toMatchObject({ code: 'CHANNEL_NOT_FOUND' });
+    } finally {
+      await admin((c) =>
+        c.query(
+          `DELETE FROM ludy_kernel.channel_connection WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [orgA.orgId, [nonSocialIds.metaAds, nonSocialIds.accountingMisa, nonSocialIds.githubApp]],
+        ),
+      );
+    }
 
     const allSetsRes = await apiGet('/api/v1/social/channel-sets', `Bearer ${readSecret}`);
     expect(allSetsRes.status).toBe(200);
@@ -1091,8 +1130,43 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     );
     expect(unmatchedProviderKey.status).toBe(422);
 
+    // Oversized perProviderSettings (> 16 KB) is refused cleanly with 422 VALIDATION before hitting Postgres check constraints.
+    const oversizedSettings = await apiPostJson(
+      '/api/v1/social/posts',
+      {
+        connectionIds: [ch.fb],
+        body: 'Oversized settings payload',
+        publishMode: 'draft',
+        perProviderSettings: { facebook_page: { extra: 'x'.repeat(17_000) } },
+      },
+      `Bearer ${fullSecret}`,
+      { 'idempotency-key': 'oversized-provider-settings-1' },
+    );
+    expect(oversizedSettings.status).toBe(422);
+    expect(await oversizedSettings.json()).toMatchObject({ code: 'VALIDATION' });
+
     // Restricted key gets 404 on a post whose variants are all outside allowed_channel_set_ids,
-    // and 404 MEDIA_NOT_FOUND when referencing media attached only to an out-of-scope variant.
+    // 404 MEDIA_NOT_FOUND when referencing media attached only to an out-of-scope variant (via post_media or variant cover settings),
+    // while unattached library media remains usable.
+    const unattachedImgBytes = makePng(180, 180, 71);
+    const unattachedImgForm = new FormData();
+    unattachedImgForm.set('file', new File([unattachedImgBytes], 'unattached-library.png', { type: 'image/png' }));
+    const unattachedImgRes = await app.request('/api/v1/social/media', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fullSecret}`, 'x-forwarded-for': '198.51.100.50' },
+      body: unattachedImgForm,
+    });
+    expect(unattachedImgRes.status).toBe(201);
+    const unattachedImg = (await unattachedImgRes.json()) as { fileId: string };
+
+    const restrictedUnattachedOk = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.fb], body: 'Using unattached library media', mediaFileIds: [unattachedImg.fileId], publishMode: 'draft' },
+      `Bearer ${restrictedSecret}`,
+      { 'idempotency-key': 'restricted-unattached-media-ok' },
+    );
+    expect(restrictedUnattachedOk.status).toBe(201);
+
     const hiddenImgBytes = makePng(200, 200, 77);
     const hiddenImgForm = new FormData();
     hiddenImgForm.set('file', new File([hiddenImgBytes], 'outside-only.png', { type: 'image/png' }));
@@ -1123,6 +1197,35 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
     );
     expect(restrictedHiddenMedia.status).toBe(404);
     expect(await restrictedHiddenMedia.json()).toMatchObject({ code: 'MEDIA_NOT_FOUND' });
+
+    // Out-of-scope cover image attached via post_variant.settings.cover.fileId is also hidden from restricted keys.
+    const hiddenCoverBytes = makePng(240, 240, 81);
+    const hiddenCoverForm = new FormData();
+    hiddenCoverForm.set('file', new File([hiddenCoverBytes], 'outside-cover.png', { type: 'image/png' }));
+    const hiddenCoverRes = await app.request('/api/v1/social/media', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${fullSecret}`, 'x-forwarded-for': '198.51.100.50' },
+      body: hiddenCoverForm,
+    });
+    expect(hiddenCoverRes.status).toBe(201);
+    const hiddenCover = (await hiddenCoverRes.json()) as { fileId: string };
+
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_social.post_variant
+         SET settings = jsonb_set(settings, '{cover}', jsonb_build_object('fileId', $3::text), true)
+         WHERE org_id = $1 AND post_id = $2`,
+        [orgA.orgId, outsidePostId, hiddenCover.fileId],
+      ),
+    );
+    const restrictedHiddenCover = await apiPostJson(
+      '/api/v1/social/posts',
+      { connectionIds: [ch.fb], body: 'Trying to reuse out-of-scope cover', mediaFileIds: [hiddenCover.fileId], publishMode: 'draft' },
+      `Bearer ${restrictedSecret}`,
+      { 'idempotency-key': 'restricted-hidden-cover-1' },
+    );
+    expect(restrictedHiddenCover.status).toBe(404);
+    expect(await restrictedHiddenCover.json()).toMatchObject({ code: 'MEDIA_NOT_FOUND' });
 
     // 8. Invalid IANA timeZone -> 422; mandatory review checklist blocks direct publish (403) while allowing drafts;
     //    scheduled future post works with social:publish and idempotently replays even after scheduledAt passes.
@@ -1193,6 +1296,29 @@ suite('Social `/api/v1/social/*` and scoped API key security invariants (#13453)
       );
       expect(linkCardDescBlocked.status).toBe(422);
       expect(await linkCardDescBlocked.json()).toMatchObject({ code: 'BANNED_WORDS' });
+
+      // Malformed linkCard carrying thumbFileId is refused on publishMode: 'draft' with 422 LINK_CARD_INVALID.
+      const malformedLinkCardThumbDraft = await apiPostJson(
+        '/api/v1/social/posts',
+        {
+          connectionIds: [bskyConnId],
+          body: 'Draft smuggling thumbFileId',
+          linkUrl: 'https://example.com/article',
+          publishMode: 'draft',
+          perProviderSettings: {
+            bluesky: {
+              linkCard: {
+                title: '',
+                thumbFileId: randomUUID(),
+              },
+            },
+          },
+        },
+        `Bearer ${draftSecret}`,
+        { 'idempotency-key': 'malformed-linkcard-thumb-draft' },
+      );
+      expect(malformedLinkCardThumbDraft.status).toBe(422);
+      expect(await malformedLinkCardThumbDraft.json()).toMatchObject({ code: 'LINK_CARD_INVALID' });
     } finally {
       await admin(async (c) => {
         await c.query(`DELETE FROM ludy_social.banned_word WHERE org_id = $1 AND normalized = 'forbiddenphrase'`, [orgA.orgId]);
