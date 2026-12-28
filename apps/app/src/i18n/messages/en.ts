@@ -38803,6 +38803,7 @@ export const en = {
       work: {
         extract: 'Reading a document',
         portalList: 'Importing a tax portal list',
+        misaCatalog: 'Syncing a MISA catalog',
         yearArchive: 'Building a year archive',
         mail: 'Sending an email',
         socialPublish: 'Publishing a post',

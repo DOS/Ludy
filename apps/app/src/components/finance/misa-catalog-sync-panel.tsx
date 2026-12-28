@@ -9,7 +9,7 @@
 //   /api/export/custom.xlsx?preset=...&voucherKind=... plus the full ExportTemplateDrawer.
 // Strictly deterministic (works with AI off) and honors DESIGN.md 1.1 (zero coworker chat buttons/drawers).
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EXPORT_TEMPLATE_VOUCHER_KINDS,
@@ -107,8 +107,27 @@ export function MisaCatalogSyncPanel({
   const list = useQuery({
     ...orpc.financeMisaCatalog.list.queryOptions({ input: listInput }),
     enabled: ready,
-    refetchInterval: (query) => (hasPendingMisaCatalogSync(query.state.data) ? 2_000 : false),
+    refetchInterval: (query) =>
+      query.state.status !== 'error' && hasPendingMisaCatalogSync(query.state.data) ? 2_000 : false,
   });
+
+  const previewRowVersion = previewSlot
+    ? list.data?.find((row) => row.catalogSlot === previewSlot)
+    : undefined;
+  const previewVersionKey = previewRowVersion
+    ? `${previewRowVersion.catalogSlot}:${previewRowVersion.syncStatus}:${previewRowVersion.updatedAt}:${previewRowVersion.entryCount}`
+    : '';
+  const prevPreviewVersionRef = useRef<string>('');
+  useEffect(() => {
+    if (!previewSlot || !previewVersionKey) {
+      prevPreviewVersionRef.current = previewVersionKey;
+      return;
+    }
+    if (prevPreviewVersionRef.current && prevPreviewVersionRef.current !== previewVersionKey) {
+      void queryClient.invalidateQueries({ queryKey: orpc.financeMisaCatalog.get.key() });
+    }
+    prevPreviewVersionRef.current = previewVersionKey;
+  }, [previewSlot, previewVersionKey]);
 
   const preview = useQuery({
     ...orpc.financeMisaCatalog.get.queryOptions({
@@ -175,9 +194,6 @@ export function MisaCatalogSyncPanel({
         ...(exportTo ? { to: exportTo } : {}),
       });
       const response = await apiFetch(url, { orgSlug: slug });
-      if (!response.ok) {
-        throw new Error(t('exportFailed', { status: String(response.status) }));
-      }
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = objectUrl;
@@ -519,6 +535,7 @@ export function MisaCatalogSyncPanel({
                   id={slotSelectId}
                   name="expectedSlot"
                   className="min-h-11 w-full"
+                  disabled={uploadAndSync.isPending}
                   value={selectedSlot}
                   onChange={(event) => {
                     setSelectedSlot(event.target.value as MisaCatalogSlot);
@@ -543,6 +560,7 @@ export function MisaCatalogSyncPanel({
                   name="catalogFile"
                   type="file"
                   accept={MISA_CATALOG_ACCEPT}
+                  disabled={uploadAndSync.isPending}
                   className="min-h-11 w-full cursor-pointer py-2 file:mr-3 file:rounded-sm file:border-0 file:bg-secondary file:px-2.5 file:py-1 file:text-xs file:font-medium file:text-secondary-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   aria-invalid={fileErrorText ? 'true' : 'false'}
                   aria-describedby={fileDescribedBy}
@@ -578,6 +596,7 @@ export function MisaCatalogSyncPanel({
                         type="radio"
                         name={modeFieldsetName}
                         value={mode}
+                        disabled={uploadAndSync.isPending}
                         checked={checked}
                         onChange={() => {
                           setSyncMode(mode);

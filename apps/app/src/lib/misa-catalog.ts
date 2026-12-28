@@ -156,6 +156,15 @@ export function buildPresetExportUrl(
     },
     legalEntityId,
   );
+  // Route MISA SME purchase/sale through the dedicated endpoints that apply synced catalog code mapping.
+  if (presetId === 'misa_sme' && voucherKind === 'purchase') {
+    const qs = base.toString();
+    return qs ? `/api/export/misa/goods-purchases.xlsx?${qs}` : '/api/export/misa/goods-purchases.xlsx';
+  }
+  if (presetId === 'misa_sme' && voucherKind === 'sale') {
+    const qs = base.toString();
+    return qs ? `/api/export/misa/sales.xlsx?${qs}` : '/api/export/misa/sales.xlsx';
+  }
   const query = new URLSearchParams(base);
   query.set('preset', presetId);
   query.set('voucherKind', voucherKind);

@@ -2294,6 +2294,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           legalEntityId: job.data.legalEntityId,
           catalogSlot: job.data.catalogSlot,
           fileId: job.data.fileId,
+          ...(job.data.requestedAt ? { requestedAt: job.data.requestedAt } : {}),
           outcome: 'failed',
           errorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
           errorMessage: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp.',
@@ -6815,11 +6816,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const legalEntityId = String(row.payload.legalEntityId);
                 const catalogSlot = String(row.payload.catalogSlot) as MisaCatalogSyncJob['catalogSlot'];
                 const fileId = String(row.payload.fileId);
+                const requestedAt =
+                  typeof row.payload.requestedAt === 'string' ? row.payload.requestedAt : undefined;
+                const keySuffix = requestedAt ? `${legalEntityId}:${catalogSlot}:${fileId}:${requestedAt}` : `${legalEntityId}:${catalogSlot}:${fileId}`;
                 return boss.send(
                   QUEUES.misaCatalogSync,
-                  { orgId: row.org_id, legalEntityId, catalogSlot, fileId } satisfies MisaCatalogSyncJob,
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.misaCatalogSync, `${legalEntityId}:${catalogSlot}:${fileId}`),
+                    orgId: row.org_id,
+                    legalEntityId,
+                    catalogSlot,
+                    fileId,
+                    ...(requestedAt ? { requestedAt } : {}),
+                  } satisfies MisaCatalogSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaCatalogSync, keySuffix),
                     retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
                     retryDelay: 20,
                     retryBackoff: true,

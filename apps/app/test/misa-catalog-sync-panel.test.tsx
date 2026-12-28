@@ -178,6 +178,12 @@ describe('misa-catalog helpers (#13538)', () => {
     expect(
       buildPresetExportUrl('smart_pro', 'purchase', 'entity-1', { from: '2026-10-01', to: '2026-10-31' }),
     ).toBe('/api/export/custom.xlsx?from=2026-10-01&to=2026-10-31&legalEntityId=entity-1&preset=smart_pro&voucherKind=purchase');
+    expect(buildPresetExportUrl('misa_sme', 'purchase', 'entity-1')).toBe(
+      '/api/export/misa/goods-purchases.xlsx?legalEntityId=entity-1',
+    );
+    expect(buildPresetExportUrl('misa_sme', 'sale', 'entity-1')).toBe(
+      '/api/export/misa/sales.xlsx?legalEntityId=entity-1',
+    );
   });
 });
 

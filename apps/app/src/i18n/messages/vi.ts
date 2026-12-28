@@ -38831,6 +38831,7 @@ export const vi = {
       work: {
         extract: 'Đọc chứng từ',
         portalList: 'Nhập bảng kê từ cổng thuế',
+        misaCatalog: 'Đồng bộ danh mục MISA',
         yearArchive: 'Đóng gói lưu trữ năm',
         mail: 'Gửi thư',
         socialPublish: 'Đăng bài',

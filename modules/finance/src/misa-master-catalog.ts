@@ -330,6 +330,7 @@ export const misaMasterCatalogSource = defineQuery({
         'c.sync_status',
         'c.pending_file_id',
         'c.pending_mode',
+        'c.sync_requested_at',
         'f.storage_key',
         'f.generation',
         'f.sha256',
@@ -339,6 +340,8 @@ export const misaMasterCatalogSource = defineQuery({
       .where('c.legal_entity_id', '=', input.legalEntityId)
       .where('c.catalog_slot', '=', input.catalogSlot)
       .where('c.pending_file_id', '=', input.fileId)
+      .where('f.source', 'in', ['import', 'upload'])
+      .where('f.erased_at', 'is', null)
       .where('f.original_deleted_at', 'is', null)
       .executeTakeFirst();
     if (!row || row.sync_status !== 'pending' || !row.pending_file_id) return null;
@@ -349,6 +352,7 @@ export const misaMasterCatalogSource = defineQuery({
       catalogSlot: row.catalog_slot,
       fileId: row.pending_file_id,
       mode,
+      requestedAt: row.sync_requested_at ? new Date(row.sync_requested_at).toISOString() : null,
       pending: true,
       file: {
         key: row.storage_key,
@@ -652,6 +656,7 @@ export const misaMasterCatalogRequestSync = defineCommand({
       catalogSlot: input.expectedSlot,
       fileId: file.id,
       mode: input.mode,
+      requestedAt: ctx.now.toISOString(),
     });
 
     return {
@@ -672,6 +677,7 @@ export const misaMasterCatalogRecordSync = defineCommand({
       legalEntityId: zId,
       catalogSlot: zMisaCatalogSlot,
       fileId: zId,
+      requestedAt: z.string().datetime().optional(),
       outcome: z.literal('ok'),
       detectedSlot: zMisaCatalogSlot,
       mode: zMisaCatalogSyncMode,
@@ -683,6 +689,7 @@ export const misaMasterCatalogRecordSync = defineCommand({
       legalEntityId: zId,
       catalogSlot: zMisaCatalogSlot,
       fileId: zId,
+      requestedAt: z.string().datetime().optional(),
       outcome: z.literal('failed'),
       errorCode: z.string().min(1).max(80),
       errorMessage: z.string().min(1).max(500),
@@ -697,15 +704,26 @@ export const misaMasterCatalogRecordSync = defineCommand({
 
     const existing = await ctx.trx
       .selectFrom('ludy_finance.misa_master_catalog')
-      .select(['id', 'catalog_entries', 'sync_status', 'pending_file_id', 'sync_requested_by'])
+      .select(['id', 'catalog_entries', 'sync_status', 'pending_file_id', 'pending_mode', 'sync_requested_at', 'sync_requested_by'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', input.legalEntityId)
       .where('catalog_slot', '=', input.catalogSlot)
       .forUpdate()
       .executeTakeFirst();
 
-    // CAS guard: ignore stale retries or jobs for rows that were already settled, superseded, or cleared.
+    // CAS guard: match pending state, fileId, requestedAt token (when carried), and mode (for ok outcomes)
+    // so a re-queued request on the exact same deduplicated fileId (e.g. replace -> merge) is never overwritten.
     if (!existing || existing.sync_status !== 'pending' || existing.pending_file_id !== input.fileId) {
+      return { applied: false, status: 'stale' };
+    }
+    if (input.requestedAt !== undefined) {
+      const currentMs = existing.sync_requested_at ? new Date(existing.sync_requested_at).getTime() : NaN;
+      const expectedMs = new Date(input.requestedAt).getTime();
+      if (!Number.isFinite(currentMs) || currentMs !== expectedMs) {
+        return { applied: false, status: 'stale' };
+      }
+    }
+    if (input.outcome === 'ok' && existing.pending_mode !== input.mode) {
       return { applied: false, status: 'stale' };
     }
 

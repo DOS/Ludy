@@ -38,6 +38,7 @@ export interface MisaCatalogSyncJob {
   readonly legalEntityId: string;
   readonly catalogSlot: MisaCatalogSlot;
   readonly fileId: string;
+  readonly requestedAt?: string | undefined;
 }
 
 export interface StoredMisaCatalogSlotView {
@@ -61,6 +62,7 @@ interface MisaCatalogSourceRow {
   readonly catalogSlot: MisaCatalogSlot;
   readonly fileId: string;
   readonly mode: MisaCatalogSyncMode;
+  readonly requestedAt: string | null;
   readonly pending: boolean;
   readonly file: {
     readonly key: string;
@@ -135,6 +137,14 @@ export async function runMisaCatalogSyncJob(params: {
   if (!source || !source.pending) {
     return { outcome: 'skipped' };
   }
+  const requestToken = job.requestedAt ?? source.requestedAt ?? undefined;
+  if (
+    job.requestedAt !== undefined &&
+    source.requestedAt !== null &&
+    new Date(source.requestedAt).getTime() !== new Date(job.requestedAt).getTime()
+  ) {
+    return { outcome: 'skipped' };
+  }
 
   const recordFailure = async (errorCode: string, errorMessage: string) => {
     const done = await runtime.execute<{ applied: boolean; status: 'idle' | 'failed' | 'stale' }>(
@@ -143,6 +153,7 @@ export async function runMisaCatalogSyncJob(params: {
         legalEntityId: job.legalEntityId,
         catalogSlot: job.catalogSlot,
         fileId: job.fileId,
+        ...(requestToken ? { requestedAt: requestToken } : {}),
         outcome: 'failed',
         errorCode,
         errorMessage,
@@ -248,6 +259,7 @@ export async function runMisaCatalogSyncJob(params: {
       legalEntityId: job.legalEntityId,
       catalogSlot: job.catalogSlot,
       fileId: job.fileId,
+      ...(requestToken ? { requestedAt: requestToken } : {}),
       outcome: 'ok',
       detectedSlot: extracted.detectedSlot,
       mode: source.mode,
