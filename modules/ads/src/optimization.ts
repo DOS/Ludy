@@ -1714,16 +1714,6 @@ export const adsOptimizationSubmitProposal = defineCommand({
       if (!proposal.proposedDailyBudget) {
         throw new DomainError('ADS_BUDGET_INVALID', 422, 'Đề xuất giảm ngân sách thiếu mức ngân sách ngày mới');
       }
-      if (
-        proposal.currentDailyBudget &&
-        !new Decimal(held.dailyBudget).eq(new Decimal(proposal.currentDailyBudget))
-      ) {
-        throw new DomainError(
-          'ADS_OPTIMIZATION_STALE_SNAPSHOT',
-          409,
-          'Ngân sách hiện tại của chiến dịch đã thay đổi so với bản đánh giá; hãy chạy đánh giá lại trước khi gửi duyệt',
-        );
-      }
       const foundAcct = await launchAccountOf(ctx, launch.ad_account_id);
       if (!foundAcct) {
         throw new DomainError('ADS_ACCOUNT_NOT_FOUND', 404, 'Không tìm thấy tài khoản quảng cáo này');
@@ -1737,6 +1727,16 @@ export const adsOptimizationSubmitProposal = defineCommand({
       }
       if (unclearOpen(changes, BUDGET_KINDS)) {
         throw new DomainError('ADS_CHANGE_UNCLEAR', 409, 'Có một thay đổi ngân sách chưa xác nhận được với nền tảng');
+      }
+      if (
+        proposal.currentDailyBudget &&
+        !new Decimal(held.dailyBudget).eq(new Decimal(proposal.currentDailyBudget))
+      ) {
+        throw new DomainError(
+          'ADS_OPTIMIZATION_STALE_SNAPSHOT',
+          409,
+          'Ngân sách hiện tại của chiến dịch đã thay đổi so với bản đánh giá; hãy chạy đánh giá lại trước khi gửi duyệt',
+        );
       }
       const budgetIssue = budgetProblem('budget_lower', held.dailyBudget, proposal.proposedDailyBudget, launch.currency);
       if (budgetIssue) {
