@@ -171,7 +171,6 @@ export function buildDeterministicDealFollowupDraft(
   const formattedQuote = input.latestQuote
     ? formatGroundedDealAmount(input.latestQuote.total, input.latestQuote.currency, input.language)
     : null;
-  const formattedDeal = formatGroundedDealAmount(input.amount, input.currency, input.language);
 
   if (input.language === 'en') {
     const subject =
@@ -187,10 +186,6 @@ export function buildDeterministicDealFollowupDraft(
     if (input.latestQuote && formattedQuote) {
       lines.push(
         `Our quote ${cleanSingleLine(input.latestQuote.label, 40)} (${formattedQuote}, valid until ${input.latestQuote.validUntil}) is still open if you have any questions.`,
-      );
-    } else if (formattedDeal) {
-      lines.push(
-        `The current opportunity value is ${formattedDeal}. Please let us know if you need any additional details or adjustments.`,
       );
     } else {
       lines.push('Please let us know if you need any additional details or would like to discuss next steps.');
@@ -215,10 +210,6 @@ export function buildDeterministicDealFollowupDraft(
   if (input.latestQuote && formattedQuote) {
     lines.push(
       `Báo giá ${cleanSingleLine(input.latestQuote.label, 40)} (${formattedQuote}, hiệu lực đến ${input.latestQuote.validUntil}) vẫn đang mở nếu anh/chị cần bên mình giải đáp thêm.`,
-    );
-  } else if (formattedDeal) {
-    lines.push(
-      `Giá trị dự kiến hiện tại là ${formattedDeal}. Anh/chị có cần bên mình bổ sung thêm thông tin hoặc trao đổi bước tiếp theo không ạ?`,
     );
   } else {
     lines.push('Anh/chị có cần bên mình bổ sung thêm thông tin hoặc trao đổi bước tiếp theo không ạ?');

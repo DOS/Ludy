@@ -81,7 +81,8 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
     expect(viEmail.draft).toContain('BG-2026-0042');
     expect(viEmail.draft).toContain('15.250.000 VND');
 
-    const enChat = buildDeterministicDealFollowupDraft({
+    // Without a sent quote, the deterministic fallback never exposes the seller's internal deal.amount estimate.
+    const enChatNoQuote = buildDeterministicDealFollowupDraft({
       ...SAMPLE_DEAL_INPUT,
       language: 'en',
       channel: 'chat',
@@ -89,10 +90,28 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
       amount: '2450.50',
       currency: 'USD',
     });
-    expect(enChat.subject).toBeNull();
-    expect(enChat.draft).toContain('Hi Anh Nam');
-    expect(enChat.draft).toContain('6 days');
-    expect(enChat.draft).toContain('2,450.50 USD');
+    expect(enChatNoQuote.subject).toBeNull();
+    expect(enChatNoQuote.draft).toContain('Hi Anh Nam');
+    expect(enChatNoQuote.draft).toContain('6 days');
+    expect(enChatNoQuote.draft).not.toContain('2,450.50 USD');
+
+    // When a sent quote exists, the deterministic fallback cites the verified quote total cleanly in EN format.
+    const enChatWithQuote = buildDeterministicDealFollowupDraft({
+      ...SAMPLE_DEAL_INPUT,
+      language: 'en',
+      channel: 'chat',
+      latestQuote: {
+        label: 'QT-2026-0099',
+        total: '2450.50',
+        currency: 'USD',
+        validUntil: '2026-12-31',
+      },
+      amount: '2450.50',
+      currency: 'USD',
+    });
+    expect(enChatWithQuote.subject).toBeNull();
+    expect(enChatWithQuote.draft).toContain('QT-2026-0099');
+    expect(enChatWithQuote.draft).toContain('2,450.50 USD');
 
     // Fresh open deals (< thresholdDays / 0 idle days) drop stale-days wording cleanly.
     const freshEn = buildDeterministicDealFollowupDraft({

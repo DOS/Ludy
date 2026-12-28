@@ -382,12 +382,19 @@ async function loadStaleDealRows(
   }
 
   const cutoff = new Date(options.now.getTime() - options.thresholdDays * DAY_MS);
+  const doubleCutoff = new Date(options.now.getTime() - options.thresholdDays * 2 * DAY_MS);
   const today = vietnamToday(options.now);
   const scopeClause = options.scope === 'mine' ? sql`AND ${mineDealFilterSql(ctx)}` : sql``;
   const idsFilter =
     options.dealIds !== undefined
       ? sql`AND d.id = ANY(${[...options.dealIds]}::uuid[])`
       : sql``;
+  const orderByPendingClause = options.pendingTriageFirst
+    ? sql`c.needs_triage_rank ASC, c.priority_rank ASC, c.last_activity_at ASC, c.deal_id ASC`
+    : sql`c.priority_rank ASC, c.last_activity_at ASC, c.deal_id ASC`;
+  const outerOrderClause = options.pendingTriageFirst
+    ? sql`e.needs_triage_rank ASC NULLS LAST, e.priority_rank ASC NULLS LAST, e.last_activity_at ASC NULLS LAST, e.deal_id ASC NULLS LAST`
+    : sql`e.priority_rank ASC NULLS LAST, e.last_activity_at ASC NULLS LAST, e.deal_id ASC NULLS LAST`;
 
   const emailUnsubPredicate = notUnsubscribedEmailSql(ctx, sql.raw('cd.canonical_party_id'));
   const seqGuardPredicate = notSequenceGuardBlockedSql(ctx, sql.raw('cd.canonical_party_id'));
@@ -583,7 +590,59 @@ async function loadStaleDealRows(
           )
           ${emailUnsubPredicate}
           ${seqGuardPredicate}
-        ) AS is_suppressed
+        ) AS is_suppressed,
+        CASE
+          WHEN (
+            (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
+            OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
+            OR (cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date)
+            OR cd.has_unanswered_quote
+          ) THEN 0
+          WHEN cd.last_activity_at <= ${doubleCutoff}::timestamptz THEN 1
+          ELSE 2
+        END AS priority_rank,
+        CASE
+          WHEN cd.dy_stale_triage IS NULL
+            OR cd.dy_stale_triage->>'activityWatermark' IS DISTINCT FROM pg_catalog.to_char(pg_catalog.date_trunc('milliseconds', cd.last_activity_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            OR cd.dy_stale_triage->>'thresholdDays' IS DISTINCT FROM ${String(options.thresholdDays)}
+            OR cd.dy_stale_triage->>'priority' IS DISTINCT FROM (
+              CASE
+                WHEN (
+                  (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
+                  OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
+                  OR (cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date)
+                  OR cd.has_unanswered_quote
+                ) THEN 'high'
+                WHEN cd.last_activity_at <= ${doubleCutoff}::timestamptz THEN 'medium'
+                ELSE 'low'
+              END
+            )
+            OR cd.dy_stale_triage->'tags' IS DISTINCT FROM pg_catalog.to_jsonb(
+              pg_catalog.array_remove(
+                ARRAY[
+                  'stale-deal'::text,
+                  CASE
+                    WHEN (
+                      (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
+                      OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
+                    ) THEN 'high-value'::text
+                    ELSE NULL
+                  END,
+                  CASE
+                    WHEN cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date THEN 'past-close'::text
+                    ELSE NULL
+                  END,
+                  CASE
+                    WHEN cd.has_unanswered_quote THEN 'quote-waiting'::text
+                    ELSE NULL
+                  END
+                ],
+                NULL
+              )
+            )
+          THEN 0
+          ELSE 1
+        END AS needs_triage_rank
       FROM candidate_deals cd
     ),
     suppressed_tally AS (
@@ -606,10 +665,12 @@ async function loadStaleDealRows(
         c.owner_user_id,
         c.last_activity_at,
         c.has_unanswered_quote,
-        c.dy_stale_triage
+        c.dy_stale_triage,
+        c.priority_rank,
+        c.needs_triage_rank
       FROM classified c
       WHERE NOT c.is_suppressed
-      ORDER BY c.last_activity_at ASC, c.deal_id ASC
+      ORDER BY ${orderByPendingClause}
       LIMIT ${STALE_CANDIDATE_SCAN_CAP}
     )
     SELECT
@@ -631,7 +692,7 @@ async function loadStaleDealRows(
       st.excluded_suppressed_count
     FROM suppressed_tally st
     LEFT JOIN eligible_rows e ON true
-    ORDER BY e.last_activity_at ASC NULLS LAST, e.deal_id ASC NULLS LAST
+    ORDER BY ${outerOrderClause}
   `.execute(ctx.trx);
 
   const excludedSuppressedCount = rows[0]?.excluded_suppressed_count ?? 0;
@@ -1318,8 +1379,8 @@ export const dyStaleDealsTriage = defineCommand({
  */
 export const dyStaleDealsPending = defineQuery({
   name: 'crm.dy_cskh.stale_deals_pending',
-  input: z.object({}).strict(),
-  access: { roles: ['owner', 'admin', 'member'], system: true },
+  input: zDyStaleDealThresholdGetInput,
+  access: 'system',
   handler: async (ctx): Promise<{ pending: boolean }> => {
     const emailGuardPaused = await isEmailSequenceGuardPaused(ctx);
     if (emailGuardPaused) return { pending: false };

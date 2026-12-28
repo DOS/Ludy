@@ -800,7 +800,8 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(refusedRes.ai).toBe('refused');
     expect(refusedRes.tainted).toBe(false);
-    expect(refusedRes.draft).toContain('15.000.000 VND');
+    expect(refusedRes.draft).toContain('Gói Phần Mềm Kế Toán');
+    expect(refusedRes.draft).not.toContain('15.000.000 VND');
     expect(refusedRes.draft).not.toContain('50%');
 
     // 3. AI off (reader: null) returns deterministic VI/EN template.
@@ -835,7 +836,8 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(budgetRes.ai).toBe('budget');
     expect(budgetRes.tainted).toBe(false);
-    expect(budgetRes.draft).toContain('15.000.000 VND');
+    expect(budgetRes.draft).toContain('Gói Phần Mềm Kế Toán');
+    expect(budgetRes.draft).not.toContain('15.000.000 VND');
 
     // 5. Org kill-switch disables AI and serves deterministic fallback.
     await queryAdmin(
@@ -852,7 +854,8 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(killRes.ai).toBe('off');
     expect(killRes.tainted).toBe(false);
-    expect(killRes.draft).toContain('15.000.000 VND');
+    expect(killRes.draft).toContain('Gói Phần Mềm Kế Toán');
+    expect(killRes.draft).not.toContain('15.000.000 VND');
 
     // 6. ZERO outbound messages created anywhere (strictly human-in-the-loop).
     const [mailCount] = await queryAdmin<{ count: string }>(
