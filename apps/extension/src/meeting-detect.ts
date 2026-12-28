@@ -34,6 +34,9 @@ const CLOCK_SEP_RE = /^\d{1,2}:\d{2}(?:\s*(?:AM|PM|SA|CH))?\s*(?:\||[\u00b7\u202
 
 const GENERIC_MEET_TITLES =
   /^(?:(?:Google )?Meet|Ready to join\??|Getting ready(?:\.{0,3}|\u2026)?|Joining(?:\.{0,3}|\u2026)?|Asking to be let in(?:\.{0,3}|\u2026)?|Meeting details|Instant meeting|People|In-call messages|You(?:'|\u2019)ve left the meeting|Returning to home screen(?:\.{0,3}|\u2026)?|No one else is here|Bạn đã sẵn sàng tham gia chưa\??|Sẵn sàng tham gia\??|Đang tham gia(?:\.{0,3}|\u2026)?|Đang chuẩn bị(?:\.{0,3}|\u2026)?|Đang yêu cầu tham gia(?:\.{0,3}|\u2026)?|Bạn đã rời khỏi cuộc họp|Cuộc họp tức thì|Chi tiết cuộc họp|Thông tin chi tiết về cuộc họp|Mọi người|Tin nhắn trong cuộc gọi|Chưa có ai khác ở đây)$/i;
+// Dynamic Google Meet call status and toast notifications (English and Vietnamese) that must never become meeting titles (#13393).
+const MEET_SYSTEM_NOTIFICATION_RE =
+  /(?:^|\s)(?:(?:was|has been)\s+invited\s+to\s+(?:the|this)\s+(?:meeting|call)|(?:has\s+)?(?:joined|left)\s+(?:the|this)\s+(?:meeting|call)|(?:was|has been)\s+removed\s+from\s+(?:the|this)\s+(?:meeting|call)|(?:wants|asked|is\s+asking)\s+to\s+join\s+(?:the|this)\s+(?:meeting|call)|(?:is(?:\s+now)?|started|stopped)\s+presenting(?:\s+to\s+everyone)?|(?:is\s+sharing|started\s+sharing|stopped\s+sharing)\s+(?:their|his|her|your)?\s*screen|(?:raised|lowered)\s+(?:their|his|her|your)\s+hand|(?:đã\s+)?được\s+mời\s+tham\s+gia\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|đã\s+(?:tham\s+gia|rời\s+khỏi|bị\s+xóa\s+khỏi)\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|(?:muốn|đang\s+yêu\s+cầu|yêu\s+cầu)\s+tham\s+gia\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|(?:đang|đã\s+bắt\s+đầu|đã\s+dừng)\s+trình\s+bày(?:\s+(?:với|cho)\s+mọi\s+người)?|(?:đang|đã\s+bắt\s+đầu|đã\s+dừng)\s+chia\s+sẻ\s+màn\s+hình|đã\s+(?:giơ|hạ)\s+tay)\.?$|^(?:You(?:'|\u2019)re\s+presenting(?:\s+to\s+everyone)?|You\s+are\s+presenting(?:\s+to\s+everyone)?|Bạn\s+đang\s+trình\s+bày(?:\s+(?:với|cho)\s+mọi\s+người)?|Recording\s+(?:has\s+)?(?:started|stopped|will\s+start\s+soon)|Captions?\s+(?:have\s+been\s+)?(?:turned\s+on|turned\s+off|are\s+on|are\s+off)|Your\s+(?:microphone|mic|camera)\s+is\s+(?:muted|unmuted|on|off)|Đã\s+(?:bắt\s+đầu|dừng)\s+ghi(?:\s+(?:hình|âm|cuộc\s+họp))?|Đã\s+(?:bật|tắt)\s+phụ\s+đề|Micro\s+của\s+bạn\s+đang\s+(?:tắt|bật))\.?$/i;
 const GENERIC_ZOOM_TITLES =
   /^(?:Zoom(?: Workplace| Meeting)?|Launch Meeting|Join Meeting|Participants|Chat|Tham gia cuộc họp|Khởi chạy cuộc họp|Người tham gia|Trò chuyện|Cuộc trò chuyện trong cuộc họp)$/i;
 const GENERIC_TEAMS_TITLES =
@@ -235,7 +238,16 @@ export function cleanExtractedRoomTitle(platform: MeetingPlatform, raw: unknown)
     if (CLOCK_RANGE_RE.test(text)) return null;
     const innerSep = CLOCK_SEP_RE.exec(text);
     if (innerSep) text = innerSep[1]!.trim();
-    if (text === '' || CLOCK_ONLY_RE.test(text) || CLOCK_RANGE_RE.test(text) || MEET_CODE_RE.test(text) || GENERIC_MEET_TITLES.test(text)) return null;
+    if (
+      text === '' ||
+      CLOCK_ONLY_RE.test(text) ||
+      CLOCK_RANGE_RE.test(text) ||
+      MEET_CODE_RE.test(text) ||
+      GENERIC_MEET_TITLES.test(text) ||
+      MEET_SYSTEM_NOTIFICATION_RE.test(text)
+    ) {
+      return null;
+    }
     return truncateRoomText(text, TITLE_MAX) || null;
   }
 
@@ -281,13 +293,15 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
   const LEADING_SEP = /^(?:\||[\u00b7\u2022\u2013\u2014]|-(?=\s))\s*/;
   const GENERIC_MEET =
     /^(?:(?:Google )?Meet|Ready to join\??|Getting ready(?:\.{0,3}|\u2026)?|Joining(?:\.{0,3}|\u2026)?|Asking to be let in(?:\.{0,3}|\u2026)?|Meeting details|Instant meeting|People|In-call messages|You(?:'|\u2019)ve left the meeting|Returning to home screen(?:\.{0,3}|\u2026)?|No one else is here|Bạn đã sẵn sàng tham gia chưa\??|Sẵn sàng tham gia\??|Đang tham gia(?:\.{0,3}|\u2026)?|Đang chuẩn bị(?:\.{0,3}|\u2026)?|Đang yêu cầu tham gia(?:\.{0,3}|\u2026)?|Bạn đã rời khỏi cuộc họp|Cuộc họp tức thì|Chi tiết cuộc họp|Thông tin chi tiết về cuộc họp|Mọi người|Tin nhắn trong cuộc gọi|Chưa có ai khác ở đây)$/i;
+  const MEET_SYSTEM_NOTIFICATION =
+    /(?:^|\s)(?:(?:was|has been)\s+invited\s+to\s+(?:the|this)\s+(?:meeting|call)|(?:has\s+)?(?:joined|left)\s+(?:the|this)\s+(?:meeting|call)|(?:was|has been)\s+removed\s+from\s+(?:the|this)\s+(?:meeting|call)|(?:wants|asked|is\s+asking)\s+to\s+join\s+(?:the|this)\s+(?:meeting|call)|(?:is(?:\s+now)?|started|stopped)\s+presenting(?:\s+to\s+everyone)?|(?:is\s+sharing|started\s+sharing|stopped\s+sharing)\s+(?:their|his|her|your)?\s*screen|(?:raised|lowered)\s+(?:their|his|her|your)\s+hand|(?:đã\s+)?được\s+mời\s+tham\s+gia\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|đã\s+(?:tham\s+gia|rời\s+khỏi|bị\s+xóa\s+khỏi)\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|(?:muốn|đang\s+yêu\s+cầu|yêu\s+cầu)\s+tham\s+gia\s+(?:cuộc\s+họp|cuộc\s+gọi)(?:\s+này)?|(?:đang|đã\s+bắt\s+đầu|đã\s+dừng)\s+trình\s+bày(?:\s+(?:với|cho)\s+mọi\s+người)?|(?:đang|đã\s+bắt\s+đầu|đã\s+dừng)\s+chia\s+sẻ\s+màn\s+hình|đã\s+(?:giơ|hạ)\s+tay)\.?$|^(?:You(?:'|\u2019)re\s+presenting(?:\s+to\s+everyone)?|You\s+are\s+presenting(?:\s+to\s+everyone)?|Bạn\s+đang\s+trình\s+bày(?:\s+(?:với|cho)\s+mọi\s+người)?|Recording\s+(?:has\s+)?(?:started|stopped|will\s+start\s+soon)|Captions?\s+(?:have\s+been\s+)?(?:turned\s+on|turned\s+off|are\s+on|are\s+off)|Your\s+(?:microphone|mic|camera)\s+is\s+(?:muted|unmuted|on|off)|Đã\s+(?:bắt\s+đầu|dừng)\s+ghi(?:\s+(?:hình|âm|cuộc\s+họp))?|Đã\s+(?:bật|tắt)\s+phụ\s+đề|Micro\s+của\s+bạn\s+đang\s+(?:tắt|bật))\.?$/i;
   const GENERIC_ZOOM =
     /^(?:Zoom(?: Workplace| Meeting)?|Launch Meeting|Join Meeting|Participants|Chat|Tham gia cuộc họp|Khởi chạy cuộc họp|Người tham gia|Trò chuyện|Cuộc trò chuyện trong cuộc họp)$/i;
   const GENERIC_TEAMS =
     /^(?:Microsoft Teams|Teams|Chat|Calendar|Activity|Files|Assignments|Participants|People|Meeting chat|Trò chuyện|Lịch|Hoạt động|Tệp|Người tham gia|Cuộc trò chuyện trong cuộc họp|Tham gia cuộc họp|(?:Chat|Calendar|Activity|Files|Assignments|Trò chuyện|Lịch|Hoạt động|Tệp)\s*\|.+)$/i;
   const NOISE_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME']);
   const NOISE_ANCESTOR =
-    '[role="log"], [aria-live], [role="dialog"], [role="alertdialog"], [role="complementary"], [role="menu"], [role="listbox"], [role="list"], [data-participant-id], [data-requested-participant-id], aside, nav, form, input, textarea, select, script, style, noscript, template, svg, canvas, iframe';
+    '[role="status"], [role="alert"], [role="log"], [aria-live], [role="dialog"], [role="alertdialog"], [role="complementary"], [role="menu"], [role="listbox"], [role="list"], [data-participant-id], [data-requested-participant-id], aside, nav, form, input, textarea, select, script, style, noscript, template, svg, canvas, iframe';
   const HIDDEN_ANCESTOR = '[hidden], [aria-hidden="true"], [style*="display:none"], [style*="display: none"]';
 
   const normalizeText = (raw: string): string =>
@@ -360,7 +374,16 @@ export function scrapeLiveMeetingTitle(platform: MeetingPlatform): string | null
       if (CLOCK_RANGE.test(text)) return null;
       const innerSep = CLOCK_SEP.exec(text);
       if (innerSep) text = innerSep[1]!.trim();
-      if (!text || CLOCK_ONLY.test(text) || CLOCK_RANGE.test(text) || MEET_CODE.test(text) || GENERIC_MEET.test(text)) return null;
+      if (
+        !text ||
+        CLOCK_ONLY.test(text) ||
+        CLOCK_RANGE.test(text) ||
+        MEET_CODE.test(text) ||
+        GENERIC_MEET.test(text) ||
+        MEET_SYSTEM_NOTIFICATION.test(text)
+      ) {
+        return null;
+      }
       return truncateSafe(text, MAX_LEN) || null;
     }
     if (platform === 'zoom') {

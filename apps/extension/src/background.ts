@@ -42,6 +42,8 @@ import {
   type LiveNoteSyncState,
   type LostState,
   type PauseReply,
+  type PendingUploadActionReply,
+  type PendingUploadStatusReply,
   type RecordingScope,
   type RecordingState,
   type StartReply,
@@ -49,7 +51,9 @@ import {
   type StopReply,
 } from './messages.ts';
 import { createClient, LudyError, parseRetryAfterMs, type FetchLike } from './api.ts';
-import { formatClock } from '@ludy/meeting-recorder';
+import { uploadSavedDetailed } from './capture-run.ts';
+import { createPendingUploadQueue, type ActivePendingUploadScope, type PendingUploadTriggerReason } from './pending-upload-queue.ts';
+import { createIndexedDbChunkStore, formatClock, type ChunkStore } from '@ludy/meeting-recorder';
 import { ENGLISH, T } from './strings.ts';
 import { detectActiveMeetingTab, meetingPlatformLabel } from './meeting-detect.ts';
 
@@ -471,6 +475,156 @@ async function safeWipeLiveNoteQueue(): Promise<void> {
   }
 }
 
+const EMPTY_PENDING_UPLOAD_SNAPSHOT = Object.freeze({
+  orgId: null,
+  address: null,
+  tokenId: null,
+  activeId: null,
+  items: Object.freeze({}),
+});
+
+let pendingChunkStore: ChunkStore | null = null;
+function getPendingChunkStore(): ChunkStore | null {
+  if (typeof indexedDB === 'undefined') return null;
+  if (!pendingChunkStore) {
+    pendingChunkStore = createIndexedDbChunkStore();
+  }
+  return pendingChunkStore;
+}
+
+const pendingUploadQueue = createPendingUploadQueue({
+  getStore: getPendingChunkStore,
+  getSessionArea: () => chrome.storage?.session,
+  resolveActiveScope: async (options) => {
+    const state = await loadStateSafe().catch(() => null);
+    if (!state || !isMeetingsEnabled(state)) return null;
+    const account = readActiveAccount(state);
+    if (!account) return null;
+    if (account.tokenId) {
+      return {
+        orgId: account.orgId,
+        apiAddress: state.apiAddress,
+        appAddress: state.appAddress,
+        token: account.token,
+        tokenId: account.tokenId,
+      };
+    }
+    if (!options?.resolveMissingTokenId) return null;
+    const store = getPendingChunkStore();
+    if (!store) return null;
+    const rows = await store.list(account.orgId).catch(() => []);
+    if (rows.length === 0) return null;
+    const me = await createClient(state.apiAddress, account.token)
+      .me({ signal: AbortSignal.timeout(START_NETWORK_TIMEOUT_MS) })
+      .catch(() => null);
+    const meFeatures = me?.features;
+    const hasMeetingsFeature =
+      isPlainObject(meFeatures) && Object.hasOwn(meFeatures, 'meetings') && meFeatures.meetings === true;
+    const hasMeetingsScope = Array.isArray(me?.scopes) && me.scopes.includes('meetings');
+    if (!me?.tokenId || me.orgId !== account.orgId || !hasMeetingsFeature || !hasMeetingsScope) return null;
+    const latestState = await loadStateSafe().catch(() => null);
+    const latestAccount = latestState ? readOwnAccount(latestState.accounts, account.orgId) : undefined;
+    if (
+      !latestState ||
+      !latestAccount ||
+      latestState.apiAddress !== state.apiAddress ||
+      latestState.appAddress !== state.appAddress ||
+      latestAccount.token !== account.token ||
+      latestState.activeOrg !== account.orgId ||
+      !isMeetingsEnabled(latestState)
+    ) {
+      return null;
+    }
+    if (latestAccount.tokenId !== me.tokenId) {
+      await saveState(chrome.storage.local, {
+        ...latestState,
+        accounts: {
+          ...latestState.accounts,
+          [account.orgId]: { ...latestAccount, tokenId: me.tokenId },
+        },
+      }).catch(() => undefined);
+    }
+    return {
+      orgId: account.orgId,
+      apiAddress: state.apiAddress,
+      appAddress: state.appAddress,
+      token: account.token,
+      tokenId: me.tokenId,
+    };
+  },
+  isScopeStillActive: async (scope: ActivePendingUploadScope) => {
+    const state = await loadStateSafe().catch(() => null);
+    if (!state || !isMeetingsEnabled(state)) return false;
+    const account = readActiveAccount(state);
+    if (!account) return false;
+    return (
+      account.orgId === scope.orgId &&
+      account.token === scope.token &&
+      account.tokenId === scope.tokenId &&
+      state.apiAddress === scope.apiAddress &&
+      state.appAddress === scope.appAddress
+    );
+  },
+  readActiveRecordingMeetingId: async () => {
+    const bag = await chrome.storage.local.get(RECORDING_KEY).catch(() => undefined);
+    const rec = readStoredRecording(readStorageProp(bag, RECORDING_KEY));
+    return rec?.meetingId ?? null;
+  },
+  readPendingScopes: async (meetingIds) => {
+    const out: Record<string, RecordingScope | null> = Object.create(null) as Record<string, RecordingScope | null>;
+    if (meetingIds.length === 0) return out;
+    const keys = meetingIds.map((id) => pendingScopeKey(id));
+    const bag = await chrome.storage.local.get(keys).catch(() => undefined);
+    for (const id of meetingIds) {
+      out[id] = readPendingScope(readStorageProp(bag, pendingScopeKey(id)));
+    }
+    return out;
+  },
+  scopeMatchesActive: (storedScope, activeScope) => {
+    if (!storedScope.tokenId || storedScope.tokenId !== activeScope.tokenId) return false;
+    if (storedScope.orgId !== activeScope.orgId) return false;
+    return scopeAddressMatches(storedScope.address, {
+      appAddress: activeScope.appAddress,
+      apiAddress: activeScope.apiAddress,
+    });
+  },
+  resolveUploadMode: async (scope, signal) => {
+    const cfg = await createClient(scope.apiAddress, scope.token)
+      .config({ signal })
+      .catch(() => ({ uploads: 'direct' as const }));
+    return cfg.uploads;
+  },
+  uploadRecording: (store, scope, uploads, meta, signal) =>
+    uploadSavedDetailed({ store }, createClient(scope.apiAddress, scope.token), uploads, meta, {
+      signal,
+      maxRetries: 0,
+    }),
+  onUploaded: async (meta, scope) => {
+    await chrome.storage.local.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+    const lostBag = await chrome.storage.local.get(LOST_KEY).catch(() => undefined);
+    const existingLost = readLost(readStorageProp(lostBag, LOST_KEY));
+    if (existingLost && existingLost.meetingId === meta.meetingId && !existingLost.uploaded) {
+      await chrome.storage.local.set({ [LOST_KEY]: { ...existingLost, uploaded: true } }).catch(() => undefined);
+    }
+    const lengthSeconds =
+      typeof meta.elapsedMs === 'number' && Number.isFinite(meta.elapsedMs) && meta.elapsedMs > 0
+        ? Math.max(0, Math.round(meta.elapsedMs / 1000))
+        : 0;
+    await recordUploadedRecentMeetingOnce({
+      meetingId: meta.meetingId,
+      title: meta.title,
+      recordedAtMs: Date.now(),
+      lengthSeconds,
+      orgId: scope.orgId,
+      address: scope.apiAddress,
+      tokenId: scope.tokenId,
+    }).catch(() => undefined);
+  },
+  onPermanentEmpty: async (meta) => {
+    await chrome.storage.local.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
+  },
+});
+
 function addBoundedSet(set: Set<string>, id: string): void {
   set.delete(id);
   set.add(id);
@@ -586,6 +740,7 @@ async function recordUploadedRecentMeetingOnce(input: {
   meetingId: string;
   title: string;
   recordedAtMs: number;
+  lengthSeconds?: number | undefined;
   orgId?: string | undefined;
   address?: string | undefined;
   tokenId?: string | undefined;
@@ -610,9 +765,11 @@ async function recordUploadedRecentMeetingOnce(input: {
   });
   if (!recentKey) return;
   const lengthSeconds =
-    input.recording && input.recording.meetingId === input.meetingId
-      ? Math.max(0, Math.round(recordingElapsedMs(input.recording, input.recordedAtMs) / 1000))
-      : 0;
+    typeof input.lengthSeconds === 'number' && Number.isFinite(input.lengthSeconds) && input.lengthSeconds >= 0
+      ? Math.round(input.lengthSeconds)
+      : input.recording && input.recording.meetingId === input.meetingId
+        ? Math.max(0, Math.round(recordingElapsedMs(input.recording, input.recordedAtMs) / 1000))
+        : 0;
   await recordRecentMeeting(chrome.storage.local, recentKey, {
     meetingId: input.meetingId,
     title: input.title,
@@ -891,6 +1048,9 @@ async function markLost(lost: LostState): Promise<void> {
       }
     }
   });
+  if (!lost.uploaded) {
+    void pendingUploadQueue.trigger('post_stop');
+  }
 }
 
 async function removeRecordingKeyWithRetry(): Promise<boolean> {
@@ -1520,6 +1680,9 @@ async function runStop(myStopEpoch: number): Promise<StopReply> {
       ...(persistHandoffScopePromise ? [persistHandoffScopePromise] : []),
       ...(recordRecentPromise ? [recordRecentPromise] : []),
     ]);
+    if (reply.ok && !reply.uploaded) {
+      void pendingUploadQueue.trigger('post_stop');
+    }
     if (reply.ok) return reply;
     return removeResult.status === 'fulfilled' && removeResult.value ? reply : { ok: false, reason: 'error' };
   };
@@ -1531,6 +1694,69 @@ chrome.runtime.onMessage.addListener((raw, sender, respond) => {
   if (!isOwnSender(sender, chrome.runtime.id)) return undefined;
   if (!isPlainObject(raw)) return undefined;
   const msgType = readStorageProp(raw, 'type');
+  if (msgType === 'upload-keepalive') {
+    // Keepalive ping from the offscreen document while a long recording is uploading after tab_closed or Stop (#13393).
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false });
+      return undefined;
+    }
+    safeRespond(respond, { ok: true });
+    return undefined;
+  }
+  if (msgType === 'pending-upload:status') {
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: EMPTY_PENDING_UPLOAD_SNAPSHOT } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    safeRespond(respond, { ok: true, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadStatusReply);
+    return undefined;
+  }
+  if (msgType === 'pending-upload:trigger') {
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: EMPTY_PENDING_UPLOAD_SNAPSHOT } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    const rawReason = readStorageProp(raw, 'reason');
+    const reason: PendingUploadTriggerReason =
+      rawReason === 'online' || rawReason === 'popup_open' || rawReason === 'startup' ? rawReason : 'popup_open';
+    void pendingUploadQueue.trigger(reason).then(
+      (snapshot) => safeRespond(respond, { ok: true, handled: true, snapshot } satisfies PendingUploadStatusReply),
+      () => safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply),
+    );
+    return true;
+  }
+  if (msgType === 'pending-upload:retry-one') {
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: EMPTY_PENDING_UPLOAD_SNAPSHOT } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    const recordingId = cleanStoredIdentifier(readStorageProp(raw, 'id'));
+    if (!recordingId) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    void pendingUploadQueue.retryOne(recordingId).then(
+      (snapshot) => safeRespond(respond, { ok: true, handled: true, snapshot } satisfies PendingUploadActionReply),
+      () => safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply),
+    );
+    return true;
+  }
+  if (msgType === 'pending-upload:cancel') {
+    if (readOwnProp(sender, 'tab') !== undefined) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: EMPTY_PENDING_UPLOAD_SNAPSHOT } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    const recordingId = cleanStoredIdentifier(readStorageProp(raw, 'id'));
+    if (!recordingId) {
+      safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply);
+      return undefined;
+    }
+    void pendingUploadQueue.cancelRecording(recordingId).then(
+      (snapshot) => safeRespond(respond, { ok: true, handled: true, snapshot } satisfies PendingUploadActionReply),
+      () => safeRespond(respond, { ok: false, handled: true, snapshot: pendingUploadQueue.getSnapshot() } satisfies PendingUploadActionReply),
+    );
+    return true;
+  }
   if (msgType === 'tick') {
     // A tick whose time is not a finite number is dropped: the badge keeps its last value.
     const tick = parseTick(raw);
@@ -1771,9 +1997,25 @@ chrome.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs?.onRemoved?.addListener((tabId) => {
-  if (activeRecordingTabId !== null && tabId === activeRecordingTabId) {
+  const wasActiveRecordingTab = activeRecordingTabId !== null && tabId === activeRecordingTabId;
+  if (wasActiveRecordingTab) {
     activeRecordingTabId = null;
   }
+  // Never close offscreen when the recorded tab closes: offscreen handles tab_closed via track.onended and uploads the saved
+  // chunks. If offscreen already died unexpectedly, reconcile stale recording state and drain IndexedDB automatically (#13393).
+  void chrome.storage.local
+    .get(RECORDING_KEY)
+    .then(async (bag) => {
+      const rec = readStoredRecording(readStorageProp(bag, RECORDING_KEY));
+      if (!rec || rec.tabId !== tabId) return;
+      if (stopInFlight !== null || stoppedRecordingIds.has(rec.meetingId)) return;
+      if (await isOffscreenCaptureLive()) return;
+      const outcome = await reconcileStaleRecording();
+      if (outcome === 'cleared') {
+        void pendingUploadQueue.trigger('post_stop');
+      }
+    })
+    .catch(() => undefined);
 });
 
 chrome.tabs?.onActivated?.addListener(() => {
@@ -1834,6 +2076,8 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
   const hasRecordingChange = Object.hasOwn(changes, RECORDING_KEY);
   const hasLostChange = Object.hasOwn(changes, LOST_KEY);
   let shouldClearLiveNotes = false;
+  let pendingQueueNeedsReset = false;
+  let pendingQueueCanStart = false;
   if (hasStateChange) {
     stateChangeSeq += 1;
     const seq = stateChangeSeq;
@@ -1874,6 +2118,9 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
     ) {
       shouldClearLiveNotes = true;
     }
+    const meetingsEnabledNow = isMeetingsEnabled(newState);
+    pendingQueueNeedsReset = shouldClearLiveNotes || !meetingsEnabledNow;
+    pendingQueueCanStart = newAccount !== null && meetingsEnabledNow;
     const forceStopOnScopeChange = rawAddressChanged || tokenRotated || orgSwitched;
     const forceStopInFlight = rawAddressChanged || tokenChanged;
     if (hasNewValue) {
@@ -1899,6 +2146,18 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
       shouldClearLiveNotes = true;
     }
   }
+  if (hasStateChange) {
+    if (pendingQueueNeedsReset) {
+      void pendingUploadQueue
+        .resetForScopeChange()
+        .then(() => {
+          if (pendingQueueCanStart) void pendingUploadQueue.trigger('startup');
+        })
+        .catch(() => undefined);
+    } else if (pendingQueueCanStart) {
+      void pendingUploadQueue.trigger('startup');
+    }
+  }
   if (shouldClearLiveNotes) {
     void safeClearSessionLiveNotes();
     void safeWipeLiveNoteQueue();
@@ -1916,4 +2175,20 @@ chrome.storage?.onChanged?.addListener((changes, areaName) => {
 if (typeof chrome.tabs?.query === 'function') {
   void refreshLiveMeetingBadge();
 }
+
+chrome.runtime.onStartup?.addListener(() => {
+  void pendingUploadQueue.trigger('startup');
+});
+
+chrome.runtime.onInstalled?.addListener(() => {
+  void pendingUploadQueue.trigger('startup');
+});
+
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('online', () => {
+    void pendingUploadQueue.trigger('online');
+  });
+}
+
+void pendingUploadQueue.trigger('startup');
 

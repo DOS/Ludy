@@ -1608,3 +1608,133 @@ describe('popup instant live detection, BD Meeting prefill, seamless upgrade, an
     expect(ui.idMap.get('title')?.value).toBe('Họp riêng khách hàng');
   });
 });
+
+describe('Google Meet system notification and toast title filtering (#13393)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('rejects English and Vietnamese Meet call status/toast strings in both cleanExtractedRoomTitle and scrapeLiveMeetingTitle', () => {
+    const rejectedToasts = [
+      'Unknown User was invited to the meeting.',
+      'Alice Nguyen was invited to the meeting',
+      'Bob has been invited to this call.',
+      'Alice joined the meeting',
+      'Alice Nguyen has joined the meeting.',
+      'Bob left the meeting',
+      'Bob left this call.',
+      'Carol wants to join this call',
+      'Carol is asking to join the meeting.',
+      'Dave is presenting',
+      'Dave is presenting to everyone',
+      "You're presenting to everyone",
+      'You\u2019re presenting to everyone.',
+      'You are presenting to everyone',
+      'Dave started presenting',
+      'Dave stopped presenting',
+      'Eve raised their hand',
+      'Recording started',
+      'Captions have been turned on',
+      'Your microphone is muted',
+      'Người dùng không xác định được mời tham gia cuộc họp.',
+      'Minh đã được mời tham gia cuộc họp',
+      'Lan đã tham gia cuộc họp',
+      'Lan đã tham gia cuộc gọi.',
+      'Hùng đã rời khỏi cuộc họp',
+      'Khách muốn tham gia cuộc gọi',
+      'Khách đang yêu cầu tham gia cuộc họp',
+      'Tuấn đang trình bày',
+      'Bạn đang trình bày với mọi người',
+      '10:30 AM · Unknown User was invited to the meeting.',
+      'Meet - Unknown User was invited to the meeting.',
+    ];
+
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 800 });
+
+    for (const toast of rejectedToasts) {
+      expect(cleanExtractedRoomTitle('google_meet', toast), `cleanExtractedRoomTitle should reject: ${toast}`).toBeNull();
+      vi.stubGlobal('document', {
+        title: `Meet - ${toast}`,
+        querySelectorAll: (sel: string) =>
+          sel === '[data-meeting-title]'
+            ? [{ textContent: toast, closest: () => null, getAttribute: () => null }]
+            : [],
+      });
+      expect(scrapeLiveMeetingTitle('google_meet'), `scrapeLiveMeetingTitle should reject: ${toast}`).toBeNull();
+    }
+
+    // Legitimate meeting titles must continue to be accepted in both paths.
+    const validTitles = [
+      'BD Meeting',
+      'Weekly Product Sync',
+      'Client Presentation Q4',
+      'Họp khách hàng tháng 12',
+      'Trình bày giải pháp ERP',
+      'Sprint Planning & Demo',
+    ];
+    for (const valid of validTitles) {
+      expect(cleanExtractedRoomTitle('google_meet', valid)).toBe(valid);
+      vi.stubGlobal('document', {
+        title: `Meet - ${valid}`,
+        querySelectorAll: () => [],
+      });
+      expect(scrapeLiveMeetingTitle('google_meet')).toBe(valid);
+    }
+  });
+
+  it('excludes [role="status"] and [role="alert"] toast containers inside scrapeLiveMeetingTitle', () => {
+    vi.stubGlobal('window', { innerWidth: 1280, innerHeight: 800 });
+
+    const makeToastEl = (text: string, role: 'status' | 'alert') => ({
+      tagName: 'DIV',
+      textContent: text,
+      children: [],
+      getAttribute: () => null,
+      matches: (sel: string) => sel.includes(`[role="${role}"]`),
+      closest: (sel: string) => (sel.includes(`[role="${role}"]`) ? {} : null),
+      getBoundingClientRect: () => ({ left: 24, top: 740, bottom: 780, width: 220, height: 40 }),
+    });
+
+    const realTitleEl = {
+      tagName: 'SPAN',
+      textContent: '14:05 · Weekly Architecture Review',
+      children: [],
+      getAttribute: () => null,
+      matches: () => false,
+      closest: () => null,
+      getBoundingClientRect: () => ({ left: 24, top: 740, bottom: 780, width: 260, height: 40 }),
+    };
+
+    // Only status/alert toast elements present -> returns null instead of picking toast text.
+    vi.stubGlobal('document', {
+      title: 'Meet - abc-defg-hij',
+      querySelectorAll: (sel: string) => {
+        if (sel === 'span, div, p, button') {
+          return [
+            makeToastEl('14:05 · Live Status Banner', 'status'),
+            makeToastEl('14:05 · Urgent Alert Toast', 'alert'),
+          ];
+        }
+        return [];
+      },
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBeNull();
+
+    // When both status/alert toast and real bottom-bar title exist, skips status/alert and picks real title.
+    vi.stubGlobal('document', {
+      title: 'Meet - abc-defg-hij',
+      querySelectorAll: (sel: string) => {
+        if (sel === 'span, div, p, button') {
+          return [
+            makeToastEl('14:05 · Live Status Banner', 'status'),
+            makeToastEl('14:05 · Urgent Alert Toast', 'alert'),
+            realTitleEl,
+          ];
+        }
+        return [];
+      },
+    });
+    expect(scrapeLiveMeetingTitle('google_meet')).toBe('Weekly Architecture Review');
+  });
+});
