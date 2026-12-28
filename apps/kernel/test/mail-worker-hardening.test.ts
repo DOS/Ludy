@@ -789,7 +789,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
     expect(first?.providerMessageId.length).toBeLessThanOrEqual(256);
     expect(first?.providerThreadId.length).toBeLessThanOrEqual(256);
     expect(first?.providerFolderIds).toEqual(['INBOX']);
-    expect(first?.fromAddress).toBe('unknown@invalid.local');
+    expect(first?.fromAddress).toBe('unknown@unknown.invalid');
     expect(first?.direction).toBe('inbound');
     // Surrogate-safe cut avoids splitting a trailing emoji at UTF-16 index 199 (Postgres jsonb safe).
     expect(first?.fromName).toBe('a'.repeat(199));
@@ -802,18 +802,18 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
     expect(first?.attachments[0]?.contentId?.length).toBe(255);
     expect(first?.labels[0]?.length).toBe(100);
 
-    expect(second?.fromAddress).toBe('unknown@invalid.local');
+    expect(second?.fromAddress).toBe('unknown@unknown.invalid');
     expect(second?.direction).toBe('inbound');
 
     // Defense-in-depth zMailSyncMessageItem.safeParse fallback emits a valid placeholder envelope.
     expect(third?.providerMessageId).toBe('gm-corrupt-dir');
     expect(third?.direction).toBe('inbound');
-    expect(third?.fromAddress).toBe('unknown@invalid.local');
+    expect(third?.fromAddress).toBe('unknown@unknown.invalid');
     expect(third?.subject).toBe('Fallback Subject');
     expect(third?.bodyText).toContain('validation_fallback');
   });
 
-  it('handles Gmail permanent extract failures as placeholders and holds cursor on transient timeout/memory', async () => {
+  it('handles Gmail permanent & exhausted-limit extract failures as placeholders and holds cursor on service busy', async () => {
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const ctxView = makeOAuthContext(broker, 'gmail');
 
@@ -888,7 +888,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'gm-invalid-1',
           providerUid: null,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: invalid]',
           isFlagged: true,
@@ -896,7 +896,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'gm-large-2',
           providerUid: null,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: too_large]',
           isRead: true,
@@ -998,7 +998,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'gm-timeout-1',
           providerUid: null,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: timeout]',
         },
@@ -1245,7 +1245,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'ol-invalid-1',
           providerUid: null,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: invalid]',
         },
@@ -1308,7 +1308,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'ol-oom-1',
           providerUid: null,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: memory]',
         },
@@ -1493,7 +1493,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         {
           providerMessageId: 'imap:INBOX:77:1',
           providerUid: 1,
-          fromAddress: 'unknown@invalid.local',
+          fromAddress: 'unknown@unknown.invalid',
           subject: '[Unreadable message]',
         },
       ]);

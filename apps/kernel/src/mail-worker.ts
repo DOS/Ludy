@@ -108,7 +108,7 @@ const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
 const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
 const RECORD_SENT_RETRY_DELAYS_MS: readonly number[] = [150, 450];
 const MAX_TRANSIENT_EXTRACT_RETRIES = 3;
-const FALLBACK_MAIL_ADDRESS = 'unknown@invalid.local';
+const FALLBACK_MAIL_ADDRESS = 'unknown@unknown.invalid';
 
 // Input resource-limit failures (timeout, memory) can come from either transient sandbox load or a hostile email:
 // retry boundedly (EXTRACT_LIMIT_RETRIES), then store a contract-valid placeholder so one crafted email cannot
