@@ -2084,13 +2084,35 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     );
   });
 
-  it('shows calm MCP disconnected banner with /ai-connections link when mcpConnected is false and hides when true or member-scoped (#13485)', async () => {
-    let coworkersPayload: Record<string, unknown> = {
+  it('never shows a third-party MCP disconnected banner for first-party Vy, uses a concise single-line composer placeholder, and strips internal org context framing (#13553)', async () => {
+    const coworkersPayload: Record<string, unknown> = {
       enabled: true,
       coworkers: ACTIVE_ENTITLEMENTS,
       mcpConnected: false,
       mcpStatusScope: 'org',
     };
+    const mockThreads = [
+      {
+        id: THREAD_GM_ID,
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-first-party',
+        title: 'Cash forecast',
+        archivedAt: null,
+        createdAt: '2026-12-28T00:00:00Z',
+        updatedAt: '2026-12-28T00:00:00Z',
+      },
+    ];
+    const framedUserText = [
+      'Dự báo dòng tiền 30 ngày tới',
+      '',
+      '<<<LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>',
+      '[LUDY SYSTEM CONTEXT - FIRST-PARTY VY LIVE ORG DATA]',
+      '<ludy_org_live_data>',
+      '{"finance":{"openingCash":"50000000"}}',
+      '</ludy_org_live_data>',
+      '<<<END_LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>',
+    ].join('\n');
 
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -2098,7 +2120,35 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
         return new Response(JSON.stringify(coworkersPayload), { status: 200 });
       }
       if (url.includes('/coworkers/gm/threads?')) {
-        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+        return new Response(JSON.stringify({ threads: mockThreads }), { status: 200 });
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                type: 'agent.message',
+                sessionId: 'sess-first-party',
+                messageId: 'u-1',
+                role: 'user',
+                text: framedUserText,
+              },
+              {
+                type: 'agent.message',
+                sessionId: 'sess-first-party',
+                messageId: 'a-1',
+                role: 'assistant',
+                text: 'Số dư tiền mặt hiện tại là 50.000.000 đ.',
+              },
+            ],
+            nextCursor: null,
+            cached: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/attachments')) {
+        return new Response(JSON.stringify({ attachments: [] }), { status: 200 });
       }
       return new Response(JSON.stringify({}), { status: 200 });
     }) as typeof fetch;
@@ -2108,85 +2158,49 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     body.appendChild(container);
     const root = mountIntoBody(container);
 
-    const renderPanel = async () => {
-      await act(async () => {
-        root.render(
-          <QueryClientProvider client={apiState.queryClient}>
-            <I18nProvider>
-              <CoworkerChatPanel
-                orgId={ORG_ID}
-                slug="acme"
-                open
-                canUseVy
-                permissionsLoaded
-                aiMeter={METER_OK}
-                layout="workspace"
-              />
-            </I18nProvider>
-          </QueryClientProvider>,
-        );
-      });
-    };
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              layout="workspace"
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
 
-    await renderPanel();
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-mcp-banner')), 'MCP disconnected banner rendered');
-
-    const banner = findByTestId(container, 'coworker-chat-mcp-banner')!;
-    expect(banner.attrs.get('role')).toBe('status');
-    expect(textContentOf(banner)).toContain('chưa kết nối dữ liệu tổ chức qua MCP');
-
-    const link = findByTestId(container, 'coworker-chat-mcp-link')!;
-    expect(link.attrs.get('href')).toBe('/acme/ai-connections');
-    expect(link.className).toContain('max-md:min-h-11');
-
-    // When mcpConnected is true, banner must be hidden.
-    coworkersPayload = {
-      enabled: true,
-      coworkers: ACTIVE_ENTITLEMENTS,
-      mcpConnected: true,
-      mcpStatusScope: 'org',
-    };
-    apiState.queryClient.clear();
-    await renderPanel();
     await waitUntil(
-      () =>
-        Boolean(findByTestId(container, 'coworker-chat-empty')) &&
-        findByTestId(container, 'coworker-chat-mcp-banner') === undefined,
-      'MCP banner hidden when connected',
+      () => textContentOf(container).includes('Số dư tiền mặt hiện tại là 50.000.000 đ.'),
+      'cached transcript rendered',
     );
 
-    // When mcpStatusScope is member (non-admin cannot see org grants), banner stays hidden to avoid false positives.
-    coworkersPayload = {
-      enabled: true,
-      coworkers: ACTIVE_ENTITLEMENTS,
-      mcpConnected: false,
-      mcpStatusScope: 'member',
-    };
-    apiState.queryClient.clear();
-    await renderPanel();
-    await waitUntil(
-      () =>
-        Boolean(findByTestId(container, 'coworker-chat-empty')) &&
-        findByTestId(container, 'coworker-chat-mcp-banner') === undefined,
-      'MCP banner hidden for member-scoped check',
-    );
+    // First-party Vy must NEVER show third-party MCP disconnected warning banner or link.
+    expect(findByTestId(container, 'coworker-chat-mcp-banner')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-mcp-link')).toBeUndefined();
+    expect(textContentOf(container)).not.toContain('chưa kết nối dữ liệu tổ chức qua MCP');
+    expect(textContentOf(container)).not.toContain('Connections & MCP');
 
-    // When MCP is disabled on the deployment (mcpEnabled: false), banner stays hidden even for admins.
-    apiState.mcpEnabled = false;
-    coworkersPayload = {
-      enabled: true,
-      coworkers: ACTIVE_ENTITLEMENTS,
-      mcpConnected: false,
-      mcpStatusScope: 'org',
-    };
-    apiState.queryClient.clear();
-    await renderPanel();
-    await waitUntil(
-      () =>
-        Boolean(findByTestId(container, 'coworker-chat-empty')) &&
-        findByTestId(container, 'coworker-chat-mcp-banner') === undefined,
-      'MCP banner hidden when server MCP is disabled',
-    );
+    // Internal <ludy_org_live_data> framing must NEVER appear in displayed user messages.
+    const userMsg = findByTestId(container, 'coworker-message-user');
+    expect(userMsg).toBeDefined();
+    expect(textContentOf(userMsg!)).toContain('Dự báo dòng tiền 30 ngày tới');
+    expect(textContentOf(userMsg!)).not.toContain('ludy_org_live_data');
+    expect(textContentOf(userMsg!)).not.toContain('LUDY_FIRST_PARTY_ORG_CONTEXT_V1');
+
+    // Composer placeholder is concise for 375px viewports and uses single-line truncation.
+    const composer = findByTestId(container, 'coworker-chat-input');
+    expect(composer).toBeDefined();
+    const placeholder = composer?.attrs.get('placeholder') ?? '';
+    expect(placeholder.length).toBeGreaterThan(0);
+    expect(placeholder.length).toBeLessThanOrEqual(40);
+    expect(composer?.className).toContain('placeholder:truncate');
   });
 
   it('renders 1-click new-conversation recovery CTA on EXTERNAL_AGENT_REJECTED/NOT_FOUND and localized billing error on 402 (#13485)', async () => {

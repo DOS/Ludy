@@ -5648,13 +5648,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       // Graduated in #13418 Step 1 (from Step 0 #13385 / #13397, Refs #13366) and #13450 (Epic #13392, ADR-0049 2026-12-28 amendment):
       // meetings.brief_daily, meetings.summary, meetings.transcribe, and vy.routine_run are all required in both
       // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature with exact DB-to-code parity.
+      // Step 0 (#13567, Refs #13559, #13355): allow mail.triage_and_extract (module: "mail") once Ludy Mail Slice 4b
+      // registers it in both MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature (system-only, counts-only),
+      // while preserving exact DB-to-code parity and blocking any unlisted feature.
       const requiredSystemFeatures = [
         { feature: "meetings.brief_daily", module: "meetings" },
         { feature: "meetings.summary", module: "meetings" },
         { feature: "meetings.transcribe", module: "meetings" },
         { feature: "vy.routine_run", module: "kernel" },
       ];
-      const pendingSystemFeatures: Array<{ feature: string; module: string }> = [];
+      const pendingSystemFeatures: Array<{ feature: string; module: string }> = [
+        { feature: "mail.triage_and_extract", module: "mail" },
+      ];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
       expect(
