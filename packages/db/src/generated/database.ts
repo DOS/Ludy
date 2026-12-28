@@ -6265,6 +6265,7 @@ export interface HrEmployeeCertificateTable {
   completion_status: Generated<string>;
   is_mandatory: Generated<boolean>;
   file_id: string | null;
+  previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_hr.employee_document */
