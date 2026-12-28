@@ -168,8 +168,10 @@ const ALLOWED: Record<string, Record<string, string>> = {
     'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)",
     // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; bulk-approve audit facts carry outcome counts and proposal metadata, never Dy action bundle items.
     "approved <- results.filter((r) => r.outcome === ' ').length": 'count of proposals approved in the bulk batch, never Dy action bundle items',
+    "rejected <- results.filter((r) => r.outcome === ' ').length": 'count of proposals rejected in the routine run batch, never Dy action bundle items',
     "refused <- results.filter((r) => r.outcome === ' ').length": 'count of proposals refused in the bulk batch, never Dy action bundle items',
     "items <- results.map((r, i) => { const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true; return r.outcome === ' ' ? { id: r.id, outcome: r.outcome, accept_unverified_signature } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature }; })": 'proposal ids, outcome codes, rule codes, and signature flags from bulk approval, never Dy action bundle items',
+    "items <- results.map((r) => r.outcome === ' ' ? { id: r.id, outcome: r.outcome } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule })": 'proposal ids, outcome codes, and rule codes from routine run batch rejection, never Dy action bundle items',
   },
   'packages/kernel/src/numbering.ts': { 'reason <- input.reason': "the reason a document number was voided, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/ads/src/launch-run.ts': { 'reason <- reason': "why a launch step was dropped, 'stale' or 'settled'" },
