@@ -3,7 +3,7 @@
 // private auto-transcribe + auto-summary chaining). One job per run:
 //   - Manual click (`autoStart` absent/false): carries `{ orgId, meetingId, runId, agentId }` from meetings.transcript.requested.
 //   - Post-call automated (`autoStart: true`): triggered by `meetings.media.recorded` (audio). Resolves `recorder_user_id` and template
-//     metadata authoritatively from `ludy_meetings.meeting` via `meetings.post_call.owner` (never trusting event payloads), opens a
+//     metadata authoritatively from the meeting record via `meetings.post_call.owner` (never trusting event payloads), opens a
 //     private `member_vy` run via `kernel.member_vy.run.start_daily` (re-checking active member, vy.use, all 4 AI kill switches, and
 //     RunMeter.admit), marks `audio_used_at` via `meetings.post_call.mark_used`, transcribes, and upon success chains `meetings.summary`
 //     strictly inside the recorder's private `member_vy` context via `MeetingsSummaryWriter` (never writing org-visible meeting tables).
@@ -61,7 +61,6 @@ export type MeetingsTranscribeJob =
       orgId: string;
       meetingId: string;
       autoStart: true;
-      busyRetryAttempt?: number;
     };
 
 // Decide whether a meetings.media.recorded outbox payload represents a verified complete audio recording eligible for
@@ -434,7 +433,16 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
 
   if (code === null && job.autoStart === true && owner !== null && transcribedSegments.length > 0) {
     try {
-      await chainPostCallSummary(deps, owner, templateMeta, job.orgId, job.meetingId, transcribedSegments, transcribedLanguage, transcribedTerms);
+      await chainPostCallSummary(
+        deps,
+        owner,
+        templateMeta,
+        job.orgId,
+        job.meetingId,
+        [...transcribedSegments],
+        transcribedLanguage,
+        [...transcribedTerms],
+      );
     } finally {
       transcribedSegments.length = 0;
       transcribedTerms.length = 0;

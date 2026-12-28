@@ -1489,7 +1489,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
               live,
               async () => {
                 const meta = activeWriter.meta();
-                const recordedSeconds = Math.floor(Math.max(0, meta.durationMs) / 1000);
+                const recordedSeconds = Math.floor(Math.max(0, meta.elapsedMs) / 1000);
                 const durationComplete = (measuredSeconds: number | null): boolean => {
                   if (measuredSeconds === null || !Number.isFinite(measuredSeconds) || measuredSeconds < 0) return false;
                   const allowedShortfall = Math.max(5, Math.ceil(recordedSeconds * 0.02));

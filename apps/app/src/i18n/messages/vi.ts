@@ -58866,6 +58866,7 @@ export const vi = {
       CAPTURE_ALREADY_RUNNING: 'Cuộc họp này đang được ghi ở một nơi khác. Hãy dùng bản ghi đó, hoặc dừng nó trước khi ghi lại.',
       CAPTURE_EVENT_NOT_NEAR: 'Sự kiện lịch này không còn gần giờ họp. Hãy chọn lại, hoặc bỏ chọn sự kiện.',
       CONSENT_METHOD_NOT_ALLOWED: 'Tổ chức này chỉ nhận thông báo bằng văn bản: hãy chọn dán thông báo vào khung chat, ghi trong lời mời hoặc thông báo bằng văn bản.',
+      LIVE_ASSEMBLE_INCOMPLETE: 'Bản ghép các đoạn trực tiếp ngắn hơn thời lượng đã ghi nên chưa được hoàn tất. Hệ thống sẽ tải lên bản ghi đầy đủ.',
       LIVE_ASSEMBLE_TIMEOUT: 'Ghép các đoạn mất quá lâu nên đã dừng, chưa có gì bị đổi. Hãy thử lại.',
       LIVE_NO_PIECES: 'Cuộc họp này không có đoạn trực tiếp nào để ghép.',
       LIVE_STILL_OPEN: 'Bản ghi đầy đủ vẫn có thể đến. Bạn ghép được các đoạn sau khi quá thời hạn tối đa của một cuộc ghi (4 giờ 15 phút).',
@@ -65665,6 +65666,10 @@ export const vi = {
       },
       media_key: {
         reseal: 'Niêm phong lại khóa phương tiện cuộc họp sau khi đổi khóa',
+      },
+      post_call: {
+        mark_used: 'Đánh dấu âm thanh cuộc họp đã được dùng cho lần chép lời tự động sau cuộc họp',
+        owner: 'Đọc thông tin người ghi và mẫu biên bản để chạy chép lời tự động sau cuộc họp',
       },
       consent_policy: {
         get: 'Xem quy định xác nhận trước khi ghi',

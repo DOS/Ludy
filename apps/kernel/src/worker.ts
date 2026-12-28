@@ -3290,28 +3290,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
       if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
-      const outcome = await runMeetingsTranscribe(transcribeDeps, job.data);
-      // Bounded delayed retry ONLY when start_daily refused with VY_RUN_BUSY before audio_used_at was stamped or any audio was sent (#13450).
-      // Capped backoff spans past the 4-hour member_vy run expiry window (60s..900s, 24 attempts = 4h 15m).
-      if (outcome === 'busy' && job.data.autoStart === true) {
-        const nextAttempt = (job.data.busyRetryAttempt ?? 0) + 1;
-        if (nextAttempt <= 24) {
-          const retryJob: MeetingsTranscribeJob = {
-            orgId: job.data.orgId,
-            meetingId: job.data.meetingId,
-            autoStart: true,
-            busyRetryAttempt: nextAttempt,
-          };
-          await boss.send(QUEUES.meetingsTranscribe, retryJob, {
-            singletonKey: jobKey(job.data.orgId, QUEUES.meetingsTranscribe, `auto:${job.data.meetingId}:busy:${nextAttempt}`),
-            startAfter: Math.min(900, 60 * nextAttempt),
-            retryLimit: 0,
-            expireInSeconds: 4 * 3600,
-          });
-        } else {
-          console.log(`[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe dropped VY_RUN_BUSY`);
-        }
-      }
+      await runMeetingsTranscribe(transcribeDeps, job.data);
     });
     // Live notes (#3110, L4a-2): one job per window the recorder's tick started, on the same provider and never retried for the same reason.
     const liveDeps: MeetingsLiveNotesDeps = { ...transcribeDeps };

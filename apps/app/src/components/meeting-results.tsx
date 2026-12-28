@@ -128,7 +128,6 @@ const EMPTY_ACTION_ITEMS: readonly ActionItemView[] = [];
 const refreshMeeting = (meetingId: string): Promise<void> => {
   const input = { meetingId };
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
-  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input }) });
   return queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input }) });
 };
 // Sharing and reviewing reach the chapters too, which are read on their own.
@@ -1522,6 +1521,7 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
     onSuccess: (_res, runId) => {
       setSuggestRun(runId);
       ask.reset();
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
       void refreshMeeting(meetingId);
     },
   });

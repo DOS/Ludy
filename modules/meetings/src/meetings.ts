@@ -1147,14 +1147,12 @@ export const meetingExtensionStatus = defineQuery({
     }
     const audio = await ctx.trx
       .selectFrom('ludy_meetings.audio_segment')
-      .select([
-        sql<number>`count(*)::int`.as('segment_count'),
-        sql<number | null>`sum(length_seconds)::int`.as('length_seconds'),
-      ])
+      .select(['id', 'length_seconds'])
       .where('org_id', '=', ctx.orgId)
       .where('meeting_id', '=', input.meetingId)
+      .limit(1)
       .executeTakeFirst();
-    const hasAudio = (audio?.segment_count ?? 0) > 0;
+    const hasAudio = audio !== undefined;
     const video = await ctx.trx
       .selectFrom('ludy_meetings.meeting_video')
       .select(['id'])
@@ -1169,7 +1167,7 @@ export const meetingExtensionStatus = defineQuery({
       liveNotes: meeting.live_notes,
       hasAudio,
       hasVideo: video !== undefined,
-      lengthSeconds: hasAudio ? (audio?.length_seconds ?? meeting.length_seconds) : meeting.length_seconds,
+      lengthSeconds: hasAudio ? (audio.length_seconds ?? meeting.length_seconds) : meeting.length_seconds,
     });
   },
 });

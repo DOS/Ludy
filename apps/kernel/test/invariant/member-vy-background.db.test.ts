@@ -6394,7 +6394,6 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
     });
 
     it("enforces dual-mode triggers, private non-counts storage, subject_type=meeting, and redaction/delete cancellation (#13450)", async () => {
-      if (!memberEntryPresent) return;
       const appPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
       const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
       pools.push(appPool, workerPool);
