@@ -225,7 +225,11 @@ function buildProposalConfig(
   payloadPatch: Record<string, unknown>,
   nextTitle?: string,
 ): Record<string, unknown> {
-  const payload = { ...readProposalPayload(current), ...payloadPatch };
+  const payload: Record<string, unknown> = { ...readProposalPayload(current) };
+  for (const [k, v] of Object.entries(payloadPatch)) {
+    if (v === undefined) delete payload[k];
+    else payload[k] = v;
+  }
   const rawTitle = nextTitle !== undefined ? nextTitle : typeof current.title === 'string' ? current.title : undefined;
   const legalEntityId = typeof current.legalEntityId === 'string' ? current.legalEntityId : undefined;
   return {
@@ -238,9 +242,18 @@ function buildProposalConfig(
 const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TRIGGER_TOKEN_RE = /^\{\{trigger\.([a-zA-Z0-9_.]+)\}\}$/;
 const STEP_TOKEN_RE = /^\{\{steps\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_.]+)\}\}$/;
+const INLINE_TOKEN_RE = /\{\{([a-zA-Z0-9_.-]+)\}\}/g;
+const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function nonEmptyStr(val: unknown): boolean {
   return typeof val === 'string' && val.trim().length > 0;
+}
+
+function validDateOrTimestamp(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (trimmed.length === 0) return false;
+  return LOCAL_DATE_RE.test(trimmed) || !Number.isNaN(Date.parse(trimmed));
 }
 
 function triggerFieldSet(triggerEvent: FlowTriggerEvent | undefined): Set<string> | null {
@@ -249,7 +262,11 @@ function triggerFieldSet(triggerEvent: FlowTriggerEvent | undefined): Set<string
   return meta ? new Set(meta.fields.map((f) => f.key)) : null;
 }
 
-function uuidOrCompatibleToken(val: unknown, triggerEvent?: FlowTriggerEvent): boolean {
+function uuidOrCompatibleToken(
+  val: unknown,
+  triggerEvent?: FlowTriggerEvent,
+  priorStepIds?: ReadonlySet<string>,
+): boolean {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
   if (UUID_ONLY_RE.test(trimmed)) return true;
@@ -259,70 +276,105 @@ function uuidOrCompatibleToken(val: unknown, triggerEvent?: FlowTriggerEvent): b
     if (!allowed) return true;
     return allowed.has(triggerMatch[1]!);
   }
-  return STEP_TOKEN_RE.test(trimmed);
+  const stepMatch = STEP_TOKEN_RE.exec(trimmed);
+  if (stepMatch) {
+    if (!priorStepIds) return true;
+    return priorStepIds.has(stepMatch[1]!);
+  }
+  return false;
+}
+
+function allInlineTokensValid(
+  val: unknown,
+  triggerEvent?: FlowTriggerEvent,
+  priorStepIds?: ReadonlySet<string>,
+): boolean {
+  if (typeof val !== 'string' || !val.includes('{{')) return true;
+  const allowedTriggerFields = triggerFieldSet(triggerEvent);
+  for (const match of val.matchAll(INLINE_TOKEN_RE)) {
+    const token = match[1]!;
+    if (token.startsWith('trigger.')) {
+      const field = token.slice('trigger.'.length);
+      if (allowedTriggerFields && !allowedTriggerFields.has(field)) return false;
+    } else if (token.startsWith('steps.')) {
+      const rest = token.slice('steps.'.length);
+      const dot = rest.indexOf('.');
+      if (dot <= 0) return false;
+      const stepId = rest.slice(0, dot);
+      if (priorStepIds && !priorStepIds.has(stepId)) return false;
+    }
+  }
+  return true;
 }
 
 function uuidOnlyStr(val: unknown): boolean {
   return typeof val === 'string' && UUID_ONLY_RE.test(val.trim());
 }
 
-export function validateStepConfig(step: FlowStep, triggerEvent?: FlowTriggerEvent): boolean {
+export function validateStepConfig(
+  step: FlowStep,
+  triggerEvent?: FlowTriggerEvent,
+  priorStepIds?: ReadonlySet<string>,
+): boolean {
   const cfg = step.config;
+  const proposalPayload = FLOW_ACTION_CATALOG[step.actionType]?.mode === 'proposal' ? readProposalPayload(cfg) : null;
+  for (const textField of [cfg.title, cfg.description, cfg.name, cfg.body, proposalPayload?.body]) {
+    if (!allInlineTokensValid(textField, triggerEvent, priorStepIds)) return false;
+  }
+
   switch (step.actionType) {
     case 'kernel.flow.create_task':
       return nonEmptyStr(cfg.title);
     case 'projects.flow.create_task':
-      return uuidOrCompatibleToken(cfg.projectId, triggerEvent) && nonEmptyStr(cfg.title);
+      return uuidOrCompatibleToken(cfg.projectId, triggerEvent, priorStepIds) && nonEmptyStr(cfg.title);
     case 'projects.flow.create_project_from_template': {
+      const hasTemplateId = nonEmptyStr(cfg.templateId);
+      const hasBuiltinKey = nonEmptyStr(cfg.builtinKey);
+      if (hasTemplateId === hasBuiltinKey) return false;
+      if (hasTemplateId) return uuidOrCompatibleToken(cfg.templateId, triggerEvent, priorStepIds);
       const trimmedBuiltinKey = typeof cfg.builtinKey === 'string' ? cfg.builtinKey.trim() : cfg.builtinKey;
-      return (
-        uuidOrCompatibleToken(cfg.templateId, triggerEvent) ||
-        zBuiltinProjectTemplateKey.safeParse(trimmedBuiltinKey).success
-      );
+      return zBuiltinProjectTemplateKey.safeParse(trimmedBuiltinKey).success;
     }
     case 'crm.flow.move_deal':
       return (
-        uuidOrCompatibleToken(cfg.stageId, triggerEvent) &&
-        uuidOrCompatibleToken(cfg.dealId ?? '{{trigger.deal.id}}', triggerEvent)
+        uuidOrCompatibleToken(cfg.stageId, triggerEvent, priorStepIds) &&
+        uuidOrCompatibleToken(cfg.dealId ?? '{{trigger.deal.id}}', triggerEvent, priorStepIds)
       );
     case 'kernel.flow.assign_conversation':
       return (
-        uuidOrCompatibleToken(cfg.assigneeUserId, triggerEvent) &&
-        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent)
+        uuidOrCompatibleToken(cfg.assigneeUserId, triggerEvent, priorStepIds) &&
+        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent, priorStepIds)
       );
     case 'kernel.flow.add_conversation_note':
       return (
         nonEmptyStr(cfg.body) &&
-        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent)
+        uuidOrCompatibleToken(cfg.conversationId ?? '{{trigger.conversation.id}}', triggerEvent, priorStepIds)
       );
     case 'kernel.calendar.leave_block_add': {
       if (!nonEmptyStr(cfg.title)) return false;
       if (triggerEvent === undefined || triggerEvent === 'hr.leave.approved') return true;
-      const hasExplicitUser = uuidOrCompatibleToken(cfg.userId, triggerEvent);
-      const hasExplicitDates =
-        nonEmptyStr(cfg.startsAt) &&
-        nonEmptyStr(cfg.endsAt) &&
-        !Number.isNaN(Date.parse(String(cfg.startsAt))) &&
-        !Number.isNaN(Date.parse(String(cfg.endsAt)));
-      return hasExplicitUser && hasExplicitDates;
+      const hasExplicitUser = uuidOrCompatibleToken(cfg.userId ?? cfg.employeeUserId, triggerEvent, priorStepIds);
+      const hasExplicitStart = validDateOrTimestamp(cfg.startsAt ?? cfg.startOn);
+      const hasExplicitEnd = validDateOrTimestamp(cfg.endsAt ?? cfg.endOn ?? cfg.startOn);
+      return hasExplicitUser && hasExplicitStart && hasExplicitEnd;
     }
     case 'messenger.message.system_post':
-      return uuidOrCompatibleToken(cfg.channelId, triggerEvent) && nonEmptyStr(cfg.body);
+      return uuidOrCompatibleToken(cfg.channelId, triggerEvent, priorStepIds) && nonEmptyStr(cfg.body);
     case 'kernel.conversation.reply_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrCompatibleToken(p.conversationId, triggerEvent) && nonEmptyStr(p.body);
+      return uuidOrCompatibleToken(p.conversationId, triggerEvent, priorStepIds) && nonEmptyStr(p.body);
     }
     case 'crm.quote.send_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrCompatibleToken(p.quoteId ?? p.id, triggerEvent);
+      return uuidOrCompatibleToken(p.quoteId ?? p.id, triggerEvent, priorStepIds);
     }
     case 'crm.booking.zns_remind_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrCompatibleToken(p.bookingId, triggerEvent);
+      return uuidOrCompatibleToken(p.bookingId, triggerEvent, priorStepIds);
     }
     case 'crm.order.zns_notify_approved': {
       const p = readProposalPayload(cfg);
-      return uuidOrCompatibleToken(p.orderId, triggerEvent);
+      return uuidOrCompatibleToken(p.orderId, triggerEvent, priorStepIds);
     }
     case 'email.campaign.schedule_approved': {
       const p = readProposalPayload(cfg);
@@ -468,7 +520,11 @@ function StepConfigFields({
                 {...ctrl}
                 className="w-full"
                 value={isValidBuiltinKey ? currentBuiltinKey : ''}
-                onChange={(e) => setStr('builtinKey', e.target.value)}
+                onChange={(e) => {
+                  const next = { ...step.config, builtinKey: e.target.value };
+                  delete next.templateId;
+                  onConfigChange(next);
+                }}
               >
                 {!isValidBuiltinKey && (
                   <NativeSelectOption value="">{t('builder.fields.selectTemplate')}</NativeSelectOption>
@@ -735,7 +791,12 @@ function StepConfigFields({
 
     case 'email.campaign.schedule_approved': {
       const payload = readProposalPayload(step.config);
-      const campaignId = typeof payload.campaignId === 'string' ? payload.campaignId : '';
+      const campaignId =
+        typeof payload.campaignId === 'string'
+          ? payload.campaignId
+          : typeof payload.id === 'string'
+            ? payload.id
+            : '';
       return (
         <div className="grid gap-3 sm:grid-cols-2">
           <Field id={`step-${index}-campaignId`} label={t('builder.fields.campaignId')}>
@@ -745,7 +806,7 @@ function StepConfigFields({
                 value={campaignId}
                 placeholder={t('builder.fields.uuidPlaceholder')}
                 onChange={(e) =>
-                  onConfigChange(buildProposalConfig(step.config, { campaignId: e.target.value }))
+                  onConfigChange(buildProposalConfig(step.config, { campaignId: e.target.value, id: undefined }))
                 }
               />
             )}
@@ -1091,12 +1152,14 @@ export function FlowBuilderSheet({
       return;
     }
     const normalizedSteps = normalizeStepsForSubmit(steps);
+    const priorStepIds = new Set<string>();
     for (let i = 0; i < normalizedSteps.length; i += 1) {
       const step = normalizedSteps[i]!;
-      if (!validateStepConfig(step, triggerEvent)) {
+      if (!validateStepConfig(step, triggerEvent, priorStepIds)) {
         setValidationError(t('builder.errors.stepConfigRequired', { index: i + 1 }));
         return;
       }
+      priorStepIds.add(step.id);
     }
 
     const trimmedDesc = description.trim();
@@ -1488,7 +1551,12 @@ export function FlowBuilderSheet({
                           onChange={(e) => changeStepAction(idx, e.target.value as FlowAllowedAction)}
                         >
                           <NativeSelectOptGroup label={t('builder.actionGroups.auto')}>
-                            {FLOW_AUTO_RUN_ACTIONS.map((act) => (
+                            {FLOW_AUTO_RUN_ACTIONS.filter(
+                              (act) =>
+                                act !== 'kernel.calendar.leave_block_add' ||
+                                triggerEvent === 'hr.leave.approved' ||
+                                step.actionType === 'kernel.calendar.leave_block_add',
+                            ).map((act) => (
                               <NativeSelectOption key={act} value={act}>
                                 {t(`actions.${flowI18nKey(act)}` as never)}
                               </NativeSelectOption>

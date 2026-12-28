@@ -266,6 +266,7 @@ export function AiFlowsPage() {
           <Link
             to="/$slug/inbox"
             params={{ slug }}
+            search={{ flow: 'any' }}
             className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
             data-testid="flows-open-inbox-link"
           >

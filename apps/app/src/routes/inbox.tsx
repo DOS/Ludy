@@ -191,15 +191,22 @@ export function InboxPage() {
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const [flowOnly, setFlowOnly] = useState(false);
-  // When filtered to a specific flow (?flow=<uuid>) or any flow-originated proposal, query server-side so proposals beyond the newest 200 unfiltered rows are never missed (#13542).
+  const specificFlowId = search.flow && search.flow !== 'any' ? search.flow : null;
+  const activeFlowFilter: FlowProposalFilter = specificFlowId
+    ? specificFlowId
+    : search.flow === 'any' || flowOnly
+      ? 'any_flow'
+      : 'all';
+  const usingFlowQuery = activeFlowFilter !== 'all';
+  // When filtered to a specific flow (?flow=<uuid>) or any flow-originated proposal (?flow=any or toggle), query server-side so proposals beyond the newest 200 unfiltered rows are never missed (#13542).
   const flowFilteredItems = useQuery({
     ...orpc.inbox.list.queryOptions({
       input: {
         status: tab,
-        ...(search.flow ? { sourceFlowId: search.flow } : { fromFlowOnly: true }),
+        ...(specificFlowId ? { sourceFlowId: specificFlowId } : { fromFlowOnly: true }),
       },
     }),
-    enabled: Boolean(search.flow) || flowOnly,
+    enabled: usingFlowQuery,
     refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS),
   });
   const unclassifiedCount = countUnclassified(items.data ?? []);
@@ -209,8 +216,6 @@ export function InboxPage() {
   const financeInstalled = installedModules().includes('finance');
   const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
-  const activeFlowFilter: FlowProposalFilter = search.flow ? search.flow : flowOnly ? 'any_flow' : 'all';
-  const usingFlowQuery = Boolean(search.flow) || flowOnly;
   const listQuery = usingFlowQuery ? flowFilteredItems : items;
   const listed = useMemo(() => {
     const base = usingFlowQuery ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
@@ -226,11 +231,11 @@ export function InboxPage() {
     [tab, activeFlowFilter, listed],
   );
   const activeFlowLabel = useMemo(() => {
-    if (!search.flow) return null;
+    if (!specificFlowId) return null;
     const pool = flowFilteredItems.data ?? items.data ?? [];
-    const match = pool.find((item) => item.sourceFlowId === search.flow && item.sourceFlowName);
+    const match = pool.find((item) => item.sourceFlowId === specificFlowId && item.sourceFlowName);
     return match?.sourceFlowName ?? null;
-  }, [search.flow, flowFilteredItems.data, items.data]);
+  }, [specificFlowId, flowFilteredItems.data, items.data]);
 
   // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
   const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {
@@ -780,7 +785,7 @@ export function InboxPage() {
                           >
                             {activeFlowLabel
                               ? t('filter.fromFlowNamed', { name: activeFlowLabel, count: listed.length })
-                              : t('filter.fromFlow', { count: search.flow ? listed.length : flowCount })}
+                              : t('filter.fromFlow', { count: activeFlowFilter !== 'all' ? listed.length : flowCount })}
                           </Button>
                         )}
                         {unclassifiedOnly && <span className="text-xs text-subtle-foreground">{t('filter.unclassifiedHint')}</span>}

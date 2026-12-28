@@ -22,10 +22,10 @@ export const isEInvoiceIssueKind = (kind: string): boolean => kind === EINVOICE_
 export const INBOX_TABS = ['pending', 'executed', 'rejected', 'expired'] as const;
 export type InboxTab = (typeof INBOX_TABS)[number];
 
-// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. ?flow= filters by Ludy Flows source_flow_id (#13542).
+// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. ?flow= filters by Ludy Flows source_flow_id or 'any' (#13542).
 const zInboxSearch = z.object({
   status: z.enum(INBOX_TABS).optional().catch(undefined),
-  flow: zId.optional().catch(undefined),
+  flow: z.union([z.literal('any'), zId]).optional().catch(undefined),
 });
 export type InboxSearch = Defined<z.output<typeof zInboxSearch>>;
 export const parseInboxSearch = (search: Record<string, unknown>): InboxSearch => readSearch(zInboxSearch, search);

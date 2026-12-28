@@ -412,7 +412,8 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(html).toContain(`>${viMessages.aiFlowsPage.status.enabled}<`);
     expect(html).toContain(`>${viMessages.aiFlowsPage.status.paused}<`);
     expect(html).toContain(`>${viMessages.aiFlowsPage.status.error}<`);
-    // Pending proposals bridge splits batch vs single approval
+    // Pending proposals bridge splits batch vs single approval and links to server-filtered flow inbox
+    expect(html).toContain('href="/demo/inbox?flow=any"');
     expect(html).toContain(`href="/demo/inbox?flow=${FLOW_A_ID}"`);
     expect(html).toContain('Duyệt hàng loạt: 1');
     expect(html).toContain('Duyệt từng mục: 1');
@@ -601,6 +602,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(extracted.nestedGroups[0]?.rules[0]?.field).toBe('deal.amount');
 
     expect(parseInboxSearch({ flow: FLOW_A_ID })).toEqual({ flow: FLOW_A_ID });
+    expect(parseInboxSearch({ flow: 'any' })).toEqual({ flow: 'any' });
     expect(parseInboxSearch({ flow: 'not-a-uuid' })).toEqual({});
     expect(countFlowOriginated(SAMPLE_INBOX_ITEMS)).toBe(2);
     expect(matchesFlowFilter(SAMPLE_INBOX_ITEMS[0]!, FLOW_A_ID)).toBe(true);
@@ -671,6 +673,15 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
         config: { builtinKey: 'client-onboarding' },
       }),
     ).toBe(true);
+    // Reject setting both templateId and builtinKey simultaneously (projects command enforces XOR).
+    expect(
+      validateStepConfig({
+        id: 's1',
+        kind: 'action',
+        actionType: 'projects.flow.create_project_from_template',
+        config: { templateId: FLOW_A_ID, builtinKey: 'client-onboarding' },
+      }),
+    ).toBe(false);
 
     // Step validation blocks blank required fields, rejects incompatible trigger tokens, and normalizes proposal titles & all IDs cleanly on submit.
     expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: '' } }, 'crm.deal.won')).toBe(false);
@@ -678,20 +689,20 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(
       validateStepConfig(
         { id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } } },
-        'kernel.conversation.inbound_received',
+        'kernel.conversation.inbound_recorded',
       ),
     ).toBe(false);
     expect(
       validateStepConfig(
         { id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: 'Hello' } } },
-        'kernel.conversation.inbound_received',
+        'kernel.conversation.inbound_recorded',
       ),
     ).toBe(true);
     // Assign conversation rejects blank assigneeUserId (prevents accidental unassignment) and rejects incompatible trigger without explicit conversation UUID.
     expect(
       validateStepConfig(
         { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: '' } },
-        'kernel.conversation.inbound_received',
+        'kernel.conversation.inbound_recorded',
       ),
     ).toBe(false);
     expect(
@@ -709,7 +720,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(
       validateStepConfig(
         { id: 's3', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: USER_ID } },
-        'kernel.conversation.inbound_received',
+        'kernel.conversation.inbound_recorded',
       ),
     ).toBe(true);
     // Incompatible trigger/action pairs are rejected: leave_block_add on crm.deal.won, move_deal on hr.leave.approved, quote token on crm.deal.won.
@@ -731,7 +742,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
           id: 's4',
           kind: 'action',
           actionType: 'kernel.calendar.leave_block_add',
-          config: { title: 'OOO', userId: USER_ID, startsAt: '2026-12-29T00:00:00+07:00', endsAt: '2026-12-29T23:59:59+07:00' },
+          config: { title: 'OOO', employeeUserId: USER_ID, startOn: '2026-12-29', endOn: '2026-12-30' },
         },
         'crm.deal.won',
       ),
@@ -754,6 +765,28 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
         'crm.deal.won',
       ),
     ).toBe(false);
+    // Step tokens must reference an earlier step ID and inline trigger tokens must exist on the selected trigger.
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up {{steps.s3.text}}' } },
+        'crm.deal.won',
+        new Set(['s1']),
+      ),
+    ).toBe(false);
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up {{steps.s1.text}}' } },
+        'crm.deal.won',
+        new Set(['s1']),
+      ),
+    ).toBe(true);
+    expect(
+      validateStepConfig(
+        { id: 's2', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Deal {{trigger.quote.total}}' } },
+        'crm.deal.won',
+        new Set(),
+      ),
+    ).toBe(false);
 
     // Cleared conversationId on add_conversation_note is dropped during normalization so the engine falls back to trigger.conversation.id cleanly on conversation triggers (and is blocked on incompatible triggers).
     const normalizedNoteSteps = normalizeStepsForSubmit([
@@ -765,12 +798,12 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       },
     ]);
     expect(normalizedNoteSteps[0]?.config.conversationId).toBeUndefined();
-    expect(validateStepConfig(normalizedNoteSteps[0]!, 'kernel.conversation.inbound_received')).toBe(true);
+    expect(validateStepConfig(normalizedNoteSteps[0]!, 'kernel.conversation.inbound_recorded')).toBe(true);
     expect(validateStepConfig(normalizedNoteSteps[0]!, 'crm.deal.won')).toBe(false);
     expect(
       validateStepConfig(
         { id: 's7', kind: 'action', actionType: 'kernel.flow.add_conversation_note', config: { conversationId: 'not-a-uuid', body: 'Note' } },
-        'kernel.conversation.inbound_received',
+        'kernel.conversation.inbound_recorded',
       ),
     ).toBe(false);
 
