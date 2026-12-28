@@ -55,6 +55,7 @@ export const crmManifest = defineModule({
       group_session_registration: columns(['org_id', 'id', 'session_id', 'party_id', 'status', 'source', 'waitlist_position', 'service_pack_id', 'credit_ledger_id', 'deposit_status', 'deposit_amount', 'deposit_currency', 'deposit_payment_code', 'deposit_expires_at', 'deposit_paid_at', 'request_token_sha256', 'checked_in_at', 'checked_in_by', 'promoted_at', 'promoted_by', 'waitlist_offered_at', 'waitlist_offered_by', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'created_by', 'created_at', 'updated_by', 'updated_at'], { visitor_name: 'pii', email: 'contact', phone: 'contact', note: 'pii' }),
       // Customer Support Help Center Slice 1 (#13306): org-authored public FAQ portal settings, collections, and Markdown articles; support_email is the org's own public support address ('contact').
       help_article: columns(['org_id', 'id', 'collection_id', 'slug', 'title', 'summary', 'body_md', 'status', 'position', 'helpful_yes', 'helpful_no', 'published_at', 'updated_by', 'search', 'created_at', 'updated_at']),
+      help_center_inquiry: columns(['org_id', 'id', 'conversation_id', 'consent_version', 'consented_at', 'created_at']),
       help_center_settings: columns(['org_id', 'id', 'enabled', 'title', 'subtitle', 'booking_event_type_id', 'embed_enabled', 'embed_allowed_origins', 'created_at', 'updated_at'], { support_email: 'contact' }),
       help_collection: columns(['org_id', 'id', 'slug', 'title', 'description', 'position', 'archived_at', 'created_at', 'updated_at']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
@@ -159,6 +160,7 @@ export const crmManifest = defineModule({
     { type: 'crm.group_session', table: 'group_session', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.group_session_registration', table: 'group_session_registration', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.help_article', table: 'help_article', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.help_center_inquiry', table: 'help_center_inquiry', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.help_center_settings', table: 'help_center_settings', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.help_collection', table: 'help_collection', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },

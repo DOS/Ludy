@@ -295,8 +295,9 @@ export const EXPORT_TABLES = {
   // Deterministic CRM lead scoring rules and per-party snapshots (#13109, Wave J2).
   'crm.lead_score_rule': { from: 'ludy_crm.lead_score_rule', omit: [] },
   'crm.lead_score_snapshot': { from: 'ludy_crm.lead_score_snapshot', omit: [] },
-  // Customer Support Help Center settings, collections, and FAQ articles (#13306, Slice 1).
+  // Customer Support Help Center settings, collections, consent proofs, and FAQ articles (#13306, #13308).
   'crm.help_center_settings': { from: 'ludy_crm.help_center_settings', omit: [] },
+  'crm.help_center_inquiry': { from: 'ludy_crm.help_center_inquiry', omit: [] },
   'crm.help_collection': { from: 'ludy_crm.help_collection', omit: [] },
   'crm.help_article': { from: 'ludy_crm.help_article', omit: ['search'] },
   // Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
