@@ -1018,7 +1018,43 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
       ownerUserId: org.member,
       daysAgo: 8,
     });
+    const pNormal = await org.createParty('Khách bình thường', 'normal@example.com');
+    const dealVisible = await org.createDeal({
+      title: 'Cơ hội hợp lệ cần bám sát',
+      partyId: pNormal.partyId,
+      ownerUserId: org.owner,
+      daysAgo: 8,
+    });
 
+    // Owner sees every email channel under caller RLS: excludes dealHiddenSuppressed while keeping dealVisible.
+    const ownerList = zDyStaleDealsListResult.parse(
+      await listStaleDealsForWorkspace(rt, org.orgId, asUser(org.owner), {
+        scope: 'all',
+        limit: 20,
+      }),
+    );
+    expect(ownerList.items.map((i) => i.dealId)).toContain(dealVisible);
+    expect(ownerList.items.map((i) => i.dealId)).not.toContain(dealHiddenSuppressed);
+    expect(ownerList.excludedSuppressedCount).toBe(1);
+
+    const aiNoCall = dyCskhAi(null, new DraftBudget(), new DraftBudget(), new DraftBudget());
+    const ownerVisibleDraft = zDyDealFollowupDraftResult.parse(
+      await draftDealFollowupForDeal(rt, aiNoCall, org.orgId, asUser(org.owner), {
+        dealId: dealVisible,
+      }),
+    );
+    expect(ownerVisibleDraft.eligible).toBe(true);
+    expect(ownerVisibleDraft.blockedReason).toBeNull();
+
+    const ownerHiddenDraft = zDyDealFollowupDraftResult.parse(
+      await draftDealFollowupForDeal(rt, aiNoCall, org.orgId, asUser(org.owner), {
+        dealId: dealHiddenSuppressed,
+      }),
+    );
+    expect(ownerHiddenDraft.eligible).toBe(false);
+    expect(ownerHiddenDraft.blockedReason).toBe('suppressed');
+
+    // Channel-restricted member lacks read access to the org's email channel while live suppressions exist -> fails closed.
     const restrictedList = zDyStaleDealsListResult.parse(
       await listStaleDealsForWorkspace(rt, org.orgId, asUser(org.member), {
         scope: 'all',
@@ -1038,7 +1074,6 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     );
     expect(hiddenTriageRow?.dy_stale_triage).toBeNull();
 
-    const aiNoCall = dyCskhAi(null, new DraftBudget(), new DraftBudget(), new DraftBudget());
     const restrictedDraft = zDyDealFollowupDraftResult.parse(
       await draftDealFollowupForDeal(rt, aiNoCall, org.orgId, asUser(org.member), {
         dealId: dealHiddenSuppressed,

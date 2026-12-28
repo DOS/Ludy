@@ -61911,7 +61911,6 @@ export const vi = {
         stale_threshold_set: 'Cập nhật ngưỡng số ngày không có hoạt động của cơ hội chậm',
         stale_deals_list: 'Xem danh sách cơ hội mở đang chậm đủ điều kiện theo dõi',
         stale_deals_triage: 'Lưu phân loại mức ưu tiên và thẻ nội bộ tự động cho các cơ hội chậm',
-        stale_deals_triage_candidates: 'Đọc danh sách cơ hội chậm ứng viên để kiểm tra điều kiện phân loại ưu tiên nội bộ',
         stale_deals_pending: 'Kiểm tra tổ chức có cơ hội chậm cần phân loại ưu tiên nội bộ không (hệ thống)',
         deal_followup_source: 'Đọc dữ kiện cơ hội, hoạt động, báo giá và quy tắc an toàn để soạn tin nhắc theo dõi',
       },

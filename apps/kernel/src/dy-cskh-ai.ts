@@ -19,7 +19,6 @@ import {
 import {
   DY_HELP_RAG_CITATIONS_MAX,
   DY_HELP_RAG_MATCHES_MAX,
-  DY_STALE_DEALS_TRIAGE_BATCH_MAX,
   type DyConversationTriage,
   type DyConversationTriageInput,
   type DyConversationTriageResult,
@@ -41,12 +40,9 @@ import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
   DyHelpRagSource,
-  DyStaleDealsTriageCandidatesResult,
   DyTriageSource,
 } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
-
-const DY_CSKH_SYSTEM = { type: 'system' as const, component: 'dy-cskh-ai' };
 
 export interface DyCskhAi {
   reader: Partial<Pick<InboxReader, 'draftHelpCenterReply' | 'classifyLeadTriage' | 'draftDealFollowup'>> | null;
@@ -268,9 +264,9 @@ export async function triageConversationForInbox(
 }
 
 /**
- * Lists stale open deals for the workspace under caller RLS and post-filters through SYSTEM-only
- * `kernel.mail.suppressed_parties` (`includeFollowup: true`, fail-closed) so channel-restricted
- * members never fail open on email suppressions attached only to restricted-channel conversations.
+ * Lists stale open deals for the workspace under caller RLS.
+ * Suppression and hidden-channel email fail-closed guards are enforced directly in SQL
+ * inside `crm.dy_cskh.stale_deals_list` so `ludy_app` never invokes worker-only `enter_system_context`.
  */
 export async function listStaleDealsForWorkspace(
   runtime: Runtime,
@@ -278,48 +274,16 @@ export async function listStaleDealsForWorkspace(
   actor: UserActor,
   input: DyStaleDealsListInput,
 ): Promise<DyStaleDealsListResult> {
-  const result = await runtime.query<DyStaleDealsListResult>('crm.dy_cskh.stale_deals_list', input, {
+  return runtime.query<DyStaleDealsListResult>('crm.dy_cskh.stale_deals_list', input, {
     actor,
     orgId,
   });
-  if (result.emailGuardPaused || result.items.length === 0) {
-    return result;
-  }
-
-  const partyIds = [...new Set(result.items.map((item) => item.partyId))];
-  let suppressedIds: Set<string>;
-  try {
-    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
-      'kernel.mail.suppressed_parties',
-      { partyIds, includeFollowup: true },
-      { actor: DY_CSKH_SYSTEM, orgId },
-    );
-    suppressedIds = new Set(check.suppressedPartyIds);
-  } catch {
-    // Fail-closed: if suppression verification fails, exclude all candidate deals rather than leaking suppressed contacts.
-    return {
-      ...result,
-      excludedSuppressedCount: result.excludedSuppressedCount + result.items.length,
-      items: [],
-    };
-  }
-
-  if (suppressedIds.size === 0) return result;
-
-  const kept = result.items.filter((item) => !suppressedIds.has(item.partyId));
-  const filteredOut = result.items.length - kept.length;
-  return {
-    ...result,
-    excludedSuppressedCount: result.excludedSuppressedCount + filteredOut,
-    items: kept,
-  };
 }
 
 /**
- * Triages stale open deals for the workspace under caller RLS after verifying every candidate's
- * canonical party through SYSTEM-only `kernel.mail.suppressed_parties` (`includeFollowup: true`,
- * fail-closed) so channel-restricted members never persist `dy_stale_triage` onto or receive
- * deals whose contact is suppressed on a restricted email channel.
+ * Triages stale open deals for the workspace under caller RLS (`Runtime.execute`).
+ * Suppression and hidden-channel email fail-closed guards are enforced directly in SQL
+ * inside `crm.dy_cskh.stale_deals_triage` so `ludy_app` never invokes worker-only `enter_system_context`.
  */
 export async function triageStaleDealsForWorkspace(
   runtime: Runtime,
@@ -327,75 +291,10 @@ export async function triageStaleDealsForWorkspace(
   actor: UserActor,
   input: DyStaleDealsTriageInput,
 ): Promise<DyStaleDealsTriageResult> {
-  const preflight = await runtime.query<DyStaleDealsTriageCandidatesResult>(
-    'crm.dy_cskh.stale_deals_triage_candidates',
-    input,
-    { actor, orgId },
-  );
-
-  if (preflight.emailGuardPaused) {
-    return {
-      thresholdDays: preflight.thresholdDays,
-      emailGuardPaused: true,
-      triagedCount: 0,
-      skippedCount: 0,
-      items: [],
-    };
-  }
-
-  if (preflight.candidates.length === 0) {
-    return {
-      thresholdDays: preflight.thresholdDays,
-      emailGuardPaused: false,
-      triagedCount: 0,
-      skippedCount: 0,
-      items: [],
-    };
-  }
-
-  const partyIds = [...new Set(preflight.candidates.map((c) => c.partyId))];
-  let suppressedIds: Set<string>;
-  try {
-    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
-      'kernel.mail.suppressed_parties',
-      { partyIds, includeFollowup: true },
-      { actor: DY_CSKH_SYSTEM, orgId },
-    );
-    suppressedIds = new Set(check.suppressedPartyIds);
-  } catch {
-    // Fail-closed: if suppression verification fails, triage nothing rather than writing onto suppressed contacts.
-    return {
-      thresholdDays: preflight.thresholdDays,
-      emailGuardPaused: false,
-      triagedCount: 0,
-      skippedCount: 0,
-      items: [],
-    };
-  }
-
-  const allowedDealIds = preflight.candidates
-    .filter((c) => !suppressedIds.has(c.partyId))
-    .map((c) => c.dealId)
-    .slice(0, DY_STALE_DEALS_TRIAGE_BATCH_MAX);
-
-  if (allowedDealIds.length === 0) {
-    return {
-      thresholdDays: preflight.thresholdDays,
-      emailGuardPaused: false,
-      triagedCount: 0,
-      skippedCount: 0,
-      items: [],
-    };
-  }
-
-  return runtime.execute<DyStaleDealsTriageResult>(
-    'crm.dy_cskh.stale_deals_triage',
-    {
-      dealIds: allowedDealIds,
-      ...(input.force !== undefined ? { force: input.force } : {}),
-    },
-    { actor, orgId },
-  );
+  return runtime.execute<DyStaleDealsTriageResult>('crm.dy_cskh.stale_deals_triage', input, {
+    actor,
+    orgId,
+  });
 }
 
 /**
@@ -442,36 +341,6 @@ export async function draftDealFollowupForDeal(
       tainted: false,
       eligible: false,
       blockedReason,
-      subject: null,
-      draft: null,
-    };
-  }
-
-  // Fail-closed SYSTEM suppression check across all email identities (including channels restricted from caller).
-  try {
-    const check = await runtime.query<{ suppressedPartyIds: string[] }>(
-      'kernel.mail.suppressed_parties',
-      { partyIds: [source.partyId], includeFollowup: true },
-      { actor: DY_CSKH_SYSTEM, orgId },
-    );
-    if (check.suppressedPartyIds.includes(source.partyId)) {
-      return {
-        ...base,
-        ai: 'suppressed',
-        tainted: false,
-        eligible: false,
-        blockedReason: 'suppressed',
-        subject: null,
-        draft: null,
-      };
-    }
-  } catch {
-    return {
-      ...base,
-      ai: 'suppressed',
-      tainted: false,
-      eligible: false,
-      blockedReason: 'suppressed',
       subject: null,
       draft: null,
     };

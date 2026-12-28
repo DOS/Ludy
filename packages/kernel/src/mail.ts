@@ -1740,10 +1740,7 @@ export const queueRoadmapShippedMail = defineCommand({
 // addresses or raw rows (#6831).
 export const mailSuppressedParties = defineQuery({
   name: 'kernel.mail.suppressed_parties',
-  input: z.strictObject({
-    partyIds: z.array(zId).max(500),
-    includeFollowup: z.boolean().optional(),
-  }),
+  input: z.strictObject({ partyIds: z.array(zId).max(500) }),
   access: 'system',
   handler: async (ctx, input): Promise<{ suppressedPartyIds: string[] }> => {
     if (ctx.actor.type !== 'system') {
@@ -1751,7 +1748,6 @@ export const mailSuppressedParties = defineQuery({
     }
     const unique = [...new Set(input.partyIds)];
     if (unique.length === 0) return { suppressedPartyIds: [] };
-    const scopes = input.includeFollowup ? ['all', 'followup', 'marketing'] : ['all', 'marketing'];
     const { rows } = await sql<{ canonical_party_id: string }>`
       WITH party_members AS (
         SELECT
@@ -1771,7 +1767,7 @@ export const mailSuppressedParties = defineQuery({
         JOIN ludy_kernel.mail_suppression ms
           ON ms.org_id = ${ctx.orgId}::uuid
          AND ms.lifted_at IS NULL
-         AND ms.scope = ANY(${scopes}::text[])
+         AND ms.scope IN ('all', 'marketing')
          AND pm.member_email IS NOT NULL
          AND pg_catalog.btrim(pm.member_email) <> ''
          AND ms.to_hash = ludy_kernel.mail_address_hash(pm.member_email)
@@ -1788,7 +1784,7 @@ export const mailSuppressedParties = defineQuery({
         JOIN ludy_kernel.mail_suppression ms
           ON ms.org_id = ${ctx.orgId}::uuid
          AND ms.lifted_at IS NULL
-         AND ms.scope = ANY(${scopes}::text[])
+         AND ms.scope IN ('all', 'marketing')
          AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
         UNION
         SELECT pm.canonical_party_id
@@ -1806,7 +1802,7 @@ export const mailSuppressedParties = defineQuery({
         JOIN ludy_kernel.mail_suppression ms
           ON ms.org_id = ${ctx.orgId}::uuid
          AND ms.lifted_at IS NULL
-         AND ms.scope = ANY(${scopes}::text[])
+         AND ms.scope IN ('all', 'marketing')
          AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
       ) suppressed`.execute(ctx.trx);
     const suppressed = new Set(rows.map((r) => r.canonical_party_id));

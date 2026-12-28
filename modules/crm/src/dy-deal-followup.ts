@@ -66,12 +66,6 @@ const STALE_CANDIDATE_SCAN_CAP = 500;
 export const DY_DEAL_FOLLOWUP_ACTIVITIES_MAX = 5;
 export const DY_DEAL_FOLLOWUP_MESSAGES_MAX = 6;
 
-export interface DyStaleDealsTriageCandidatesResult {
-  readonly thresholdDays: number;
-  readonly emailGuardPaused: boolean;
-  readonly candidates: ReadonlyArray<{ readonly dealId: string; readonly partyId: string }>;
-}
-
 export interface DyDealFollowupSource {
   readonly dealId: string;
   readonly dealTitle: string;
@@ -620,6 +614,7 @@ async function loadStaleDealRows(
              AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
             WHERE pm.canonical_party_id = cd.canonical_party_id
           )
+          AND NOT ${callerHasHiddenSuppressedEmailChannelSql(ctx.orgId)}
           ${emailUnsubPredicate}
           ${seqGuardPredicate}
         ) AS is_suppressed,
@@ -812,6 +807,36 @@ async function loadStaleDealRows(
   };
 }
 
+/**
+ * Fail-closed guard for caller-RLS suppression checks on `ludy_app`:
+ * `ludy_kernel.conversation` and `ludy_kernel.conversation_identity` carry RESTRICTIVE RLS via
+ * `ludy_kernel.conversation_access()`, while `ludy_app` cannot call worker-only `enter_system_context`.
+ * When an org has live `mail_suppression` rows AND an email `channel_connection` whose threads caller
+ * RLS cannot read (e.g. a `channel_access`-restricted member or a member without
+ * `kernel.conversation.direct.read`), caller RLS cannot rule out a hidden conversation-only suppressed
+ * email identity, so fail closed on suppression.
+ * Owners, admins, the system worker, orgs without email channels, orgs without live suppressions, and
+ * members with read access to every email channel are unaffected.
+ */
+function callerHasHiddenSuppressedEmailChannelSql(orgId: string) {
+  return sql`(
+    EXISTS (
+      SELECT 1
+      FROM ludy_kernel.mail_suppression ms
+      WHERE ms.org_id = ${orgId}::uuid
+        AND ms.lifted_at IS NULL
+        AND ms.scope IN ('all', 'followup', 'marketing')
+    )
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_kernel.channel_connection cc
+      WHERE cc.org_id = ${orgId}::uuid
+        AND cc.provider = 'email'
+        AND NOT ludy_kernel.conversation_access('email', cc.id, false)
+    )
+  )`;
+}
+
 async function isPartyMailSuppressed(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   canonicalPartyId: string,
@@ -875,6 +900,7 @@ async function isPartyMailSuppressed(
          AND ms.scope IN ('all', 'followup', 'marketing')
          AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
       )
+      OR ${callerHasHiddenSuppressedEmailChannelSql(ctx.orgId)}
     ) AS suppressed
   `.execute(ctx.trx);
   return rows[0]?.suppressed === true;
@@ -1441,53 +1467,10 @@ export const dyStaleDealsPending = defineQuery({
   },
 });
 
-/**
- * Workspace preflight read used by `triageStaleDealsForWorkspace` before executing
- * `crm.dy_cskh.stale_deals_triage`: lists bounded candidate `(dealId, partyId)` pairs under
- * caller RLS (respecting `dealIds` and `pendingTriageFirst`) so the API layer can verify every
- * party through SYSTEM-only `kernel.mail.suppressed_parties` fail-closed before writing triage.
- */
-export const dyStaleDealsTriageCandidates = defineQuery({
-  name: 'crm.dy_cskh.stale_deals_triage_candidates',
-  input: zDyStaleDealsTriageInput,
-  access: EDITORS,
-  handler: async (ctx, input): Promise<DyStaleDealsTriageCandidatesResult> => {
-    requireHumanAppUser(ctx);
-    const [{ thresholdDays }, emailGuardPaused] = await Promise.all([
-      dyStaleDealThreshold(ctx),
-      isEmailSequenceGuardPaused(ctx),
-    ]);
-    if (emailGuardPaused || (input.dealIds !== undefined && input.dealIds.length === 0)) {
-      return {
-        thresholdDays,
-        emailGuardPaused,
-        candidates: [],
-      };
-    }
-    const { eligibleCandidates } = await loadStaleDealRows(ctx, {
-      now: new Date(),
-      thresholdDays,
-      scope: 'all',
-      dealIds: input.dealIds,
-      limit: STALE_CANDIDATE_SCAN_CAP,
-      pendingTriageFirst: !input.force,
-    });
-    return {
-      thresholdDays,
-      emailGuardPaused: false,
-      candidates: eligibleCandidates.map((c) => ({
-        dealId: c.item.dealId,
-        partyId: c.item.partyId,
-      })),
-    };
-  },
-});
-
 export const dyDealFollowupCommands = [dyStaleThresholdSet, dyStaleDealsTriage] as const;
 export const dyDealFollowupQueries = [
   dyStaleThresholdGet,
   dyStaleDealsList,
   dyStaleDealsPending,
-  dyStaleDealsTriageCandidates,
   dyDealFollowupSource,
 ] as const;

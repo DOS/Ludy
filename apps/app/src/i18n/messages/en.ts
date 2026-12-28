@@ -61878,7 +61878,6 @@ export const en = {
         stale_threshold_set: 'Update the organization stale-deal follow-up threshold',
         stale_deals_list: 'List open stale deals eligible for follow-up',
         stale_deals_triage: 'Save automatic internal priority and tag triage for stale open deals',
-        stale_deals_triage_candidates: 'List candidate stale deals eligible for internal priority triage',
         stale_deals_pending: 'Check whether any open stale deals need internal priority triage (system)',
         deal_followup_source: 'Read deal context, activities, quote, and safety guards for follow-up drafting',
       },
