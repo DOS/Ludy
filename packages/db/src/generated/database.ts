@@ -9451,30 +9451,15 @@ export interface KernelVyActivityStepTable {
   tokens_used: number | null;
 }
 
-/** ludy_kernel.vy_routine */
-export interface KernelVyRoutineTable {
+/** ludy_kernel.vy_routine_run_proposal */
+export interface KernelVyRoutineRunProposalTable {
   org_id: string;
   id: Generated<string>;
-  owner_user_id: string | null;
-  legal_entity_id: string | null;
-  name: string;
-  description: Generated<string>;
-  instruction: string;
-  starter_kind: string | null;
-  schedule_kind: string;
-  schedule_cron: string | null;
-  timezone: Generated<string>;
-  coworker_plan: ColumnType<unknown, string | undefined, string>;
-  unhired_policy: Generated<string>;
-  max_proposals_per_run: Generated<number>;
-  status: Generated<string>;
-  halt_reason: string | null;
-  next_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
-  last_run_status: string | null;
-  created_by: string | null;
+  routine_run_id: string;
+  proposal_id: string;
+  step_id: string | null;
+  coworker_key: string;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.vy_routine_run */
@@ -9510,15 +9495,30 @@ export interface KernelVyRoutineRunTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
-/** ludy_kernel.vy_routine_run_proposal */
-export interface KernelVyRoutineRunProposalTable {
+/** ludy_kernel.vy_routine */
+export interface KernelVyRoutineTable {
   org_id: string;
   id: Generated<string>;
-  routine_run_id: string;
-  proposal_id: string;
-  step_id: string | null;
-  coworker_key: string;
+  owner_user_id: string | null;
+  legal_entity_id: string | null;
+  name: string;
+  description: Generated<string>;
+  instruction: string;
+  starter_kind: string | null;
+  schedule_kind: string;
+  schedule_cron: string | null;
+  timezone: Generated<string>;
+  coworker_plan: ColumnType<unknown, string | undefined, string>;
+  unhired_policy: Generated<string>;
+  max_proposals_per_run: Generated<number>;
+  status: Generated<string>;
+  halt_reason: string | null;
+  next_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_status: string | null;
+  created_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.web_chat_widget */

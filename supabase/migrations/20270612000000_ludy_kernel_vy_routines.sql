@@ -1965,6 +1965,11 @@ BEGIN
   DELETE FROM ludy_hr.payroll_employment e WHERE e.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_hr.payroll_employment', v_n);
+  -- ludy_kernel.tax_profile_purge_gate() (BEFORE DELETE trigger a_tax_profile_purge_gate) checks the exact
+  -- PG_CONTEXT caller frame for the statement below: keep `DELETE FROM ludy_kernel.tax_profile tp WHERE tp.org_id = v_org;`
+  -- verbatim inside the ludy.org_purge window (covered by books-regime-write-path.db.test.ts).
+  -- Pin lc_messages to 'C' when running as superuser so non-English server locales do not translate PG_CONTEXT
+  -- frames (#6293), then restore the prior lc_messages value immediately after.
   v_prev_lc_messages := pg_catalog.current_setting('lc_messages', true);
   v_pin_lc_messages := coalesce(v_prev_lc_messages, '') NOT IN ('C', 'POSIX')
     AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = CURRENT_USER AND r.rolsuper);
@@ -2287,71 +2292,35 @@ END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
 
 -- ============================================================================
--- 11. PDPL member-erasure helper for Vy Routines (owner-only definer)
+-- 11. Org-wide routine cap trigger & PDPL child-run cleanup trigger (no runtime EXECUTE)
 -- ============================================================================
-CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_personal_erase_member(p_email text)
-RETURNS jsonb
+-- Enforce <= 20 non-archived routines per org across ALL members/legal entities regardless of caller RLS.
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_org_cap_guard()
+RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-  v_org uuid := ludy_kernel.ctx_org_id();
-  v_email text := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_email, '')));
-  v_user_ids uuid[];
-  v_routines integer := 0;
-  v_runs integer := 0;
+  v_count integer;
 BEGIN
-  IF v_org IS NULL
-     OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'user'
-     OR ludy_kernel.ctx_agent_id() IS NOT NULL
-     OR ludy_kernel.ctx_user_id() IS NULL
-     OR NOT EXISTS (
-       SELECT 1 FROM ludy_kernel.tenant_member m
-       WHERE m.org_id = v_org AND m.user_id = ludy_kernel.ctx_user_id() AND m.role = 'owner'
-     ) THEN
-    RAISE EXCEPTION 'VY_ROUTINE_FORBIDDEN' USING ERRCODE = '42501';
+  IF NEW.status <> 'archived' AND (TG_OP = 'INSERT' OR OLD.status = 'archived') THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('vy_routine_org_cap:' || NEW.org_id::text, 0)
+    );
+    SELECT pg_catalog.count(*) INTO v_count
+      FROM ludy_kernel.vy_routine r
+     WHERE r.org_id = NEW.org_id
+       AND r.status <> 'archived'
+       AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
+    IF v_count >= 20 THEN
+      RAISE EXCEPTION 'VY_ROUTINE_ORG_CAP' USING ERRCODE = '54000';
+    END IF;
   END IF;
-
-  IF v_email = '' THEN
-    RETURN pg_catalog.jsonb_build_object('routinesHalted', 0, 'runsCleared', 0);
-  END IF;
-
-  v_user_ids := ARRAY(
-    SELECT u.id
-    FROM ludy_kernel.user_account u
-    WHERE pg_catalog.lower(pg_catalog.btrim(u.email)) = v_email
-  );
-
-  IF pg_catalog.cardinality(v_user_ids) = 0 THEN
-    RETURN pg_catalog.jsonb_build_object('routinesHalted', 0, 'runsCleared', 0);
-  END IF;
-
-  UPDATE ludy_kernel.vy_routine
-     SET status = CASE WHEN status IN ('active', 'paused') THEN 'halted_permission' ELSE status END,
-         halt_reason = CASE WHEN status IN ('active', 'paused') THEN 'pdpl_erased' ELSE halt_reason END,
-         next_run_at = CASE WHEN status IN ('active', 'paused') THEN NULL ELSE next_run_at END,
-         owner_user_id = NULL,
-         updated_at = pg_catalog.now()
-   WHERE org_id = v_org
-     AND owner_user_id = ANY (v_user_ids);
-  GET DIAGNOSTICS v_routines = ROW_COUNT;
-
-  UPDATE ludy_kernel.vy_routine_run
-     SET status = CASE WHEN status IN ('queued', 'running') THEN 'halted' ELSE status END,
-         error_code = CASE WHEN status IN ('queued', 'running') THEN 'PDPL_ERASED' ELSE error_code END,
-         finished_at = CASE WHEN status IN ('queued', 'running') THEN pg_catalog.now() ELSE finished_at END,
-         owner_user_id = CASE WHEN owner_user_id = ANY (v_user_ids) THEN NULL ELSE owner_user_id END,
-         triggered_by_user_id = CASE WHEN triggered_by_user_id = ANY (v_user_ids) THEN NULL ELSE triggered_by_user_id END,
-         updated_at = pg_catalog.now()
-   WHERE org_id = v_org
-     AND (owner_user_id = ANY (v_user_ids) OR triggered_by_user_id = ANY (v_user_ids));
-  GET DIAGNOSTICS v_runs = ROW_COUNT;
-
-  RETURN pg_catalog.jsonb_build_object('routinesHalted', v_routines, 'runsCleared', v_runs);
+  RETURN NEW;
 END $$;
 
-REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_personal_erase_member(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_org_cap_guard() FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -2360,7 +2329,56 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_personal_erase_member(text) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_org_cap_guard() FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.vy_routine_personal_erase_member(text) TO ludy_tenant;
+
+DROP TRIGGER IF EXISTS vy_routine_org_cap_guard_trg ON ludy_kernel.vy_routine;
+CREATE TRIGGER vy_routine_org_cap_guard_trg
+  BEFORE INSERT OR UPDATE OF status ON ludy_kernel.vy_routine
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_routine_org_cap_guard();
+
+-- When personal-data erasure halts an erased member's routine (owner_user_id cleared + halt_reason = 'pdpl_erased'),
+-- also halt and scrub owner_user_id / triggered_by_user_id on all child runs including private_read = true rows
+-- hidden from org-owner RLS.
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_pdpl_halt_clear_runs()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.halt_reason = 'pdpl_erased' AND OLD.owner_user_id IS NOT NULL AND NEW.owner_user_id IS NULL THEN
+    UPDATE ludy_kernel.vy_routine_run
+       SET status = CASE WHEN status IN ('queued', 'running') THEN 'halted' ELSE status END,
+           error_code = CASE WHEN status IN ('queued', 'running') THEN 'PDPL_ERASED' ELSE error_code END,
+           finished_at = CASE WHEN status IN ('queued', 'running') THEN pg_catalog.now() ELSE finished_at END,
+           owner_user_id = CASE WHEN owner_user_id = OLD.owner_user_id THEN NULL ELSE owner_user_id END,
+           triggered_by_user_id = CASE WHEN triggered_by_user_id = OLD.owner_user_id THEN NULL ELSE triggered_by_user_id END,
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND routine_id = NEW.id
+       AND (owner_user_id = OLD.owner_user_id OR triggered_by_user_id = OLD.owner_user_id);
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_pdpl_halt_clear_runs() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_pdpl_halt_clear_runs() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS vy_routine_pdpl_halt_clear_runs_trg ON ludy_kernel.vy_routine;
+CREATE TRIGGER vy_routine_pdpl_halt_clear_runs_trg
+  AFTER UPDATE OF halt_reason, owner_user_id ON ludy_kernel.vy_routine
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_routine_pdpl_halt_clear_runs();

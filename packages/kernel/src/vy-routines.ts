@@ -563,29 +563,38 @@ export const vyRoutineCreate = defineCommand({
         ? computeNextRoutineRunAt(input.scheduleKind, schedule.normalizedCron, input.timezone, ctx.now)
         : null;
 
-    const inserted = await ctx.trx
-      .insertInto('ludy_kernel.vy_routine')
-      .values({
-        org_id: ctx.orgId,
-        owner_user_id: userId,
-        legal_entity_id: legalEntityId,
-        name: input.name,
-        description: input.description,
-        instruction: input.instruction,
-        starter_kind: input.starterKind ?? null,
-        schedule_kind: input.scheduleKind,
-        schedule_cron: schedule.normalizedCron,
-        timezone: input.timezone,
-        coworker_plan: JSON.stringify(input.coworkerPlan),
-        unhired_policy: input.unhiredPolicy,
-        max_proposals_per_run: input.maxProposalsPerRun,
-        status,
-        halt_reason: null,
-        next_run_at: nextRunAt,
-        created_by: userId,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    let inserted: RawRoutineRow;
+    try {
+      inserted = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine')
+        .values({
+          org_id: ctx.orgId,
+          owner_user_id: userId,
+          legal_entity_id: legalEntityId,
+          name: input.name,
+          description: input.description,
+          instruction: input.instruction,
+          starter_kind: input.starterKind ?? null,
+          schedule_kind: input.scheduleKind,
+          schedule_cron: schedule.normalizedCron,
+          timezone: input.timezone,
+          coworker_plan: JSON.stringify(input.coworkerPlan),
+          unhired_policy: input.unhiredPolicy,
+          max_proposals_per_run: input.maxProposalsPerRun,
+          status,
+          halt_reason: null,
+          next_run_at: nextRunAt,
+          created_by: userId,
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      const pg = error as { code?: string; message?: string };
+      if (pg.code === '54000' && pg.message?.includes('VY_ROUTINE_ORG_CAP')) {
+        throw new DomainError('LIMIT_REACHED', 422, `Mỗi tổ chức chỉ tạo tối đa ${VY_ROUTINE_MAX_PER_ORG} lịch chạy định kỳ`);
+      }
+      throw error;
+    }
 
     ctx.audit({
       routine_id: inserted.id,
@@ -909,7 +918,7 @@ export const vyRoutineClaimTick = defineCommand({
     ctx,
     input,
   ): Promise<
-    | { claimed: true; routine: VyRoutineView; run: VyRoutineRunView; runtimeContext: VyRoutineRunRuntimeContext }
+    | { claimed: true; routine: VyRoutineView; routineRun: VyRoutineRunView; runtimeContext: VyRoutineRunRuntimeContext }
     | { claimed: false; reason: string; haltReason?: VyRoutineHaltReason }
   > => {
     requireSystem(ctx);
@@ -1047,7 +1056,7 @@ export const vyRoutineClaimTick = defineCommand({
     return {
       claimed: true,
       routine: toRoutineView(updatedRoutine),
-      run: toRoutineRunView(run, updatedRoutine.name),
+      routineRun: toRoutineRunView(run, updatedRoutine.name),
       runtimeContext,
     };
   },
@@ -1068,13 +1077,13 @@ export const vyRoutineReclaimStale = defineCommand({
     input,
   ): Promise<
     | { action: 'skip'; reason: string }
-    | { action: 'failed_max_attempts'; routine: VyRoutineView; run: VyRoutineRunView }
-    | { action: 'halted'; routine: VyRoutineView; run: VyRoutineRunView }
+    | { action: 'failed_max_attempts'; routine: VyRoutineView; routineRun: VyRoutineRunView }
+    | { action: 'halted'; routine: VyRoutineView; routineRun: VyRoutineRunView }
     | {
         action: 'execute_worker';
         fallbackFromMcp: boolean;
         routine: VyRoutineView;
-        run: VyRoutineRunView;
+        routineRun: VyRoutineRunView;
         runtimeContext: VyRoutineRunRuntimeContext;
       }
   > => {
@@ -1145,7 +1154,7 @@ export const vyRoutineReclaimStale = defineCommand({
         .returningAll()
         .executeTakeFirstOrThrow();
       ctx.audit({ routine_id: routine.id, run_id: run.id, halted: true, halt_reason: haltReason });
-      return { action: 'halted', routine: toRoutineView(updatedRoutine), run: toRoutineRunView(haltedRun, routine.name) };
+      return { action: 'halted', routine: toRoutineView(updatedRoutine), routineRun: toRoutineRunView(haltedRun, routine.name) };
     }
 
     // Case 1: Freshly queued manual_run / manual_test row -> lease for worker (respecting org concurrency cap).
@@ -1185,7 +1194,7 @@ export const vyRoutineReclaimStale = defineCommand({
         action: 'execute_worker',
         fallbackFromMcp: false,
         routine: toRoutineView(routine),
-        run: toRoutineRunView(leased, routine.name),
+        routineRun: toRoutineRunView(leased, routine.name),
         runtimeContext,
       };
     }
@@ -1236,7 +1245,7 @@ export const vyRoutineReclaimStale = defineCommand({
         action: 'execute_worker',
         fallbackFromMcp: true,
         routine: toRoutineView(routine),
-        run: toRoutineRunView(transferred, routine.name),
+        routineRun: toRoutineRunView(transferred, routine.name),
         runtimeContext,
       };
     }
@@ -1277,7 +1286,7 @@ export const vyRoutineReclaimStale = defineCommand({
       return {
         action: 'failed_max_attempts',
         routine: toRoutineView(routine),
-        run: toRoutineRunView(failedRun, routine.name),
+        routineRun: toRoutineRunView(failedRun, routine.name),
       };
     }
 
@@ -1302,7 +1311,7 @@ export const vyRoutineReclaimStale = defineCommand({
       action: 'execute_worker',
       fallbackFromMcp: false,
       routine: toRoutineView(routine),
-      run: toRoutineRunView(reclaimed, routine.name),
+      routineRun: toRoutineRunView(reclaimed, routine.name),
       runtimeContext,
     };
   },
@@ -1378,7 +1387,7 @@ export const vyRoutineRecordStep = defineCommand({
         ? { delegatedToCoworker: input.delegatedToCoworker as VyActivityCoworkerKey | null }
         : {}),
       ...(input.delegationStatus !== undefined
-        ? { delegationStatus: input.delegationStatus as VyRoutineDelegationStatus | null }
+        ? { delegationStatus: input.delegationStatus as VyActivityDelegationStatus | null }
         : {}),
       ...(input.recordsReadCount !== undefined ? { recordsReadCount: input.recordsReadCount } : {}),
       ...(input.tokenCost !== undefined ? { tokenCost: input.tokenCost } : {}),
@@ -2040,11 +2049,11 @@ async function executeRoutineDomainReadSql(
               ${proposalEntitySql}) AS pending_proposals,
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
-              AND t.status IN ('open', 'in_progress')
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               ${taskEntitySql}) AS open_tasks,
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
-              AND t.status IN ('open', 'in_progress')
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
               ${taskEntitySql}) AS overdue_tasks`.execute(trx);
@@ -2145,11 +2154,11 @@ async function executeRoutineDomainReadSql(
         SELECT
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
-              AND t.status IN ('open', 'in_progress')
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               ${taskEntitySql}) AS open_tasks,
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
-              AND t.status IN ('open', 'in_progress')
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
               ${taskEntitySql}) AS overdue_tasks`.execute(trx);
@@ -2167,7 +2176,7 @@ async function executeRoutineDomainReadSql(
         SELECT
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
-              AND t.status IN ('open', 'in_progress')
+              AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
               ${taskEntitySql}) AS overdue_tasks,

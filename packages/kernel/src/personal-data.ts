@@ -221,6 +221,7 @@ import {
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { computeMeetingMinutesVersion, parseMeetingActionPairs } from './dy-bundle-snapshot.ts';
 import { mailAddressHash } from './mail.ts';
+import { memberProfiles } from './profiles.ts';
 import { znsPhoneHashInput } from './zns-consent.ts';
 import { EXPORT_FORMAT, EXPORT_RETENTION_MAX_DAYS, MAIL_SOURCES_LEFT_OUT } from './offboarding.ts';
 
@@ -10338,7 +10339,42 @@ export const personalDataErase = defineCommand({
       add('ludy_kernel.vy_routine_run.summary', vyRoutineRunsErased.length);
 
       if (probe.kind === 'email') {
-        await sql`SELECT ludy_kernel.vy_routine_personal_erase_member(${probeValue(probe)})`.execute(ctx.trx);
+        const targetEmail = probeValue(probe).trim().toLowerCase();
+        if (targetEmail !== '') {
+          const members = await ctx.trx
+            .selectFrom('ludy_kernel.tenant_member')
+            .select('user_id')
+            .where('org_id', '=', ctx.orgId)
+            .execute();
+          const profiles = await memberProfiles(
+            ctx.trx,
+            members.map((m) => m.user_id),
+          );
+          const matchedUserIds = [...profiles.values()]
+            .filter((p) => p.email.trim().toLowerCase() === targetEmail)
+            .map((p) => p.userId);
+          if (matchedUserIds.length > 0) {
+            await sql`
+              UPDATE ludy_kernel.vy_routine
+                 SET status = CASE WHEN status IN ('active', 'paused') THEN 'halted_permission' ELSE status END,
+                     halt_reason = CASE WHEN status IN ('active', 'paused') THEN 'pdpl_erased' ELSE halt_reason END,
+                     next_run_at = CASE WHEN status IN ('active', 'paused') THEN NULL ELSE next_run_at END,
+                     owner_user_id = NULL,
+                     updated_at = ${ctx.now}
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND owner_user_id = ANY (${matchedUserIds}::uuid[])`.execute(ctx.trx);
+            await sql`
+              UPDATE ludy_kernel.vy_routine_run
+                 SET status = CASE WHEN status IN ('queued', 'running') THEN 'halted' ELSE status END,
+                     error_code = CASE WHEN status IN ('queued', 'running') THEN 'PDPL_ERASED' ELSE error_code END,
+                     finished_at = CASE WHEN status IN ('queued', 'running') THEN ${ctx.now} ELSE finished_at END,
+                     owner_user_id = CASE WHEN owner_user_id = ANY (${matchedUserIds}::uuid[]) THEN NULL ELSE owner_user_id END,
+                     triggered_by_user_id = CASE WHEN triggered_by_user_id = ANY (${matchedUserIds}::uuid[]) THEN NULL ELSE triggered_by_user_id END,
+                     updated_at = ${ctx.now}
+               WHERE org_id = ${ctx.orgId}::uuid
+                 AND (owner_user_id = ANY (${matchedUserIds}::uuid[]) OR triggered_by_user_id = ANY (${matchedUserIds}::uuid[]))`.execute(ctx.trx);
+          }
+        }
       }
 
       // Take the exclusive advisory lock paired with projects.weekly_status.send_mail's shared lock before dropping weekly mails and redacting projects:

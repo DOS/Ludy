@@ -417,9 +417,9 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         [orgA, privateRunId, publicRunId],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload)
-         VALUES ($1, $2, 'test.routine', 'test.routine', 'pending', 'Private run proposal', '{}'::jsonb)`,
-        [orgA, propId],
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, 'test.routine', 'test.routine', 'pending', 'Private run proposal', '{}'::jsonb, ARRAY[$3]::uuid[], '[]'::jsonb)`,
+        [orgA, propId, ownerA],
       );
       await c.query(
         `INSERT INTO ludy_kernel.vy_routine_run_proposal (org_id, routine_run_id, proposal_id, coworker_key)
@@ -503,11 +503,11 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         [orgA, otherRunStepId, workerRunId],
       );
       await c.query(
-        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, requested_by_grant)
-         VALUES ($1, $2, 'crm.quote', 'crm.quote.send', 'pending', 'Grant 1 pending', '{}'::jsonb, $5),
-                ($1, $3, 'crm.quote', 'crm.quote.send', 'approved', 'Grant 1 approved', '{}'::jsonb, $5),
-                ($1, $4, 'crm.quote', 'crm.quote.send', 'pending', 'Grant 2 pending', '{}'::jsonb, $6)`,
-        [orgA, grant1PendingProposalId, grant1ApprovedProposalId, grant2PendingProposalId, grant1, grant2],
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, requested_by_grant, eligible_approvers, authors, tainted, mcp_client_name, mcp_client_host)
+         VALUES ($1, $2, 'crm.quote', 'crm.quote.send', 'pending', 'Grant 1 pending', '{}'::jsonb, $5, ARRAY[$7]::uuid[], '[]'::jsonb, true, 'Test MCP', 'client.example.test'),
+                ($1, $3, 'crm.quote', 'crm.quote.send', 'approved', 'Grant 1 approved', '{}'::jsonb, $5, ARRAY[$7]::uuid[], '[]'::jsonb, true, 'Test MCP', 'client.example.test'),
+                ($1, $4, 'crm.quote', 'crm.quote.send', 'pending', 'Grant 2 pending', '{}'::jsonb, $6, ARRAY[$7]::uuid[], '[]'::jsonb, true, 'Test MCP', 'client.example.test')`,
+        [orgA, grant1PendingProposalId, grant1ApprovedProposalId, grant2PendingProposalId, grant1, grant2, ownerA],
       );
     });
 
@@ -680,9 +680,9 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
     );
     await admin((c) =>
       c.query(
-        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, seat_mode, external_grant_id, updated_at)
-         VALUES ($1, 'gm', 'active', 'external_agent', $2, now())
-         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', seat_mode = 'external_agent', external_grant_id = $2, updated_at = now()`,
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_grant_mode, external_grant_id, billing_entitled, billing_disabled, updated_at)
+         VALUES ($1, 'gm', 'active', 'company', $2, true, false, now())
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', external_grant_mode = 'company', external_grant_id = $2, billing_entitled = true, billing_disabled = false, updated_at = now()`,
         [orgA, grantId],
       ),
     );

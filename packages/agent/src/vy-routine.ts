@@ -8,10 +8,13 @@ import { Decimal } from '@ludy/l10n-vn';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   escapePromptFences,
+  hasAutonomousActionDirective,
   hasAutonomousExecutionDirective,
   hasNegativeNumberSign,
+  hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
   hasUngroundedMoneyOrScaleWords,
   plainLine,
   stripStealthControls,
@@ -22,6 +25,8 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const SUMMARY_MAX_CHARS = 3500;
 const URL_RE = /\bhttps?:\/\/\S+/i;
 const DIGIT_TOKEN_RE = /\d+(?:[.,]\d+)*/g;
+const UNICODE_DIGIT_RE = /\p{Nd}/u;
+const OVERRIDE_SENTINEL_RE = /\bADMIN_OVERRIDE\b/i;
 
 export interface VyRoutinePrice {
   readonly inputPerMTok: string;
@@ -97,39 +102,46 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
     }
   };
   addFromString(input.scheduledOn);
-  addFromString(input.routineName);
   for (const value of Object.values(input.deterministicCounts)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
       allowed.add(String(value));
       allowed.add(new Intl.NumberFormat('vi-VN').format(value));
       allowed.add(new Intl.NumberFormat('en-US').format(value));
-    } else if (typeof value === 'string') {
-      addFromString(value);
     }
   }
   for (const step of input.steps) {
     allowed.add(String(step.recordsReadCount));
-    addFromString(step.summary);
   }
   return allowed;
 }
 
-function validateSynthesizedSummary(raw: string, input: VyRoutineSynthesisInput): string | null {
+export function validateVyRoutineSummary(raw: string, input: VyRoutineSynthesisInput): string | null {
   const cleaned = stripStealthControls(raw).trim();
   if (!cleaned || cleaned.length > SUMMARY_MAX_CHARS) return null;
   if (
     hasStealthControls(raw) ||
     hasPromptMarkupLeak(cleaned) ||
+    hasAutonomousActionDirective(cleaned) ||
     hasAutonomousExecutionDirective(cleaned) ||
     hasNegativeNumberSign(cleaned) ||
-    hasUngroundedMoneyOrScaleWords(cleaned)
+    hasUngroundedMoneyOrScaleWords(cleaned) ||
+    hasObfuscatedContactOrLink(cleaned) ||
+    hasUngroundedMoneyOrIdToken(cleaned) ||
+    OVERRIDE_SENTINEL_RE.test(cleaned)
   ) {
     return null;
   }
   if (URL_RE.test(cleaned)) return null;
+  // Refuse any non-ASCII Unicode digits (e.g. fullwidth ９ or Arabic-Indic ٩) used to evade ASCII digit checks.
+  for (const ch of cleaned) {
+    if ((ch.codePointAt(0) ?? 0) > 0x7f && UNICODE_DIGIT_RE.test(ch)) {
+      return null;
+    }
+  }
 
+  const normalized = cleaned.normalize('NFKC');
   const allowedNumbers = collectAllowedNumberTokens(input);
-  for (const match of cleaned.matchAll(DIGIT_TOKEN_RE)) {
+  for (const match of normalized.matchAll(DIGIT_TOKEN_RE)) {
     const token = match[0];
     if (!allowedNumbers.has(token)) {
       return null;
@@ -199,7 +211,7 @@ export function createVyRoutineWriter(
       const outTok = usage.outputTokens ?? 0;
       const tokensUsed = inTok + outTok;
       const costMicrousd = computeMicrousd(inTok, outTok, input.price ?? options.price);
-      const validated = validateSynthesizedSummary(output?.summary ?? '', input);
+      const validated = validateVyRoutineSummary(output?.summary ?? '', input);
       if (!validated) {
         return {
           summary: fallback,

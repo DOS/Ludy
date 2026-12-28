@@ -301,6 +301,8 @@ export const kernelManifest = defineModule({
     { type: 'kernel.role_assignment', table: 'role_assignment', legalEntityScoped: true, audit: 'command' },
     { type: 'kernel.saved_reply', table: 'saved_reply', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.task', table: 'task', legalEntityScoped: true, audit: 'command' },
+    { type: 'kernel.vy_routine', table: 'vy_routine', legalEntityScoped: true, audit: 'command' },
+    { type: 'kernel.vy_routine_run', table: 'vy_routine_run', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.zalo_broadcast', table: 'zalo_broadcast', legalEntityScoped: false, audit: 'command' },
   ],
   // Its screens in the app and its menu items (#1652), kept with the other modules' in @ludy/kernel-contract.

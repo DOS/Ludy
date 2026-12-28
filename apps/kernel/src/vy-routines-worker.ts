@@ -105,20 +105,20 @@ type ClaimTickResult =
   | {
       claimed: true;
       routine: VyRoutineView;
-      run: VyRoutineRunView;
+      routineRun: VyRoutineRunView;
       runtimeContext: VyRoutineRunRuntimeContext;
     }
   | { claimed: false; reason: string; haltReason?: string };
 
 type ReclaimStaleResult =
   | { action: 'skip'; reason: string }
-  | { action: 'failed_max_attempts'; routine: VyRoutineView; run: VyRoutineRunView }
-  | { action: 'halted'; routine: VyRoutineView; run: VyRoutineRunView }
+  | { action: 'failed_max_attempts'; routine: VyRoutineView; routineRun: VyRoutineRunView }
+  | { action: 'halted'; routine: VyRoutineView; routineRun: VyRoutineRunView }
   | {
       action: 'execute_worker';
       fallbackFromMcp: boolean;
       routine: VyRoutineView;
-      run: VyRoutineRunView;
+      routineRun: VyRoutineRunView;
       runtimeContext: VyRoutineRunRuntimeContext;
     };
 
@@ -237,7 +237,7 @@ export async function executeVyRoutineRunModeA(
   routine: VyRoutineView,
   run: VyRoutineRunView,
   runtimeContext: VyRoutineRunRuntimeContext,
-): Promise<{ status: 'completed' | 'halted' | 'failed' | 'deferred'; errorCode: string | null }> {
+): Promise<{ status: 'completed' | 'partial' | 'halted' | 'failed' | 'deferred'; errorCode: string | null }> {
   if (!routine.ownerUserId) {
     await deps.runtime.execute(
       'kernel.vy.routine.halt_system',
@@ -270,6 +270,8 @@ export async function executeVyRoutineRunModeA(
   const deterministicCounts: Record<string, number | string | boolean | null> = {};
   const stepFacts: VyRoutineSynthesisStepFact[] = [];
   let totalReads = 0;
+  let succeededReadSteps = 0;
+  let failedReadSteps = 0;
   let privateRead = false;
   let completedReviewTaskStep = false;
   let memberVyFatalCode: MemberVyRunErrorCode | null = null;
@@ -462,33 +464,60 @@ export async function executeVyRoutineRunModeA(
           continue;
         }
         // deterministic_fallback (default): Vy reads deterministic counts under owner RLS / scope.
-        const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache);
-        if (readRes.privateRead) privateRead = true;
-        Object.assign(deterministicCounts, readRes.counts);
-        totalReads += readRes.recordsReadCount;
-        if (step.actionKind === 'review_task') completedReviewTaskStep = true;
-        const msg = `${coworkerLabel} chưa được kích hoạt - Vy đã tổng hợp số liệu cơ bản tự động (${readRes.recordsReadCount} mục)`;
-        await recordStep(deps.runtime, orgId, {
-          runId: run.id,
-          kind: 'coworker_handoff',
-          status: 'done',
-          coworkerKey: step.coworkerKey,
-          actorType: 'system',
-          summary: msg,
-          delegatedFromCoworker: 'gm',
-          delegatedToCoworker: step.coworkerKey,
-          delegationStatus: 'skipped_unhired',
-          recordsReadCount: readRes.recordsReadCount,
-          detail: { reason: 'coworker_unhired_fallback', domain_read: step.domainRead },
-        });
-        stepFacts.push({
-          stepKey: step.stepKey,
-          coworkerKey: step.coworkerKey,
-          domainRead: step.domainRead,
-          status: 'skipped_unhired',
-          recordsReadCount: readRes.recordsReadCount,
-          summary: readRes.summary,
-        });
+        try {
+          const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache);
+          if (readRes.privateRead) privateRead = true;
+          Object.assign(deterministicCounts, readRes.counts);
+          totalReads += readRes.recordsReadCount;
+          succeededReadSteps += 1;
+          if (step.actionKind === 'review_task') completedReviewTaskStep = true;
+          const msg = `${coworkerLabel} chưa được kích hoạt - Vy đã tổng hợp số liệu cơ bản tự động (${readRes.recordsReadCount} mục)`;
+          await recordStep(deps.runtime, orgId, {
+            runId: run.id,
+            kind: 'coworker_handoff',
+            status: 'done',
+            coworkerKey: step.coworkerKey,
+            actorType: 'system',
+            summary: msg,
+            delegatedFromCoworker: 'gm',
+            delegatedToCoworker: step.coworkerKey,
+            delegationStatus: 'skipped_unhired',
+            recordsReadCount: readRes.recordsReadCount,
+            detail: { reason: 'coworker_unhired_fallback', domain_read: step.domainRead },
+          });
+          stepFacts.push({
+            stepKey: step.stepKey,
+            coworkerKey: step.coworkerKey,
+            domainRead: step.domainRead,
+            status: 'skipped_unhired',
+            recordsReadCount: readRes.recordsReadCount,
+            summary: readRes.summary,
+          });
+        } catch (stepError: unknown) {
+          failedReadSteps += 1;
+          const errSummary = `Không đọc được dữ liệu ${step.domainRead}`;
+          await recordStep(deps.runtime, orgId, {
+            runId: run.id,
+            kind: 'coworker_handoff',
+            status: 'failed',
+            coworkerKey: step.coworkerKey,
+            actorType: 'system',
+            summary: errSummary,
+            delegatedFromCoworker: 'gm',
+            delegatedToCoworker: step.coworkerKey,
+            delegationStatus: 'failed',
+            recordsReadCount: 0,
+            detail: { reason: 'coworker_unhired_fallback', domain_read: step.domainRead, error: failureCodeOf(stepError).toLowerCase() },
+          });
+          stepFacts.push({
+            stepKey: step.stepKey,
+            coworkerKey: step.coworkerKey,
+            domainRead: step.domainRead,
+            status: 'failed',
+            recordsReadCount: 0,
+            summary: errSummary,
+          });
+        }
         continue;
       }
 
@@ -513,6 +542,7 @@ export async function executeVyRoutineRunModeA(
         if (readRes.privateRead) privateRead = true;
         Object.assign(deterministicCounts, readRes.counts);
         totalReads += readRes.recordsReadCount;
+        succeededReadSteps += 1;
         if (step.actionKind === 'review_task') completedReviewTaskStep = true;
         await recordStep(deps.runtime, orgId, {
           runId: run.id,
@@ -535,6 +565,7 @@ export async function executeVyRoutineRunModeA(
           summary: readRes.summary,
         });
       } catch (stepError: unknown) {
+        failedReadSteps += 1;
         const errSummary = `Không đọc được dữ liệu ${step.domainRead}`;
         await recordStep(deps.runtime, orgId, {
           runId: run.id,
@@ -689,25 +720,42 @@ export async function executeVyRoutineRunModeA(
       linkedTaskId = taskRes.taskId;
     }
 
+    const finalStatus: 'completed' | 'partial' | 'failed' =
+      failedReadSteps > 0 && succeededReadSteps === 0
+        ? 'failed'
+        : failedReadSteps > 0
+          ? 'partial'
+          : 'completed';
+    const finalErrorCode =
+      finalStatus === 'failed'
+        ? 'DOMAIN_READ_FAILED'
+        : finalStatus === 'partial'
+          ? 'DOMAIN_READ_PARTIAL'
+          : null;
+
     await recordStep(deps.runtime, orgId, {
       runId: run.id,
-      kind: 'completed',
-      status: 'done',
+      kind: finalStatus === 'failed' ? 'failed' : 'completed',
+      status: finalStatus === 'failed' ? 'failed' : 'done',
       coworkerKey: 'gm',
       actorType: 'system',
       summary:
-        finalMode === 'open_core_metered_ai'
-          ? 'Vy hoàn tất tổng hợp định kỳ (có hỗ trợ AI)'
-          : 'Vy hoàn tất tổng hợp định kỳ (chế độ số liệu tự động)',
+        finalStatus === 'failed'
+          ? 'Vy không đọc được dữ liệu cho lượt chạy định kỳ này'
+          : finalStatus === 'partial'
+            ? 'Vy hoàn tất một phần lượt chạy định kỳ (có bước đọc dữ liệu lỗi)'
+            : finalMode === 'open_core_metered_ai'
+              ? 'Vy hoàn tất tổng hợp định kỳ (có hỗ trợ AI)'
+              : 'Vy hoàn tất tổng hợp định kỳ (chế độ số liệu tự động)',
       tokenCost: tokensUsed,
-      detail: { mode: finalMode, reads: totalReads },
+      detail: { mode: finalMode, reads: totalReads, failed_reads: failedReadSteps },
     });
 
     await deps.runtime.execute(
       'kernel.vy.routine.finish_run',
       {
         runId: run.id,
-        status: 'completed',
+        status: finalStatus,
         executionMode: finalMode,
         privateRead,
         tainted: finalTainted,
@@ -717,12 +765,12 @@ export async function executeVyRoutineRunModeA(
         aiTokensUsed: tokensUsed,
         aiCostMicrousd: costMicrousd,
         linkedTaskId,
-        errorCode: null,
+        errorCode: finalErrorCode,
       },
       { actor: ACTOR, orgId },
     );
 
-    return { status: 'completed', errorCode: null };
+    return { status: finalStatus, errorCode: finalErrorCode };
   } catch (error: unknown) {
     const code = failureCodeOf(error);
     memberVyFatalCode = code;
@@ -886,10 +934,10 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
         deps,
         row.org_id,
         reclaimed.routine,
-        reclaimed.run,
+        reclaimed.routineRun,
         reclaimed.runtimeContext,
       );
-      if (outcome.status === 'completed') result.executedModeA += 1;
+      if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
       else if (outcome.status === 'halted') result.halted += 1;
       else if (outcome.status === 'deferred') result.skipped += 1;
       else result.failures += 1;
@@ -928,12 +976,12 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
 
       result.claimed += 1;
 
-      if (claimed.run.executionOwner === 'external_mcp' && claimed.runtimeContext.modeBGrantId) {
+      if (claimed.routineRun.executionOwner === 'external_mcp' && claimed.runtimeContext.modeBGrantId) {
         const dispatched = await dispatchModeBWake(
           deps,
           row.org_id,
           claimed.routine,
-          claimed.run,
+          claimed.routineRun,
           claimed.runtimeContext.modeBGrantId,
         ).catch(() => false);
         if (dispatched) {
@@ -943,7 +991,7 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
         // Wake enqueue failed or was rejected: immediately CAS-transfer to Mode A so the run never stalls.
         const fallback = await deps.runtime.execute<ReclaimStaleResult>(
           'kernel.vy.routine.reclaim_stale',
-          { runId: claimed.run.id, forceFallbackFromMcp: true },
+          { runId: claimed.routineRun.id, forceFallbackFromMcp: true },
           { actor: ACTOR, orgId: row.org_id },
         );
         if (fallback.action === 'execute_worker') {
@@ -952,10 +1000,10 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
             deps,
             row.org_id,
             fallback.routine,
-            fallback.run,
+            fallback.routineRun,
             fallback.runtimeContext,
           );
-          if (outcome.status === 'completed') result.executedModeA += 1;
+          if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
           else if (outcome.status === 'halted') result.halted += 1;
           else if (outcome.status === 'deferred') result.skipped += 1;
           else result.failures += 1;
@@ -967,10 +1015,10 @@ export async function sweepVyRoutines(deps: VyRoutineSweepDeps): Promise<VyRouti
         deps,
         row.org_id,
         claimed.routine,
-        claimed.run,
+        claimed.routineRun,
         claimed.runtimeContext,
       );
-      if (outcome.status === 'completed') result.executedModeA += 1;
+      if (outcome.status === 'completed' || outcome.status === 'partial') result.executedModeA += 1;
       else if (outcome.status === 'halted') result.halted += 1;
       else if (outcome.status === 'deferred') result.skipped += 1;
       else result.failures += 1;
