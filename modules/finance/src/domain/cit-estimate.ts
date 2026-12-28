@@ -36,6 +36,45 @@ export interface CitRateRow {
 
 export const CIT_LAW_67 = 'Luật 67/2025/QH15';
 export const CIT_DECREE_320 = 'Nghị định 320/2025/NĐ-CP';
+export const CIT_RES_198 = 'Nghị quyết 198/2025/QH15';
+export const CIT_RES_198_EFFECTIVE_FROM = '2025-05-17';
+export const CIT_RES_198_FIRST_YEAR = 2025;
+export const CIT_RES_198_EXEMPTION_YEARS = 3;
+
+export interface CitProfileRes198Eligibility {
+  /** Explicit opt-in flag confirming the enterprise meets SME criteria under Resolution 198/2025/QH15 Art. 10(4). Never assumed. */
+  res198SmeExemptionOptIn: boolean;
+  /** First Enterprise Registration Certificate (ERC) issuance date (YYYY-MM-DD, >= 2025-05-17) starting the 3-year window. */
+  firstRegistrationDate: string | null;
+  /** Set true when excluded (e.g. spin-off, restructuring, or legal rep previously running another enterprise). */
+  excludedByRestructuring?: boolean | undefined;
+}
+
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+/**
+ * Pure opt-in evaluator for the Resolution 198/2025/QH15 Art. 10(4) 3-year SME CIT exemption.
+ * Never assumes exemption silently: requires explicit opt-in, a valid ERC registration date
+ * on or after 2025-05-17 (effective date of Res 198/2025/QH15), non-related-company status,
+ * no restructuring disqualification, and tax year in [firstYear, firstYear + 2] (year >= 2025).
+ */
+export function isRes198ThreeYearExempt(
+  year: number,
+  citProfile: CitProfileRes198Eligibility | null | undefined,
+  relatedCompany: boolean,
+): boolean {
+  if (!citProfile || citProfile.res198SmeExemptionOptIn !== true) return false;
+  if (relatedCompany || citProfile.excludedByRestructuring === true) return false;
+  if (year < CIT_RES_198_FIRST_YEAR) return false;
+  const regDate = citProfile.firstRegistrationDate?.trim() ?? '';
+  if (!ISO_DATE_RE.test(regDate)) return false;
+  const firstYear = Number(regDate.slice(0, 4));
+  const [y, m, d] = regDate.split('-').map(Number) as [number, number, number];
+  const probe = new Date(Date.UTC(y, m - 1, d));
+  if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) return false;
+  if (regDate < CIT_RES_198_EFFECTIVE_FROM) return false;
+  return year >= firstYear && year < firstYear + CIT_RES_198_EXEMPTION_YEARS;
+}
 
 export const CIT_RATE_TABLE: readonly CitRateRow[] = [
   {
@@ -144,6 +183,8 @@ export interface CitRateFacts {
   filedRevenue: string | null;
   // The prior year's revenue base from the books, null when the books do not hold the whole prior year.
   booksRevenue: string | null;
+  // Optional explicit opt-in profile for Resolution 198/2025/QH15 Art. 10(4) 3-year SME CIT exemption. Never inferred silently.
+  citProfile?: CitProfileRes198Eligibility | null | undefined;
 }
 
 export interface CitRateDecision extends CitRate {
@@ -153,6 +194,9 @@ export interface CitRateDecision extends CitRate {
   // The months actually operated and the revenue before scaling, for a prior year of fewer than 12 months.
   scaledMonths: number | null;
   unscaledRevenue: string | null;
+  // Present and true only when Resolution 198/2025/QH15 explicit opt-in exemption triggered (pending accountant #61 confirmation).
+  res198Applied?: boolean;
+  requiresAccountantSignOff?: boolean;
 }
 
 // The rate of a tax period from what is known. A related company pays the standard rate and gets no exemption. A first period rests on the revenue a person expects (none known: the standard rate, as for an unknown prior
@@ -194,7 +238,22 @@ export function decideCitRate(facts: CitRateFacts): CitRateDecision | null {
   }
   const rate = citRateFor(facts.year, revenue);
   if (rate === null) return null;
-  return { ...rate, revenue: revenue === null ? null : toMoney(money(revenue)), revenueSource, scaledMonths, unscaledRevenue };
+  const canonicalRevenue = revenue === null ? null : toMoney(money(revenue));
+  // Explicit opt-in Res 198/2025 3-year SME exemption applies on top of standard/reduced bands without altering Law 67/2025 or Decree 141/2026 bands.
+  if (isRes198ThreeYearExempt(facts.year, facts.citProfile, facts.relatedCompany)) {
+    return {
+      percent: '0',
+      basis: 'exempt',
+      source: `${CIT_RES_198} Điều 10 khoản 4 (chờ kế toán #61 xác nhận)`,
+      revenue: canonicalRevenue,
+      revenueSource,
+      scaledMonths,
+      unscaledRevenue,
+      res198Applied: true,
+      requiresAccountantSignOff: true,
+    };
+  }
+  return { ...rate, revenue: canonicalRevenue, revenueSource, scaledMonths, unscaledRevenue };
 }
 
 // CIT on a profit at a rate in percent: 0 when the profit is not above 0, else rounded to the dong, half up.

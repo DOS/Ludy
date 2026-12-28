@@ -33,7 +33,11 @@ const REFUSED = /AGENT_FORBIDDEN|AGENT_LEASE_REQUIRED|[A-Z_]+_FORBIDDEN|[A-Z_]+_
 // The tables the engage kind may write at all (and no other), the same list as mcp_write_row_ok's engage branch.
 // Graduated into ENGAGE_TABLES in #8187 Step 1 (`ludy_email.consent_event`, `ludy_email.subscription` opt-out-only), #9548 Step 1 (`ludy_crm.enrichment_external_proposal`), #9552 Step 1 (`ludy_crm.company_dossier`, graduated from Step 0 #9611), #9313 Step 1 (`ludy_crm.dy_action_bundle`), #9188 Step 1 (`ludy_crm.deal_stage_history`, graduated from Step 0 #9944), #9894 Slice 1 (`ludy_social.listening_item`, graduated from Step 0 #10002), and #11938 Step 1 (`ludy_crm.pipeline`, graduated from Step 0 #11979).
 const ENGAGE_TABLES = ['ludy_crm.booking', 'ludy_crm.company_dossier', 'ludy_crm.deal', 'ludy_crm.deal_next_step', 'ludy_crm.deal_stage_history', 'ludy_crm.dy_action_bundle', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.pipeline', 'ludy_crm.pipeline_stage', 'ludy_crm.quote', 'ludy_crm.quote_line', 'ludy_crm.sales_order_shipment', 'ludy_email.campaign', 'ludy_email.consent_event', 'ludy_email.subscription', 'ludy_email.template', 'ludy_kernel.conversation', 'ludy_kernel.conversation_note', 'ludy_kernel.party', 'ludy_social.listening_item'];
-const ENGAGE_TABLES_PENDING: readonly string[] = [];
+// Step 0 (#13385, Refs #13366): bounded Mode B Vy Routines MCP writes under ludy.engage.write (vy_activity_step for routine_run steps capped at 12/run; vy_routine_run_proposal linking grant-owned proposals to active external_mcp runs). Graduate into ENGAGE_TABLES in Step 1.
+const ENGAGE_TABLES_PENDING: readonly string[] = [
+  'ludy_kernel.vy_activity_step',
+  'ludy_kernel.vy_routine_run_proposal',
+];
 const ADS_TABLES = ['ludy_ads.ad_campaign_draft'];
 // Step 0 (#6826): narrow create-only Notes MCP draft write kind (`mcp_notes_draft_write`) writes `ludy_notes.note` (INSERT only) and no other table.
 const NOTES_DRAFT_TABLES = ['ludy_notes.note'];
@@ -233,7 +237,8 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // `ludy_crm.booking_no_show_guard()` (#8185, graduated from Step 0 #8418): enforces ended-confirmed-only `no_show` transitions, 24h undo window, and grantor attribution under `ctx_mcp_engage_write()`.
       // `ludy_email.chat_opt_out_suppress(uuid,uuid)` (#8187, graduated from Step 0 #8512): narrow SECURITY DEFINER helper that records a `marketing` / `unsubscribe_all` suppression row for a chat contact after validating the sealed engage write or member context, the party, and the inbound message.
       const linkMark = (await c.query(`SELECT to_regprocedure('ludy_kernel.conversation_party_linked_by_stamp()') IS NOT NULL AS here`)).rows[0].here as boolean;
-      const pendingCallers: readonly string[] = [];
+      // Step 0 (#13385, Refs #13366): optional pending Mode B Vy Routines trigger guard enforcing external_mcp run ownership, wake_deadline_at, step cap (12/run), and grant-owned proposal linkage under ctx_mcp_engage_write().
+      const pendingCallers: readonly string[] = ['ludy_kernel.vy_routine_mcp_guard()'];
       const requiredCallers = [
         'ludy_crm.booking_no_show_guard()',
         'ludy_crm.company_dossier_guard()',
@@ -253,8 +258,12 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
-      const pol = (await c.query(`SELECT schemaname || '.' || tablename AS t, policyname AS n FROM pg_policies WHERE coalesce(qual, '') || coalesce(with_check, '') ~ '(ctx_mcp_engage_write|mcp_engage_write|mcp_ads_draft)' ORDER BY 1, 2`)).rows;
-      expect(pol.map((r) => `${r.t}.${r.n}`).sort()).toEqual([
+      // Step 0 (#13385, Refs #13366): optional pending RLS policies for Mode B Vy Routines scoped reads (org-wide routines and active external_mcp non-private runs). Required policies stay exact; graduate in Step 1.
+      const pendingPolicies: readonly string[] = [
+        'ludy_kernel.vy_routine.vy_routine_scope',
+        'ludy_kernel.vy_routine_run.vy_routine_run_parent_visibility',
+      ];
+      const requiredPolicies = [
         'ludy_crm.deal_next_step.deal_next_step_update',
         'ludy_crm.quote.quote_insert',
         'ludy_crm.quote.quote_update',
@@ -264,9 +273,13 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         'ludy_kernel.conversation.conversation_scope_update',
         'ludy_kernel.conversation_message.conversation_message_scope_read',
         'ludy_kernel.conversation_note.conversation_note_scope',
-      ].sort());
+      ].sort();
+      const pol = (await c.query(`SELECT schemaname || '.' || tablename AS t, policyname AS n FROM pg_policies WHERE coalesce(qual, '') || coalesce(with_check, '') ~ '(ctx_mcp_engage_write|mcp_engage_write|mcp_ads_draft)' ORDER BY 1, 2`)).rows;
+      const policyNames = pol.map((r) => `${r.t}.${r.n}`).sort();
+      expect(policyNames.filter((n) => !pendingPolicies.includes(n))).toEqual(requiredPolicies);
+      expect(policyNames.filter((n) => !requiredPolicies.includes(n) && !pendingPolicies.includes(n))).toEqual([]);
       // None of them reads the sealed context itself, and the ads kind is in no policy. The function is for the tenant roles (a definer role inherits it) and no other login.
-      expect((await c.query(`SELECT count(*)::int AS n FROM pg_policies WHERE schemaname || '.' || tablename || '.' || policyname IN ('ludy_crm.quote.quote_insert', 'ludy_crm.quote_line.quote_line_insert', 'ludy_crm.deal_next_step.deal_next_step_update', 'ludy_kernel.conversation_note.conversation_note_scope') AND coalesce(qual, '') || coalesce(with_check, '') ~ 'ctx_verified'`)).rows[0].n).toBe(0);
+      expect((await c.query(`SELECT count(*)::int AS n FROM pg_policies WHERE schemaname || '.' || tablename || '.' || policyname IN ('ludy_crm.quote.quote_insert', 'ludy_crm.quote_line.quote_line_insert', 'ludy_crm.deal_next_step.deal_next_step_update', 'ludy_kernel.conversation_note.conversation_note_scope', 'ludy_kernel.vy_routine.vy_routine_scope', 'ludy_kernel.vy_routine_run.vy_routine_run_parent_visibility') AND coalesce(qual, '') || coalesce(with_check, '') ~ 'ctx_verified'`)).rows[0].n).toBe(0);
       expect((await c.query(`SELECT count(*)::int AS n FROM pg_policies WHERE coalesce(qual, '') || coalesce(with_check, '') ~ 'mcp_ads_draft'`)).rows[0].n).toBe(0);
       // The tenant role evaluates the policies, so it may call it (the logins that inherit it can too, as they can every policy helper); PUBLIC may not, and the function reads nothing but the sealed context.
       for (const [rolname, expected] of [['ludy_tenant', true], ['public', false]] as const) {
@@ -1638,7 +1651,94 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     // Pending Step 0 tables are checked once named in mcp_write_row_ok, so Step 0 can land ahead of the migration creating the table (#9313).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
+    expect(exist, 'vy_activity_step exists').toContain('ludy_kernel.vy_activity_step');
     for (const t of [...ENGAGE_TABLES, ...ENGAGE_TABLES_PENDING.filter((pending) => namedEngage.includes(pending)), ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
+  });
+
+  it('refuses mcp_engage_write from inserting, updating, or deleting legacy vy_activity_step subject types (task, proposal, external_mcp_action) (#13385)', async () => {
+    const taskId = randomUUID();
+    const proposalId = randomUUID();
+    const extServerId = randomUUID();
+    const extActionId = randomUUID();
+    const taskStepId = randomUUID();
+    const proposalStepId = randomUUID();
+    const extActionStepId = randomUUID();
+    const g = await grant(orgId, users.owner);
+    try {
+      await q(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type) VALUES ($1, $2, 'MCP guard test task', 'human', 'user')`,
+        [orgId, taskId],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload) VALUES ($1, $2, 'mcp.guard', 'mcp.guard', 'rejected', 'MCP guard test proposal', '{}'::jsonb)`,
+        [orgId, proposalId],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.external_mcp_server (org_id, id, name, server_url, auth_mode, auth_header_name, masked_token_suffix, enabled, status, created_by, updated_by)
+         VALUES ($1, $2, 'MCP guard server', 'https://mcp.example.com/v1', 'bearer', 'Authorization', '1234', true, 'pending', $3, $3)`,
+        [orgId, extServerId, users.owner],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.external_mcp_action_proposal (org_id, id, server_id, tool_name, arguments, summary, tainted, status, proposed_by)
+         VALUES ($1, $2, $3, 'write_guard', '{}'::jsonb, 'MCP guard action', true, 'pending', $4)`,
+        [orgId, extActionId, extServerId, users.owner],
+      );
+      for (const [stepId, subjectType, subjectId] of [
+        [taskStepId, 'task', taskId],
+        [proposalStepId, 'proposal', proposalId],
+        [extActionStepId, 'external_mcp_action', extActionId],
+      ] as const) {
+        await q(
+          `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+           VALUES ($1, $2, $3, $4, 1, 'started', 'done', 'gm', 'user', $5, 'Seeded legacy step', '{}'::jsonb)`,
+          [orgId, stepId, subjectType, subjectId, users.owner],
+        );
+      }
+
+      await inWrite(g, ENGAGE, async (attempt) => {
+        for (const [subjectType, subjectId] of [
+          ['task', taskId],
+          ['proposal', proposalId],
+          ['external_mcp_action', extActionId],
+        ] as const) {
+          const insertErr = await attempt(
+            `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+             VALUES ($1, $2, $3, $4, 2, 'tool_run', 'done', 'gm', 'agent', $5, 'Forged MCP step', '{}'::jsonb)`,
+            [orgId, randomUUID(), subjectType, subjectId, g],
+          );
+          expect(insertErr, `vy_activity_step insert for legacy subject_type=${subjectType}`).toMatch(/AGENT_FORBIDDEN|row-level security|permission denied/);
+        }
+        for (const [subjectType, stepId] of [
+          ['task', taskStepId],
+          ['proposal', proposalStepId],
+          ['external_mcp_action', extActionStepId],
+        ] as const) {
+          refused(
+            `vy_activity_step update for legacy subject_type=${subjectType}`,
+            await attempt(`UPDATE ludy_kernel.vy_activity_step SET summary = 'Tampered' WHERE org_id = $1 AND id = $2`, [orgId, stepId]),
+          );
+          refused(
+            `vy_activity_step delete for legacy subject_type=${subjectType}`,
+            await attempt(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = $2`, [orgId, stepId]),
+          );
+        }
+      });
+
+      const remaining = (
+        await q<{ id: string; summary: string }>(
+          `SELECT id::text AS id, summary FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`,
+          [orgId, [taskStepId, proposalStepId, extActionStepId]],
+        )
+      ).rows;
+      expect(remaining).toHaveLength(3);
+      for (const row of remaining) expect(row.summary).toBe('Seeded legacy step');
+    } finally {
+      await q(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [taskStepId, proposalStepId, extActionStepId]]);
+      await q(`DELETE FROM ludy_kernel.external_mcp_action_proposal WHERE org_id = $1 AND id = $2`, [orgId, extActionId]);
+      await q(`DELETE FROM ludy_kernel.external_mcp_server WHERE org_id = $1 AND id = $2`, [orgId, extServerId]);
+      await q(`DELETE FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [orgId, proposalId]);
+      await q(`DELETE FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgId, taskId]);
+    }
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {

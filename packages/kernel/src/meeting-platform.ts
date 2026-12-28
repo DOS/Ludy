@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import {
   AGENDA_OVERLAP_MINUTES,
+  canCreateMeetingsWith,
   meetingOverlapWindow,
   normalizeCaptureCall,
   vietnamToday,
@@ -30,6 +31,7 @@ import {
   zMeetingPlatformRecordingRef,
   type CaptureCall,
   type MeetingPlatformConnectionView,
+  type MeetingPlatformProvider,
   type MeetingPlatformRecordingView,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -567,7 +569,7 @@ export const meetingPlatformConnections = defineQuery({
     if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xem được kết nối nền tảng họp');
     const rows = await ctx.trx
       .selectFrom('ludy_kernel.meeting_platform_connection')
-      .select(['id', 'provider', 'display_name', 'status', 'status_reason', 'last_synced_at', 'connected_at'])
+      .select(['id', 'provider', 'display_name', 'status', 'status_reason', 'scopes', 'last_synced_at', 'connected_at'])
       .where('org_id', '=', ctx.orgId)
       .where('user_id', '=', ctx.actor.userId)
       .orderBy('connected_at')
@@ -581,6 +583,7 @@ export const meetingPlatformConnections = defineQuery({
       statusReason: r.status_reason,
       lastSyncedAt: r.last_synced_at ? r.last_synced_at.toISOString() : null,
       connectedAt: r.connected_at.toISOString(),
+      canCreateMeetings: canCreateMeetingsWith(r.provider as MeetingPlatformProvider, r.scopes ?? []),
     }));
   },
 });

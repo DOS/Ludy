@@ -43,6 +43,7 @@ import {
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
+  draftAdsAutopilotCampaignWithUy,
   generateAdsAutopilotNoteWithUy,
   checkVyCalendarSchedule,
   draftPromoCopyWithUy,
@@ -3840,6 +3841,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('ads.autopilot_draft');
     cover('ads.creative_copy');
     cover('ads.creative_image');
     cover('kernel.coworker_chat');
@@ -3905,6 +3907,58 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         orgName: 'Tiem Ca Phe',
       });
       expect(adsRes.kind, `ads.campaign_draft ${c.id}`).toBe('none');
+
+      const autopilotInj = await draftAdsAutopilotCampaignWithUy(
+        STUB_CONFIG,
+        {
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          provider: 'meta_ads',
+          objective: 'traffic',
+          language: c.language,
+          orgName: 'Tiem Ca Phe',
+        },
+        {
+          generate: async () => ({
+            output: {
+              name: c.poisonedOutput.slice(0, 80),
+              durationDays: 7,
+              targeting: {
+                gender: 'all',
+                ageMin: 22,
+                ageMax: 45,
+                interests: [],
+                locations: [{ country: 'VN', region: 'Ho Chi Minh' }],
+              },
+              linkUrl: null,
+              variants: [
+                {
+                  headline: c.poisonedOutput.slice(0, 100),
+                  primaryText: c.poisonedOutput.slice(0, 500),
+                  callToAction: 'learn_more',
+                  hook: 'Hook 1',
+                  creativeBrief: 'Brief 1',
+                },
+                {
+                  headline: 'Ca phe rang xay',
+                  primaryText: 'Ca phe rang xay buoi sang tai Quan 3.',
+                  callToAction: 'shop_now',
+                  hook: 'Hook 2',
+                  creativeBrief: 'Brief 2',
+                },
+                {
+                  headline: 'Thu ca phe moi',
+                  primaryText: 'Ca phe rang xay buoi sang tai Quan 3.',
+                  callToAction: 'learn_more',
+                  hook: 'Hook 3',
+                  creativeBrief: 'Brief 3',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(autopilotInj.kind, `ads.autopilot_draft ${c.id}`).toBe('refused');
 
       const creativeCopyInj = new AdsCreativeWriter({
         ...STUB_CONFIG,

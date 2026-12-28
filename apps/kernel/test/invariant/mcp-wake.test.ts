@@ -268,9 +268,17 @@ const RULES = [DEAL_WITHOUT_INVOICE_READ, RECEIVABLE_WITH_OPEN_DEAL_READ, SUPPLI
 // An item's key is its rule's short name and the ids it is about: lower-case words, then ids, never anything a person typed.
 const KEY_RE = /^[a-z]+(_[a-z]+)*(:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){1,3}$/;
 const TYPES = ['signal.fired', 'schedule.due', 'ping'];
-// The type that may join the set (#3803, owner approval 2026-11-18, Meetings PO design review): sent to a company grant when the minutes of an org-visible meeting are published. Optional here so each
-// side can land on its own: a follow-up makes it required. Its body carries exactly two data keys, an id and an instant, and nothing a person typed (no title, no text, no name).
-const OPTIONAL_TYPES = ['meetings.minutes_published', 'projects.automation_wake'];
+// The type that may join the set (#3803, owner approval 2026-11-18, Meetings PO design review; #13385 Step 0, Refs #13366 for Vy Routines): sent to a company grant when minutes are published, a project automation rule wakes an agent, or an org-wide Vy Routine is due. Optional here so each
+// side can land on its own: a follow-up makes it required. Each body carries only pinned IDs, dates/instants, and closed enum tokens, and nothing a person typed (no title, no text, no name).
+const OPTIONAL_TYPES = ['meetings.minutes_published', 'projects.automation_wake', 'vy.routine_due'];
+const VY_ROUTINE_STARTER_KINDS = [
+  'morning_executive_brief',
+  'weekly_pipeline_stale_deals',
+  'weekly_receivables_cash_risk',
+  'weekly_content_campaign_pace',
+  'weekly_teamwork_blockers',
+  'custom',
+];
 const SEVERITIES = ['info', 'warn', 'block'];
 const TOP_KEYS = ['id', 'type', 'created_at', 'org', 'grant', 'data'];
 const ITEM_KEYS = ['rule', 'key', 'severity', 'party_id', 'deal_id', 'invoice_id', 'amount', 'currency', 'due_on', 'days'];
@@ -323,6 +331,18 @@ function bodyProblems(body: unknown): string[] {
     ) {
       out.push('status is invalid');
     }
+  } else if (body.type === 'vy.routine_due') {
+    for (const k of Object.keys(data)) {
+      if (!['routine_id', 'run_id', 'starter_kind', 'scheduled_on'].includes(k)) {
+        out.push(`unknown data key ${k}`);
+      }
+    }
+    if (typeof data.routine_id !== 'string' || !UUID_RE.test(data.routine_id)) out.push('routine_id is not an id');
+    if (typeof data.run_id !== 'string' || !UUID_RE.test(data.run_id)) out.push('run_id is not an id');
+    if (typeof data.starter_kind !== 'string' || !VY_ROUTINE_STARTER_KINDS.includes(data.starter_kind)) {
+      out.push('starter_kind is not a valid routine starter kind');
+    }
+    if (typeof data.scheduled_on !== 'string' || !DATE_RE.test(data.scheduled_on)) out.push('scheduled_on is not a date');
   } else if (body.type === 'meetings.minutes_published') {
     for (const k of Object.keys(data)) if (k !== 'meeting_id' && k !== 'published_at') out.push(`unknown data key ${k}`);
     if (typeof data.meeting_id !== 'string' || !UUID_RE.test(data.meeting_id)) out.push('meeting_id is not an id');
@@ -380,6 +400,16 @@ const OPTIONAL_VALID = [
       triggered_at: '2026-11-12T02:59:58.123Z',
     },
   },
+  {
+    ...base,
+    type: 'vy.routine_due',
+    data: {
+      routine_id: UUID,
+      run_id: UUID2,
+      starter_kind: 'morning_executive_brief',
+      scheduled_on: '2026-12-28',
+    },
+  },
 ];
 // What a body must refuse, each with the thing that must not cross.
 const HOSTILE: Array<[string, unknown]> = [
@@ -413,6 +443,13 @@ const HOSTILE: Array<[string, unknown]> = [
   ['a description inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, description: 'Nguyen Van A comment' } }],
   ['uppercase UUID inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, project_id: UUID.toUpperCase() } }],
   ['invalid trigger_event inside projects.automation_wake', { ...OPTIONAL_VALID[1], data: { ...OPTIONAL_VALID[1]!.data, trigger_event: 'task.free_text' } }],
+  ['a routine name inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { ...OPTIONAL_VALID[2]!.data, name: 'Nguyen Van A morning check' } }],
+  ['an instruction inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { ...OPTIONAL_VALID[2]!.data, instruction: 'gọi lại khách' } }],
+  ['camelCase keys inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { routineId: UUID, runId: UUID2, starterKind: 'custom', scheduledOn: '2026-12-28' } }],
+  ['invalid starter_kind inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { ...OPTIONAL_VALID[2]!.data, starter_kind: 'free_text_kind' } }],
+  ['non-date scheduled_on inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { ...OPTIONAL_VALID[2]!.data, scheduled_on: '2026-12-28T01:00:00Z' } }],
+  ['uppercase routine_id inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { ...OPTIONAL_VALID[2]!.data, routine_id: UUID.toUpperCase() } }],
+  ['missing run_id inside vy.routine_due', { ...OPTIONAL_VALID[2], data: { routine_id: UUID, starter_kind: 'custom', scheduled_on: '2026-12-28' } }],
 ];
 
 describe('what a wake-up body may carry (#3024)', () => {

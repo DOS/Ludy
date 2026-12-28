@@ -63,10 +63,21 @@ export const PIT_RULES: readonly PayrollRule[] = [
   defineRule({
     kind: 'pit_withholding',
     key: 'no_or_short_contract',
+    effectiveFrom: '2013-10-01',
+    status: 'commentary',
+    source: {
+      cite: 'Circular 111/2013/TT-BTC Art. 25(1)(i): legacy rule prior to tax year 2026, 10% PIT withheld on each payment of 2,000,000 VND or more for resident individuals with no labor contract or a contract under 3 months (08/CK-TNCN commitment allowed for qualifying residents with tax code); pending accountant confirmation (#2535)',
+      confidence: 'primary',
+    },
+    value: { percent: '10', paymentThreshold: '2000000', progressiveFromContractMonths: 3 },
+  }),
+  defineRule({
+    kind: 'pit_withholding',
+    key: 'no_or_short_contract',
     effectiveFrom: '2026-01-01',
     status: 'commentary',
     source: {
-      cite: 'Decree 253/2026/ND-CP Art. 50(2): no labor contract or a contract under 3 months, 10% withheld on each payment of 5,000,000 or more (the threshold was 2,000,000 before; some 2026 articles still say so); below it only if the person asks; a commitment form lets a person with income below the taxable level avoid it; a contract of 3 months or more is withheld at the progressive table. Read here on the whole payment (taxable income), insurance not deducted, even when a short contract is insured: unverified',
+      cite: 'Decree 253/2026/ND-CP Art. 50(2): no labor contract or a contract under 3 months, 10% withheld on each payment of 5,000,000 or more (the threshold was 2,000,000 before 2026-01-01; pre-2026-07-01 withholding differences are reconciled in 2026 finalization per Art. 70 commentary; some 2026 articles still cite 2,000,000); below it only if the person asks; a commitment form lets a person with income below the taxable level avoid it; a contract of 3 months or more is withheld at the progressive table. Read here on the whole payment (taxable income), insurance not deducted, even when a short contract is insured: unverified pending accountant (#2535)',
       confidence: 'commentary',
     },
     value: { percent: '10', paymentThreshold: '5000000', progressiveFromContractMonths: 3 },

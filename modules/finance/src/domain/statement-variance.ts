@@ -729,3 +729,12 @@ export function sanitizeDrilldownDescription(description: string | null | undefi
   if (!trimmed || (trimmed.length === 36 && UUID_PATTERN.test(trimmed))) return fallbackLabel;
   return trimmed;
 }
+
+export {
+  detectMissingRecurringSupplierBills,
+  type MissingRecurringBillSeverity,
+  type MissingRecurringSupplierBill,
+  type MissingRecurringSupplierBillsResult,
+  type SupplierBillPeriodSnapshot,
+  type SupplierBillSummary,
+} from './expense-variance.ts';

@@ -245,6 +245,33 @@ export type StartReply =
 export type StopReply = { ok: true; uploaded: boolean; meetingId: string; message?: string } | { ok: false; reason: 'idle' | 'error' };
 export type PauseReply = { ok: true; paused: boolean; elapsedMs: number; resumedAt?: number } | { ok: false; reason: 'idle' | 'error' };
 export type LiveNoteSyncState = 'idle' | 'saved' | 'queued' | 'error';
+export const PENDING_UPLOAD_STATUS_SESSION_KEY = 'ludy-extension-pending-upload-status';
+export type PendingUploadItemPhase = 'queued' | 'uploading' | 'retrying' | 'failed' | 'auth_error';
+export interface PendingUploadItemStatus {
+  id: string;
+  meetingId: string;
+  phase: PendingUploadItemPhase;
+  attempts: number;
+  nextRetryAt?: number;
+  message?: string;
+}
+export interface PendingUploadQueueSnapshot {
+  orgId: string | null;
+  address: string | null;
+  tokenId: string | null;
+  activeId: string | null;
+  items: Record<string, PendingUploadItemStatus>;
+}
+export interface PendingUploadStatusReply {
+  ok: true;
+  handled: true;
+  snapshot: PendingUploadQueueSnapshot;
+}
+export interface PendingUploadActionReply {
+  ok: boolean;
+  handled: true;
+  snapshot: PendingUploadQueueSnapshot;
+}
 export type LiveNoteEnqueueReply =
   | {
       ok: true;
@@ -426,6 +453,63 @@ export function parseStartRequest(raw: unknown): StartRequest | null {
     ...(validProjectId ? { projectId: validProjectId } : {}),
     ...(validPartyId ? { partyId: validPartyId } : {}),
   };
+}
+
+const PENDING_UPLOAD_PHASES: ReadonlySet<string> = new Set<PendingUploadItemPhase>([
+  'queued',
+  'uploading',
+  'retrying',
+  'failed',
+  'auth_error',
+]);
+const PENDING_UPLOAD_SNAPSHOT_MAX_ITEMS = 64;
+const UNSAFE_SNAPSHOT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function readPendingUploadQueueSnapshot(raw: unknown): PendingUploadQueueSnapshot | null {
+  if (!isObject(raw)) return null;
+  const rawOrgId = readOwn(raw, 'orgId');
+  const rawAddress = readOwn(raw, 'address');
+  const rawTokenId = readOwn(raw, 'tokenId');
+  const rawActiveId = readOwn(raw, 'activeId');
+  const rawItems = readOwn(raw, 'items');
+  const orgId = rawOrgId === null || rawOrgId === undefined ? null : (cleanNonEmptyString(rawOrgId) ?? null);
+  const address = rawAddress === null || rawAddress === undefined ? null : (readOriginAddress(rawAddress) ?? null);
+  const tokenId = rawTokenId === null || rawTokenId === undefined ? null : (cleanNonEmptyString(rawTokenId) ?? null);
+  const activeId = rawActiveId === null || rawActiveId === undefined ? null : (cleanNonEmptyString(rawActiveId) ?? null);
+  const items: Record<string, PendingUploadItemStatus> = Object.create(null) as Record<string, PendingUploadItemStatus>;
+  if (isObject(rawItems)) {
+    let count = 0;
+    for (const [key, val] of Object.entries(rawItems)) {
+      if (count >= PENDING_UPLOAD_SNAPSHOT_MAX_ITEMS) break;
+      if (UNSAFE_SNAPSHOT_KEYS.has(key) || !isObject(val)) continue;
+      const id = cleanNonEmptyString(readOwn(val, 'id'));
+      const meetingId = cleanNonEmptyString(readOwn(val, 'meetingId'));
+      const phase = readOwn(val, 'phase');
+      const attempts = readOwn(val, 'attempts');
+      const nextRetryAt = readOwn(val, 'nextRetryAt');
+      const message = readOwn(val, 'message');
+      if (
+        !id ||
+        id !== key ||
+        !meetingId ||
+        typeof phase !== 'string' ||
+        !PENDING_UPLOAD_PHASES.has(phase) ||
+        !isFiniteNonNegative(attempts)
+      ) {
+        continue;
+      }
+      items[id] = {
+        id,
+        meetingId,
+        phase: phase as PendingUploadItemPhase,
+        attempts: Math.floor(attempts),
+        ...(isFiniteNonNegative(nextRetryAt) ? { nextRetryAt: normalizeZero(nextRetryAt) } : {}),
+        ...(typeof message === 'string' && message.trim() !== '' ? { message: sanitizeTitle(message) } : {}),
+      };
+      count += 1;
+    }
+  }
+  return { orgId, address, tokenId, activeId, items };
 }
 
 export function readPendingScope(raw: unknown): RecordingScope | null {

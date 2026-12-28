@@ -2,6 +2,7 @@
 export * from './manifest.ts';
 export * from './busy.ts';
 export * from './meetings.ts';
+export { hubCommands } from './hub.ts';
 export * from './retention.ts';
 export * from './live-header.ts';
 export * from './live-notes.ts';

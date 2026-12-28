@@ -26,6 +26,11 @@ import {
   type CampaignQrCopyAiDraftInput,
 } from './social-campaign-qr-copy.ts';
 import {
+  draftAdsAutopilotCampaignWithUy,
+  type AdsAutopilotDraftAgentInput,
+  type AdsAutopilotDraftCheckResult,
+} from './ads-campaign-draft.ts';
+import {
   analyzeAdsConversionHealthWithUy,
   type AdsConversionHealthAdvisorInput,
   type AdsConversionHealthCheckResult,
@@ -644,6 +649,15 @@ export class SocialWriter {
       { config: this.aiConfig, ...(onUsage ? { sink: onUsage } : {}) },
       input,
     );
+  }
+
+  // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine,
+  // metered under ads.autopilot_draft, ADR-0018 fenced, strictly verified, zero DB writes.
+  draftAdsAutopilotCampaign(
+    input: AdsAutopilotDraftAgentInput,
+    onUsage?: AiUsageSink,
+  ): Promise<AdsAutopilotDraftCheckResult> {
+    return draftAdsAutopilotCampaignWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

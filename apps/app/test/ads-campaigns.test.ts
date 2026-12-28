@@ -151,6 +151,9 @@ describe('formProblems', () => {
     expect(formProblems({ ...form, ageMin: '17' }).age).toBe('ageFormat');
     expect(formProblems({ ...form, ageMax: '66' }).age).toBe('ageFormat');
     expect(formProblems({ ...form, linkUrl: 'http://example.com' }).linkUrl).toBe('linkFormat');
+    expect(formProblems({ ...form, linkUrl: 'javascript:alert(1)' }).linkUrl).toBe('linkFormat');
+    expect(formProblems({ ...form, linkUrl: 'https://127.0.0.1/admin' }).linkUrl).toBe('linkFormat');
+    expect(formProblems({ ...form, linkUrl: 'https://localhost/admin' }).linkUrl).toBe('linkFormat');
     expect(formProblems({ ...form, linkUrl: 'not a link' }).linkUrl).toBe('linkFormat');
     expect(formProblems({ ...form, interests: Array.from({ length: 21 }, (_, i) => `s${i}`).join(',') }).interests).toBe('interestsFormat');
     expect(formProblems({ ...form, variants: [{ headline: 'Chỉ có tiêu đề', primaryText: '', callToAction: 'learn_more' }] }).variants).toBe('variantIncomplete');
@@ -509,6 +512,9 @@ describe('multi-platform campaign builder helpers and copy (W6d, #9085)', () => 
       { code: 'budget_too_high', severity: 'error', field: 'dailyBudget', params: { currency: 'USD', max: '9223372036854.77' } },
       { code: 'missing_field', severity: 'error', field: 'objective', params: {} },
       { code: 'missing_field', severity: 'error', field: 'mediaFileId', params: {} },
+      { code: 'policy_prohibited_claim', severity: 'warning', field: 'variants', params: { variant: 1 } },
+      { code: 'policy_excessive_caps', severity: 'warning', field: 'variants', params: { variant: 1 } },
+      { code: 'vnd_budget_below_floor', severity: 'warning', field: 'dailyBudget', params: { floor: '25000', currency: 'VND' } },
     ];
     for (const locale of ['en', 'vi'] as const) {
       const t = translatorFor(locale);

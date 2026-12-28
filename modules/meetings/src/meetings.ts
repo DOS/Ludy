@@ -100,6 +100,7 @@ import { nextMeetingCommands, nextMeetingQueries } from './next-meeting.ts';
 import { followupCommands, followupQueries } from './followup.ts';
 import { followupReplyCommands, followupReplyQueries } from './followup-replies.ts';
 import { quoteCheckCommands, quoteCheckQueries } from './quote-check.ts';
+import { hubCommands } from './hub.ts';
 import {
   dayText,
   meetingMediaDiscard,
@@ -1482,6 +1483,7 @@ export const meetingsCommands = [
   ...importCommands,
   ...sampleCommands,
   ...transcriptExtractCommands,
+  ...hubCommands,
 ];
 
 export const meetingsQueries = [

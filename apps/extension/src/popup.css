@@ -1730,6 +1730,16 @@ button.rec-bookmark-btn:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
+.pending-auto-status {
+  margin: 0;
+  color: var(--primary);
+  font-weight: 500;
+}
+
+.pending-auto-status.is-error {
+  color: var(--danger);
+}
+
 .pending-confirm {
   background: var(--danger-soft);
   border: 1px solid var(--danger);

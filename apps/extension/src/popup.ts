@@ -85,15 +85,19 @@ import {
 } from './meeting-prefill.ts';
 import {
   LOST_KEY,
+  PENDING_UPLOAD_STATUS_SESSION_KEY,
   pendingScopeKey,
   readLost,
   readPendingScope,
+  readPendingUploadQueueSnapshot,
   RECORDING_KEY,
   recordingElapsedMs,
   tabAddress,
   type LiveNoteEnqueueReply,
   type LostState,
   type PauseReply,
+  type PendingUploadItemStatus,
+  type PendingUploadQueueSnapshot,
   type RecordingScope,
   type RecordingState,
   type StartReply,
@@ -550,12 +554,63 @@ function resetMeetingDraftIsolation(): void {
 const activeTab = createActiveTabTracker();
 const concurrency = createPopupConcurrency();
 
+let pendingAutoStatus: PendingUploadQueueSnapshot | null = null;
+let pendingAutoStatusKey = '';
+let pendingTriggeredKey: string | null = null;
+let pendingUploadHandledByBackground = false;
+
+function serializePendingSnapshotKey(snapshot: PendingUploadQueueSnapshot | null): string {
+  if (!snapshot) return '';
+  const entries = Object.values(snapshot.items)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((item) => `${item.id}:${item.phase}:${item.attempts}:${item.nextRetryAt ?? ''}`);
+  return `${snapshot.orgId ?? ''}\0${snapshot.address ?? ''}\0${snapshot.tokenId ?? ''}\0${snapshot.activeId ?? ''}\0${entries.join('|')}`;
+}
+
+function applyPendingAutoSnapshot(raw: unknown): boolean {
+  const parsed = readPendingUploadQueueSnapshot(raw);
+  const nextKey = serializePendingSnapshotKey(parsed);
+  if (nextKey === pendingAutoStatusKey) return false;
+  pendingAutoStatus = parsed;
+  pendingAutoStatusKey = nextKey;
+  return true;
+}
+
+function isHandledPendingUploadReply(raw: unknown): raw is { ok: boolean; handled: true; snapshot: PendingUploadQueueSnapshot } {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    Object.hasOwn(raw, 'handled') &&
+    (raw as { handled?: unknown }).handled === true &&
+    Object.hasOwn(raw, 'snapshot')
+  );
+}
+
+function matchingPendingAutoStatus(
+  id: string,
+  state: State,
+  me: Me,
+): PendingUploadItemStatus | null {
+  if (!pendingAutoStatus) return null;
+  if (
+    pendingAutoStatus.orgId !== me.orgId ||
+    pendingAutoStatus.address !== state.apiAddress ||
+    pendingAutoStatus.tokenId !== me.tokenId
+  ) {
+    return null;
+  }
+  return Object.hasOwn(pendingAutoStatus.items, id) ? pendingAutoStatus.items[id]! : null;
+}
+
 function resetDiscardState(): void {
   confirmDiscardId = null;
   inFlightDiscardIds.clear();
   discardOpSeq += 1;
   retryBusyId = null;
   retryOpSeq += 1;
+  pendingAutoStatus = null;
+  pendingAutoStatusKey = '';
+  pendingTriggeredKey = null;
 }
 
 function clearTicker(): void {
@@ -4690,6 +4745,17 @@ async function confirmDiscardRecording(
     if (opSeq !== discardOpSeq) return;
     const afterRenderScope = await readActiveAccountScope();
     if (opSeq !== discardOpSeq || !sameActiveAccountScope(expectedScope, afterRenderScope)) return;
+    // Cancel any active or scheduled background auto-upload for this recording before deleting local chunks.
+    if (pendingUploadHandledByBackground) {
+      const cancelReply = await chrome.runtime
+        .sendMessage({ type: 'pending-upload:cancel', id: meta.id })
+        .catch(() => null);
+      if (isHandledPendingUploadReply(cancelReply)) {
+        applyPendingAutoSnapshot(cancelReply.snapshot);
+      }
+      const postCancelScope = await readActiveAccountScope();
+      if (opSeq !== discardOpSeq || !sameActiveAccountScope(expectedScope, postCancelScope)) return;
+    }
     await reportEnded(client, meta);
     await store.remove(meta.id);
     await area.remove(pendingScopeKey(meta.meetingId)).catch(() => undefined);
@@ -4838,6 +4904,28 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
     return aStarted - bStarted;
   });
   if (idle.length === 0) return [];
+  // Hydrate latest background auto-upload status and trigger automatic drain once per open/scope.
+  if (pendingAutoStatus === null && typeof chrome.storage?.session?.get === 'function') {
+    const sessionBag = await chrome.storage.session.get(PENDING_UPLOAD_STATUS_SESSION_KEY).catch(() => null);
+    if (sessionBag && typeof sessionBag === 'object' && Object.hasOwn(sessionBag, PENDING_UPLOAD_STATUS_SESSION_KEY)) {
+      const rawSessionStatus = (sessionBag as Record<string, unknown>)[PENDING_UPLOAD_STATUS_SESSION_KEY];
+      if (rawSessionStatus !== undefined) {
+        pendingUploadHandledByBackground = true;
+        applyPendingAutoSnapshot(rawSessionStatus);
+      }
+    }
+  }
+  const triggerKey = `${state.apiAddress}\0${me.orgId}\0${me.tokenId}\0${idle.map((m) => m.id).join(',')}`;
+  if (pendingTriggeredKey !== triggerKey) {
+    pendingTriggeredKey = triggerKey;
+    const triggerReply = await chrome.runtime
+      .sendMessage({ type: 'pending-upload:trigger', reason: 'popup_open' })
+      .catch(() => null);
+    if (isHandledPendingUploadReply(triggerReply)) {
+      pendingUploadHandledByBackground = true;
+      applyPendingAutoSnapshot(triggerReply.snapshot);
+    }
+  }
   return [
     h(
       'div',
@@ -4845,8 +4933,58 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
       h('h2', {}, T.pending),
       ...idle.map((meta) => {
         const safeMetaTitle = sanitizeDisplayTitle(meta.title) || T.agendaUntitled;
+        const autoStatus = matchingPendingAutoStatus(meta.id, state, me);
+        const isAutoActive =
+          autoStatus !== null &&
+          (autoStatus.phase === 'queued' || autoStatus.phase === 'uploading' || autoStatus.phase === 'retrying');
+        const isAutoUploading = autoStatus?.phase === 'uploading';
+        const isAutoStopped =
+          autoStatus !== null && (autoStatus.phase === 'failed' || autoStatus.phase === 'auth_error');
         const isConfirming = confirmDiscardId === meta.id;
         const isBusy = inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id);
+        const autoStatusNode =
+          autoStatus === null
+            ? null
+            : autoStatus.phase === 'retrying'
+              ? h(
+                  'p',
+                  { class: 'note pending-auto-status', id: `pending-status-${meta.id}`, role: 'status', 'aria-live': 'polite' },
+                  T.pendingAutoRetrying,
+                )
+              : autoStatus.phase === 'uploading' || autoStatus.phase === 'queued'
+                ? h(
+                    'p',
+                    { class: 'note pending-auto-status', id: `pending-status-${meta.id}`, role: 'status', 'aria-live': 'polite' },
+                    T.pendingAutoUploading,
+                  )
+                : autoStatus.phase === 'auth_error'
+                  ? h(
+                      'p',
+                      { class: 'note pending-auto-status is-error', id: `pending-status-${meta.id}`, role: 'status', 'aria-live': 'polite' },
+                      T.pendingAutoAuthError,
+                    )
+                  : h(
+                      'p',
+                      { class: 'note pending-auto-status is-error', id: `pending-status-${meta.id}`, role: 'status', 'aria-live': 'polite' },
+                      T.pendingAutoFailed,
+                    );
+        const handleManualRetryClick = () => {
+          if (pendingUploadHandledByBackground || isAutoStopped) {
+            void chrome.runtime
+              .sendMessage({ type: 'pending-upload:retry-one', id: meta.id })
+              .then((reply) => {
+                if (isHandledPendingUploadReply(reply)) {
+                  pendingUploadHandledByBackground = true;
+                  applyPendingAutoSnapshot(reply.snapshot);
+                  return render();
+                }
+                return retryPendingRecording(state, me, client, meta);
+              })
+              .catch(() => retryPendingRecording(state, me, client, meta));
+            return;
+          }
+          void retryPendingRecording(state, me, client, meta);
+        };
         const actions = isConfirming
           ? h(
               'div',
@@ -4889,18 +5027,22 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
           : h(
               'div',
               { class: 'row' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  class: 'btn-secondary btn-sm',
-                  id: `pending-retry-${meta.id}`,
-                  'aria-label': `${T.retry}: ${safeMetaTitle}`,
-                  disabled: isBusy || retryBusyId !== null,
-                  onclick: () => void retryPendingRecording(state, me, client, meta),
-                },
-                T.retry,
-              ),
+              ...(!isAutoActive
+                ? [
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        class: 'btn-secondary btn-sm',
+                        id: `pending-retry-${meta.id}`,
+                        'aria-label': `${T.retry}: ${safeMetaTitle}`,
+                        disabled: isBusy || retryBusyId !== null,
+                        onclick: handleManualRetryClick,
+                      },
+                      T.retry,
+                    ),
+                  ]
+                : []),
               h(
                 'button',
                 {
@@ -4908,10 +5050,17 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
                   class: 'btn-outline btn-sm',
                   id: `pending-discard-${meta.id}`,
                   'aria-label': `${T.discard}: ${safeMetaTitle}`,
-                  disabled: isBusy,
-                  'aria-busy': isBusy ? 'true' : undefined,
+                  disabled: isBusy || isAutoUploading,
+                  'aria-busy': isBusy || isAutoUploading ? 'true' : undefined,
                   onclick: () => {
-                    if (inFlightDiscardIds.has(meta.id) || retryBusyId === meta.id || inFlightRetryIds.has(meta.id)) return;
+                    if (
+                      inFlightDiscardIds.has(meta.id) ||
+                      retryBusyId === meta.id ||
+                      inFlightRetryIds.has(meta.id) ||
+                      isAutoUploading
+                    ) {
+                      return;
+                    }
                     confirmDiscardId = meta.id;
                     void render().then(() => document.getElementById(`pending-confirm-cancel-${meta.id}`)?.focus());
                   },
@@ -4923,11 +5072,45 @@ async function pendingView(state: State, me: Me, token: string): Promise<Node[]>
           'div',
           { class: 'pending-row' },
           h('span', {}, `${safeMetaTitle} (${formatSafeClock(meta.elapsedMs)})`),
+          autoStatusNode,
           actions,
         );
       }),
     ),
   ];
+}
+
+if (typeof chrome.storage?.onChanged?.addListener === 'function') {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (document.getElementById('root') !== root) return;
+    if (areaName !== 'session' || typeof changes !== 'object' || changes === null) return;
+    if (!Object.hasOwn(changes, PENDING_UPLOAD_STATUS_SESSION_KEY)) return;
+    pendingUploadHandledByBackground = true;
+    const nextVal = changes[PENDING_UPLOAD_STATUS_SESSION_KEY]?.newValue;
+    if (applyPendingAutoSnapshot(nextVal)) {
+      void render().catch(() => undefined);
+    }
+  });
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    if (document.getElementById('root') !== root) return;
+    pendingTriggeredKey = null;
+    void chrome.runtime
+      .sendMessage({ type: 'pending-upload:trigger', reason: 'online' })
+      .then((reply) => {
+        if (document.getElementById('root') !== root) return undefined;
+        if (isHandledPendingUploadReply(reply)) {
+          pendingUploadHandledByBackground = true;
+          if (applyPendingAutoSnapshot(reply.snapshot)) {
+            return render();
+          }
+        }
+        return undefined;
+      })
+      .catch(() => undefined);
+  });
 }
 
 void render().catch(() => undefined);

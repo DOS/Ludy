@@ -9,8 +9,8 @@
 // One Google client: a token is refreshed by the calendar adapter's own refresh (`GoogleCalendarAdapter.refresh`, the same OAuth client and sealed-secret shape), passed in as `refresher`. This file only
 // calls `meet.googleapis.com`, through an allowlisted fetch (ADR-0025); an error message carries a short code and the HTTP status, never a token or a response body.
 import { revokeGoogleGrantBestEffort } from './google-oauth.ts';
-import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf, normalizeMeetingPlatformCall } from './meeting-platform.ts';
-import type { MeetingPlatformAccount, MeetingPlatformAdapter, MeetingPlatformAuthorizeInput, MeetingPlatformCall, MeetingPlatformCredential, MeetingPlatformDownload, MeetingPlatformFormat, MeetingPlatformListed, MeetingPlatformOAuth, MeetingPlatformTranscript, MeetingPlatformTranscriptEntry } from './meeting-platform.ts';
+import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf, normalizeMeetingPlatformCall, safeProviderJoinUrl } from './meeting-platform.ts';
+import type { MeetingPlatformAccount, MeetingPlatformAdapter, MeetingPlatformAuthorizeInput, MeetingPlatformCall, MeetingPlatformCreateInput, MeetingPlatformCreated, MeetingPlatformCreator, MeetingPlatformCredential, MeetingPlatformDownload, MeetingPlatformFormat, MeetingPlatformListed, MeetingPlatformOAuth, MeetingPlatformTranscript, MeetingPlatformTranscriptEntry, MeetingPlatformUpdateInput } from './meeting-platform.ts';
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 
 export const GOOGLE_MEET_HOSTS = ['meet.googleapis.com'] as const;
@@ -18,6 +18,8 @@ export const GOOGLE_MEET_HOSTS = ['meet.googleapis.com'] as const;
 export const GOOGLE_MEET_OAUTH_HOSTS = ['oauth2.googleapis.com', 'www.googleapis.com'] as const;
 // The narrowest scope that reads conference records and transcript entries (sensitive, not restricted).
 export const GOOGLE_MEET_SPACE_READ_SCOPE = 'https://www.googleapis.com/auth/meetings.space.readonly';
+// Opt-in scope for creating Google Meet spaces directly via POST /v2/spaces (Meetings Hub #13369).
+export const GOOGLE_MEET_SPACE_CREATE_SCOPE = 'https://www.googleapis.com/auth/meetings.space.created';
 // What the connect dialog asks for: who the account is (`openid`, `email`) and the Meet transcript read. No Drive scope, no calendar scope: the recording file is not read (C-OA1, #3177).
 export const GOOGLE_MEET_AUTH_SCOPES = ['openid', 'email', GOOGLE_MEET_SPACE_READ_SCOPE] as const;
 
@@ -69,9 +71,12 @@ export interface GoogleMeetOptions {
   // The client of the connect dialog and the code exchange. Without it the adapter only reads conferences (a test of the reads); the registry always gives it.
   app?: GoogleMeetAppConfig | undefined;
   now?: (() => Date) | undefined;
+  timeoutMs?: number | undefined;
   // The Picker route (#3174, ADR-0025 amendment): offer the recording of a conference that has no transcript, and read a picked recording from Drive. Off unless the registry turns it on, so the listing and the
   // download of an adapter made without it are exactly the transcript-only ones.
   recordings?: boolean | undefined;
+  // Opt-in flag to include meetings.space.created scope in default authorizeUrl (#13369).
+  createMeeting?: boolean | undefined;
 }
 
 type Json = Record<string, unknown>;
@@ -92,7 +97,7 @@ function failure(status: number): MeetingPlatformError {
   return new MeetingPlatformError('platform_refused', `Google answered ${status}`);
 }
 
-export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatformOAuth {
+export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatformOAuth, MeetingPlatformCreator {
   readonly provider = 'google_meet' as const;
   readonly oauthProvider = 'google_recordings' as const;
   // Google's authorization code flow takes PKCE with the client secret; the verifier is kept in the attempt like a calendar's.
@@ -103,15 +108,19 @@ export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatfor
   private readonly refresher: GoogleTokenRefresher;
   private readonly app: GoogleMeetAppConfig | undefined;
   private readonly now: () => Date;
+  private readonly timeoutMs: number;
   private readonly recordings: boolean;
+  private readonly createMeeting: boolean;
 
   constructor(options: GoogleMeetOptions) {
-    this.fetch = allowlistedFetch(GOOGLE_MEET_HOSTS, options.fetch);
-    this.oauthFetch = allowlistedFetch(GOOGLE_MEET_OAUTH_HOSTS, options.fetch);
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.fetch = allowlistedFetch(GOOGLE_MEET_HOSTS, options.fetch, this.timeoutMs);
+    this.oauthFetch = allowlistedFetch(GOOGLE_MEET_OAUTH_HOSTS, options.fetch, this.timeoutMs);
     this.refresher = options.refresher;
     this.app = options.app;
     this.now = options.now ?? (() => new Date());
     this.recordings = options.recordings === true;
+    this.createMeeting = options.createMeeting === true;
   }
 
   private requireApp(): GoogleMeetAppConfig {
@@ -127,7 +136,11 @@ export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatfor
     url.searchParams.set('client_id', app.clientId);
     url.searchParams.set('redirect_uri', input.redirectUri);
     url.searchParams.set('response_type', 'code');
-    url.searchParams.set('scope', (this.recordings ? GOOGLE_MEET_PICKER_AUTH_SCOPES : GOOGLE_MEET_AUTH_SCOPES).join(' '));
+    const baseScopes: string[] = this.recordings ? [...GOOGLE_MEET_PICKER_AUTH_SCOPES] : [...GOOGLE_MEET_AUTH_SCOPES];
+    if ((input.createMeeting ?? this.createMeeting) && !baseScopes.includes(GOOGLE_MEET_SPACE_CREATE_SCOPE)) {
+      baseScopes.push(GOOGLE_MEET_SPACE_CREATE_SCOPE);
+    }
+    url.searchParams.set('scope', baseScopes.join(' '));
     url.searchParams.set('state', input.state);
     url.searchParams.set('access_type', 'offline');
     url.searchParams.set('prompt', 'consent');
@@ -409,6 +422,87 @@ export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatfor
     // Whatever stopped the loop (the cap, or the page budget when many lines were blank), a page token left over means Google has more lines than were read.
     if (token) truncated = true;
     return { source: 'google_meet', language, truncated, entries };
+  }
+
+  private async post(path: string, body: unknown, credential: MeetingPlatformCredential, signal?: AbortSignal): Promise<Json> {
+    const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+    let response: Response;
+    try {
+      response = await this.fetch(`${API}/${path}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${credential.accessToken}`,
+          accept: 'application/json',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: bounded,
+      });
+    } catch {
+      throw new MeetingPlatformError('platform_unavailable', 'Google did not answer');
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw failure(response.status);
+    }
+    if (response.status === 204) return {};
+    const parsed = object(await response.json().catch(() => null));
+    if (!parsed) throw new MeetingPlatformError('platform_unavailable', 'Google answered with something unreadable');
+    return parsed;
+  }
+
+  private parseSpace(space: Json): MeetingPlatformCreated {
+    const name = text(space.name);
+    if (name === null || !SPACE_NAME.test(name)) {
+      throw new MeetingPlatformError('platform_unavailable', 'Google returned an invalid Meet space name');
+    }
+    const joinUrl = safeProviderJoinUrl('google_meet', space.meetingUri);
+    if (joinUrl === null) {
+      throw new MeetingPlatformError('platform_refused', 'Google returned an invalid Meet join URL');
+    }
+    const code = text(space.meetingCode);
+    const call = (code ? normalizeMeetingPlatformCall({ platform: 'google_meet', id: code }) : null) ?? meetingPlatformCallOf(joinUrl);
+    return {
+      provider: 'google_meet',
+      externalMeetingId: name,
+      joinUrl,
+      passcode: null,
+      call,
+    };
+  }
+
+  // Creates a Google Meet space via Meet REST API v2 (requires scope meetings.space.created).
+  async createInstantMeeting(credential: MeetingPlatformCredential, _input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    const space = await this.post('spaces', {}, credential, signal);
+    return this.parseSpace(space);
+  }
+
+  // Creates a dedicated Google Meet space for a scheduled meeting (calendar write-back also creates Meet links via conferenceData).
+  async scheduleMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    return this.createInstantMeeting(credential, input, signal);
+  }
+
+  // Reads the existing Meet space to confirm it is still valid and return its verified join URL.
+  async updateMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    if (!SPACE_NAME.test(input.externalMeetingId)) {
+      throw new MeetingPlatformError('recording_gone', 'invalid Google Meet space id');
+    }
+    const space = await this.must(input.externalMeetingId, {}, credential, signal);
+    return this.parseSpace(space);
+  }
+
+  // Ends any active conference in the Meet space; HTTP 404 is treated idempotently as already ended.
+  async cancelMeeting(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }> {
+    if (!SPACE_NAME.test(externalMeetingId)) {
+      throw new MeetingPlatformError('recording_gone', 'invalid Google Meet space id');
+    }
+    try {
+      await this.post(`${externalMeetingId}:endActiveConference`, {}, credential, signal);
+    } catch (error) {
+      if (error instanceof MeetingPlatformError && error.code === 'recording_gone') return { cancelled: true };
+      throw error;
+    }
+    return { cancelled: true };
   }
 
   // Google renews through the calendar adapter's refresh (one OAuth client). A grant Google will not renew expires the connection; a failure to reach Google is retried later by the job.

@@ -315,6 +315,10 @@ const PENDING_TABLES = new Set<string>([
   'ludy_kernel.automation_flow_step_run',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): recurring Vy routine definitions, execution runs, and run-proposal links. Land before their migration.
+  'ludy_kernel.vy_routine',
+  'ludy_kernel.vy_routine_run',
+  'ludy_kernel.vy_routine_run_proposal',
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
@@ -575,6 +579,9 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
   ['ludy_kernel.saved_view', () => 'false'], // Per member.
   ['ludy_kernel.today_mail', () => 'false'], // Per member.
+  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_scope to system, user (owner/admin/owner_user_id), or org-wide mcp_engage_write; member_vy agent context reads none.
+  ['ludy_kernel.vy_routine_run', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_run_parent_visibility; member_vy agent context reads none.
+  ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Step 0 #13385): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
   ['ludy_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
   ['ludy_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
@@ -1044,6 +1051,8 @@ const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([
 const NULLABLE_ENTITY_UNSCOPED = new Map<string, string>([
   // The entity an assignment is limited to; role_assignment_scope lets every member read the org-wide ones.
   ['ludy_kernel.role_assignment', 'the scope of an assignment'],
+  // Vy Routines (#13366, Step 0 #13385): vy_routine_scope enforces le_scope fail-closed together with owner/admin/owner_user_id visibility so branch-scoped non-owner members never read or insert another user's org-level routines; dedicated le_scope and ON DELETE RESTRICT invariants live in vy-routines.db.test.ts.
+  ['ludy_kernel.vy_routine', 'vy_routine_scope combines fail-closed le_scope with owner/admin/owner_user_id visibility'],
 ]);
 const RLS_DENIED = /new row violates row-level security policy/;
 // The RESTRICTIVE legal-entity policy (20261030001000, 20261102140000), as pg_get_expr prints it for column c.
@@ -1564,6 +1573,41 @@ const externalMcpServerRow = (o: { id: string; owner: string }) => ({
   status: 'pending',
   created_by: o.owner,
   updated_by: o.owner,
+});
+const vyRoutineRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  owner_user_id: o.owner,
+  name: 'RLS matrix routine',
+  description: '',
+  instruction: 'RLS matrix routine instruction',
+  schedule_kind: 'daily',
+  schedule_cron: '0 8 * * 1-5',
+  timezone: 'Asia/Ho_Chi_Minh',
+  coworker_plan: '[]',
+  unhired_policy: 'deterministic_fallback',
+  max_proposals_per_run: 15,
+  status: 'active',
+  created_by: o.owner,
+});
+const vyRoutineRunRow = (o: { id: string; owner: string }, routineId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  routine_id: routineId,
+  owner_user_id: o.owner,
+  trigger_kind: 'manual_test',
+  triggered_by_user_id: o.owner,
+  scheduled_for: '2026-12-28T01:00:00Z',
+  execution_mode: 'open_core_deterministic',
+  execution_owner: 'worker',
+  source_scope: 'org',
+  private_read: 'false',
+  status: 'completed',
+  attempt_count: 1,
+  tainted: 'false',
+  deterministic_counts: '{}',
+  ai_tokens_used: 0,
+  ai_cost_microusd: 0,
 });
 const webChatWidgetRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
@@ -10920,6 +10964,48 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): recurring Vy routine definitions with fail-closed owner/admin/owner_user_id + le_scope restrictive RLS. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.vy_routine': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({ row: vyRoutineRow(o) }),
+  },
+  // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): scheduled and manual execution runs of a Vy routine with parent-visibility and private_read restrictive RLS. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.vy_routine_run': {
+    update: { set: 'status = status', blindSet: "status = 'completed'" },
+    make: (o) => {
+      const routine = vyRoutineRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.vy_routine', values: routine }],
+        row: vyRoutineRunRow(o, routine.id),
+      };
+    },
+  },
+  // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): link rows grouping R2/R3 proposals created by a Vy routine run with dual-parent restrictive RLS. Lands in PENDING_TABLES before its migration.
+  'ludy_kernel.vy_routine_run_proposal': {
+    update: { set: 'coworker_key = coworker_key', blindSet: "coworker_key = 'gm'" },
+    make: (o) => {
+      const routine = vyRoutineRow(o);
+      const run = vyRoutineRunRow(o, routine.id);
+      const proposalId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.vy_routine', values: routine },
+          { table: 'ludy_kernel.vy_routine_run', values: run },
+          {
+            table: 'ludy_kernel.proposal',
+            values: { org_id: o.id, id: proposalId, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          routine_run_id: run.id,
+          proposal_id: proposalId,
+          coworker_key: 'gm',
+        },
+      };
+    },
+  },
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.web_chat_session': {
     make: (o) => {
@@ -15856,12 +15942,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     expect(entityTables, 'tables scoped by legal entity').toContain('ludy_finance.journal_entry');
     expect(entityTables).toContain('ludy_kernel.legal_entity');
     expect(entityTables).not.toContain('ludy_kernel.role_assignment');
-    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one.
+    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one (except pending tables not yet created in relations).
+    const existingTables = new Set(relations.map((r) => r.name));
     const nullable = relations.filter((r) => r.nullableEntity).map((r) => r.name).sort();
     const scopedLists = [...NULLABLE_ENTITY_SCOPED.keys()].filter((t) => !NULLABLE_ENTITY_SCOPE_PENDING.has(t) || nullable.includes(t));
+    const unscopedLists = [...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => !PENDING_TABLES.has(t) || existingTables.has(t));
     expect(nullable, 'tables with a nullable legal_entity_id: list each in NULLABLE_ENTITY_SCOPED or NULLABLE_ENTITY_UNSCOPED').toEqual(
-      [...scopedLists, ...NULLABLE_ENTITY_UNSCOPED.keys()].sort(),
+      [...scopedLists, ...unscopedLists].sort(),
     );
+    expect([...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => NULLABLE_ENTITY_SCOPED.has(t)), 'NULLABLE_ENTITY_UNSCOPED must not overlap NULLABLE_ENTITY_SCOPED').toEqual([]);
     expect([...NULLABLE_ENTITY_SCOPE_PENDING].filter((t) => !NULLABLE_ENTITY_SCOPED.has(t)), 'NULLABLE_ENTITY_SCOPE_PENDING lists only NULLABLE_ENTITY_SCOPED tables').toEqual([]);
     for (const list of [[...NULLABLE_ENTITY_SCOPED.keys()], [...NULLABLE_ENTITY_UNSCOPED.keys()], [...NULLABLE_ENTITY_SCOPE_PENDING]]) {
       expect(list, 'NULLABLE_ENTITY_SCOPED and NULLABLE_ENTITY_UNSCOPED are kept sorted').toEqual([...list].sort());

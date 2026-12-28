@@ -28,6 +28,16 @@ declare namespace chrome {
       addListener(listener: (message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void;
       removeListener(listener: (message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean | void): void;
     };
+    const onStartup:
+      | {
+          addListener(listener: () => void): void;
+        }
+      | undefined;
+    const onInstalled:
+      | {
+          addListener(listener: (details: { reason?: string }) => void): void;
+        }
+      | undefined;
     function getContexts(filter: { contextTypes: string[] }): Promise<unknown[]>;
   }
   namespace i18n {

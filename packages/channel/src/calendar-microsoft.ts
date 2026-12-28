@@ -19,6 +19,7 @@
 // Not offered here: revoking a grant (Microsoft has no token revocation endpoint for this; a disconnect removes the connection and the member removes the app's access in their Microsoft
 // account, which the screen says).
 import { normalizeAttendeeEmails } from './calendar-attendees.ts';
+import { safeProviderJoinUrl } from './meeting-platform.ts';
 import { ConnectorError, allowlistedFetch, type ExchangeInput, type Fetch } from './oauth.ts';
 import {
   joinUrlOf,
@@ -510,26 +511,39 @@ export class MicrosoftCalendarAdapter implements CalendarAdapter {
     if (!EVENT_ID.test(event.externalId)) return { failed: 'BAD_EVENT_ID' };
     // Graph reads these times in the zone named, UTC, and wants them with no offset.
     const time = (iso: string) => ({ dateTime: iso.replace(/Z$/, ''), timeZone: 'UTC' });
-    // private and busy: people the member shares their calendar with see a busy block, never the visitor's name. No attendee, no body, no online meeting.
-    const plain = { subject: event.summary, start: time(event.startsAt), end: time(event.endsAt), showAs: 'busy', sensitivity: 'private' };
+    // private and busy: people the member shares their calendar with see a busy block, never the visitor's name. No attendee, no body.
+    // When `event.conference` is requested (Meetings Hub #13369), ask Graph to attach a Teams online meeting and return its verified join URL.
+    const plain = {
+      subject: event.summary,
+      start: time(event.startsAt),
+      end: time(event.endsAt),
+      showAs: 'busy',
+      sensitivity: 'private',
+      ...(event.conference ? { isOnlineMeeting: true, onlineMeetingProvider: 'teamsForBusiness' } : {}),
+    };
+    const meetUrlOf = (answer: Record<string, unknown>): string | null => {
+      const online = answer.onlineMeeting;
+      if (online === null || typeof online !== 'object' || Array.isArray(online)) return null;
+      return safeProviderJoinUrl('microsoft_teams', (online as { joinUrl?: unknown }).joinUrl);
+    };
     try {
       const id = await this.findEvent(s.accessToken, event.externalId);
       if (id !== null) {
         try {
-          await this.send('PATCH', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken, plain);
-          return { ok: true };
+          const answer = await this.send('PATCH', `https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}`, s.accessToken, plain);
+          return event.conference ? { ok: true, meetUrl: meetUrlOf(answer) } : { ok: true };
         } catch (error) {
           // Deleted between the look and the change: gone for good, until its booking changes.
           if (error instanceof MicrosoftCalendarError && error.status === 404) return { gone: true };
           throw error;
         }
       }
-      await this.send('POST', 'https://graph.microsoft.com/v1.0/me/events', s.accessToken, {
+      const answer = await this.send('POST', 'https://graph.microsoft.com/v1.0/me/events', s.accessToken, {
         ...plain,
         transactionId: event.externalId,
         singleValueExtendedProperties: [{ id: EVENT_PROPERTY, value: event.externalId }],
       });
-      return { ok: true };
+      return event.conference ? { ok: true, meetUrl: meetUrlOf(answer) } : { ok: true };
     } catch (error) {
       return this.writeFailure(error);
     }
