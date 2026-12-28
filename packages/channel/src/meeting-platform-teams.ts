@@ -14,11 +14,14 @@
 //   goes only there, and a redirect may go to `sharepoint.com` or its subdomains and nowhere else. Microsoft does not document a redirect for this call; the allowance is the documented OneDrive pattern.
 // - The transcript is read by the adapter itself (`text/vtt` with `<v Speaker>` voice tags): it is MICROSOFT's transcription, never Ludy's, and the result says so.
 // - Tokens live only in the credential the job opens (ADR-0025); an error carries a short code, never a token, Microsoft's response body or its words.
-import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformConsentError, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf } from './meeting-platform.ts';
+import { MEETING_PLATFORM_LIST_MAX, MeetingPlatformConsentError, MeetingPlatformError, cutAtUnits, dropVariationSelectors, meetingPlatformCallOf, safeProviderJoinUrl } from './meeting-platform.ts';
 import type {
   MeetingPlatformAccount,
   MeetingPlatformAdapter,
   MeetingPlatformAuthorizeInput,
+  MeetingPlatformCreateInput,
+  MeetingPlatformCreated,
+  MeetingPlatformCreator,
   MeetingPlatformCredential,
   MeetingPlatformDownload,
   MeetingPlatformFormat,
@@ -26,6 +29,7 @@ import type {
   MeetingPlatformOAuth,
   MeetingPlatformTranscript,
   MeetingPlatformTranscriptEntry,
+  MeetingPlatformUpdateInput,
 } from './meeting-platform.ts';
 import { allowlistedFetch, type Fetch } from './oauth.ts';
 
@@ -35,10 +39,13 @@ export const TEAMS_LOGIN_HOST = 'login.microsoftonline.com';
 export const TEAMS_HOSTS = [TEAMS_GRAPH_HOST, TEAMS_LOGIN_HOST] as const;
 // A recording's bytes may be handed over by a redirect to the organizer's OneDrive or the channel's SharePoint; nothing else is allowed.
 export const TEAMS_DOWNLOAD_SUFFIX = 'sharepoint.com';
+// Opt-in write scope for creating, updating, and deleting Teams online meetings via Graph (#13369).
+export const TEAMS_ONLINE_MEETING_WRITE_SCOPE = 'OnlineMeetings.ReadWrite';
 // The Graph permissions the listing and the import need (the others of TEAMS_SCOPES are for sign-in and the refresh token).
 export const TEAMS_GRAPH_SCOPES = ['Calendars.ReadBasic', 'OnlineMeetings.Read', 'OnlineMeetingRecording.Read.All', 'OnlineMeetingTranscript.Read.All'] as const;
 // The delegated permissions of the app, in the order the consent dialog shows them. Two of them need a tenant administrator (docs/runbooks/meetings-teams.md).
 export const TEAMS_SCOPES = ['openid', 'profile', 'offline_access', 'Calendars.ReadBasic', 'OnlineMeetings.Read', 'OnlineMeetingRecording.Read.All', 'OnlineMeetingTranscript.Read.All'] as const;
+export const TEAMS_SCOPES_WITH_CREATE = [...TEAMS_SCOPES, TEAMS_ONLINE_MEETING_WRITE_SCOPE] as const;
 
 const GRAPH = `https://${TEAMS_GRAPH_HOST}/v1.0`;
 const AUTHORITY = `https://${TEAMS_LOGIN_HOST}/organizations/oauth2/v2.0`;
@@ -288,7 +295,7 @@ function lengthOf(file: Json | undefined): number | null {
   return Math.round((to - from) / 1000);
 }
 
-export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatformOAuth {
+export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatformOAuth, MeetingPlatformCreator {
   readonly provider = 'microsoft_teams' as const;
   readonly oauthProvider = 'teams_recordings' as const;
   // A confidential multi-tenant app takes PKCE beside its secret; the verifier is kept in the attempt like Zoom's.
@@ -570,12 +577,13 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
   // The Entra authorize address (multi-tenant work and school accounts). `prompt` is left out: the consent dialog shows by itself for what the member may consent to, and Microsoft sends a member whose
   // tenant needs an administrator's consent to its own "need admin approval" page.
   authorizeUrl(input: MeetingPlatformAuthorizeInput): string {
+    const scopes = input.createMeeting ? TEAMS_SCOPES_WITH_CREATE : TEAMS_SCOPES;
     const query = new URLSearchParams({
       client_id: this.config.clientId,
       response_type: 'code',
       redirect_uri: input.redirectUri,
       response_mode: 'query',
-      scope: TEAMS_SCOPES.join(' '),
+      scope: scopes.join(' '),
       state: input.state,
     });
     if (input.codeChallenge) {
@@ -583,6 +591,95 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
       query.set('code_challenge_method', 'S256');
     }
     return `${AUTHORITY}/authorize?${query.toString()}`;
+  }
+
+  private async mutateGraph(method: 'POST' | 'PATCH' | 'DELETE', path: string, credential: MeetingPlatformCredential, body?: Record<string, unknown>, signal?: AbortSignal): Promise<{ status: number; json: Json | null }> {
+    const bounded = signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+    let response: Response;
+    try {
+      response = await this.http(`${GRAPH}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${credential.accessToken}`,
+          accept: 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: bounded,
+      });
+    } catch {
+      throw new MeetingPlatformError('platform_unavailable');
+    }
+    if (response.status === 204) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 204, json: null };
+    }
+    const parsed: unknown = await response.json().catch(() => null);
+    return { status: response.status, json: isRecord(parsed) ? parsed : null };
+  }
+
+  private parseOnlineMeeting(body: Json | null): MeetingPlatformCreated {
+    const id = text(body?.id);
+    if (!GRAPH_ID.test(id)) {
+      throw new MeetingPlatformError('platform_unavailable', 'Microsoft Graph returned an invalid onlineMeeting id');
+    }
+    const joinUrl = safeProviderJoinUrl('microsoft_teams', body?.joinWebUrl);
+    if (joinUrl === null) {
+      throw new MeetingPlatformError('platform_refused', 'Microsoft Graph returned an invalid Teams join URL');
+    }
+    return {
+      provider: 'microsoft_teams',
+      externalMeetingId: id,
+      joinUrl,
+      passcode: null,
+      call: meetingPlatformCallOf(joinUrl),
+    };
+  }
+
+  // Creates an instant Teams online meeting via Microsoft Graph (requires OnlineMeetings.ReadWrite).
+  async createInstantMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    const startMs = input.startsAt ? Date.parse(input.startsAt) : this.now().getTime();
+    const safeStartMs = Number.isFinite(startMs) ? startMs : this.now().getTime();
+    const durationMin = Math.min(1440, Math.max(5, Math.round(input.durationMinutes ?? 60)));
+    const payload = {
+      subject: titleOf(input.topic.trim() || 'Ludy meeting'),
+      startDateTime: new Date(safeStartMs).toISOString(),
+      endDateTime: new Date(safeStartMs + durationMin * 60_000).toISOString(),
+    };
+    const { status, json } = await this.mutateGraph('POST', '/me/onlineMeetings', credential, payload, signal);
+    if (status < 200 || status >= 300) throw statusError(status, innerCodeOf(json));
+    return this.parseOnlineMeeting(json);
+  }
+
+  // Creates a scheduled Teams online meeting via Microsoft Graph (requires OnlineMeetings.ReadWrite).
+  async scheduleMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    return this.createInstantMeeting(credential, input, signal);
+  }
+
+  // Updates an existing Teams online meeting via PATCH /v1.0/me/onlineMeetings/{id}.
+  async updateMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    if (!GRAPH_ID.test(input.externalMeetingId)) throw new MeetingPlatformError('recording_gone');
+    const payload: Record<string, unknown> = {};
+    if (input.topic !== undefined) payload.subject = titleOf(input.topic.trim() || 'Ludy meeting');
+    if (input.startsAt !== undefined) {
+      const startMs = Date.parse(input.startsAt);
+      if (Number.isFinite(startMs)) {
+        payload.startDateTime = new Date(startMs).toISOString();
+        const durationMin = Math.min(1440, Math.max(5, Math.round(input.durationMinutes ?? 60)));
+        payload.endDateTime = new Date(startMs + durationMin * 60_000).toISOString();
+      }
+    }
+    const { status, json } = await this.mutateGraph('PATCH', `/me/onlineMeetings/${encodeURIComponent(input.externalMeetingId)}`, credential, payload, signal);
+    if (status < 200 || status >= 300) throw statusError(status, innerCodeOf(json));
+    return this.parseOnlineMeeting(json);
+  }
+
+  // Deletes a Teams online meeting via DELETE /v1.0/me/onlineMeetings/{id}; HTTP 404 is treated idempotently.
+  async cancelMeeting(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }> {
+    if (!GRAPH_ID.test(externalMeetingId)) throw new MeetingPlatformError('recording_gone');
+    const { status, json } = await this.mutateGraph('DELETE', `/me/onlineMeetings/${encodeURIComponent(externalMeetingId)}`, credential, undefined, signal);
+    if (status === 404 || (status >= 200 && status < 300)) return { cancelled: true };
+    throw statusError(status, innerCodeOf(json));
   }
 
   // One call to the token endpoint. The answer is `{ status, body }`: Entra reports a grant it will not honour as a 400 with `error: invalid_grant`, the caller maps it.

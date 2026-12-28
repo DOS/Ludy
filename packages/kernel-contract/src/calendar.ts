@@ -240,6 +240,8 @@ export const zCalendarEventAdd = z
     allDay: z.boolean().optional(),
     joinUrl: zCalendarJoinUrl.optional(),
     syncExternal: z.boolean().optional(),
+    // When true on a synced manual event without a joinUrl, external calendar write-back requests an online conference link and settles join_url (#13369).
+    conference: z.boolean().optional(),
     attendeeUserIds: z.array(zId).max(CALENDAR_EVENT_MAX_ATTENDEES).optional(),
   })
   .refine((v) => Date.parse(v.endsAt) > Date.parse(v.startsAt), { message: 'endsAt must be after startsAt', path: ['endsAt'] })

@@ -819,11 +819,19 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // link's attempt cap and backoff while its Meet is pending): the error is named in the log, never quoted, the event is recorded as
     // written below, and the booking learns its outcome from the delayed crm-booking-meet job within minutes. The settle is the crm module's
     // command: with crm off there is no booking to tell.
-    if (a.kind === 'upsert' && a.conference && 'ok' in result && b.runtime.installed('crm')) {
+    if (a.kind === 'upsert' && a.conference && 'ok' in result) {
+      if (b.runtime.installed('crm')) {
+        try {
+          await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
+        } catch (error: unknown) {
+          console.error('[calendar-sync] settling the Meet of a booking failed', error instanceof Error ? error.name : typeof error);
+        }
+      }
+      // Also settle join_url on ludy_kernel.calendar_event for both manual Meetings Hub events (#13369) and bookings.
       try {
-        await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
+        await b.runtime.execute('kernel.calendar.event.settle_join_url', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
       } catch (error: unknown) {
-        console.error('[calendar-sync] settling the Meet of a booking failed', error instanceof Error ? error.name : typeof error);
+        console.error('[calendar-sync] settling calendar_event join_url failed', error instanceof Error ? error.name : typeof error);
       }
     }
     const written = 'ok' in result || 'gone' in result;

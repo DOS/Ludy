@@ -9743,6 +9743,9 @@ export interface MeetingsMeetingTable {
   minutes_template_hash: string | null;
   platform_transcript_cut: Generated<boolean>;
   place: string | null;
+  meeting_provider: string | null;
+  external_meeting_id: string | null;
+  auto_attach_minutes: Generated<boolean>;
 }
 
 /** ludy_meetings.meeting_video */

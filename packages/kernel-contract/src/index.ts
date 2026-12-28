@@ -386,6 +386,7 @@ export * from './meeting-hook-body.ts';
 export * from './meeting-portal-update.ts';
 export * from './meeting-zalo-draft.ts';
 export * from './meeting-platform.ts';
+export * from './meeting-hub.ts';
 export * from './projects.ts';
 export * from './projects-automations.ts';
 export * from './projects-calendar-feed.ts';

@@ -12,12 +12,15 @@
 //   the token cannot go to another host on the first request, and the job's per-hop allowlist (zoom.us and its subdomains) refuses a redirect anywhere else. A webhook's own `download_url` and
 //   `download_token` are never used (the webhook is only a doorbell, see the plan).
 // - Tokens live only in the credential the job opens (ADR-0025); an error carries a short code, never a token, the platform's response body or its words.
-import { MeetingPlatformError, MEETING_PLATFORM_LIST_MAX, cutAtUnits, normalizeMeetingPlatformCall } from './meeting-platform.ts';
+import { MeetingPlatformError, MEETING_PLATFORM_LIST_MAX, cutAtUnits, meetingPlatformCallOf, normalizeMeetingPlatformCall, safeProviderJoinUrl } from './meeting-platform.ts';
 import type {
   MeetingPlatformAccount,
   MeetingPlatformAdapter,
   MeetingPlatformAuthorizeInput,
   MeetingPlatformCall,
+  MeetingPlatformCreateInput,
+  MeetingPlatformCreated,
+  MeetingPlatformCreator,
   MeetingPlatformCredential,
   MeetingPlatformDownload,
   MeetingPlatformFormat,
@@ -25,6 +28,7 @@ import type {
   MeetingPlatformOAuth,
   MeetingPlatformTranscript,
   MeetingPlatformTranscriptEntry,
+  MeetingPlatformUpdateInput,
 } from './meeting-platform.ts';
 import { zoomAccountKey } from './meeting-platform-zoom-webhook.ts';
 import { parseTeamsVtt } from './meeting-platform-teams.ts';
@@ -36,6 +40,8 @@ export const ZOOM_OAUTH_HOST = 'zoom.us';
 export const ZOOM_HOSTS = [ZOOM_API_HOST, ZOOM_OAUTH_HOST] as const;
 // The recording files are served from zoom.us and its subdomains (`us02web.zoom.us`, ...). Zoom publishes no fixed list, so this is the one rule: the host or a subdomain of it.
 export const ZOOM_DOWNLOAD_SUFFIX = 'zoom.us';
+// OAuth write scope required on the user-managed Zoom Marketplace app for creating, updating, and deleting meetings (#13369).
+export const ZOOM_MEETING_WRITE_SCOPE = 'meeting:write:meeting';
 
 // How far back a list may reach. The sweep asks for 14 days; Zoom refuses a range over one month.
 const MAX_RANGE_DAYS = 30;
@@ -210,7 +216,7 @@ export function zoomDownloadUrl(candidate: unknown): { url: string; host: string
   return { url: url.toString(), host };
 }
 
-export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatformOAuth {
+export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatformOAuth, MeetingPlatformCreator {
   readonly provider = 'zoom' as const;
   readonly oauthProvider = 'zoom_recordings' as const;
   // Zoom's user-managed OAuth app takes PKCE with the client secret (docs: authorization code flow); the verifier is kept in the attempt like a calendar's.
@@ -219,10 +225,12 @@ export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatf
   private readonly config: ZoomAppConfig;
   private readonly http: Fetch;
   private readonly now: () => Date;
+  private readonly timeoutMs: number;
 
   constructor(config: ZoomAppConfig, options: ZoomMeetingPlatformOptions = {}) {
     this.config = config;
-    this.http = allowlistedFetch(ZOOM_HOSTS, options.fetch, options.timeoutMs);
+    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.http = allowlistedFetch(ZOOM_HOSTS, options.fetch, this.timeoutMs);
     this.now = options.now ?? (() => new Date());
   }
 
@@ -403,6 +411,121 @@ export class ZoomMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatf
       expiresAt,
       secret: JSON.stringify({ accessToken, refreshToken, expiresAt: expiresAt.toISOString() }),
     };
+  }
+
+  private boundedSignal(signal?: AbortSignal): AbortSignal {
+    return signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs);
+  }
+
+  private async callNoContent(url: string, init: RequestInit): Promise<number> {
+    let response: Response;
+    try {
+      response = await this.http(url, init);
+    } catch {
+      throw new MeetingPlatformError('platform_unavailable');
+    }
+    await response.body?.cancel().catch(() => undefined);
+    return response.status;
+  }
+
+  private parseCreatedMeeting(body: Record<string, unknown>): MeetingPlatformCreated {
+    const rawId = typeof body.id === 'number' && Number.isSafeInteger(body.id) && body.id > 0 ? String(body.id) : text(body.id).trim();
+    if (!/^\d{1,20}$/.test(rawId)) {
+      throw new MeetingPlatformError('platform_unavailable', 'Zoom returned an invalid meeting id');
+    }
+    const joinUrl = safeProviderJoinUrl('zoom', body.join_url);
+    if (joinUrl === null) {
+      throw new MeetingPlatformError('platform_refused', 'Zoom returned an invalid join URL');
+    }
+    const rawPasscode = text(body.password).trim();
+    const passcode = rawPasscode !== '' && rawPasscode.length <= 64 ? rawPasscode : null;
+    const call = zoomCallOf(rawId) ?? meetingPlatformCallOf(joinUrl);
+    return {
+      provider: 'zoom',
+      externalMeetingId: rawId,
+      joinUrl,
+      passcode,
+      call,
+    };
+  }
+
+  // Creates an instant Zoom meeting (type 1) for the authenticated member (requires meeting:write:meeting).
+  async createInstantMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    const topic = titleOf(input.topic.trim() || 'Ludy meeting');
+    const body = await this.call(`https://${ZOOM_API_HOST}/v2/users/me/meetings`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${credential.accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({ topic, type: 1 }),
+      signal: this.boundedSignal(signal),
+    });
+    return this.parseCreatedMeeting(body);
+  }
+
+  // Creates a scheduled Zoom meeting (type 2) for the authenticated member (requires meeting:write:meeting).
+  async scheduleMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    const topic = titleOf(input.topic.trim() || 'Ludy meeting');
+    const duration = Math.min(1440, Math.max(5, Math.round(input.durationMinutes ?? 60)));
+    const payload: Record<string, unknown> = {
+      topic,
+      type: 2,
+      duration,
+      ...(input.startsAt ? { start_time: input.startsAt } : {}),
+      ...(input.timeZone ? { timezone: input.timeZone } : {}),
+    };
+    const body = await this.call(`https://${ZOOM_API_HOST}/v2/users/me/meetings`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${credential.accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: this.boundedSignal(signal),
+    });
+    return this.parseCreatedMeeting(body);
+  }
+
+  // Updates an existing Zoom meeting and reads back its current verified join URL.
+  async updateMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    if (!/^\d{1,20}$/.test(input.externalMeetingId)) throw new MeetingPlatformError('recording_gone');
+    const payload: Record<string, unknown> = {};
+    if (input.topic !== undefined) payload.topic = titleOf(input.topic.trim() || 'Ludy meeting');
+    if (input.startsAt !== undefined) payload.start_time = input.startsAt;
+    if (input.durationMinutes !== undefined) payload.duration = Math.min(1440, Math.max(5, Math.round(input.durationMinutes)));
+    if (input.timeZone !== undefined) payload.timezone = input.timeZone;
+    const bounded = this.boundedSignal(signal);
+    const status = await this.callNoContent(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(input.externalMeetingId)}`, {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${credential.accessToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: bounded,
+    });
+    if (status < 200 || status >= 300) throw statusError(status);
+    const body = await this.get(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(input.externalMeetingId)}`, credential, bounded);
+    return this.parseCreatedMeeting(body);
+  }
+
+  // Cancels (deletes) a Zoom meeting; HTTP 404 is treated idempotently as already cancelled.
+  async cancelMeeting(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }> {
+    if (!/^\d{1,20}$/.test(externalMeetingId)) throw new MeetingPlatformError('recording_gone');
+    const status = await this.callNoContent(`https://${ZOOM_API_HOST}/v2/meetings/${encodeURIComponent(externalMeetingId)}`, {
+      method: 'DELETE',
+      headers: {
+        authorization: `Bearer ${credential.accessToken}`,
+        accept: 'application/json',
+      },
+      signal: this.boundedSignal(signal),
+    });
+    if (status === 404 || (status >= 200 && status < 300)) return { cancelled: true };
+    throw statusError(status);
   }
 
   // Zoom rotates the refresh token on every refresh, so the new one is returned and replaces the old. A grant Zoom no longer honours (revoked, expired, the app removed) is `refused`: the job expires the connection.

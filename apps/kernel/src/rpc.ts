@@ -89,6 +89,8 @@ import type {
   EnrichmentBatchScheduleOutput,
   McpWakeView,
   MeetingHookView,
+  MeetingHubScheduleResult,
+  MeetingHubStartInstantResult,
   MeetingResearchSourceOutput,
 } from '@ludy/kernel-contract';
 import { noCredentialBroker } from './credentials.ts';
@@ -143,7 +145,8 @@ import {
 import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
-import { CalDavAdapter, calDavSecretOf, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
+import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
+import type { MeetingHubCreator } from './meetings-hub-provider.ts';
 import {
   ALT_TEXT_IMAGE_MAX_BYTES,
   ALT_TEXT_IMAGE_TYPES,
@@ -1335,6 +1338,8 @@ export interface RpcChannels {
   calendars?: Readonly<Partial<Record<string, CalendarAdapter>>>;
   // The meeting platforms this deployment has an adapter for (Zoom: C3, only with its own OAuth app), by provider; one with a connect dialog is offered to members.
   meetingPlatforms?: Readonly<Partial<Record<string, MeetingPlatformAdapter>>>;
+  // Meetings Hub Slice 1 (#13369): optional worker-backed provider creation port (Google Meet, Zoom, Teams); rides here so http.ts needs no change.
+  meetingHubCreator?: MeetingHubCreator | undefined;
   // Where the API answers (kernel.ts hands over PUBLIC_URL): a marketplace's push address is built from it (#4348, S3b of #4315), the same string the push route signs for Shopee. Unset, or not an https URL a platform can
   // reach (the localhost default, a loopback address, one with a query or fragment): no push address is made and the card is not offered.
   apiUrl?: string;
@@ -3334,6 +3339,143 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inMeetings(context, (orgId, actor) => runtime.execute<O>(name, input, { actor, orgId }));
+  const resolveMeetingsHubCreate = async (
+    context: RpcContext,
+    orgId: string,
+    actor: UserActor,
+    mode: 'instant' | 'scheduled',
+    params: {
+      provider: 'google_meet' | 'zoom' | 'microsoft_teams' | 'sandbox' | 'manual';
+      connectionId?: string | undefined;
+      joinUrl?: string | null | undefined;
+      externalMeetingId?: string | null | undefined;
+      syncExternal?: boolean | undefined;
+      requestCalendarConference?: boolean | undefined;
+      allowManualFallback?: boolean | undefined;
+      title: string;
+      startsAt?: string | undefined;
+      endsAt?: string | undefined;
+      timeZone: string;
+    },
+  ): Promise<{
+    provider: 'google_meet' | 'zoom' | 'microsoft_teams' | 'sandbox' | 'manual';
+    joinUrl: string | null;
+    externalMeetingId: string | null;
+    requestCalendarConference: boolean;
+    cleanup?: (() => Promise<void>) | undefined;
+  }> => {
+    if (params.provider === 'manual' || (params.joinUrl !== undefined && params.joinUrl !== null)) {
+      return {
+        provider: params.provider,
+        joinUrl: params.joinUrl ?? null,
+        externalMeetingId: params.externalMeetingId ?? null,
+        requestCalendarConference: Boolean(params.requestCalendarConference),
+      };
+    }
+    const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+    if (role === 'viewer') {
+      throw new DomainError('FORBIDDEN', 403, 'Thành viên chỉ xem không thể tạo phòng họp mới');
+    }
+    const createInput = {
+      title: params.title,
+      ...(params.startsAt ? { startsAt: params.startsAt } : {}),
+      ...(params.endsAt ? { endsAt: params.endsAt } : {}),
+      timeZone: params.timeZone,
+    };
+    if (params.provider === 'sandbox') {
+      const sandboxAdapter = channels?.meetingPlatforms?.sandbox;
+      if (sandboxAdapter && hasMeetingCreation(sandboxAdapter)) {
+        const created =
+          mode === 'instant'
+            ? await sandboxAdapter.createInstantMeeting({ accessToken: 'sandbox' }, createInput)
+            : await sandboxAdapter.scheduleMeeting({ accessToken: 'sandbox' }, createInput);
+        const safeUrl = safeProviderJoinUrl('sandbox', created.joinUrl);
+        if (!safeUrl) {
+          throw new DomainError('MEETING_PROVIDER_INVALID_URL', 502, 'Liên kết phòng họp sandbox không hợp lệ');
+        }
+        return {
+          provider: 'sandbox',
+          joinUrl: safeUrl,
+          externalMeetingId: created.externalId,
+          requestCalendarConference: false,
+          cleanup: () => sandboxAdapter.cancelMeeting({ accessToken: 'sandbox' }, created.externalId),
+        };
+      }
+      if (params.allowManualFallback) {
+        return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
+      }
+      throw new DomainError('MEETING_PROVIDER_CREATE_UNAVAILABLE', 503, 'Chưa bật bộ điều hợp sandbox để tạo cuộc họp');
+    }
+
+    const connections = await runtime.query<Array<{ id: string; provider: string; status: string; canCreateMeetings?: boolean }>>(
+      'kernel.meeting_platform.connections',
+      {},
+      { actor, orgId },
+    );
+    const matching = params.connectionId
+      ? connections.find((c) => c.id === params.connectionId && c.provider === params.provider)
+      : (connections.find((c) => c.provider === params.provider && c.status === 'active' && c.canCreateMeetings === true) ??
+        connections.find((c) => c.provider === params.provider && c.status === 'active'));
+
+    if (matching && matching.status === 'active' && matching.canCreateMeetings === true && channels?.meetingHubCreator) {
+      const creator = channels.meetingHubCreator;
+      try {
+        const created = await creator.create({
+          orgId,
+          connectionId: matching.id,
+          provider: params.provider,
+          mode,
+          input: createInput,
+        });
+        return {
+          provider: params.provider,
+          joinUrl: created.joinUrl,
+          externalMeetingId: created.externalId,
+          requestCalendarConference: false,
+          cleanup: () =>
+            creator.cancel({
+              orgId,
+              connectionId: matching.id,
+              provider: params.provider,
+              externalId: created.externalId,
+            }),
+        };
+      } catch (error: unknown) {
+        if (params.allowManualFallback) {
+          if (mode === 'scheduled' && params.provider === 'google_meet' && (params.syncExternal || params.requestCalendarConference)) {
+            return { provider: 'google_meet', joinUrl: null, externalMeetingId: null, requestCalendarConference: true };
+          }
+          return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
+        }
+        throw error;
+      }
+    }
+
+    if (mode === 'scheduled' && params.provider === 'google_meet' && (params.syncExternal || params.requestCalendarConference)) {
+      return { provider: 'google_meet', joinUrl: null, externalMeetingId: null, requestCalendarConference: true };
+    }
+    if (matching && matching.status === 'active' && matching.canCreateMeetings === false) {
+      if (params.allowManualFallback) {
+        return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
+      }
+      throw new DomainError(
+        'MEETING_PLATFORM_WRITE_SCOPE_MISSING',
+        409,
+        'Kết nối nền tảng họp chưa có quyền tạo cuộc họp; hãy kết nối lại để bật quyền tạo link tự động',
+      );
+    }
+    if (params.allowManualFallback) {
+      return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
+    }
+    if (params.connectionId && !matching) {
+      throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy kết nối nền tảng họp phù hợp');
+    }
+    throw new DomainError(
+      'MEETING_PROVIDER_CREATE_UNAVAILABLE',
+      503,
+      'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+    );
+  };
   // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.
   // The key space is the member's (`user:<id>`), not the token's: a client that sends a key must keep one key per call, and not reuse it under a rotated token.
   const meetingsOptionalKeyCommand =
@@ -6357,6 +6499,78 @@ export function createRpcHandler(
       captureDetachEvent: os.meetings.captureDetachEvent.handler(meetingsCommand('meetings.capture.detach_event')),
       recordingNow: os.meetings.recordingNow.handler(meetingsQuery('meetings.meeting.recording_now')),
       create: os.meetings.create.handler(meetingsOptionalKeyCommand('meetings.meeting.create')),
+      hub: {
+        schedule: os.meetings.hub.schedule.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const resolved = await resolveMeetingsHubCreate(context, orgId, actor, 'scheduled', {
+              provider: input.provider,
+              connectionId: input.connectionId,
+              joinUrl: input.joinUrl,
+              externalMeetingId: input.externalMeetingId,
+              syncExternal: input.syncExternal,
+              requestCalendarConference: input.requestCalendarConference,
+              allowManualFallback: input.allowManualFallback,
+              title: input.title,
+              startsAt: input.startsAt,
+              endsAt: input.endsAt,
+              timeZone: input.timeZone,
+            });
+            try {
+              return await runtime.execute<MeetingHubScheduleResult>(
+                'meetings.hub.schedule',
+                {
+                  ...input,
+                  provider: resolved.provider,
+                  joinUrl: resolved.joinUrl,
+                  externalMeetingId: resolved.externalMeetingId,
+                  requestCalendarConference: resolved.requestCalendarConference,
+                },
+                { actor, orgId },
+              );
+            } catch (error: unknown) {
+              if (resolved.cleanup) {
+                await resolved.cleanup().catch((cleanupErr: unknown) => {
+                  console.warn('[meetings-hub] rollback provider meeting failed', cleanupErr instanceof Error ? cleanupErr.name : typeof cleanupErr);
+                });
+              }
+              throw error;
+            }
+          }),
+        ),
+        startInstant: os.meetings.hub.startInstant.handler(({ context, input }) =>
+          inMeetings(context, async (orgId, actor) => {
+            const resolved = await resolveMeetingsHubCreate(context, orgId, actor, 'instant', {
+              provider: input.provider,
+              connectionId: input.connectionId,
+              joinUrl: input.joinUrl,
+              externalMeetingId: input.externalMeetingId,
+              allowManualFallback: input.allowManualFallback,
+              title: input.title ?? 'Cuộc họp nhanh',
+              timeZone: input.timeZone,
+            });
+            try {
+              return await runtime.execute<MeetingHubStartInstantResult>(
+                'meetings.hub.start_instant',
+                {
+                  ...input,
+                  provider: resolved.provider,
+                  joinUrl: resolved.joinUrl,
+                  externalMeetingId: resolved.externalMeetingId,
+                },
+                { actor, orgId },
+              );
+            } catch (error: unknown) {
+              if (resolved.cleanup) {
+                await resolved.cleanup().catch((cleanupErr: unknown) => {
+                  console.warn('[meetings-hub] rollback instant provider meeting failed', cleanupErr instanceof Error ? cleanupErr.name : typeof cleanupErr);
+                });
+              }
+              throw error;
+            }
+          }),
+        ),
+        joinByLink: os.meetings.hub.joinByLink.handler(meetingsCommand('meetings.hub.join_by_link')),
+      },
       importStart: os.meetings.importStart.handler(meetingsCommand('meetings.import.start')),
       importDiscardEmpty: os.meetings.importDiscardEmpty.handler(meetingsCommand('meetings.import.discard_empty')),
       importTranscriptFile: os.meetings.importTranscriptFile.handler(meetingsOptionalKeyCommand('meetings.import.transcript_file')),
