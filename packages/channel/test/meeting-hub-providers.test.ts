@@ -428,3 +428,55 @@ describe('SandboxMeetingPlatform creation methods (#13369)', () => {
     expect(sandbox.listCreated()).toHaveLength(2);
   });
 });
+
+describe('MeetingConferenceAdapter port conformance and error mapping (#13501)', () => {
+  const refresher = {
+    async refresh(secret: string) {
+      return { secret, expiresAt: new Date('2027-01-01T00:00:00Z') };
+    },
+  };
+
+  it('exposes MeetingConferenceAdapter methods consistently across all 4 adapters', () => {
+    const google = new GoogleMeetAdapter({ refresher, app: { clientId: 'cid', clientSecret: 'csec' } });
+    const zoom = new ZoomMeetingPlatform({ clientId: 'cid', clientSecret: 'csec' });
+    const teams = new TeamsMeetingPlatform({ clientId: 'cid', clientSecret: 'csec' });
+    const sandbox = new SandboxMeetingPlatform();
+    for (const adapter of [google, zoom, teams, sandbox]) {
+      expect(hasMeetingCreation(adapter)).toBe(true);
+      expect(typeof adapter.createInstantMeeting).toBe('function');
+      expect(typeof adapter.scheduleMeeting).toBe('function');
+      expect(typeof adapter.updateMeeting).toBe('function');
+      expect(typeof adapter.cancelMeeting).toBe('function');
+    }
+  });
+
+  it('maps 401 to connection_expired and 429/503/aborts to platform_unavailable', async () => {
+    const statusFetch = (status: number) => async (): Promise<Response> =>
+      new Response(JSON.stringify({ error: 'provider error' }), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+
+    const expiredAdapters = [
+      new GoogleMeetAdapter({ refresher, app: { clientId: 'c', clientSecret: 's' }, fetch: statusFetch(401) }),
+      new ZoomMeetingPlatform({ clientId: 'c', clientSecret: 's' }, { fetch: statusFetch(401) }),
+      new TeamsMeetingPlatform({ clientId: 'c', clientSecret: 's' }, { fetch: statusFetch(401) }),
+    ];
+    for (const adapter of expiredAdapters) {
+      const err = await adapter.createInstantMeeting(CRED, { topic: 'Expired check' }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MeetingPlatformError);
+      expect((err as MeetingPlatformError).code).toBe('connection_expired');
+    }
+
+    const rateLimited = [
+      new GoogleMeetAdapter({ refresher, app: { clientId: 'c', clientSecret: 's' }, fetch: statusFetch(429) }),
+      new ZoomMeetingPlatform({ clientId: 'c', clientSecret: 's' }, { fetch: statusFetch(503) }),
+      new TeamsMeetingPlatform({ clientId: 'c', clientSecret: 's' }, { fetch: statusFetch(503) }),
+    ];
+    for (const adapter of rateLimited) {
+      const err = await adapter.scheduleMeeting(CRED, { topic: 'Rate limited', startsAt: '2027-06-15T09:00:00Z' }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(MeetingPlatformError);
+      expect((err as MeetingPlatformError).code).toBe('platform_unavailable');
+    }
+  });
+});

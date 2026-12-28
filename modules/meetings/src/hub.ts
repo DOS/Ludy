@@ -8,6 +8,7 @@
 // Safety boundary (Owner Decision A2): safe internal linkage and AI Minutes attachment run automatically when
 // enabled by the member; outbound invites/messages are never sent automatically (outboundInvitesSent: false).
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   captureCallOf,
@@ -359,6 +360,9 @@ export const meetingsHubJoinByLink = defineCommand({
       calendarEventId = found.id;
       eventTitle = found.title;
     } else {
+      // Serialize concurrent join_by_link clicks for the same member + meeting link so at most one event is created.
+      const joinTargetKey = call ? `${call.platform}:${call.id}` : input.joinUrl;
+      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.meetings_hub_join_url:${ctx.orgId}:${userId}:${joinTargetKey}`}, 0))`.execute(ctx.trx);
       const nowMs = ctx.now.getTime();
       const windowStart = new Date(nowMs - TWO_HOURS_MS);
       const windowEnd = new Date(nowMs + TWO_HOURS_MS);
@@ -414,6 +418,9 @@ export const meetingsHubJoinByLink = defineCommand({
         eventTitle = created.title;
       }
     }
+
+    // Serialize meeting linkage per (org, member, calendarEventId) to prevent duplicate AI Minutes rows on double-click.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.meetings_hub_join:${ctx.orgId}:${userId}:${calendarEventId}`}, 0))`.execute(ctx.trx);
 
     let meetingId: string | null = null;
     let createdMeeting = false;
