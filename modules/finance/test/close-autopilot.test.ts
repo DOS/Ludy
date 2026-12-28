@@ -333,5 +333,72 @@ describe('close autopilot domain helpers (#13374)', () => {
       },
     });
     expect(bankBlocked.readyToLock).toBe(false);
+
+    const vatUnfiled = buildCloseAutopilotPreview({
+      month: '2026-03',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        vat_offset: {
+          key: 'vat_offset',
+          status: 'ready',
+          count: 0,
+          totalAmount: '0',
+          currency: 'VND',
+          accountCodes: ['133', '3331'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: null,
+          details: 'No input/output VAT balance available to offset.',
+        },
+        lock_blockers: {
+          key: 'lock_blockers',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '0',
+          currency: 'VND',
+          accountCodes: ['911'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'VAT_RETURN_NOT_FILED',
+          details: 'Mark the VAT return as filed for this period before locking.',
+        },
+      },
+    });
+    expect(vatUnfiled.readyToLock).toBe(false);
+
+    const marketplaceBlocked = buildCloseAutopilotPreview({
+      month: '2026-05',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        lock_blockers: {
+          key: 'lock_blockers',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '0',
+          currency: 'VND',
+          accountCodes: ['911'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'MARKETPLACE_SETTLEMENT_OPEN',
+          details: 'Post pending marketplace settlements and payouts before locking the period.',
+        },
+      },
+    });
+    expect(marketplaceBlocked.readyToLock).toBe(false);
   });
 });

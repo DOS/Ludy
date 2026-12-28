@@ -251,11 +251,20 @@ function hasUnsafeText(
     return true;
   }
   if (hasNegativeNumberSign(normalized)) return true;
-  // Allow fixed risk-tier token R0-R3 without adding bare digits 0..3 to allowedFigures.
-  const figureCheckText = withoutOwnCurrency.replace(RISK_TIER_TOKEN_RE, ' ');
+  // Allow fixed risk-tier token R0-R3 and the exact supplied regime label (e.g. TT133, TT99)
+  // without adding bare digits 0..3, 133, or 99 to allowedFigures.
+  const regimeLabel = REGIME_LABEL[facts.regime];
+  const regimeTokenRe = new RegExp(
+    `(?<![\\p{L}\\p{N}])${regimeLabel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}])`,
+    'giu',
+  );
+  const figureCheckText = withoutOwnCurrency
+    .replace(RISK_TIER_TOKEN_RE, ' ')
+    .replace(regimeTokenRe, ' ');
   const rawFigureCheckText = text
     .replace(new RegExp(`\\b${currency}\\b`, 'g'), ' ')
-    .replace(RISK_TIER_TOKEN_RE, ' ');
+    .replace(RISK_TIER_TOKEN_RE, ' ')
+    .replace(regimeTokenRe, ' ');
   if (/\p{N}/u.test(figureCheckText) && draftFiguresOutside(figureCheckText, allowedFigures).length > 0) {
     return true;
   }

@@ -75,7 +75,7 @@ import { vatPeriod } from './domain/vat-return.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { stockCloseOpen } from './month-close.ts';
+import { openMarketplace, stockCloseOpen, vatMarkOpen } from './month-close.ts';
 import { databaseToday, dateLabel, monthOf, periodLockedThrough, shiftMonth } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
@@ -1231,6 +1231,11 @@ async function computeAutopilotState(
   const openAdvances = await readOpenStaffAdvancesCount(ctx, legalEntityId, bounds, regime);
   const openingDep = await openingDepreciationFor(ctx, legalEntityId);
   const stockOpen = await stockCloseOpen(ctx, legalEntityId, bounds, today);
+  const marketplaceOpenCount = isOver ? await openMarketplace(ctx, legalEntityId, bounds) : 0;
+  const vatReturnPending =
+    isOver && vatOffsetState.applicable && vatOffsetState.period !== null
+      ? await vatMarkOpen(ctx, legalEntityId, vatOffsetState.period)
+      : false;
 
   const overheadStep: CloseAutopilotStep = {
     key: 'pending_overhead_allocation',
@@ -1257,13 +1262,16 @@ async function computeAutopilotState(
   const negCashCount = negativeCashDays(cashNets, bounds.from, cashUpTo).length;
   const openingDepCount = openingDep?.open ?? 0;
   const stockClosePending = stockOpen === true;
+  const marketplacePending = marketplaceOpenCount > 0;
   const bankBalanceMismatch = bankStep.blockerCode === 'BANK_BALANCE_MISMATCH';
   const blockerCount =
     (periodLocked ? 1 : 0) +
     (yearClosed ? 1 : 0) +
     (earlierPeriodOpen ? 1 : 0) +
     (stockClosePending ? 1 : 0) +
+    (marketplacePending ? 1 : 0) +
     (bankBalanceMismatch ? 1 : 0) +
+    (vatReturnPending ? 1 : 0) +
     (negCashCount > 0 ? 1 : 0) +
     (openAdvances > 0 ? 1 : 0) +
     (openingDepCount > 0 ? 1 : 0);
@@ -1278,20 +1286,31 @@ async function computeAutopilotState(
           ? 'PERIOD_NOT_ENDED'
           : stockClosePending
             ? 'STOCK_CLOSE_OPEN'
-            : bankBalanceMismatch
-              ? 'BANK_BALANCE_MISMATCH'
-              : negCashCount > 0
-                ? 'NEGATIVE_CASH_BALANCE'
-                : openAdvances > 0
-                  ? 'OPEN_STAFF_ADVANCES'
-                  : openingDepCount > 0
-                    ? 'OPENING_DEPRECIATION_MISMATCH'
-                    : null;
+            : marketplacePending
+              ? 'MARKETPLACE_SETTLEMENT_OPEN'
+              : bankBalanceMismatch
+                ? 'BANK_BALANCE_MISMATCH'
+                : vatReturnPending
+                  ? 'VAT_RETURN_NOT_FILED'
+                  : negCashCount > 0
+                    ? 'NEGATIVE_CASH_BALANCE'
+                    : openAdvances > 0
+                      ? 'OPEN_STAFF_ADVANCES'
+                      : openingDepCount > 0
+                        ? 'OPENING_DEPRECIATION_MISMATCH'
+                        : null;
 
   const lockStep: CloseAutopilotStep = {
     key: 'lock_blockers',
     status:
-      periodLocked || yearClosed || earlierPeriodOpen || stockClosePending || bankBalanceMismatch || negCashCount > 0
+      periodLocked ||
+      yearClosed ||
+      earlierPeriodOpen ||
+      stockClosePending ||
+      marketplacePending ||
+      bankBalanceMismatch ||
+      vatReturnPending ||
+      negCashCount > 0
         ? 'blocked'
         : openAdvances > 0 || openingDepCount > 0
           ? 'action_needed'
@@ -1312,13 +1331,17 @@ async function computeAutopilotState(
           ? `Earlier period ${nextLockMonth ? MONTH_LABEL(nextLockMonth) : ''} must be locked first.`
           : stockClosePending
             ? 'Run the stock close for this month before locking the period.'
-            : bankBalanceMismatch
-              ? 'Reconcile bank ledger vs statement balance mismatches before locking.'
-              : blockerCount > 0
-                ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
-                : !isOver
-                  ? 'Month has not ended yet.'
-                  : 'No period lock blockers detected.',
+            : marketplacePending
+              ? 'Post pending marketplace settlements and payouts before locking the period.'
+              : bankBalanceMismatch
+                ? 'Reconcile bank ledger vs statement balance mismatches before locking.'
+                : vatReturnPending
+                  ? 'Mark the VAT return as filed for this period before locking.'
+                  : blockerCount > 0
+                    ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
+                    : !isOver
+                      ? 'Month has not ended yet.'
+                      : 'No period lock blockers detected.',
   };
 
   const extraPendingIds = [

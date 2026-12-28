@@ -122,7 +122,7 @@ export async function unbookedBankLines(ctx: QueryContext, entity: string, b: Mo
 // Still to record: its posting stands (it has a live voucher and no reversed month without a live monthly or whole-settlement replacement), no payout voucher names it, and the payout command would take it (a receivable above zero, money received above
 // zero, nothing unexplained that a person cannot classify, and none of the lines it would ask a person to classify holds a fraction of a dong or is too many for one request: the worklist's
 // adjustableOf rule), because it refuses the others and no one can clear them. A proposal's settlement id is compared without case, as the worklist's pendingOf does.
-async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
+export async function openMarketplace(ctx: QueryContext, entity: string, b: MonthBounds): Promise<number> {
   const standing = sql`s.org_id = ${ctx.orgId}::uuid AND s.legal_entity_id = ${entity}::uuid AND s.period_end >= ${b.from}::date AND s.period_end <= ${b.last}::date
     AND s.reversal_of IS NULL
     AND NOT EXISTS (SELECT 1 FROM ludy_finance.channel_settlement r WHERE r.org_id = s.org_id AND r.legal_entity_id = s.legal_entity_id AND r.reversal_of = s.id)`;
@@ -202,7 +202,7 @@ export async function stockCloseOpen(ctx: QueryContext, entity: string, b: Month
 }
 
 // Whether the return of the VAT period is not marked as filed: the latest mark of the period (or of the quarter that holds a month, for a filer who changed period) is not a filed one.
-async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): Promise<boolean> {
+export async function vatMarkOpen(ctx: QueryContext, entity: string, period: string): Promise<boolean> {
   const rows = await ctx.trx
     .selectFrom('ludy_finance.vat_return_filed')
     .select(['period', 'status', 'source'])

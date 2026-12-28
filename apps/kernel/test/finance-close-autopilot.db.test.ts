@@ -383,6 +383,85 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     expect(view.readyToLock).toBe(false);
   });
 
+  it('blocks readyToLock when VAT return is unfiled with zero offset balance or marketplace settlements are open', async () => {
+    const cleanVatEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'VAT Mark Entity', 'branch', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    // 2026-03 ends both a monthly and quarterly VN VAT period; zero VAT balance leaves vat_offset ready,
+    // but lock_blockers must still block readyToLock until the VAT return is marked filed.
+    const vatView = await preview('2026-03', o.owner, o.orgId, cleanVatEntity);
+    expect(vatView.steps.find((s) => s.key === 'vat_offset')?.status).toBe('ready');
+    expect(vatView.steps.find((s) => s.key === 'lock_blockers')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'VAT_RETURN_NOT_FILED',
+    });
+    expect(vatView.readyToLock).toBe(false);
+
+    // Seed an unposted marketplace settlement ending in 2026-05 with a delivered order line.
+    const marketEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Marketplace Close Entity', 'branch', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    const settlementId = randomUUID();
+    const orderId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.channel_settlement (org_id, id, legal_entity_id, platform, period_start, period_end, report_net)
+         VALUES ($1, $2, $3, 'shopee', '2026-05-01', '2026-05-31', 90000)`,
+        [o.orgId, settlementId, marketEntity],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.channel_order (org_id, id, legal_entity_id, platform, order_no)
+         VALUES ($1, $2, $3, 'shopee', $4)`,
+        [o.orgId, orderId, marketEntity, `MK${randomUUID().slice(0, 12)}`],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.channel_order_line (org_id, order_id, line_key, quantity, stage, delivered_at)
+         VALUES ($1, $2, 'L1', 1, 'completed', '2026-05-10')`,
+        [o.orgId, orderId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.channel_settlement_line (org_id, id, legal_entity_id, settlement_id, order_id, line_key, sales, seller_discount, commission, service_fee, payment_fee, shipping, tax_withheld, refund, other, net)
+         VALUES ($1, $2, $3, $4, $5, 'K0', 100000, 0, 0, 0, 0, 0, 0, 0, 0, 90000)`,
+        [o.orgId, randomUUID(), marketEntity, settlementId, orderId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.vat_return_filed (org_id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
+         VALUES ($1, $2, '2026-05', 'filed', 'entered', 0, 0, 0, $3)`,
+        [o.orgId, marketEntity, o.owner],
+      ),
+    );
+    const marketView = await preview('2026-05', o.owner, o.orgId, marketEntity);
+    expect(marketView.steps.find((s) => s.key === 'lock_blockers')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'MARKETPLACE_SETTLEMENT_OPEN',
+    });
+    expect(marketView.readyToLock).toBe(false);
+  });
+
   it('blocks locked months with 409 PERIOD_LOCKED', async () => {
     await rt.execute(
       'finance.period.lock',

@@ -199,6 +199,30 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 
+  it('allows the supplied regime label (TT133) while rejecting bare 133 or another regime', () => {
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Kỳ 2026-10 (TT133) còn 3 mục mở.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({
+      kind: 'ok',
+      output: { summary: 'Kỳ 2026-10 (TT133) còn 3 mục mở.', topSteps: [] },
+    });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Kỳ 2026-10 còn 133 mục mở.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Kỳ 2026-10 (TT99) còn 3 mục mở.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+  });
+
   it('meters valid calls under finance.close_autopilot_brief', async () => {
     const seen: string[] = [];
     const trackingMeter = {
