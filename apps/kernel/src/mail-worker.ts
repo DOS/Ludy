@@ -48,6 +48,7 @@ import {
 import { guardAiMeter, memberVyRunMeter, systemMeter, type AiPrice } from './ai-meter.ts';
 import {
   buildOutboundRfc822,
+  hasControlChar,
   mailCredentialBinding,
   zWebmailSecret,
   type LudyMailGmailConnector,
@@ -120,6 +121,10 @@ export interface MailSyncWorkerDeps {
   maxRawBufferBytes?: number;
   /** Optional override for bounded retries on transient extract failures (defaults to EXTRACT_LIMIT_RETRIES). */
   extractTransientRetries?: number;
+  /** Optional override for shared per-mailbox IMAP wall-clock budget in ms (defaults to 120,000 ms). */
+  imapMailboxSyncBudgetMs?: number;
+  /** Optional override for minimum remaining budget in ms required before starting another IMAP folder (defaults to 15,000 ms). */
+  imapMinFolderSliceMs?: number;
 }
 
 export interface MailSendWorkerDeps {
@@ -143,6 +148,8 @@ const SYSTEM_REVOKE_ACTOR: SystemActor = { type: 'system', component: 'mail.revo
 const SYSTEM_TRIAGE_ACTOR: SystemActor = { type: 'system', component: 'mail.ai_triage' };
 
 const MAIL_SWEEP_BATCH_LIMIT = 50;
+const MAIL_IMAP_MAILBOX_SYNC_BUDGET_MS = 120_000;
+const MAIL_IMAP_MIN_FOLDER_SLICE_MS = 15_000;
 const OAUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
 const MAX_HTML_READ_BYTES = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_READ_BYTES = 25 * 1024 * 1024;
@@ -161,9 +168,11 @@ const INPUT_LIMIT_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
   'memory',
 ]);
 
-// Service/infrastructure failures (busy, internal, or thrown ExtractServiceError) are not caused by the email input:
-// retry boundedly and hold cursor advancement so incoming mail is never dropped during an extract outage.
+// Service/call failures (bad_request from stalled/timed-out request body in apps/extract, busy, internal,
+// or thrown ExtractServiceError) are not caused by the email input: retry boundedly and hold cursor
+// advancement so incoming mail is never dropped or turned into a placeholder during a transient glitch.
 const SERVICE_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'bad_request',
   'busy',
   'internal',
 ]);
@@ -199,6 +208,24 @@ function isPermanentAuthError(error: unknown): boolean {
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
+ * Sanitizes an inbound Message-ID / In-Reply-To / References token at ingest:
+ * rejects control characters, whitespace, nested angle brackets, and oversized (>512) tokens,
+ * while preserving legacy non-`@` tokens (e.g. `<abc123>`) so IMAP exact-header threading stays intact.
+ * Outbound replies strictly enforce RFC 5322 `<local@domain>` via sanitizeRfcMessageId / sanitizeThreadingHeader.
+ */
+function sanitizeInboundMessageIdToken(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  if (hasControlChar(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  if (inner.length === 0 || inner.length > 510 || inner.includes('<') || inner.includes('>') || /\s/.test(inner)) {
+    return null;
+  }
+  return `<${inner}>`;
 }
 
 function cutSafe(value: string, max: number): string {
@@ -514,7 +541,7 @@ async function extractAndStoreRawMessage(
       `[mail-sync] unreadable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; storing placeholder`,
     );
     // Store a contract-valid metadata placeholder across ALL providers (Gmail, Outlook, IMAP, Sandbox)
-    // for deterministic failures (invalid, too_large, bad_request) and exhausted per-input limits (timeout, memory),
+    // for deterministic input failures (invalid, too_large) and exhausted per-input limits (timeout, memory),
     // so the user sees the envelope notice and one crafted email can never permanently stall sync or starve the parser.
     return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, extracted.code);
   }
@@ -575,14 +602,24 @@ async function extractAndStoreRawMessage(
   const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
   const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
 
+  const seenInboundRefs = new Set<string>();
+  const sanitizedInboundRefs: string[] = [];
+  for (const rawRef of mail.references.slice(0, 100)) {
+    const safeRef = sanitizeInboundMessageIdToken(rawRef);
+    if (safeRef && !seenInboundRefs.has(safeRef)) {
+      seenInboundRefs.add(safeRef);
+      sanitizedInboundRefs.push(safeRef);
+    }
+  }
+
   const candidate = {
     providerMessageId,
     providerThreadId,
     providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
     providerUid: normalizeProviderUid(rawMsg.providerUid),
-    rfcMessageId: mail.messageId ? cutSafe(mail.messageId, 512) : null,
-    inReplyTo: mail.inReplyTo ? cutSafe(mail.inReplyTo, 512) : null,
-    referencesIds: mail.references.slice(0, 100).map((r) => cutSafe(r, 512)),
+    rfcMessageId: sanitizeInboundMessageIdToken(mail.messageId),
+    inReplyTo: sanitizeInboundMessageIdToken(mail.inReplyTo),
+    referencesIds: sanitizedInboundRefs,
     direction,
     fromAddress,
     fromName: sanitizeDisplayName(mail.from?.name),
@@ -882,14 +919,42 @@ async function syncSingleMailbox(
       });
 
     const priorFlagOffsets: Record<string, number> = {};
+    const priorCondstoreAfterUids: Record<string, number> = {};
+    const priorCondstoreTargets: Record<string, string> = {};
+    let priorNextFolderIndex = 0;
     if (ctx.syncCursor) {
       try {
-        const parsed = JSON.parse(ctx.syncCursor) as { v?: unknown; flagOffsets?: Record<string, unknown> };
-        if (parsed && parsed.v === 1 && parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
-          for (const [k, v] of Object.entries(parsed.flagOffsets)) {
-            if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
-              priorFlagOffsets[k] = v;
+        const parsed = JSON.parse(ctx.syncCursor) as {
+          v?: unknown;
+          flagOffsets?: Record<string, unknown>;
+          condstoreAfterUids?: Record<string, unknown>;
+          condstoreTargets?: Record<string, unknown>;
+          nextFolderIndex?: unknown;
+        };
+        if (parsed && parsed.v === 1) {
+          if (parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
+            for (const [k, v] of Object.entries(parsed.flagOffsets)) {
+              if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+                priorFlagOffsets[k] = v;
+              }
             }
+          }
+          if (parsed.condstoreAfterUids && typeof parsed.condstoreAfterUids === 'object') {
+            for (const [k, v] of Object.entries(parsed.condstoreAfterUids)) {
+              if (typeof v === 'number' && Number.isInteger(v) && v > 0) {
+                priorCondstoreAfterUids[k] = v;
+              }
+            }
+          }
+          if (parsed.condstoreTargets && typeof parsed.condstoreTargets === 'object') {
+            for (const [k, v] of Object.entries(parsed.condstoreTargets)) {
+              if (typeof v === 'string' && /^[1-9]\d*$/.test(v)) {
+                priorCondstoreTargets[k] = v;
+              }
+            }
+          }
+          if (typeof parsed.nextFolderIndex === 'number' && Number.isInteger(parsed.nextFolderIndex) && parsed.nextFolderIndex >= 0) {
+            priorNextFolderIndex = parsed.nextFolderIndex;
           }
         }
       } catch {
@@ -897,6 +962,17 @@ async function syncSingleMailbox(
       }
     }
     const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
+    const nextCondstoreAfterUids: Record<string, number> = { ...priorCondstoreAfterUids };
+    const nextCondstoreTargets: Record<string, string> = { ...priorCondstoreTargets };
+    let nextFolderIndex = 0;
+    const serializeImapCursor = () =>
+      JSON.stringify({
+        v: 1,
+        flagOffsets: nextFlagOffsets,
+        ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
+        ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
+        ...(nextFolderIndex > 0 ? { nextFolderIndex } : {}),
+      });
 
     if (foldersToSync.length === 0) {
       await deps.runtime.execute(
@@ -908,16 +984,40 @@ async function syncSingleMailbox(
           deletedProviderMessageIds: [],
           deletedProviderUids: [],
           flagUpdates: [],
-          nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
+          nextCursor: serializeImapCursor(),
         },
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
       return;
     }
 
+    // Share one bounded per-mailbox wall-clock budget across all IMAP folders so a single slow host
+    // cannot starve up to 50 other mailboxes in a sequential mail-sync sweep. Rotate starting folder
+    // via `nextFolderIndex` in sync_cursor so Sent/Archive/Spam/Trash are never starved by a busy Inbox.
+    const mailboxBudgetMs =
+      deps.imapMailboxSyncBudgetMs !== undefined &&
+      Number.isFinite(deps.imapMailboxSyncBudgetMs) &&
+      deps.imapMailboxSyncBudgetMs > 0
+        ? Math.floor(deps.imapMailboxSyncBudgetMs)
+        : MAIL_IMAP_MAILBOX_SYNC_BUDGET_MS;
+    const minFolderSliceMs =
+      deps.imapMinFolderSliceMs !== undefined &&
+      Number.isFinite(deps.imapMinFolderSliceMs) &&
+      deps.imapMinFolderSliceMs >= 0
+        ? Math.floor(deps.imapMinFolderSliceMs)
+        : MAIL_IMAP_MIN_FOLDER_SLICE_MS;
+    const mailboxSyncDeadline = Date.now() + mailboxBudgetMs;
+    const startFolderIdx = priorNextFolderIndex < foldersToSync.length ? priorNextFolderIndex : 0;
+    const orderedFolders = [...foldersToSync.slice(startFolderIdx), ...foldersToSync.slice(0, startFolderIdx)];
+
     // Sync, extract, and flush one IMAP folder at a time within maxRawBufferBytes so raw payloads
     // never accumulate across multiple folders in worker RAM.
-    for (const f of foldersToSync) {
+    for (let pos = 0; pos < orderedFolders.length; pos += 1) {
+      const f = orderedFolders[pos]!;
+      const remainingMailboxMs = mailboxSyncDeadline - Date.now();
+      if (pos > 0 && remainingMailboxMs < minFolderSliceMs) {
+        break;
+      }
       let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
       try {
         res = await deps.mailProviders.imapSmtp.syncFolder(
@@ -930,8 +1030,15 @@ async function syncSingleMailbox(
             highestmodseq: f.imapHighestmodseq,
             knownUids: f.knownUids,
             flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
+            condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
+            condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
           },
-          { maxMessages: 50, maxRawBytes: maxRawBufferBytes, isSentFolder: f.kind === 'sent' },
+          {
+            maxMessages: 50,
+            maxRawBytes: maxRawBufferBytes,
+            isSentFolder: f.kind === 'sent',
+            syncCeilingMs: Math.max(1, remainingMailboxMs),
+          },
         );
       } catch (error) {
         if (isPermanentAuthError(error)) {
@@ -942,10 +1049,28 @@ async function syncSingleMailbox(
           );
           return;
         }
+        // If at least one earlier folder already committed and the shared mailbox deadline expired on a later folder,
+        // stop cleanly (nextFolderIndex from the previous flush already points to this folder for the next pass).
+        if (pos > 0 && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
+          break;
+        }
         throw error;
       }
 
       nextFlagOffsets[f.providerFolderId] = res.nextFlagSweepOffset;
+      if (res.nextCondstoreAfterUid > 0) {
+        nextCondstoreAfterUids[f.providerFolderId] = res.nextCondstoreAfterUid;
+      } else {
+        delete nextCondstoreAfterUids[f.providerFolderId];
+      }
+      if (res.nextCondstoreTargetModseq) {
+        nextCondstoreTargets[f.providerFolderId] = res.nextCondstoreTargetModseq;
+      } else {
+        delete nextCondstoreTargets[f.providerFolderId];
+      }
+      // Record the next folder index before flushing so if we stop early after this folder, the next pass
+      // resumes directly on the remaining folders; once all folders finish in this pass, reset to 0.
+      nextFolderIndex = pos + 1 < orderedFolders.length ? (startFolderIdx + pos + 1) % foldersToSync.length : 0;
       const meta = discoveredById.get(f.providerFolderId);
       const baseFolderMeta = {
         providerFolderId: f.providerFolderId,
@@ -1000,7 +1125,7 @@ async function syncSingleMailbox(
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates: res.flagUpdates,
-        nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
+        nextCursor: serializeImapCursor(),
         maxRawBufferBytes,
       });
     }
@@ -1060,6 +1185,22 @@ async function syncSingleMailbox(
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
       return;
+    }
+    // Persist any newly rotated OAuth refresh/access token before rethrowing a transient sync failure,
+    // otherwise providers with single-use refresh tokens would lose the rotated token and fail next run.
+    if (refreshedCredential) {
+      try {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          { mailboxId, refreshedCredential },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+      } catch (persistError) {
+        console.warn(
+          `[mail-sync] best-effort refreshedCredential persist failed for mailbox ${mailboxId.slice(0, 8)}:`,
+          persistError instanceof Error ? persistError.message : String(persistError),
+        );
+      }
     }
     throw error;
   }

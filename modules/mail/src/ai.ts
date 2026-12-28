@@ -40,6 +40,7 @@ import {
   ensureFolderByKind,
   generateRfcMessageId,
   hasControlChar,
+  sanitizeInboundThreadingHeader,
   validateAndNormalizeRecipients,
 } from './drafts-send.ts';
 import {
@@ -142,23 +143,28 @@ async function callerCanWriteMailbox(
   return role === 'manager' || role === 'sender';
 }
 
-type DigestMessageRow = {
+export type DigestMessageRow = {
   id: string;
+  created_at: Date | string;
   updated_at: Date | string;
+  sent_at: Date | string | null;
+  direction: string;
   from_address: string;
   from_name: string | null;
+  to_addresses: unknown;
+  cc_addresses: unknown;
   subject: string;
   body_text: string;
 };
 
-type DigestAttachmentRow = {
+export type DigestAttachmentRow = {
   id: string;
   filename: string;
   contentType: string;
   sizeBytes: number;
 };
 
-function digestVisibleMessages(
+export function digestVisibleMessages(
   rows: ReadonlyArray<DigestMessageRow>,
   attDigestMap: ReadonlyMap<string, ReadonlyArray<DigestAttachmentRow>>,
 ): string {
@@ -168,9 +174,14 @@ function digestVisibleMessages(
     hash.update(
       JSON.stringify([
         r.id,
+        isoOf(r.created_at),
         isoOf(r.updated_at),
+        r.sent_at ? isoOf(r.sent_at) : null,
+        r.direction,
         r.from_address,
         r.from_name ?? null,
+        parseAddressList(r.to_addresses),
+        parseAddressList(r.cc_addresses),
         r.subject,
         r.body_text,
         atts.map((a) => [a.id, a.filename, a.contentType, a.sizeBytes]),
@@ -219,7 +230,19 @@ async function computeVisibleThreadDigest(
 ): Promise<string> {
   const rows = await ctx.trx
     .selectFrom('ludy_mail.message')
-    .select(['id', 'updated_at', 'from_address', 'from_name', 'subject', 'body_text'])
+    .select([
+      'id',
+      'created_at',
+      'updated_at',
+      'sent_at',
+      'direction',
+      'from_address',
+      'from_name',
+      'to_addresses',
+      'cc_addresses',
+      'subject',
+      'body_text',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
     .where('thread_id', '=', threadId)
@@ -1132,11 +1155,17 @@ export const mailAiDraftReply = defineCommand({
     }
 
     const recipients = validateAndNormalizeRecipients(rawTo, rawCc, [], false);
-    const inReplyTo = latestVisible?.rfc_message_id ?? null;
-    const referencesIds = [
-      ...(latestVisible?.references_ids ?? []),
-      ...(inReplyTo ? [inReplyTo] : []),
-    ].slice(-100);
+    const inReplyTo = sanitizeInboundThreadingHeader(latestVisible?.rfc_message_id);
+    const seenRefs = new Set<string>();
+    const referencesIds: string[] = [];
+    for (const rawRef of [...(latestVisible?.references_ids ?? []), ...(inReplyTo ? [inReplyTo] : [])]) {
+      const safeRef = sanitizeInboundThreadingHeader(rawRef);
+      if (safeRef && !seenRefs.has(safeRef)) {
+        seenRefs.add(safeRef);
+        referencesIds.push(safeRef);
+      }
+    }
+    const boundedReferencesIds = referencesIds.slice(-100);
 
     const draftsFolderId = await ensureFolderByKind(ctx, mailbox.id, 'drafts');
 
@@ -1162,7 +1191,7 @@ export const mailAiDraftReply = defineCommand({
       bodyText: input.bodyText,
       sanitizedHtmlKey: null,
       inReplyTo,
-      referencesIds,
+      referencesIds: boundedReferencesIds,
       attachments: [],
     });
 
@@ -1181,7 +1210,7 @@ export const mailAiDraftReply = defineCommand({
         provider_message_id: null,
         rfc_message_id: generateRfcMessageId(mailbox.email_address),
         in_reply_to: inReplyTo,
-        references_ids: referencesIds,
+        references_ids: boundedReferencesIds,
         direction: 'outbound',
         status: 'draft',
         draft_author_user_id: userId,

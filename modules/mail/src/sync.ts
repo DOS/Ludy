@@ -661,12 +661,25 @@ export const mailSyncApply = defineCommand({
       await refreshFolderUnreadCounts(ctx, mailbox.id);
     }
 
+    // Preserve last_synced_at when mail.sync.apply is invoked solely to persist a rotated OAuth credential
+    // (e.g. before rethrowing a transient sync failure or during mail-send), so failed mailboxes stay due
+    // for sync instead of being pushed to the back of the sweep queue.
+    const isCredentialOnlySave =
+      input.refreshedCredential !== undefined &&
+      input.folders.length === 0 &&
+      input.messages.length === 0 &&
+      input.deletedProviderMessageIds.length === 0 &&
+      input.deletedProviderUids.length === 0 &&
+      input.flagUpdates.length === 0 &&
+      input.nextCursor === undefined &&
+      input.mailboxStatus === undefined;
+
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
       .set({
         ...(input.nextCursor !== undefined ? { sync_cursor: input.nextCursor } : {}),
         ...(input.mailboxStatus !== undefined ? { status: input.mailboxStatus } : {}),
-        last_synced_at: ctx.now,
+        ...(isCredentialOnlySave ? {} : { last_synced_at: ctx.now }),
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)

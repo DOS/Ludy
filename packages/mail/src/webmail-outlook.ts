@@ -362,7 +362,13 @@ export class LudyMailOutlookConnector {
     );
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
     if (res.status < 200 || res.status >= 300) {
-      throw new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph sendMail failed (HTTP ${res.status})`);
+      // HTTP 4xx (except 408 Request Timeout) is a definite pre-delivery rejection by Microsoft Graph;
+      // 5xx and 408 may have been accepted upstream and must stay ambiguous.
+      const definite = res.status >= 400 && res.status < 500 && res.status !== 408;
+      throw new DomainError('MAILBOX_SEND_FAILED', 503, `Microsoft Graph sendMail failed (HTTP ${res.status})`, {
+        definite,
+        httpStatus: res.status,
+      });
     }
   }
 

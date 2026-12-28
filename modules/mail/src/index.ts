@@ -47,7 +47,14 @@ export {
   MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT,
   MAIL_MESSAGE_SEND_FAILED_EVENT,
   computeDraftContentHash,
+  sanitizeInboundThreadingHeader,
+  sanitizeThreadingHeader,
 } from './drafts-send.ts';
+export {
+  digestVisibleMessages,
+  type DigestAttachmentRow,
+  type DigestMessageRow,
+} from './ai.ts';
 export { MAIL_MAILBOX_SYNC_REQUESTED_EVENT, MAIL_THREAD_TRIAGE_REQUESTED_EVENT } from './sync.ts';
 export const mailCommands = [
   ...mailboxCommands,
