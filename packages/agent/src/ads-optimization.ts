@@ -125,6 +125,8 @@ export interface AdsOptimizationCampaignInput {
   hasActiveRefreshLaunch?: boolean | undefined;
   /** Per-campaign conversion tracking flag (overrides account-level hasConversionTracking when set). */
   hasConversionTracking?: boolean | undefined;
+  /** Maximum total daily budget allowed for this launch after subtracting other launches' committed spend under active daily/monthly caps. */
+  maxDailyBudgetAllowed?: string | null | undefined;
   windowDays: readonly AdsOptimizationDaySample[];
   baselineDays: readonly AdsOptimizationDaySample[];
   existingDraftCopy?: {
@@ -612,6 +614,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     let impressions = 0n;
     let clicks = 0n;
     let reachTotal = 0n;
+    let reachImpressions = 0n;
     let hasReach = false;
     let peakDailyFreq: DecimalValue | null = null;
     const spendDaysSet = new Set<string>();
@@ -635,6 +638,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         if (dayReach > 0n) {
           hasReach = true;
           reachTotal += dayReach;
+          reachImpressions += dayImpr;
           if (dayImpr >= freqDayMinImpr) {
             const dayFreq = new D(dayImpr.toString()).div(new D(dayReach.toString()));
             if (peakDailyFreq === null || dayFreq.gt(peakDailyFreq)) {
@@ -678,8 +682,8 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       ctrDropDec = diff.gt(0) ? diff.times(HUNDRED).div(baseCtrDec) : ZERO;
     }
     let freqDec: DecimalValue | null = peakDailyFreq;
-    if (freqDec === null && hasReach && reachTotal > 0n) {
-      freqDec = new D(impressions.toString()).div(new D(reachTotal.toString()));
+    if (freqDec === null && hasReach && reachTotal > 0n && reachImpressions > 0n) {
+      freqDec = new D(reachImpressions.toString()).div(new D(reachTotal.toString()));
     }
 
     const metrics: AdsOptimizationMetricsResult = {
@@ -922,9 +926,14 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           const multiplier = new D(1).plus(maxScaleStepPct.div(HUNDRED));
           let nextBudget = currentBudgetDec.times(multiplier).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
           let capExceeded = false;
-          if (strictestDailyCap !== null && nextBudget.gt(strictestDailyCap)) {
-            if (strictestDailyCap.gt(currentBudgetDec)) {
-              nextBudget = strictestDailyCap;
+          let effectiveDailyCap = strictestDailyCap;
+          if (camp.maxDailyBudgetAllowed !== undefined && camp.maxDailyBudgetAllowed !== null && camp.maxDailyBudgetAllowed.trim() !== '') {
+            const headroom = parseNonNegDecimal(camp.maxDailyBudgetAllowed).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+            effectiveDailyCap = effectiveDailyCap === null ? headroom : Decimal.min(effectiveDailyCap, headroom);
+          }
+          if (effectiveDailyCap !== null && nextBudget.gt(effectiveDailyCap)) {
+            if (effectiveDailyCap.gt(currentBudgetDec)) {
+              nextBudget = effectiveDailyCap.toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
             } else {
               capExceeded = true;
             }

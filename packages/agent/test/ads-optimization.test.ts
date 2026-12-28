@@ -706,6 +706,81 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
         expect(v.primaryText).not.toMatch(internalJargonPattern);
       }
     }
+
+    // 7. Partial-reach days: fallback frequency MUST divide ONLY impressions from days with reach,
+    //    never mixing null-reach days (e.g., 100/100 + 2000/null -> frequency 1.00, NOT 21.00).
+    const partialReachRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        campaigns: [
+          {
+            launchId: LAUNCH_FATIGUED,
+            externalObjectId: 'camp_partial_reach',
+            campaignName: 'Partial Reach Meta Campaign',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-24', spend: '50000', results: '1', revenue: '150000', impressions: '100', clicks: '4', reach: '100' },
+              { day: '2026-12-25', spend: '100000', results: '2', revenue: '300000', impressions: '2000', clicks: '40', reach: null },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    expect(partialReachRes.campaigns[0]?.metrics.frequency).toBe('1.00');
+    expect(partialReachRes.campaigns[0]?.fatigueSeverity).toBe('none');
+    expect(partialReachRes.proposals.find((p) => p.actionKind === 'rotate_creative')).toBeUndefined();
+
+    // 8. Committed spend headroom (`maxDailyBudgetAllowed`) clamps scale_winner to remaining cap
+    //    (e.g., 1,000,000 cap - 890,000 other launches = 110,000 max for a 100,000 campaign -> proposes 110,000, not 120,000)
+    //    and blocks submission when remaining headroom <= currentDailyBudget.
+    const headroomClampRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: ['1000000'],
+        campaigns: [
+          {
+            launchId: LAUNCH_WINNER,
+            externalObjectId: 'camp_headroom_clamp',
+            campaignName: 'Winner Near Cap',
+            currentDailyBudget: '100000',
+            maxDailyBudgetAllowed: '110000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '300000', results: '6', revenue: '1200000', impressions: '5000', clicks: '150', reach: '3500' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    const clampedScale = headroomClampRes.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(clampedScale).toBeDefined();
+    expect(clampedScale?.proposedDailyBudget).toBe('110000');
+    expect(clampedScale?.canSubmitApproval).toBe(true);
+
+    const headroomExhaustedRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: ['1000000'],
+        campaigns: [
+          {
+            launchId: LAUNCH_WINNER,
+            externalObjectId: 'camp_headroom_full',
+            campaignName: 'Winner At Cap',
+            currentDailyBudget: '100000',
+            maxDailyBudgetAllowed: '100000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '300000', results: '6', revenue: '1200000', impressions: '5000', clicks: '150', reach: '3500' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+    const blockedScale = headroomExhaustedRes.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(blockedScale).toBeDefined();
+    expect(blockedScale?.canSubmitApproval).toBe(false);
+    expect(blockedScale?.blockedReason).toBe('cap_exceeded');
   });
 });
 

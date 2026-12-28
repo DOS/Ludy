@@ -34165,6 +34165,7 @@ export const en = {
         hide: 'Hide guardrails',
         title: 'Organization CPA/ROAS & Creative Fatigue Guardrails',
         hint: 'Pre-configured with zero-setup Vietnam SME defaults; adjust and save anytime.',
+        vndOnlyHint: 'Target CPA and zero-result stop-loss are org-wide VND thresholds and are locked while viewing a non-VND account.',
         targetCpa: 'Target CPA ({currency})',
         cpaMultiplier: 'CPA alert multiplier (1.10-5.00)',
         maxZeroResultSpend: 'Zero-result stop-loss ({currency})',

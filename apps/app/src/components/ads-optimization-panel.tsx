@@ -348,7 +348,10 @@ export function AdsOptimizationPanel({
             id={`${headingId}-window`}
             className="h-11 min-w-[7.5rem]"
             value={String(windowDays)}
-            onChange={(e) => setWindowDays(e.target.value === '14' ? 14 : 7)}
+            onChange={(e) => {
+              setWindowDays(e.target.value === '14' ? 14 : 7);
+              setEphemeralSnapshot(null);
+            }}
             aria-label={t('optimization.windowLabel')}
           >
             <NativeSelectOption value="7">{t('optimization.window7d')}</NativeSelectOption>
@@ -392,14 +395,18 @@ export function AdsOptimizationPanel({
           <div className="space-y-1">
             <h3 className="text-sm font-semibold text-foreground">{t('optimization.guardrails.title')}</h3>
             <p className="text-xs text-muted-foreground">{t('optimization.guardrails.hint')}</p>
+            {currency.toUpperCase() !== 'VND' && (
+              <p className="text-xs text-muted-foreground">{t('optimization.guardrails.vndOnlyHint')}</p>
+            )}
           </div>
           <form onSubmit={onSaveGuardrails} className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <Field label={t('optimization.guardrails.targetCpa', { currency })}>
+              <Field label={t('optimization.guardrails.targetCpa', { currency: 'VND' })}>
                 {(control) => (
                   <Input
                     {...control}
                     inputMode="decimal"
+                    disabled={currency.toUpperCase() !== 'VND'}
                     value={guardrailsForm.targetCpaVnd}
                     onChange={(e) => setGuardrailsForm((prev) => ({ ...prev, targetCpaVnd: e.target.value }))}
                   />
@@ -415,11 +422,12 @@ export function AdsOptimizationPanel({
                   />
                 )}
               </Field>
-              <Field label={t('optimization.guardrails.maxZeroResultSpend', { currency })}>
+              <Field label={t('optimization.guardrails.maxZeroResultSpend', { currency: 'VND' })}>
                 {(control) => (
                   <Input
                     {...control}
                     inputMode="decimal"
+                    disabled={currency.toUpperCase() !== 'VND'}
                     value={guardrailsForm.maxZeroResultSpendVnd}
                     onChange={(e) =>
                       setGuardrailsForm((prev) => ({ ...prev, maxZeroResultSpendVnd: e.target.value }))

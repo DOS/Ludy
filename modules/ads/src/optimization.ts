@@ -45,7 +45,11 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { accountOf, contextBase, planOf } from './campaign-draft.ts';
+import { loadMetaAttribution } from './attribution.ts';
+import { daysByMonth } from './campaign-plan.ts';
 import { addDays, todayIn } from './domain.ts';
+import { committedInMonth, countedFor, type Commitment, type CommittedCap } from './launch-caps.ts';
+import { committedLaunches, ownCommitments } from './launch-ledger.ts';
 import { launchAccountOf, launchSelect } from './launch-run.ts';
 import { BUDGET_KINDS, budgetProblem, heldValues, objectStatusOf, statusProblem, stopConditions, unclearOpen } from './manage-rules.ts';
 import { changesOf, changesOfMany, objectsOf, objectsOfMany, type ChangeRecord, type ManagedObject } from './manage-state.ts';
@@ -113,6 +117,8 @@ export interface AdsOptimizationCampaignSource {
   hasQueuedBudgetChange: boolean;
   hasActiveRefreshLaunch: boolean;
   hasConversionTracking: boolean;
+  /** Maximum total daily budget allowed for this launch after subtracting other launches' committed spend under active daily/monthly caps. */
+  maxDailyBudgetAllowed?: string | null;
   windowDays: AdsOptimizationDayRecord[];
   baselineDays: AdsOptimizationDayRecord[];
   existingDraftCopy: {
@@ -188,6 +194,78 @@ function parseNonNegResultValue(value: unknown): Decimal | null {
   } catch {
     return null;
   }
+}
+
+const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR']);
+
+// Mirrors `manage.ts` (`manageCapsProblems` / `judgedFrom` / `ownAround`) to compute the maximum
+// total daily budget a live launch can hold without violating any active org/account daily or monthly
+// spend cap after accounting for OTHER launches' existing commitments.
+async function computeMaxDailyBudgetAllowedForLaunch(
+  ctx: Db,
+  params: {
+    adAccountId: string;
+    launchId: string;
+    currency: string;
+    startOn: string;
+    endOn: string;
+    today: string;
+    matchingCaps: readonly CommittedCap[];
+  },
+): Promise<string | null> {
+  if (params.matchingCaps.length === 0) return null;
+  const from = params.today > params.startOn ? addDays(params.today, -1) : params.startOn;
+  const windowEnd = params.endOn > from ? params.endOn : from;
+  const [others, ownSegs] = await Promise.all([
+    committedLaunches(ctx, params.currency, params.startOn, windowEnd, params.launchId),
+    ownCommitments(ctx, params.launchId, params.currency, params.startOn, windowEnd),
+  ]);
+  const dayBeforeFrom = addDays(from, -1);
+  const ownBeforeFrom: Commitment[] = [];
+  for (const seg of ownSegs) {
+    if (seg.startOn < from) {
+      ownBeforeFrom.push({
+        ...seg,
+        endOn: seg.endOn < dayBeforeFrom ? seg.endOn : dayBeforeFrom,
+      });
+    }
+  }
+  const combined = [...others, ...ownBeforeFrom];
+  const decimals = ZERO_DECIMAL_CURRENCIES.has(params.currency.toUpperCase()) ? 0 : 2;
+  const zero = new Decimal(0);
+  let maxAllowed: Decimal | null = null;
+
+  const updateMax = (candidate: Decimal) => {
+    const floored = Decimal.max(zero, candidate).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+    maxAllowed = maxAllowed === null ? floored : Decimal.min(maxAllowed, floored);
+  };
+
+  const planDays: string[] = [];
+  for (let d = from; d <= windowEnd; d = addDays(d, 1)) planDays.push(d);
+  const planMonths = daysByMonth(from, windowEnd);
+
+  for (const cap of params.matchingCaps) {
+    if (cap.currency !== params.currency) continue;
+    if (cap.scope === 'account' && cap.adAccountId !== params.adAccountId) continue;
+    const counted = countedFor(combined, cap.scope, cap.currency, params.adAccountId);
+    const limit = new Decimal(cap.amount);
+    if (cap.period === 'daily') {
+      for (const day of planDays) {
+        const committed = counted
+          .filter((o) => o.startOn <= day && day <= o.endOn)
+          .reduce((sum, o) => sum.plus(o.dailyBudget), zero);
+        updateMax(limit.minus(committed));
+      }
+    } else {
+      const monthsOf = new Map(counted.map((o) => [o, daysByMonth(o.startOn, o.endOn)] as const));
+      for (const [month, days] of planMonths) {
+        if (days <= 0) continue;
+        const committed = committedInMonth(counted, month, monthsOf);
+        updateMax(Decimal.max(zero, limit.minus(committed)).div(days));
+      }
+    }
+  }
+  return maxAllowed ? maxAllowed.toFixed(decimals) : null;
 }
 
 // Resolves a single conversion key using fixed precedence across CONVERSION_RESULT_KEYS:
@@ -331,8 +409,6 @@ function normalizeProposalStatus(raw: string): ProposalStatusValue {
   }
   return 'failed';
 }
-
-const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR']);
 
 // Strips owner/admin org spend-cap ceilings from a persisted snapshot before returning it to a
 // `member` role caller so hidden caps never leak via cap-clamped `scale_winner` proposals.
@@ -659,10 +735,13 @@ export const adsOptimizationSource = defineQuery({
         campaignName: string;
         objective: string | null;
         currentDailyBudget: string;
+        startOn: string;
+        endOn: string;
         hasManageableObject: boolean;
         canRotateCreative: boolean;
         isDeliveryActive: boolean;
         hasQueuedBudgetChange: boolean;
+        maxDailyBudgetAllowed: string | null;
         existingDraftCopy: AdsOptimizationCampaignSource['existingDraftCopy'];
       }
     >();
@@ -715,12 +794,64 @@ export const adsOptimizationSource = defineQuery({
         campaignName: campaignObj.name || draftRow?.name || campaignObj.externalId,
         objective: draftRow?.objective ?? null,
         currentDailyBudget: held.dailyBudget,
+        startOn: launch.start_text,
+        endOn: held.endOn,
         hasManageableObject: Boolean(adSetObj || campaignObj),
         canRotateCreative,
         isDeliveryActive,
         hasQueuedBudgetChange,
+        maxDailyBudgetAllowed: null,
         existingDraftCopy,
       });
+    }
+
+    // Compute exact per-launch daily budget headroom under org/account daily + monthly caps
+    // (subtracting all OTHER launches' existing commitments, matching `ads.budget.prepare_raise`).
+    if (canSeeCaps && account.currency && matchingCaps.length > 0) {
+      const currency = account.currency;
+      const capEntries = [...launchByExternalId.values()].filter(
+        (l) => l.isDeliveryActive && l.hasManageableObject,
+      );
+      await Promise.all(
+        capEntries.map(async (entry) => {
+          entry.maxDailyBudgetAllowed = await computeMaxDailyBudgetAllowedForLaunch(ctx, {
+            adAccountId: account.id,
+            launchId: entry.launchId,
+            currency,
+            startOn: entry.startOn,
+            endOn: entry.endOn,
+            today,
+            matchingCaps,
+          });
+        }),
+      );
+    }
+
+    // Connect real CRM won-deal attributed revenue for Meta/Sandbox VND accounts so ROAS guardrails
+    // operate on real closed revenue even when ad-platform spend sync rows carry conversion counts only.
+    const attributedRevenueByCampaign = new Map<string, string>();
+    if (
+      ctx.actor.type === 'user' &&
+      (account.provider === 'meta_ads' || account.provider === 'sandbox_ads') &&
+      account.currency === 'VND' &&
+      ctx.installed('crm')
+    ) {
+      try {
+        const attrReport = await loadMetaAttribution(ctx, {
+          adAccountId: account.id,
+          from: windowFrom,
+          to: windowTo,
+        });
+        for (const c of attrReport.campaigns) {
+          if (c.wonDeals > 0 && new Decimal(c.wonAmount).gt(0)) {
+            attributedRevenueByCampaign.set(c.campaignExternalId, c.wonAmount);
+          }
+        }
+      } catch (error) {
+        if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
+          throw error;
+        }
+      }
     }
 
     // Index pending proposals by launchId + actionKind (plus pending rotate_creative launches by [L:<12hex>] tag).
@@ -811,11 +942,13 @@ export const adsOptimizationSource = defineQuery({
         launchObjective: live?.objective ?? null,
         campaignRows: rawBucket.rows,
       });
-      const campaignHasConversionTracking = resolvedKind !== null;
+      const attributedRev = attributedRevenueByCampaign.get(externalId) ?? null;
+      const campaignHasConversionTracking = resolvedKind !== null || attributedRev !== null;
       if (campaignHasConversionTracking) anyCampaignHasConversionTracking = true;
 
       const windowDayRows: AdsOptimizationDayRecord[] = [];
       const baselineDayRows: AdsOptimizationDayRecord[] = [];
+      let hasPlatformRevenueInWindow = false;
       for (const row of rawBucket.rows) {
         const { results, revenue } = extractResultCountAndRevenue(row.results, resolvedKind);
         const dayRecord: AdsOptimizationDayRecord = {
@@ -828,12 +961,16 @@ export const adsOptimizationSource = defineQuery({
           reach: row.reach,
         };
         if (row.day >= windowFrom && row.day <= windowTo) {
+          if (revenue !== null) hasPlatformRevenueInWindow = true;
           windowDayRows.push(dayRecord);
         } else if (row.day >= baselineFrom && row.day <= baselineTo) {
           baselineDayRows.push(dayRecord);
         }
       }
       if (windowDayRows.length === 0) continue;
+      if (!hasPlatformRevenueInWindow && attributedRev !== null && windowDayRows[0]) {
+        windowDayRows[0].revenue = attributedRev;
+      }
 
       const targetKey = live?.launchId ?? externalId;
       const campaignName = plainLine(live?.campaignName || rawBucket.name || externalId, 200);
@@ -859,6 +996,7 @@ export const adsOptimizationSource = defineQuery({
         hasQueuedBudgetChange: live?.hasQueuedBudgetChange ?? false,
         hasActiveRefreshLaunch: activeRefreshTags.has(refreshTag),
         hasConversionTracking: campaignHasConversionTracking,
+        maxDailyBudgetAllowed: live?.maxDailyBudgetAllowed ?? null,
         windowDays: windowDayRows,
         baselineDays: baselineDayRows,
         existingDraftCopy: live?.existingDraftCopy ?? null,

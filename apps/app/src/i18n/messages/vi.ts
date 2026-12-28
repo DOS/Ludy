@@ -34192,6 +34192,7 @@ export const vi = {
         hide: 'Ẩn ngưỡng',
         title: 'Ngưỡng CPA/ROAS và bão hòa sáng tạo của tổ chức',
         hint: 'Mặc định sẵn cho doanh nghiệp nhỏ tại Việt Nam; chỉnh sửa và lưu nếu muốn thay đổi ngưỡng đánh giá.',
+        vndOnlyHint: 'Hai ngưỡng CPA và chi 0 kết quả tính bằng VND dùng chung cho tài khoản VND nên tạm khóa khi xem tài khoản ngoại tệ.',
         targetCpa: 'CPA mục tiêu ({currency})',
         cpaMultiplier: 'Hệ số cảnh báo CPA (1.10-5.00)',
         maxZeroResultSpend: 'Ngưỡng chi 0 kết quả ({currency})',

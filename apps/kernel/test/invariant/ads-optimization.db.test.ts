@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Security, tenancy, money, and human-in-the-loop invariants for Uy AI Ads Autopilot Slice 2
-// (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection, and 1-tap VND proposals.
+// Security, tenancy, and human-in-the-loop invariants for Uy AI Ads Autopilot Slice 2
+// (#13467, Epic #13363). Product flows (guardrail defaults, classification, CRM ROAS attribution,
+// committed-cap clamping, refresh dedup) live in apps/kernel/test/ads-optimization.db.test.ts.
 //
-// Invariants pinned against a real PostgreSQL instance:
+// Security invariants pinned against a real PostgreSQL instance:
 //   1. Strict cross-org RLS isolation: Org B gets 404 on Org A's ad account for state, guardrails,
 //      evaluation, and 1-tap proposal submission; viewer role is strictly 403.
 //   2. Member role can read optimization state and run evaluation, CANNOT modify guardrails (403)
 //      or submit proposals (403), and does NOT leak org spend cap ceilings.
-//   3. Guardrails defaults, owner/admin update on `ludy_ads.ad_flag_setting.optimization_guardrails`,
-//      and reset to defaults.
-//   4. Deterministic decimal evaluation with AI off + exact VND arithmetic for zero-result bleeder,
-//      ROAS breach, creative fatigue (14-day baseline CTR decay + high frequency), and cap-clamped
-//      winner scale-up + idempotent snapshot persistence on `ludy_ads.ad_account.optimization_snapshot`.
-//   5. Metered AI usage recorded under `ads.optimization_proposals` via `memberMeter`, budget hard_stop
-//      falling back deterministically (`aiState: 'budget'`), and engaged ads/org kill switch skipping
-//      AI with zero model calls (`aiState: 'paused'`).
-//   6. Owner Decision A2: evaluation and 1-tap submit create ZERO `ludy_ads.ad_manage_change` rows and
+//   3. Owner Decision A2: evaluation and 1-tap submit create ZERO `ludy_ads.ad_manage_change` rows and
 //      ZERO new `ludy_ads.ad_launch` rows; 1-tap submit creates pending `ludy_kernel.proposal` rows for
 //      `pause_bleeder` (`ads.object.pause_approved`, tainted), `lower_budget` (`ads.budget.lower_approved`,
-//      tainted), `scale_winner` (`ads.budget.raise`), and `rotate_creative` (`ads.campaign.launch` + saved
-//      AI draft); repeat 1-tap submit returns `already_pending` without duplicating proposals.
+//      tainted), `scale_winner` (`ads.budget.raise`), and `rotate_creative` (`ads.campaign.launch`);
+//      repeat submit returns `already_pending` without duplicating proposals; stale sync blocks submit.
+//   4. Metered AI usage recorded under `ads.optimization_proposals` via `memberMeter`, budget hard_stop
+//      falling back deterministically (`aiState: 'budget'`), and engaged ads/org kill switch skipping
+//      AI with zero model calls (`aiState: 'paused'`).
 //
 // Self-contained invariant suite file: imports only package code under test, ../../src/*, and ./fixtures/*.
 import { randomUUID } from 'node:crypto';
@@ -37,7 +33,6 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
-  DEFAULT_ADS_OPTIMIZATION_GUARDRAILS,
   zAdsOptimizationStateView,
   type AdsOptimizationEvaluationView,
   type AdsOptimizationStateView,
@@ -382,12 +377,12 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(afterDelete.snapshot).toBeNull();
   });
 
-  it('persists guardrails, runs deterministic VND optimization + Owner Decision A2 1-tap proposals with ZERO direct ad_manage_change writes', async () => {
-    const o = await createTestOrg('loop');
+  it('enforces Owner Decision A2 human-in-the-loop (zero direct live ad mutations) and stale-sync submission guard', async () => {
+    const o = await createTestOrg('a2');
     const today = todayIn(ZONE, new Date());
 
-    // 1. Guardrails update & persistence on ludy_ads.ad_flag_setting.optimization_guardrails
-    const updated = await rt.execute<AdsOptimizationStateView>(
+    // Set explicit org guardrails for the invariant scenario without pinning product defaults.
+    await rt.execute<AdsOptimizationStateView>(
       'ads.optimization.guardrails_set',
       {
         adAccountId: o.accountId,
@@ -400,10 +395,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       },
       { actor: asUser(o.owner), orgId: o.orgId },
     );
-    expect(updated.guardrails.effective.targetCpaVnd).toBe('150000');
-    expect(updated.guardrails.effective.maxZeroResultSpendVnd).toBe('300000');
 
-    // 2. Seed 4 live launches: bleeder, low-ROAS, fatigued, and winner
     const bleeder = await seedLiveLaunch(o, 'bleeder', '200000');
     const roasLow = await seedLiveLaunch(o, 'roaslow', '400000');
     const fatigued = await seedLiveLaunch(o, 'fatigued', '250000');
@@ -460,25 +452,13 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       results: { purchase: '8', revenue: '1800000' },
     });
 
-    // 3. Evaluate with AI off (deterministic fallback) + verify idempotency key replay
-    const evalKey = randomUUID();
     const evalRes = await runAdsOptimizationEvaluation(
       { runtime: rt },
       { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7, idempotencyKey: evalKey },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7, idempotencyKey: randomUUID() },
     );
-    const evalReplay = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7, idempotencyKey: evalKey },
-    );
-    expect(evalReplay.evaluatedAt).toBe(evalRes.evaluatedAt);
     expect(evalRes.aiState).toBe('ai_off');
     expect(evalRes.deterministicFallback).toBe(true);
-    expect(evalRes.summary.campaignsEvaluated).toBe(4);
-    expect(evalRes.summary.bleederCount).toBe(2);
-    expect(evalRes.summary.fatiguedCount).toBe(1);
-    expect(evalRes.summary.winnerCount).toBe(1);
 
     const pauseProp = evalRes.proposals.find((p) => p.actionKind === 'pause_bleeder');
     const lowerProp = evalRes.proposals.find((p) => p.actionKind === 'lower_budget');
@@ -489,7 +469,8 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(rotateProp).toBeDefined();
     expect(scaleProp).toBeDefined();
 
-    // 4. Submit all 4 proposals via 1-tap submit -> Owner Decision A2: ZERO ad_manage_change rows, ZERO new ad_launch rows
+    // Owner Decision A2: submitting all 4 proposals creates ONLY pending ludy_kernel.proposal rows
+    // and ZERO direct ludy_ads.ad_manage_change or new ludy_ads.ad_launch rows.
     const launchesBefore = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]))[0]?.n;
 
     const pauseSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
@@ -499,7 +480,6 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     );
     expect(pauseSub).toMatchObject({ actionKind: 'pause_bleeder', status: 'pending', draftId: null });
 
-    // Repeat 1-tap submit returns already_pending without creating duplicate proposal
     const pauseDup = await rt.execute<AdsOptimizationSubmitProposalResult>(
       'ads.optimization.submit_proposal',
       { adAccountId: o.accountId, proposalKey: pauseProp!.proposalKey },
@@ -530,13 +510,11 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(rotateSub.status).toBe('pending');
     expect(rotateSub.draftId).toBeTruthy();
 
-    // Verify ZERO direct live ad mutations were written
     const manageCount = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_manage_change WHERE org_id = $1', [o.orgId]))[0]?.n;
     const launchesAfter = (await rows<{ n: number }>('SELECT count(*)::int AS n FROM ludy_ads.ad_launch WHERE org_id = $1', [o.orgId]))[0]?.n;
     expect(manageCount).toBe(0);
     expect(launchesAfter).toBe(launchesBefore);
 
-    // Verify all 4 pending proposals in ludy_kernel.proposal have the expected commands and taint flags
     const propRows = await rows<{ id: string; command: string; status: string; tainted: boolean }>(
       'SELECT id, command, status, tainted FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[])',
       [o.orgId, [pauseSub.approvalProposalId, lowerSub.approvalProposalId, scaleSub.approvalProposalId, rotateSub.approvalProposalId]],
@@ -547,496 +525,12 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(byId.get(scaleSub.approvalProposalId)).toMatchObject({ command: 'ads.budget.raise', status: 'pending' });
     expect(byId.get(rotateSub.approvalProposalId)).toMatchObject({ command: 'ads.campaign.launch', status: 'pending' });
 
-    // 5. Exclude already-paused live launch on re-evaluation (no duplicate pause proposal or phantom savings)
-    const bleederAdSetId = (
-      await rows<{ id: string }>(
-        `SELECT id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`,
-        [o.orgId, bleeder.launchId],
-      )
-    )[0]?.id as string;
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
-      await c.query(
-        `INSERT INTO ludy_ads.ad_manage_change
-           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, state, requested_by, settled_at)
-         VALUES ($1, $2, $3, $4, $5, 'pause', 'ad_set', 'ad_set', $6, 'applied', $7, pg_catalog.now())`,
-        [o.orgId, randomUUID(), o.accountId, o.entityId, bleeder.launchId, bleederAdSetId, o.owner],
-      );
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
-      await c.query('COMMIT');
-    });
-    const afterPauseEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(afterPauseEval.proposals.find((p) => p.launchId === bleeder.launchId)).toBeUndefined();
-
-    // 6. Account with result_kind = NULL (or 'clicks') and only { clicks: '50' } never counts clicks as conversions
-    await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId]);
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    // Stale synced_through (> 1 day old) MUST refuse proposal submission (fail-closed) and suppress proposals.
+    const extraBleeder = await seedLiveLaunch(o, 'stale', '200000');
     await seedSpendDay(o, {
-      externalObjectId: winner.campaignExtId,
-      objectName: 'Campaign winner',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 5000,
-      clicks: 50,
-      reach: 3500,
-      results: { clicks: '50' },
-    });
-    const clicksOnlyEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(clicksOnlyEval.proposals).toHaveLength(0);
-    expect(clicksOnlyEval.summary.untrackedCount).toBe(1);
-    expect(clicksOnlyEval.campaigns[0]?.status).toBe('tracking_unset');
-
-    // result_kind = NULL with results: {} (as real adapters emit on zero-conversion days):
-    // - non-conversion launch stays tracking_unset (never false all-clear)
-    // - messenger objective launch resolves 'message' and fires Rule 1 zero_result_bleeder!
-    const msgLaunch = await seedLiveLaunch(o, 'msgzero', '200000', 'messenger');
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: winner.campaignExtId,
-      objectName: 'Campaign unset empty results',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 5000,
-      clicks: 25,
-      reach: 3500,
-      results: {},
-    });
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Campaign messenger empty results',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 5000,
-      clicks: 25,
-      reach: 3500,
-      results: {},
-    });
-    const emptyResultsEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(emptyResultsEval.summary.untrackedCount).toBe(1);
-    expect(emptyResultsEval.campaigns.find((c) => c.externalObjectId === winner.campaignExtId)?.status).toBe('tracking_unset');
-    expect(emptyResultsEval.proposals.find((p) => p.launchId === msgLaunch.launchId)).toMatchObject({
-      actionKind: 'pause_bleeder',
-      reasonCode: 'zero_result_bleeder',
-    });
-
-    // result_kind = NULL on messenger launch when Meta also emits 1 purchase alongside 40 messages:
-    // MUST prioritize launch objective ('message' -> CPA 12,500 VND) instead of 'purchase' (CPA 500,000 VND pause!).
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Campaign messenger multi-key',
-      day: addDays(today, -1),
-      spend: '500000',
-      impressions: 6000,
-      clicks: 120,
-      reach: 4500,
-      results: { purchase: '1', message: '40' },
-    });
-    const msgMultiKeyEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    const msgMetric = msgMultiKeyEval.campaigns.find((c) => c.launchId === msgLaunch.launchId);
-    expect(msgMetric?.metrics.results).toBe('40');
-    expect(msgMetric?.metrics.cpa).toBe('12500');
-    expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
-    expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
-
-    // Messenger objective MUST also win when account result_kind is 'purchase' (40 messages, 0 purchases -> NOT pause_bleeder!)
-    // and when account result_kind is 'clicks' (NOT tracking_unset!).
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Campaign messenger under purchase/clicks account',
-      day: addDays(today, -1),
-      spend: '500000',
-      impressions: 6000,
-      clicks: 120,
-      reach: 4500,
-      results: { purchase: '0', message: '40' },
-    });
-    for (const acctKind of ['purchase', 'clicks'] as const) {
-      await rows(`UPDATE ludy_ads.ad_account SET result_kind = $3 WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId, acctKind]);
-      const msgOverrideEval = await runAdsOptimizationEvaluation(
-        { runtime: rt },
-        { actor: asUser(o.owner), orgId: o.orgId },
-        { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-      );
-      const metric = msgOverrideEval.campaigns.find((c) => c.launchId === msgLaunch.launchId);
-      expect(metric?.metrics.results).toBe('40');
-      expect(metric?.metrics.cpa).toBe('12500');
-      expect(metric?.status).not.toBe('tracking_unset');
-      expect(msgOverrideEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
-      expect(msgOverrideEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
-    }
-    await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId]);
-
-    // Messenger launch without link_url (allowed on Meta/sandbox) must still be submittable for rotate_creative with send_message CTA
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
-      await c.query(
-        `UPDATE ludy_ads.ad_campaign_draft SET link_url = NULL WHERE org_id = $1 AND id = (SELECT draft_id FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2)`,
-        [o.orgId, msgLaunch.launchId],
-      );
-      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
-      await c.query('COMMIT');
-    });
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Campaign messenger no link fatigued',
-      day: addDays(today, -10),
-      spend: '150000',
-      impressions: 4000,
-      clicks: 100,
-      reach: 2800,
-      results: { message: '15' },
-    });
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Campaign messenger no link fatigued',
-      day: addDays(today, -1),
-      spend: '150000',
-      impressions: 4000,
-      clicks: 40,
-      reach: 1000,
-      results: { message: '10' },
-    });
-    const msgNoLinkEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    const msgRotateProp = msgNoLinkEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'rotate_creative');
-    expect(msgRotateProp?.canSubmitApproval).toBe(true);
-    const msgRotateSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
-      'ads.optimization.submit_proposal',
-      { adAccountId: o.accountId, proposalKey: msgRotateProp!.proposalKey },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    expect(msgRotateSub.status).toBe('pending');
-    expect(msgRotateSub.draftId).toBeTruthy();
-
-    // result_kind = NULL on a traffic launch with results: {} MUST stay tracking_unset (never inherit sibling
-    // campaign's purchase key or a Google provider fallback that would falsely pause healthy traffic campaigns).
-    const trafficLaunch = await seedLiveLaunch(o, 'trafficonly', '200000', 'traffic');
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
-      objectName: 'Sibling purchase campaign',
-      day: addDays(today, -1),
-      spend: '150000',
-      impressions: 3000,
-      clicks: 60,
-      reach: 2200,
-      results: { purchase: '5' },
-    });
-    await seedSpendDay(o, {
-      externalObjectId: trafficLaunch.campaignExtId,
-      objectName: 'Traffic campaign no conversion setup',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 6000,
-      clicks: 120,
-      reach: 4500,
-      results: {},
-    });
-    const mixedTrackingEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(mixedTrackingEval.campaigns.find((c) => c.launchId === trafficLaunch.launchId)?.status).toBe('tracking_unset');
-    expect(mixedTrackingEval.proposals.find((p) => p.launchId === trafficLaunch.launchId)).toBeUndefined();
-
-    // Google Ads account with result_kind = NULL and traffic launch having results: {} MUST also stay tracking_unset
-    await rows(`UPDATE ludy_ads.ad_account SET provider = 'google_ads' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
-    const googleTrafficEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(googleTrafficEval.campaigns.find((c) => c.launchId === trafficLaunch.launchId)?.status).toBe('tracking_unset');
-    expect(googleTrafficEval.proposals.find((p) => p.launchId === trafficLaunch.launchId)).toBeUndefined();
-    await rows(`UPDATE ludy_ads.ad_account SET provider = 'sandbox_ads' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
-
-    // Clean up msgLaunch spend before explicit clicks test
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: winner.campaignExtId,
-      objectName: 'Campaign winner',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 5000,
-      clicks: 50,
-      reach: 3500,
-      results: { clicks: '50' },
-    });
-
-    // Explicit result_kind = 'clicks' must also refuse treating CPC as conversion CPA
-    await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'clicks' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
-    const explicitClicksEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(explicitClicksEval.proposals).toHaveLength(0);
-    expect(explicitClicksEval.summary.untrackedCount).toBe(1);
-
-    // 7. Ended live launch (end_on < today) must not emit proposals even with conversion bleeders in window
-    await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'purchase' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
-      await c.query('UPDATE ludy_ads.ad_launch SET end_on = $3::date WHERE org_id = $1 AND id = $2', [
-        o.orgId,
-        winner.launchId,
-        addDays(today, -1),
-      ]);
-      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
-      await c.query('COMMIT');
-    });
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: winner.campaignExtId,
-      objectName: 'Campaign winner ended',
-      day: addDays(today, -1),
-      spend: '400000',
-      impressions: 5000,
-      clicks: 20,
-      reach: 3500,
-      results: { purchase: '0' },
-    });
-    const endedEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(endedEval.proposals).toHaveLength(0);
-
-    // 8. Two fatigued launches with identical names and identical UUIDv7 timestamp prefixes must NOT collide on rotate_creative dedup
-    const v7A = await seedLiveLaunch(o, 'same', '250000', 'engagement', '01945000-0000-7000-8000-000000000001');
-    const v7B = await seedLiveLaunch(o, 'same', '250000', 'engagement', '01945000-0000-7000-8000-000000000002');
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    for (const camp of [v7A, v7B]) {
-      await seedSpendDay(o, {
-        externalObjectId: camp.campaignExtId,
-        objectName: 'Campaign same',
-        day: addDays(today, -10),
-        spend: '150000',
-        impressions: 4000,
-        clicks: 100,
-        reach: 2800,
-        results: { purchase: '3', revenue: '600000' },
-      });
-      await seedSpendDay(o, {
-        externalObjectId: camp.campaignExtId,
-        objectName: 'Campaign same',
-        day: addDays(today, -1),
-        spend: '150000',
-        impressions: 4000,
-        clicks: 40,
-        reach: 1000,
-        results: { purchase: '2', revenue: '450000' },
-      });
-    }
-    const v7Eval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    const rotA = v7Eval.proposals.find((p) => p.launchId === v7A.launchId && p.actionKind === 'rotate_creative');
-    const rotB = v7Eval.proposals.find((p) => p.launchId === v7B.launchId && p.actionKind === 'rotate_creative');
-    expect(rotA).toBeDefined();
-    expect(rotB).toBeDefined();
-    const subA = await rt.execute<AdsOptimizationSubmitProposalResult>(
-      'ads.optimization.submit_proposal',
-      { adAccountId: o.accountId, proposalKey: rotA!.proposalKey },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    const subB = await rt.execute<AdsOptimizationSubmitProposalResult>(
-      'ads.optimization.submit_proposal',
-      { adAccountId: o.accountId, proposalKey: rotB!.proposalKey },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    expect(subA.status).toBe('pending');
-    expect(subB.status).toBe('pending');
-    expect(subB.approvalProposalId).not.toBe(subA.approvalProposalId);
-    expect(subB.draftId).not.toBe(subA.draftId);
-
-    // 9. Unclear budget_raise blocks lower_budget submit & evaluation, while a superseding applied budget_lower unblocks it;
-    //    and touching unrelated ad_flag_setting.updated_at does NOT invalidate a fresh snapshot.
-    const budgetCamp = await seedLiveLaunch(o, 'unclear', '400000');
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: budgetCamp.campaignExtId,
-      objectName: 'Campaign unclear',
-      day: addDays(today, -1),
-      spend: '300000',
-      impressions: 4000,
-      clicks: 80,
-      reach: 2800,
-      results: { purchase: '2', revenue: '360000' },
-    });
-    const budgetEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    const budgetLowerProp = budgetEval.proposals.find(
-      (p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget',
-    );
-    expect(budgetLowerProp).toBeDefined();
-
-    // Unrelated update to ad_flag_setting.updated_at (without changing optimization_guardrails) must NOT make snapshot stale.
-    await rows(
-      `UPDATE ludy_ads.ad_flag_setting SET updated_at = pg_catalog.now() + interval '5 minutes' WHERE org_id = $1`,
-      [o.orgId],
-    );
-
-    const budgetAdSet = (
-      await rows<{ external_id: string }>(
-        `SELECT external_id FROM ludy_ads.ad_object WHERE org_id = $1 AND launch_id = $2 AND slot = 'ad_set'`,
-        [o.orgId, budgetCamp.launchId],
-      )
-    )[0]!;
-    // Seed an unclear budget_raise -> submit must fail with ADS_CHANGE_UNCLEAR (NOT ADS_OPTIMIZATION_STALE_SNAPSHOT),
-    // and re-evaluation must suppress lower_budget.
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
-      await c.query(
-        `INSERT INTO ludy_ads.ad_manage_change
-           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, requested_by)
-         VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, '400000', '500000', 'unclear', $7)`,
-        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, o.owner],
-      );
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
-      await c.query('COMMIT');
-    });
-    await expect(
-      rt.execute(
-        'ads.optimization.submit_proposal',
-        { adAccountId: o.accountId, proposalKey: budgetLowerProp!.proposalKey },
-        { actor: asUser(o.owner), orgId: o.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'ADS_CHANGE_UNCLEAR' });
-
-    const unclearEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(unclearEval.proposals.find((p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget')).toBeUndefined();
-
-    // Superseding applied budget_lower settles the unclear budget_raise across BUDGET_KINDS -> evaluation proposes lower_budget again.
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
-      await c.query(
-        `INSERT INTO ludy_ads.ad_manage_change
-           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, requested_by, settled_at)
-         VALUES ($1, $2, $3, $4, $5, 'budget_lower', 'ad_set', 'ad_set', $6, '400000', '350000', 'applied', $7, pg_catalog.now())`,
-        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, o.owner],
-      );
-      await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
-      await c.query('COMMIT');
-    });
-    const settledEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    const settledLower = settledEval.proposals.find(
-      (p) => p.launchId === budgetCamp.launchId && p.actionKind === 'lower_budget',
-    );
-    expect(settledLower).toBeDefined();
-
-    // Now submitting settledLower succeeds despite the earlier unrelated ad_flag_setting.updated_at bump.
-    const settledSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
-      'ads.optimization.submit_proposal',
-      { adAccountId: o.accountId, proposalKey: settledLower!.proposalKey },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    expect(settledSub.status).toBe('pending');
-
-    // 10. Queued refresh launch with [L:<hash>] suppresses duplicate rotate_creative on evaluation and rejects submit
-    const refreshSourceDraft = (
-      await rows<{ name: string }>(
-        `SELECT name FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND id = $2`,
-        [o.orgId, subA.draftId!],
-      )
-    )[0]!;
-    const refreshLaunchId = randomUUID();
-    await admin(async (c) => {
-      await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
-      await c.query(
-        `INSERT INTO ludy_ads.ad_launch
-           (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', 'queued', 'VND', '250000', $8, $9, '1750000', $9, $10)`,
-        [o.orgId, refreshLaunchId, o.accountId, o.entityId, subA.draftId!, subA.approvalProposalId, PLAN_HASH, today, addDays(today, 6), o.owner],
-      );
-      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
-      await c.query('COMMIT');
-    });
-    expect(refreshSourceDraft.name).toMatch(/\[L:[0-9a-f]{12}\]$/);
-    // Re-seed spend for v7A and clear its pending proposal so only the queued refresh launch prevents re-proposing.
-    await rows(`UPDATE ludy_kernel.proposal SET status = 'approved' WHERE org_id = $1 AND id = $2`, [o.orgId, subA.approvalProposalId]);
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: v7A.campaignExtId,
-      objectName: 'Campaign same',
-      day: addDays(today, -10),
-      spend: '150000',
-      impressions: 4000,
-      clicks: 100,
-      reach: 2800,
-      results: { purchase: '3', revenue: '600000' },
-    });
-    await seedSpendDay(o, {
-      externalObjectId: v7A.campaignExtId,
-      objectName: 'Campaign same',
-      day: addDays(today, -1),
-      spend: '150000',
-      impressions: 4000,
-      clicks: 40,
-      reach: 1000,
-      results: { purchase: '2', revenue: '450000' },
-    });
-    const activeRefreshEval = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    expect(activeRefreshEval.proposals.find((p) => p.launchId === v7A.launchId && p.actionKind === 'rotate_creative')).toBeUndefined();
-
-    // 11. Stale synced_through (> 1 day old) blocks submit_proposal (ADS_OPTIMIZATION_STALE_SYNC) and suppresses proposals on evaluation
-    const freshSnap = await runAdsOptimizationEvaluation(
-      { runtime: rt },
-      { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
-    );
-    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
-    await seedSpendDay(o, {
-      externalObjectId: msgLaunch.campaignExtId,
+      externalObjectId: extraBleeder.campaignExtId,
       objectName: 'Campaign stale sync check',
-      day: addDays(today, -3),
+      day: addDays(today, -1),
       spend: '400000',
       impressions: 4000,
       clicks: 20,
@@ -1048,9 +542,9 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       { actor: asUser(o.owner), orgId: o.orgId },
       { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
     );
-    const preStaleProp = preStaleEval.proposals.find((p) => p.launchId === msgLaunch.launchId);
+    const preStaleProp = preStaleEval.proposals.find((p) => p.launchId === extraBleeder.launchId);
     expect(preStaleProp).toBeDefined();
-    expect(freshSnap).toBeDefined();
+
     await rows(
       `UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2`,
       [o.orgId, o.accountId, addDays(today, -3)],
@@ -1068,19 +562,6 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
     );
     expect(staleEval.proposals).toHaveLength(0);
-    await rows(
-      `UPDATE ludy_ads.ad_account SET synced_through = $3::date WHERE org_id = $1 AND id = $2`,
-      [o.orgId, o.accountId, today],
-    );
-
-    // 12. Reset guardrails back to defaults
-    const reset = await rt.execute<AdsOptimizationStateView>(
-      'ads.optimization.guardrails_set',
-      { adAccountId: o.accountId },
-      { actor: asUser(o.owner), orgId: o.orgId },
-    );
-    expect(reset.guardrails.overrides).toEqual({});
-    expect(reset.guardrails.effective).toEqual(DEFAULT_ADS_OPTIMIZATION_GUARDRAILS);
   });
 
   it('enforces AI budget metering, hard_stop fallback, and engaged kill switch with zero model calls', async () => {
