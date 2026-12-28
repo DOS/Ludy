@@ -129,11 +129,27 @@ async function ensureAdapterMailbox(
     idempotent: true,
   });
   for (const aliasAddress of mailbox.aliases) {
-    await provisioning.addAlias({
-      mailboxAddress: mailbox.emailAddress,
-      aliasAddress,
-      idempotent: true,
-    });
+    try {
+      await provisioning.addAlias({
+        mailboxAddress: mailbox.emailAddress,
+        aliasAddress,
+        idempotent: true,
+      });
+    } catch (error) {
+      // If an alias is a previously transferred primary mailbox (already re-hydrated in the in-memory adapter),
+      // restore the transfer relationship instead of failing with MAILBOX_ALREADY_EXISTS.
+      if (error instanceof ProvisioningError && error.code === 'MAILBOX_ALREADY_EXISTS') {
+        await provisioning.transferMailbox({
+          sourceAddress: aliasAddress,
+          targetAddress: mailbox.emailAddress,
+          mode: 'alias_and_suspend',
+          suspendSource: true,
+          addSourceAsAlias: true,
+        });
+      } else {
+        throw error;
+      }
+    }
   }
   if (mailbox.status === 'suspended') {
     await provisioning.suspendMailbox({ address: mailbox.emailAddress });
@@ -402,8 +418,23 @@ export async function createHostedMailboxRpc(
     );
   } catch (error) {
     // Best-effort rollback of a newly provisioned upstream mailbox if the DB write fails (e.g. invalid assignUserId).
-    if (created.status === 'active') {
-      await provisioning.deleteMailbox({ address: created.address, idempotent: true }).catch(() => undefined);
+    // Never delete if another concurrent request won the DB unique constraint (HOSTED_MAILBOX_EXISTS), and double-check
+    // that no live mailbox row exists for this address before deleting upstream.
+    const wonByConcurrentRequest = error instanceof DomainError && error.code === 'HOSTED_MAILBOX_EXISTS';
+    if (created.status === 'active' && !wonByConcurrentRequest) {
+      const current = await deps.runtime
+        .query<MailHostedMailboxListResult>(
+          'mail.hosted_mailbox.list',
+          { hostedDomainId: domainRow.id, includeDisconnected: false, limit: 500 },
+          { actor, orgId },
+        )
+        .catch(() => null);
+      const ownedInDb = current?.mailboxes.some(
+        (m) => m.emailAddress.toLowerCase() === created.address.toLowerCase(),
+      );
+      if (current !== null && !ownedInDb) {
+        await provisioning.deleteMailbox({ address: created.address, idempotent: true }).catch(() => undefined);
+      }
     }
     throw error;
   }
@@ -606,6 +637,7 @@ export async function transferHostedMailboxRpc(
     {
       sourceMailboxId: input.sourceMailboxId,
       targetMailboxId: input.targetMailboxId,
+      addSourceAsAlias: input.addSourceAsAlias,
       ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
     },
     { actor, orgId },

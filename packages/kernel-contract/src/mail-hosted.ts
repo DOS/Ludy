@@ -299,6 +299,7 @@ export const zMailHostedMailboxTransferPreflightInput = z
   .strictObject({
     sourceMailboxId: zId,
     targetMailboxId: zId,
+    addSourceAsAlias: z.boolean().default(true),
     targetManagerUserId: zId.optional(),
   })
   .refine((v) => v.sourceMailboxId !== v.targetMailboxId, {

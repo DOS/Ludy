@@ -1388,6 +1388,17 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
     if (target.status !== 'active') {
       throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
     }
+    if (input.addSourceAsAlias) {
+      const existingTargetAliases = Array.isArray(target.hosted_aliases) ? target.hosted_aliases : [];
+      const sourceAddr = source.email_address.toLowerCase();
+      if (
+        !existingTargetAliases.includes(sourceAddr) &&
+        target.email_address.toLowerCase() !== sourceAddr &&
+        existingTargetAliases.length >= 50
+      ) {
+        throw new DomainError('HOSTED_ALIAS_LIMIT', 409, 'Hộp thư đích đã đạt tối đa 50 bí danh');
+      }
+    }
 
     const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
     const domainRows = await ctx.trx

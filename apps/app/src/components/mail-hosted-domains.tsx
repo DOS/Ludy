@@ -154,10 +154,10 @@ export interface MailHostedDomainsViewProps {
     quotaBytes?: number | undefined;
     initialPassword?: string | undefined;
   }) => void;
-  onSetAliases?: (mailbox: MailHostedMailboxView, aliases: string[]) => void;
+  onSetAliases?: (mailbox: MailHostedMailboxView, aliases: string[]) => Promise<unknown> | void;
   onSuspendMailbox?: (mailbox: MailHostedMailboxView) => void;
   onResumeMailbox?: (mailbox: MailHostedMailboxView) => void;
-  onTransferMailbox?: (input: HostedMailboxTransferDraft) => void;
+  onTransferMailbox?: (input: HostedMailboxTransferDraft) => Promise<unknown> | void;
 }
 
 export function MailHostedDomainsView({
@@ -281,14 +281,18 @@ export function MailHostedDomainsView({
     setAliasesDraft(mailbox.aliases.join(', '));
   }
 
-  function submitAliases(mailbox: MailHostedMailboxView) {
+  async function submitAliases(mailbox: MailHostedMailboxView) {
     if (!onSetAliases) return;
     const parsed = aliasesDraft
       .split(/[\s,;]+/)
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean);
-    onSetAliases(mailbox, parsed);
-    setEditingAliasMailboxId(null);
+    try {
+      await onSetAliases(mailbox, parsed);
+      setEditingAliasMailboxId(null);
+    } catch {
+      // Keep the alias editor open so the user does not lose their draft on validation/API error.
+    }
   }
 
   function openTransferPanel(mailbox: MailHostedMailboxView) {
@@ -807,7 +811,9 @@ export function MailHostedDomainsView({
                           />
                           <Button
                             type="button"
-                            onClick={() => submitAliases(mb)}
+                            onClick={() => {
+                              void submitAliases(mb);
+                            }}
                             disabled={busyAction === `aliases:${mb.id}`}
                             className="min-h-11"
                             data-testid={`mail-hosted-aliases-save-${mb.emailAddress}`}
@@ -941,18 +947,27 @@ export function MailHostedDomainsView({
                             disabled={!selectedTransferTarget || busyAction === `transfer:${mb.id}`}
                             onConfirm={() => {
                               if (!selectedTransferTarget) return;
-                              onTransferMailbox?.({
-                                sourceMailboxId: mb.id,
-                                targetMailboxId: selectedTransferTarget.id,
-                                mode: transferMode,
-                                suspendSource: transferSuspendSource,
-                                addSourceAsAlias: transferAddAlias,
-                                ...(transferDepartingUserId ? { departingUserId: transferDepartingUserId } : {}),
-                                ...(transferTargetManagerUserId
-                                  ? { targetManagerUserId: transferTargetManagerUserId }
-                                  : {}),
-                              });
-                              setTransferSourceId(null);
+                              void (async () => {
+                                try {
+                                  await onTransferMailbox?.({
+                                    sourceMailboxId: mb.id,
+                                    targetMailboxId: selectedTransferTarget.id,
+                                    mode: transferMode,
+                                    suspendSource: transferSuspendSource,
+                                    addSourceAsAlias: transferAddAlias,
+                                    ...(transferDepartingUserId ? { departingUserId: transferDepartingUserId } : {}),
+                                    ...(transferTargetManagerUserId
+                                      ? { targetManagerUserId: transferTargetManagerUserId }
+                                      : {}),
+                                  });
+                                  setTransferSourceId(null);
+                                } catch (err) {
+                                  // Close only when MFA step-up takes over; keep draft selections on other errors.
+                                  if (isStepUpRequired(err)) {
+                                    setTransferSourceId(null);
+                                  }
+                                }
+                              })();
                             }}
                             render={
                               <Button
@@ -1014,7 +1029,7 @@ export function MailHostedDomainsCard({
       const list = query.state.data?.domains ?? [];
       const now = Date.now();
       const awaitingWorker = list.some((d) => {
-        if (d.status !== 'pending' || !d.checkRequestedAt) return false;
+        if (!d.checkRequestedAt) return false;
         const requestedMs = Date.parse(d.checkRequestedAt);
         const checkedMs = d.checkedAt ? Date.parse(d.checkedAt) : 0;
         return requestedMs > checkedMs && now - requestedMs < PENDING_POLL_WINDOW_MS;
@@ -1214,10 +1229,10 @@ export function MailHostedDomainsCard({
       onVerifyDomain={(domain) => verifyMutation.mutate(domain)}
       onRemoveDomain={(domain) => removeMutation.mutate(domain)}
       onCreateMailbox={(input) => createMailboxMutation.mutate(input)}
-      onSetAliases={(mailbox, aliases) => aliasMutation.mutate({ mailbox, aliases })}
+      onSetAliases={(mailbox, aliases) => aliasMutation.mutateAsync({ mailbox, aliases })}
       onSuspendMailbox={(mailbox) => suspendMutation.mutate(mailbox)}
       onResumeMailbox={(mailbox) => resumeMutation.mutate(mailbox)}
-      onTransferMailbox={(input) => transferMutation.mutate(input)}
+      onTransferMailbox={(input) => transferMutation.mutateAsync(input)}
     />
   );
 }
