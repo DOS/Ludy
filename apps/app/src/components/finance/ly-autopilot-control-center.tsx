@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ly Autopilot Control Center UI (Wave 31-4, Refs #13377):
 // - Auto-Close Autopilot pack preview, 1-click R1 draft preparation (zero auto-post), locked-month
-//   warning, progressive disclosure via native <details>/<summary>, and optional metered AI brief
+//   warning, progressive disclosure via @ludy/ui DisclosureCard, and optional metered AI brief
 //   with 100% deterministic fallback when AI is off, busy, or over budget.
 // - Self-learning expense categorization & costObject rules: pending candidate approval queue
 //   (1-click Approve / Reject) and active/disabled rules management (toggle, priority, delete).
 // - Automation metrics strip: bounded, zero-layout-shift KPI cards.
 // Strictly honors DESIGN.md 1.1: zero "Hỏi Ly" buttons, zero chat drawers, zero coworker chat
-// switchers. Vy remains the sole conversational assistant across all Ludy apps.
+// switchers. Vy remains the sole conversational interface across all Ludy apps.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react';

@@ -414,7 +414,8 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
     expect(lockedHtml).toContain('data-testid="ly-autopilot-locked-warning"');
     expect(lockedHtml).toContain('Period is locked');
     expect(lockedHtml).toContain('2026-11-30');
-    expect(lockedHtml).toMatch(/data-testid="ly-autopilot-prepare-button"[^>]*disabled=""/);
+    const prepareBtn = lockedHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
+    expect(prepareBtn).toContain('disabled=""');
 
     const closedHtml = await renderControlCenter({
       locale: 'vi',
