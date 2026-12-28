@@ -21,11 +21,13 @@ import {
   PAYMENT_REMINDER_TEXT_MAX,
   isGlobalPack,
   isInternationalRegime,
+  zApprovedCall,
   zPaymentReminderDraft,
   zPaymentReminderList,
   zPaymentReminderSend,
   zPaymentReminderVietQr,
   zPaymentReminderVietQrInput,
+  zReminderChannel,
   zReminderStage,
   zId,
   type PaymentReminderCustomer,
@@ -40,7 +42,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { createMailMessage } from '@ludy/kernel';
-import { DomainError, defineCommand, defineQuery, sha256Hex, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, sha256Hex, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { RECEIVABLE_ACCOUNT, money, vietQrForBank } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { chartAccounts } from './accounts.ts';
@@ -930,6 +932,342 @@ export const paymentReminderDraft = defineQuery({
   },
 });
 
+async function sendPaymentReminderCore(
+  ctx: CommandContext,
+  input: z.infer<typeof zPaymentReminderSend>,
+): Promise<PaymentReminderSent> {
+  const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  const channel: ReminderChannel = input.channel ?? 'email';
+  const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
+  const isGlobal = isGlobalPack({ localizationPack });
+  if (channel === 'zalo_oa' && isGlobal) {
+    throw new DomainError(
+      'ZALO_OA_VN_ONLY',
+      422,
+      'Zalo OA payment reminders are only available for Vietnam organizations; send by email instead',
+    );
+  }
+  const askedId = input.partyId.toLowerCase();
+  const peek = await ctx.trx
+    .selectFrom('ludy_kernel.party')
+    .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', askedId)
+    .executeTakeFirst();
+  let keptGuess = peek?.kept ?? askedId;
+  let lockPartyId: string | undefined;
+  // Lock [askedId, keptGuess] FOR SHARE in ascending id order (matching kernel.party.mark_duplicate and
+  // kernel.party.unmark_duplicate), rolling back to a savepoint if duplicate_of moved between peek and lock so
+  // any held row locks drop before retrying in strict id order.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await sql`SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+    const ids = keptGuess === askedId ? [askedId] : [askedId, keptGuess];
+    const locked = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select(['id', 'duplicate_of'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', ids)
+      .orderBy('id')
+      .forShare()
+      .execute();
+    const askedRow = locked.find((r) => r.id === askedId);
+    const resolved = askedRow ? (askedRow.duplicate_of ?? askedRow.id) : askedId;
+    if (!askedRow || resolved === keptGuess) {
+      await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+      lockPartyId = resolved;
+      break;
+    }
+    await sql`ROLLBACK TO SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+    await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
+    keptGuess = resolved;
+  }
+  if (lockPartyId === undefined) {
+    throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
+  }
+  // One reminder per customer per entity at a time: a double click waits here and then meets the first one's send.
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
+  const today = await databaseToday(ctx.trx);
+  const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+  const [customer] = await loadCustomers(ctx, entity, today, lockPartyId, { accountPrefix });
+  const orgSetting = await readCollectionSetting(ctx);
+  const stage: ReminderStage = input.stage ?? customer?.stage ?? 'overdue';
+  const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
+  if (!customer || stageInvoices.length === 0) throw nothingOverdue();
+  if (customer.paused) throw customerPaused();
+  const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(stageInvoices) as NoticeLevel) : null;
+  const level: NoticeLevel = trueNoticeLevel ?? 1;
+  const total = totalOf(stageInvoices);
+  // What the person reviewed: the stage, notice level, total and exact invoices (a payment on one and a due date reached on another can leave the total as it was).
+  if (
+    (input.stage !== undefined && customer.stage !== input.stage) ||
+    level !== input.level ||
+    total !== input.total ||
+    input.invoiceKey !== invoiceKey(stageInvoices)
+  ) {
+    throw new DomainError('STALE_REMINDER', 409, 'Sổ sách đã thay đổi từ lúc bạn mở bản nháp (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác); hãy mở lại bản nháp để xem số liệu mới');
+  }
+  const email = customer.email?.trim() ?? '';
+  if (channel === 'email' && !PLAIN_ADDRESS.test(email)) {
+    throw new DomainError('CUSTOMER_EMAIL_REQUIRED', 409, 'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại');
+  }
+  if (channel === 'zalo_oa') {
+    const zalo = await zaloAvailability(ctx, [customer.partyId]);
+    if (!zalo.orgConnected) {
+      throw new DomainError('ZALO_OA_NOT_CONNECTED', 409, 'Tổ chức chưa kết nối Zalo OA; hãy kết nối Zalo OA hoặc chuyển sang gửi qua email');
+    }
+    if (!zalo.byParty.has(customer.partyId)) {
+      throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
+    }
+  }
+  const lang = reminderLang(stageInvoices, localizationPack);
+  const org = await orgName(ctx, entity);
+  const customerName = oneLine(customer.name);
+  const trustedGreetingCustomer = isSafeReminderDisplayName(customerName) ? [customerName] : [];
+  const defaultWords = templateWords({ stage, level: trueNoticeLevel, lang, customer: trustedGreetingCustomer[0] ?? '', org });
+  const subjectLine = oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX);
+  const greetingLine = oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX);
+  const leadText = paragraph(input.lead);
+  const closingText = paragraph(input.closing);
+  // Deterministic anti-BEC guard (#2491, #7985, #8256): enforce no digits, bank account numbers, number words,
+  // currencies, links, or stealth controls unconditionally on every outbound reminder text field regardless of `aiLead` / `aiClosing`.
+  // Email subject allows untouched server-generated template subject (handling long org names truncated in subject); Zalo OA
+  // ignores `subject` completely so a hidden edited email subject never blocks a Zalo send. Greeting is ALWAYS checked
+  // unconditionally, trusting at most one occurrence of a verified safe customer name (never trusting member-editable party.name
+  // containing account numbers or links). AI-flagged fields also keep their tighter length cap.
+  const subjectInvalid =
+    channel === 'email' &&
+    (subjectLine === '' ||
+      (input.subject.trim() !== defaultWords.subject && reminderTextProblem(input.subject, org) !== null));
+  const greetingInvalid =
+    greetingLine === '' ||
+    reminderTextProblem(input.greeting, org, trustedGreetingCustomer) !== null;
+  const leadInvalid =
+    leadText === '' ||
+    reminderTextProblem(input.lead, org) !== null ||
+    (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none');
+  const closingInvalid =
+    closingText === '' ||
+    reminderTextProblem(input.closing, org) !== null ||
+    (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none');
+  const invalidFields: Array<'subject' | 'greeting' | 'lead' | 'closing'> = [];
+  if (subjectInvalid) invalidFields.push('subject');
+  if (greetingInvalid) invalidFields.push('greeting');
+  if (leadInvalid) invalidFields.push('lead');
+  if (closingInvalid) invalidFields.push('closing');
+  if (invalidFields.length > 0) {
+    throw new DomainError(
+      'REMINDER_AI_TEXT_INVALID',
+      422,
+      'Nội dung thư nhắc không hợp lệ (không được chứa chữ số, số tài khoản, số tiền, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu',
+      { fields: invalidFields },
+    );
+  }
+  const source = paymentReminderStageSource(stage, trueNoticeLevel, entity);
+  const legacySource = `${PAYMENT_REMINDER_SOURCE}${level}`;
+  const partyScope = await partyGroupIds(ctx, [customer.partyId]);
+  const since = new Date(ctx.now.getTime() - REMINDER_REPEAT_DAYS * DAY_MS);
+  const recentLog = await ctx.trx
+    .selectFrom('ludy_finance.payment_reminder_log as r')
+    .select('r.created_at')
+    .where('r.org_id', '=', ctx.orgId)
+    .where('r.legal_entity_id', '=', entity)
+    .where(sql<boolean>`r.party_id = ANY(${sql.val(partyScope)}::uuid[])`)
+    .where('r.stage', '=', stage)
+    .where('r.channel', '=', channel)
+    .where(
+      trueNoticeLevel === null
+        ? sql<boolean>`r.notice_level is null`
+        : sql<boolean>`r.notice_level = ${trueNoticeLevel}`,
+    )
+    .where('r.status', 'in', ['queued', 'sent'])
+    .where('r.created_at', '>', since)
+    .limit(1)
+    .executeTakeFirst();
+  const recentMail =
+    !recentLog && channel === 'email' && stage === 'overdue'
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.mail_message as m')
+          .select('m.created_at')
+          .where('m.org_id', '=', ctx.orgId)
+          .where(sql<boolean>`m.source_id = ANY(${sql.val(partyScope)}::uuid[])`)
+          .where('m.status', 'in', [...REMINDED_STATES])
+          .where((eb) =>
+            eb.or([
+              eb('m.source', '=', source),
+              eb.and([eb('m.source', '=', legacySource), legacyEntityMatch(entity)]),
+            ]),
+          )
+          .where('m.created_at', '>', since)
+          .limit(1)
+          .executeTakeFirst()
+      : undefined;
+  const recent = recentLog ?? recentMail;
+  if (recent && input.confirm !== true) {
+    throw new DomainError('ALREADY_REMINDED', 409, `Khách hàng này đã được nhắc ở mức này trong ${REMINDER_REPEAT_DAYS} ngày qua; gửi lại cần xác nhận`, {
+      audit: { level, stage, channel },
+    });
+  }
+  let payTo: PaymentReminderMail['payTo'] = null;
+  // The transfer note goes with an account only: the mail names the account and the note together (#6709).
+  let memoCode: string | undefined;
+  let chosenOption: { bankCode: string | null; number: string } | undefined;
+  if (input.payToId) {
+    const payToId = input.payToId.toLowerCase();
+    const chosen = (await payToOptions(ctx, entity, today)).find((o) => o.id === payToId);
+    if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
+    payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
+    chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
+    memoCode = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level, day: today });
+  }
+  const book = currency.trim().toUpperCase();
+  const sentBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+
+  if (channel === 'zalo_oa') {
+    const inserted = await ctx.trx
+      .insertInto('ludy_finance.payment_reminder_log')
+      .values({
+        org_id: ctx.orgId,
+        legal_entity_id: entity,
+        party_id: customer.partyId,
+        channel: 'zalo_oa',
+        stage,
+        notice_level: trueNoticeLevel,
+        invoice_count: stageInvoices.length,
+        total,
+        currency: book,
+        memo: memoCode ?? null,
+        mail_message_id: null,
+        external_message_id: null,
+        status: 'queued',
+        sent_by: sentBy,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    await ctx.activity(
+      'kernel.mail_message',
+      inserted.id,
+      'payment_reminder.sent',
+      `Gửi tin nhắn Zalo OA nhắc thu nợ (${stage}) cho khách hàng, ${stageInvoices.length} hóa đơn`,
+      { legalEntityId: entity },
+    );
+    ctx.audit({
+      party_id: customer.partyId,
+      stage,
+      level: trueNoticeLevel,
+      channel: 'zalo_oa',
+      invoices: stageInvoices.length,
+      owed: total,
+      message_id: inserted.id,
+      status: 'queued',
+      repeated: recent !== undefined,
+      legal_entity_id: entity,
+    });
+    return { messageId: inserted.id, logId: inserted.id, status: 'queued', level, stage, channel: 'zalo_oa' };
+  }
+
+  const foreignTotals = foreignTotalsOf(stageInvoices, book);
+  const allForeignAmounts = allForeignAmountsOf(stageInvoices, book);
+  // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a Vietnam localization pack, a chosen account with a recorded bank
+  // that has a verified BIN, a book currency of VND and no foreign amount among the invoices. Otherwise the mail goes without a code, as before.
+  const qr =
+    !isGlobal && chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
+      ? reminderQr(chosenOption, total, memoCode, true, undefined, localizationPack)
+      : null;
+  const shown = stageInvoices.slice(0, PAYMENT_REMINDER_INVOICES_MAX);
+  const payload: PaymentReminderMail = {
+    legalEntityId: entity,
+    lang,
+    stage,
+    level: trueNoticeLevel,
+    org,
+    greeting: greetingLine,
+    lead: leadText,
+    closing: closingText,
+    invoices: shown.map((i) => {
+      const invCurrency = i.currency.trim().toUpperCase();
+      return {
+        series: oneLine(i.series, 50),
+        number: oneLine(i.number, 50),
+        date: i.date,
+        dueDate: i.dueDate,
+        daysOverdue: i.daysOverdue,
+        amountDue: i.amountDue,
+        currency,
+        ...(i.opening ? { opening: true } : {}),
+        ...(invCurrency !== book ? { invoiceCurrency: invCurrency, foreignTotal: i.foreignTotal, foreignAmountDue: i.foreignAmountDue } : {}),
+      };
+    }),
+    count: stageInvoices.length,
+    total,
+    currency,
+    ...(foreignTotals.length > 0 ? { foreignTotals } : {}),
+    allForeignAmounts,
+    payTo,
+    ...(memoCode === undefined ? {} : { memo: memoCode }),
+    ...(qr === null ? {} : { qr }),
+  };
+  // The worker validates this at render; a mail it would refuse is refused here, before anything is queued or audited as sent.
+  if (!zPaymentReminderMail.safeParse(payload).success) {
+    throw new DomainError('REMINDER_INVALID', 422, 'Không soạn được thư từ số liệu hiện có (số hóa đơn hoặc ngày quá dài hoặc không hợp lệ); hãy kiểm tra các hóa đơn của khách hàng này');
+  }
+  const mail = await createMailMessage(ctx, {
+    stream: 'transactional',
+    source,
+    sourceId: customer.partyId,
+    templateKey: PAYMENT_REMINDER_TEMPLATE,
+    to: email,
+    subject: subjectLine,
+    payload,
+    status: 'queued',
+  });
+  const status = mail.status === 'suppressed' ? 'suppressed' : 'queued';
+  const logRow = await ctx.trx
+    .insertInto('ludy_finance.payment_reminder_log')
+    .values({
+      org_id: ctx.orgId,
+      legal_entity_id: entity,
+      party_id: customer.partyId,
+      channel: 'email',
+      stage,
+      notice_level: trueNoticeLevel,
+      invoice_count: stageInvoices.length,
+      total,
+      currency: book,
+      memo: memoCode ?? null,
+      mail_message_id: mail.id,
+      external_message_id: null,
+      status,
+      sent_by: sentBy,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await ctx.activity(
+    'kernel.mail_message',
+    mail.id,
+    'payment_reminder.sent',
+    status === 'suppressed'
+      ? 'Không gửi được thư nhắc thu nợ: địa chỉ email của khách hàng đang bị chặn'
+      : stage === 'overdue'
+        ? `Gửi thư nhắc thu nợ mức ${level} cho khách hàng, ${stageInvoices.length} hóa đơn quá hạn`
+        : `Gửi thư nhắc thu nợ (${stage}) cho khách hàng, ${stageInvoices.length} hóa đơn`,
+    { legalEntityId: entity },
+  );
+  ctx.audit({
+    party_id: customer.partyId,
+    stage,
+    level,
+    channel: 'email',
+    invoices: stageInvoices.length,
+    owed: total,
+    message_id: mail.id,
+    log_id: logRow.id,
+    status,
+    repeated: recent !== undefined,
+    legal_entity_id: entity,
+  });
+  return { messageId: mail.id, logId: logRow.id, status, level, stage, channel: 'email' };
+}
+
 export const paymentReminderSend = defineCommand({
   name: 'finance.payment_reminder.send',
   input: zPaymentReminderSend,
@@ -937,337 +1275,123 @@ export const paymentReminderSend = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: EDITORS,
+  handler: async (ctx, input): Promise<PaymentReminderSent> => sendPaymentReminderCore(ctx, input),
+});
+
+const zPaymentReminderSendApprovedPayload = zPaymentReminderSend.extend({
+  legalEntityId: zId,
+});
+
+// Proposal-only twin for sending a payment reminder queued by Ludy Flows (#13534, Refs #13365).
+// Batch-eligible in Approval Inbox; anti-BEC wording checks and live overdue freshness run inside sendPaymentReminderCore.
+export const paymentReminderSendApproved = defineCommand({
+  name: 'finance.payment_reminder.send_approved',
+  input: zApprovedCall(zPaymentReminderSendApprovedPayload),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'proposal',
+  proposalKind: 'finance.payment_reminder_send',
   handler: async (ctx, input): Promise<PaymentReminderSent> => {
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp || !ctx.proposalId) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chạy được qua đề xuất đã được người có thẩm quyền duyệt');
+    }
+    return sendPaymentReminderCore(ctx, input.payload);
+  },
+});
+
+// System-only helper invoked by Ludy Flows proposal preparer to build a live-recalculated zPaymentReminderSend payload
+// for an overdue customer, validating any AI-supplied wording against anti-BEC guards and falling back to template words.
+export const flowPreparePaymentReminder = defineCommand({
+  name: 'finance.flow.prepare_payment_reminder',
+  input: z.strictObject({
+    partyId: zId,
+    legalEntityId: zId.optional(),
+    stage: zReminderStage.optional(),
+    channel: zReminderChannel.optional(),
+    subject: z.string().max(PAYMENT_REMINDER_SUBJECT_MAX).optional(),
+    greeting: z.string().max(PAYMENT_REMINDER_TEXT_MAX).optional(),
+    lead: z.string().max(PAYMENT_REMINDER_TEXT_MAX).optional(),
+    closing: z.string().max(PAYMENT_REMINDER_TEXT_MAX).optional(),
+    payToId: zId.nullable().optional(),
+    aiLead: z.boolean().optional(),
+    aiClosing: z.boolean().optional(),
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (ctx, input): Promise<z.infer<typeof zPaymentReminderSendApprovedPayload>> => {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    const channel: ReminderChannel = input.channel ?? 'email';
-    const { baseCurrency: currency, localizationPack } = await orgLocale(ctx);
-    const isGlobal = isGlobalPack({ localizationPack });
-    if (channel === 'zalo_oa' && isGlobal) {
-      throw new DomainError(
-        'ZALO_OA_VN_ONLY',
-        422,
-        'Zalo OA payment reminders are only available for Vietnam organizations; send by email instead',
-      );
-    }
-    const askedId = input.partyId.toLowerCase();
-    const peek = await ctx.trx
-      .selectFrom('ludy_kernel.party')
-      .select(sql<string>`coalesce(duplicate_of, id)`.as('kept'))
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', askedId)
-      .executeTakeFirst();
-    let keptGuess = peek?.kept ?? askedId;
-    let lockPartyId: string | undefined;
-    // Lock [askedId, keptGuess] FOR SHARE in ascending id order (matching kernel.party.mark_duplicate and
-    // kernel.party.unmark_duplicate), rolling back to a savepoint if duplicate_of moved between peek and lock so
-    // any held row locks drop before retrying in strict id order.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await sql`SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
-      const ids = keptGuess === askedId ? [askedId] : [askedId, keptGuess];
-      const locked = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'duplicate_of'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', 'in', ids)
-        .orderBy('id')
-        .forShare()
-        .execute();
-      const askedRow = locked.find((r) => r.id === askedId);
-      const resolved = askedRow ? (askedRow.duplicate_of ?? askedRow.id) : askedId;
-      if (!askedRow || resolved === keptGuess) {
-        await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
-        lockPartyId = resolved;
-        break;
-      }
-      await sql`ROLLBACK TO SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
-      await sql`RELEASE SAVEPOINT payment_reminder_party_lock`.execute(ctx.trx);
-      keptGuess = resolved;
-    }
-    if (lockPartyId === undefined) {
-      throw new DomainError('PARTY_CHANGING', 409, 'Đối tác này đang được gộp hoặc tách; hãy thử lại');
-    }
-    // One reminder per customer per entity at a time: a double click waits here and then meets the first one's send.
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.payment_reminder:${ctx.orgId}:${entity}:${lockPartyId}`}, 0))`.execute(ctx.trx);
     const today = await databaseToday(ctx.trx);
     const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
-    const [customer] = await loadCustomers(ctx, entity, today, lockPartyId, { accountPrefix });
+    const [customer] = await loadCustomers(ctx, entity, today, input.partyId.toLowerCase(), { accountPrefix });
     const orgSetting = await readCollectionSetting(ctx);
     const stage: ReminderStage = input.stage ?? customer?.stage ?? 'overdue';
     const stageInvoices = customer ? invoicesForStage(customer.receivable, stage, orgSetting.preDueDays) : [];
     if (!customer || stageInvoices.length === 0) throw nothingOverdue();
     if (customer.paused) throw customerPaused();
+
+    const locale = await orgLocale(ctx);
+    const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
+    const requestedChannel: ReminderChannel = input.channel ?? (isGlobal ? 'email' : orgSetting.defaultChannel);
+    const channel: ReminderChannel = requestedChannel === 'zalo_oa' && isGlobal ? 'email' : requestedChannel;
     const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(stageInvoices) as NoticeLevel) : null;
     const level: NoticeLevel = trueNoticeLevel ?? 1;
     const total = totalOf(stageInvoices);
-    // What the person reviewed: the stage, notice level, total and exact invoices (a payment on one and a due date reached on another can leave the total as it was).
-    if (
-      (input.stage !== undefined && customer.stage !== input.stage) ||
-      level !== input.level ||
-      total !== input.total ||
-      input.invoiceKey !== invoiceKey(stageInvoices)
-    ) {
-      throw new DomainError('STALE_REMINDER', 409, 'Sổ sách đã thay đổi từ lúc bạn mở bản nháp (có khoản vừa được thanh toán hoặc đã sang mức nhắc khác); hãy mở lại bản nháp để xem số liệu mới');
-    }
-    const email = customer.email?.trim() ?? '';
-    if (channel === 'email' && !PLAIN_ADDRESS.test(email)) {
-      throw new DomainError('CUSTOMER_EMAIL_REQUIRED', 409, 'Khách hàng này chưa có email; hãy nhập email trong hồ sơ khách hàng rồi gửi lại');
-    }
-    if (channel === 'zalo_oa') {
-      const zalo = await zaloAvailability(ctx, [customer.partyId]);
-      if (!zalo.orgConnected) {
-        throw new DomainError('ZALO_OA_NOT_CONNECTED', 409, 'Tổ chức chưa kết nối Zalo OA; hãy kết nối Zalo OA hoặc chuyển sang gửi qua email');
-      }
-      if (!zalo.byParty.has(customer.partyId)) {
-        throw new DomainError('CUSTOMER_ZALO_REQUIRED', 409, 'Khách hàng này chưa liên kết tài khoản Zalo OA; hãy gửi qua email');
-      }
-    }
-    const lang = reminderLang(stageInvoices, localizationPack);
+    const key = invoiceKey(stageInvoices);
+    const lang = reminderLang(stageInvoices, locale.localizationPack);
     const org = await orgName(ctx, entity);
     const customerName = oneLine(customer.name);
     const trustedGreetingCustomer = isSafeReminderDisplayName(customerName) ? [customerName] : [];
     const defaultWords = templateWords({ stage, level: trueNoticeLevel, lang, customer: trustedGreetingCustomer[0] ?? '', org });
-    const subjectLine = oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX);
-    const greetingLine = oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX);
-    const leadText = paragraph(input.lead);
-    const closingText = paragraph(input.closing);
-    // Deterministic anti-BEC guard (#2491, #7985, #8256): enforce no digits, bank account numbers, number words,
-    // currencies, links, or stealth controls unconditionally on every outbound reminder text field regardless of `aiLead` / `aiClosing`.
-    // Email subject allows untouched server-generated template subject (handling long org names truncated in subject); Zalo OA
-    // ignores `subject` completely so a hidden edited email subject never blocks a Zalo send. Greeting is ALWAYS checked
-    // unconditionally, trusting at most one occurrence of a verified safe customer name (never trusting member-editable party.name
-    // containing account numbers or links). AI-flagged fields also keep their tighter length cap.
-    const subjectInvalid =
-      channel === 'email' &&
-      (subjectLine === '' ||
-        (input.subject.trim() !== defaultWords.subject && reminderTextProblem(input.subject, org) !== null));
-    const greetingInvalid =
-      greetingLine === '' ||
-      reminderTextProblem(input.greeting, org, trustedGreetingCustomer) !== null;
-    const leadInvalid =
-      leadText === '' ||
-      reminderTextProblem(input.lead, org) !== null ||
-      (input.aiLead === true && checkReminderField('lead', org, input.lead, channel).kind === 'none');
-    const closingInvalid =
-      closingText === '' ||
-      reminderTextProblem(input.closing, org) !== null ||
-      (input.aiClosing === true && checkReminderField('closing', org, input.closing, channel).kind === 'none');
-    const invalidFields: Array<'subject' | 'greeting' | 'lead' | 'closing'> = [];
-    if (subjectInvalid) invalidFields.push('subject');
-    if (greetingInvalid) invalidFields.push('greeting');
-    if (leadInvalid) invalidFields.push('lead');
-    if (closingInvalid) invalidFields.push('closing');
-    if (invalidFields.length > 0) {
-      throw new DomainError(
-        'REMINDER_AI_TEXT_INVALID',
-        422,
-        'Nội dung thư nhắc không hợp lệ (không được chứa chữ số, số tài khoản, số tiền, đường dẫn hoặc quá giới hạn); hãy kiểm tra hoặc dùng lời mẫu',
-        { fields: invalidFields },
-      );
-    }
-    const source = paymentReminderStageSource(stage, trueNoticeLevel, entity);
-    const legacySource = `${PAYMENT_REMINDER_SOURCE}${level}`;
-    const partyScope = await partyGroupIds(ctx, [customer.partyId]);
-    const since = new Date(ctx.now.getTime() - REMINDER_REPEAT_DAYS * DAY_MS);
-    const recentLog = await ctx.trx
-      .selectFrom('ludy_finance.payment_reminder_log as r')
-      .select('r.created_at')
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', entity)
-      .where(sql<boolean>`r.party_id = ANY(${sql.val(partyScope)}::uuid[])`)
-      .where('r.stage', '=', stage)
-      .where('r.channel', '=', channel)
-      .where(
-        trueNoticeLevel === null
-          ? sql<boolean>`r.notice_level is null`
-          : sql<boolean>`r.notice_level = ${trueNoticeLevel}`,
-      )
-      .where('r.status', 'in', ['queued', 'sent'])
-      .where('r.created_at', '>', since)
-      .limit(1)
-      .executeTakeFirst();
-    const recentMail =
-      !recentLog && channel === 'email' && stage === 'overdue'
-        ? await ctx.trx
-            .selectFrom('ludy_kernel.mail_message as m')
-            .select('m.created_at')
-            .where('m.org_id', '=', ctx.orgId)
-            .where(sql<boolean>`m.source_id = ANY(${sql.val(partyScope)}::uuid[])`)
-            .where('m.status', 'in', [...REMINDED_STATES])
-            .where((eb) =>
-              eb.or([
-                eb('m.source', '=', source),
-                eb.and([eb('m.source', '=', legacySource), legacyEntityMatch(entity)]),
-              ]),
-            )
-            .where('m.created_at', '>', since)
-            .limit(1)
-            .executeTakeFirst()
-        : undefined;
-    const recent = recentLog ?? recentMail;
-    if (recent && input.confirm !== true) {
-      throw new DomainError('ALREADY_REMINDED', 409, `Khách hàng này đã được nhắc ở mức này trong ${REMINDER_REPEAT_DAYS} ngày qua; gửi lại cần xác nhận`, {
-        audit: { level, stage, channel },
-      });
-    }
-    let payTo: PaymentReminderMail['payTo'] = null;
-    // The transfer note goes with an account only: the mail names the account and the note together (#6709).
-    let memoCode: string | undefined;
-    let chosenOption: { bankCode: string | null; number: string } | undefined;
-    if (input.payToId) {
-      const payToId = input.payToId.toLowerCase();
-      const chosen = (await payToOptions(ctx, entity, today)).find((o) => o.id === payToId);
-      if (!chosen) throw new DomainError('PAY_TO_NOT_FOUND', 422, 'Tài khoản nhận tiền đã chọn không còn; hãy chọn lại');
-      payTo = { bank: chosen.bank, number: chosen.number, holder: chosen.holder };
-      chosenOption = { bankCode: chosen.bankCode, number: chosen.number };
-      memoCode = reminderMemo({ orgId: ctx.orgId, legalEntityId: entity, partyId: customer.partyId, level, day: today });
-    }
-    const book = currency.trim().toUpperCase();
-    const sentBy = ctx.actor.type === 'user' ? ctx.actor.userId : null;
 
-    if (channel === 'zalo_oa') {
-      const inserted = await ctx.trx
-        .insertInto('ludy_finance.payment_reminder_log')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: entity,
-          party_id: customer.partyId,
-          channel: 'zalo_oa',
-          stage,
-          notice_level: trueNoticeLevel,
-          invoice_count: stageInvoices.length,
-          total,
-          currency: book,
-          memo: memoCode ?? null,
-          mail_message_id: null,
-          external_message_id: null,
-          status: 'queued',
-          sent_by: sentBy,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
-      await ctx.activity(
-        'kernel.mail_message',
-        inserted.id,
-        'payment_reminder.sent',
-        `Gửi tin nhắn Zalo OA nhắc thu nợ (${stage}) cho khách hàng, ${stageInvoices.length} hóa đơn`,
-        { legalEntityId: entity },
-      );
-      ctx.audit({
-        party_id: customer.partyId,
-        stage,
-        level: trueNoticeLevel,
-        channel: 'zalo_oa',
-        invoices: stageInvoices.length,
-        owed: total,
-        message_id: inserted.id,
-        status: 'queued',
-        repeated: recent !== undefined,
-        legal_entity_id: entity,
-      });
-      return { messageId: inserted.id, logId: inserted.id, status: 'queued', level, stage, channel: 'zalo_oa' };
-    }
+    const candidateSubject = input.subject ? oneLine(input.subject, PAYMENT_REMINDER_SUBJECT_MAX) : '';
+    const subject =
+      candidateSubject !== '' && reminderTextProblem(candidateSubject, org) === null
+        ? candidateSubject
+        : defaultWords.subject;
 
-    const foreignTotals = foreignTotalsOf(stageInvoices, book);
-    const allForeignAmounts = allForeignAmountsOf(stageInvoices, book);
-    // The VietQR text, stored with the mail so the worker only draws it (the image is made at render, no third party sees the account or the amount): it needs a Vietnam localization pack, a chosen account with a recorded bank
-    // that has a verified BIN, a book currency of VND and no foreign amount among the invoices. Otherwise the mail goes without a code, as before.
-    const qr =
-      !isGlobal && chosenOption && memoCode !== undefined && book === 'VND' && !stageInvoices.some((i) => i.currency.trim().toUpperCase() !== book)
-        ? reminderQr(chosenOption, total, memoCode, true, undefined, localizationPack)
-        : null;
-    const shown = stageInvoices.slice(0, PAYMENT_REMINDER_INVOICES_MAX);
-    const payload: PaymentReminderMail = {
+    const candidateGreeting = input.greeting ? oneLine(input.greeting, PAYMENT_REMINDER_TEXT_MAX) : '';
+    const greeting =
+      candidateGreeting !== '' && reminderTextProblem(candidateGreeting, org, trustedGreetingCustomer) === null
+        ? candidateGreeting
+        : defaultWords.greeting;
+
+    const candidateLead = input.lead ? paragraph(input.lead) : '';
+    const leadOk =
+      candidateLead !== '' &&
+      reminderTextProblem(candidateLead, org) === null &&
+      (input.aiLead !== true || checkReminderField('lead', org, candidateLead, channel).kind !== 'none');
+    const lead = leadOk ? candidateLead : defaultWords.lead;
+
+    const candidateClosing = input.closing ? paragraph(input.closing) : '';
+    const closingOk =
+      candidateClosing !== '' &&
+      reminderTextProblem(candidateClosing, org) === null &&
+      (input.aiClosing !== true || checkReminderField('closing', org, candidateClosing, channel).kind !== 'none');
+    const closing = closingOk ? candidateClosing : defaultWords.closing;
+
+    const payToList = await payToOptions(ctx, entity, today);
+    const payToId =
+      input.payToId !== undefined
+        ? input.payToId
+        : (payToList[0]?.id ?? null);
+
+    return {
+      partyId: customer.partyId,
       legalEntityId: entity,
-      lang,
-      stage,
-      level: trueNoticeLevel,
-      org,
-      greeting: greetingLine,
-      lead: leadText,
-      closing: closingText,
-      invoices: shown.map((i) => {
-        const invCurrency = i.currency.trim().toUpperCase();
-        return {
-          series: oneLine(i.series, 50),
-          number: oneLine(i.number, 50),
-          date: i.date,
-          dueDate: i.dueDate,
-          daysOverdue: i.daysOverdue,
-          amountDue: i.amountDue,
-          currency,
-          ...(i.opening ? { opening: true } : {}),
-          ...(invCurrency !== book ? { invoiceCurrency: invCurrency, foreignTotal: i.foreignTotal, foreignAmountDue: i.foreignAmountDue } : {}),
-        };
-      }),
-      count: stageInvoices.length,
-      total,
-      currency,
-      ...(foreignTotals.length > 0 ? { foreignTotals } : {}),
-      allForeignAmounts,
-      payTo,
-      ...(memoCode === undefined ? {} : { memo: memoCode }),
-      ...(qr === null ? {} : { qr }),
-    };
-    // The worker validates this at render; a mail it would refuse is refused here, before anything is queued or audited as sent.
-    if (!zPaymentReminderMail.safeParse(payload).success) {
-      throw new DomainError('REMINDER_INVALID', 422, 'Không soạn được thư từ số liệu hiện có (số hóa đơn hoặc ngày quá dài hoặc không hợp lệ); hãy kiểm tra các hóa đơn của khách hàng này');
-    }
-    const mail = await createMailMessage(ctx, {
-      stream: 'transactional',
-      source,
-      sourceId: customer.partyId,
-      templateKey: PAYMENT_REMINDER_TEMPLATE,
-      to: email,
-      subject: subjectLine,
-      payload,
-      status: 'queued',
-    });
-    const status = mail.status === 'suppressed' ? 'suppressed' : 'queued';
-    const logRow = await ctx.trx
-      .insertInto('ludy_finance.payment_reminder_log')
-      .values({
-        org_id: ctx.orgId,
-        legal_entity_id: entity,
-        party_id: customer.partyId,
-        channel: 'email',
-        stage,
-        notice_level: trueNoticeLevel,
-        invoice_count: stageInvoices.length,
-        total,
-        currency: book,
-        memo: memoCode ?? null,
-        mail_message_id: mail.id,
-        external_message_id: null,
-        status,
-        sent_by: sentBy,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await ctx.activity(
-      'kernel.mail_message',
-      mail.id,
-      'payment_reminder.sent',
-      status === 'suppressed'
-        ? 'Không gửi được thư nhắc thu nợ: địa chỉ email của khách hàng đang bị chặn'
-        : stage === 'overdue'
-          ? `Gửi thư nhắc thu nợ mức ${level} cho khách hàng, ${stageInvoices.length} hóa đơn quá hạn`
-          : `Gửi thư nhắc thu nợ (${stage}) cho khách hàng, ${stageInvoices.length} hóa đơn`,
-      { legalEntityId: entity },
-    );
-    ctx.audit({
-      party_id: customer.partyId,
-      stage,
       level,
-      channel: 'email',
-      invoices: stageInvoices.length,
-      owed: total,
-      message_id: mail.id,
-      log_id: logRow.id,
-      status,
-      repeated: recent !== undefined,
-      legal_entity_id: entity,
-    });
-    return { messageId: mail.id, logId: logRow.id, status, level, stage, channel: 'email' };
+      total,
+      invoiceKey: key,
+      subject,
+      greeting,
+      lead,
+      closing,
+      payToId,
+      stage,
+      channel,
+      ...(input.aiLead && leadOk ? { aiLead: true } : {}),
+      ...(input.aiClosing && closingOk ? { aiClosing: true } : {}),
+    };
   },
 });
 
@@ -1423,4 +1547,4 @@ export const paymentReminderVietQr = defineQuery({
 });
 
 export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft, paymentReminderVietQr, paymentReminderZaloTarget];
-export const paymentReminderCommands = [paymentReminderSend, paymentReminderZaloSettle];
+export const paymentReminderCommands = [paymentReminderSend, paymentReminderSendApproved, flowPreparePaymentReminder, paymentReminderZaloSettle];

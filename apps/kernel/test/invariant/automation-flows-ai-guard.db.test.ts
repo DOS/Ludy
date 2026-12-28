@@ -1,0 +1,1034 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Invariant suite for Ludy Flows Slice 2 (#13534, Refs #13365):
+//   - Metered AI steps (flows.classify/extract/summarize/draft) with exact ai_step_id linkage and token accounting
+//   - Monotonic tainted = true propagation to both approval proposals and auto-created tasks
+//   - 4-level kill switches (global, org, module, canonical agent UUID) + AI-off fallback + budget exhaustion stop_run
+//   - 4-site approval policy parity (finance.einvoice_draft.create_approved & finance.payment_reminder.send_approved)
+//     and batch-eligibility via kernel.proposal.approve_many while preserving SINGLE_APPROVAL_COMMANDS
+//   - 12 curated starter templates + 1-click installer + Template #8 duplicate-proposal prevention
+//   - Bounded scheduled sweeps (crm.deal.stale) & 90-day retention pruning without breaking proposal provenance
+// Self-contained: imports only workspace packages, ./fixtures/** helpers, and the kernel files under test.
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  AiBudgetExhaustedError,
+  EMPTY_TOOLSET_HASH,
+  metered,
+  type FlowAiRunner,
+  type FlowAiStepRequest,
+  type FlowAiStepResult,
+} from '@ludy/agent';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import {
+  createOrg,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+  type BulkApproveResult,
+} from '@ludy/kernel';
+import type { FlowTemplateView, FlowView } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
+import { signCommands, signQueries } from '@ludy/mod-sign';
+import { systemMeter } from '../../src/ai-meter.ts';
+import { runAutomationFlowAiJob } from '../../src/automation-flows-ai-worker.ts';
+import {
+  runAutomationFlowJob,
+  sweepAutomationFlowRetention,
+  sweepAutomationFlowSchedules,
+  type AutomationFlowRunJob,
+} from '../../src/automation-flows-worker.ts';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import {
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)', () => {
+  const dbName = `ludy_test_flows_ai_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let app: Runtime;
+  let worker: Runtime;
+  let workerDb: ReturnType<typeof createDb>;
+  let owner = '';
+  let secondAdmin = '';
+  let orgId = '';
+  let defaultEntityId = '';
+  let partyId = '';
+  let dealId = '';
+  let staleDealId = '';
+  let conversationId = '';
+  let channelId = '';
+  let projectId = '';
+  let crmAgentId = '';
+  let einvoiceProposalId = '';
+  let replyProposalId = '';
+  let einvoiceFlowRunId = '';
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(
+      adminUrl,
+      { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' },
+      dbIds,
+    );
+
+    const login = (user: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = dbIds ? dbIds.roleName(user) : user;
+      url.password = password;
+      return url.toString();
+    };
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const workerUrl = login('ludy_worker', 'test-worker-pw');
+
+    const buildRuntime = (url: string) => {
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
+      pools.push(pool);
+      const db = createDb(pool);
+      const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [
+          ...kernelCommands,
+          ...crmCommands,
+          ...financeCommands,
+          ...messengerCommands,
+          ...projectsCommands,
+          ...signCommands,
+        ],
+        queries: [
+          ...kernelQueries({ inboundDomain: null }),
+          ...crmQueries,
+          ...financeQueries,
+          ...messengerQueries,
+          ...projectsQueries,
+          ...signQueries,
+        ],
+      });
+      return { rt, db };
+    };
+    const appBuilt = buildRuntime(appUrl);
+    const workerBuilt = buildRuntime(workerUrl);
+    app = appBuilt.rt;
+    worker = workerBuilt.rt;
+    workerDb = workerBuilt.db;
+
+    owner = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-ai-test',
+      subject: randomUUID(),
+      email: 'owner@flows-ai.test',
+      name: 'Owner',
+    });
+    secondAdmin = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-ai-test',
+      subject: randomUUID(),
+      email: 'admin2@flows-ai.test',
+      name: 'Admin Two',
+    });
+
+    ({ orgId } = await createOrg(app, asUser(owner), 'Flows AI Org'));
+
+    await admin(async (c) => {
+      defaultEntityId = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [orgId],
+        )
+      ).rows[0]!.id;
+
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, secondAdmin],
+      );
+
+      partyId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code, address)
+           VALUES ($1, 'organization', 'Cong ty TNHH Minh Phat', '0101234567', '123 Le Loi, Q1, TP.HCM')
+           RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+
+      const pipelineId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+           VALUES ($1, 'Sales', true, 1) RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      const openStageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Proposal', 'open', 1) RETURNING id`,
+          [orgId, pipelineId],
+        )
+      ).rows[0]!.id;
+      const wonStageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Won', 'won', 2) RETURNING id`,
+          [orgId, pipelineId],
+        )
+      ).rows[0]!.id;
+
+      dealId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+           VALUES ($1, $2, 'Enterprise Package', '25000000', 'VND', $3, 'a0', $4) RETURNING id`,
+          [orgId, partyId, wonStageId, owner],
+        )
+      ).rows[0]!.id;
+
+      staleDealId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (
+             org_id, party_id, title, amount, currency, stage_id, sort_key, created_by, updated_at
+           ) VALUES (
+             $1, $2, 'Stale Deal Q4', '15000000', 'VND', $3, 'a1', $4, pg_catalog.now() - interval '20 days'
+           ) RETURNING id`,
+          [orgId, partyId, openStageId, owner],
+        )
+      ).rows[0]!.id;
+
+      const channelConnId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.channel_connection (
+             org_id, provider, external_account_id, display_name, status, connected_by
+           ) VALUES ($1, 'zalo_oa', 'oa-ai-1', 'Main OA', 'active', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+
+      conversationId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.conversation (
+             org_id, channel_connection_id, kind, external_thread_id, party_id, last_seq,
+             last_inbound_at, reply_window_until
+           ) VALUES (
+             $1, $2, 'direct', 'thread-ai-1', $3, 1,
+             pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+           ) RETURNING id`,
+          [orgId, channelConnId, partyId],
+        )
+      ).rows[0]!.id;
+
+      channelId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_messenger.channel (org_id, kind, name, is_default, created_by)
+           VALUES ($1, 'public', 'General', true, $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+
+      await c.query(
+        `INSERT INTO ludy_messenger.channel_member (org_id, channel_id, user_id, role, added_by)
+         VALUES ($1, $2, $3, 'owner', $3)`,
+        [orgId, channelId, owner],
+      );
+
+      projectId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_projects.project (org_id, name, owner_user_id, created_by)
+           VALUES ($1, 'Client Onboarding', $2, $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+
+      crmAgentId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, status, created_by)
+           VALUES ($1, 'crm.scheduler', 'Dy Sales', 'active', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+    });
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('meters AI steps via flows.*, records exact ai_step_id + tokens, and propagates tainted=true to proposals and tasks', async () => {
+    const created = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'AI Draft -> E-Invoice Proposal + Reply Proposal + Task',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'draft_note',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              coworkerKey: 'sales',
+              language: 'vi',
+              fallbackText: 'Fallback draft text',
+            },
+          },
+          {
+            id: 'propose_einvoice',
+            kind: 'action',
+            actionType: 'finance.einvoice_draft.create_approved',
+            config: {
+              title: 'Draft e-invoice for won deal',
+              payload: {
+                draftId: null,
+                seriesId: null,
+                date: '2026-12-28',
+                buyer: {
+                  kind: 'business',
+                  partyId,
+                  taxCode: '0101234567',
+                  name: 'Cong ty TNHH Minh Phat',
+                  address: '123 Le Loi, Q1, TP.HCM',
+                  email: null,
+                },
+                lines: [
+                  {
+                    description: 'Service fee: {{steps.draft_note.body}}',
+                    unit: 'goi',
+                    quantity: '1',
+                    unitPrice: '25000000',
+                    vatRate: '10',
+                  },
+                ],
+                legalEntityId: defaultEntityId,
+              },
+            },
+          },
+          {
+            id: 'propose_reply',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: {
+              title: 'Send thank-you message',
+              payload: {
+                conversationId,
+                body: '{{steps.draft_note.body}}',
+              },
+            },
+          },
+          {
+            id: 'follow_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Verify won deal draft: {{steps.draft_note.body}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: created.id }, { orgId, actor: asUser(owner) });
+
+    const triggerEventId = randomUUID();
+    const firstPass = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: created.id,
+        triggerEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    expect(firstPass.status).toBe('waiting_ai');
+    expect(firstPass.pendingAiStep).toBeTruthy();
+    expect(firstPass.pendingAiStep?.stepIndex).toBe(0);
+    einvoiceFlowRunId = firstPass.runId;
+
+    const mockRunner: FlowAiRunner = {
+      executeStep: async (_req: FlowAiStepRequest): Promise<FlowAiStepResult> => {
+        const promptHash = createHash('sha256').update('flows-draft-test').digest('hex');
+        const out = await metered('flows.draft', {
+          module: 'crm',
+          promptHash,
+          toolsetHash: EMPTY_TOOLSET_HASH,
+          call: async () => ({
+            result: { subject: 'Cam on', body: 'AI drafted enterprise delivery note.' },
+            modelId: 'test-model',
+            requestId: 'req-flow-ai-1',
+            usage: { inputTokens: 120, outputTokens: 45 },
+          }),
+        });
+        return {
+          mode: 'ai_executed',
+          tainted: true,
+          output: out,
+          tokensIn: 120,
+          tokensOut: 45,
+          reasonCode: null,
+        };
+      },
+    };
+
+    const aiMeter = systemMeter(worker, { defaultMonthlyBudget: '100' });
+    const aiResult = await runAutomationFlowAiJob(
+      { runtime: worker, flowAiRunner: mockRunner, aiMeter },
+      {
+        orgId,
+        flowId: created.id,
+        runId: firstPass.runId,
+        stepIndex: firstPass.pendingAiStep!.stepIndex,
+        idempotencyKey: firstPass.pendingAiStep!.idempotencyKey,
+        triggerEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+
+    expect(aiResult.resume).toBe(true);
+    expect(aiResult.executionMode).toBe('ai_executed');
+    expect(aiResult.aiStepId).toBeTruthy();
+    expect(aiResult.dispatchJob).toBeTruthy();
+
+    const resumed = await runAutomationFlowJob({ runtime: worker }, aiResult.dispatchJob!);
+    expect(resumed.status).toBe('waiting_approval');
+    expect(resumed.proposalsEnqueued).toHaveLength(2);
+    einvoiceProposalId = resumed.proposalsEnqueued[0]!;
+    replyProposalId = resumed.proposalsEnqueued[1]!;
+
+    await admin(async (c) => {
+      const aiStep = (
+        await c.query<{ id: string; feature: string; input_tokens: number; output_tokens: number }>(
+          `SELECT id, feature, input_tokens, output_tokens FROM ludy_kernel.ai_step
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, aiResult.aiStepId],
+        )
+      ).rows[0];
+      expect(aiStep).toEqual({
+        id: aiResult.aiStepId,
+        feature: 'flows.draft',
+        input_tokens: 120,
+        output_tokens: 45,
+      });
+
+      const stepRun = (
+        await c.query<{ ai_step_id: string | null; execution_mode: string; tainted_output: boolean }>(
+          `SELECT ai_step_id, execution_mode, tainted_output FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_index = 0`,
+          [orgId, firstPass.runId],
+        )
+      ).rows[0];
+      expect(stepRun).toEqual({
+        ai_step_id: aiResult.aiStepId,
+        execution_mode: 'ai_executed',
+        tainted_output: true,
+      });
+
+      const flowRun = (
+        await c.query<{ ai_tokens_in: number; ai_tokens_out: number }>(
+          `SELECT ai_tokens_in, ai_tokens_out FROM ludy_kernel.automation_flow_run
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, firstPass.runId],
+        )
+      ).rows[0];
+      expect(flowRun).toEqual({ ai_tokens_in: 120, ai_tokens_out: 45 });
+
+      const proposals = (
+        await c.query<{ id: string; command: string; tainted: boolean; source_flow_run_id: string | null }>(
+          `SELECT id, command, tainted, source_flow_run_id FROM ludy_kernel.proposal
+           WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [orgId, [einvoiceProposalId, replyProposalId]],
+        )
+      ).rows;
+      expect(proposals).toHaveLength(2);
+      for (const p of proposals) {
+        expect(p.tainted).toBe(true);
+        expect(p.source_flow_run_id).toBe(firstPass.runId);
+      }
+
+      const tasks = (
+        await c.query<{ title: string; tainted: boolean }>(
+          `SELECT title, tainted FROM ludy_kernel.task
+           WHERE org_id = $1 AND title LIKE 'Verify won deal draft:%'`,
+          [orgId],
+        )
+      ).rows;
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.tainted).toBe(true);
+    });
+  });
+
+  it('enforces all 4 kill switch levels (global, org, module, canonical agent UUID), AI-off fallback, and budget stop_run', async () => {
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Kill Switch Guard Flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              coworkerKey: 'sales',
+              language: 'vi',
+              fallbackText: 'Deterministic summary fallback.',
+            },
+          },
+          {
+            id: 'note_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Summary task: {{steps.sum.summary}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: flow.id }, { orgId, actor: asUser(owner) });
+
+    let runnerCalls = 0;
+    const countingRunner: FlowAiRunner = {
+      executeStep: async (): Promise<FlowAiStepResult> => {
+        runnerCalls += 1;
+        return {
+          mode: 'ai_executed',
+          tainted: true,
+          output: { summary: 'should not be called', bullets: [] },
+          tokensIn: 10,
+          tokensOut: 5,
+          reasonCode: null,
+        };
+      },
+    };
+    const aiMeter = systemMeter(worker, { defaultMonthlyBudget: '100' });
+
+    const runWithKillSwitch = async (
+      setup: () => Promise<() => Promise<void>>,
+    ) => {
+      const cleanup = await setup();
+      try {
+        const triggerEventId = randomUUID();
+        const first = await runAutomationFlowJob(
+          { runtime: worker },
+          {
+            orgId,
+            flowId: flow.id,
+            triggerEventId,
+            triggerEventType: 'crm.deal.won',
+            rawPayload: { dealId },
+          },
+        );
+        expect(first.status).toBe('waiting_ai');
+        const aiRes = await runAutomationFlowAiJob(
+          { runtime: worker, flowAiRunner: countingRunner, aiMeter },
+          {
+            orgId,
+            flowId: flow.id,
+            runId: first.runId,
+            stepIndex: first.pendingAiStep!.stepIndex,
+            idempotencyKey: first.pendingAiStep!.idempotencyKey,
+            triggerEventId,
+            triggerEventType: 'crm.deal.won',
+            rawPayload: { dealId },
+          },
+        );
+        expect(aiRes.executionMode).toBe('ai_fallback');
+        expect(aiRes.reasonCode).toBe('AI_KILL_SWITCH');
+        expect(aiRes.resume).toBe(true);
+        const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
+        expect(resumed.status).toBe('succeeded');
+      } finally {
+        await cleanup();
+      }
+    };
+
+    // Level 1: Global kill switch
+    await runWithKillSwitch(async () => {
+      await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', true, 'invariant test', 'operator')`));
+      return async () => {
+        await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'release', 'operator')`));
+      };
+    });
+
+    // Level 2: Org kill switch
+    await runWithKillSwitch(async () => {
+      const ksId = await admin(async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+             VALUES ($1, 'org', $1::text, 'org pause', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+      );
+      return async () => {
+        await admin((c) =>
+          c.query(
+            `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now(), released_by = $3
+             WHERE org_id = $1 AND id = $2`,
+            [orgId, ksId, owner],
+          ),
+        );
+      };
+    });
+
+    // Level 3: Module kill switch ('crm')
+    await runWithKillSwitch(async () => {
+      const ksId = await admin(async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+             VALUES ($1, 'module', 'crm', 'crm pause', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+      );
+      return async () => {
+        await admin((c) =>
+          c.query(
+            `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now(), released_by = $3
+             WHERE org_id = $1 AND id = $2`,
+            [orgId, ksId, owner],
+          ),
+        );
+      };
+    });
+
+    // Level 4: Canonical agent UUID kill switch
+    await runWithKillSwitch(async () => {
+      const ksId = await admin(async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+             VALUES ($1, 'agent', $2, 'agent pause', $3) RETURNING id`,
+            [orgId, crmAgentId.toLowerCase(), owner],
+          )
+        ).rows[0]!.id,
+      );
+      return async () => {
+        await admin((c) =>
+          c.query(
+            `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now(), released_by = $3
+             WHERE org_id = $1 AND id = $2`,
+            [orgId, ksId, owner],
+          ),
+        );
+      };
+    });
+
+    expect(runnerCalls).toBe(0);
+
+    // AI off (flowAiRunner: null) -> deterministic fallback, untainted
+    const aiOffEventId = randomUUID();
+    const aiOffFirst = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: flow.id,
+        triggerEventId: aiOffEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    const aiOffRes = await runAutomationFlowAiJob(
+      { runtime: worker, flowAiRunner: null, aiMeter },
+      {
+        orgId,
+        flowId: flow.id,
+        runId: aiOffFirst.runId,
+        stepIndex: 0,
+        idempotencyKey: aiOffFirst.pendingAiStep!.idempotencyKey,
+        triggerEventId: aiOffEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    expect(aiOffRes.executionMode).toBe('ai_fallback');
+    expect(aiOffRes.reasonCode).toBe('AI_OFF');
+    expect(aiOffRes.resume).toBe(true);
+    const aiOffFinal = await runAutomationFlowJob({ runtime: worker }, aiOffRes.dispatchJob!);
+    expect(aiOffFinal.status).toBe('succeeded');
+
+    // Budget exhausted with onAiUnavailable = 'stop_run' -> skipped, resume = false
+    const stopFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Budget Stop Flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'sum_stop',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'stop_run',
+            config: { coworkerKey: 'sales', language: 'vi' },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: stopFlow.id }, { orgId, actor: asUser(owner) });
+
+    const budgetEventId = randomUUID();
+    const budgetFirst = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: stopFlow.id,
+        triggerEventId: budgetEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    const exhaustedRunner: FlowAiRunner = {
+      executeStep: async () => {
+        throw new AiBudgetExhaustedError('org', null);
+      },
+    };
+    const budgetRes = await runAutomationFlowAiJob(
+      { runtime: worker, flowAiRunner: exhaustedRunner, aiMeter },
+      {
+        orgId,
+        flowId: stopFlow.id,
+        runId: budgetFirst.runId,
+        stepIndex: 0,
+        idempotencyKey: budgetFirst.pendingAiStep!.idempotencyKey,
+        triggerEventId: budgetEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    expect(budgetRes.executionMode).toBe('skipped');
+    expect(budgetRes.reasonCode).toBe('AI_BUDGET_EXHAUSTED');
+    expect(budgetRes.resume).toBe(false);
+  });
+
+  it('enforces 4-site approval policy parity and batch-approves einvoice drafts while preserving SINGLE_APPROVAL_COMMANDS', async () => {
+    await admin(async (c) => {
+      const einvoicePolicy = (
+        await c.query<{ roles: string[]; permission: string | null; four_eyes: boolean; ledger: boolean; live: boolean }>(
+          `SELECT p.roles, p.permission, p.four_eyes, p.ledger,
+                  ludy_kernel.approval_command_live('finance.einvoice_draft.create_approved') AS live
+           FROM ludy_kernel.approval_command_policy('finance.einvoice_draft.create_approved') p`,
+        )
+      ).rows[0];
+      expect(einvoicePolicy).toEqual({
+        roles: ['owner', 'admin'],
+        permission: 'finance.einvoice.issue',
+        four_eyes: true,
+        ledger: false,
+        live: true,
+      });
+
+      const reminderPolicy = (
+        await c.query<{ roles: string[]; permission: string | null; four_eyes: boolean; ledger: boolean; live: boolean }>(
+          `SELECT p.roles, p.permission, p.four_eyes, p.ledger,
+                  ludy_kernel.approval_command_live('finance.payment_reminder.send_approved') AS live
+           FROM ludy_kernel.approval_command_policy('finance.payment_reminder.send_approved') p`,
+        )
+      ).rows[0];
+      expect(reminderPolicy).toEqual({
+        roles: ['owner', 'admin'],
+        permission: null,
+        four_eyes: true,
+        ledger: false,
+        live: true,
+      });
+    });
+
+    const batch = await app.execute<{ results: BulkApproveResult[] }>(
+      'kernel.proposal.approve_many',
+      {
+        items: [
+          { id: einvoiceProposalId, revision: 1 },
+          { id: replyProposalId, revision: 1 },
+        ],
+      },
+      { orgId, actor: asMfa(secondAdmin) },
+    );
+
+    const einvoiceRes = batch.results.find((r) => r.id === einvoiceProposalId);
+    const replyRes = batch.results.find((r) => r.id === replyProposalId);
+    expect(einvoiceRes?.outcome).toBe('approved');
+    expect(replyRes).toMatchObject({ outcome: 'refused', code: 'BULK_NOT_ALLOWED' });
+
+    await admin(async (c) => {
+      const drafts = (
+        await c.query<{ state: string; total: string }>(
+          `SELECT state, total FROM ludy_finance.einvoice_draft
+           WHERE org_id = $1 AND buyer_party_id = $2`,
+          [orgId, partyId],
+        )
+      ).rows;
+      expect(drafts).toHaveLength(1);
+      expect(drafts[0]!.state).toBe('draft');
+    });
+  });
+
+  it('lists and 1-click installs all 12 curated starter templates and prevents duplicate proposals on Template #8', async () => {
+    const templates = await app.query<FlowTemplateView[]>(
+      'kernel.flow.templates.list',
+      {},
+      { orgId, actor: asUser(owner) },
+    );
+    expect(templates).toHaveLength(12);
+    const keys = new Set(templates.map((t) => t.templateKey));
+    expect(keys.size).toBe(12);
+
+    const installedByKey = new Map<string, FlowView>();
+    for (const tpl of templates) {
+      const wantEnabled = tpl.templateKey === 'payment_received_alert_voucher';
+      const installed = await app.execute<FlowView>(
+        'kernel.flow.install_template',
+        {
+          templateKey: tpl.templateKey,
+          enable: wantEnabled,
+          overrides: { channelId, projectId },
+        },
+        { orgId, actor: asUser(owner) },
+      );
+      expect(installed.status).toBe(wantEnabled ? 'enabled' : 'draft');
+      expect(installed.templateKey).toBe(tpl.templateKey);
+      installedByKey.set(tpl.templateKey, installed);
+    }
+
+    // Template #8 (payment_received_alert_voucher) is enabled on 1-click install; verify duplicate-proposal prevention.
+    const tpl8 = installedByKey.get('payment_received_alert_voucher')!;
+
+    let existingEventId = '';
+    let freshEventId = '';
+    let intentId = '';
+    await admin(async (c) => {
+      intentId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent (
+           org_id, id, provider, reference_kind, reference_id, party_id, amount, currency, status, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sepay', 'invoice', $3, $4, '5000000', 'VND', 'paid', $5
+         )`,
+        [orgId, intentId, randomUUID(), partyId, defaultEntityId],
+      );
+
+      existingEventId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_webhook_event (
+           org_id, id, provider, external_tx_id, intent_id, amount, currency, paid_at,
+           signature_sha512, raw_payload, processing_status, proposal_id, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sepay', 'tx-existing-1', $3, '5000000', 'VND', pg_catalog.now(),
+           'sig-1', '{}'::jsonb, 'proposed', $4, $5
+         )`,
+        [orgId, existingEventId, intentId, einvoiceProposalId, defaultEntityId],
+      );
+
+      freshEventId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_webhook_event (
+           org_id, id, provider, external_tx_id, intent_id, amount, currency, paid_at,
+           signature_sha512, raw_payload, processing_status, proposal_id, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sepay', 'tx-fresh-2', $3, '5000000', 'VND', pg_catalog.now(),
+           'sig-2', '{}'::jsonb, 'received', NULL, $4
+         )`,
+        [orgId, freshEventId, intentId, defaultEntityId],
+      );
+    });
+
+    // Case A: webhook event already has proposal_id -> step 1 skipped (STEP_CONDITION_NOT_MET), 0 duplicate proposals.
+    const dupRun = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: tpl8.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.payment_collection.received',
+        rawPayload: { eventId: existingEventId, intentId },
+      },
+    );
+    expect(dupRun.status).toBe('succeeded');
+    expect(dupRun.proposalsEnqueued).toHaveLength(0);
+
+    await admin(async (c) => {
+      const step1 = (
+        await c.query<{ status: string; error_code: string | null }>(
+          `SELECT status, error_code FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2 AND step_index = 1`,
+          [orgId, dupRun.runId],
+        )
+      ).rows[0];
+      expect(step1).toEqual({ status: 'skipped', error_code: 'STEP_CONDITION_NOT_MET' });
+    });
+
+    // Case B: webhook event has proposal_id IS NULL -> step 1 enqueues 1 finance.voucher.record proposal.
+    const freshRun = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: tpl8.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.payment_collection.received',
+        rawPayload: { eventId: freshEventId, intentId },
+      },
+    );
+    expect(freshRun.status).toBe('waiting_approval');
+    expect(freshRun.proposalsEnqueued).toHaveLength(1);
+  });
+
+  it('runs bounded scheduled sweeps with idempotent dedupe and 90-day retention without breaking proposal provenance', async () => {
+    const staleFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Stale Deal Sweep',
+        triggerType: 'schedule',
+        triggerEvent: 'crm.deal.stale',
+        triggerConfig: { minStaleDays: 14 },
+        conditions: { combinator: 'and', rules: [] },
+        steps: [
+          {
+            id: 'stale_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Follow up stale deal {{trigger.deal.id}} ({{trigger.deal.staleDays}}d)',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: staleFlow.id }, { orgId, actor: asUser(owner) });
+
+    const enqueued: AutomationFlowRunJob[] = [];
+    const sweep1 = await sweepAutomationFlowSchedules(
+      {
+        workerDb,
+        runtime: worker,
+        enqueueRun: async (job) => {
+          enqueued.push(job);
+        },
+      },
+      { maxFlows: 50, concurrency: 2, timeBudgetMs: 10_000 },
+    );
+    expect(sweep1.flowsChecked).toBeGreaterThanOrEqual(1);
+    expect(sweep1.candidatesEnqueued).toBe(1);
+    expect(sweep1.failures).toBe(0);
+    expect(enqueued).toHaveLength(1);
+    expect(enqueued[0]!.rawPayload.dealId).toBe(staleDealId);
+
+    // Execute the swept candidate once.
+    const sweptRun = await runAutomationFlowJob({ runtime: worker }, enqueued[0]!);
+    expect(sweptRun.status).toBe('succeeded');
+
+    // Re-running the sweep on the same day must enqueue 0 duplicates.
+    const enqueued2: AutomationFlowRunJob[] = [];
+    const sweep2 = await sweepAutomationFlowSchedules(
+      {
+        workerDb,
+        runtime: worker,
+        enqueueRun: async (job) => {
+          enqueued2.push(job);
+        },
+      },
+      { maxFlows: 50, concurrency: 2, timeBudgetMs: 10_000 },
+    );
+    expect(sweep2.candidatesEnqueued).toBe(0);
+    expect(enqueued2).toHaveLength(0);
+
+    // Age the proposal-linked terminal run to 95 days ago and verify 90-day retention prunes the run
+    // while leaving ludy_kernel.proposal.source_flow_run_id intact.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.automation_flow_run
+         SET created_at = pg_catalog.now() - interval '95 days',
+             updated_at = pg_catalog.now() - interval '95 days',
+             finished_at = pg_catalog.now() - interval '95 days'
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, einvoiceFlowRunId],
+      );
+    });
+
+    const retention = await sweepAutomationFlowRetention(
+      { workerDb },
+      { olderThanDays: 90, batchSize: 100, maxBatches: 5 },
+    );
+    expect(retention.deleted).toBeGreaterThanOrEqual(1);
+
+    await admin(async (c) => {
+      const remainingRun = (
+        await c.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.automation_flow_run
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, einvoiceFlowRunId],
+        )
+      ).rows[0]!.n;
+      expect(remainingRun).toBe(0);
+
+      const keptProposal = (
+        await c.query<{ id: string; source_flow_run_id: string | null }>(
+          `SELECT id, source_flow_run_id FROM ludy_kernel.proposal
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, einvoiceProposalId],
+        )
+      ).rows[0];
+      expect(keptProposal).toEqual({
+        id: einvoiceProposalId,
+        source_flow_run_id: einvoiceFlowRunId,
+      });
+    });
+  });
+});

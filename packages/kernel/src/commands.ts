@@ -209,6 +209,9 @@ const PROPOSAL_COMMANDS = new Set([
   'kernel.coworker.messenger_action_approved',
   // Wave 31-3 Vy -> Ly draft acknowledgment (#13376): review-only, zero ledger/send/bank side effect.
   'finance.vy_ly.draft_acknowledge',
+  // Ludy Flows Slice 2 (#13534, Refs #13365): batch-eligible finance proposal twins for e-invoice draft creation and payment reminder sending.
+  'finance.einvoice_draft.create_approved',
+  'finance.payment_reminder.send_approved',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -1409,6 +1412,29 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   // A legal entity the approver may not see, or a document posted in another entity before (#1280).
   'LEGAL_ENTITY_NOT_ALLOWED',
   'SOURCE_LEGAL_ENTITY',
+  // Ludy Flows Slice 2 batch-eligible finance proposal twins (finance.einvoice_draft.create_approved, finance.payment_reminder.send_approved; #13534).
+  'EINVOICE_DRAFT_NOT_FOUND',
+  'EINVOICE_NOT_DRAFT',
+  'EINVOICE_ENTITY_FIXED',
+  'EINVOICE_TOTAL_TOO_LARGE',
+  'EINVOICE_BUYER_NATIONALITY_REQUIRED',
+  'EINVOICE_BUYER_NATIONALITY_INVALID',
+  'EINVOICE_SERIES_NOT_FOUND',
+  'EINVOICE_SERIES_ENTITY',
+  'EINVOICE_SOURCE_LINE_LOCKED',
+  'EINVOICE_DRAFT_INVALID',
+  'NOTHING_OVERDUE',
+  'CUSTOMER_PAUSED',
+  'STALE_REMINDER',
+  'CUSTOMER_EMAIL_REQUIRED',
+  'ZALO_OA_NOT_CONNECTED',
+  'CUSTOMER_ZALO_REQUIRED',
+  'ZALO_OA_VN_ONLY',
+  'REMINDER_AI_TEXT_INVALID',
+  'ALREADY_REMINDED',
+  'PAY_TO_NOT_FOUND',
+  'REMINDER_INVALID',
+  'PARTY_CHANGING',
 ]);
 
 // The proposals approved one at a time, never in a batch: imported from ./single-approval-commands.ts
