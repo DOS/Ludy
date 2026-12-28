@@ -449,6 +449,18 @@ export const financeCostingTargetSetCommand = defineCommand({
       resolveLegalEntity(ctx, input.legalEntityId),
       orgBookCurrency(ctx),
     ]);
+    const validatedBudget =
+      input.targetBudget !== null ? assertBookAmount(input.targetBudget, bookCurrency) : null;
+    const budgetDec = validatedBudget !== null ? money(validatedBudget) : null;
+    const targetBudgetDb =
+      budgetDec !== null
+        ? budgetDec.isZero()
+          ? '0.00'
+          : budgetDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
+        : null;
+    const minMarginDb = input.minGrossMarginPct !== null ? normalizePct2(input.minGrossMarginPct) : null;
+    const targetBudgetOut = budgetDec !== null ? canonical(budgetDec) : null;
+
     await lockCostObjectTarget(ctx, entity, input.kind, input.code);
 
     const existing = await ctx.trx
@@ -459,17 +471,6 @@ export const financeCostingTargetSetCommand = defineCommand({
       .where('cost_object_kind', '=', input.kind)
       .where('cost_object_code', '=', input.code)
       .executeTakeFirst();
-
-    const validatedBudget =
-      input.targetBudget !== null ? assertBookAmount(input.targetBudget, bookCurrency) : null;
-    const targetBudgetDb =
-      validatedBudget !== null
-        ? validatedBudget.isZero()
-          ? '0.00'
-          : validatedBudget.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
-        : null;
-    const minMarginDb = input.minGrossMarginPct !== null ? normalizePct2(input.minGrossMarginPct) : null;
-    const targetBudgetOut = validatedBudget !== null ? canonical(validatedBudget) : null;
 
     if (targetBudgetDb === null && minMarginDb === null) {
       if (existing) {
