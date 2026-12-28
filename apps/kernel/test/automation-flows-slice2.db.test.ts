@@ -729,8 +729,8 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       ).rows[0]!.id;
       const pipelineId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default)
-           VALUES ($1, 'Entity B Pipeline', false) RETURNING id`,
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+           VALUES ($1, 'Entity B Pipeline', false, 2) RETURNING id`,
           [orgId],
         )
       ).rows[0]!.id;

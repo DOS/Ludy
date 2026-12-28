@@ -1142,7 +1142,7 @@ async function prepareFlowPaymentReminderProposal(
   if (directParsed.success) {
     if (directParsed.data.channel === 'zalo_oa') {
       throw new DomainError(
-        'UNSUPPORTED_CHANNEL',
+        'VALIDATION',
         422,
         'Flow payment reminders currently support email only',
       );
@@ -5105,8 +5105,8 @@ async function resolveCanonicalAgentTargets(
   readonly entitlementBlocked: boolean;
 }> {
   const modules = COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel'];
-  const { rows: agentRows } = await sql<{ id: string }>`
-    SELECT DISTINCT a.id::text AS id
+  const { rows: agentRows } = await sql<{ id: string; status: string }>`
+    SELECT DISTINCT a.id::text AS id, a.status
     FROM ludy_kernel.agent a
     LEFT JOIN ludy_kernel.position p
       ON p.org_id = a.org_id AND p.holder_agent_id = a.id
@@ -5119,13 +5119,13 @@ async function resolveCanonicalAgentTargets(
         OR p.module = ANY(${sql.val([...modules])}::text[])
         OR at.module = ANY(${sql.val([...modules])}::text[])
       )
-    ORDER BY a.id::text ASC`.execute(trx);
+    ORDER BY (a.status = 'active') DESC, a.id::text ASC`.execute(trx);
 
   const targets = new Set<string>();
   let primaryAgentId: string | null = null;
   for (const r of agentRows) {
     const id = r.id.toLowerCase();
-    if (!primaryAgentId) primaryAgentId = id;
+    if (!primaryAgentId && r.status === 'active') primaryAgentId = id;
     targets.add(id);
   }
 

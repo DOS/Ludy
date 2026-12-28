@@ -1431,17 +1431,16 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     expect(aiRes.reasonCode).toBe('COWORKER_NOT_ENTITLED');
 
     // Step config cannot downgrade a paid trigger domain ('finance') to free 'gm' or internal 'system'.
-    let voucherId = '';
+    const finIntentId = randomUUID();
     await admin(async (c) => {
-      voucherId = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_finance.cash_voucher (
-             org_id, voucher_type, number, voucher_date, cash_account, amount, description, legal_entity_id, created_by
-           ) VALUES ($1, 'cash_receipt', 1, '2026-12-28', '1111', '100000', 'Entitlement test', $2, $3)
-           RETURNING id`,
-          [orgId, defaultEntityId, owner],
-        )
-      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent (
+           org_id, id, provider, reference_kind, reference_id, party_id, amount, currency, status, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sandbox', 'invoice', $3, $4, '100000', 'VND', 'paid', $5
+         )`,
+        [orgId, finIntentId, randomUUID(), partyId, defaultEntityId],
+      );
     });
     for (const overrideKey of ['gm', 'system', 'analytics']) {
       const bypassFlow = await app.execute<FlowView>(
@@ -1449,7 +1448,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         {
           name: `Bypass attempt ${overrideKey}`,
           triggerType: 'event',
-          triggerEvent: 'finance.voucher.recorded',
+          triggerEvent: 'finance.payment_collection.received',
           steps: [
             {
               id: 'ai_fin_bypass',
@@ -1474,8 +1473,8 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
           orgId,
           flowId: bypassFlow.id,
           triggerEventId: bypassEventId,
-          triggerEventType: 'finance.voucher.recorded',
-          rawPayload: { voucherId },
+          triggerEventType: 'finance.payment_collection.received',
+          rawPayload: { intentId: finIntentId },
         },
       );
       expect(bypassParked.status).toBe('waiting_ai');
@@ -1497,8 +1496,8 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
           stepIndex: bypassParked.pendingAiStep!.stepIndex,
           idempotencyKey: bypassParked.pendingAiStep!.idempotencyKey,
           triggerEventId: bypassEventId,
-          triggerEventType: 'finance.voucher.recorded',
-          rawPayload: { voucherId },
+          triggerEventType: 'finance.payment_collection.received',
+          rawPayload: { intentId: finIntentId },
         },
       );
       expect(calls).toBe(0);
