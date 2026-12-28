@@ -155,6 +155,7 @@ export function MailPage() {
   const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
+  const [uploadingAttachmentCount, setUploadingAttachmentCount] = useState(0);
   const [sendingFinanceAttachmentId, setSendingFinanceAttachmentId] = useState<string | null>(null);
   const [directOpenThreadId, setDirectOpenThreadId] = useState<string | null>(null);
   const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
@@ -188,6 +189,7 @@ export function MailPage() {
   const activeThreadIdRef = useRef<string | null>(null);
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
+  const sendInFlightRef = useRef(false);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
   const activeAttachmentUploadsRef = useRef(0);
@@ -479,7 +481,10 @@ export function MailPage() {
           requestedPreviewExpiryRef.current.delete(key);
         }
       } catch {
-        requestedPreviewExpiryRef.current.delete(key);
+        const currentExpiry = requestedPreviewExpiryRef.current.get(key);
+        if (currentExpiry !== undefined && currentExpiry <= Date.now()) {
+          requestedPreviewExpiryRef.current.delete(key);
+        }
         if (activePreviewKeysRef.current.has(key)) {
           const attempt = previewRetryCountRef.current.get(key) ?? 0;
           const retryDelayMs = computePreviewTicketRetryDelayMs(attempt);
@@ -845,13 +850,18 @@ export function MailPage() {
       sessionId,
       ignoreExpectedVersion = false,
       applySignature = false,
+      explicit = false,
     }: {
       draft: MailComposerDraft;
       sessionId: number;
       ignoreExpectedVersion?: boolean;
       applySignature?: boolean;
+      explicit?: boolean;
     }) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
+      const capturedReplyAtEnqueue = composerReplyContextRef.current;
+      const activeThreadAtEnqueue = activeThreadId;
+      const loadedDetailAtEnqueue = threadDetailQuery.data;
       const previousSaveQueue = saveQueueRef.current;
       let releaseSaveQueue: () => void = () => undefined;
       saveQueueRef.current = new Promise<void>((resolve) => {
@@ -859,19 +869,19 @@ export function MailPage() {
       });
       try {
         await previousSaveQueue.catch(() => undefined);
-        if (sessionId !== composerSessionIdRef.current) {
+        if (!explicit && sessionId !== composerSessionIdRef.current) {
           throw new Error('Composer session changed');
         }
         if (inFlightUploadRpcRef.current) {
           await inFlightUploadRpcRef.current.catch(() => undefined);
-          if (sessionId !== composerSessionIdRef.current) {
+          if (!explicit && sessionId !== composerSessionIdRef.current) {
             throw new Error('Composer session changed');
           }
         }
-        const latest = latestDraftRef.current;
+        const sameSession = sessionId === composerSessionIdRef.current;
+        const latest = sameSession ? latestDraftRef.current : null;
         const effectiveDraft =
           latest &&
-          sessionId === composerSessionIdRef.current &&
           (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
             ? {
                 ...draft,
@@ -890,10 +900,12 @@ export function MailPage() {
         const finalBody = applySignature
           ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
           : effectiveDraft.bodyText;
-        const capturedReply = composerReplyContextRef.current;
+        const capturedReply = sameSession ? composerReplyContextRef.current : capturedReplyAtEnqueue;
         const resolvedThreadId =
           effectiveDraft.mode !== 'new'
-            ? (effectiveDraft.threadId ?? capturedReply?.threadId ?? activeThreadId)
+            ? (effectiveDraft.threadId ??
+                capturedReply?.threadId ??
+                (sameSession ? activeThreadId : activeThreadAtEnqueue))
             : null;
         const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
           mode: effectiveDraft.mode,
@@ -901,7 +913,7 @@ export function MailPage() {
           replyToMessageId: effectiveDraft.replyToMessageId,
           resolvedThreadId,
           capturedReply,
-          loadedThreadDetail: threadDetailQuery.data,
+          loadedThreadDetail: sameSession ? threadDetailQuery.data : loadedDetailAtEnqueue,
         });
 
         const attachmentsPayload = effectiveDraft.attachments
@@ -1004,6 +1016,29 @@ export function MailPage() {
   });
   savePendingRef.current = saveDraftMutation.isPending;
 
+  const scheduleDebouncedAutosave = useCallback(
+    (sessionId: number, delayMs = AUTOSAVE_DEBOUNCE_MS) => {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const runAutosave = () => {
+        autosaveTimerRef.current = null;
+        if (sessionId !== composerSessionIdRef.current) return;
+        if (sendInFlightRef.current) return;
+        const snapshot = latestDraftRef.current;
+        if (!snapshot || composerConflictRef.current) return;
+        if (savePendingRef.current || activeAttachmentUploadsRef.current > 0) {
+          autosaveTimerRef.current = setTimeout(runAutosave, 500);
+          return;
+        }
+        saveDraftMutation.mutate({ draft: snapshot, sessionId });
+      };
+      autosaveTimerRef.current = setTimeout(runAutosave, delayMs);
+    },
+    [saveDraftMutation],
+  );
+
   const sendMessageMutation = useMutation({
     mutationFn: async ({
       payload,
@@ -1018,62 +1053,68 @@ export function MailPage() {
       if (sessionId !== composerSessionIdRef.current) {
         throw new Error('Composer session changed');
       }
+      sendInFlightRef.current = true;
+      pendingAutosaveSessionAfterUploadRef.current = null;
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
       }
-      await uploadQueueRef.current.catch(() => undefined);
-      while (inFlightUploadRpcRef.current || inFlightSavePromiseRef.current) {
-        if (inFlightUploadRpcRef.current) {
-          await inFlightUploadRpcRef.current.catch(() => undefined);
+      try {
+        await uploadQueueRef.current.catch(() => undefined);
+        while (inFlightUploadRpcRef.current || inFlightSavePromiseRef.current) {
+          if (inFlightUploadRpcRef.current) {
+            await inFlightUploadRpcRef.current.catch(() => undefined);
+          }
+          if (inFlightSavePromiseRef.current) {
+            await inFlightSavePromiseRef.current.catch(() => undefined);
+          }
         }
-        if (inFlightSavePromiseRef.current) {
-          await inFlightSavePromiseRef.current.catch(() => undefined);
+        const abortReason = shouldAbortSendAfterUploadWait({
+          expectedSessionId: sessionId,
+          currentSessionId: composerSessionIdRef.current,
+          uploadFailuresBefore,
+          uploadFailuresAfter: uploadFailureCounterRef.current,
+        });
+        if (abortReason === 'session_changed') {
+          throw new Error('Composer session changed');
         }
+        if (abortReason === 'upload_failed') {
+          throw new Error(lastUploadErrorRef.current || t('attachmentsUploadError'));
+        }
+        const latest = latestDraftRef.current;
+        const draftToSave: MailComposerDraft = {
+          draftId: latest?.draftId ?? payload.draftId ?? null,
+          threadId: latest?.threadId ?? composerDraft?.threadId ?? null,
+          mode: payload.mode,
+          replyToMessageId: payload.replyToMessageId ?? null,
+          to: payload.to,
+          cc: payload.cc,
+          bcc: payload.bcc,
+          subject: payload.subject,
+          bodyText: payload.bodyText,
+          attachments: latest?.attachments ?? payload.attachments,
+          signatureId: payload.signatureId,
+          draftVersion: latest?.draftId ? latest.draftVersion : payload.expectedDraftVersion,
+          draftContentHash: latest?.draftId ? latest.draftContentHash : payload.expectedContentHash,
+          visibility: latest?.visibility ?? composerDraft?.visibility ?? 'author_only',
+        };
+        const saved = await saveDraftMutation.mutateAsync({
+          draft: draftToSave,
+          sessionId,
+          ignoreExpectedVersion: false,
+          applySignature: true,
+        });
+        if (sessionId !== composerSessionIdRef.current) {
+          throw new Error('Composer session changed');
+        }
+        return await client.mail.messageSend({
+          messageId: saved.message.id,
+          expectedDraftVersion: saved.draftVersion,
+          expectedContentHash: saved.draftContentHash,
+        });
+      } finally {
+        sendInFlightRef.current = false;
       }
-      const abortReason = shouldAbortSendAfterUploadWait({
-        expectedSessionId: sessionId,
-        currentSessionId: composerSessionIdRef.current,
-        uploadFailuresBefore,
-        uploadFailuresAfter: uploadFailureCounterRef.current,
-      });
-      if (abortReason === 'session_changed') {
-        throw new Error('Composer session changed');
-      }
-      if (abortReason === 'upload_failed') {
-        throw new Error(lastUploadErrorRef.current || t('attachmentsUploadError'));
-      }
-      const latest = latestDraftRef.current;
-      const draftToSave: MailComposerDraft = {
-        draftId: latest?.draftId ?? payload.draftId ?? null,
-        threadId: latest?.threadId ?? composerDraft?.threadId ?? null,
-        mode: payload.mode,
-        replyToMessageId: payload.replyToMessageId ?? null,
-        to: payload.to,
-        cc: payload.cc,
-        bcc: payload.bcc,
-        subject: payload.subject,
-        bodyText: payload.bodyText,
-        attachments: latest?.attachments ?? payload.attachments,
-        signatureId: payload.signatureId,
-        draftVersion: latest?.draftId ? latest.draftVersion : payload.expectedDraftVersion,
-        draftContentHash: latest?.draftId ? latest.draftContentHash : payload.expectedContentHash,
-        visibility: latest?.visibility ?? composerDraft?.visibility ?? 'author_only',
-      };
-      const saved = await saveDraftMutation.mutateAsync({
-        draft: draftToSave,
-        sessionId,
-        ignoreExpectedVersion: false,
-        applySignature: true,
-      });
-      if (sessionId !== composerSessionIdRef.current) {
-        throw new Error('Composer session changed');
-      }
-      return client.mail.messageSend({
-        messageId: saved.message.id,
-        expectedDraftVersion: saved.draftVersion,
-        expectedContentHash: saved.draftContentHash,
-      });
     },
     onSuccess: (_, vars) => {
       setPendingSend((prev) => (prev?.sessionId === vars.sessionId ? null : prev));
@@ -1104,31 +1145,12 @@ export function MailPage() {
         setComposerConflict(conflict);
       } else {
         setActionError(msg || t('sendFailedAnnouncement'));
+        if (autosaveTimerRef.current === null && latestDraftRef.current) {
+          scheduleDebouncedAutosave(vars.sessionId);
+        }
       }
     },
   });
-
-  const scheduleDebouncedAutosave = useCallback(
-    (sessionId: number, delayMs = AUTOSAVE_DEBOUNCE_MS) => {
-      if (autosaveTimerRef.current) {
-        clearTimeout(autosaveTimerRef.current);
-        autosaveTimerRef.current = null;
-      }
-      const runAutosave = () => {
-        autosaveTimerRef.current = null;
-        if (sessionId !== composerSessionIdRef.current) return;
-        const snapshot = latestDraftRef.current;
-        if (!snapshot || composerConflictRef.current) return;
-        if (savePendingRef.current || activeAttachmentUploadsRef.current > 0) {
-          autosaveTimerRef.current = setTimeout(runAutosave, 500);
-          return;
-        }
-        saveDraftMutation.mutate({ draft: snapshot, sessionId });
-      };
-      autosaveTimerRef.current = setTimeout(runAutosave, delayMs);
-    },
-    [saveDraftMutation],
-  );
 
   const flushComposerDraftEdits = useCallback(() => {
     const latest = latestDraftRef.current;
@@ -1151,7 +1173,7 @@ export function MailPage() {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
       }
-      if (composerConflict || sendMessageMutation.isPending) return;
+      if (composerConflict || sendMessageMutation.isPending || sendInFlightRef.current) return;
       const hasContent =
         mergedDraft.to.length > 0 ||
         mergedDraft.cc.length > 0 ||
@@ -1239,6 +1261,7 @@ export function MailPage() {
         pendingAutosaveSessionAfterUploadRef.current = sessionId;
       }
       activeAttachmentUploadsRef.current += 1;
+      setUploadingAttachmentCount(activeAttachmentUploadsRef.current);
       const previousUpload = uploadQueueRef.current;
       let releaseQueue: () => void = () => undefined;
       uploadQueueRef.current = new Promise<void>((resolve) => {
@@ -1382,6 +1405,7 @@ export function MailPage() {
         }
       } finally {
         activeAttachmentUploadsRef.current = Math.max(0, activeAttachmentUploadsRef.current - 1);
+        setUploadingAttachmentCount(activeAttachmentUploadsRef.current);
         releaseQueue();
         if (activeAttachmentUploadsRef.current === 0) {
           const shouldResumeAutosave = pendingAutosaveSessionAfterUploadRef.current === sessionId;
@@ -1390,6 +1414,7 @@ export function MailPage() {
           }
           if (
             shouldResumeAutosave &&
+            !sendInFlightRef.current &&
             autosaveTimerRef.current === null &&
             sessionId === composerSessionIdRef.current &&
             !composerConflictRef.current &&
@@ -1840,7 +1865,11 @@ export function MailPage() {
             }
             const merged = mergeComposerFieldChange(latestDraftRef.current, draft);
             latestDraftRef.current = merged;
-            saveDraftMutation.mutate({ draft: merged, sessionId: composerSessionIdRef.current });
+            saveDraftMutation.mutate({
+              draft: merged,
+              sessionId: composerSessionIdRef.current,
+              explicit: true,
+            });
           }}
           onReloadDraft={() => void handleReloadDraft()}
           onOverwriteDraft={(draft) => {
@@ -1854,6 +1883,7 @@ export function MailPage() {
               draft: merged,
               sessionId: composerSessionIdRef.current,
               ignoreExpectedVersion: true,
+              explicit: true,
             });
           }}
           onAttachFiles={() => fileInputRef.current?.click()}
@@ -1879,6 +1909,7 @@ export function MailPage() {
               clearTimeout(autosaveTimerRef.current);
               autosaveTimerRef.current = null;
             }
+            pendingAutosaveSessionAfterUploadRef.current = null;
             setPendingSend({
               payload,
               sessionId: composerSessionIdRef.current,
@@ -2050,9 +2081,11 @@ export function MailPage() {
                   {pendingSend.payload.subject.trim() || t('sendConfirmNoSubject')}
                 </span>
               </div>
-              {pendingSend.payload.attachments.length > 0 && (
+              {((composerDraft?.attachments.length ?? pendingSend.payload.attachments.length) > 0) && (
                 <div className="text-muted-foreground">
-                  {t('sendConfirmAttachments', { count: pendingSend.payload.attachments.length })}
+                  {t('sendConfirmAttachments', {
+                    count: composerDraft?.attachments.length ?? pendingSend.payload.attachments.length,
+                  })}
                 </div>
               )}
             </div>
@@ -2072,6 +2105,7 @@ export function MailPage() {
               type="button"
               variant="default"
               loading={sendMessageMutation.isPending}
+              disabled={uploadingAttachmentCount > 0}
               onClick={() => pendingSend && sendMessageMutation.mutate(pendingSend)}
               data-testid="mail-send-confirm-btn"
               className="max-md:min-h-11"
