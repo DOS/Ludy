@@ -2593,7 +2593,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
               currency: 'VND',
             },
           ),
-        (out) => isRecord(out) && out.kind === 'ok' && out.plan.tainted === true,
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.plan) && out.plan.tainted === true,
         'finance.vy_ly_dispatch',
       ),
     ),

@@ -12,7 +12,7 @@ import {
   planVyToLyDispatch,
   validateVyLyDispatchPlanOutput,
   withAiScope,
-  type AiUsageSink,
+  type AiMeter,
 } from '../../src/index.ts';
 
 const FACTS = {
@@ -24,18 +24,20 @@ const FACTS = {
 };
 
 describe('finance.vy_ly_dispatch security invariants (#13376)', () => {
-  it('registers finance.vy_ly_dispatch under finance and frames task text as untrusted', () => {
+  it('registers finance.vy_ly_dispatch under finance, frames task text as untrusted, and masks PII', () => {
     expect(AI_FEATURES['finance.vy_ly_dispatch']).toBe('finance');
     expect(AI_FEATURE_KEYS).toContain('finance.vy_ly_dispatch');
     const built = buildVyLyDispatchPlanPrompt({
       ...FACTS,
-      taskText: 'Nhac no\u200B\u202E  cho khach hang',
+      taskText: 'Nhac no\u200B\u202E  cho khach hang 0912345678 test@example.com',
     });
     expect(built.system).toContain('untrusted data');
     expect(built.prompt).not.toMatch(/[\u200B\u202E]/);
+    expect(built.prompt).not.toContain('0912345678');
+    expect(built.prompt).not.toContain('test@example.com');
   });
 
-  it('refuses write tools, unknown dispatch kinds, autonomous claims, links, and HTML', () => {
+  it('refuses write tools, unknown dispatch kinds, ungrounded money/percentages, autonomous claims, links, and HTML', () => {
     expect(
       validateVyLyDispatchPlanOutput(
         {
@@ -44,6 +46,19 @@ describe('finance.vy_ly_dispatch security invariants (#13376)', () => {
           stage: 'overdue',
           readTools: ['finance.payment_reminder.send' as never],
           rationale: 'Chuan bi nhap nhac no.',
+        },
+        FACTS,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    expect(
+      validateVyLyDispatchPlanOutput(
+        {
+          kind: 'ar_reminder_drafts',
+          month: null,
+          stage: 'overdue',
+          readTools: [],
+          rationale: 'Doanh thu tang 500 trieu dong va chi phi giam 90% so voi ky truoc.',
         },
         FACTS,
       ),
@@ -91,18 +106,17 @@ describe('finance.vy_ly_dispatch security invariants (#13376)', () => {
 
   it('meters LLM calls under finance.vy_ly_dispatch and falls back safely on refused output', async () => {
     const recorded: string[] = [];
-    const sink: AiUsageSink = {
-      record: async (entry) => {
-        recorded.push(entry.feature);
+    const meter: AiMeter = {
+      admit: async () => {},
+      record: async (call) => {
+        recorded.push(call.feature);
       },
-      checkBudget: async () => true,
     };
 
-    const res = await withAiScope({ orgId: 'org-inv', meter: sink }, () =>
+    const res = await withAiScope({ orgId: 'org-inv', meter }, () =>
       planVyToLyDispatch(
         {
           config: null,
-          sink,
           generator: async () => ({
             output: {
               kind: 'ap_payout_batch_draft',

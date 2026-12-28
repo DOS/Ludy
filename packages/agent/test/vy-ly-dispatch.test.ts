@@ -14,11 +14,12 @@ import {
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
+  buildVyLyDispatchPlanPrompt,
   deterministicVyLyDispatchPlanFallback,
   orchestrateVyToLyDispatch,
   planVyToLyDispatch,
   withAiScope,
-  type AiUsageSink,
+  type AiMeter,
   type VyLyDispatchRuntimePort,
 } from '../src/index.ts';
 
@@ -41,12 +42,23 @@ const ACTIVE_READINESS = {
   readTools: [...LY_OPS_TOOL_NAMES],
 };
 
+function makeRuntimePort(
+  onQuery: (name: string, input: unknown) => Promise<unknown>,
+  onExecute: (name: string, input: unknown, idempotencyKey?: string) => Promise<unknown>,
+): VyLyDispatchRuntimePort {
+  return {
+    query: async <O = unknown>(name: string, input: unknown) => (await onQuery(name, input)) as O,
+    execute: async <O = unknown>(name: string, input: unknown, idempotencyKey?: string) =>
+      (await onExecute(name, input, idempotencyKey)) as O,
+  };
+}
+
 describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
   it('registers finance.vy_ly_dispatch under the finance AI budget line', () => {
     expect(AI_FEATURES['finance.vy_ly_dispatch']).toBe('finance');
   });
 
-  it('classifies all 3 draft-only dispatch kinds deterministically with AI off', () => {
+  it('classifies all 3 draft-only dispatch kinds deterministically with AI off and disambiguates overdue AP vs AR', () => {
     expect(deterministicVyLyDispatchPlanFallback(FACTS).kind).toBe('month_end_close_pack');
     expect(
       deterministicVyLyDispatchPlanFallback({
@@ -57,15 +69,30 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(
       deterministicVyLyDispatchPlanFallback({
         ...FACTS,
-        taskText: 'Tao ban nhap lo chi nha cung cap 331',
+        taskText: 'Lap lo chi nha cung cap qua han',
       }).kind,
     ).toBe('ap_payout_batch_draft');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Nhac no khach hang va chi tra nha cung cap',
+      }).kind,
+    ).toBeNull();
     expect(
       deterministicVyLyDispatchPlanFallback({
         ...FACTS,
         taskText: 'Ke mot cau chuyen vui',
       }).kind,
     ).toBeNull();
+  });
+
+  it('masks PII before building the LLM prompt', () => {
+    const built = buildVyLyDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Nhac no khach 0912345678 email ar@saomai.example.com',
+    });
+    expect(built.prompt).not.toContain('0912345678');
+    expect(built.prompt).not.toContain('ar@saomai.example.com');
   });
 
   it('falls back deterministically when AI config is null', async () => {
@@ -79,17 +106,16 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
 
   it('meters valid LLM plan calls and marks them tainted', async () => {
     const seen: string[] = [];
-    const sink: AiUsageSink = {
-      record: async (entry) => {
-        seen.push(entry.feature);
+    const meter: AiMeter = {
+      admit: async () => {},
+      record: async (call) => {
+        seen.push(call.feature);
       },
-      checkBudget: async () => true,
     };
-    const res = await withAiScope({ orgId: 'org-1', meter: sink }, () =>
+    const res = await withAiScope({ orgId: 'org-1', meter }, () =>
       planVyToLyDispatch(
         {
           config: null,
-          sink,
           generator: async () => ({
             output: {
               kind: 'ar_reminder_drafts',
@@ -111,14 +137,22 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
   });
 
   it('degrades to deterministic fallback on AiBudgetExhaustedError', async () => {
-    const res = await planVyToLyDispatch(
-      {
-        config: null,
-        generator: async () => {
-          throw new AiBudgetExhaustedError('org-1');
-        },
+    const meter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('org', null);
       },
-      FACTS,
+      record: async () => {},
+    };
+    const res = await withAiScope({ orgId: 'org-1', meter }, () =>
+      planVyToLyDispatch(
+        {
+          config: null,
+          generator: async () => {
+            throw new Error('should not invoke model when budget exhausted');
+          },
+        },
+        FACTS,
+      ),
     );
     expect(res.ai).toBe('budget');
     expect(res.fallback).toBe(true);
@@ -129,8 +163,8 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
   it('fails closed before calling LLM or dispatch command when Ly is unhired', async () => {
     const generator = vi.fn();
     const execute = vi.fn();
-    const runtime: VyLyDispatchRuntimePort = {
-      query: vi.fn(async (name: string) => {
+    const runtime = makeRuntimePort(
+      async (name: string) => {
         if (name === VY_LY_READINESS_QUERY) {
           return {
             ...ACTIVE_READINESS,
@@ -140,9 +174,9 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
           };
         }
         throw new Error(`unexpected ${name}`);
-      }),
+      },
       execute,
-    };
+    );
 
     const out = await orchestrateVyToLyDispatch(
       { runtime, config: null, generator },
@@ -159,14 +193,14 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('skips LLM call under kill switch while keeping deterministic dispatch available', async () => {
+  it('skips LLM call under kill switch while keeping deterministic dispatch available and passing planned month to read prechecks', async () => {
     const generator = vi.fn();
     const execute = vi.fn(async () => ({
       kind: 'month_end_close_pack',
       status: 'prepared',
       legalEntityId: '22222222-2222-4222-8222-222222222222',
       idempotencyKey: 'vy-ly-dispatch-key-02',
-      packKey: 'close-autopilot:v1:22222222-2222-4222-8222-222222222222:2026-10',
+      packKey: 'close-autopilot:v1:22222222-2222-4222-8222-222222222222:2026-09',
       currency: 'VND',
       itemCount: 1,
       totalAmount: '500000',
@@ -180,18 +214,20 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       requiresHumanApproval: true,
       tainted: false,
     }));
-    const runtime: VyLyDispatchRuntimePort = {
-      query: vi.fn(async () => ({ ...ACTIVE_READINESS, killSwitched: true })),
+    const executeReadTool = vi.fn(async () => ({ ok: true }));
+    const runtime = makeRuntimePort(
+      async () => ({ ...ACTIVE_READINESS, killSwitched: true }),
       execute,
-    };
+    );
 
     const out = await orchestrateVyToLyDispatch(
-      { runtime, config: null, generator },
+      { runtime, config: null, generator, executeReadTool },
       {
-        taskText: FACTS.taskText,
+        taskText: 'Chot so thang 2026-09',
         idempotencyKey: 'vy-ly-dispatch-key-02',
         todayIso: FACTS.todayIso,
         defaultMonth: FACTS.defaultMonth,
+        runReadPrecheck: true,
       },
     );
     expect(out.status).toBe('prepared');
@@ -201,11 +237,12 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       expect(out.ai).toBe('off');
     }
     expect(generator).not.toHaveBeenCalled();
+    expect(executeReadTool).toHaveBeenCalledWith('ly_month_close', { month: '2026-09' });
     expect(execute).toHaveBeenCalledWith(
       VY_LY_DISPATCH_COMMAND,
       expect.objectContaining({
         kind: 'month_end_close_pack',
-        month: '2026-10',
+        month: '2026-09',
         idempotencyKey: 'vy-ly-dispatch-key-02',
       }),
       'vy-ly-dispatch-key-02',

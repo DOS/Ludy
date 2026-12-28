@@ -59,7 +59,7 @@ import {
   suggestDisbursementBatch,
   type DisbursementCandidate,
 } from './domain/disbursement-advisor.ts';
-import { lockCovers } from './domain/month-close.ts';
+import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -103,31 +103,38 @@ export async function checkLyHiredReadiness(
   ctx: Pick<QueryContext | CommandContext, 'orgId' | 'trx' | 'installed' | 'appEnabled'>,
   userId: string,
 ): Promise<LyReadinessSnapshot> {
-  const [entRow, tenantRow, killSwitched] = await Promise.all([
+  const [entRow, killSwitched] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['status', 'billing_entitled'])
+      .select(['status', 'billing_entitled', 'billing_disabled', 'removal_pending'])
       .where('org_id', '=', ctx.orgId)
       .where('coworker_key', '=', 'finance')
-      .executeTakeFirst(),
-    ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['apps_off'])
-      .where('org_id', '=', ctx.orgId)
       .executeTakeFirst(),
     isFinanceAiKillSwitchStopped(ctx, userId),
   ]);
 
-  const appsOff = new Set<string>(tenantRow?.apps_off ?? []);
-  const appEnabled = ctx.appEnabled
-    ? await ctx.appEnabled('finance')
-    : ctx.installed('finance') && !appsOff.has('finance');
+  let appEnabled: boolean;
+  if (ctx.appEnabled) {
+    appEnabled = await ctx.appEnabled('finance');
+  } else {
+    const tenantRow = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['apps_off'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    const appsOff = new Set<string>(tenantRow?.apps_off ?? []);
+    appEnabled = ctx.installed('finance') && !appsOff.has('finance');
+  }
 
   const billingEntitled = entRow?.billing_entitled === true;
   let readiness: VyLyReadinessStatus;
   if (!entRow) {
     readiness = 'unhired';
-  } else if (entRow.status !== 'active') {
+  } else if (
+    entRow.status !== 'active' ||
+    entRow.billing_disabled === true ||
+    entRow.removal_pending === true
+  ) {
     readiness = 'disabled';
   } else if (!entRow.billing_entitled) {
     readiness = 'unhired';
@@ -249,8 +256,8 @@ async function assertPeriodOpenForDraft(
   legalEntityId: string,
   effectiveDate: string,
 ): Promise<void> {
-  const lockedThrough = await periodLockedThrough(ctx.trx, ctx.orgId, legalEntityId);
-  if (lockCovers(lockedThrough, monthOf(effectiveDate))) {
+  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  if (lockCovers(lockedThrough, monthBounds(monthOf(effectiveDate)))) {
     throw new DomainError(
       'PERIOD_LOCKED',
       409,
@@ -259,7 +266,7 @@ async function assertPeriodOpenForDraft(
   }
   const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
   const fiscalYear = fiscalYearOfDate(effectiveDate, fyEndMonth);
-  if (await isClosed(ctx, legalEntityId, fiscalYear)) {
+  if (await isClosed(ctx, fiscalYear, legalEntityId, fyEndMonth)) {
     throw new DomainError(
       'PERIOD_CLOSED',
       409,
@@ -462,6 +469,7 @@ async function handleArReminderDraftsDispatch(
 
     const customers = await loadCustomers(ctx, legalEntityId, effectiveDate, requestedIds, {
       accountPrefix,
+      entriesTo: effectiveDate,
     });
     const byParty = new Map(customers.map((c) => [c.partyId.toLowerCase(), c]));
     const matchedGroups = new Set<string>();
@@ -482,11 +490,11 @@ async function handleArReminderDraftsDispatch(
       matchedGroups.add(keptId);
 
       const customer = byParty.get(keptId);
-      if (!customer || customer.paused) {
+      if (!customer || customer.paused || customer.stage !== input.stage) {
         throw new DomainError(
           'INVALID_AI_CANDIDATE',
           422,
-          'Khách hàng được đề xuất không có công nợ đủ điều kiện nhắc hoặc đang tạm dừng',
+          'Khách hàng được đề xuất không có công nợ đủ điều kiện nhắc, không khớp giai đoạn nhắc đang bật, hoặc đang tạm dừng',
         );
       }
       const stageInvoices = invoicesForStage(customer.receivable, input.stage, orgSetting.preDueDays);
@@ -520,18 +528,26 @@ async function handleArReminderDraftsDispatch(
   } else {
     const everyone = await loadCustomers(ctx, legalEntityId, effectiveDate, undefined, {
       accountPrefix,
+      entriesTo: effectiveDate,
+      customers: Math.min(200, Math.max(input.maxCustomers * 4, 50)),
+      documents: 2000,
     });
     const eligible = everyone
-      .filter((c) => !c.paused && invoicesForStage(c.receivable, input.stage, orgSetting.preDueDays).length > 0)
-      .sort((a, b) => {
-        const aMax = Math.max(...invoicesForStage(a.receivable, input.stage, orgSetting.preDueDays).map((i) => i.daysOverdue));
-        const bMax = Math.max(...invoicesForStage(b.receivable, input.stage, orgSetting.preDueDays).map((i) => i.daysOverdue));
-        return bMax - aMax || a.partyId.localeCompare(b.partyId);
+      .filter((c) => !c.paused && c.stage === input.stage)
+      .map((customer) => {
+        const stageInvoices = invoicesForStage(customer.receivable, input.stage, orgSetting.preDueDays);
+        const maxOverdue =
+          stageInvoices.length > 0 ? Math.max(...stageInvoices.map((i) => i.daysOverdue)) : -1;
+        return { customer, stageInvoices, maxOverdue };
       })
+      .filter((entry) => entry.stageInvoices.length > 0)
+      .sort(
+        (a, b) =>
+          b.maxOverdue - a.maxOverdue || a.customer.partyId.localeCompare(b.customer.partyId),
+      )
       .slice(0, input.maxCustomers);
 
-    for (const customer of eligible) {
-      const stageInvoices = invoicesForStage(customer.receivable, input.stage, orgSetting.preDueDays);
+    for (const { customer, stageInvoices } of eligible) {
       const total = money(totalOf(stageInvoices)).toFixed();
       const level = ((input.stage === 'overdue' ? noticeLevel(stageInvoices) : 1) || 1) as NoticeLevel;
       items.push({
@@ -635,7 +651,7 @@ async function handleArReminderDraftsDispatch(
     tainted: true,
   });
   await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly tạo nháp nhắc thu nợ chờ duyệt (chưa gửi)');
-  await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND });
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'ar_reminder_drafts' });
 
   return zVyLyDispatchResult.parse({
     kind: 'ar_reminder_drafts',
@@ -695,6 +711,20 @@ async function handleApPayoutBatchDraftDispatch(
   const policy = await getOrgDisbursementPolicy(ctx.trx, ctx.orgId);
   const todayYmd = await vietnamToday(ctx.trx);
   const dailySpentVnd = await dailyDisbursementSpent(ctx.trx, ctx.orgId, todayYmd);
+  const { rows: clockRows } = await sql<{ now_iso: string }>`
+    SELECT pg_catalog.now()::text AS now_iso
+  `.execute(ctx.trx);
+  const nowIso = clockRows[0]?.now_iso ? new Date(clockRows[0].now_iso).toISOString() : new Date().toISOString();
+
+  const explicitPaymentIds =
+    input.candidates
+      ?.map((c) => c.supplierPaymentId?.toLowerCase())
+      .filter((id): id is string => id !== undefined) ?? [];
+  const explicitDocIds =
+    input.candidates
+      ?.map((c) => c.purchaseDocumentId?.toLowerCase())
+      .filter((id): id is string => id !== undefined) ?? [];
+  const hasExplicitCandidates = Boolean(input.candidates && input.candidates.length > 0);
 
   const { rows } = await sql<{
     payment_id: string;
@@ -774,6 +804,11 @@ async function handleApPayoutBatchDraftDispatch(
           OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
         false
       )
+      AND (
+        ${!hasExplicitCandidates}
+        OR p.id = ANY(${sql.val(explicitPaymentIds)}::uuid[])
+        OR p.purchase_document_id = ANY(${sql.val(explicitDocIds)}::uuid[])
+      )
     ORDER BY d.due_date ASC NULLS LAST, d.invoice_date ASC, p.approved_at ASC, p.id ASC
     LIMIT 500
   `.execute(ctx.trx);
@@ -808,13 +843,36 @@ async function handleApPayoutBatchDraftDispatch(
     maxBatchAmountVnd: policy.maxBatchAmountVnd,
     maxDailyAmountVnd: policy.maxDailyAmountVnd,
     dailySpentVnd,
-    todayYmd: effectiveDate,
-    nowIso: new Date().toISOString(),
+    todayYmd,
+    nowIso,
     maxItemsPerBatch: input.maxItems,
   });
 
-  const eligibleByPayment = new Map(candidates.filter((c) => c.payableReady && c.accountOk && !c.voided && c.amountMatchesProposal && !c.inLiveDisbursement && !c.docInLiveDisbursement).map((c) => [c.paymentId.toLowerCase(), c]));
-  const eligibleByDoc = new Map(candidates.filter((c) => c.payableReady && c.accountOk && !c.voided && c.amountMatchesProposal && !c.inLiveDisbursement && !c.docInLiveDisbursement).map((c) => [c.purchaseDocumentId.toLowerCase(), c]));
+  // Share the exact same fail-closed eligibility rules between auto selection and explicit candidates.
+  const flaggedReasonByPayment = new Map(
+    suggestion.flagged.map((f) => [f.paymentId.toLowerCase(), f.reasons]),
+  );
+  const HARD_BLOCK_REASONS = new Set([
+    'HOLD_24H',
+    'BANK_ACCOUNT_INACTIVE',
+    'VOIDED_DOCUMENT',
+    'AMOUNT_MISMATCH',
+    'ALREADY_IN_DISBURSEMENT',
+    'ALREADY_EXPORTED',
+    'NON_VND_CURRENCY',
+    'DUPLICATE_INVOICE_RISK',
+    'DUPLICATE_AMOUNT_RISK',
+  ]);
+  const isCandidateEligible = (c: DisbursementCandidate): boolean => {
+    if (!c.payableReady || !c.accountOk || c.voided || !c.amountMatchesProposal) return false;
+    if (c.inLiveDisbursement || c.docInLiveDisbursement) return false;
+    if (c.exportCount > 0) return false;
+    if (c.currency !== 'VND') return false;
+    const reasons = flaggedReasonByPayment.get(c.paymentId.toLowerCase()) ?? [];
+    return !reasons.some((r) => HARD_BLOCK_REASONS.has(r));
+  };
+  const candidateByPayment = new Map(candidates.map((c) => [c.paymentId.toLowerCase(), c]));
+  const candidateByDoc = new Map(candidates.map((c) => [c.purchaseDocumentId.toLowerCase(), c]));
 
   const items: VyLyApPayoutDraftItem[] = [];
   let currency = bookCurrency;
@@ -824,8 +882,8 @@ async function handleApPayoutBatchDraftDispatch(
     const seenDocs = new Set<string>();
 
     for (const req of input.candidates) {
-      const byPay = req.supplierPaymentId ? eligibleByPayment.get(req.supplierPaymentId.toLowerCase()) : undefined;
-      const byDoc = req.purchaseDocumentId ? eligibleByDoc.get(req.purchaseDocumentId.toLowerCase()) : undefined;
+      const byPay = req.supplierPaymentId ? candidateByPayment.get(req.supplierPaymentId.toLowerCase()) : undefined;
+      const byDoc = req.purchaseDocumentId ? candidateByDoc.get(req.purchaseDocumentId.toLowerCase()) : undefined;
 
       if (req.supplierPaymentId && !byPay) {
         throw new DomainError(
@@ -849,6 +907,20 @@ async function handleApPayoutBatchDraftDispatch(
         );
       }
       const matched = (byPay ?? byDoc)!;
+      if (matched.currency !== 'VND') {
+        throw new DomainError(
+          'NON_VND_CURRENCY',
+          422,
+          'Nháp lô chi tự động chỉ hỗ trợ khoản chi bằng VND để đảm bảo kiểm tra hạn mức an toàn',
+        );
+      }
+      if (!isCandidateEligible(matched)) {
+        throw new DomainError(
+          'INVALID_AI_CANDIDATE',
+          422,
+          'Khoản chi được đề xuất chưa đủ điều kiện (đang giữ 24h, đã xuất file, rủi ro trùng hoặc lỗi tài khoản)',
+        );
+      }
       const payKey = matched.paymentId.toLowerCase();
       const docKey = matched.purchaseDocumentId.toLowerCase();
       if (seenPayments.has(payKey) || seenDocs.has(docKey)) {
@@ -865,15 +937,7 @@ async function handleApPayoutBatchDraftDispatch(
           'Số tiền khoản chi đề xuất không khớp với số tiền đã duyệt',
         );
       }
-      if (items.length === 0) {
-        currency = matched.currency;
-      } else if (matched.currency !== currency) {
-        throw new DomainError(
-          'CURRENCY_MISMATCH',
-          422,
-          'Tất cả khoản chi trong một lô nháp phải cùng một đơn vị tiền tệ',
-        );
-      }
+      currency = 'VND';
 
       items.push({
         supplierPaymentId: matched.paymentId,
@@ -887,7 +951,7 @@ async function handleApPayoutBatchDraftDispatch(
     }
 
     const totalDec = money(sumDecimalStrings(items.map((item) => item.amount)));
-    if (currency === 'VND' && totalDec.gt(money(suggestion.effectiveBatchCapVnd))) {
+    if (totalDec.gt(money(suggestion.effectiveBatchCapVnd))) {
       throw new DomainError(
         'CAP_EXCEEDED',
         422,
@@ -897,8 +961,8 @@ async function handleApPayoutBatchDraftDispatch(
   } else {
     const picked = suggestion.suggested.slice(0, input.maxItems);
     for (const row of picked) {
-      const candidate = eligibleByPayment.get(row.paymentId.toLowerCase());
-      if (!candidate) continue;
+      const candidate = candidateByPayment.get(row.paymentId.toLowerCase());
+      if (!candidate || !isCandidateEligible(candidate)) continue;
       if (items.length === 0) currency = row.currency.trim().toUpperCase();
       items.push({
         supplierPaymentId: row.paymentId,
@@ -999,7 +1063,7 @@ async function handleApPayoutBatchDraftDispatch(
     tainted: true,
   });
   await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly tạo nháp lô chi nhà cung cấp chờ duyệt (chưa chuyển khoản)');
-  await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND });
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'ap_payout_batch_draft' });
 
   return zVyLyDispatchResult.parse({
     kind: 'ap_payout_batch_draft',
@@ -1026,6 +1090,7 @@ export const vyLyReadinessQuery = defineQuery({
   name: VY_LY_READINESS_QUERY,
   input: z.strictObject({}),
   access: ALL,
+  runsWhenOff: 'reports finance coworker readiness and disabled status when finance app is off',
   handler: async (ctx): Promise<VyLyReadinessResult> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Kiểm tra trạng thái Ly yêu cầu người dùng đăng nhập');
@@ -1071,9 +1136,13 @@ export const vyLyDispatchCommand = defineCommand({
     }
     await assertLyHiredForDispatch(ctx, ctx.actor.userId);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    ctx.permissionEntity(legalEntityId);
     await lockDispatchSlot(ctx, legalEntityId, input.kind, input.idempotencyKey);
     const requestHash = computeVyLyDispatchRequestHash(legalEntityId, input);
 
+    // Note: month_end_close_pack relies on Runtime.execute() idempotency for payload conflicts and
+    // finance.close.autopilot_prepare for deterministic pack idempotency per (org, entity, month, version).
+    // ar_reminder_drafts and ap_payout_batch_draft enforce payload-level dispatchKey + requestHash conflict checks.
     if (input.kind === 'month_end_close_pack') {
       return handleMonthEndCloseDispatch(ctx, legalEntityId, input);
     }
