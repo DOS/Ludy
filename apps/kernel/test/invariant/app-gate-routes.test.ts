@@ -279,6 +279,8 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/help-center/:orgSlug/articles/:articleSlug/vote': { app: 'crm', gate: 'sql', why: '#13306 (Help Center Slice 1, graduated from Step 0 #13309: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_article_public_vote -> opaque 404)' },
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): public website escalation inquiry route gated via publicPageAllowed + SQL definer.
   '/api/help-center/:orgSlug/inquiry': { app: 'crm', gate: 'sql', why: '#13308 (Help Center Slice 3, graduated from Step 0 #13342: ludy_crm.public_page_org(help_center) + runtime.appEntitled(crm) + ludy_crm.help_center_public_inquiry_submit -> opaque 404)' },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): ticket-authenticated sandboxed HTML email preview route; Slice 2 promotes from pending to app: 'mail', gate: 'runtime' (mirroring /api/email/preview).
+  '/api/mail/message-preview': { app: 'pending', gate: 'pending', why: '#13355 / #13404 (Ludy Mail Step 0: ticket-authenticated sandboxed HTML email preview route; Slice 2 promotes to app: mail, gate: runtime)' },
 };
 
 // The paths of the two lists of route-coverage.test.ts: a key at the start of a line inside `const PUBLIC` or `const PENDING`. A line at the key indent that

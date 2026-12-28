@@ -6,6 +6,7 @@ import type { Address } from 'postal-mime';
 import { DocxMergeToPdfInputError, EXTRACT_LIMITS, MarketplaceColumnsInputError, PdfEmbedCmsInputError, PdfSealInputError, PdfTransformInputError, zExtractSuccess, type ExtractFailure, type ExtractKind, type ExtractResponse, type ExtractSuccess } from '@ludy/extract-contract';
 import { embedPdfCms } from './cms.ts';
 import { DsnError, readDsn } from './dsn.ts';
+import { MailMimeError, readMailMime } from './mail-mime.ts';
 import { DocxError, readDocxText } from './docx-text.ts';
 import { readCsvText, readXlsxText } from './xlsx-text.ts';
 import { XlsxError } from './xlsx.ts';
@@ -271,6 +272,9 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
       return embedPdfCms(bytes);
     case 'mime':
       return mime(bytes);
+    case 'mail_mime':
+      // Full Ludy Mail RFC 5322 MIME parsing and allowlist HTML pre-sanitization (#13416).
+      return { ok: true, kind, message: await readMailMime(bytes) };
     case 'zip':
       // The entries come back as bytes; the worker sniffs and files each one, and each document is then read alone.
       return { ok: true, kind, archive: readZip(bytes) };
@@ -330,6 +334,7 @@ const UNREADABLE: Record<ExtractKind, string> = {
   pdf_seal: 'Không đóng dấu được tệp PDF',
   pdf_embed_cms: 'Không nhúng được chữ ký số CMS vào tệp PDF',
   mime: 'Không đọc được thư điện tử',
+  mail_mime: 'Không đọc được nội dung thư điện tử',
   zip: 'Không mở được tệp ZIP',
   portal_invoice_list: 'Không đọc được danh sách hóa đơn từ cổng thuế',
   dsn: 'Không đọc được báo cáo trạng thái gửi thư',
@@ -361,6 +366,7 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof PortalListError ||
       error instanceof XlsxError ||
       error instanceof DsnError ||
+      error instanceof MailMimeError ||
       error instanceof HtmlMetaError ||
       error instanceof FeedError ||
       error instanceof PptxError ||

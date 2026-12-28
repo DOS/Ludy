@@ -21,7 +21,8 @@ import { z } from 'zod';
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
 // image_vision: a PNG, JPEG or WebP rebuilt without its metadata (EXIF, GPS, XMP, comments, thumbnails) for a vision model (#13114).
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr', 'image_vision', 'misa_catalog', 'closing_dossier_pdf'] as const;
+// mail_mime: a full RFC 5322 email parsed for Ludy Mail with deterministic allowlist HTML sanitization, tracking-pixel removal, and bounded attachment metadata (#13416).
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'mail_mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr', 'image_vision', 'misa_catalog', 'closing_dossier_pdf'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -140,6 +141,16 @@ export const EXTRACT_LIMITS = {
   maxVisionImageBytes: 2 * MiB,
   maxVisionImageEdge: 8192,
   maxVisionImagePixels: 50_000_000,
+  // Ludy Mail RFC 5322 MIME parsing and allowlist HTML pre-sanitization (#13416, docs/plan/ludy-mail.md Section 7).
+  maxMailHtmlChars: 512_000,
+  maxMailPlainTextChars: 200_000,
+  maxMailAttachments: 50,
+  maxMailAttachmentBytes: 25 * MiB,
+  maxMailTotalAttachmentBytes: 36 * MiB,
+  maxMailFilenameChars: 255,
+  maxMailContentTypeChars: 128,
+  maxMailContentIdChars: 255,
+  maxMailSignatureMarkdownChars: 8_000,
   // MISA 5-catalog import (.xlsx envelope) and deterministic closing PDF dossier (#13401).
   maxMisaCatalogRequestBytes: Math.ceil((10 * MiB) / 3) * 4 + 16 * 1024,
   maxMisaCatalogRows: 20_000,
@@ -181,7 +192,7 @@ export type ArchiveRejection = (typeof ARCHIVE_REJECTIONS)[number];
 export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'docx_to_pdf') return EXTRACT_LIMITS.maxSignDocxBytes;
   if (kind === 'docx_merge_to_pdf') return EXTRACT_LIMITS.maxDocxMergeRequestBytes;
-  if (kind === 'mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
+  if (kind === 'mime' || kind === 'mail_mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
   if (kind === 'pdf_seal') return EXTRACT_LIMITS.maxPdfSealRequestBytes;
   if (kind === 'pdf_transform') return EXTRACT_LIMITS.maxPdfTransformRequestBytes;
   if (kind === 'pdf_embed_cms') return EXTRACT_LIMITS.maxPdfEmbedCmsRequestBytes;
@@ -342,6 +353,53 @@ export const zExtractedEmail = z.strictObject({
     .optional(),
 });
 export type ExtractedEmail = z.infer<typeof zExtractedEmail>;
+
+// Structured Ludy Mail MIME extraction result (#13416): normalized addresses, safe plain-text fallback,
+// allowlist-sanitized HTML, tracking-pixel neutralization telemetry, and bounded attachment metadata/bytes.
+export const zExtractedMailAddress = z.strictObject({
+  address: zText.min(1),
+  name: zText.nullable(),
+});
+export type ExtractedMailAddress = z.infer<typeof zExtractedMailAddress>;
+
+export const zExtractedMailAttachment = z
+  .strictObject({
+    filename: z.string().min(1).max(EXTRACT_LIMITS.maxMailFilenameChars),
+    contentType: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentTypeChars),
+    sizeBytes: z.number().int().min(0).max(EXTRACT_LIMITS.maxEmailBytes),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    isInline: z.boolean(),
+    contentId: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentIdChars).nullable(),
+    contentBase64: z.base64().max(Math.ceil(EXTRACT_LIMITS.maxMailAttachmentBytes / 3) * 4).nullable(),
+    truncated: z.boolean(),
+  })
+  .refine((a) => (a.contentBase64 === null) === a.truncated, {
+    message: 'contentBase64 must be null if and only if truncated is true',
+  });
+export type ExtractedMailAttachment = z.infer<typeof zExtractedMailAttachment>;
+
+export const zExtractedMailMime = z.strictObject({
+  messageId: zText.nullable(),
+  inReplyTo: zText.nullable(),
+  references: z.array(zText).max(EXTRACT_LIMITS.maxMailRefs),
+  from: zExtractedMailAddress.nullable(),
+  to: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  cc: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  bcc: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  replyTo: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  subject: zText.nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  bodyText: z.string().min(1).max(EXTRACT_LIMITS.maxMailPlainTextChars).nullable(),
+  sanitizedHtml: z.string().min(1).max(EXTRACT_LIMITS.maxMailHtmlChars).nullable(),
+  hasRemoteImages: z.boolean(),
+  strippedTrackingPixels: z.number().int().min(0).max(10_000),
+  attachments: z.array(zExtractedMailAttachment).max(EXTRACT_LIMITS.maxMailAttachments),
+  truncatedAttachments: z.number().int().min(0).max(10_000),
+  automated: z.boolean(),
+  multipleFrom: z.boolean(),
+  authResults: z.array(z.string().max(EXTRACT_LIMITS.maxAuthResultChars)).max(EXTRACT_LIMITS.maxAuthResults),
+});
+export type ExtractedMailMime = z.infer<typeof zExtractedMailMime>;
 
 // A delivery status notification (RFC 3464, #539): each recipient's action and status code, and the Message-ID of the
 // bounced mail when the report quotes its headers. No address or diagnostic text leaves the sandbox.
@@ -1584,6 +1642,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   zPdfSealResult,
   zPdfEmbedCmsResult,
   z.strictObject({ ok: z.literal(true), kind: z.literal('mime'), email: zExtractedEmail }),
+  z.strictObject({ ok: z.literal(true), kind: z.literal('mail_mime'), message: zExtractedMailMime }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('zip'), archive: zExtractedArchive }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('portal_invoice_list'), list: zExtractedPortalList }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('dsn'), report: zExtractedDsn }),

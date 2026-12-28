@@ -1656,10 +1656,15 @@ export const employeeErase = defineCommand({
       .execute();
     const certFilesBeforeErase = await ctx.trx
       .selectFrom('ludy_hr.employee_certificate')
-      .select('file_id')
+      .select(['file_id', 'previous_file_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('employee_id', '=', input.employeeId)
-      .where('file_id', 'is not', null)
+      .where((eb) =>
+        eb.or([
+          eb('file_id', 'is not', null),
+          sql<boolean>`pg_catalog.cardinality(previous_file_ids) > 0`,
+        ]),
+      )
       .execute();
     const docFilesBeforeErase = await ctx.trx
       .selectFrom('ludy_hr.employee_document')
@@ -1670,11 +1675,13 @@ export const employeeErase = defineCommand({
       .execute();
     const candidateEvidenceFileIds = [
       ...new Set(
-        [...certFilesBeforeErase, ...docFilesBeforeErase]
-          .map((r) => r.file_id)
-          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        [
+          ...certFilesBeforeErase.flatMap((r) => [r.file_id, ...(r.previous_file_ids ?? [])]),
+          ...docFilesBeforeErase.map((r) => r.file_id),
+        ].filter((id): id is string => typeof id === 'string' && id.length > 0),
       ),
     ].sort();
+    // z_employee_certificate_write_guard clears previous_file_ids to '{}' on erasure.
     const erasedCertificates = await ctx.trx
       .updateTable('ludy_hr.employee_certificate')
       .set({
@@ -1698,6 +1705,7 @@ export const employeeErase = defineCommand({
           eb('file_id', 'is not', null),
           eb('note', 'is not', null),
           eb('revoke_reason', 'is not', null),
+          sql<boolean>`pg_catalog.cardinality(previous_file_ids) > 0`,
         ]),
       )
       .returning('id')
