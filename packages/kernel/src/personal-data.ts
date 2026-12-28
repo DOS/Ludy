@@ -2971,6 +2971,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.template_direct_link.token_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of reusable template direct signing capability token' },
   'ludy_kernel.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped unified org REST API key (#10368)' },
   'ludy_sign.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped org eSign REST API key' },
+  'ludy_social.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped org Social REST API key (#13453)' },
   'ludy_sign.ca_connection.secret_envelope': {
     kind: 'other',
     handling: 'keep_org',

@@ -9,6 +9,7 @@ export const socialManifest = defineModule({
   tables: {
     ludy_social: {
       account_snapshot: columns(['org_id', 'id', 'channel_connection_id', 'captured_on', 'followers', 'reach', 'error', 'captured_at', 'audience', 'performance']),
+      api_key: columns(['org_id', 'id', 'name', 'key_prefix', 'scopes', 'allowed_channel_set_ids', 'created_by', 'expires_at', 'revoked_at', 'last_used_at', 'created_at', 'updated_at'], { key_sha256: 'sensitive' }),
       banned_word: columns(['org_id', 'id', 'phrase', 'normalized', 'level', 'reason', 'connection_ids', 'created_by', 'created_at']),
       bio_click: columns(['org_id', 'id', 'page_id', 'target', 'day', 'clicks']),
       bio_inquiry: columns(['org_id', 'id', 'page_id', 'conversation_id', 'consent_version', 'consented_at', 'created_at']),
@@ -83,6 +84,7 @@ export const socialManifest = defineModule({
   // Its entities (#1656), each with its table: every type its commands name as their audit target, the records the
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
+    { type: 'social.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'social.campaign_qr', table: 'campaign_qr', legalEntityScoped: false, audit: 'command' },
     { type: 'social.channel_option', table: 'channel_option', legalEntityScoped: false, audit: 'command' },
     { type: 'social.chat_alert', table: 'chat_alert', legalEntityScoped: false, audit: 'command' },
