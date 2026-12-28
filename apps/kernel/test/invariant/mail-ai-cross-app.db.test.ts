@@ -801,6 +801,32 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(seqSummary.source).toBe('ai');
     expect(seqSummary.persisted).toBe(true);
 
+    // Mid-flight PDPL erasure / content-mutation protection: stale sourceDigest on mail.ai.draft_reply
+    // MUST fail closed with 409 MAIL_THREAD_CHANGED even when sourceMessageId still matches.
+    const draftSourceView = await api.query<{ sourceMessageId: string | null; sourceDigest?: string }>(
+      'mail.ai.draft_reply_source',
+      { threadId: seeded.threadId },
+      { actor: asUser(memberB), orgId: orgA },
+    );
+    expect(draftSourceView.sourceMessageId).toBe(seeded.messageId);
+    expect(draftSourceView.sourceDigest).toMatch(/^[0-9a-f]{64}$/);
+    await expect(
+      api.execute(
+        'mail.ai.draft_reply',
+        {
+          threadId: seeded.threadId,
+          subject: 'Re: Yeu cau bao gia goi dich vu',
+          bodyText: 'Stale reply generated before PDPL erasure',
+          replyAll: false,
+          sourceMessageId: seeded.messageId,
+          sourceDigest: '0'.repeat(64),
+          source: 'ai',
+          aiState: 'used',
+        },
+        { actor: asUser(memberB), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'MAIL_THREAD_CHANGED', status: 409 });
+
     // Mid-flight recipient drift protection: if a new inbound message arrives before mail.ai.draft_reply persists,
     // binding to sourceMessageId MUST fail with 409 MAIL_THREAD_CHANGED instead of addressing the wrong sender!
     const secondInbound = await seedInboundMessage({

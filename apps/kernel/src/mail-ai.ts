@@ -468,6 +468,7 @@ export async function draftMailReplyInteractive(
           bodyText: draftData.bodyText,
           replyAll,
           sourceMessageId: source.sourceMessageId,
+          ...(source.sourceDigest ? { sourceDigest: source.sourceDigest } : {}),
           source: kind,
           aiState: state,
           cautionNote: draftData.cautionNote,

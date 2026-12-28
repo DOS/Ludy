@@ -1103,7 +1103,10 @@ export async function runMailAiTriageJob(
             memberVyErrorCode = triageFailureCodeOf(error);
             return { status: 'skipped', mode: 'skipped', reason: error.code };
           }
-          if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED' || error.code === 'MODULE_OFF') {
+          if (error.code === 'MODULE_OFF') {
+            return { status: 'skipped', mode: 'skipped', reason: 'MODULE_OFF' };
+          }
+          if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED') {
             aiBlockedByGate = true;
           } else {
             throw error;

@@ -1026,6 +1026,17 @@ export const mailAiDraftReply = defineCommand({
       );
     }
 
+    if (input.sourceDigest !== undefined) {
+      const currentDigest = await computeVisibleThreadDigest(ctx, mailbox.id, thread.id, MAX_DRAFT_MESSAGES);
+      if (currentDigest !== input.sourceDigest) {
+        throw new DomainError(
+          'MAIL_THREAD_CHANGED',
+          409,
+          'Nội dung chuỗi email đã thay đổi hoặc bị xóa trong lúc soạn nháp; vui lòng thử lại',
+        );
+      }
+    }
+
     const selfEmail = mailbox.email_address.trim().toLowerCase();
     const rawTo: Array<{ email: string; name: string | null }> = [];
     const rawCc: Array<{ email: string; name: string | null }> = [];

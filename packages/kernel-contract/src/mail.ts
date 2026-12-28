@@ -856,6 +856,7 @@ export const zMailAiDraftReplySourceView = z.strictObject({
   vyAllowed: z.boolean(),
   aiStopped: z.boolean(),
   memberVyAgentId: zId.nullable(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
   messages: z.array(zMailAiMessageInputView),
 });
 export type MailAiDraftReplySourceView = z.infer<typeof zMailAiDraftReplySourceView>;
@@ -866,6 +867,7 @@ export const zMailAiDraftReplySaveInput = z.strictObject({
   bodyText: z.string().min(1).max(200_000),
   replyAll: z.boolean().default(false),
   sourceMessageId: zId.nullable().optional(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
   source: z.enum(['ai', 'deterministic']),
   aiState: z.enum(MAIL_AI_STATES),
   cautionNote: z.string().max(240).nullable().optional(),
