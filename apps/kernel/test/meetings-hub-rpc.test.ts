@@ -140,9 +140,24 @@ function makeHarness(opts: {
 
   const defaultConfiguredPlatforms: Partial<Record<string, MeetingPlatformAdapter>> | undefined = opts.creator
     ? ({
-        google_meet: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
-        zoom: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
-        microsoft_teams: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
+        google_meet: {
+          createInstantMeeting: vi.fn(),
+          scheduleMeeting: vi.fn(),
+          updateMeeting: vi.fn(),
+          cancelMeeting: vi.fn(),
+        },
+        zoom: {
+          createInstantMeeting: vi.fn(),
+          scheduleMeeting: vi.fn(),
+          updateMeeting: vi.fn(),
+          cancelMeeting: vi.fn(),
+        },
+        microsoft_teams: {
+          createInstantMeeting: vi.fn(),
+          scheduleMeeting: vi.fn(),
+          updateMeeting: vi.fn(),
+          cancelMeeting: vi.fn(),
+        },
       } as unknown as Partial<Record<string, MeetingPlatformAdapter>>)
     : undefined;
 
