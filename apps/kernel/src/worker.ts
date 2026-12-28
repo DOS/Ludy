@@ -115,7 +115,18 @@ import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignR
 import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
-import { runMailRevokeJob, runMailSendJob, runMailSyncJob, type MailProvidersBundle, type MailRevokeJob, type MailSendJob, type MailSyncJob } from './mail-worker.ts';
+import {
+  runMailAiTriageJob,
+  runMailRevokeJob,
+  runMailSendJob,
+  runMailSyncJob,
+  type MailAiTriageFn,
+  type MailAiTriageJob,
+  type MailProvidersBundle,
+  type MailRevokeJob,
+  type MailSendJob,
+  type MailSyncJob,
+} from './mail-worker.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
 import {
@@ -1703,8 +1714,8 @@ export interface WorkerDeps {
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
-  // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero AI calls.
-  vyRoutineWriter?: VyRoutineWriter | null;
+  // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366) & Ludy Mail Slice 4b AI triage (#13559); null falls back deterministically with zero AI calls.
+  vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
   // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero AI calls.
   flowAiRunner?: FlowAiRunner | null;
   // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
@@ -5143,6 +5154,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job) return;
       await runMailRevokeJob({ runtime: deps.runtime }, job.data);
     });
+    await boss.work<MailAiTriageJob>(QUEUES.mailAiTriage, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const outcome = await runMailAiTriageJob(
+        {
+          runtime: deps.runtime,
+          triageWriter: deps.vyRoutineWriter?.triageMail ?? null,
+          price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+          defaultMonthlyBudget: defaultAiBudget,
+          billingSnapshot: deps.aiPrice?.billingSnapshot,
+        },
+        job.data,
+      );
+      if (outcome.status === 'deferred') {
+        throw new Error(`MAIL_AI_TRIAGE_DEFERRED:${outcome.reason ?? 'VY_RUN_BUSY'}`);
+      }
+    });
   }
 
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): a sweep with no data, every minute, whether or not a platform is
@@ -8217,6 +8244,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   { orgId: row.org_id, messageId } satisfies MailSendJob,
                   {
                     singletonKey: jobKey(row.org_id, QUEUES.mailSend, externalCallKey),
+                    retryLimit: 2,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (ludyMail && row.type === 'mail.thread.triage_requested') {
+                const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
+                const threadId = typeof row.payload.threadId === 'string' ? row.payload.threadId : '';
+                if (!mailboxId || !threadId) return null;
+                return boss.send(
+                  QUEUES.mailAiTriage,
+                  { orgId: row.org_id, mailboxId, threadId } satisfies MailAiTriageJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailAiTriage, threadId),
                     retryLimit: 2,
                     retryDelay: 30,
                     retryBackoff: true,

@@ -21,6 +21,8 @@ import {
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 
 export const MAIL_MAILBOX_SYNC_REQUESTED_EVENT = 'mail.mailbox.sync_requested';
+export const MAIL_THREAD_TRIAGE_REQUESTED_EVENT = 'mail.thread.triage_requested';
+const MAX_TRIAGE_EMITS_PER_SYNC = 50;
 
 function assertOrgMailKey(orgId: string, key: string, expectedSha256?: string): void {
   const prefix = `mail/${orgId.toLowerCase()}/`;
@@ -104,15 +106,16 @@ export const mailSyncImapState = defineQuery({
 export const mailSyncApply = defineCommand({
   name: 'mail.sync.apply',
   input: zMailSyncApplyInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Emits mail.thread.triage_requested -> QUEUES.mailAiTriage (['provider:ai']) for newly synced non-spam inbound threads.
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
   handler: async (ctx, input): Promise<{ mailboxId: string; upserted: number; deleted: number; flagUpdated: number }> => {
     requireSystemMailActor(ctx);
 
     const mailbox = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'auto_ai_triage_enabled'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
       .forUpdate()
@@ -136,17 +139,20 @@ export const mailSyncApply = defineCommand({
     }
 
     const folderIdByProvider = new Map<string, string>();
+    const folderKindById = new Map<string, string>();
     const existingFolders = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .select(['id', 'provider_folder_id'])
+      .select(['id', 'provider_folder_id', 'kind'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .execute();
     for (const f of existingFolders) {
       folderIdByProvider.set(f.provider_folder_id, f.id);
+      folderKindById.set(f.id, f.kind);
     }
 
     const affectedThreads = new Set<string>();
+    const newlySyncedInboundThreads = new Set<string>();
 
     for (const folder of input.folders) {
       const upsertedFolder = await ctx.trx
@@ -183,6 +189,7 @@ export const mailSyncApply = defineCommand({
         .executeTakeFirstOrThrow();
 
       folderIdByProvider.set(folder.providerFolderId, upsertedFolder.id);
+      folderKindById.set(upsertedFolder.id, folder.kind);
 
       // On IMAP UIDVALIDITY reset, drop previously synced UID messages in this folder so fresh UIDs re-sync cleanly.
       if (folder.uidvalidityReset) {
@@ -217,6 +224,7 @@ export const mailSyncApply = defineCommand({
         .returning('id')
         .executeTakeFirstOrThrow();
       folderIdByProvider.set(providerFolderId, inserted.id);
+      folderKindById.set(inserted.id, providerFolderId.toUpperCase() === 'INBOX' ? 'inbox' : 'custom');
       return inserted.id;
     };
 
@@ -448,6 +456,16 @@ export const mailSyncApply = defineCommand({
             })
             .execute();
         }
+        if (
+          mailbox.auto_ai_triage_enabled &&
+          msg.direction === 'inbound' &&
+          !folderIds.some((fid) => {
+            const kind = folderKindById.get(fid);
+            return kind === 'spam' || kind === 'trash';
+          })
+        ) {
+          newlySyncedInboundThreads.add(effectiveThreadId);
+        }
       }
 
       for (const fid of folderIds) {
@@ -655,12 +673,25 @@ export const mailSyncApply = defineCommand({
       .where('id', '=', mailbox.id)
       .execute();
 
+    const effectiveStatus = input.mailboxStatus ?? mailbox.status;
+    if (mailbox.auto_ai_triage_enabled && effectiveStatus === 'active' && newlySyncedInboundThreads.size > 0) {
+      let emitted = 0;
+      for (const threadId of newlySyncedInboundThreads) {
+        if (emitted >= MAX_TRIAGE_EMITS_PER_SYNC) break;
+        await ctx.emit(MAIL_THREAD_TRIAGE_REQUESTED_EVENT, {
+          mailboxId: mailbox.id,
+          threadId,
+        });
+        emitted += 1;
+      }
+    }
+
     ctx.audit({
       mailboxId: mailbox.id,
       upserted,
       deleted,
       flagUpdated,
-      status: input.mailboxStatus ?? mailbox.status,
+      status: effectiveStatus,
     });
 
     return { mailboxId: mailbox.id, upserted, deleted, flagUpdated };

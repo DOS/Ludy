@@ -801,6 +801,12 @@ import {
 import { prepareProjectGithubIssueMatch, prepareProjectGithubPrSummary, projectGithubAi } from './project-github-ai.ts';
 import { prepareProjectWorkloadRebalanceAssist, projectWorkloadAi } from './project-workload-ai.ts';
 import { prepareProjectDeliveryInsights, projectDeliveryInsightsAi } from './project-delivery-insights-ai.ts';
+import {
+  draftMailReplyInteractive,
+  sendMailAttachmentToFinanceInteractive,
+  summarizeMailThreadInteractive,
+  type MailAiPort,
+} from './mail-ai.ts';
 import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftHelpArticleForConversation, helpCenterFaqAi } from './help-center-ai.ts';
@@ -1443,6 +1449,8 @@ export interface RpcChannels {
   messengerVyResponder?: MessengerVyResponder | undefined;
   // Metered @Vy thread-to-task extractor & client resolution reply drafter (Wave 35B Slice 3, #10908). Unset falls back deterministically.
   projectTriageThreadAi?: Partial<ProjectTriageThreadAiPort> | undefined;
+  // Metered @Vy Ludy Mail thread summary & author-private reply draft port (Slice 4b, #13559). Unset falls back deterministically.
+  mailAi?: Pick<MailAiPort, 'summarizeThread' | 'draftReply'> | undefined;
   // Browser push for Social notifications (#1238, VAPID_*): the public key browsers subscribe with; unset: no push is
   // offered. Rides here for the same reason.
   push?: { publicKey: string };
@@ -24353,6 +24361,51 @@ export function createRpcHandler(
             messageId: input.messageId,
             allowRemoteImages: input.allowRemoteImages,
           });
+        }),
+      ),
+      aiSummarizeThread: os.mail.aiSummarizeThread.handler(({ context, input }) =>
+        inMail(context, (orgId, actor) =>
+          summarizeMailThreadInteractive(
+            {
+              runtime,
+              aiPort: channels?.mailAi ?? null,
+              aiEnabled,
+              meter: aiMeter ? aiMeter(actor) : null,
+              budget: drafts,
+            },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+      aiDraftReply: os.mail.aiDraftReply.handler(({ context, input }) =>
+        inMail(context, (orgId, actor) =>
+          draftMailReplyInteractive(
+            {
+              runtime,
+              aiPort: channels?.mailAi ?? null,
+              aiEnabled,
+              meter: aiMeter ? aiMeter(actor) : null,
+              budget: drafts,
+            },
+            orgId,
+            actor,
+            input,
+          ),
+        ),
+      ),
+      threadLinks: os.mail.threadLinks.handler(mailQuery('mail.thread.links')),
+      crossAppForwardToChat: os.mail.crossAppForwardToChat.handler(mailCommand('mail.cross_app.forward_to_chat')),
+      crossAppCreateTask: os.mail.crossAppCreateTask.handler(mailCommand('mail.cross_app.create_task')),
+      crossAppCrmMatches: os.mail.crossAppCrmMatches.handler(mailQuery('mail.cross_app.crm_matches')),
+      crossAppLinkCrm: os.mail.crossAppLinkCrm.handler(mailCommand('mail.cross_app.link_crm')),
+      crossAppSendAttachmentToFinance: os.mail.crossAppSendAttachmentToFinance.handler(({ context, input }) =>
+        inMail(context, (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp hiện không khả dụng');
+          }
+          return sendMailAttachmentToFinanceInteractive({ runtime, store }, orgId, actor, input);
         }),
       ),
     },
