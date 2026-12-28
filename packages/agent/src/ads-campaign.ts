@@ -13,6 +13,7 @@
 // A draft that fails is no draft (the member edits the brief and asks again, or writes the plan): nothing is cut or repaired.
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
 import { z } from 'zod';
+import { isSafePublicHttpsUrl } from './ads-url-safety.ts';
 import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import {
@@ -118,12 +119,7 @@ function rulesForProvider(provider?: string | null): CampaignPlatformRules {
 }
 
 function isSafeHttpsUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === 'https:' && parsed.hostname !== '' && parsed.username === '' && parsed.password === '';
-  } catch {
-    return false;
-  }
+  return isSafePublicHttpsUrl(raw);
 }
 
 export interface CampaignDraftStyleProfile {

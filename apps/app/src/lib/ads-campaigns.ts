@@ -496,6 +496,12 @@ export function issueText(issue: AdsPlanIssue, t: Translate, date: (day: string)
       return t('ads.campaigns.issue.call_to_action_unsupported', { variant: text(p.variant), platform: providerLabel(p.provider, t) });
     case 'messenger_call_to_action':
       return t('ads.campaigns.issue.messenger_call_to_action', { variant: text(p.variant) });
+    case 'policy_prohibited_claim':
+      return t('ads.campaigns.issue.policy_prohibited_claim', { variant: text(p.variant) });
+    case 'policy_excessive_caps':
+      return t('ads.campaigns.issue.policy_excessive_caps', { variant: text(p.variant) });
+    case 'vnd_budget_below_floor':
+      return t('ads.campaigns.issue.vnd_budget_below_floor', { floor: text(p.floor), currency: text(p.currency) });
     case 'page_not_found':
       return t('ads.campaigns.issue.page_not_found');
     case 'account_currency_unknown':

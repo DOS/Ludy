@@ -211,15 +211,104 @@ export function adProviderDefaultObjective(provider?: string | null): AdsObjecti
   return adProviderCampaignRules(provider).defaultObjective;
 }
 
+export const ADS_VND_DAILY_FLOOR = '25000';
+
+export const ADS_POLICY_LINT_CODES = ['policy_prohibited_claim', 'policy_excessive_caps'] as const;
+export type AdsPolicyLintCode = (typeof ADS_POLICY_LINT_CODES)[number];
+
+const PRIVATE_HOSTNAME_SUFFIXES = ['.localhost', '.local', '.internal', '.localdomain', '.home.arpa'] as const;
+
+function isPrivateOrReservedIpv4(host: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return false;
+  const octets = [Number(match[1]), Number(match[2]), Number(match[3]), Number(match[4])];
+  if (octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = octets as [number, number, number, number];
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function isPrivateOrReservedIpv6(host: string): boolean {
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const lower = bare.toLowerCase();
+  // Reject unspecified, loopback, IPv4-mapped (::ffff:), and deprecated IPv4-compatible (::/96, e.g. ::7f00:1).
+  if (lower.startsWith('::') || lower === '0:0:0:0:0:0:0:0' || lower === '0:0:0:0:0:0:0:1') return true;
+  // Reject NAT64 (64:ff9b::/96), discard (100::/64), Teredo (2001::/32), documentation (2001:db8::/32), 6to4 (2002::/16).
+  if (
+    lower.startsWith('64:ff9b:') ||
+    lower.startsWith('100::') ||
+    lower.startsWith('2001::') ||
+    lower.startsWith('2001:db8:') ||
+    lower.startsWith('2002:')
+  ) {
+    return true;
+  }
+  // Reject ULA (fc00::/7), link-local (fe80::/10), and multicast (ff00::/8).
+  if (/^(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]|ff[0-9a-f]{2}):/i.test(lower)) return true;
+  return false;
+}
+
 export function isSafeAdsHttpsUrl(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === '' || trimmed.length > 2000) return false;
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:' && parsed.hostname !== '' && parsed.username === '' && parsed.password === '';
+    if (parsed.protocol !== 'https:' || parsed.hostname === '' || parsed.username !== '' || parsed.password !== '') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (host === '' || host === 'localhost') return false;
+    if (PRIVATE_HOSTNAME_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+    if (host.startsWith('[') || host.includes(':')) {
+      return !isPrivateOrReservedIpv6(host);
+    }
+    if (!host.includes('.')) return false;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      return !isPrivateOrReservedIpv4(host);
+    }
+    return true;
   } catch {
     return false;
   }
+}
+
+const PROHIBITED_AD_CLAIM_PATTERNS: readonly RegExp[] = [
+  /(?<![\p{L}\p{N}])(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm)(?:\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn))?(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:100%\s*cure|miracle\s*cure|guaranteed\s*cure|cure\s*cancer|cure\s*diabetes)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:guaranteed\s*(?:profit|returns?|roi|income)|get\s*rich\s*quick|zero\s*risk\s*guaranteed|100%\s*roi\s*guaranteed)(?![\p{L}\p{N}])/iu,
+];
+
+const SPAM_PUNCTUATION_PATTERN = /(?:!{3,}|\?{3,}|\${3,})/;
+
+function hasExcessiveAllCapsWords(text: string): boolean {
+  const words = text
+    .split(/\s+/)
+    .map((token) => token.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, ''))
+    .filter((token) => [...token].length >= 2 && /^\p{L}+$/u.test(token));
+  if (words.length < 3) return false;
+  const allCapsWords = words.filter((w) => w === w.toUpperCase() && w !== w.toLowerCase());
+  return allCapsWords.length >= 3 && allCapsWords.length / words.length >= 0.75;
+}
+
+export function lintAdsCopyPolicy(text: string): AdsPolicyLintCode[] {
+  const hits: AdsPolicyLintCode[] = [];
+  if (PROHIBITED_AD_CLAIM_PATTERNS.some((re) => re.test(text))) {
+    hits.push('policy_prohibited_claim');
+  }
+  if (SPAM_PUNCTUATION_PATTERN.test(text) || hasExcessiveAllCapsWords(text)) {
+    hits.push('policy_excessive_caps');
+  }
+  return hits;
 }
 
 export function hasValidXAgeBucket(ageMin: number, ageMax: number): boolean {
@@ -282,6 +371,7 @@ export const zAdsCampaignPlan = z.strictObject({
   endOn: zLocalDate,
   targeting: zAdsTargeting,
   // Traffic and Engagement send people to a page; Messenger opens a conversation with the Page instead.
+  // Keep schema permissive for reading legacy saved drafts; deterministic validatePlan() rejects unsafe or private URLs with link_unsafe before launch.
   linkUrl: z.url({ protocol: /^https$/ }).max(2000).nullable(),
   // The Facebook Page every ad runs as, a channel connection of the org. The launch job stops a plan without one (page_required), so local validation asks for it for every objective.
   pageConnectionId: zId.nullable(),
@@ -311,12 +401,27 @@ export type AdsCampaignPlanDraft = z.infer<typeof zAdsCampaignPlanDraft>;
 
 // Saving a draft: every save names its ad account (the account never changes: an edit names the draft too, and the account must be the draft's own).
 // An edit may carry the revision it was made from: a draft someone saved since is refused (ADS_DRAFT_STALE) instead of overwritten.
+export const ADS_CAMPAIGN_AI_FIELDS = [
+  'name',
+  'objective',
+  'dailyBudget',
+  'startOn',
+  'endOn',
+  'targeting',
+  'linkUrl',
+  'pageConnectionId',
+  'variants',
+] as const;
+export type AdsCampaignAiField = (typeof ADS_CAMPAIGN_AI_FIELDS)[number];
+
 export const zAdsCampaignDraftSave = z.strictObject({
   draftId: zId.optional(),
   adAccountId: zId,
   bundleId: zId.nullable().optional(),
   plan: zAdsCampaignPlanDraft,
   expectedRevision: z.number().int().positive().optional(),
+  // Optional list of plan fields that originated from Uy AI drafting and were not edited by the human before initial save (#13370).
+  aiGeneratedFields: z.array(z.enum(ADS_CAMPAIGN_AI_FIELDS)).max(ADS_CAMPAIGN_AI_FIELDS.length).optional(),
 });
 export type AdsCampaignDraftSave = z.infer<typeof zAdsCampaignDraftSave>;
 export const zAdsCampaignDraftSaveCall = zAdsCampaignDraftSave.extend({ idempotencyKey: zId });
@@ -595,3 +700,67 @@ export const zAdsCampaignDraftRecord = z.discriminatedUnion('outcome', [
   z.strictObject({ requestId: zId, outcome: z.literal('none'), code: z.string().regex(/^[A-Z][A-Z0-9_]{1,39}$/) }),
 ]);
 export type AdsCampaignDraftRecord = z.infer<typeof zAdsCampaignDraftRecord>;
+
+// ---- Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft & multi-variant copy engine ----
+
+export const ADS_AUTOPILOT_DRAFT_STATES = ['ok', 'ai_off', 'paused', 'budget', 'busy', 'refused', 'deterministic'] as const;
+export type AdsAutopilotDraftAiState = (typeof ADS_AUTOPILOT_DRAFT_STATES)[number];
+
+export const ADS_AUTOPILOT_CHECK_CODES = [
+  'url_safety',
+  'budget_bounds',
+  'policy_lint',
+  'copy_bounds',
+  'human_approval_required',
+] as const;
+export type AdsAutopilotCheckCode = (typeof ADS_AUTOPILOT_CHECK_CODES)[number];
+
+export const zAdsAutopilotDraftInput = z.strictObject({
+  adAccountId: zId,
+  brief: z.string().trim().min(1).max(ADS_REQUEST_BRIEF_MAX),
+  targetAudience: z.string().trim().max(300).optional(),
+  objective: z.enum(ADS_OBJECTIVES).optional(),
+  // Money caps as decimal strings, never JS numbers (AGENTS.md "Money").
+  dailyBudgetCap: zAdsBudget.nullable().optional(),
+  totalBudgetCap: zAdsBudget.nullable().optional(),
+  durationDays: z.number().int().min(1).max(30).optional(),
+  destinationUrl: z.string().trim().max(2000).nullable().optional(),
+  language: z.enum(['vi', 'en']).default('vi'),
+  mode: z.enum(['auto', 'deterministic']).default('auto'),
+});
+export type AdsAutopilotDraftInput = z.infer<typeof zAdsAutopilotDraftInput>;
+
+export const zAdsAutopilotVariant = z.strictObject({
+  headline: z.string().trim().min(1).max(ADS_PLAN_LIMITS.headlineMax),
+  primaryText: z.string().trim().min(1).max(ADS_PLAN_LIMITS.primaryTextMax),
+  callToAction: z.enum(ADS_CALLS_TO_ACTION),
+  hook: z.string().trim().min(1).max(160),
+  creativeBrief: z.string().trim().min(1).max(300),
+  policyWarnings: z.array(z.enum(ADS_POLICY_LINT_CODES)),
+});
+export type AdsAutopilotVariant = z.infer<typeof zAdsAutopilotVariant>;
+
+export const zAdsAutopilotCheckItem = z.strictObject({
+  code: z.enum(ADS_AUTOPILOT_CHECK_CODES),
+  status: z.enum(['pass', 'warn', 'fail']),
+  params: z.record(z.string().max(64), z.union([z.string().max(200), z.number()])),
+});
+export type AdsAutopilotCheckItem = z.infer<typeof zAdsAutopilotCheckItem>;
+
+export const zAdsAutopilotDraftResult = z.object({
+  aiState: z.enum(ADS_AUTOPILOT_DRAFT_STATES),
+  deterministicFallback: z.boolean(),
+  platform: z.enum(AD_WRITABLE_PLATFORMS),
+  currency: zCurrency.nullable(),
+  // Ready-to-save draft plan (top 3 variants) compatible with `ads.campaign.draft_save`.
+  plan: zAdsCampaignPlanDraft,
+  // Full 3-5 generated variants with hooks and creative briefs for user review/selection.
+  variants: z.array(zAdsAutopilotVariant).min(3).max(5),
+  dailyBudget: z.string().nullable(),
+  maxSpend: z.string().nullable(),
+  days: z.number().int().min(1).max(30),
+  issues: z.array(zAdsPlanIssue),
+  checks: z.array(zAdsAutopilotCheckItem),
+  generatedAt: z.string(),
+});
+export type AdsAutopilotDraftResult = z.infer<typeof zAdsAutopilotDraftResult>;
