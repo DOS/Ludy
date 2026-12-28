@@ -3,12 +3,19 @@
 
 export function isAllowedEmailPreviewOriginUrl(
   rawUrl: string,
-  opts: { userContentUrl: string | null | undefined; serverOrigin: string; pageOrigin: string; extraAllowedOrigins?: readonly string[] },
+  opts: {
+    userContentUrl: string | null | undefined;
+    serverOrigin: string;
+    pageOrigin: string;
+    extraAllowedOrigins?: readonly string[];
+    allowedPathname?: string;
+  },
 ): boolean {
   try {
     const parsed = new URL(rawUrl, opts.pageOrigin);
+    const expectedPathname = opts.allowedPathname ?? '/api/email/preview';
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    if (parsed.pathname !== '/api/email/preview' || !parsed.searchParams.get('ticket')) return false;
+    if (parsed.pathname !== expectedPathname || !parsed.searchParams.get('ticket')) return false;
     if (opts.userContentUrl) {
       return parsed.origin === new URL(opts.userContentUrl).origin;
     }

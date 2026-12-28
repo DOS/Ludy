@@ -132,6 +132,7 @@ describe('module screens against the router (#1652)', () => {
       '/crm/mailbox/oauth/$provider/callback',
       '/kiosk',
       '/login',
+      '/mail/oauth/$provider/callback',
       '/marketplace/oauth/$provider/callback',
       '/meetings/oauth/$provider/callback',
       '/mfa',
@@ -161,6 +162,7 @@ describe('module screens against the router (#1652)', () => {
       '/-/help/$orgSlug': 'crm',
       '/-/help/$orgSlug/$articleSlug': 'crm',
       '/crm/mailbox/oauth/$provider/callback': 'crm',
+      '/mail/oauth/$provider/callback': 'mail',
       '/-/minutes': 'meetings',
       '/-/intake': 'projects',
       '/-/intake/$token': 'projects',
@@ -266,8 +268,8 @@ describe('module screens against the router (#1652)', () => {
     expect(APPS.map((a) => [a.id, a.groups.map((g) => [g.id, g.items.map((i) => i.to.slice('/$slug/'.length))])])).toEqual([
       // Messenger promoted to top-level App Rail item (#10087).
       ['messenger', [['messenger', ['messenger']]]],
-      // Teamwork (#4794, #13243): Việc, Lịch, Dự án, Ghi chú, Cuộc họp.
-      ['teamwork', [['work', ['tasks', 'calendar', 'projects', 'notes', 'meetings']]]],
+      // Teamwork (#4794, #13243, #13558): Việc, Lịch, Dự án, Ghi chú, Cuộc họp, Mail.
+      ['teamwork', [['work', ['tasks', 'calendar', 'projects', 'notes', 'meetings', 'mail']]]],
       [
         'finance',
         // Lean nav F2 (#4792): one group of the money jobs (Bán hàng opens the sales invoices, with the customers and the payment reminders as tabs; Mua hàng is the vendors), and Hàng hóa and Sổ sách
@@ -306,7 +308,7 @@ describe('module screens against the router (#1652)', () => {
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'mail', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -458,7 +460,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
     session.modules = ['kernel', 'finance'];
-    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger')]) {
+    for (const path of [...addresses('crm'), ...addresses('social'), ...addresses('notes'), ...addresses('ads'), ...addresses('hr'), ...addresses('meetings'), ...addresses('projects'), ...addresses('sign'), ...addresses('email'), ...addresses('analytics'), ...addresses('messenger'), ...addresses('mail')]) {
       expect(screenInstalled(session.modules, path), path).toBe(false);
       expect(await landing(path), path).toBe('/acme/vy');
     }
@@ -469,7 +471,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     for (const path of ['/acme/Bookings', '/acme/SOCIAL/new', '/acme/Print/Social-Plan']) expect(await landing(path), path).toBe('/acme/vy');
     session.modules = ['kernel'];
     for (const path of [...addresses('finance'), '/acme/JOURNAL']) expect(await landing(path), path).toBe('/acme/vy');
-    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger'];
+    session.modules = ['kernel', 'finance', 'social', 'crm', 'notes', 'ads', 'hr', 'meetings', 'projects', 'sign', 'email', 'analytics', 'messenger', 'mail'];
     for (const [module] of MODULES) {
       for (const path of addresses(module as keyof typeof MODULE_SCREENS)) {
         expect(screenInstalled(session.modules, path), path).toBe(true);
@@ -582,7 +584,7 @@ describe('the menu budget of the apps and of Settings (lean nav F11, #4801)', ()
   // What each app's menu always shows: the jobs done at least monthly. "Thêm" is for the rest, never for these.
   const CORE: Readonly<Record<AppId, readonly string[]>> = {
     messenger: ['messenger'],
-    teamwork: ['tasks', 'calendar', 'projects', 'notes', 'meetings'],
+    teamwork: ['tasks', 'calendar', 'projects', 'notes', 'meetings', 'mail'],
     finance: ['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax'],
     crm: ['socialInbox', 'contacts', 'deals'],
     marketing: ['social'],

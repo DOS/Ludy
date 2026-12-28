@@ -77,6 +77,21 @@ export interface MailWorkspaceProps {
   onCreateTask?: ((threadId: string, actionItem?: MailAiActionItem) => void) | undefined;
   onLinkCrm?: ((threadId: string) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
+  searchQuery?: string | undefined;
+  onSearchChange?: ((query: string) => void) | undefined;
+  hasMoreThreads?: boolean | undefined;
+  loadingMoreThreads?: boolean | undefined;
+  onLoadMoreThreads?: (() => void) | undefined;
+  onSyncNow?: (() => void) | undefined;
+  onConnectMailbox?: (() => void) | undefined;
+  onOpenAttachments?: (() => void) | undefined;
+  attachmentsViewActive?: boolean | undefined;
+  isPinned?: boolean | undefined;
+  onTogglePin?: (() => void) | undefined;
+  onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
+  onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
+  onEditDraft?: ((messageId: string) => void) | undefined;
+  readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
 
@@ -226,12 +241,35 @@ export function MailWorkspace({
   onCreateTask,
   onLinkCrm,
   onOpenSettings,
+  searchQuery: controlledSearchQuery,
+  onSearchChange,
+  hasMoreThreads = false,
+  loadingMoreThreads = false,
+  onLoadMoreThreads,
+  onSyncNow,
+  onConnectMailbox,
+  onOpenAttachments,
+  attachmentsViewActive = false,
+  isPinned = false,
+  onTogglePin,
+  onComposerFieldChange,
+  onResendAmbiguous,
+  onEditDraft,
+  readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
   const [internalMailboxId, setInternalMailboxId] = useState<string | null>(mailboxes[0]?.id ?? null);
   const [internalFolderId, setInternalFolderId] = useState<string | null>(folders[0]?.id ?? null);
   const [internalThreadId, setInternalThreadId] = useState<string | null>(threads[0]?.id ?? null);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [internalSearchQuery, setInternalSearchQuery] = useState('');
+  const searchQuery = controlledSearchQuery !== undefined ? controlledSearchQuery : internalSearchQuery;
+  const handleSearchChange = useCallback(
+    (nextQuery: string) => {
+      if (controlledSearchQuery === undefined) setInternalSearchQuery(nextQuery);
+      onSearchChange?.(nextQuery);
+    },
+    [controlledSearchQuery, onSearchChange],
+  );
   const [quickFilter, setQuickFilter] = useState<MailQuickFilter>('all');
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
   const [internalDraft, setInternalDraft] = useState<{
@@ -245,6 +283,7 @@ export function MailWorkspace({
   const [announcement, setAnnouncement] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const composeNonceRef = useRef(0);
 
   const requestedMailboxId = selectedMailboxId !== undefined ? selectedMailboxId : internalMailboxId;
   const activeMailbox = mailboxes.find((m) => m.id === requestedMailboxId) ?? mailboxes[0] ?? null;
@@ -273,7 +312,7 @@ export function MailWorkspace({
   );
 
   const filteredThreads = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
+    const query = onSearchChange ? '' : searchQuery.trim().toLowerCase();
     return mailboxThreads.filter((thread) => {
       if (quickFilter === 'unread' && thread.unreadCount === 0) return false;
       if (quickFilter === 'flagged' && !thread.isFlagged) return false;
@@ -288,7 +327,7 @@ export function MailWorkspace({
         .toLowerCase();
       return hay.includes(query);
     });
-  }, [mailboxThreads, quickFilter, searchQuery]);
+  }, [mailboxThreads, onSearchChange, quickFilter, searchQuery]);
 
   const visibleSelectedBulkIds = useMemo(() => {
     if (selectedBulkIds.length === 0) return [];
@@ -408,7 +447,8 @@ export function MailWorkspace({
 
   const handleStartCompose = useCallback(() => {
     if (!canSend) return;
-    setDraft(buildEmptyDraft('new', defaultSignatureId), null);
+    composeNonceRef.current += 1;
+    setDraft({ ...buildEmptyDraft('new', defaultSignatureId), resetNonce: composeNonceRef.current }, null);
     setMobilePane('compose');
     setAnnouncement('Đã mở khung soạn thư mới.');
   }, [canSend, defaultSignatureId, setDraft]);
@@ -416,14 +456,18 @@ export function MailWorkspace({
   const handleStartReply = useCallback(
     (mode: Exclude<MailComposerMode, 'new'>) => {
       if (!canSend || !selectedThreadSummary) return;
+      composeNonceRef.current += 1;
       setDraft(
-        buildReplyDraft(
-          resolvedThreadDetail,
-          selectedThreadSummary,
-          mode,
-          activeMailbox?.emailAddress ?? null,
-          defaultSignatureId,
-        ),
+        {
+          ...buildReplyDraft(
+            resolvedThreadDetail,
+            selectedThreadSummary,
+            mode,
+            activeMailbox?.emailAddress ?? null,
+            defaultSignatureId,
+          ),
+          resetNonce: composeNonceRef.current,
+        },
         selectedThreadSummary.id,
       );
       setMobilePane('reader');
@@ -435,6 +479,7 @@ export function MailWorkspace({
   const handleOpenAiDraft = useCallback(
     (proposal: MailAiReplyDraftProposal) => {
       if (!canSend || !selectedThreadSummary) return;
+      composeNonceRef.current += 1;
       const base = buildReplyDraft(
         resolvedThreadDetail,
         selectedThreadSummary,
@@ -452,6 +497,7 @@ export function MailWorkspace({
           draftContentHash: proposal.draftContentHash,
           visibility: proposal.visibility,
           tainted: true,
+          resetNonce: composeNonceRef.current,
         },
         selectedThreadSummary.id,
       );
@@ -616,6 +662,20 @@ export function MailWorkspace({
           onCompose={handleStartCompose}
           onOpenSettings={onOpenSettings}
           onToggleShortcutsHelp={() => setShowShortcutsHelp((prev) => !prev)}
+          onConnectMailbox={onConnectMailbox}
+          onOpenAttachments={
+            onOpenAttachments
+              ? () => {
+                  onOpenAttachments();
+                  setMobilePane('reader');
+                }
+              : undefined
+          }
+          attachmentsViewActive={attachmentsViewActive}
+          onSyncNow={onSyncNow}
+          syncing={syncStatus?.state === 'syncing'}
+          isPinned={isPinned}
+          onTogglePin={onTogglePin}
         />
       </div>
 
@@ -631,11 +691,14 @@ export function MailWorkspace({
           syncStatus={syncStatus}
           searchInputRef={searchInputRef}
           canCompose={canSend}
-          onSearchChange={setSearchQuery}
+          onSearchChange={handleSearchChange}
           onQuickFilterChange={setQuickFilter}
           onSelectThread={handleSelectThread}
           onToggleStar={canSend ? onToggleStar : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}
+          hasMore={hasMoreThreads}
+          loadingMore={loadingMoreThreads}
+          onLoadMore={onLoadMoreThreads}
           onBulkArchive={
             canSend && onArchiveThreads
               ? (ids) => {
@@ -714,12 +777,16 @@ export function MailWorkspace({
           onSendAttachmentToFinance={onSendAttachmentToFinance}
           onSendEmail={handleSend}
           onSaveDraft={onSaveDraft}
+          onDraftChange={onComposerFieldChange}
           onReloadDraft={onReloadDraft}
           onOverwriteDraft={onOverwriteDraft}
           onAttachFiles={onAttachFiles}
           onRemoveAttachment={onRemoveAttachment}
           onRequestAiDraft={onRequestAiDraft}
           onCloseComposer={handleCloseComposer}
+          onResendAmbiguous={onResendAmbiguous}
+          onEditDraft={onEditDraft}
+          overrideContent={readerOverrideSlot}
         />
       </div>
 
