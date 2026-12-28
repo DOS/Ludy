@@ -82350,7 +82350,7 @@ export const en = {
       manageConnections: 'Open Integrations',
       askAdmin: 'Ask an owner or admin to connect this provider in Settings.',
       unavailableTitle: 'Live preview is not enabled on this server',
-      unavailableBody: 'A connection exists, but read-only provider preview is not configured on this API server yet. You can still upload portal Excel lists above.',
+      unavailableBody: 'Read-only provider preview is not enabled on this API server yet. You can still upload portal Excel lists above.',
       errorTitle: 'Could not load preview from provider',
       errorBody: 'The provider preview failed safely ({code}). Check your connection status or try again later.',
       emptyTitle: 'No invoices found in this range',

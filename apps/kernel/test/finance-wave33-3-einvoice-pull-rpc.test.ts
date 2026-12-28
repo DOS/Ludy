@@ -139,19 +139,21 @@ describe('financeEinvoicePull.preview oRPC handler (#13540)', () => {
     expect(reversed.status).toBe(422);
   });
 
-  it('returns unavailable PROVIDER_PULL_NOT_READY when credential resolver is not wired', async () => {
-    const { callRpc } = makeHarness({ role: 'member', connections: [activeViettelConn] });
-    const res = await callRpc('financeEinvoicePull/preview', {
-      provider: 'viettel_sinvoice',
-      direction: 'purchase',
-      fromDate: '2026-12-01',
-      toDate: '2026-12-31',
-    });
-    expect(res.status).toBe(200);
-    const body = ((await res.json()) as { json: Record<string, unknown> }).json;
-    expect(body.state).toBe('unavailable');
-    expect(body.errorCode).toBe('PROVIDER_PULL_NOT_READY');
-    expect(body.items).toEqual([]);
+  it('returns unavailable PROVIDER_PULL_NOT_READY when credential resolver is not wired (with or without connections)', async () => {
+    for (const connections of [[], [activeViettelConn]]) {
+      const { callRpc } = makeHarness({ role: 'member', connections });
+      const res = await callRpc('financeEinvoicePull/preview', {
+        provider: 'viettel_sinvoice',
+        direction: 'purchase',
+        fromDate: '2026-12-01',
+        toDate: '2026-12-31',
+      });
+      expect(res.status).toBe(200);
+      const body = ((await res.json()) as { json: Record<string, unknown> }).json;
+      expect(body.state).toBe('unavailable');
+      expect(body.errorCode).toBe('PROVIDER_PULL_NOT_READY');
+      expect(body.items).toEqual([]);
+    }
   });
 
   it('blocks viewer from triggering live credentialed outbound pull with 403', async () => {

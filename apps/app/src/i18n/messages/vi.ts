@@ -82356,7 +82356,7 @@ export const vi = {
       manageConnections: 'Mở Tích hợp',
       askAdmin: 'Nhờ chủ sở hữu hoặc quản trị viên kết nối nhà cung cấp này trong Cài đặt.',
       unavailableTitle: 'Máy chủ chưa bật xem trước trực tiếp từ nhà cung cấp',
-      unavailableBody: 'Đã có kết nối nhưng API máy chủ này chưa bật chế độ đọc trực tiếp từ nhà cung cấp. Anh/chị vẫn có thể tải bảng kê Excel từ cổng thuế ở phía trên.',
+      unavailableBody: 'API máy chủ này chưa bật chế độ đọc xem trước trực tiếp từ nhà cung cấp. Anh/chị vẫn có thể tải bảng kê Excel từ cổng thuế ở phía trên.',
       errorTitle: 'Không thể tải bản xem trước từ nhà cung cấp',
       errorBody: 'Không lấy được dữ liệu xem trước ({code}). Hãy kiểm tra trạng thái kết nối hoặc thử lại sau.',
       emptyTitle: 'Không có hóa đơn trong khoảng ngày này',
