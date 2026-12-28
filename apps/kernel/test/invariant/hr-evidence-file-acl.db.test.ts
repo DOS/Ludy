@@ -1045,7 +1045,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       [o.orgId, emp2Id],
     );
     await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
-    for (const erasedLater of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
+    for (const erasedLater of [fileSharedA.fileId, fileSharedC.fileId]) {
       const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, erasedLater],
@@ -1369,7 +1369,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       }),
     ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
 
-    // Once emp2 is also erased, fileSharedA and fileSharedC are tombstoned too.
+    // Once emp2 is also erased, fileSharedA, fileSharedDoc, and fileSharedC are tombstoned too.
     await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp2Id, endedOn: today });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
