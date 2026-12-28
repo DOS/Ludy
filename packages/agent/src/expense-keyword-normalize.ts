@@ -23,7 +23,7 @@ const HANDLE_RE = /@[\p{L}\p{N}_]+/gu;
 const MARKUP_RE = /[<>`{}[\]\\|@]/g;
 const DIGIT_RUN_RE = /\p{Nd}+/gu;
 const VN_NAME_PHRASE_RE = /\b(?:anh|chi|ong|ba|mr|mrs|ms)\s+\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){0,3}\b/gu;
-const PERSONAL_RECIPIENT_RE = /\b(?:hoan tien cho|chuyen cho|gui cho|tra cho|thanh toan cho|luong cho|tam ung cho)\s+[\p{L}\s]{2,50}$/iu;
+const PERSONAL_RECIPIENT_RE = /\b(?:[Hh]oan tien cho|[Cc]huyen cho|[Gg]ui cho|[Tt]ra cho|[Tt]hanh toan cho|[Ll]uong cho|[Tt]am ung cho)\s+\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){0,3}\b/gu;
 
 const NOISE_WORDS = new Set([
   'ck', 'tt', 'nd', 'ibft', 'napas', 'ft', 'trace', 'ref', 'ib', 'qr', 'vietqr',
@@ -71,7 +71,7 @@ function foldAsciiLower(text: string): string {
 export function sanitizeMemoForKeywordAi(rawMemo: string, knownPartyNames: readonly string[] = []): string {
   const shield = createPiiShield(knownPartyNames.length > 0 ? { parties: [...knownPartyNames] } : undefined);
   const redacted = shield
-    .redact(plainLine(rawMemo, 1000).normalize('NFKC'))
+    .maskText(plainLine(rawMemo, 1000).normalize('NFKC'))
     .replace(/\[(?:PARTY|TAX|PHONE|EMAIL|BANK)_\d+\]/g, ' ');
   const cleaned = redacted
     .replace(HTML_TAG_RE, ' ')
