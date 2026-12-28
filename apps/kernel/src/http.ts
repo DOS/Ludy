@@ -523,6 +523,21 @@ import {
   type SignApiV1Outcome,
 } from './sign-api-v1.ts';
 import {
+  SOCIAL_API_V1_IP_PER_MINUTE,
+  SOCIAL_API_V1_KEY_MEDIA_PER_MINUTE,
+  SOCIAL_API_V1_KEY_READ_PER_MINUTE,
+  SOCIAL_API_V1_KEY_WRITE_PER_MINUTE,
+  authenticateSocialApiV1Media,
+  runSocialApiV1ChannelSetsList,
+  runSocialApiV1ChannelsList,
+  runSocialApiV1MediaUpload,
+  runSocialApiV1PostCreate,
+  runSocialApiV1PostGet,
+  type SocialApiV1AuthContext,
+  type SocialApiV1MediaBodySource,
+  type SocialApiV1Outcome,
+} from './social-api-v1.ts';
+import {
   ROADMAP_PUBLIC_IDEAS_PER_MINUTE,
   ROADMAP_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
   ROADMAP_PUBLIC_OTP_REQUESTS_PER_MINUTE,
@@ -874,7 +889,46 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
+import type {
+  CoworkerBillingEntitlementItem,
+  CoworkerBillingSnapshotPort,
+  CoworkerBillingSnapshotResult,
+  ResourceQuotasSnapshot,
+} from '@ludy/kernel';
+
+type HttpBillingSnapshotPort = (
+  orgId: string,
+) => Promise<
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+>;
+
+function toCoworkerBillingSnapshotPort(port: HttpBillingSnapshotPort | undefined): CoworkerBillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<CoworkerBillingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.coworkers) return { kind: 'unavailable' };
+    return res.kind === 'fresh'
+      ? { kind: 'fresh', snapshot: { coworkers: res.snapshot.coworkers } }
+      : { kind: 'stale', snapshot: { coworkers: res.snapshot.coworkers } };
+  };
+}
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1050,8 +1104,8 @@ export interface HttpDeps {
     limit?: RateLimiter | undefined;
     now?: (() => number) | undefined;
   };
-  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
-  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  // Server-side billing snapshot reader for Cloud paid coworker gating (#12738 Slice 1D) and resource quotas (#13453).
+  billingSnapshot?: HttpBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -1235,6 +1289,13 @@ export interface HttpDeps {
   emailApiV1Limits?: Partial<{
     ip: RateLimiter;
     key: RateLimiter;
+  }>;
+  // Per-client and per-key-hash rate limiters for external /api/v1/social/* API routes (#13453).
+  socialApiV1Limits?: Partial<{
+    ip: RateLimiter;
+    keyRead: RateLimiter;
+    keyMedia: RateLimiter;
+    keyWrite: RateLimiter;
   }>;
   // Per-client and per-email rate limiters for Projects Public Roadmap public routes (#4399).
   roadmapLimits?: Partial<{
@@ -6106,6 +6167,283 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
         return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Shared upload caps and concurrency limiters reused by both /api/files and /api/v1/social/media (#409, #432, #13453).
+  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
+  const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
+  const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
+  const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
+
+  // Scoped external Social REST API (/api/v1/social/*, #13453):
+  // Mirrors /api/v1/sign/* (#4441): Bearer ludy_sk_... key hashed via SHA-256 against the social API key SQL helpers,
+  // org_app_on('social') + billing entitlement opaque 404, scope separation (social:read / social:media /
+  // social:draft / social:publish), optional allowed_channel_set_ids scoping, strict 403 refusal on
+  // four-eyes/client-approval channels for direct schedule/immediate, per-IP + per-key rate limits,
+  // Cache-Control: no-store, idempotent post creation, and streaming video uploads up to SOCIAL_VIDEO_MAX_BYTES.
+  const socialApiV1Billing: SignBilling = deps.billing ?? { entitlements: async () => ['full'] };
+  if (runtime.installed('social')) {
+    const socialApiV1IpLimit = deps.socialApiV1Limits?.ip ?? new RateLimiter({ perMinute: SOCIAL_API_V1_IP_PER_MINUTE });
+    const socialApiV1KeyReadLimit = deps.socialApiV1Limits?.keyRead ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_READ_PER_MINUTE });
+    const socialApiV1KeyMediaLimit = deps.socialApiV1Limits?.keyMedia ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_MEDIA_PER_MINUTE });
+    const socialApiV1KeyWriteLimit = deps.socialApiV1Limits?.keyWrite ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_WRITE_PER_MINUTE });
+    const socialApiV1UploadLimitBytes = String(config.ORG_LIMIT_UPLOAD_MB_PER_DAY * 1024 * 1024);
+    const socialApiV1MultipartCap = Math.min(socialVideoMaxBytes, MULTIPART_SOCIAL_VIDEO_MAX_BYTES);
+    const socialApiV1BufferedMediaBodyLimit = bodyLimit({ maxSize: UPLOAD_BODY_LIMIT });
+    const socialApiV1PostBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
+    const RAW_SOCIAL_API_VIDEO_CT = /^video\/(?:mp4|quicktime)(?:;|$)/i;
+    const RAW_SOCIAL_API_IMAGE_CT = /^image\/(?:jpeg|png)(?:;|$)/i;
+    const RAW_SOCIAL_API_OCTET_CT = /^application\/octet-stream(?:;|$)/i;
+    const MULTIPART_CT = /^multipart\/form-data(?:;|$)/i;
+
+    const setSocialApiV1SecurityHeaders = (c: Context) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+    };
+
+    const socialApiV1Guard: MiddlewareHandler = async (c, next) => {
+      setSocialApiV1SecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('api_key') !== undefined ||
+        c.req.query('apiKey') !== undefined ||
+        c.req.query('access_token') !== undefined ||
+        c.req.query('key') !== undefined
+      ) {
+        return c.json(
+          { code: 'SOCIAL_QUERY_TOKEN_FORBIDDEN', message: 'API keys must be sent in the Authorization: Bearer header' },
+          400,
+        );
+      }
+      const decision = socialApiV1IpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const replySocialApiV1NonOk = (c: Context, res: Exclude<SocialApiV1Outcome<unknown>, { status: 'ok' }>) => {
+      if (res.status === 'unauthorized') {
+        c.header('www-authenticate', 'Bearer');
+        return c.json({ code: 'UNAUTHENTICATED', message: 'Invalid or expired API key' }, 401);
+      }
+      if (res.status === 'not_found') {
+        return c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+      }
+      if (res.status === 'forbidden') {
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope ?? 'social:read'}`,
+          },
+          403,
+        );
+      }
+      c.header('retry-after', String(res.retryAfterSeconds));
+      return c.json(
+        { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: res.retryAfterSeconds },
+        429,
+      );
+    };
+
+    const isSocialApiV1VideoStream = (c: Context): boolean => {
+      const ct = c.req.header('content-type') ?? '';
+      if (RAW_SOCIAL_API_VIDEO_CT.test(ct)) return true;
+      if (!RAW_SOCIAL_API_OCTET_CT.test(ct)) return false;
+      const len = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
+      return !Number.isFinite(len) || len > MAX_UPLOAD_BYTES;
+    };
+
+    const socialApiV1MediaPreAuth = new WeakMap<Context, SocialApiV1AuthContext>();
+
+    // Mirror /api/files (#432): authenticate the Bearer key, check social:media scope + per-key rate limit,
+    // and acquire the concurrency slot BEFORE Hono's bodyLimit reads any chunked request body into RAM.
+    const socialApiV1MediaPreAuthSlot: MiddlewareHandler = async (c, next) => {
+      try {
+        const authRes = await authenticateSocialApiV1Media(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyMediaLimit.take(hash),
+          (hash) => socialApiV1KeyMediaLimit.peek(hash),
+        );
+        if (authRes.status !== 'ok') return replySocialApiV1NonOk(c, authRes);
+
+        const videoStream = isSocialApiV1VideoStream(c);
+        const contentLen = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
+        const slotPool = videoStream || !Number.isFinite(contentLen) || contentLen > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
+        const release = slotPool.tryAcquire(`social-api:${authRes.data.keyId}`);
+        if (!release) {
+          c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
+          return problem(c, new DomainError('UPLOAD_BUSY', 503, 'Server is busy processing uploads; please retry shortly'));
+        }
+        socialApiV1MediaPreAuth.set(c, authRes.data);
+        try {
+          await next();
+        } finally {
+          release();
+        }
+      } catch (error) {
+        return problem(c, error);
+      }
+    };
+
+    const socialApiV1MediaBodyLimit: MiddlewareHandler = (c, next) =>
+      isSocialApiV1VideoStream(c) ? next() : socialApiV1BufferedMediaBodyLimit(c, next);
+
+    app.get('/api/v1/social/channels', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1ChannelsList(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/social/channel-sets', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1ChannelSetsList(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/social/media', socialApiV1Guard, socialApiV1MediaPreAuthSlot, socialApiV1MediaBodyLimit, async (c) => {
+      try {
+        const preAuth = socialApiV1MediaPreAuth.get(c);
+        const ct = c.req.header('content-type') ?? '';
+        const rawFilename = c.req.query('filename');
+        const fallbackFilename =
+          typeof rawFilename === 'string' && rawFilename.trim()
+            ? rawFilename.trim().slice(0, 255)
+            : RAW_SOCIAL_API_VIDEO_CT.test(ct)
+              ? 'video.mp4'
+              : 'media';
+
+        const videoStream = isSocialApiV1VideoStream(c);
+        let bodySource: SocialApiV1MediaBodySource;
+        if (videoStream) {
+          const hasTransferEncoding = c.req.header('transfer-encoding') !== undefined;
+          const rawLength = c.req.header('content-length');
+          const declaredLength = !hasTransferEncoding && rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : null;
+          const rawBody = c.req.raw.body;
+          bodySource = {
+            kind: 'video_stream',
+            filename: fallbackFilename,
+            declaredLength,
+            hasTransferEncoding,
+            source: rawBody ? streamPieces(rawBody as ReadableStream<Uint8Array>, mediaStallMs) : null,
+          };
+        } else if (MULTIPART_CT.test(ct)) {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => {
+              const body = await c.req.parseBody();
+              const file = body.file;
+              if (!(file instanceof File)) {
+                throw new DomainError('NO_FILE', 400, 'Multipart request must include a file field');
+              }
+              if (file.size > socialApiV1MultipartCap) {
+                throw new DomainError('TOO_LARGE', 413, `${file.name} exceeds ${sizeText(socialApiV1MultipartCap)}`);
+              }
+              return { filename: file.name || fallbackFilename, bytes: new Uint8Array(await file.arrayBuffer()) };
+            },
+          };
+        } else if (RAW_SOCIAL_API_IMAGE_CT.test(ct) || RAW_SOCIAL_API_OCTET_CT.test(ct)) {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => ({
+              filename: fallbackFilename,
+              bytes: new Uint8Array(await c.req.arrayBuffer()),
+            }),
+          };
+        } else {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => {
+              throw new DomainError(
+                'UNSUPPORTED_TYPE',
+                415,
+                'Upload using multipart/form-data or raw video/mp4, video/quicktime, image/jpeg, or image/png',
+              );
+            },
+          };
+        }
+
+        const res = await runSocialApiV1MediaUpload(runtime, socialApiV1Billing, store, c.req.header('authorization'), bodySource, {
+          socialVideoMaxBytes,
+          uploadLimitBytes: socialApiV1UploadLimitBytes,
+          billingSnapshot: deps.billingSnapshot,
+          preAuth,
+          limitKey: (hash) => socialApiV1KeyMediaLimit.take(hash),
+          peekLimitKey: (hash) => socialApiV1KeyMediaLimit.peek(hash),
+        });
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data, res.data.duplicate ? 200 : 201);
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'UPLOAD_BUSY') {
+          c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
+        }
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/social/posts', socialApiV1Guard, socialApiV1PostBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runSocialApiV1PostCreate(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => socialApiV1KeyWriteLimit.take(hash),
+          (hash) => socialApiV1KeyWriteLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data, res.replayed ? 200 : 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/social/posts/:id', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1PostGet(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
       } catch (error) {
         return problem(c, error);
       }
@@ -11512,7 +11850,7 @@ export function createHttpApp(deps: HttpDeps) {
     runtime,
     externalAgentChat,
     agentProvisioning,
-    billingSnapshot: deps.billingSnapshot,
+    billingSnapshot: toCoworkerBillingSnapshotPort(deps.billingSnapshot),
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     store,
@@ -11547,8 +11885,6 @@ export function createHttpApp(deps: HttpDeps) {
   function admitUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
     return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
   }
-
-  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
 
   async function ingest(
     user: AuthUser,
@@ -11779,12 +12115,8 @@ export function createHttpApp(deps: HttpDeps) {
     }
   }
 
-  // A body larger than a document may be (a Social video) is held whole in memory while it is hashed and stored, so
-  // this process takes at most two of them at once, one per user (#409).
-  const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
   // A meeting video upload is held whole in memory several times over (body, copy, ciphertext), so the process takes one at a time.
   const videoTransfers = deps.videoUploads ?? new ConcurrencyLimiter({ total: 1, perKey: 1 });
-  const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
   const busy = (c: Context) => {
     c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
     return new DomainError('UPLOAD_BUSY', 503, 'Máy chủ đang xử lý nhiều tệp; hãy thử lại sau vài giây');
@@ -11871,7 +12203,6 @@ export function createHttpApp(deps: HttpDeps) {
   // may be larger than a batch of documents (no length, raw social video stream, or more than 25 MB), otherwise a
   // direct-upload slot. The slot is taken in front of bodyLimit, which reads a body without a length whole before the
   // handler runs, and after the membership check, so only a member who may upload can hold one.
-  const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
   const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string; role: string }>();
   const uploadSlot: MiddlewareHandler<{ Variables: { user: AuthUser } }> = async (c, next) => {
     let who: { user: AuthUser; orgId: string; role: string };
