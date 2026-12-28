@@ -343,8 +343,18 @@ describe('kernel error codes', () => {
 
   it('keeps no stale entries', () => {
     const codes = kernelCodes();
-    // oRPC answers these itself (input validation, an unexpected failure); they appear in no kernel source.
-    const library = new Set(['BAD_REQUEST', 'INTERNAL_SERVER_ERROR', 'TT58_BOOK_NOT_APPLICABLE']);
+    // oRPC answers these itself (input validation, an unexpected failure), or the async MISA catalog worker records
+    // them in sync_error_code rather than throwing DomainError directly; they appear in no DomainError scan.
+    const library = new Set([
+      'BAD_REQUEST',
+      'INTERNAL_SERVER_ERROR',
+      'TT58_BOOK_NOT_APPLICABLE',
+      'MISA_CATALOG_FILE_MISSING',
+      'MISA_CATALOG_INTEGRITY_ERROR',
+      'MISA_CATALOG_PARSE_FAILED',
+      'MISA_CATALOG_SYNC_DEAD_LETTER',
+      'MISA_CATALOG_TRUNCATED',
+    ]);
     expect(KERNEL_ERROR_CODES.filter((code) => !codes.has(code) && !library.has(code))).toEqual([]);
     expect(Object.keys(NOT_SHOWN).filter((code) => !codes.has(code))).toEqual([]);
     expect(KERNEL_ERROR_CODES.filter((code) => code in NOT_SHOWN)).toEqual([]);
