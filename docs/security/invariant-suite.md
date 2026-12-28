@@ -476,6 +476,8 @@ One bullet for each invariant file, in the order they were added: a pull request
 
 **eSign seller-contact URL sanitizers (Refs #13177, #13136).** Self-contained contract unit invariant tests in `packages/kernel-contract/test/invariant/sign-seller-contact.test.ts` mirror the client/contract assertions for `safeSignTelHref`, `safeSignMailtoHref`, `safeSignZaloHref`, and `sanitizeSignSellerContact`: accepting only ASCII phone numbers, plain ASCII email addresses, canonical `https://zalo.me/...` paths or Vietnamese mobile numbers, and the five `zSignSellerContact` allowlisted fields while rejecting `javascript:`/`data:`/`vbscript:`/`http:`/`//` schemes, CRLF and control characters, header/query/fragment injection, Cyrillic homographs, NBSP/zero-width/em-space/fullwidth bypasses, path traversal, lookalike hosts, unknown/prototype-pollution keys, and fail-closed explicit invalid `zaloUrl` values.
 
+**eSign audit readiness confidential exclusion (Refs #13171, #13134).** Relocated from `apps/kernel/test/` into self-contained `apps/kernel/test/invariant/sign-audit-readiness-confidential.test.ts`, enforcing that `analyzeSignAuditReadiness` excludes `hr_contract` and `meeting_minutes` envelopes before invoking the LLM even when `includeConfidential: true`, recomputes summary counts strictly from commercial candidates, and returns `ai: 'empty'` without calling the model when only confidential envelopes match.
+
 ## How CI runs it
 
 From `.github/workflows/protected.yml`, on every PR:

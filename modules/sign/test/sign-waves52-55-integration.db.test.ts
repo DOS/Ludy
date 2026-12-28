@@ -186,7 +186,7 @@ describe('eSign Waves 52-55 pure cross-wave invariants (AI-on & AI-off, #13137)'
   });
 
   it('keeps Wave 55A tax matrix honest, filters confidential envelopes from AI, and writes formula-safe CSV', () => {
-    const completeMatrix = computeTaxAuditMatrix({
+    const unverifiedAttachmentMatrix = computeTaxAuditMatrix({
       sourceKind: 'crm_order',
       status: 'completed',
       sealStatus: 'sealed',
@@ -202,8 +202,12 @@ describe('eSign Waves 52-55 pure cross-wave invariants (AI-on & AI-off, #13137)'
       hasPaidInstallment: false,
       hasReadableBankProofAttachment: false,
     });
-    expect(completeMatrix.completeCount).toBe(4);
-    expect(completeMatrix.isComplete).toBe(true);
+    expect(unverifiedAttachmentMatrix.completeCount).toBe(3);
+    expect(unverifiedAttachmentMatrix.isComplete).toBe(false);
+    expect(unverifiedAttachmentMatrix.invoice).toEqual({
+      status: 'missing',
+      source: 'attachment_invoice_unverified',
+    });
 
     const draftOnlyMatrix = computeTaxAuditMatrix({
       sourceKind: 'crm_order',
@@ -280,13 +284,14 @@ describe('eSign Waves 52-55 pure cross-wave invariants (AI-on & AI-off, #13137)'
         readinessStatus: 'ready',
         missingItems: [],
         issues: [],
-        taxAuditMatrix: completeMatrix,
+        taxAuditMatrix: unverifiedAttachmentMatrix,
       },
     };
     const csv = buildAuditDossierCsv([csvItem]);
     expect(csv).toContain("'=SUM(A1:A2)");
     expect(csv).toContain("'+CMD|test");
-    expect(csv).toContain('4 of 4');
+    expect(csv).toContain('3 of 4');
+    expect(csv).toContain('missing (attachment unverified)');
     expect(csv).not.toContain('\u2014');
   });
 });
@@ -874,10 +879,11 @@ suite('eSign Waves 52-55 end-to-end PostgreSQL 17 integration suite (#13137)', (
     );
     expect(readinessA.items.find((i) => i.envelopeId === revEnv)?.taxAuditMatrix).toMatchObject({
       applicable: true,
-      completeCount: 4,
+      completeCount: 3,
       totalCount: 4,
-      isComplete: true,
-      missingPieces: [],
+      isComplete: false,
+      invoice: { status: 'missing', source: 'attachment_invoice_unverified' },
+      missingPieces: ['invoice'],
     });
     expect(readinessA.items.find((i) => i.envelopeId === expEnv)?.taxAuditMatrix).toMatchObject({
       applicable: true,

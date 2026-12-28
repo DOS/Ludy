@@ -70944,7 +70944,9 @@ export const vi = {
         sourceHint: {
           post_seal_sales_invoice_draft: 'Nháp',
           post_seal_expense_bill_unverified: 'Chưa xác minh',
-          paid_installment_unverified: 'Đã ghi thu',
+          paid_installment_unverified: 'Đã ghi thu (thiếu tệp)',
+          attachment_invoice_unverified: 'Chưa xác minh tệp',
+          attachment_bank_proof_unverified: 'Chưa xác minh tệp',
         },
       },
     },
