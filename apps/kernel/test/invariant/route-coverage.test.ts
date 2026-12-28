@@ -362,6 +362,16 @@ const PUBLIC: Record<string, string> = {
 const PENDING: Record<string, string> = {
   '/api/mail/message-preview':
     'Ludy Mail Step 0 (#13355, #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks session standing on every GET; promoted to PUBLIC in Slice 2',
+  '/api/v1/social/channels':
+    'external Social REST API v1 connected channel list (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
+  '/api/v1/social/channel-sets':
+    'external Social REST API v1 channel-set list (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
+  '/api/v1/social/media':
+    'external Social REST API v1 media upload (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:media scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, upload concurrency guards, org 24h upload quota, magic-byte sniffing, and SOCIAL_VIDEO_MAX_BYTES ceiling storing source = social files; promoted to PUBLIC in Step 1',
+  '/api/v1/social/posts':
+    'external Social REST API v1 post create/schedule/publish (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging; promoted to PUBLIC in Step 1',
+  '/api/v1/social/posts/:id':
+    'external Social REST API v1 post status lookup (#13453, Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits; promoted to PUBLIC in Step 1',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -529,6 +539,23 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/mail/message-preview');
     for (const route of registered) {
       expect(['GET', 'HEAD'], `/api/mail/message-preview must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /api/v1/social/* routes restricted to their declared HTTP methods once registered (#13453)', () => {
+    const allowed: Record<string, readonly string[]> = {
+      '/api/v1/social/channels': ['GET', 'HEAD'],
+      '/api/v1/social/channel-sets': ['GET', 'HEAD'],
+      '/api/v1/social/media': ['POST'],
+      '/api/v1/social/posts': ['POST'],
+      '/api/v1/social/posts/:id': ['GET', 'HEAD'],
+    };
+    const routes = routesOf(app(refusingAuthenticate({ count: 0 })));
+    for (const [path, methods] of Object.entries(allowed)) {
+      const registered = routes.filter((r) => r.path === path);
+      for (const route of registered) {
+        expect(methods, `${path} must allow only ${methods.join('/')}, found ${route.method}`).toContain(route.method);
+      }
     }
   });
 

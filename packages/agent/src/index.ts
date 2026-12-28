@@ -36,6 +36,36 @@ export * from './social-testimonials.ts';
 export * from './inbox-routing-digest.ts';
 export * from './email.ts';
 export * from './email-reply-opt-out.ts';
+export {
+  MAIL_AI_FEATURES,
+  MAIL_AI_MAX_ATTACHMENTS,
+  MAIL_AI_MAX_ATTACHMENT_NAME_CHARS,
+  MAIL_AI_MAX_CANDIDATE_LINKS,
+  MAIL_AI_MAX_MESSAGES_DRAFT,
+  MAIL_AI_MAX_MESSAGES_SUMMARY,
+  MAIL_AI_MAX_MESSAGES_TRIAGE,
+  MAIL_AI_MAX_MESSAGE_BODY_CHARS,
+  MAIL_AI_MAX_PARTICIPANT_EMAIL_CHARS,
+  MAIL_AI_MAX_PARTICIPANT_NAME_CHARS,
+  MAIL_AI_MAX_RECIPIENTS,
+  MAIL_AI_MAX_SIGNATURE_CHARS,
+  MAIL_AI_MAX_SUBJECT_CHARS,
+  MAIL_AI_MAX_TOTAL_BODY_CHARS,
+  MAIL_AI_MAX_USER_GUIDANCE_CHARS,
+  MAIL_AI_TIMEOUT_MS,
+  MailAiDisabledError,
+  detectInvoiceAttachmentCandidates,
+  generateMailFenceNonce,
+  type MailAiFeature,
+  type MailAiLanguage,
+  type MailAttachmentInput,
+  type MailMessageInput,
+  type MailParticipantInput,
+  type MailPromptPayload,
+} from './mail-ai-shared.ts';
+export * from './mail-triage.ts';
+export * from './mail-thread-summary.ts';
+export * from './mail-reply-draft.ts';
 export * from './errors.ts';
 export * from './eval.ts';
 export * from './external-agent-connectors.ts';
@@ -370,8 +400,6 @@ const INSTRUCTIONS = [
 
 // An invoice read is structured JSON of every line (up to 60 000 characters of text in): more room than the default output cap chatModel gives a call that names none (#5823).
 const INVOICE_MAX_OUTPUT_TOKENS = 16_384;
-
-export class AiNotConfiguredError extends Error {}
 
 // The chat model for a deployment's endpoint. The extractor and the conformance suite both use it, so the suite
 // checks the exact client configuration production runs. Every call through it carries the bounds of call-bounds.ts: a default output cap

@@ -472,6 +472,230 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
     expect(marketView.readyToLock).toBe(false);
   });
 
+  it('reflects bank balance mismatch gap alongside open bank lines in totalAmount and details', async () => {
+    const bothEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Bank Open And Mismatch Entity', 'branch', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.bank_line (org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, running_balance)
+         VALUES
+           ($1, $2, '1121', $3, 1, '2026-04-15', 'Open line with larger balance mismatch', 100000, 999000),
+           ($1, $2, '1122', $4, 1, '2026-04-15', 'Independent open line on second account', 50000, NULL)`,
+        [o.orgId, bothEntity, randomUUID(), randomUUID()],
+      ),
+    );
+
+    const view = await preview('2026-04', o.owner, o.orgId, bothEntity);
+    const bankStep = view.steps.find((s) => s.key === 'bank_reconciliation');
+    expect(bankStep).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'BANK_BALANCE_MISMATCH',
+      count: 2,
+      totalAmount: '1049000',
+    });
+    expect(bankStep?.details).toContain('150000');
+    expect(bankStep?.details).toContain('999000');
+    expect(view.summary.totalEstimatedAmount).toBe('1049000');
+    expect(view.readyToLock).toBe(false);
+  });
+
+  it('defers December CIT accrual drafting with STOCK_CLOSE_OPEN before COGS 632 is posted', async () => {
+    const citStockEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'CIT Stock Close Entity', 'company', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const salesId = String(
+          (
+            await c.query<{ id: string }>(
+              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+               VALUES ($1, '2025-03-10', 'Sales 2025', 'finance.journal_voucher', $2, $3) RETURNING id`,
+              [o.orgId, randomUUID(), citStockEntity],
+            )
+          ).rows[0]?.id,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '131', 1000000000, 0), ($1, $2, 2, '5111', 0, 1000000000)`,
+          [o.orgId, salesId],
+        );
+        const costId = String(
+          (
+            await c.query<{ id: string }>(
+              `INSERT INTO ludy_finance.journal_entry (org_id, entry_date, description, source_type, source_id, legal_entity_id)
+               VALUES ($1, '2025-04-10', 'Operating cost 2025', 'finance.journal_voucher', $2, $3) RETURNING id`,
+              [o.orgId, randomUUID(), citStockEntity],
+            )
+          ).rows[0]?.id,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit)
+           VALUES ($1, $2, 1, '6422', 400000000, 0), ($1, $2, 2, '331', 0, 400000000)`,
+          [o.orgId, costId],
+        );
+        const itemId = String(
+          (
+            await c.query<{ id: string }>(
+              `INSERT INTO ludy_finance.stock_item (org_id, legal_entity_id, code, name, unit, stock_account)
+               VALUES ($1, $2, 'SKU-CIT-OPEN', 'Unclosed CIT Item', 'pcs', '156') RETURNING id`,
+              [o.orgId, citStockEntity],
+            )
+          ).rows[0]?.id,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type)
+           VALUES ($1, $2, $3, '2025-12-10', 5, 'manual')`,
+          [o.orgId, citStockEntity, itemId],
+        );
+        await c.query('COMMIT');
+      } catch (error) {
+        await c.query('ROLLBACK');
+        throw error;
+      }
+    });
+
+    const view = await preview('2025-12', o.owner, o.orgId, citStockEntity);
+    expect(view.steps.find((s) => s.key === 'cit_proposal')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'STOCK_CLOSE_OPEN',
+      eligibleForDraft: false,
+      totalAmount: '120000000',
+    });
+    expect(view.steps.find((s) => s.key === 'lock_blockers')).toMatchObject({
+      status: 'blocked',
+      blockerCode: 'STOCK_CLOSE_OPEN',
+    });
+    expect(view.readyToLock).toBe(false);
+
+    const prepared = await prepare('2025-12', o.owner, o.orgId, citStockEntity);
+    expect(prepared.created.find((item) => item.stepKey === 'cit_proposal')).toBeUndefined();
+    expect(prepared.skipped).toContainEqual({
+      stepKey: 'cit_proposal',
+      reason: 'prerequisite_missing',
+      proposalId: null,
+      code: 'STOCK_CLOSE_OPEN',
+    });
+    expect(prepared.postedEntriesCreated).toBe(0);
+  });
+
+  it('includes converted foreign-currency purchase proposals and excludes unconverted ones', async () => {
+    const fxEntity = String(
+      (
+        await admin((c) =>
+          c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'FX Proposals Entity', 'branch', $2) RETURNING id`,
+            [o.orgId, o.owner],
+          ),
+        )
+      ).rows[0]?.id,
+    );
+    const insertPurchase = (payload: Record<string, unknown>, title: string) =>
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors)
+           VALUES ($1, $2, $3, 'finance.purchase', 'finance.purchase.record', 'pending', $4, $5::jsonb, ARRAY[$6]::uuid[], '[]'::jsonb)`,
+          [o.orgId, randomUUID(), fxEntity, title, JSON.stringify(payload), o.owner],
+        ),
+      );
+
+    await insertPurchase(
+      {
+        invoice: {
+          issueDate: '2026-02-10',
+          currency: 'USD',
+          total: '2500000',
+          foreign: {
+            currency: 'USD',
+            rate: '25000',
+            source: 'invoice',
+            subtotal: '100',
+            vatTotal: '0',
+            total: '100',
+          },
+        },
+        lines: [{ account: '000', accountRule: { source: 'unclassified' } }],
+      },
+      'Converted USD purchase',
+    );
+    await insertPurchase(
+      {
+        invoice: {
+          issueDate: '2026-02-11',
+          currency: 'USD',
+          total: '100',
+        },
+        lines: [{ account: '000', accountRule: { source: 'unclassified' } }],
+      },
+      'Unconverted USD purchase',
+    );
+    await insertPurchase(
+      {
+        invoice: {
+          issueDate: '2026-02-12',
+          currency: 'USD',
+          total: '200',
+          foreign: null,
+        },
+        lines: [{ account: '000', accountRule: { source: 'unclassified' } }],
+      },
+      'Null-foreign USD purchase',
+    );
+    await insertPurchase(
+      {
+        invoice: {
+          issueDate: '2026-02-13',
+          currency: '   ',
+          total: '777',
+        },
+        lines: [{ account: '000', accountRule: { source: 'unclassified' } }],
+      },
+      'Whitespace-currency purchase',
+    );
+    await insertPurchase(
+      {
+        invoice: {
+          issueDate: '2026-02-14',
+          currency: 'VND',
+          total: '500000',
+        },
+        lines: [{ account: '000', accountRule: { source: 'unclassified' } }],
+      },
+      'VND purchase',
+    );
+
+    const view = await preview('2026-02', o.owner, o.orgId, fxEntity);
+    expect(view.steps.find((s) => s.key === 'uncategorized_expenses')).toMatchObject({
+      status: 'action_needed',
+      count: 5,
+      totalAmount: '3000000',
+    });
+    expect(view.steps.find((s) => s.key === 'accrual_proposals')).toMatchObject({
+      status: 'draft_prepared',
+      count: 5,
+      totalAmount: '3000000',
+    });
+    expect(view.summary.totalEstimatedAmount).toBe('3000000');
+  });
+
   it('blocks locked months with 409 PERIOD_LOCKED', async () => {
     await rt.execute(
       'finance.period.lock',
