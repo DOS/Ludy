@@ -59565,6 +59565,8 @@ export const vi = {
       PERIOD_NOT_LOCKED: 'Tháng này chưa khóa sổ',
       LATER_PERIOD_LOCKED: 'Chỉ mở khóa được tháng khóa sau cùng; hãy mở khóa các tháng sau trước',
       PERIOD_NOT_ENDED: 'Tháng này chưa kết thúc nên chưa khóa sổ được',
+      PERIOD_CLOSED: 'Năm tài chính này đã kết chuyển; hãy đảo bút toán kết chuyển trước khi tạo đề xuất chốt sổ cho tháng này',
+      UNSUPPORTED_PACK_VERSION: 'Phiên bản gói chốt sổ tự động không được hỗ trợ',
       ARCHIVE_YEAR_OPEN: 'Kỳ báo cáo của năm này chưa khóa sổ hết; hãy khóa sổ đủ các tháng của năm tài chính (và hết quý GTGT cuối nếu khai theo quý) rồi đóng gói lưu trữ',
       ARCHIVE_PERIOD_OPEN: 'Tháng này chưa khóa sổ; hãy khóa sổ đến hết tháng này trước khi tạo bản lưu trữ WORM',
       ARCHIVE_YEAR_UNSUPPORTED: 'Năm này có kỳ lưu trữ ngoài phạm vi hợp lệ hoặc chồng lấn với kỳ trước/sau nên chưa đóng gói được',
@@ -62527,6 +62529,10 @@ export const vi = {
       },
       today: 'Xem việc kế toán cần bạn hôm nay',
       month_close: 'Xem những việc còn mở khi chốt sổ tháng',
+      close: {
+        autopilot_preview: 'Xem trước mức độ sẵn sàng chốt sổ và các đề xuất nháp theo tháng',
+        autopilot_prepare: 'Tạo bộ đề xuất nháp cuối tháng chờ người có thẩm quyền duyệt',
+      },
       tax_risk_audit: {
         period: 'Xem đối chiếu 6 cặp và điểm rủi ro thuế của một tháng',
       },

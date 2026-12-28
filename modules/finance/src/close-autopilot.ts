@@ -18,8 +18,6 @@ import {
   CIT_RATE_FIRST_YEAR,
   CLOSE_AUTOPILOT_PACK_VERSION,
   CLOSE_AUTOPILOT_PENDING_IDS_MAX,
-  CLOSE_AUTOPILOT_PREPARE_COMMAND,
-  CLOSE_AUTOPILOT_PREVIEW_COMMAND,
   DEPRECIATION_COMMAND,
   JOURNAL_VOUCHER_COMMAND,
   UNCLASSIFIED_ACCOUNT_CODE,
@@ -158,6 +156,7 @@ export const defaultOverheadAllocationHook: OverheadAllocationHook = async (
 };
 
 interface InternalAutopilotState {
+  regime: AccountingRegime;
   preview: FinanceCloseAutopilotPreviewResult;
   depreciation: {
     unpostedCount: number;
@@ -1343,6 +1342,7 @@ async function computeAutopilotState(
   });
 
   return {
+    regime,
     preview: zFinanceCloseAutopilotPreviewResult.parse(preview),
     depreciation: {
       unpostedCount: depreciationState.unpostedCount,
@@ -1701,7 +1701,7 @@ export async function runCloseAutopilotPrepare(
     month: input.month,
     pack_version: packVersion,
     pack_key: closeAutopilotPackKey(legalEntityId, input.month, packVersion),
-    regime: state.preview.regime,
+    regime: state.regime,
     created_count: created.length,
     reused_count: reused.length,
     skipped_count: skipped.length,
@@ -1727,7 +1727,7 @@ export async function runCloseAutopilotPrepare(
 }
 
 export const financeCloseAutopilotPreviewCommand = defineCommand({
-  name: CLOSE_AUTOPILOT_PREVIEW_COMMAND,
+  name: 'finance.close.autopilot_preview',
   input: zFinanceCloseAutopilotPreviewInput,
   risk: 'R0',
   sideEffect: 'none',
@@ -1737,7 +1737,7 @@ export const financeCloseAutopilotPreviewCommand = defineCommand({
 });
 
 export const financeCloseAutopilotPrepareCommand = defineCommand({
-  name: CLOSE_AUTOPILOT_PREPARE_COMMAND,
+  name: 'finance.close.autopilot_prepare',
   input: zFinanceCloseAutopilotPrepareInput,
   risk: 'R1',
   sideEffect: 'internal',
