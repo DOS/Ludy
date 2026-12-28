@@ -90,6 +90,8 @@ export type ContractRouter = {
   expenseClaims: typeof financeContractParts.expenseClaims;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
+  financeCloseAutopilot: typeof financeContractParts.financeCloseAutopilot;
+  financeExpenseCatRules: typeof financeContractParts.financeExpenseCatRules;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeCosting: typeof financeContractParts.financeCosting;
@@ -210,6 +212,8 @@ export const contract: ContractRouter = {
   expenseClaims: financeContractParts.expenseClaims,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
+  financeCloseAutopilot: financeContractParts.financeCloseAutopilot,
+  financeExpenseCatRules: financeContractParts.financeExpenseCatRules,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
   financeCosting: financeContractParts.financeCosting,

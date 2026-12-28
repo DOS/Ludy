@@ -204,6 +204,11 @@ import {
   type CostingAllocationNoteResult,
 } from './costing-allocation-note.ts';
 import {
+  generateCloseAutopilotBriefWithLy,
+  type CloseAutopilotBriefFacts,
+  type CloseAutopilotBriefResponse,
+} from './close-autopilot-brief.ts';
+import {
   InventoryHealthCommentaryCoworker,
   type InventoryHealthCommentaryFacts,
   type InventoryHealthCommentaryResult,
@@ -4102,6 +4107,11 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<CostingAllocationNoteResult> {
     return this.costingAllocationNoteCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly Auto-Close Autopilot metered strictly zero-PII brief (Wave 31-1, #13374). */
+  closeAutopilotBrief(facts: CloseAutopilotBriefFacts): Promise<CloseAutopilotBriefResponse> {
+    return generateCloseAutopilotBriefWithLy({ config: this.aiConfig }, facts);
   }
 
   /** Ly coworker's metered PII-free Inventory Capital Health commentary (Wave 8C-1, #11094). */

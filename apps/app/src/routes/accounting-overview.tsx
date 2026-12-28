@@ -44,6 +44,7 @@ import { GlobalFinanceSetupCard } from '../components/finance/global-finance-set
 import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
+import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -60,7 +61,7 @@ import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts'
 import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
 
-const OVERVIEW_TABS = ['overview', 'workingCapital', 'books'] as const;
+const OVERVIEW_TABS = ['overview', 'workingCapital', 'books', 'autopilot'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -581,9 +582,25 @@ export function AccountingOverviewPage() {
         <>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} isInternational={isInternational} basis={basis} />
-          {data.empty && activeTab !== 'workingCapital' ? (
+          {data.empty && activeTab !== 'workingCapital' && activeTab !== 'autopilot' ? (
             <div className="mt-8">
               <FirstSteps slug={slug} />
+            </div>
+          ) : data.empty && activeTab === 'autopilot' ? (
+            <div className="mt-6 space-y-4">
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setActiveTab('overview')}
+                  data-testid="autopilot-back-to-overview"
+                >
+                  {t('tabs.overview')}
+                </Button>
+              </div>
+              <LyAutopilotControlCenter slug={slug} />
             </div>
           ) : data.empty ? (
             <div className="mt-6 space-y-4">
@@ -617,6 +634,9 @@ export function AccountingOverviewPage() {
                   </TabsTrigger>
                   <TabsTrigger value="books" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-books">
                     {t('tabs.books')}
+                  </TabsTrigger>
+                  <TabsTrigger value="autopilot" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-autopilot">
+                    {t('tabs.autopilot')}
                   </TabsTrigger>
                 </TabsList>
               </div>
@@ -660,6 +680,9 @@ export function AccountingOverviewPage() {
               {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
               {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
               <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+              </TabsContent>
+              <TabsContent value="autopilot" className="pt-4 accounting-entry-reveal">
+                <LyAutopilotControlCenter slug={slug} />
               </TabsContent>
             </Tabs>
           )}
