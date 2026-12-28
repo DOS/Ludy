@@ -1931,7 +1931,7 @@ GRANT EXECUTE ON FUNCTION ludy_social.api_key_post_get(text, uuid) TO ludy_app;
 -- ---------------------------------------------------------------------------
 -- 4. Restate ludy_kernel.org_purge(integer) adding ludy_social.api_key
 -- ---------------------------------------------------------------------------
--- migration-lint: cross-module #13453 org_purge restates the full cross-module table list from 20270611180000_ludy_crm_help_center_web_inquiry.sql verbatim, adding ludy_social.api_key to v_social
+-- migration-lint: cross-module #13453 org_purge restates the full cross-module table list from 20270611250000_ludy_finance_cost_object_targets.sql verbatim, adding ludy_social.api_key to v_social
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2411,6 +2411,9 @@ BEGIN
   DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
+  DELETE FROM ludy_finance.cost_object_target WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.cost_object_target', v_n);
 
   DELETE FROM ludy_ads.ad_manage_change WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

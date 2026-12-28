@@ -179,6 +179,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.chart_account': FinanceChartAccountTable;
   'ludy_finance.cit_year_input': FinanceCitYearInputTable;
   'ludy_finance.collection_setting': FinanceCollectionSettingTable;
+  'ludy_finance.cost_object_target': FinanceCostObjectTargetTable;
   'ludy_finance.customer_collection': FinanceCustomerCollectionTable;
   'ludy_finance.depreciation_line': FinanceDepreciationLineTable;
   'ludy_finance.disbursement_batch': FinanceDisbursementBatchTable;
@@ -3931,6 +3932,20 @@ export interface FinanceCollectionSettingTable {
   enable_pre_due: Generated<boolean>;
   enable_due_day: Generated<boolean>;
   default_channel: Generated<string>;
+}
+
+/** ludy_finance.cost_object_target */
+export interface FinanceCostObjectTargetTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  cost_object_kind: ColumnType<string, string, NotGranted>;
+  cost_object_code: ColumnType<string, string, NotGranted>;
+  target_budget: string | null;
+  min_gross_margin_pct: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_finance.customer_collection */

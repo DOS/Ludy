@@ -41265,6 +41265,9 @@ export const vi = {
       email_journey_recommend: 'Gợi ý mẫu hành trình khách hàng theo hoạt động doanh nghiệp',
       email_journey_step_copy: 'Soạn nháp nội dung email và ZNS cho bước hành trình khách hàng',
       messenger_vy_mention: 'Phản hồi khi được nhắc đến trong Tin nhắn',
+      mail_triage_and_extract: 'Phân loại email, trích xuất việc cần làm và gợi ý liên kết trong Thư',
+      mail_thread_summary: 'Tóm tắt chuỗi hội thoại email trong Thư',
+      mail_reply_draft: 'Soạn bản nháp trả lời email để người dùng duyệt trong Thư',
       crm_booking_schedule: 'Đọc lời nhắn để gợi ý giờ hẹn',
       conversation_draft: 'Soạn nháp trả lời khách',
       conversation_faq_mining: 'Gom câu hỏi lặp lại và soạn đề xuất FAQ trong Hộp thư',
@@ -62773,6 +62776,10 @@ export const vi = {
         project_pnl: 'Xem báo cáo lãi lỗ theo dự án, hợp đồng và phòng ban (tháng, quý, lũy kế năm) có đối chiếu với báo cáo kết quả kinh doanh',
         overhead_preview: 'Xem trước phân bổ chi phí chung chưa gắn dự án theo dự án, hợp đồng hoặc phòng ban',
         overhead_propose: 'Tạo đề xuất phiếu kế toán nháp để phân bổ chi phí chung chưa gắn dự án',
+        target: {
+          list: 'Xem danh sách hạn mức ngân sách và biên lãi gộp tối thiểu theo dự án, hợp đồng và phòng ban',
+          set: 'Thiết lập, cập nhật hoặc xóa hạn mức ngân sách và biên lãi gộp tối thiểu theo dự án, hợp đồng hoặc phòng ban',
+        },
       },
       tax_filing_receipt: {
         record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',

@@ -41234,6 +41234,9 @@ export const en = {
       email_journey_recommend: 'Recommending customer journey templates from workspace activity',
       email_journey_step_copy: 'Drafting customer journey email and ZNS step copy',
       messenger_vy_mention: 'Replying to @-mentions in Messenger',
+      mail_triage_and_extract: 'Triaging emails, extracting action items, and suggesting links in Mail',
+      mail_thread_summary: 'Summarizing email threads in Mail',
+      mail_reply_draft: 'Drafting editable email replies for human review in Mail',
       crm_booking_schedule: 'Reading messages to suggest booking times',
       conversation_draft: 'Drafting replies to customers',
       conversation_faq_mining: 'Mining repeated Inbox questions into FAQ suggestions',
@@ -62740,6 +62743,10 @@ export const en = {
         project_pnl: 'Read project, contract, and department P&L (month, quarter, YTD) reconciled to the Income Statement',
         overhead_preview: 'Preview unassigned operating overhead allocation across projects, contracts, or departments',
         overhead_propose: 'Create a draft PKT journal voucher proposal to allocate unassigned operating overhead',
+        target: {
+          list: 'List project, contract, and department target budget and minimum gross-margin thresholds',
+          set: 'Set, update, or clear a project, contract, or department target budget and minimum gross-margin threshold',
+        },
       },
       tax_filing_receipt: {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',
