@@ -284,5 +284,5 @@ export async function runMisaCatalogSyncJob(params: {
     { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
   );
 
-  return { outcome: done.applied ? done.status : 'skipped' };
+  return { outcome: done.applied && done.status !== 'stale' ? done.status : 'skipped' };
 }

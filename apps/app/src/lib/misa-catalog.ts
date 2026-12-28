@@ -16,9 +16,6 @@ import { exportQuery } from './legal-entity-choice.ts';
 export const MISA_CATALOG_ACCEPT =
   '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-export const MISA_CATALOG_XLSX_MIME =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-
 export const MISA_CATALOG_BUILTIN_PRESETS: readonly ExportTemplateBuiltinId[] =
   EXPORT_TEMPLATE_BUILTIN_IDS;
 

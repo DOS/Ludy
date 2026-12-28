@@ -38,7 +38,6 @@ const DECIMAL_STRING_RE = /^-?\d+(?:\.\d+)?$/;
 
 export const MISA_CATALOG_SYNC_STATUSES = ['idle', 'pending', 'failed'] as const;
 export type MisaCatalogSyncStatus = (typeof MISA_CATALOG_SYNC_STATUSES)[number];
-export const MISA_CATALOG_WORKER_ACTOR = { type: 'system' as const, component: 'finance.misa_catalog' };
 
 export const zMisaCatalogSlot = z.enum(MISA_CATALOG_SLOTS);
 export const zMisaCatalogSyncMode = z.enum(MISA_CATALOG_SYNC_MODES);
