@@ -22,6 +22,12 @@ import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { ApiError } from '../src/lib/errors.ts';
 
+vi.mock('../src/lib/api.ts', () => ({
+  orpc: {},
+  client: {},
+  errorMessage: (e: unknown) => String(e),
+}));
+
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
     to,
