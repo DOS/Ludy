@@ -1484,46 +1484,68 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
             // Drain streamed pieces first, then fast-finalize on the server when every piece (including piece 0) landed cleanly.
-            // Any drop, recorder error, timeout, video recording, incomplete server response, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
+            // Any drop, recorder error, timeout, video recording, truncated server measurement, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
             const uploaded = await uploadAfterLive(
               live,
               async () => {
                 const meta = activeWriter.meta();
+                const recordedSeconds = Math.floor(Math.max(0, meta.durationMs) / 1000);
+                const durationComplete = (measuredSeconds: number | null): boolean => {
+                  if (measuredSeconds === null || !Number.isFinite(measuredSeconds) || measuredSeconds < 0) return false;
+                  const allowedShortfall = Math.max(5, Math.ceil(recordedSeconds * 0.02));
+                  return measuredSeconds >= Math.max(0, recordedSeconds - allowedShortfall);
+                };
+                const confirmCompleteOnServer = async (): Promise<boolean> => {
+                  if (typeof client.extensionMeetingStatus !== 'function') return false;
+                  const serverStatus = await client.extensionMeetingStatus(meetingId).catch(() => null);
+                  return Boolean(
+                    serverStatus &&
+                      serverStatus.state === 'found' &&
+                      serverStatus.hasAudio &&
+                      durationComplete(serverStatus.lengthSeconds),
+                  );
+                };
+                let attemptedAssemble = false;
                 if (effectiveKind === 'audio' && live !== null && assembleLiveFn !== null) {
                   const delivery = live.deliveryStatus();
                   if (delivery.allDelivered && delivery.hasPieceZero && delivery.sent > 0) {
+                    attemptedAssemble = true;
                     try {
                       const assembled = await assembleLiveFn.call(client, {
                         meetingId,
                         finalize: true,
+                        expectedLengthSeconds: recordedSeconds,
                         ...stopReasonOf(meta),
                       });
-                      const recordedSeconds = Math.floor(Math.max(0, meta.durationMs) / 1000);
-                      const lengthMatches =
-                        recordedSeconds < 30 || assembled.lengthSeconds >= Math.floor(recordedSeconds * 0.5);
-                      if (assembled.missing.length === 0 && assembled.pieces >= delivery.sent && lengthMatches) {
+                      if (
+                        assembled.missing.length === 0 &&
+                        assembled.pieces >= delivery.sent &&
+                        durationComplete(assembled.lengthSeconds)
+                      ) {
                         await store.remove(meta.id).catch(() => undefined);
                         return { ok: true as const };
                       }
                     } catch (assembleErr: unknown) {
-                      // If an earlier retry of our own fast-finalize committed on server before its response dropped,
-                      // verify via extensionMeetingStatus so we do not loop into MEDIA_JOINED_IN_USE.
-                      if (
-                        assembleErr instanceof LudyError &&
-                        assembleErr.code === 'MEDIA_ALREADY_RECORDED' &&
-                        typeof client.extensionMeetingStatus === 'function'
-                      ) {
-                        const serverStatus = await client.extensionMeetingStatus(meetingId).catch(() => null);
-                        if (serverStatus && serverStatus.state === 'found' && serverStatus.hasAudio) {
-                          await store.remove(meta.id).catch(() => undefined);
-                          return { ok: true as const };
-                        }
+                      // If finalize committed on server before its response dropped (MEDIA_ALREADY_RECORDED, client timeout,
+                      // or transient network drop), confirm full duration via extensionMeetingStatus before deleting local copy.
+                      const ambiguousCommit =
+                        (assembleErr instanceof LudyError && assembleErr.code === 'MEDIA_ALREADY_RECORDED') ||
+                        isTransientUploadError(assembleErr);
+                      if (ambiguousCommit && (await confirmCompleteOnServer())) {
+                        await store.remove(meta.id).catch(() => undefined);
+                        return { ok: true as const };
                       }
                       // Fall through to full locally buffered upload so zero audio is lost.
                     }
                   }
                 }
-                return uploadSaved({ store }, client, uploads, meta);
+                const fallbackResult = await uploadSaved({ store }, client, uploads, meta);
+                if (!fallbackResult.ok && attemptedAssemble && (await confirmCompleteOnServer())) {
+                  // A timed-out assemble committed and auto-transcribe stamped audio_used_at (MEDIA_JOINED_IN_USE) before fallback landed.
+                  await store.remove(meta.id).catch(() => undefined);
+                  return { ok: true as const };
+                }
+                return fallbackResult;
               },
               { timeoutMs: 15_000 },
             ).catch((err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }));

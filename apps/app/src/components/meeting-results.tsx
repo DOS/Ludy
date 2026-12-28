@@ -1457,23 +1457,36 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
 
 // The recorder's own Vy summarizing this meeting: ask, wait for the one answer, then copy it into the draft with a click of their own. Shown to the recorder only, and
 // only when this system lets Vy summarize (the status says so); nothing is shared from here.
+const POST_TRANSCRIPT_SUMMARY_POLL_MS = 60_000;
+
 function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDraft: boolean }) {
   const t = useTranslations('meetings.results');
   const transcriptStatus = useQuery(orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }));
   const transcriptRunning = transcriptStatus.data?.state === 'running';
-  const status = useQuery({
-    ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
-    refetchInterval: (q) => (q.state.data?.state === 'running' || (q.state.data?.state === 'none' && transcriptRunning) ? 3000 : false),
-  });
+  const postTranscriptPollUntil = useRef<number>(0);
   const prevTranscriptState = useRef(transcriptStatus.data?.state);
   useEffect(() => {
     const prev = prevTranscriptState.current;
     const next = transcriptStatus.data?.state;
     prevTranscriptState.current = next;
-    if (prev === 'running' && next !== 'running') {
+    if (prev === 'running' && next === 'ready') {
+      // Worker chains meetings.summary right after closing meetings.transcribe; poll boundedly up to 60s to pick it up.
+      postTranscriptPollUntil.current = Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS;
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    } else if (prev === 'running' && next !== 'running') {
+      postTranscriptPollUntil.current = 0;
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
     }
   }, [meetingId, transcriptStatus.data?.state]);
+  const status = useQuery({
+    ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
+    refetchInterval: (q) => {
+      const state = q.state.data?.state;
+      if (state === 'running') return 3000;
+      if (state === 'none' && (transcriptRunning || Date.now() < postTranscriptPollUntil.current)) return 3000;
+      return false;
+    },
+  });
   // The run whose speaker suggestions are shown: kept after the copy below resets the answer, so the recorder can still accept a name once the draft is theirs.
   const [suggestRun, setSuggestRun] = useState<string | null>(null);
   const lock = useRequestLock();

@@ -297,6 +297,13 @@ export const liveAssembleRecord = defineCommand({
     if (input.finalize === true && missing.length > 0) {
       throw new DomainError('LIVE_ASSEMBLE_INCOMPLETE', 409, 'Some live pieces are missing; upload the full recording instead');
     }
+    // Reject truncated live assembly BEFORE committing sealed media or emitting meetings.media.recorded so the fallback full upload can succeed (#13450).
+    if (input.finalize === true && input.expectedLengthSeconds !== undefined) {
+      const allowedShortfall = Math.max(5, Math.ceil(input.expectedLengthSeconds * 0.02));
+      if (input.lengthSeconds < Math.max(0, input.expectedLengthSeconds - allowedShortfall)) {
+        throw new DomainError('LIVE_ASSEMBLE_INCOMPLETE', 409, 'The joined live pieces are shorter than the recording; upload the full recording instead');
+      }
+    }
     const normalizedSha256 = input.sha256.toLowerCase();
     if (input.storageKey !== fileKey(ctx.orgId, normalizedSha256)) throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
     const { fileId, liveChunksDiscarded } = await recordSealedMedia(ctx, {

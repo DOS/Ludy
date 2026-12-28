@@ -426,6 +426,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   let recorderError = false;
   let unexpectedStop = false;
   let stopTimedOut = false;
+  let pauseResumeBroken = false;
   let haltStarted = false;
   let cleanStop = false;
   let resolveStopped: () => void = () => undefined;
@@ -496,7 +497,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
         // a recorder that will not stop is left; the final upload goes on
         recorderError = true;
       } finally {
-        cleanStop = !abandoned && !recorderError && !unexpectedStop && !stopTimedOut && stoppedSeen;
+        cleanStop = !abandoned && !recorderError && !unexpectedStop && !stopTimedOut && !pauseResumeBroken && stoppedSeen;
       }
     })();
     return halted;
@@ -504,23 +505,37 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   return {
     pause() {
       try {
-        if (abandoned || halted !== null || live.state !== 'recording') return;
+        if (abandoned || halted !== null) return;
+        if (live.state !== 'recording') {
+          pauseResumeBroken = true;
+          return;
+        }
         live.pause();
+        if (live.state !== 'paused') {
+          pauseResumeBroken = true;
+        }
         paused = true;
         banked = takeDuration();
         activeSince = null;
       } catch {
-        // keep recording
+        pauseResumeBroken = true;
       }
     },
     resume() {
       try {
-        if (abandoned || halted !== null || live.state !== 'paused') return;
+        if (abandoned || halted !== null) return;
+        if (live.state !== 'paused') {
+          pauseResumeBroken = true;
+          return;
+        }
         live.resume();
+        if (live.state !== 'recording') {
+          pauseResumeBroken = true;
+        }
         paused = false;
         activeSince = safeNow();
       } catch {
-        // keep recording
+        pauseResumeBroken = true;
       }
     },
     halt,

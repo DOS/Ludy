@@ -891,7 +891,7 @@ export interface Client {
   // One piece of the audio of a live-notes meeting; throws LudyError with the HTTP status (the live sender retries or gives up by it).
   sendLiveChunk(input: { meetingId: string; seq: number; lengthSeconds: number; blob: Blob }): Promise<void>;
   // Finalizes streamed live audio pieces on the server into the meeting's sealed recording without re-uploading a full blob (#13450).
-  assembleLive?(input: { meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason; signal?: AbortSignal }): Promise<LiveAssembled>;
+  assembleLive?(input: { meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason; expectedLengthSeconds?: number; signal?: AbortSignal }): Promise<LiveAssembled>;
   // The capture is alive (every 30 seconds), or over when `end` is set because the member stopped (ADR-0055 slice 1, #4123). Callers never fail on it.
   captureHeartbeat(input: { meetingId: string; end?: boolean }): Promise<CaptureBeat>;
   // Reads the live server processing status of a meeting recorded by this extension token (#8684).
@@ -1220,14 +1220,17 @@ export function createClient(
       const res = await call(`/api/meetings/${encodeURIComponent(safeMeetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
       await cancelBody(res);
     },
-    async assembleLive({ meetingId, finalize, stopReason, signal }) {
+    async assembleLive({ meetingId, finalize, stopReason, expectedLengthSeconds, signal }) {
       const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
       if (stopReason !== undefined && !isRecordingStopReason(stopReason)) {
         throw invalidInput('Invalid stopReason');
       }
+      const clampedExpected =
+        expectedLengthSeconds !== undefined ? clampNonNegativeInt(expectedLengthSeconds, MAX_LENGTH_SECONDS) : undefined;
       const payload = {
         ...(finalize === true ? { finalize: true } : {}),
         ...(stopReason ? { stopReason } : {}),
+        ...(clampedExpected !== undefined ? { expectedLengthSeconds: clampedExpected } : {}),
       };
       const doneRes = await retryUploadStep(
         () =>

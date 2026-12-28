@@ -59,6 +59,7 @@ import {
   DEFAULT_EXTENSION_IDS,
   DESKTOP_CLIENT_ID,
   LIVE_CHUNK_MAX_BYTES,
+  LIVE_CHUNK_WINDOW_SECONDS,
   LIVE_CHUNK_MAX_COUNT,
   LIVE_CHUNK_MAX_SECONDS,
   MEETING_PLATFORM_TRANSCRIPT_MAX_BYTES,
@@ -13923,6 +13924,7 @@ export function createHttpApp(deps: HttpDeps) {
       const rawText = (await c.req.text()).trim();
       let finalize: boolean | undefined;
       let stopReason: RecordingStopReason | undefined;
+      let expectedLengthSeconds: number | undefined;
       if (rawText.length > 0) {
         let parsedBody: unknown;
         try {
@@ -13935,7 +13937,7 @@ export function createHttpApp(deps: HttpDeps) {
         }
         const obj = parsedBody as Record<string, unknown>;
         for (const key of Object.keys(obj)) {
-          if (key !== 'finalize' && key !== 'stopReason') {
+          if (key !== 'finalize' && key !== 'stopReason' && key !== 'expectedLengthSeconds') {
             throw new DomainError('BAD_REQUEST', 400, 'Unexpected field in live assemble options');
           }
         }
@@ -13952,6 +13954,17 @@ export function createHttpApp(deps: HttpDeps) {
           }
           stopReason = checked.data;
         }
+        if (obj.expectedLengthSeconds !== undefined) {
+          if (
+            typeof obj.expectedLengthSeconds !== 'number' ||
+            !Number.isInteger(obj.expectedLengthSeconds) ||
+            obj.expectedLengthSeconds < 0 ||
+            obj.expectedLengthSeconds > LIVE_CHUNK_WINDOW_SECONDS
+          ) {
+            throw new DomainError('BAD_REQUEST', 400, 'expectedLengthSeconds must be a valid non-negative integer');
+          }
+          expectedLengthSeconds = obj.expectedLengthSeconds;
+        }
       }
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
@@ -13965,6 +13978,7 @@ export function createHttpApp(deps: HttpDeps) {
           meetingId,
           ...(finalize !== undefined ? { finalize } : {}),
           ...(stopReason !== undefined ? { stopReason } : {}),
+          ...(expectedLengthSeconds !== undefined ? { expectedLengthSeconds } : {}),
         },
       );
       return c.json(result);

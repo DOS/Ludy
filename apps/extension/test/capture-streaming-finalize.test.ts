@@ -174,6 +174,7 @@ describe('default-on streaming & fast auto-finalize (#13450)', () => {
     expect(client.assembleLive).toHaveBeenCalledWith({
       meetingId: VALID_MEETING_ID,
       finalize: true,
+      expectedLengthSeconds: expect.any(Number),
     });
     expect(client.uploadMedia).not.toHaveBeenCalled();
     expect(mem.metas.size).toBe(0);
@@ -194,6 +195,7 @@ describe('default-on streaming & fast auto-finalize (#13450)', () => {
     expect(client.assembleLive).toHaveBeenCalledWith({
       meetingId: VALID_MEETING_ID,
       finalize: true,
+      expectedLengthSeconds: expect.any(Number),
       stopReason: 'tab_closed',
     });
     expect(client.uploadMedia).not.toHaveBeenCalled();
@@ -231,6 +233,34 @@ describe('default-on streaming & fast auto-finalize (#13450)', () => {
     const stopped = await started.running.stop();
     expect(stopped.uploaded).toBe(true);
     expect(client.assembleLive).toHaveBeenCalledTimes(1);
+    expect(client.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['live 0', 'live 1', 'assemble manual', 'full upload']);
+  });
+
+  it('refuses to delete local backup and falls back to full upload when assembled duration is significantly shorter than recorded time', async () => {
+    let clockMs = 1_000_000;
+    const { client, deps, calls } = setupStreaming({
+      assembleLive: async (input) => ({
+        meetingId: input.meetingId,
+        fileId: VALID_FILE_ID,
+        pieces: 2,
+        missing: [],
+        // Only 31s assembled out of 60s recorded -> must NOT delete local recording!
+        lengthSeconds: 31,
+      }),
+    });
+    deps.now = () => clockMs;
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    clockMs += 60_000;
+    main.piece('full-60s-backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped.uploaded).toBe(true);
+    expect(client.assembleLive).toHaveBeenCalledWith(expect.objectContaining({ expectedLengthSeconds: 60 }));
     expect(client.uploadMedia).toHaveBeenCalledTimes(1);
     expect(calls).toEqual(['live 0', 'live 1', 'assemble manual', 'full upload']);
   });

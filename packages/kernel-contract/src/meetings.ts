@@ -460,6 +460,8 @@ export const zMeetingLiveAssemble = zMeetingRef.extend({
   leftOut: z.array(z.number().int().min(0).max(LIVE_CHUNK_MAX_COUNT - 1)).max(LIVE_CHUNK_MAX_COUNT).default([]),
   // Recorder immediate finalize after stopping chunked streaming capture (#13450): bypasses the LIVE_CHUNK_WINDOW_SECONDS recovery wait.
   finalize: z.boolean().optional(),
+  // Optional client-observed recording duration (seconds) for finalize completeness verification before committing (#13450).
+  expectedLengthSeconds: z.number().int().min(0).max(LIVE_CHUNK_WINDOW_SECONDS).optional(),
   // Optional stop code when capture ended without the recorder's click (e.g., tab_closed); stored once on the meeting.
   stopReason: zRecordingStopReason.optional(),
 });

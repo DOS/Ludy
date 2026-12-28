@@ -86,10 +86,10 @@ async function* piecesInOrder(deps: LiveAssembleDeps, orgId: string, meetingId: 
 /** Joins the live pieces of one meeting into its recording, as the recorder. Throws a DomainError the route returns as is. */
 export async function assembleLivePieces(
   deps: LiveAssembleDeps,
-  input: { actor: UserActor; orgId: string; meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason },
+  input: { actor: UserActor; orgId: string; meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason; expectedLengthSeconds?: number },
 ): Promise<MeetingLiveAssembled> {
   const { runtime, store, broker, measurer } = deps;
-  const { actor, orgId, meetingId, finalize, stopReason } = input;
+  const { actor, orgId, meetingId, finalize, stopReason, expectedLengthSeconds } = input;
   // The length of the recording is measured in crove-media after sealing, so without it nothing is read or stored (#2985).
   if (!measurer.configured) throw unavailable();
   const plan = await runtime.query<LiveAssemblePlan>(
@@ -139,6 +139,7 @@ export async function assembleLivePieces(
           leftOut: plan.leftOut,
           ...(finalize === true ? { finalize: true } : {}),
           ...(stopReason !== undefined ? { stopReason } : {}),
+          ...(expectedLengthSeconds !== undefined ? { expectedLengthSeconds } : {}),
         },
         { actor, orgId },
       );
