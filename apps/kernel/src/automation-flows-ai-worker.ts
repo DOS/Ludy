@@ -100,7 +100,7 @@ export async function runAutomationFlowAiJob(
       return {
         executionMode: 'ai_fallback',
         status: 'succeeded',
-        taintedOutput: false,
+        taintedOutput: preflight.fallbackTainted,
         outputSummary: outputToSummary(fb.output),
         tokensIn: 0,
         tokensOut: 0,

@@ -517,6 +517,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'draft_followup',
         kind: 'ai',
         actionType: 'ai.draft',
+        when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
         onAiUnavailable: 'use_deterministic_fallback',
         config: {
           coworkerKey: 'sales',
@@ -538,6 +539,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'propose_followup',
         kind: 'action',
         actionType: 'kernel.conversation.reply_approved',
+        when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
         config: {
           title: 'Gửi tin nhắn hỏi thăm cơ hội {{trigger.deal.id}}',
           payload: {

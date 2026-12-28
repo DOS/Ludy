@@ -28,6 +28,7 @@ import {
   kernelQueries,
   upsertIdentity,
   type BulkApproveResult,
+  type FlowDispatchResult,
 } from '@ludy/kernel';
 import type { FlowTemplateView, FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -1091,7 +1092,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         steps: [
           {
             id: 'propose_einvoice',
-            kind: 'proposal',
+            kind: 'action',
             actionType: 'finance.einvoice_draft.create_approved',
             config: {
               quoteId: '{{trigger.quote.id}}',
@@ -1298,7 +1299,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
             throw new Error('LLM must not be called on confidential trigger');
           },
         },
-        aiMeter: makeAiMeter(worker),
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
       },
       {
         orgId,
@@ -1346,7 +1347,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     const installed = await app.execute<FlowView>(
       'kernel.flow.install_template',
       {
-        templateKey: 'inbound_triage',
+        templateKey: 'inbound_message_triage_reply',
         name: 'Inbound triage preserve assignee',
         overrides: { assigneeUserId: owner },
         enable: true,
@@ -1461,14 +1462,15 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
             remindedParties.push({ partyId: pid, invoiceId: invId });
             const compact = (id: string) => id.replace(/-/g, '').toLowerCase();
             const key = `sched:${overdueFlow.id}:od:${compact(pid)}:${compact(defaultEntityId)}:${compact(invId)}:d30`;
+            const triggerEvId = randomUUID();
             await c.query(
               `INSERT INTO ludy_kernel.automation_flow_run (
                  org_id, flow_id, flow_version, trigger_event_id, trigger_event_type,
-                 idempotency_key, status, finished_at
+                 idempotency_key, causation_root_event_id, acting_user_id, status, finished_at
                ) VALUES (
-                 $1, $2, 1, $3, 'finance.invoice.overdue', $4, 'succeeded', pg_catalog.now()
+                 $1, $2, 1, $3, 'finance.invoice.overdue', $4, $3, $5, 'succeeded', pg_catalog.now()
                )`,
-              [orgId, overdueFlow.id, randomUUID(), key],
+              [orgId, overdueFlow.id, triggerEvId, key, owner],
             );
           }
         }

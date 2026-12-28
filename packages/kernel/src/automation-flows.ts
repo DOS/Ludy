@@ -1132,26 +1132,54 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
   'ads.campaign.launch': async (ctx, input, actorCtx) => {
     const parsed = zAdsCampaignLaunchPayload.safeParse(input.payload);
     if (!parsed.success) {
-      // Template #12 passes { postId, variantId }: never invent ad spend automatically; require a human-authored
-      // draft for that post (or an explicit draftId payload) before queueing an ads.campaign.launch proposal.
-      if (isUuid(input.payload.postId)) {
-        const linkedDraft = await ctx.trx
-          .selectFrom('ludy_ads.ad_campaign_draft')
-          .select(['id'])
-          .where('org_id', '=', ctx.orgId)
-          .where('source_post_id', '=', input.payload.postId)
-          .where('status', '=', 'draft')
-          .orderBy('created_at', 'desc')
-          .executeTakeFirst();
-        if (!linkedDraft) {
-          throw new DomainError(
-            'AD_DRAFT_REQUIRED',
-            422,
-            'Create an ad campaign draft for this post before launching a boost proposal',
-          );
-        }
+      // Template #12 passes { postId, variantId } (or a flow may pass { draftId }): never invent
+      // ad spend automatically; locate an existing human-authored draft and delegate to
+      // ads.campaign.flow_prepare_launch so caps, planHash, revision, and origin are validated identically.
+      const draftIdFromPayload = isUuid(input.payload.draftId) ? input.payload.draftId : null;
+      const postIdFromPayload = isUuid(input.payload.postId) ? input.payload.postId : null;
+      if (!draftIdFromPayload && !postIdFromPayload) {
+        throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
       }
-      throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may prepare an ad campaign launch');
+      }
+      const linkedDraft = draftIdFromPayload
+        ? await ctx.trx
+            .selectFrom('ludy_ads.ad_campaign_draft')
+            .select(['id', 'legal_entity_id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', draftIdFromPayload)
+            .where('status', '=', 'draft')
+            .executeTakeFirst()
+        : await ctx.trx
+            .selectFrom('ludy_ads.ad_campaign_draft')
+            .select(['id', 'legal_entity_id', 'name'])
+            .where('org_id', '=', ctx.orgId)
+            .where('source_post_id', '=', postIdFromPayload!)
+            .where('status', '=', 'draft')
+            .orderBy('created_at', 'desc')
+            .executeTakeFirst();
+      if (!linkedDraft) {
+        throw new DomainError(
+          'AD_DRAFT_REQUIRED',
+          422,
+          'Create an ad campaign draft for this post before launching a boost proposal',
+        );
+      }
+      assertRecordEntityMatchesFlowScope(linkedDraft.legal_entity_id, input.legalEntityId);
+      const legalEntityId = await resolveProposalLegalEntity(ctx, linkedDraft.legal_entity_id, actorCtx);
+      const prepared = await ctx.run<{
+        kind: string;
+        title: string;
+        payload: Record<string, unknown>;
+        legalEntityId: string;
+      }>('ads.campaign.flow_prepare_launch', { draftId: linkedDraft.id });
+      return {
+        kind: ADS_CAMPAIGN_LAUNCH_KIND,
+        title: input.title ?? prepared.title,
+        payload: prepared.payload,
+        legalEntityId,
+      };
     }
     const draft = await ctx.trx
       .selectFrom('ludy_ads.ad_campaign_draft')
@@ -2973,6 +3001,7 @@ export const flowDispatch = defineCommand({
     let startStepIndex = 0;
     let actorCtx: AutomationActorContext;
     const stepOutputs = new Map<string, Map<string, unknown>>();
+    const priorStepModes = new Map<string, string>();
     const taintedStepIds = new Set<string>();
     const proposalsEnqueued: string[] = [];
 
@@ -3112,6 +3141,7 @@ export const flowDispatch = defineCommand({
         .execute();
       for (const ps of priorSteps) {
         stepOutputs.set(ps.step_id, new Map(Object.entries(asRecord(ps.output_summary))));
+        priorStepModes.set(ps.step_id, ps.execution_mode);
         if (ps.tainted_output) taintedStepIds.add(ps.step_id);
         if (ps.proposal_id) proposalsEnqueued.push(ps.proposal_id);
       }
@@ -3284,6 +3314,14 @@ export const flowDispatch = defineCommand({
         .executeTakeFirst();
 
       if (!createdRun) {
+        if (flow.trigger_type === 'schedule' && flow.trigger_event === 'schedule.cron') {
+          await ctx.trx
+            .updateTable('ludy_kernel.automation_flow')
+            .set({ last_swept_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', flow.id)
+            .execute();
+        }
         return {
           runId: null,
           status: 'skipped',
@@ -3294,6 +3332,14 @@ export const flowDispatch = defineCommand({
         };
       }
       runId = createdRun.id;
+      if (flow.trigger_type === 'schedule' && flow.trigger_event === 'schedule.cron') {
+        await ctx.trx
+          .updateTable('ludy_kernel.automation_flow')
+          .set({ last_swept_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', flow.id)
+          .execute();
+      }
     }
 
     const finalizeRun = async (
@@ -3383,13 +3429,15 @@ export const flowDispatch = defineCommand({
 
     // On resume of a confidential trigger run, prior AI steps that completed via deterministic fallback
     // had their persisted output_summary redacted to { redacted: true } for trace confidentiality.
-    // Recompute their safe, non-confidential deterministic fallback output in memory so downstream
+    // Recompute their safe, non-confidential deterministic fallback output in memory ONLY when the
+    // persisted execution_mode is 'ai_fallback' (never for 'skipped' steps) so downstream
     // {{steps.<ai>.*}} templates resolve cleanly without writing unredacted text to step traces.
     if (startStepIndex > 0 && hydrated.confidential) {
       const resumeSnapshot: FlowSnapshotContext = { trigger: triggerMap, steps: stepOutputs };
       for (let i = 0; i < Math.min(startStepIndex, steps.length); i += 1) {
         const priorStep = steps[i]!;
         if (priorStep.kind !== 'ai') continue;
+        if (priorStepModes.get(priorStep.id) !== 'ai_fallback') continue;
         const stored = stepOutputs.get(priorStep.id);
         if (!stored || stored.get('redacted') !== true) continue;
         const rawFallback =
@@ -3412,13 +3460,21 @@ export const flowDispatch = defineCommand({
                 140,
               )
             : 'Ludy Flow';
-        const defaultLabel =
-          typeof priorStep.config.defaultLabel === 'string' && priorStep.config.defaultLabel.trim().length > 0
-            ? priorStep.config.defaultLabel.trim()
-            : 'other';
+        const rawLabels = Array.isArray(priorStep.config.allowedLabels)
+          ? priorStep.config.allowedLabels
+              .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+              .slice(0, 10)
+          : ['sales', 'support', 'billing', 'general'];
+        const allowedLabels = rawLabels.length > 0 ? rawLabels : ['general'];
+        const requestedFallbackLabel =
+          typeof priorStep.config.fallbackLabel === 'string' ? priorStep.config.fallbackLabel.trim() : '';
+        const fallbackLabel =
+          requestedFallbackLabel && allowedLabels.includes(requestedFallbackLabel)
+            ? requestedFallbackLabel
+            : allowedLabels[0]!;
         const recomputed: Record<string, unknown> =
           priorStep.actionType === 'ai.classify'
-            ? { label: defaultLabel, urgency: 'normal', reason: fallbackText }
+            ? { label: fallbackLabel, urgency: 'normal', reason: fallbackText }
             : priorStep.actionType === 'ai.summarize'
               ? { summary: fallbackText, keyPoints: [] }
               : priorStep.actionType === 'ai.draft'
@@ -4939,6 +4995,7 @@ export type FlowAiPreflightResult =
       readonly killSwitchBlocked: boolean;
       readonly killSwitchLevel: 'global' | 'org' | 'module' | 'agent' | null;
       readonly confidentialBlocked: boolean;
+      readonly fallbackTainted: boolean;
       readonly resolvedAgentId: string | null;
       readonly request: FlowAiPreflightRequestPayload;
     };
@@ -5189,6 +5246,7 @@ export const flowAiPreflight = defineCommand({
         : undefined;
 
     let request: FlowAiPreflightRequestPayload;
+    let fallbackTainted = false;
     switch (step.actionType as FlowAiAction) {
       case 'ai.classify': {
         const rawLabels = Array.isArray(step.config.allowedLabels)
@@ -5213,6 +5271,8 @@ export const flowAiPreflight = defineCommand({
               )
               .slice(0, 8)
           : [];
+        // Deterministic extraction parses raw customer/inbound text directly, so extracted values remain tainted.
+        fallbackTainted = configSourceText.trim().length > 0;
         request = {
           kind: 'ai.extract',
           language,
@@ -5223,10 +5283,12 @@ export const flowAiPreflight = defineCommand({
         break;
       }
       case 'ai.summarize': {
-        const fallbackText =
+        const resolvedFallback =
           typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-            ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 600).value
+            ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 600)
             : undefined;
+        const fallbackText = resolvedFallback?.value;
+        fallbackTainted = resolvedFallback ? resolvedFallback.tainted : configSourceText.trim().length > 0;
         request = {
           kind: 'ai.summarize',
           language,
@@ -5243,16 +5305,19 @@ export const flowAiPreflight = defineCommand({
           typeof step.config.purpose === 'string' && validPurposes.has(step.config.purpose)
             ? (step.config.purpose as 'payment_reminder' | 'inbound_reply' | 'deal_followup' | 'internal_note' | 'generic')
             : 'generic';
-        const fallbackBody =
+        const resolvedFallbackBody =
           typeof step.config.fallbackBody === 'string' && step.config.fallbackBody.trim().length > 0
-            ? resolveStepString(step.config.fallbackBody, snapshot, taintedStepIds, 1500).value
+            ? resolveStepString(step.config.fallbackBody, snapshot, taintedStepIds, 1500)
             : typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value
+              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500)
               : undefined;
-        const fallbackSubject =
+        const resolvedFallbackSubject =
           typeof step.config.fallbackSubject === 'string' && step.config.fallbackSubject.trim().length > 0
-            ? resolveStepString(step.config.fallbackSubject, snapshot, taintedStepIds, 140).value
+            ? resolveStepString(step.config.fallbackSubject, snapshot, taintedStepIds, 140)
             : undefined;
+        fallbackTainted = Boolean(resolvedFallbackBody?.tainted || resolvedFallbackSubject?.tainted);
+        const fallbackBody = resolvedFallbackBody?.value;
+        const fallbackSubject = resolvedFallbackSubject?.value;
         request = {
           kind: 'ai.draft',
           language,
@@ -5283,6 +5348,7 @@ export const flowAiPreflight = defineCommand({
       killSwitchBlocked: killSwitch.blocked,
       killSwitchLevel: killSwitch.level,
       confidentialBlocked: hydrated.confidential,
+      fallbackTainted,
       resolvedAgentId: primaryAgentId,
       request,
     };
@@ -5521,14 +5587,6 @@ export const flowScheduleCandidates = defineCommand({
       return { candidates: [] };
     }
 
-    // Advance the fair-rotation sweep cursor ONLY now that this flow is actually evaluated.
-    await ctx.trx
-      .updateTable('ludy_kernel.automation_flow')
-      .set({ last_swept_at: ctx.now })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', flow.id)
-      .execute();
-
     const cfg = asRecord(flow.trigger_config);
     const clock = vietnamClock(ctx.now);
     const triggerEvent = flow.trigger_event as FlowScheduleTriggerEvent;
@@ -5586,7 +5644,7 @@ export const flowScheduleCandidates = defineCommand({
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
-          ORDER BY r.created_at DESC
+          ORDER BY r.started_at DESC
           LIMIT 500`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
@@ -5768,6 +5826,19 @@ export const flowScheduleCandidates = defineCommand({
         }
         break;
       }
+    }
+
+    // Advance the fair-rotation cursor for non-cron flows and for cron flows that had nothing due
+    // in this hour. When a due schedule.cron flow returns a candidate, defer stamping last_swept_at
+    // until kernel.flow.dispatch actually records the run so a transient enqueue failure, deadline,
+    // or org concurrency cap never silently drops the hourly/daily/monthly cron run.
+    if (triggerEvent !== 'schedule.cron' || candidates.length === 0) {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow')
+        .set({ last_swept_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .execute();
     }
 
     return { candidates };
