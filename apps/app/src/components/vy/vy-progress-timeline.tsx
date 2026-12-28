@@ -240,7 +240,11 @@ export function VyProgressTimeline({
                   </div>
                 ) : null}
 
-                {step.delegationStatus === 'skipped_unhired' && canManageCoworkers && slug ? (
+                {step.delegationStatus === 'skipped_unhired' &&
+                step.delegatedToCoworker &&
+                step.delegatedToCoworker !== 'gm' &&
+                canManageCoworkers &&
+                slug ? (
                   <div>
                     <Link
                       to="/$slug/agents"

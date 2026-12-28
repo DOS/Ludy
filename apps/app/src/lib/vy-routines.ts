@@ -14,7 +14,18 @@ import {
 } from '@ludy/kernel-contract';
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
 import type { CoworkerEntitlementView } from './coworker-chat.ts';
-import { entitlementState } from '../components/coworker-entitlements.tsx';
+
+function resolveEntitlementState(
+  entitlement: CoworkerEntitlementView | undefined,
+  provisioningEnabled: boolean,
+): 'off' | 'preparing' | 'active' | 'suspended' {
+  if (!entitlement) return 'off';
+  if (entitlement.status === 'active' && entitlement.externalAgentId && entitlement.externalGrantId) return 'active';
+  if (entitlement.status === 'suspended') return 'suspended';
+  if (entitlement.status === 'active' && (!entitlement.externalAgentId || !entitlement.externalGrantId)) return 'preparing';
+  if (!provisioningEnabled && entitlement.externalAgentId && !entitlement.externalGrantId) return 'preparing';
+  return 'off';
+}
 
 export const DEFAULT_ROUTINE_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
@@ -128,7 +139,7 @@ export function resolveCoworkerReadiness(
 ): AddOnCoworkerReadiness {
   if (coworkerKey === 'gm') return 'active';
   const match = entitlements.find((item) => item.coworkerKey === coworkerKey);
-  const state = entitlementState(match, provisioningEnabled);
+  const state = resolveEntitlementState(match, provisioningEnabled);
   if (state === 'active') return 'active';
   if (state === 'preparing') return 'preparing';
   return 'unhired';

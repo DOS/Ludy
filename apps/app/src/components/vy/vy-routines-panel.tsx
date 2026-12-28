@@ -62,7 +62,7 @@ export interface VyRoutinesPanelProps {
   coworkerNames: Partial<Record<CoworkerKey, string>>;
   highlightedRoutineId?: string | null | undefined;
   onBackToChat: () => void;
-  onInspectRoutineRun: (runId: string) => void;
+  onInspectRoutineRun: (runId: string, requestOrgId?: string) => void;
 }
 
 type RoutineStatusFilter = 'all' | 'active' | 'paused' | 'halted';
@@ -173,14 +173,16 @@ function readConfigProvisioning(): boolean {
 
 function RoutineRunInlineDetail({
   runId,
+  orgId,
   slug,
   coworkerNames,
   onInspectRoutineRun,
 }: {
   runId: string;
+  orgId: string;
   slug: string;
   coworkerNames: Partial<Record<CoworkerKey, string>>;
-  onInspectRoutineRun: (runId: string) => void;
+  onInspectRoutineRun: (runId: string, requestOrgId?: string) => void;
 }) {
   const t = useTranslations('vyWorkspace.routines');
   const f = useFormat();
@@ -189,7 +191,7 @@ function RoutineRunInlineDetail({
     ...orpc.vy.routines.runDetail.queryOptions({ input: { runId } }),
     staleTime: 10_000,
     refetchInterval: (query) => {
-      const status = query.state.data?.run.status;
+      const status = query.state.data?.run?.status;
       return status === 'queued' || status === 'running' ? 10_000 : false;
     },
     retry: false,
@@ -288,7 +290,7 @@ function RoutineRunInlineDetail({
           type="button"
           size="sm"
           variant="outline"
-          onClick={() => onInspectRoutineRun(run.id)}
+          onClick={() => onInspectRoutineRun(run.id, orgId)}
           data-testid={`vy-routine-run-open-timeline-${run.id}`}
           className={cn('h-8 text-xs', PHONE_TARGET)}
         >
@@ -418,7 +420,7 @@ export function VyRoutinesPanel({
         invalidateRoutines();
         setExpandedRunId(createdRun.id);
         toast(t('toasts.testRunStarted'), 'success');
-        onInspectRoutineRun(createdRun.id);
+        onInspectRoutineRun(createdRun.id, orgId);
       },
       onError: (err) => {
         setActionError(errorMessage(err));
@@ -638,8 +640,9 @@ export function VyRoutinesPanel({
                 const lastRunLabel = routine.lastRunAt
                   ? formatRoutineDateTimeInTimezone(routine.lastRunAt, routine.timezone, locale)
                   : null;
-                const isBusy = busyRoutineId === routine.id;
                 const isRunning = runningRoutineId === routine.id;
+                const anyBusy = busyRoutineId !== null;
+                const anyRunning = runningRoutineId !== null;
                 const isHighlighted = highlightedRoutineId === routine.id;
                 return (
                   <li key={routine.id}>
@@ -716,7 +719,7 @@ export function VyRoutinesPanel({
                             type="button"
                             size="sm"
                             variant="default"
-                            disabled={halted || isRunning || isBusy}
+                            disabled={halted || anyRunning || anyBusy}
                             onClick={() => handleRunNow(routine)}
                             data-testid={`vy-routine-run-now-${routine.id}`}
                             className={cn('h-8 text-xs', PHONE_TARGET)}
@@ -728,7 +731,7 @@ export function VyRoutinesPanel({
                             type="button"
                             size="sm"
                             variant="outline"
-                            disabled={isBusy}
+                            disabled={anyBusy}
                             onClick={() => handleTogglePauseResume(routine)}
                             data-testid={`vy-routine-toggle-status-${routine.id}`}
                             className={cn('h-8 text-xs', PHONE_TARGET)}
@@ -744,7 +747,7 @@ export function VyRoutinesPanel({
                             type="button"
                             size="sm"
                             variant="ghost"
-                            disabled={isBusy}
+                            disabled={anyBusy}
                             onClick={() => {
                               setEditingRoutine(routine);
                               setEditorOpen(true);
@@ -761,7 +764,7 @@ export function VyRoutinesPanel({
                                 type="button"
                                 size="sm"
                                 variant="destructive"
-                                disabled={isBusy}
+                                disabled={anyBusy}
                                 onClick={() => handleArchiveConfirm(routine.id)}
                                 data-testid={`vy-routine-archive-confirm-${routine.id}`}
                                 className={cn('h-8 text-xs', PHONE_TARGET)}
@@ -772,7 +775,7 @@ export function VyRoutinesPanel({
                                 type="button"
                                 size="sm"
                                 variant="ghost"
-                                disabled={isBusy}
+                                disabled={anyBusy}
                                 onClick={() => setConfirmArchiveId(null)}
                                 className={cn('h-8 text-xs', PHONE_TARGET)}
                               >
@@ -784,7 +787,7 @@ export function VyRoutinesPanel({
                               type="button"
                               size="sm"
                               variant="ghost"
-                              disabled={isBusy}
+                              disabled={anyBusy}
                               onClick={() => setConfirmArchiveId(routine.id)}
                               data-testid={`vy-routine-archive-${routine.id}`}
                               className={cn('h-8 text-xs text-muted-foreground hover:text-destructive', PHONE_TARGET)}
@@ -851,7 +854,12 @@ export function VyRoutinesPanel({
                           <span>{copy.scheduleLabel}</span>
                         </Badge>
                         {coworkers.map((key) => {
-                          const readiness = resolveCoworkerReadiness(key, entitlements, provisioningEnabled);
+                          const readiness =
+                            key === 'gm'
+                              ? 'active'
+                              : coworkersQuery.isSuccess
+                                ? resolveCoworkerReadiness(key, entitlements, provisioningEnabled)
+                                : 'unhired';
                           const displayName = resolveCoworkerDisplayName(key, coworkerNames);
                           return (
                             <Badge
@@ -866,7 +874,7 @@ export function VyRoutinesPanel({
                       </div>
 
                       {/* Unhired fallback explanation; /$slug/agents activation link gated strictly to owner/admin */}
-                      {!coworkersQuery.isPending && unhired.length > 0 ? (
+                      {coworkersQuery.isSuccess && unhired.length > 0 ? (
                         <div
                           data-testid={`vy-starter-unhired-note-${starter.starterKind}`}
                           className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
@@ -895,7 +903,7 @@ export function VyRoutinesPanel({
                         type="button"
                         size="sm"
                         variant={alreadyActive ? 'outline' : 'default'}
-                        disabled={!canCreateOrgWideRoutines || isActivating}
+                        disabled={!canCreateOrgWideRoutines || activatingStarterKind !== null}
                         onClick={() => handleActivateStarter(starter)}
                         data-testid={`vy-starter-activate-${starter.starterKind}`}
                         className={cn('h-8 text-xs', PHONE_TARGET)}
@@ -971,7 +979,7 @@ export function VyRoutinesPanel({
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => onInspectRoutineRun(run.id)}
+                            onClick={() => onInspectRoutineRun(run.id, orgId)}
                             data-testid={`vy-routine-run-inspect-${run.id}`}
                             className={cn('h-8 text-xs', PHONE_TARGET)}
                           >
@@ -983,6 +991,7 @@ export function VyRoutinesPanel({
                       {expanded ? (
                         <RoutineRunInlineDetail
                           runId={run.id}
+                          orgId={orgId}
                           slug={slug}
                           coworkerNames={coworkerNames}
                           onInspectRoutineRun={onInspectRoutineRun}

@@ -576,7 +576,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     });
     await flush();
     expect(mockState.runNowHandler).toHaveBeenCalledWith({ routineId: 'r-active', dryRun: true });
-    expect(onInspect).toHaveBeenCalledWith('run-test-1');
+    expect(onInspect).toHaveBeenCalledWith('run-test-1', 'org-1');
 
     // 1-click Pause on active routine and Resume on paused routine.
     await act(async () => {
@@ -720,7 +720,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       typeInput(container.querySelector('[data-testid="vy-routine-editor-name"]')!, 'Lịch rà soát cuối tuần');
       typeInput(container.querySelector('[data-testid="vy-routine-editor-instruction"]')!, 'Tổng hợp công nợ và hợp đồng.');
     });
-    const form = container.querySelector('[data-testid="vy-routine-editor-dialog"] form')!;
+    const form = container.querySelector('[data-testid="vy-routine-editor-form"]')!;
     await act(async () => {
       form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });

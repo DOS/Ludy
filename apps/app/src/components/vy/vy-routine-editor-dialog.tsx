@@ -159,6 +159,23 @@ export function VyRoutineEditorDialog({
     return nextDate ? formatRoutineDateTimeInTimezone(nextDate.toISOString(), timezone, locale) : null;
   }, [scheduleValidation, builtSchedule.scheduleKind, timezone, locale]);
 
+  const scheduleValid =
+    scheduleValidation.ok && (builtSchedule.scheduleKind === 'manual' || nextRunPreview !== null);
+
+  const unmatchedCustomSteps = useMemo(() => {
+    if (!routine) return [];
+    return routine.coworkerPlan.filter(
+      (step) =>
+        !ROUTINE_STEP_PRESETS.some(
+          (preset) =>
+            preset.stepKey === step.stepKey ||
+            (preset.coworkerKey === step.coworkerKey && preset.domainRead === step.domainRead),
+        ),
+    );
+  }, [routine]);
+
+  const totalSelectedSteps = selectedStepKeys.length + unmatchedCustomSteps.length;
+
   const timezoneOptions = useMemo(() => {
     if (COMMON_ROUTINE_TIMEZONES.includes(timezone)) return COMMON_ROUTINE_TIMEZONES;
     return [timezone, ...COMMON_ROUTINE_TIMEZONES];
@@ -198,9 +215,9 @@ export function VyRoutineEditorDialog({
     setStepsDirty(true);
     setSelectedStepKeys((prev) => {
       if (prev.includes(stepKey)) {
-        return prev.length > 1 ? prev.filter((k) => k !== stepKey) : prev;
+        return prev.length + unmatchedCustomSteps.length > 1 ? prev.filter((k) => k !== stepKey) : prev;
       }
-      if (prev.length >= VY_ROUTINE_MAX_PLAN_STEPS) return prev;
+      if (prev.length + unmatchedCustomSteps.length >= VY_ROUTINE_MAX_PLAN_STEPS) return prev;
       return [...prev, stepKey];
     });
   };
@@ -218,7 +235,7 @@ export function VyRoutineEditorDialog({
       setFormError(t('editor.errors.instructionRequired'));
       return;
     }
-    if (!scheduleValidation.ok) {
+    if (!scheduleValid || !scheduleValidation.ok) {
       setFormError(t('editor.errors.invalidSchedule'));
       return;
     }
@@ -239,15 +256,7 @@ export function VyRoutineEditorDialog({
         actionKind: existingMatch?.actionKind ?? preset.actionKind,
       };
     });
-    const unmatchedCustomSteps = existingSteps.filter(
-      (step) =>
-        !ROUTINE_STEP_PRESETS.some(
-          (preset) =>
-            preset.stepKey === step.stepKey ||
-            (preset.coworkerKey === step.coworkerKey && preset.domainRead === step.domainRead),
-        ),
-    );
-    const coworkerPlan: VyRoutinePlanStep[] = [...presetSteps, ...unmatchedCustomSteps].slice(
+    const coworkerPlan: VyRoutinePlanStep[] = [...unmatchedCustomSteps, ...presetSteps].slice(
       0,
       VY_ROUTINE_MAX_PLAN_STEPS,
     );
@@ -302,7 +311,7 @@ export function VyRoutineEditorDialog({
           <DialogDescription>{t('editor.description')}</DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} data-testid="vy-routine-editor-form" className="space-y-4">
           <div className="space-y-1.5">
             <Label htmlFor={`${idBase}-name`}>{t('editor.nameLabel')}</Label>
             <Input
@@ -486,7 +495,7 @@ export function VyRoutineEditorDialog({
             <p data-testid="vy-routine-editor-next-preview" className="text-xs text-muted-foreground tabular-nums">
               {t('editor.nextRunPreview', { time: nextRunPreview, timezone })}
             </p>
-          ) : !scheduleValidation.ok ? (
+          ) : !scheduleValid ? (
             <p role="alert" className="text-xs text-destructive">
               {t('editor.errors.invalidSchedule')}
             </p>
@@ -494,12 +503,12 @@ export function VyRoutineEditorDialog({
 
           <fieldset className="space-y-2">
             <legend className="text-sm font-medium text-foreground">
-              {t('editor.stepsLabel', { count: String(selectedStepKeys.length), max: String(VY_ROUTINE_MAX_PLAN_STEPS) })}
+              {t('editor.stepsLabel', { count: String(totalSelectedSteps), max: String(VY_ROUTINE_MAX_PLAN_STEPS) })}
             </legend>
             <div className="grid gap-2 sm:grid-cols-2">
               {ROUTINE_STEP_PRESETS.map((preset) => {
                 const checked = selectedStepKeys.includes(preset.stepKey);
-                const disabled = !checked && selectedStepKeys.length >= VY_ROUTINE_MAX_PLAN_STEPS;
+                const disabled = !checked && totalSelectedSteps >= VY_ROUTINE_MAX_PLAN_STEPS;
                 const coworkerLabel = resolveCoworkerDisplayName(preset.coworkerKey, coworkerNames);
                 const checkId = `${idBase}-step-${preset.stepKey}`;
                 return (
@@ -581,7 +590,7 @@ export function VyRoutineEditorDialog({
             </Button>
             <Button
               type="submit"
-              disabled={isSubmitting || !scheduleValidation.ok}
+              disabled={isSubmitting || !scheduleValid}
               data-testid="vy-routine-editor-submit"
               className={PHONE_TARGET}
             >

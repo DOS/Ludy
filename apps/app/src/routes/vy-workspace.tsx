@@ -461,7 +461,8 @@ export function VyWorkspacePage() {
   }, []);
 
   const handleInspectRoutineRun = useCallback(
-    (runId: string) => {
+    (runId: string, requestOrgId?: string) => {
+      if (requestOrgId && activeOrgIdRef.current !== requestOrgId) return;
       setSelectedActivity({
         subjectType: 'routine_run',
         subjectId: runId,
