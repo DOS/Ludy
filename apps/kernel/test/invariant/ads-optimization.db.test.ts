@@ -156,10 +156,11 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     tag: string,
     dailyBudget: string,
     objective: 'engagement' | 'traffic' = 'engagement',
+    forcedLaunchId?: string,
   ): Promise<{ launchId: string; campaignExtId: string }> {
     const draftId = randomUUID();
     const proposalId = randomUUID();
-    const launchId = randomUUID();
+    const launchId = forcedLaunchId ?? randomUUID();
     const campaignExtId = `camp_${tag}_${randomUUID().slice(0, 6)}`;
     const adSetExtId = `adset_${tag}_${randomUUID().slice(0, 6)}`;
     const today = todayIn(ZONE, new Date());
@@ -562,7 +563,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     );
     expect(afterPauseEval.proposals.find((p) => p.launchId === bleeder.launchId)).toBeUndefined();
 
-    // 6. Account with result_kind = NULL and only { clicks: '50' } never counts clicks as conversions or emits winner/bleeder proposals
+    // 6. Account with result_kind = NULL (or 'clicks') and only { clicks: '50' } never counts clicks as conversions
     await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId]);
     await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
     await seedSpendDay(o, {
@@ -582,7 +583,97 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     );
     expect(clicksOnlyEval.proposals).toHaveLength(0);
 
-    // 7. Reset guardrails back to defaults
+    // Explicit result_kind = 'clicks' must also refuse treating CPC as conversion CPA
+    await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'clicks' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
+    const explicitClicksEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(explicitClicksEval.proposals).toHaveLength(0);
+
+    // 7. Ended live launch (end_on < today) must not emit proposals even with conversion bleeders in window
+    await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'purchase' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
+      await c.query('UPDATE ludy_ads.ad_launch SET end_on = $3::date WHERE org_id = $1 AND id = $2', [
+        o.orgId,
+        winner.launchId,
+        addDays(today, -1),
+      ]);
+      await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
+      await c.query('COMMIT');
+    });
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign winner ended',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 20,
+      reach: 3500,
+      results: { purchase: '0' },
+    });
+    const endedEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(endedEval.proposals).toHaveLength(0);
+
+    // 8. Two fatigued launches with identical names and identical UUIDv7 timestamp prefixes must NOT collide on rotate_creative dedup
+    const v7A = await seedLiveLaunch(o, 'same', '250000', 'engagement', '01945000-0000-7000-8000-000000000001');
+    const v7B = await seedLiveLaunch(o, 'same', '250000', 'engagement', '01945000-0000-7000-8000-000000000002');
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    for (const camp of [v7A, v7B]) {
+      await seedSpendDay(o, {
+        externalObjectId: camp.campaignExtId,
+        objectName: 'Campaign same',
+        day: addDays(today, -10),
+        spend: '150000',
+        impressions: 4000,
+        clicks: 100,
+        reach: 2800,
+        results: { purchase: '3', revenue: '600000' },
+      });
+      await seedSpendDay(o, {
+        externalObjectId: camp.campaignExtId,
+        objectName: 'Campaign same',
+        day: addDays(today, -1),
+        spend: '150000',
+        impressions: 4000,
+        clicks: 40,
+        reach: 1000,
+        results: { purchase: '2', revenue: '450000' },
+      });
+    }
+    const v7Eval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const rotA = v7Eval.proposals.find((p) => p.launchId === v7A.launchId && p.actionKind === 'rotate_creative');
+    const rotB = v7Eval.proposals.find((p) => p.launchId === v7B.launchId && p.actionKind === 'rotate_creative');
+    expect(rotA).toBeDefined();
+    expect(rotB).toBeDefined();
+    const subA = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: rotA!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const subB = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: rotB!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(subA.status).toBe('pending');
+    expect(subB.status).toBe('pending');
+    expect(subB.approvalProposalId).not.toBe(subA.approvalProposalId);
+    expect(subB.draftId).not.toBe(subA.draftId);
+
+    // 9. Reset guardrails back to defaults
     const reset = await rt.execute<AdsOptimizationStateView>(
       'ads.optimization.guardrails_set',
       { adAccountId: o.accountId },

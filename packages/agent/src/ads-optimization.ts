@@ -105,6 +105,8 @@ export interface AdsOptimizationCampaignInput {
   isDeliveryActive?: boolean | undefined;
   /** True when a budget change is already queued or unclear on this live launch. */
   hasQueuedBudgetChange?: boolean | undefined;
+  /** Per-campaign conversion tracking flag (overrides account-level hasConversionTracking when set). */
+  hasConversionTracking?: boolean | undefined;
   windowDays: readonly AdsOptimizationDaySample[];
   baselineDays: readonly AdsOptimizationDaySample[];
   existingDraftCopy?: {
@@ -267,13 +269,15 @@ function parseBigIntNonNeg(raw: string | null | undefined): bigint {
   return BigInt(raw.trim());
 }
 
+const NON_VND_ROAS_MIN_SPEND = new D('20');
+
 function trimCopy(text: string, max: number): string {
   const clean = text.replace(/\u2014/g, '-').replace(/\s+/g, ' ').trim();
   if (clean.length <= max) return clean;
-  if (max <= 1) return clean.slice(0, max);
-  const sliced = clean.slice(0, max - 1);
+  if (max <= 3) return clean.slice(0, max);
+  const sliced = clean.slice(0, max - 3);
   const space = sliced.lastIndexOf(' ');
-  const head = space > Math.floor(max * 0.5) ? sliced.slice(0, space) : sliced;
+  const head = space > Math.floor((max - 3) * 0.5) ? sliced.slice(0, space) : sliced;
   return `${head.trimEnd()}...`;
 }
 
@@ -717,12 +721,13 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
 
     const isDeliveryActive = camp.isDeliveryActive !== false;
     const hasQueuedBudgetChange = camp.hasQueuedBudgetChange === true;
+    const campHasConversionTracking = camp.hasConversionTracking ?? hasConversionTracking;
 
     // Skip all optimization proposals and savings/reinvest math for campaigns whose live delivery
-    // objects are already paused, archived, or have a pause change queued.
+    // objects are already paused, archived, ended, or have a pause change queued.
     if (isDeliveryActive) {
       // Rule 1: Zero-result bleeder (requires VND currency + active conversion tracking)
-      if (isVndCurrency && hasConversionTracking && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
+      if (isVndCurrency && campHasConversionTracking && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
         isZeroResultBleeder = true;
         isBleeder = true;
         campaignStatus = 'bleeder';
@@ -736,7 +741,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           projectedDailyDec: dailyImpact,
           impactDirection: 'savings',
         });
-      } else if (isVndCurrency && hasConversionTracking && cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
+      } else if (isVndCurrency && campHasConversionTracking && cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
         // Rule 2: CPA guardrail breach (requires VND currency + active conversion tracking)
         isBleeder = true;
         campaignStatus = 'bleeder';
@@ -772,7 +777,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         roasDec !== null &&
         minRoas.gt(0) &&
         roasDec.lt(minRoas) &&
-        (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gt(0))
+        (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gte(NON_VND_ROAS_MIN_SPEND))
       ) {
         // Rule 3: ROAS below guardrail
         isBleeder = true;
@@ -839,7 +844,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       if (
         !isBleeder &&
         !hasQueuedBudgetChange &&
-        hasConversionTracking &&
+        campHasConversionTracking &&
         fatigueSeverity !== 'fatigued' &&
         results.gte(input.guardrails.minResultsForScale) &&
         currentBudgetDec

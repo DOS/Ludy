@@ -15,6 +15,7 @@
 //     * `pause_bleeder` -> tainted pending `ludy_kernel.proposal` (`ads.object.pause_approved`, R2 proposal)
 //     * `lower_budget` -> tainted pending `ludy_kernel.proposal` (`ads.budget.lower_approved`, R2 proposal)
 // - All monetary & metric aggregation uses `Decimal` (never JS floats).
+import { createHash } from 'node:crypto';
 import { Decimal } from 'decimal.js';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -54,26 +55,33 @@ const DRAFTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 const REVENUE_RESULT_KEYS = ['revenue', 'purchase_value', 'conversion_value', 'sales_value', 'order_value'] as const;
-// Strictly conversion result keys (never clicks, link_click, or engagements, so CPC is never
-// mistaken for CPA or used to trigger scale_winner / suppress zero-result stop-loss).
+// Strictly conversion result keys emitted by Ludy's real platform adapters (Meta, Google, TikTok,
+// LinkedIn, X) plus legacy/sandbox keys; excludes `clicks`, `link_click`, and `engagements` so CPC
+// is never mistaken for CPA or used to trigger scale_winner / suppress zero-result stop-loss.
 const CONVERSION_RESULT_KEYS = [
   'purchase',
   'purchases',
   'omni_purchase',
+  'complete_payment',
+  'conversion_purchases',
   'lead',
   'leads',
   'onsite_conversion.lead_grouped',
-  'onsite_conversion.messaging_conversation_started_7d',
+  'message',
   'messaging_conversation_started_7d',
-  'complete_registration',
+  'onsite_conversion.messaging_conversation_started_7d',
+  'conversion',
   'conversions',
+  'complete_registration',
 ] as const;
+const CONVERSION_RESULT_KEY_SET = new Set<string>(CONVERSION_RESULT_KEYS);
 
 const SNAPSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+// Hash full target ID (UUIDv7-safe: never relies on leading timestamp hex chars that collide within 65.5s).
 function refreshDraftTagFor(targetKey: string): string {
-  const clean = targetKey.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 8) || 'camp';
-  return `[L:${clean}]`;
+  const digest = createHash('sha256').update(targetKey.toLowerCase()).digest('hex').slice(0, 12);
+  return `[L:${digest}]`;
 }
 
 function buildRefreshDraftName(campaignName: string, targetKey: string): string {
@@ -103,6 +111,7 @@ export interface AdsOptimizationCampaignSource {
   canRotateCreative: boolean;
   isDeliveryActive: boolean;
   hasQueuedBudgetChange: boolean;
+  hasConversionTracking: boolean;
   windowDays: AdsOptimizationDayRecord[];
   baselineDays: AdsOptimizationDayRecord[];
   existingDraftCopy: {
@@ -167,20 +176,48 @@ export function resolveEffectiveGuardrails(overrides: AdsOptimizationGuardrailsO
   return checked.success ? checked.data : { ...DEFAULT_ADS_OPTIMIZATION_GUARDRAILS };
 }
 
-function resolveAccountResultKind(
+function parseNonNegResultValue(value: unknown): Decimal | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
+  const text = String(value).trim();
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  try {
+    const d = new Decimal(text);
+    return d.isFinite() && d.gte(0) ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+// Resolves a single conversion key for one campaign across its window/baseline rows:
+// - If the account explicitly configured `result_kind`, accept it ONLY when it is a conversion key
+//   (rejecting `clicks` / `engagements` so CPC never masquerades as CPA).
+// - If `result_kind` is unset, resolve per campaign: succeed only when exactly one real conversion
+//   key is present for that campaign (prevents mixed-objective Meta accounts from zeroing out
+//   messaging campaigns because another campaign logged leads).
+function resolveCampaignResultKind(
   preferredResultKind: string | null,
-  rows: ReadonlyArray<{ results: unknown }>,
+  campaignRows: ReadonlyArray<{ results: unknown }>,
 ): string | null {
-  if (preferredResultKind) return preferredResultKind;
-  // Pick a single consistent conversion key across the whole account window; never fall back to
-  // clicks/engagements or switch conversion metrics from day to day.
-  for (const key of CONVERSION_RESULT_KEYS) {
-    for (const row of rows) {
-      if (row.results && typeof row.results === 'object' && Object.hasOwn(row.results as Record<string, unknown>, key)) {
-        return key;
-      }
+  if (preferredResultKind) {
+    const normalized = preferredResultKind.trim().toLowerCase();
+    return CONVERSION_RESULT_KEY_SET.has(normalized) ? preferredResultKind : null;
+  }
+  const positiveKeys = new Set<string>();
+  const presentKeys = new Set<string>();
+  for (const row of campaignRows) {
+    if (!row.results || typeof row.results !== 'object' || Array.isArray(row.results)) continue;
+    const obj = row.results as Record<string, unknown>;
+    for (const key of CONVERSION_RESULT_KEYS) {
+      if (!Object.hasOwn(obj, key)) continue;
+      const parsed = parseNonNegResultValue(obj[key]);
+      if (parsed === null) continue;
+      presentKeys.add(key);
+      if (parsed.gt(0)) positiveKeys.add(key);
     }
   }
+  if (positiveKeys.size === 1) return [...positiveKeys][0] ?? null;
+  if (positiveKeys.size > 1) return null;
+  if (presentKeys.size === 1) return [...presentKeys][0] ?? null;
   return null;
 }
 
@@ -192,28 +229,17 @@ function extractResultCountAndRevenue(
     return { results: '0', revenue: null };
   }
   const obj = rawResults as Record<string, unknown>;
-  const parseNonNeg = (value: unknown): Decimal | null => {
-    if (typeof value !== 'string' && typeof value !== 'number') return null;
-    const text = String(value).trim();
-    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
-    try {
-      const d = new Decimal(text);
-      return d.isFinite() && d.gte(0) ? d : null;
-    } catch {
-      return null;
-    }
-  };
 
   let count = new Decimal(0);
   if (resolvedResultKind && Object.hasOwn(obj, resolvedResultKind)) {
-    const picked = parseNonNeg(obj[resolvedResultKind]);
+    const picked = parseNonNegResultValue(obj[resolvedResultKind]);
     if (picked) count = picked;
   }
 
   let revenue: Decimal | null = null;
   for (const key of REVENUE_RESULT_KEYS) {
     if (Object.hasOwn(obj, key)) {
-      const picked = parseNonNeg(obj[key]);
+      const picked = parseNonNegResultValue(obj[key]);
       if (picked !== null) {
         revenue = picked;
         break;
@@ -461,13 +487,29 @@ export const adsOptimizationSource = defineQuery({
     const orgDailyCaps = matchingCaps.filter((c) => c.period === 'daily').map((c) => c.amount);
     const orgMonthlyCaps = matchingCaps.filter((c) => c.period === 'monthly').map((c) => c.amount);
 
-    // Load live launches + objects + manage changes + original drafts for this account.
-    const liveLaunches = await launchSelect(ctx)
-      .where('ad_account_id', '=', account.id)
-      .where('state', '=', 'live')
-      .orderBy('id', 'asc')
-      .limit(200)
-      .execute();
+    // Load live launches + inactive (stopped/failed/needs_attention) campaign object IDs so ended or
+    // stopped Ludy launches never masquerade as active external campaigns while their past spend sits in window.
+    const [liveLaunches, inactiveCampaignObjs] = await Promise.all([
+      launchSelect(ctx)
+        .where('ad_account_id', '=', account.id)
+        .where('state', '=', 'live')
+        .orderBy('id', 'asc')
+        .limit(200)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_ads.ad_object as o')
+        .innerJoin('ludy_ads.ad_launch as l', (j) =>
+          j.onRef('l.org_id', '=', 'o.org_id').onRef('l.id', '=', 'o.launch_id'),
+        )
+        .select(['o.external_id'])
+        .where('o.org_id', '=', ctx.orgId)
+        .where('o.ad_account_id', '=', account.id)
+        .where('o.slot', '=', 'campaign')
+        .where('l.state', '!=', 'live')
+        .limit(500)
+        .execute(),
+    ]);
+    const inactiveLaunchExternalIds = new Set(inactiveCampaignObjs.map((r) => r.external_id));
 
     const launchIds = liveLaunches.map((l) => l.id);
     const draftIds = liveLaunches.map((l) => l.draft_id).filter((id): id is string => Boolean(id));
@@ -588,6 +630,7 @@ export const adsOptimizationSource = defineQuery({
         adSetState?.status === 'paused' ||
         adSetState?.status === 'archived';
       const hasQueuedPause = campaignState.pending === 'pause' || adSetState?.pending === 'pause';
+      const isFlightEnded = held.endOn < today;
       const hasQueuedBudgetChange =
         changes.some((c) => c.state === 'queued' && c.kind.startsWith('budget_')) ||
         unclearOpen(changes, 'budget_lower') ||
@@ -614,13 +657,13 @@ export const adsOptimizationSource = defineQuery({
         currentDailyBudget: held.dailyBudget,
         hasManageableObject: Boolean(adSetObj || campaignObj),
         canRotateCreative,
-        isDeliveryActive: !isPausedOrArchived && !hasQueuedPause,
+        isDeliveryActive: !isPausedOrArchived && !hasQueuedPause && !isFlightEnded,
         hasQueuedBudgetChange,
         existingDraftCopy,
       });
     }
 
-    // Index pending proposals by launchId + actionKind (plus pending rotate_creative launches by [L:<id>] tag).
+    // Index pending proposals by launchId + actionKind (plus pending rotate_creative launches by [L:<12hex>] tag).
     const pendingByLaunchAction = new Map<
       string,
       { id: string; actionKind: AdsOptimizationActionKind; status: ProposalStatusValue; draftId: string | null }
@@ -634,7 +677,7 @@ export const adsOptimizationSource = defineQuery({
       if (prop.command === 'ads.campaign.launch') {
         const draftId = typeof payload.draftId === 'string' ? payload.draftId.toLowerCase() : null;
         const draftName = draftId ? openRefreshDraftNameById.get(draftId) : undefined;
-        const tagMatch = draftName?.match(/\[L:[a-zA-Z0-9_-]{1,8}\]$/);
+        const tagMatch = draftName?.match(/\[L:[0-9a-f]{12}\]$/);
         if (draftId && tagMatch) {
           pendingRefreshByTag.set(tagMatch[0], {
             id: prop.id,
@@ -687,44 +730,49 @@ export const adsOptimizationSource = defineQuery({
       }
     }
 
-    // Resolve one consistent conversion key for the whole account window (never clicks/engagements).
-    const resolvedResultKind = resolveAccountResultKind(account.resultKind, spendRows);
-    const hasConversionTracking = resolvedResultKind !== null;
-
-    // Group spend rows (ordered day desc so newest days are never dropped) by external_object_id.
-    const byExternal = new Map<
-      string,
-      { name: string; windowDays: AdsOptimizationDayRecord[]; baselineDays: AdsOptimizationDayRecord[] }
-    >();
+    // Group raw spend rows by external_object_id first (ordered day desc so newest days are never dropped)
+    // so conversion result kinds resolve consistently per campaign when account.resultKind is unset.
+    const rawByExternal = new Map<string, { name: string; rows: typeof spendRows }>();
     for (const row of spendRows) {
-      const { results, revenue } = extractResultCountAndRevenue(row.results, resolvedResultKind);
-      const dayRecord: AdsOptimizationDayRecord = {
-        day: row.day,
-        spend: row.spend,
-        results,
-        revenue,
-        impressions: row.impressions,
-        clicks: row.clicks,
-        reach: row.reach,
-      };
-      let bucket = byExternal.get(row.external_object_id);
+      let bucket = rawByExternal.get(row.external_object_id);
       if (!bucket) {
-        bucket = { name: row.object_name || row.external_object_id, windowDays: [], baselineDays: [] };
-        byExternal.set(row.external_object_id, bucket);
+        bucket = { name: row.object_name || row.external_object_id, rows: [] };
+        rawByExternal.set(row.external_object_id, bucket);
       }
-      if (row.day >= windowFrom && row.day <= windowTo) {
-        bucket.windowDays.push(dayRecord);
-      } else if (row.day >= baselineFrom && row.day <= baselineTo) {
-        bucket.baselineDays.push(dayRecord);
-      }
+      bucket.rows.push(row);
     }
 
+    let anyCampaignHasConversionTracking = false;
     const campaigns: AdsOptimizationCampaignSource[] = [];
-    for (const [externalId, bucket] of byExternal.entries()) {
-      if (bucket.windowDays.length === 0) continue;
+    for (const [externalId, rawBucket] of rawByExternal.entries()) {
+      const resolvedKind = resolveCampaignResultKind(account.resultKind, rawBucket.rows);
+      const campaignHasConversionTracking = resolvedKind !== null;
+      if (campaignHasConversionTracking) anyCampaignHasConversionTracking = true;
+
+      const windowDayRows: AdsOptimizationDayRecord[] = [];
+      const baselineDayRows: AdsOptimizationDayRecord[] = [];
+      for (const row of rawBucket.rows) {
+        const { results, revenue } = extractResultCountAndRevenue(row.results, resolvedKind);
+        const dayRecord: AdsOptimizationDayRecord = {
+          day: row.day,
+          spend: row.spend,
+          results,
+          revenue,
+          impressions: row.impressions,
+          clicks: row.clicks,
+          reach: row.reach,
+        };
+        if (row.day >= windowFrom && row.day <= windowTo) {
+          windowDayRows.push(dayRecord);
+        } else if (row.day >= baselineFrom && row.day <= baselineTo) {
+          baselineDayRows.push(dayRecord);
+        }
+      }
+      if (windowDayRows.length === 0) continue;
+
       const live = launchByExternalId.get(externalId);
       const targetKey = live?.launchId ?? externalId;
-      const campaignName = plainLine(live?.campaignName || bucket.name || externalId, 200);
+      const campaignName = plainLine(live?.campaignName || rawBucket.name || externalId, 200);
       const refreshTag = refreshDraftTagFor(targetKey);
       const pendingList: AdsOptimizationCampaignSource['pendingProposals'] = [];
       for (const actionKind of ['pause_bleeder', 'lower_budget', 'scale_winner', 'rotate_creative'] as const) {
@@ -735,6 +783,7 @@ export const adsOptimizationSource = defineQuery({
         if (found) pendingList.push(found);
       }
 
+      const isDeliveryActive = live ? live.isDeliveryActive : !inactiveLaunchExternalIds.has(externalId);
       campaigns.push({
         launchId: live?.launchId ?? null,
         externalObjectId: externalId,
@@ -742,10 +791,11 @@ export const adsOptimizationSource = defineQuery({
         currentDailyBudget: live?.currentDailyBudget ?? null,
         hasManageableObject: live?.hasManageableObject ?? false,
         canRotateCreative: live?.canRotateCreative ?? false,
-        isDeliveryActive: live?.isDeliveryActive ?? true,
+        isDeliveryActive,
         hasQueuedBudgetChange: live?.hasQueuedBudgetChange ?? false,
-        windowDays: bucket.windowDays,
-        baselineDays: bucket.baselineDays,
+        hasConversionTracking: campaignHasConversionTracking,
+        windowDays: windowDayRows,
+        baselineDays: baselineDayRows,
         existingDraftCopy: live?.existingDraftCopy ?? null,
         pendingProposals: pendingList,
       });
@@ -768,7 +818,7 @@ export const adsOptimizationSource = defineQuery({
       orgDailyCaps,
       orgMonthlyCaps,
       aiPaused,
-      hasConversionTracking,
+      hasConversionTracking: anyCampaignHasConversionTracking,
       existingSnapshot: null,
       guardrails: guardrailsState.effective,
       guardrailsUpdatedAt: guardrailsState.updatedAt,

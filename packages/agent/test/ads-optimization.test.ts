@@ -486,6 +486,34 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     expect(pausedRes.proposals).toHaveLength(0);
     expect(pausedRes.summary.bleederCount).toBe(0);
     expect(pausedRes.summary.projectedDailySavings).toBe('0');
+
+    // TikTok creative refresh copy must never exceed hard 100-char limit even with a very long campaign name.
+    const tiktokFatigue = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        provider: 'tiktok_ads',
+        campaigns: [
+          {
+            launchId: LAUNCH_FATIGUED,
+            externalObjectId: 'tt_long_name',
+            campaignName: 'Chien dich quang cao ca phe rang xay dac san Da Lat giao nhanh trong ngay cho van phong quan 1 TP HCM sieu dai',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '150000', results: '2', revenue: '450000', impressions: '4000', clicks: '40', reach: '1000' },
+            ],
+            baselineDays: [
+              { day: '2026-12-10', spend: '150000', results: '4', revenue: '600000', impressions: '4000', clicks: '100', reach: '2500' },
+            ],
+          },
+        ],
+      }),
+    );
+    const ttVariants = tiktokFatigue.proposals[0]?.creativeRefreshVariants ?? [];
+    expect(ttVariants.length).toBeGreaterThan(0);
+    for (const v of ttVariants) {
+      expect(v.headline.length).toBeLessThanOrEqual(40);
+      expect(v.primaryText.length).toBeLessThanOrEqual(100);
+    }
   });
 });
 

@@ -266,6 +266,7 @@ export function AdsOptimizationPanel({
     onSuccess: async () => {
       resetGuardrailsKeyRef.current = null;
       setGuardrailsError(null);
+      setGuardrailsForm(defaultGuardrailsForm());
       await invalidate();
       toast.success(t('optimization.guardrails.resetDone'));
     },
