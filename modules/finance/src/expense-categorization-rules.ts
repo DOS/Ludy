@@ -3,10 +3,13 @@
 // - All writes go through Runtime.execute() (one write path).
 // - Candidate rules detected from repeated human corrections ALWAYS land in status='pending_approval' (never auto-activated).
 // - Conflicting targets across runs are never merged onto an existing pending_approval rule.
+// - Concurrent detect_candidates inserts use ON CONFLICT against the partial unique index literal expression
+//   and re-read the winning row to reconcile evidence or report conflict cleanly.
 // - Approving/enabling re-validates expense_account_code against the entity's active accounting regime (TT133, TT99, US GAAP,
 //   UK GAAP, IFRS for SMEs), requires a human user actor (owner/admin), and locks the row to prevent races.
 // - set_enabled strictly toggles disabled <-> active on already-approved rules and never bypasses approve.
-// - Preview/apply filters out deactivated sub-accounts, resolves merged parties, orders by specificity first,
+// - Preview/apply filters by the request's candidate vendors/payees/keywords BEFORE LIMIT 500, filters out deactivated
+//   sub-accounts, resolves merged duplicate_of parties on BOTH rules and draft lines, orders by specificity first,
 //   pre-fills unposted draft lines using active approved rules only, and never posts to the ledger.
 // - Coworker identity rule (DESIGN.md 1.1): Vy (gm) remains the sole conversational interface; zero Ly chat endpoints.
 import { sql } from 'kysely';
@@ -47,8 +50,11 @@ import {
   normalizeExpenseKeyword,
   normalizePayeeName,
   targetFingerprint,
+  type DetectedCandidateRule,
   type MatchableExpenseRule,
+  type SkippedCandidateGroup,
 } from './domain/expense-categorization-rules.ts';
+import { foldVietnamese } from './domain/portal-status.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -84,6 +90,18 @@ interface RuleRow {
   disabled_at: Date | null;
   created_at: Date;
   updated_at: Date;
+}
+
+interface ExistingMatcherRow {
+  id: string;
+  status: string;
+  expense_account_code: string;
+  vat_rate_code: ExpenseCatVatRate | null;
+  cost_object_kind: CostObjectKind | null;
+  cost_object_code: string | null;
+  cost_object_id: string | null;
+  evidence_count: number;
+  source_refs: string[];
 }
 
 function toCostObject(row: Pick<RuleRow, 'cost_object_kind' | 'cost_object_code' | 'cost_object_id'>): CostObjectTag | null {
@@ -179,13 +197,124 @@ async function assertValidExpenseRuleAccount(
   return regime;
 }
 
-/** Loads active approved rules filtered to accounts still active in the entity's chart, ordered by specificity then priority. */
-async function loadActiveRules(
+async function findExistingRuleForMatcher(
+  ctx: CommandContext,
+  legalEntityId: string,
+  regime: AccountingRegime,
+  candidate: DetectedCandidateRule,
+): Promise<ExistingMatcherRow | undefined> {
+  const vendorKey = candidate.vendorPartyId ?? UUID_ZERO;
+  const payeeKey = candidate.normalizedPayee ?? '';
+  const kwKey = candidate.keyword ?? '';
+  const existing = await sql<ExistingMatcherRow>`
+    SELECT id, status, expense_account_code, vat_rate_code, cost_object_kind, cost_object_code, cost_object_id, evidence_count, source_refs
+    FROM ludy_finance.expense_categorization_rule
+    WHERE org_id = ${ctx.orgId}
+      AND legal_entity_id = ${legalEntityId}
+      AND regime = ${regime}
+      AND COALESCE(vendor_party_id, '00000000-0000-0000-0000-000000000000'::uuid) = ${vendorKey}::uuid
+      AND COALESCE(normalized_payee, '') = ${payeeKey}
+      AND COALESCE(keyword, '') = ${kwKey}
+      AND status IN ('pending_approval', 'active', 'disabled')
+    LIMIT 1
+    FOR UPDATE`.execute(ctx.trx);
+  return existing.rows[0];
+}
+
+async function reconcileExistingRule(
+  ctx: CommandContext,
+  found: ExistingMatcherRow,
+  candidate: DetectedCandidateRule,
+  updatedPending: Array<{ id: string; evidenceCount: number }>,
+  skippedExisting: Array<{ id: string; status: string }>,
+  skipped: SkippedCandidateGroup[],
+): Promise<void> {
+  if (found.status !== 'pending_approval') {
+    // Never auto-modify or reactivate an already-approved or disabled rule.
+    skippedExisting.push({ id: found.id, status: found.status });
+    return;
+  }
+  const existingFp = targetFingerprint({
+    expenseAccountCode: found.expense_account_code,
+    vatRateCode: found.vat_rate_code,
+    costObject: toCostObject({
+      cost_object_kind: found.cost_object_kind,
+      cost_object_code: found.cost_object_code,
+      cost_object_id: found.cost_object_id,
+    }),
+  });
+  const candidateFp = targetFingerprint({
+    expenseAccountCode: candidate.expenseAccountCode,
+    vatRateCode: candidate.vatRateCode,
+    costObject: candidate.costObject,
+  });
+  if (existingFp !== candidateFp) {
+    skipped.push({
+      vendorPartyId: candidate.vendorPartyId,
+      normalizedPayee: candidate.normalizedPayee,
+      keyword: candidate.keyword,
+      count: candidate.evidenceCount,
+      reason: 'conflicting_override',
+    });
+    return;
+  }
+  const mergedRefs = [...new Set([...(Array.isArray(found.source_refs) ? found.source_refs : []), ...candidate.sourceRefs])].slice(
+    0,
+    EXPENSE_CAT_SOURCE_REFS_MAX,
+  );
+  const nextEvidence = Math.max(found.evidence_count, candidate.evidenceCount, mergedRefs.length);
+  await ctx.trx
+    .updateTable('ludy_finance.expense_categorization_rule')
+    .set({
+      evidence_count: nextEvidence,
+      source_refs: JSON.stringify(mergedRefs),
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', found.id)
+    .where('status', '=', 'pending_approval')
+    .execute();
+  updatedPending.push({ id: found.id, evidenceCount: nextEvidence });
+}
+
+/**
+ * Loads active approved rules matching the candidate draft lines BEFORE applying LIMIT 500:
+ * - Resolves merged duplicate_of vendor parties on both rules and draft lines.
+ * - Filters strictly to accounts still active in the entity's chart.
+ * - Orders by specificity tier first, then priority ASC, evidence_count DESC, approved_at ASC, id ASC.
+ */
+async function loadActiveRulesForLines(
   ctx: QueryContext,
   legalEntityId: string,
   books: BooksOn,
   regime: AccountingRegime,
+  canonicalLines: Parameters<typeof applyExpenseRulesToDraftLines>[2],
 ): Promise<MatchableExpenseRule[]> {
+  if (canonicalLines.length === 0) return [];
+
+  const vendorIds = [
+    ...new Set(
+      canonicalLines
+        .map((l) => l.vendorPartyId?.trim().toLowerCase())
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
+  const payees = [
+    ...new Set(
+      canonicalLines
+        .map((l) => normalizePayeeName(l.payee))
+        .filter((p): p is string => p !== null),
+    ),
+  ];
+  const haystacksSet = new Set<string>();
+  for (const l of canonicalLines) {
+    const folded = foldVietnamese(l.description).replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (folded) haystacksSet.add(` ${folded} `);
+    const normKw = normalizeExpenseKeyword(l.description);
+    if (normKw) haystacksSet.add(` ${normKw} `);
+  }
+  const haystacks = [...haystacksSet];
+
   const chartFilter = !isTt133Books(books)
     ? sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_finance.chart_account ac
@@ -203,9 +332,24 @@ async function loadActiveRules(
         )
       )`;
 
+  const vendorClause =
+    vendorIds.length > 0
+      ? sql<boolean>`(r.vendor_party_id IS NULL OR COALESCE(vp.duplicate_of, r.vendor_party_id) = ANY(${vendorIds}::uuid[]))`
+      : sql<boolean>`r.vendor_party_id IS NULL`;
+
+  const payeeClause =
+    payees.length > 0
+      ? sql<boolean>`(r.normalized_payee IS NULL OR r.normalized_payee = ANY(${payees}::text[]))`
+      : sql<boolean>`r.normalized_payee IS NULL`;
+
+  const keywordClause =
+    haystacks.length > 0
+      ? sql<boolean>`(r.keyword IS NULL OR EXISTS (SELECT 1 FROM pg_catalog.unnest(${haystacks}::text[]) AS h(txt) WHERE pg_catalog.strpos(h.txt, ' ' || r.keyword || ' ') > 0))`
+      : sql<boolean>`r.keyword IS NULL`;
+
   const { rows } = await sql<{
     id: string;
-    vendor_party_id: string | null;
+    canonical_vendor_party_id: string | null;
     normalized_payee: string | null;
     keyword: string | null;
     regime: AccountingRegime;
@@ -219,15 +363,22 @@ async function loadActiveRules(
     evidence_count: number;
     approved_at: Date | null;
   }>`
-    SELECT r.id, r.vendor_party_id, r.normalized_payee, r.keyword, r.regime,
+    SELECT r.id,
+           CASE WHEN r.vendor_party_id IS NULL THEN NULL ELSE COALESCE(vp.duplicate_of, r.vendor_party_id) END AS canonical_vendor_party_id,
+           r.normalized_payee, r.keyword, r.regime,
            r.expense_account_code, r.vat_rate_code, r.cost_object_kind, r.cost_object_code, r.cost_object_id,
            r.status, r.priority, r.evidence_count, r.approved_at
     FROM ludy_finance.expense_categorization_rule r
+    LEFT JOIN ludy_kernel.party vp
+      ON vp.org_id = r.org_id AND vp.id = r.vendor_party_id
     WHERE r.org_id = ${ctx.orgId}
       AND r.legal_entity_id = ${legalEntityId}
       AND r.regime = ${regime}
       AND r.status = 'active'
       AND ${chartFilter}
+      AND ${vendorClause}
+      AND ${payeeClause}
+      AND ${keywordClause}
     ORDER BY
       CASE
         WHEN r.vendor_party_id IS NOT NULL AND r.keyword IS NOT NULL THEN 40
@@ -244,7 +395,7 @@ async function loadActiveRules(
 
   return rows.map((r) => ({
     id: r.id,
-    vendorPartyId: r.vendor_party_id,
+    vendorPartyId: r.canonical_vendor_party_id,
     normalizedPayee: r.normalized_payee,
     keyword: r.keyword,
     regime: r.regime,
@@ -281,7 +432,7 @@ export async function applyActiveExpenseRulesToProposalLines(
     const raw = l.vendorPartyId?.trim().toLowerCase();
     return raw && partyMap.has(raw) ? { ...l, vendorPartyId: partyMap.get(raw) ?? raw } : l;
   });
-  const rules = await loadActiveRules(ctx, legalEntityId, books, regime);
+  const rules = await loadActiveRulesForLines(ctx, legalEntityId, books, regime, canonicalLines);
   return {
     regime,
     lines: applyExpenseRulesToDraftLines(rules, regime, canonicalLines, opts),
@@ -384,85 +535,14 @@ export const detectExpenseCatRuleCandidates = defineCommand({
         continue;
       }
 
-      const vendorKey = candidate.vendorPartyId ?? UUID_ZERO;
-      const payeeKey = candidate.normalizedPayee ?? '';
-      const kwKey = candidate.keyword ?? '';
-
-      const existing = await sql<{
-        id: string;
-        status: string;
-        expense_account_code: string;
-        vat_rate_code: ExpenseCatVatRate | null;
-        cost_object_kind: CostObjectKind | null;
-        cost_object_code: string | null;
-        cost_object_id: string | null;
-        evidence_count: number;
-        source_refs: string[];
-      }>`
-        SELECT id, status, expense_account_code, vat_rate_code, cost_object_kind, cost_object_code, cost_object_id, evidence_count, source_refs
-        FROM ludy_finance.expense_categorization_rule
-        WHERE org_id = ${ctx.orgId}
-          AND legal_entity_id = ${legalEntityId}
-          AND regime = ${regime}
-          AND COALESCE(vendor_party_id, ${UUID_ZERO}::uuid) = ${vendorKey}::uuid
-          AND COALESCE(normalized_payee, '') = ${payeeKey}
-          AND COALESCE(keyword, '') = ${kwKey}
-          AND status IN ('pending_approval', 'active', 'disabled')
-        LIMIT 1
-        FOR UPDATE`.execute(ctx.trx);
-
-      const found = existing.rows[0];
+      const found = await findExistingRuleForMatcher(ctx, legalEntityId, regime, candidate);
       if (found) {
-        if (found.status === 'pending_approval') {
-          const existingFp = targetFingerprint({
-            expenseAccountCode: found.expense_account_code,
-            vatRateCode: found.vat_rate_code,
-            costObject: toCostObject({
-              cost_object_kind: found.cost_object_kind,
-              cost_object_code: found.cost_object_code,
-              cost_object_id: found.cost_object_id,
-            }),
-          });
-          const candidateFp = targetFingerprint({
-            expenseAccountCode: candidate.expenseAccountCode,
-            vatRateCode: candidate.vatRateCode,
-            costObject: candidate.costObject,
-          });
-          if (existingFp !== candidateFp) {
-            skipped.push({
-              vendorPartyId: candidate.vendorPartyId,
-              normalizedPayee: candidate.normalizedPayee,
-              keyword: candidate.keyword,
-              count: candidate.evidenceCount,
-              reason: 'conflicting_override',
-            });
-            continue;
-          }
-          const mergedRefs = [...new Set([...(Array.isArray(found.source_refs) ? found.source_refs : []), ...candidate.sourceRefs])].slice(
-            0,
-            EXPENSE_CAT_SOURCE_REFS_MAX,
-          );
-          const nextEvidence = Math.max(found.evidence_count, candidate.evidenceCount, mergedRefs.length);
-          await ctx.trx
-            .updateTable('ludy_finance.expense_categorization_rule')
-            .set({
-              evidence_count: nextEvidence,
-              source_refs: JSON.stringify(mergedRefs),
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', found.id)
-            .where('status', '=', 'pending_approval')
-            .execute();
-          updatedPending.push({ id: found.id, evidenceCount: nextEvidence });
-        } else {
-          // Never auto-modify or reactivate an already-approved or disabled rule.
-          skippedExisting.push({ id: found.id, status: found.status });
-        }
+        await reconcileExistingRule(ctx, found, candidate, updatedPending, skippedExisting, skipped);
         continue;
       }
 
       const costObject = normalizeCostObjectTag(candidate.costObject);
+      // Use literal constant matching expense_categorization_rule_match_uq index expression so PG arbiter inference succeeds (never bind $n).
       const insertRes = await sql<{ id: string }>`
         INSERT INTO ludy_finance.expense_categorization_rule (
           org_id, legal_entity_id, vendor_party_id, normalized_payee, keyword, match_label,
@@ -482,7 +562,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
           org_id,
           legal_entity_id,
           regime,
-          COALESCE(vendor_party_id, ${UUID_ZERO}::uuid),
+          COALESCE(vendor_party_id, '00000000-0000-0000-0000-000000000000'::uuid),
           COALESCE(normalized_payee, ''),
           COALESCE(keyword, '')
         )
@@ -491,13 +571,11 @@ export const detectExpenseCatRuleCandidates = defineCommand({
         RETURNING id`.execute(ctx.trx);
       const inserted = insertRes.rows[0];
       if (!inserted) {
-        skipped.push({
-          vendorPartyId: candidate.vendorPartyId,
-          normalizedPayee: candidate.normalizedPayee,
-          keyword: candidate.keyword,
-          count: candidate.evidenceCount,
-          reason: 'conflicting_override',
-        });
+        // Concurrent insert won the race: re-read the winning row and reconcile target/evidence cleanly.
+        const winner = await findExistingRuleForMatcher(ctx, legalEntityId, regime, candidate);
+        if (winner) {
+          await reconcileExistingRule(ctx, winner, candidate, updatedPending, skippedExisting, skipped);
+        }
         continue;
       }
 
