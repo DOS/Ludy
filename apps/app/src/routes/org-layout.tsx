@@ -49,9 +49,10 @@ import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
-import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
+import { isPaletteShortcut, MAX_PALETTE_CONVERSATIONS, searchTerm } from '../lib/palette.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import {
+  buildConversationPaletteEntries,
   buildEmployeePaletteEntries,
   buildMessengerChannelPaletteEntries,
   buildMessengerMessagePaletteEntries,
@@ -77,7 +78,6 @@ import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
 import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
-import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
@@ -272,8 +272,7 @@ export function OrgLayout() {
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const isVyWorkspaceRef = useRef(isVyWorkspace);
   isVyWorkspaceRef.current = isVyWorkspace;
-  const inboxSplitUp = useMediaQuery(INBOX_SPLIT_UP);
-  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname, inboxSplitUp);
+  const hasSecondary = hasSecondaryNav(screenApp, apps, pathname);
   const sidebarCollapsed = !hasSecondary || userCollapsed;
   const sidebarPresence = useAnimatedPresence(!sidebarCollapsed, desktopSidebarRef);
   useEffect(() => {
@@ -600,7 +599,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn || projectsOn || messengerOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn || messengerOn || socialOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -628,6 +627,12 @@ export function OrgLayout() {
     enabled: messengerOn && Boolean(org) && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Tenant + channel-policy scoped customer conversation search across CRM Inbox (#13449).
+  const conversationsFound = useQuery({
+    ...orpc.conversations.list.queryOptions({ input: { q: term ?? '', limit: MAX_PALETTE_CONVERSATIONS } }),
+    enabled: socialOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   // Salary-safe HR directory quick search (#9515): strictly managers (owner/admin), never members/viewers, and never hr.payroll.employees.list.
   const employeesFound = useQuery({
     ...orpc.hr.team.directory.queryOptions({ input: { search: term ?? '' } }),
@@ -640,14 +645,16 @@ export function OrgLayout() {
       : (financeOn && found.isError) ||
           (notesOn && notesFound.isError) ||
           (projectsOn && commsFound.isError) ||
-          (messengerOn && messengerMessagesFound.isError) ||
+          (messengerOn && Boolean(org) && messengerMessagesFound.isError) ||
+          (socialOn && Boolean(org) && conversationsFound.isError) ||
           (hrEmployeeSearchOn && employeesFound.isError)
         ? 'failed'
         : term !== typed ||
             (financeOn && (!entity.ready || found.isFetching)) ||
             (notesOn && notesFound.isFetching) ||
             (projectsOn && commsFound.isFetching) ||
-            (messengerOn && messengerMessagesFound.isFetching) ||
+            (messengerOn && Boolean(org) && messengerMessagesFound.isFetching) ||
+            (socialOn && Boolean(org) && conversationsFound.isFetching) ||
             (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching))
           ? 'searching'
           : 'idle';
@@ -935,6 +942,30 @@ export function OrgLayout() {
             },
           })
         : [];
+    const conversationEntries =
+      settled && socialOn && Boolean(org) && conversationsFound.data
+        ? buildConversationPaletteEntries({
+            conversations: conversationsFound.data.conversations,
+            strings: {
+              statusNew: tp('conversationStatusNew'),
+              statusPending: tp('conversationStatusPending'),
+              statusResolved: tp('conversationStatusResolved'),
+              unknownCustomer: (tail) => tp('conversationUnknownCustomer', { tail }),
+            },
+            formatDate: (iso) => f.date(iso),
+            onSelect: (conv) => {
+              // Never persist customer names or message snippets to localStorage recents (#13449).
+              void navigate({
+                to: '/$slug/social/inbox',
+                params: { slug },
+                search: {
+                  c: conv.id,
+                  ...(conv.status !== 'new' ? { status: conv.status } : {}),
+                },
+              });
+            },
+          })
+        : [];
     const employeeEntries =
       settled && hrEmployeeSearchOn && employeesFound.data
         ? buildEmployeePaletteEntries(employeesFound.data.items, (emp) => {
@@ -957,6 +988,7 @@ export function OrgLayout() {
         ...commsEntries,
         ...messengerChannelEntries,
         ...messengerMessageEntries,
+        ...conversationEntries,
         ...employeeEntries,
       ];
     }
@@ -1027,9 +1059,10 @@ export function OrgLayout() {
       ...commsEntries,
       ...messengerChannelEntries,
       ...messengerMessageEntries,
+      ...conversationEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, employeesFound.data, financeOn, notesOn, projectsOn, messengerOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, conversationsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, messengerOn, socialOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,

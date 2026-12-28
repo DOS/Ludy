@@ -179,8 +179,21 @@ vi.mock('@ludy/ui/components/popover', async () => {
   const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
   const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
   return {
-    Popover: ({ children }: { children?: ReactNode }) => {
-      const [open, setOpen] = useState(false);
+    Popover: ({
+      children,
+      open: controlledOpen,
+      onOpenChange,
+    }: {
+      children?: ReactNode;
+      open?: boolean;
+      onOpenChange?: (v: boolean) => void;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
       return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
     },
     PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
@@ -1124,7 +1137,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
     }
   });
 
-  it('optimistically updates InboxScreen bulkResolve (including partial skip), bulkAssign, and shortcut E with FilterBar/ActiveFilterChips', async () => {
+  it('optimistically updates InboxScreen bulkResolve (including partial skip), bulkAssign, and shortcut E with unified header and ActiveFilterChips', async () => {
     seedDefaults();
     const deferredBulkFail = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
     const deferredBulkPartial = createDeferred<{ done: string[]; skipped: BulkSkip[] }>();
@@ -1178,11 +1191,12 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       };
       await renderScreen();
 
-      // Verify initial rendered rows, layout classes, FilterBar, and ActiveFilterChips.
+      // Verify initial rendered rows, layout classes, unified header, and ActiveFilterChips.
       const listPane = container.querySelector('[data-testid="inbox-list"]')!;
       expect(listPane.classList.contains('ludy-pane')).toBe(true);
       expect(container.querySelectorAll('[data-conversation-id]')).toHaveLength(2);
-      expect(container.querySelector('[data-slot="filter-bar"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="inbox-list-header"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-trigger"]')).not.toBeNull();
       const activeChips = container.querySelector('[data-testid="inbox-active-filters"]');
       expect(activeChips).not.toBeNull();
       expect(activeChips?.getAttribute('data-slot')).toBe('active-filter-chips');
@@ -1856,7 +1870,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(detailCalls).toBe(0);
       expect(facetsCalls).toBe(0);
       expect(container.querySelector('[data-testid="inbox-list-content"]')).toBeNull();
-      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')).toBeNull();
       expect(container.querySelector('[data-testid="contact-panel"]')).toBeNull();
 
@@ -1870,7 +1884,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(detailCalls).toBe(1);
       expect(facetsCalls).toBe(1);
       expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).toBe('hidden');
-      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).toBe('hidden');
@@ -1883,7 +1897,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       await flush();
 
       expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
-      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-filter-count"]')).toBeNull();
       expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
 
@@ -1899,7 +1913,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       });
       await flush();
 
-      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('7');
+      expect(container.querySelector('[data-testid="inbox-filter-count"]')?.textContent).toBe('7');
       expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
       expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
       expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');

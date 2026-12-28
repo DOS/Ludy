@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure builders for OrgLayout's Cmd+K recent entries, quick actions, and salary-safe employee search (#4525, #9515).
 import type {
+  ConversationSummary,
   HrTeamDirectoryMember,
   MessengerChannelView,
   MessengerMessageSearchHit,
 } from '@ludy/kernel-contract';
 import { LOCALE_NAMES, LOCALES, type Locale } from '../i18n/locale.ts';
 import { ALL_NAV, type NavItem, type NavMessage, type ShellVisibility } from './apps.ts';
-import { fold, MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
+import { fold, MAX_PALETTE_CONVERSATIONS, MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
 import {
   detailSectionKeyForPath,
   filterVisibleRecentItems,
@@ -331,6 +332,53 @@ export function buildMessengerMessagePaletteEntries({
       label: hit.excerpt,
       detail: detailParts.join(' · '),
       run: () => onSelect(hit),
+    };
+  });
+}
+
+export interface ConversationPaletteStrings {
+  statusNew: string;
+  statusPending: string;
+  statusResolved: string;
+  unknownCustomer: (tail: string) => string;
+}
+
+/** Builds Cmd+K CRM Inbox conversation hits returned by server search (`conversations.list`). */
+export function buildConversationPaletteEntries({
+  conversations,
+  strings,
+  formatDate,
+  onSelect,
+}: {
+  conversations: readonly ConversationSummary[];
+  strings: ConversationPaletteStrings;
+  formatDate: (iso: string) => string;
+  onSelect: (conversation: ConversationSummary) => void;
+}): PaletteEntry[] {
+  return conversations.slice(0, MAX_PALETTE_CONVERSATIONS).map((conv) => {
+    const label =
+      conv.contact.partyName?.trim() ||
+      conv.contact.displayName?.trim() ||
+      strings.unknownCustomer(conv.contact.idTail);
+    const statusLabel =
+      conv.status === 'new'
+        ? strings.statusNew
+        : conv.status === 'pending'
+          ? strings.statusPending
+          : strings.statusResolved;
+    const preview = conv.preview.trim();
+    const detailParts = [
+      conv.channel.displayName,
+      statusLabel,
+      preview || null,
+      conv.lastMessageAt ? formatDate(conv.lastMessageAt) : null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      id: `conversation:${conv.id}`,
+      group: 'conversations' as const,
+      label,
+      detail: detailParts.join(' · '),
+      run: () => onSelect(conv),
     };
   });
 }
