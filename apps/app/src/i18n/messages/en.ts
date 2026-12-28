@@ -63253,6 +63253,10 @@ export const en = {
       },
       closing_dossier: {
         source: 'Read the data for a locked-month Vietnamese closing PDF dossier',
+        source_system: 'Read locked-month closing dossier data for the background PDF worker',
+        request: 'Request rendering of a locked-month closing dossier PDF',
+        complete: 'Record the completion status of a closing dossier PDF job',
+        status: 'Read the status of a closing dossier PDF job',
       },
       cfo_flash: {
         draft: 'Draft a 5-line Vietnamese CFO flash report from ledger data',

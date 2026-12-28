@@ -63286,6 +63286,10 @@ export const vi = {
       },
       closing_dossier: {
         source: 'Đọc dữ liệu để lập báo cáo khóa kỳ tháng dạng PDF',
+        source_system: 'Đọc dữ liệu báo cáo khóa kỳ tháng cho tác vụ nền tạo PDF',
+        request: 'Yêu cầu tạo tệp PDF báo cáo khóa kỳ tháng',
+        complete: 'Ghi nhận kết quả tạo tệp PDF báo cáo khóa kỳ tháng',
+        status: 'Xem trạng thái tạo tệp PDF báo cáo khóa kỳ tháng',
       },
       cfo_flash: {
         draft: 'Soạn bản nháp báo cáo nhanh CFO 5 dòng từ sổ kế toán',
