@@ -518,7 +518,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
       const auditRows = (
         await c.query<{ detail: Record<string, unknown> }>(
           `SELECT detail FROM ludy_kernel.audit_event
-           WHERE org_id = $1 AND command = 'mail.ai.triage_apply' AND status = 'ok'
+           WHERE org_id = $1 AND command = 'mail.ai.triage_apply' AND outcome = 'ok'
            ORDER BY occurred_at DESC LIMIT 1`,
           [orgA],
         )

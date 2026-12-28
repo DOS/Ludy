@@ -14,7 +14,7 @@ import {
 } from '@ludy/channel';
 import { EXTRACT_TIMING } from '@ludy/extract-contract';
 import { misaBlockers } from '@ludy/einvoice';
-import { POSTMARK_MESSAGE_STREAM_PATTERN, SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN } from '@ludy/mail';
+import { POSTMARK_MESSAGE_STREAM_PATTERN, SES_CONFIGURATION_SET_PATTERN, SES_REGION_PATTERN, SES_SNS_TOPIC_ARN_PATTERN, normalizeHostedDomain, normalizeSpfIncludeDomain } from '@ludy/mail';
 import {
   MAX_SOCIAL_VIDEO_BYTES,
   MODULE_IDS,
@@ -1070,6 +1070,14 @@ const schema = z.object({
   SMTP_FROM: optional,
   // The sending provider's SPF include (for example spf.resend.com): the sender domain check wants it in the org's SPF record, and the Email screen shows it (email plan 3.4, #540). Unset: the check wants an SPF record that does not allow everyone.
   MAIL_SPF_INCLUDE: optional,
+  // Ludy Mail Phase 2 hosted custom-domain mailbox provisioning (ADR-0071, #13551):
+  // sandbox (offline zero-dependency default on local URLs), external_imap (operator-managed guidance),
+  // or stalwart (open-source Stalwart Admin API with MAIL_PROVISION_ADMIN_URL + MAIL_PROVISION_ADMIN_TOKEN).
+  MAIL_PROVISION_PROVIDER: optional.pipe(z.enum(['sandbox', 'stalwart', 'external_imap']).optional()),
+  MAIL_PROVISION_ADMIN_URL: optional.pipe(z.url({ protocol: /^https?$/ }).optional()),
+  MAIL_PROVISION_ADMIN_TOKEN: optional,
+  MAIL_PROVISION_MX_TARGET: optional,
+  MAIL_PROVISION_SPF_INCLUDE: optional,
   // The provider of Ludy's own mails (#539, #4960, #11939, Email plan §3.9): smtp (the settings above; off without SMTP_HOST),
   // resend (RESEND_API_KEY; SMTP_FROM, on a domain verified at Resend, stays the sender; RESEND_WEBHOOK_SECRET whsec_...),
   // ses (Amazon SES v2 HTTP API with SES_REGION, SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, optional SES_CONFIGURATION_SET
@@ -1934,6 +1942,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.LUDY_CONTEXT_TOKEN_KEY !== undefined) {
     const bytes = /^[A-Za-z0-9+/_-]+={0,2}$/.test(config.LUDY_CONTEXT_TOKEN_KEY.trim()) ? Buffer.from(config.LUDY_CONTEXT_TOKEN_KEY.trim(), 'base64') : Buffer.alloc(0);
     if (bytes.length < 32 || bytes.length > 64) throw new Error('LUDY_CONTEXT_TOKEN_KEY must be base64 of 32 to 64 random bytes');
+  }
+  if (config.MAIL_PROVISION_PROVIDER === 'stalwart') {
+    if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
+      throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
+    }
+    const adminUrl = new URL(config.MAIL_PROVISION_ADMIN_URL);
+    if (adminUrl.username || adminUrl.password) {
+      throw new Error('MAIL_PROVISION_ADMIN_URL must not contain embedded credentials; use MAIL_PROVISION_ADMIN_TOKEN');
+    }
+    if (!isLocalUrl(config.PUBLIC_URL) && adminUrl.protocol !== 'https:') {
+      throw new Error('MAIL_PROVISION_ADMIN_URL must use https on a public deployment');
+    }
+  }
+  if (config.MAIL_PROVISION_MX_TARGET !== undefined && !normalizeHostedDomain(config.MAIL_PROVISION_MX_TARGET)) {
+    throw new Error('MAIL_PROVISION_MX_TARGET must be a valid public FQDN (for example mail.example.vn)');
+  }
+  if (config.MAIL_PROVISION_SPF_INCLUDE !== undefined && !normalizeSpfIncludeDomain(config.MAIL_PROVISION_SPF_INCLUDE)) {
+    throw new Error('MAIL_PROVISION_SPF_INCLUDE must be a valid public DNS name (for example _spf.example.vn)');
   }
   // A web app on another origin than the API calls it cross-origin, which the browser allows only for a listed origin.
   if (URL.canParse(config.PUBLIC_URL)) {

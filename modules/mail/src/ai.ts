@@ -735,16 +735,7 @@ export const mailAiSummarySource = defineQuery({
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
 
-    const mailbox = await ctx.trx
-      .selectFrom('ludy_mail.mailbox_account')
-      .select(['id', 'scope', 'owner_user_id'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', thread.mailbox_id)
-      .executeTakeFirst();
-
-    if (!mailbox) {
-      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
-    }
+    const { mailbox } = await requireMailboxAccess(ctx, thread.mailbox_id, 'read');
 
     const [loaded, canWriteThread, vyAllowed, stopState] = await Promise.all([
       loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_SUMMARY_MESSAGES),

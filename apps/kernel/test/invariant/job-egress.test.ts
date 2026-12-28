@@ -286,7 +286,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223), and startWorker -> vy-routine-sweep plus vy-routine-sweep handler -> kernel-mcp-wake in #13418 Step 1 (Step 0 #13385 / #13397).
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('kernel-automation-flow-run handler', 'automation-flow-ai')]: '#13534',
-  [otherSendKey('startWorker', 'mail-domain-check')]: '#13355',
+  // #13487 (Slice 2b) & #13551 (Slice 5b, graduated from Step 0b #13495): startWorker -> mail-sync and startWorker -> mail-domain-check graduated to OTHER_SENDS above.
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

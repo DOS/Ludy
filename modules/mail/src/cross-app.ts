@@ -162,6 +162,7 @@ export const mailThreadLinks = defineQuery({
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'read');
 
     const rows = await ctx.trx
       .selectFrom('ludy_mail.thread_link')

@@ -492,6 +492,7 @@ export const EXPORT_TABLES = {
   // non-private messages (excluding author_only drafts), attachment metadata, and cross-app links export via
   // filtered worker-only definers; private member mailboxes stay out completely and are counted per owner only
   // through ludy_kernel.mail_private_counts(). Sealed OAuth/IMAP/SMTP credentials never export.
+  'mail.hosted_domain': { from: 'ludy_mail.hosted_domain', omit: [] },
   'mail.shared_mailbox': { from: 'ludy_kernel.mail_shared_export_rows()', omit: [] },
   'mail.shared_member': { from: 'ludy_kernel.mail_shared_member_export_rows()', omit: [] },
   'mail.shared_folder': { from: 'ludy_kernel.mail_shared_folder_export_rows()', omit: [] },

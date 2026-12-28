@@ -40,6 +40,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.adsAutopilot ||
                 name === QUEUES.adsConversionDeliver ||
                 name === QUEUES.emailDomainCheck ||
+                name === QUEUES.mailDomainCheck ||
                 name === QUEUES.emailCampaignReplyAi ||
                 name === QUEUES.emailHookDeliver ||
                 name === QUEUES.mcpWake ||
