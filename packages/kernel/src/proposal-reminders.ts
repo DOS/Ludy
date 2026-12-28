@@ -20,6 +20,7 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Runt
 import { decideApproval } from './approval.ts';
 import { createMailMessage } from './mail.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
+import { settleRoutineRunForProposal } from './vy-routines.ts';
 
 const ACTOR: SystemActor = { type: 'system', component: 'kernel.proposal_reminders' };
 // How often the worker looks for reminders due, and how many proposals it takes per pass.
@@ -250,6 +251,12 @@ export const proposalExpire = defineCommand({
     ctx.audit({ revision: proposal.revision, days, expire_after_days: policy.expireAfterDays });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.expired', `Hết hạn sau ${days} ngày chờ duyệt`);
     await emitProposalDecided(ctx, proposal, 'expired');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'expired',
+      actorType: 'system',
+      actorId: null,
+    });
     return { expired: true };
   },
 });

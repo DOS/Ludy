@@ -1094,7 +1094,7 @@ export const mailHostedMailboxSuspend = defineCommand({
       mailboxId: row.id,
       hostedDomainId: domainRow.id,
     });
-    ctx.audit({ mailboxId: row.id, hostedDomainId: domainRow.id, hasReason: Boolean(input.reason) });
+    ctx.audit({ mailboxId: row.id, hostedDomainId: domainRow.id });
 
     return toHostedMailboxView(
       updated,
@@ -1238,6 +1238,9 @@ export const mailHostedMailboxTransfer = defineCommand({
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');
     }
 
+    if (input.targetManagerUserId && input.departingUserId && input.targetManagerUserId === input.departingUserId) {
+      throw new DomainError('INVALID_TRANSFER_MANAGER', 422, 'Người quản lý nhận bàn giao phải khác nhân sự nghỉ việc');
+    }
     if (input.targetManagerUserId) {
       const targetMember = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
@@ -1476,6 +1479,9 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');
     }
 
+    if (input.targetManagerUserId && input.departingUserId && input.targetManagerUserId === input.departingUserId) {
+      throw new DomainError('INVALID_TRANSFER_MANAGER', 422, 'Người quản lý nhận bàn giao phải khác nhân sự nghỉ việc');
+    }
     if (input.targetManagerUserId) {
       const targetMember = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')

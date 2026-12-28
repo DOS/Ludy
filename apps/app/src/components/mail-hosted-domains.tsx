@@ -885,7 +885,13 @@ export function MailHostedDomainsView({
                               <NativeSelect
                                 id={`transfer-departing-${mb.id}`}
                                 value={transferDepartingUserId}
-                                onChange={(e) => setTransferDepartingUserId(e.target.value)}
+                                onChange={(e) => {
+                                  const nextDeparting = e.target.value;
+                                  setTransferDepartingUserId(nextDeparting);
+                                  if (nextDeparting && nextDeparting === transferTargetManagerUserId) {
+                                    setTransferTargetManagerUserId('');
+                                  }
+                                }}
                                 className="w-full"
                                 data-testid="mail-hosted-transfer-departing-select"
                               >
@@ -908,11 +914,13 @@ export function MailHostedDomainsView({
                                 data-testid="mail-hosted-transfer-manager-select"
                               >
                                 <NativeSelectOption value="">{t('transferMemberNone')}</NativeSelectOption>
-                                {eligibleManagerMembers.map((member) => (
-                                  <NativeSelectOption key={member.userId} value={member.userId}>
-                                    {member.displayName ? `${member.displayName} (${member.email})` : member.email}
-                                  </NativeSelectOption>
-                                ))}
+                                {eligibleManagerMembers
+                                  .filter((member) => member.userId !== transferDepartingUserId)
+                                  .map((member) => (
+                                    <NativeSelectOption key={member.userId} value={member.userId}>
+                                      {member.displayName ? `${member.displayName} (${member.email})` : member.email}
+                                    </NativeSelectOption>
+                                  ))}
                               </NativeSelect>
                             </div>
                           </div>

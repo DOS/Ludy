@@ -111,6 +111,29 @@ function mapProvisioningError(error: unknown, secrets: readonly string[] = []): 
   return new DomainError('MAIL_PROVISIONING_FAILED', 503, 'Không thể thực hiện thao tác trên máy chủ cấp phát hộp thư');
 }
 
+// Per-key in-process serialization so concurrent alias or provisioning mutations on the same mailbox
+// cannot interleave external adapter calls against stale DB snapshots.
+const mailboxMutationQueues = new Map<string, Promise<unknown>>();
+
+async function withMailboxLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = mailboxMutationQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.catch(() => undefined).then(() => gate);
+  mailboxMutationQueues.set(key, tail);
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (mailboxMutationQueues.get(key) === tail) {
+      mailboxMutationQueues.delete(key);
+    }
+  }
+}
+
 // Re-hydrates in-memory non-Stalwart adapters (sandbox / external_imap) from Postgres state
 // so alias/suspend/resume/transfer survive API restarts and multi-replica routing cleanly.
 async function ensureAdapterMailbox(
@@ -384,13 +407,15 @@ export async function createHostedMailboxRpc(
     // Provision the verified domain idempotently before creating the mailbox, strictly outside DB tx.
     await provisioning.provisionDomain({ domain: domainRow.domain, idempotent: true });
     // initialPassword stays strictly in this external call outside DB tx and is never persisted or returned.
+    // Use idempotent: false so a new tenant creating an address on a re-claimed domain never silently adopts
+    // an unrevoked upstream Stalwart principal whose old password a former tenant still holds.
     created = await provisioning.createMailbox({
       domain: domainRow.domain,
       localPart: input.localPart,
       displayName: input.displayName,
       ...(input.quotaBytes !== undefined ? { quotaBytes: input.quotaBytes } : {}),
       ...(input.initialPassword !== undefined ? { initialPassword: input.initialPassword } : {}),
-      idempotent: true,
+      idempotent: false,
     });
   } catch (error) {
     throw mapProvisioningError(error, secretList);
@@ -446,93 +471,95 @@ export async function setHostedMailboxAliasesRpc(
   actor: UserActor,
   input: MailHostedMailboxAliasSetInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  const provisioning = requireProvisioning(deps);
-  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
-    'mail.hosted_mailbox.get',
-    { mailboxId: input.mailboxId },
-    { actor, orgId },
-  );
-  if (domainStatus === 'pending') {
-    throw new DomainError(
-      'HOSTED_DOMAIN_NOT_VERIFIED',
-      409,
-      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+    const provisioning = requireProvisioning(deps);
+    const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+      'mail.hosted_mailbox.get',
+      { mailboxId: input.mailboxId },
+      { actor, orgId },
     );
-  }
-
-  const primaryAddr = mailbox.emailAddress.toLowerCase();
-  const currentSet = new Set(mailbox.aliases.map((a) => a.toLowerCase()));
-  const nextSet = new Set<string>();
-  for (const raw of input.aliases) {
-    const parsed = normalizeMailboxAddress(raw);
-    const allowedExistingTransferAlias = parsed !== null && currentSet.has(parsed.address);
-    if (!parsed || (parsed.domain !== mailbox.domain && !allowedExistingTransferAlias)) {
+    if (domainStatus === 'pending') {
       throw new DomainError(
-        'HOSTED_ALIAS_INVALID',
-        422,
-        `Mỗi bí danh phải là địa chỉ email hợp lệ thuộc tên miền ${mailbox.domain}`,
+        'HOSTED_DOMAIN_NOT_VERIFIED',
+        409,
+        'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
       );
     }
-    if (parsed.address === primaryAddr) {
-      throw new DomainError('HOSTED_ALIAS_PRIMARY', 422, 'Bí danh không được trùng với địa chỉ hộp thư chính');
-    }
-    nextSet.add(parsed.address);
-  }
-  const nextAliases = [...nextSet].sort();
-  const toAdd = nextAliases.filter((a) => !currentSet.has(a));
-  const toRemove = [...currentSet].filter((a) => !nextSet.has(a));
 
-  let operatorManaged = provisioning.provider === 'external_imap';
-  let operatorActionHint: string | null = null;
-  const added: string[] = [];
-  const removed: string[] = [];
-  try {
-    await ensureAdapterMailbox(provisioning, mailbox);
-    for (const aliasAddress of toAdd) {
-      const res = await provisioning.addAlias({
-        mailboxAddress: mailbox.emailAddress,
-        aliasAddress,
-        idempotent: true,
-      });
-      if (res.status === 'added') added.push(aliasAddress);
-      operatorManaged = res.operatorManaged;
-      operatorActionHint = res.operatorActionHint ?? operatorActionHint;
+    const primaryAddr = mailbox.emailAddress.toLowerCase();
+    const currentSet = new Set(mailbox.aliases.map((a) => a.toLowerCase()));
+    const nextSet = new Set<string>();
+    for (const raw of input.aliases) {
+      const parsed = normalizeMailboxAddress(raw);
+      const allowedExistingTransferAlias = parsed !== null && currentSet.has(parsed.address);
+      if (!parsed || (parsed.domain !== mailbox.domain && !allowedExistingTransferAlias)) {
+        throw new DomainError(
+          'HOSTED_ALIAS_INVALID',
+          422,
+          `Mỗi bí danh phải là địa chỉ email hợp lệ thuộc tên miền ${mailbox.domain}`,
+        );
+      }
+      if (parsed.address === primaryAddr) {
+        throw new DomainError('HOSTED_ALIAS_PRIMARY', 422, 'Bí danh không được trùng với địa chỉ hộp thư chính');
+      }
+      nextSet.add(parsed.address);
     }
-    for (const aliasAddress of toRemove) {
-      const res = await provisioning.removeAlias({
-        mailboxAddress: mailbox.emailAddress,
-        aliasAddress,
-        idempotent: true,
-      });
-      if (res.status === 'removed') removed.push(aliasAddress);
-      operatorManaged = res.operatorManaged;
-      operatorActionHint = res.operatorActionHint ?? operatorActionHint;
-    }
-  } catch (error) {
-    // Best-effort compensation so partial alias loops do not drift upstream from DB.
-    for (const aliasAddress of added) {
-      await provisioning
-        .removeAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
-        .catch(() => undefined);
-    }
-    for (const aliasAddress of removed) {
-      await provisioning
-        .addAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
-        .catch(() => undefined);
-    }
-    throw mapProvisioningError(error);
-  }
+    const nextAliases = [...nextSet].sort();
+    const toAdd = nextAliases.filter((a) => !currentSet.has(a));
+    const toRemove = [...currentSet].filter((a) => !nextSet.has(a));
 
-  return deps.runtime.execute<MailHostedMailboxView>(
-    'mail.hosted_mailbox.alias_set',
-    {
-      mailboxId: mailbox.id,
-      aliases: nextAliases,
-      operatorManaged,
-      operatorActionHint,
-    },
-    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-  );
+    let operatorManaged = provisioning.provider === 'external_imap';
+    let operatorActionHint: string | null = null;
+    const added: string[] = [];
+    const removed: string[] = [];
+    try {
+      await ensureAdapterMailbox(provisioning, mailbox);
+      for (const aliasAddress of toAdd) {
+        const res = await provisioning.addAlias({
+          mailboxAddress: mailbox.emailAddress,
+          aliasAddress,
+          idempotent: true,
+        });
+        if (res.status === 'added') added.push(aliasAddress);
+        operatorManaged = res.operatorManaged;
+        operatorActionHint = res.operatorActionHint ?? operatorActionHint;
+      }
+      for (const aliasAddress of toRemove) {
+        const res = await provisioning.removeAlias({
+          mailboxAddress: mailbox.emailAddress,
+          aliasAddress,
+          idempotent: true,
+        });
+        if (res.status === 'removed') removed.push(aliasAddress);
+        operatorManaged = res.operatorManaged;
+        operatorActionHint = res.operatorActionHint ?? operatorActionHint;
+      }
+    } catch (error) {
+      // Best-effort compensation so partial alias loops do not drift upstream from DB.
+      for (const aliasAddress of added) {
+        await provisioning
+          .removeAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
+          .catch(() => undefined);
+      }
+      for (const aliasAddress of removed) {
+        await provisioning
+          .addAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
+          .catch(() => undefined);
+      }
+      throw mapProvisioningError(error);
+    }
+
+    return deps.runtime.execute<MailHostedMailboxView>(
+      'mail.hosted_mailbox.alias_set',
+      {
+        mailboxId: mailbox.id,
+        aliases: nextAliases,
+        operatorManaged,
+        operatorActionHint,
+      },
+      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    );
+  });
 }
 
 export async function suspendHostedMailboxRpc(
@@ -640,6 +667,7 @@ export async function transferHostedMailboxRpc(
       targetMailboxId: input.targetMailboxId,
       addSourceAsAlias: input.addSourceAsAlias,
       ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
+      ...(input.departingUserId ? { departingUserId: input.departingUserId } : {}),
     },
     { actor, orgId },
   );

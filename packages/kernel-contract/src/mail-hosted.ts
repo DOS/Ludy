@@ -282,16 +282,22 @@ const zMailHostedMailboxTransferFields = z.strictObject({
   operatorActionHint: z.string().max(120).nullable().optional(),
 });
 
-export const zMailHostedMailboxTransferInput = zMailHostedMailboxTransferFields.refine(
-  (v) => v.sourceMailboxId !== v.targetMailboxId,
-  { message: 'Target mailbox must differ from source mailbox' },
-);
+export const zMailHostedMailboxTransferInput = zMailHostedMailboxTransferFields
+  .refine((v) => v.sourceMailboxId !== v.targetMailboxId, {
+    message: 'Target mailbox must differ from source mailbox',
+  })
+  .refine((v) => !v.departingUserId || !v.targetManagerUserId || v.departingUserId !== v.targetManagerUserId, {
+    message: 'Target manager must differ from departing user',
+  });
 export type MailHostedMailboxTransferInput = z.infer<typeof zMailHostedMailboxTransferInput>;
 
 export const zMailHostedMailboxTransferRpcInput = zMailHostedMailboxTransferFields
   .extend({ idempotencyKey: z.string().min(1).max(128).optional() })
   .refine((v) => v.sourceMailboxId !== v.targetMailboxId, {
     message: 'Target mailbox must differ from source mailbox',
+  })
+  .refine((v) => !v.departingUserId || !v.targetManagerUserId || v.departingUserId !== v.targetManagerUserId, {
+    message: 'Target manager must differ from departing user',
   });
 export type MailHostedMailboxTransferRpcInput = z.infer<typeof zMailHostedMailboxTransferRpcInput>;
 
@@ -301,9 +307,13 @@ export const zMailHostedMailboxTransferPreflightInput = z
     targetMailboxId: zId,
     addSourceAsAlias: z.boolean().default(true),
     targetManagerUserId: zId.optional(),
+    departingUserId: zId.optional(),
   })
   .refine((v) => v.sourceMailboxId !== v.targetMailboxId, {
     message: 'Target mailbox must differ from source mailbox',
+  })
+  .refine((v) => !v.departingUserId || !v.targetManagerUserId || v.departingUserId !== v.targetManagerUserId, {
+    message: 'Target manager must differ from departing user',
   });
 export type MailHostedMailboxTransferPreflightInput = z.infer<typeof zMailHostedMailboxTransferPreflightInput>;
 

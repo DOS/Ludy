@@ -66,6 +66,7 @@ import { lockChartChanges, rerouteStrandedTasks } from './task-reroute.ts';
 import { filterCondition, sortTerms } from './saved-view-filter.ts';
 import { taskFields, taskSortColumns } from './task-filter.ts';
 import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
+import { settleRoutineRunForProposal } from './vy-routines.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -2975,6 +2976,12 @@ export const executeAgentApproval = defineCommand({
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Tác tử AI đã duyệt');
     // A proposal that a connected app made and an org-chart agent approved: the app learns the outcome as it does for a person's approval (#6817).
     await emitProposalDecided(ctx, proposal, 'approved');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'approved',
+      actorType: 'system',
+      actorId: null,
+    });
     return { approved: true, reason: null };
   },
 });

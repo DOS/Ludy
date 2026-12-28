@@ -258,6 +258,7 @@ import {
   upstreamAuth,
   type SeatCeilingSnapshotReader,
   type BulkApproveResult,
+  type RejectRunBatchItemResult,
   type ChannelConnectInput,
   type ChannelConnectionView,
   type PartyTaxLookupPrepareResult,
@@ -11085,6 +11086,54 @@ export function createRpcHandler(
         ),
         runDetail: os.vy.routines.runDetail.handler(({ context, input }) =>
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.run_detail', input, { actor, orgId })),
+        ),
+        coworkerReadiness: os.vy.routines.coworkerReadiness.handler(({ context }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.coworker.readiness.list', {}, { actor, orgId })),
+        ),
+        runProposals: os.vy.routines.runProposals.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.run.proposals', input, { actor, orgId })),
+        ),
+        approveRunBatch: os.vy.routines.approveRunBatch.handler(({ context, input }) =>
+          inOrg(context, async (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            const { runId, results } = await runtime.execute<{ runId: string; results: BulkApproveResult[] }>(
+              'kernel.proposal.approve_run_batch',
+              rest,
+              { actor, orgId, idempotencyKey },
+            );
+            return {
+              runId,
+              results: results.map((r) => {
+                if (r.outcome === 'refused') return r;
+                const ids = r.result as {
+                  journalEntryId?: string;
+                  documentId?: string;
+                  reversedEntryId?: string;
+                  voidedDocumentId?: string;
+                  voucherId?: string;
+                };
+                return {
+                  id: r.id,
+                  outcome: r.outcome,
+                  ...(ids.journalEntryId ? { journalEntryId: ids.journalEntryId } : {}),
+                  ...(ids.documentId ? { documentId: ids.documentId } : {}),
+                  ...(ids.reversedEntryId ? { reversedEntryId: ids.reversedEntryId } : {}),
+                  ...(ids.voidedDocumentId ? { voidedDocumentId: ids.voidedDocumentId } : {}),
+                  ...(ids.voucherId ? { voucherId: ids.voucherId } : {}),
+                };
+              }),
+            };
+          }),
+        ),
+        rejectRunBatch: os.vy.routines.rejectRunBatch.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => {
+            const { idempotencyKey, ...rest } = input;
+            return runtime.execute<{ runId: string; results: RejectRunBatchItemResult[] }>(
+              'kernel.proposal.reject_run_batch',
+              rest,
+              { actor, orgId, idempotencyKey },
+            );
+          }),
         ),
       },
     },
