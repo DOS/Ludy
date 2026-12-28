@@ -27,6 +27,12 @@ import {
   type BudgetPacingCsvHeaders,
   type BudgetPacingSummary,
 } from './budget-pacing.ts';
+import {
+  EMPTY_COST_OBJECT_DRAFT,
+  costObjectDraftOf,
+  validateCostObjectDraft,
+  type CostObjectDraft,
+} from './costing-project-pnl.ts';
 import { sanitizeDownloadFilename } from './save-file.ts';
 
 export type BudgetStatusFilter = 'all' | 'flagged' | 'over';
@@ -603,6 +609,7 @@ export interface RecurringTemplateDraft {
   cashAccount: string;
   dayOfMonth: string;
   active: boolean;
+  costObjectDraft: CostObjectDraft;
 }
 
 export type RecurringTemplateDraftError =
@@ -611,7 +618,8 @@ export type RecurringTemplateDraftError =
   | 'expenseAccount'
   | 'cashAccount'
   | 'partyId'
-  | 'dayOfMonth';
+  | 'dayOfMonth'
+  | 'costObject';
 
 export function blankRecurringTemplateDraft(regime: ExpenseBudgetRegime): RecurringTemplateDraft {
   return {
@@ -624,6 +632,7 @@ export function blankRecurringTemplateDraft(regime: ExpenseBudgetRegime): Recurr
     cashAccount: defaultCashAccountForVoucherType('bank_debit', regime),
     dayOfMonth: '5',
     active: true,
+    costObjectDraft: { ...EMPTY_COST_OBJECT_DRAFT },
   };
 }
 
@@ -638,6 +647,7 @@ export function draftFromRecurringTemplate(item: RecurringExpenseTemplateView): 
     cashAccount: item.cashAccount,
     dayOfMonth: String(item.dayOfMonth),
     active: item.active,
+    costObjectDraft: costObjectDraftOf(item.costObject),
   };
 }
 
@@ -688,6 +698,10 @@ export function validateRecurringTemplateDraft(
   const day = Number.parseInt(draft.dayOfMonth.trim(), 10);
   if (!/^\d{1,2}$/.test(draft.dayOfMonth.trim()) || !Number.isInteger(day) || day < 1 || day > 31) {
     errors.dayOfMonth = true;
+  }
+  const costObjectCheck = validateCostObjectDraft(draft.costObjectDraft);
+  if (!costObjectCheck.ok) {
+    errors.costObject = true;
   }
   return errors;
 }

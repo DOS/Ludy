@@ -1057,4 +1057,335 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
   });
+
+  it('erases replaced employee document hr_evidence attachments during PDPL erasure while preserving shared references (#13448)', async () => {
+    const o = await setupOrg();
+    const today = localDateInTimeZone(new Date(), 'UTC');
+    const shaOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    const ingestFile = (
+      userId: string,
+      label: string,
+      source: 'hr_evidence' | 'upload' = 'hr_evidence',
+    ) => {
+      const bytes = new TextEncoder().encode(`%PDF-1.4 ${label}-${randomUUID()}`);
+      const sha256 = shaOf(bytes);
+      return rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        {
+          filename: `${label}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: bytes.byteLength,
+          sha256,
+          storageKey: `org/${o.orgId}/${sha256}`,
+          generation: `content:${sha256}`,
+          source,
+        },
+        { actor: asUser(userId), orgId: o.orgId },
+      );
+    };
+
+    const fileA = await ingestFile(o.admin, 'doc-a');
+    const fileB = await ingestFile(o.admin, 'doc-b');
+    const fileB2 = await ingestFile(o.admin, 'doc-b2');
+    const fileDetached = await ingestFile(o.admin, 'doc-detached');
+    const fileSharedA = await ingestFile(o.admin, 'doc-shared-a');
+    const fileSharedDoc = await ingestFile(o.admin, 'doc-shared-doc');
+    const fileSharedC = await ingestFile(o.admin, 'doc-shared-c');
+    const selfUpload1 = await ingestFile(o.staffA, 'self-doc-1', 'upload');
+    const selfUpload2 = await ingestFile(o.staffA, 'self-doc-2', 'upload');
+
+    const emp1 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Replaced Doc One',
+        jobTitle: 'Operator',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '12000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp2 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Shared Doc Two',
+        jobTitle: 'Operator',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '12000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp1Id = emp1.employeeId as string;
+    const emp2Id = emp2.employeeId as string;
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp1Id, userId: o.staffA }, asMfa(o.owner));
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp2Id, userId: o.staffB }, asMfa(o.owner));
+
+    // Attach fileA, then replace fileA -> fileB -> fileB2 as admin (not owner) to ensure admin replacement stays valid
+    // without relaxing the owner-only file_erased_guard rule.
+    const doc1 = await o.exec<{ documentId: string }>(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp1Id,
+      documentKind: 'health_check',
+      title: 'Health Check Replaced',
+      issuedOn: today,
+      fileId: fileA.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: doc1.documentId,
+      employeeId: emp1Id,
+      documentKind: 'health_check',
+      title: 'Health Check Replaced',
+      issuedOn: today,
+      fileId: fileB.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: doc1.documentId,
+      employeeId: emp1Id,
+      documentKind: 'health_check',
+      title: 'Health Check Replaced',
+      issuedOn: today,
+      fileId: fileB2.fileId,
+    });
+
+    // Attach an unshared fileDetached and detach it (fileId: null) so erasure must still tombstone it.
+    const docDetached = await o.exec<{ documentId: string }>(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp1Id,
+      documentKind: 'degree_certificate',
+      title: 'Detached Degree Doc',
+      issuedOn: today,
+      fileId: fileDetached.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: docDetached.documentId,
+      employeeId: emp1Id,
+      documentKind: 'degree_certificate',
+      title: 'Detached Degree Doc',
+      issuedOn: today,
+      fileId: null,
+    });
+
+    // Member self-submit replacement (selfUpload1 -> selfUpload2) must also record previous_file_ids
+    // and clear it on erasure without tombstoning non-hr_evidence upload files.
+    const selfDoc = await o.exec<{ documentId: string }>(o.staffA, 'hr.self.employee_document.submit', {
+      documentKind: 'cccd_id',
+      title: 'Self Submitted ID',
+      issuedOn: today,
+      fileId: selfUpload1.fileId,
+    });
+    await o.exec(o.staffA, 'hr.self.employee_document.submit', {
+      documentId: selfDoc.documentId,
+      documentKind: 'cccd_id',
+      title: 'Self Submitted ID',
+      issuedOn: today,
+      fileId: selfUpload2.fileId,
+    });
+    const { rows: [selfDocBeforeErase] } = await adminPool.query<{
+      file_id: string | null;
+      previous_file_ids: string[];
+    }>(
+      `SELECT file_id, previous_file_ids FROM ludy_hr.employee_document WHERE org_id = $1 AND id = $2`,
+      [o.orgId, selfDoc.documentId],
+    );
+    expect(selfDocBeforeErase).toEqual({
+      file_id: selfUpload2.fileId,
+      previous_file_ids: [selfUpload1.fileId],
+    });
+
+    // Attach fileSharedA to emp1's document and detach it, while emp2 actively references fileSharedA on a certificate
+    // (cross-table shared reference preservation).
+    const docShared1 = await o.exec<{ documentId: string }>(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp1Id,
+      documentKind: 'tax_commitment_08',
+      title: 'Shared Tax Doc One',
+      issuedOn: today,
+      fileId: fileSharedA.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: docShared1.documentId,
+      employeeId: emp1Id,
+      documentKind: 'tax_commitment_08',
+      title: 'Shared Tax Doc One',
+      issuedOn: today,
+      fileId: null,
+    });
+    await o.exec(o.admin, 'hr.certificates.create', {
+      employeeId: emp2Id,
+      category: 'fire_pccc',
+      title: 'Shared File Held By Cert',
+      issuedOn: today,
+      fileId: fileSharedA.fileId,
+    });
+
+    // Attach fileSharedDoc to emp1's document and detach it, while emp2 actively references fileSharedDoc
+    // on an employee_document (same-table shared reference preservation).
+    const docSharedSame1 = await o.exec<{ documentId: string }>(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp1Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision One',
+      issuedOn: today,
+      fileId: fileSharedDoc.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: docSharedSame1.documentId,
+      employeeId: emp1Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision One',
+      issuedOn: today,
+      fileId: null,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp2Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision Two',
+      issuedOn: today,
+      fileId: fileSharedDoc.fileId,
+    });
+
+    // Unrelated shared file C attached only to emp2's document must remain untouched.
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp2Id,
+      documentKind: 'other',
+      title: 'Unrelated Shared Doc C',
+      issuedOn: today,
+      fileId: fileSharedC.fileId,
+    });
+
+    // Direct tampering with previous_file_ids is refused for DB owner and normalized to '{}' on INSERT.
+    const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+      [o.orgId],
+    );
+    const { rows: [insertedDoc] } = await adminPool.query<{ id: string; previous_file_ids: string[] }>(
+      `INSERT INTO ludy_hr.employee_document (org_id, legal_entity_id, employee_id, document_kind, title, issued_on, previous_file_ids)
+       VALUES ($1, $2, $3, 'other', 'Tampered insert', $4, ARRAY[$5::uuid])
+       RETURNING id, previous_file_ids`,
+      [o.orgId, defaultLe!.id, emp2Id, today, fileSharedC.fileId],
+    );
+    expect(insertedDoc?.previous_file_ids).toEqual([]);
+    await expect(
+      adminPool.query(
+        `UPDATE ludy_hr.employee_document SET previous_file_ids = ARRAY[$3::uuid] WHERE org_id = $1 AND id = $2`,
+        [o.orgId, insertedDoc!.id, fileSharedC.fileId],
+      ),
+    ).rejects.toThrow(/HR_DOCUMENT_IMMUTABLE_COLUMN/);
+    const adminDb = createDb(adminPool);
+    const tenantRole = ids.roleName('ludy_tenant');
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`
+          UPDATE ludy_hr.employee_document
+             SET previous_file_ids = ARRAY[${fileSharedC.fileId}::uuid]
+           WHERE org_id = ${o.orgId}::uuid AND id = ${insertedDoc!.id}::uuid
+        `.execute(trx);
+      }),
+    ).rejects.toThrow(/permission denied/i);
+
+    // PDPL erase emp1: replaced fileA, fileB, active fileB2, and detached fileDetached must be tombstoned and return 404
+    // across all roles and readAccessibleOrgFile, while fileSharedA and fileSharedC stay readable.
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp1Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp1Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp1Id }, asMfa(o.owner));
+
+    const { rows: emp1DocsAfterErase } = await adminPool.query<{
+      file_id: string | null;
+      previous_file_ids: string[];
+    }>(
+      `SELECT file_id, previous_file_ids
+         FROM ludy_hr.employee_document
+        WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, emp1Id],
+    );
+    expect(emp1DocsAfterErase).toHaveLength(5);
+    expect(emp1DocsAfterErase.every((r) => r.file_id === null && r.previous_file_ids.length === 0)).toBe(true);
+
+    for (const erasedFileId of [fileA.fileId, fileB.fileId, fileB2.fileId, fileDetached.fileId]) {
+      const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, erasedFileId],
+      );
+      expect(tombstone?.erased_at).toBeInstanceOf(Date);
+      for (const u of [o.owner, o.admin, o.staffA, o.staffB, o.viewer]) {
+        await expect(o.query(u, 'kernel.file.get', { id: erasedFileId })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          status: 404,
+        });
+      }
+      await expect(
+        workerRt.query('kernel.file.get', { id: erasedFileId }, { actor: SYSTEM, orgId: o.orgId }),
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+
+    // Non-hr_evidence upload files from self-submit are not tombstoned by employee.erase.
+    for (const uploadId of [selfUpload1.fileId, selfUpload2.fileId]) {
+      const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, uploadId],
+      );
+      expect(row?.erased_at).toBeNull();
+    }
+
+    // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
+    // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
+    // Note: canReadHrEvidenceFile() currently grants linked member read access only via employee_certificate,
+    // so staffB can read fileSharedA (200) while document-only hr_evidence files return 404 for staffB.
+    for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
+      const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, keptFileId],
+      );
+      expect(row?.erased_at).toBeNull();
+      await expect(o.query(o.owner, 'kernel.file.get', { id: keptFileId })).resolves.toMatchObject({
+        id: keptFileId,
+      });
+    }
+    await expect(o.query(o.staffB, 'kernel.file.get', { id: fileSharedA.fileId })).resolves.toMatchObject({
+      id: fileSharedA.fileId,
+    });
+    for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
+      await expect(o.query(o.staffB, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+
+    // Verify readAccessibleOrgFile rejects erased replaced fileA even inside a tenant-scoped owner transaction.
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, fileA.fileId);
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Once emp2 is also erased, fileSharedA, fileSharedDoc, and fileSharedC are tombstoned too.
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp2Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp2Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
+    for (const erasedLater of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
+      const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, erasedLater],
+      );
+      expect(tombstone?.erased_at).toBeInstanceOf(Date);
+      await expect(o.query(o.owner, 'kernel.file.get', { id: erasedLater })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+  });
 });
