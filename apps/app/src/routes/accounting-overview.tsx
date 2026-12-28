@@ -42,6 +42,8 @@ import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
 import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
+import { CfoFlashReportCard } from '../components/finance/cfo-flash-report-card.tsx';
+import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
@@ -619,6 +621,12 @@ export function AccountingOverviewPage() {
                     bookCurrency={bookCurrency}
                     activeRegime={activeIntlRegime}
                   />
+                  <CfoFlashReportCard
+                    legalEntityId={entity.legalEntityId}
+                    ready={entity.ready && orgMatchesSlug}
+                    defaultCurrency={bookCurrency}
+                    className="mb-4"
+                  />
                   {orgMatchesSlug && data.cashBridge && (
                     <CashVsAccrualBridgeCard bridge={data.cashBridge} activeBasis={data.basis ?? basis} />
                   )}
@@ -653,6 +661,14 @@ export function AccountingOverviewPage() {
               ) : (
                 <>
                   <MonthCloseCard slug={slug} />
+                  <ClosingDossierPdfCard
+                    slug={slug}
+                    legalEntityId={entity.legalEntityId}
+                    ready={entity.ready && orgMatchesSlug && Boolean(org.data)}
+                    isOwner={org.data ? orgMatchesSlug && org.data.role === 'owner' : true}
+                    showMonthEndLink
+                    className="mb-4"
+                  />
                   <YearEndCard slug={slug} />
                   {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
                   {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
