@@ -59851,6 +59851,7 @@ export const en = {
       EINVOICE_TAX_CODE_NEEDED: 'Enter a tax code for this legal entity before connecting an e-invoice provider.',
       EINVOICE_TAX_CODE_MISMATCH: 'The seller\'s tax code must be the tax code of the legal entity you chose.',
       EINVOICE_CONNECTION_EXISTS: 'This legal entity already has a connection to that provider for this tax code.',
+      EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Too many invoice lifecycle history rows to verify cancelled or replaced status completely. Narrow the exported voucher range.',
       EINVOICE_CONNECTION_NOT_FOUND: 'This e-invoice connection was not found.',
       EINVOICE_CONNECTION_LIVE: 'Disconnect from the provider before removing this row.',
       EINVOICE_PROVIDER_UNKNOWN: 'This connection is not an e-invoice provider\'s.',

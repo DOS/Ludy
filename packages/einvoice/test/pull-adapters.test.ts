@@ -301,7 +301,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
       transport: async () => jsonResponse({ xml: rawWithBom }),
     });
     const xmlRes = await bomProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '9900000010' });
-    expect(new TextDecoder('utf-8', { fatal: true }).decode(xmlRes.xmlBytes)).toBe(rawWithBom);
+    expect(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(xmlRes.xmlBytes)).toBe(rawWithBom);
   });
 
   it('maps Vietnamese labels safely without applying Viettel numeric codes and ignores negated cancellation phrases', () => {
