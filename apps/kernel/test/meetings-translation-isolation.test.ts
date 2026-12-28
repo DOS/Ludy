@@ -589,6 +589,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_social_api_keys.sql',
       // #13401 (Wave 32-3 MISA 5-catalog master store): org_purge restates the full table list verbatim from 20270612040000_ludy_social_api_keys.sql adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection (keeping ludy_social.api_key, all 9 ludy_mail.* tables, mail/<org_id>/ blob cleanup, cost_object_target, and expense_categorization_rule), preserving the meetings translation policy intact.
       'ludy_finance_misa_master_catalog.sql',
+      // #13441 (AI Coworker Employee Profile Slice 1b): org_purge restates the full table list adding ludy_kernel.agent_playbook ahead of ludy_kernel.org_coworker_entitlement, preserving the meetings translation policy intact.
+      'ludy_kernel_agent_playbook.sql',
       // #13408 (Ludy Flows Slice 1b, Refs #13365): org_purge restates the full table list adding ludy_kernel.automation_flow_emitted_event, automation_flow_step_run, automation_flow_run, and automation_flow ahead of proposal, preserving the meetings translation policy intact.
       'ludy_kernel_automation_flows.sql',
     ]);

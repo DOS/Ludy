@@ -422,6 +422,16 @@ export type AgentTable = Refine<
   }
 >;
 
+// Per-org per-coworker Company Playbook / SOP (#13441, Refs #13379).
+export const AGENT_PLAYBOOK_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type AgentPlaybookCoworkerKey = (typeof AGENT_PLAYBOOK_COWORKER_KEYS)[number];
+export type AgentPlaybookTable = Refine<
+  G.KernelAgentPlaybookTable,
+  {
+    coworker_key: AgentPlaybookCoworkerKey;
+  }
+>;
+
 // External coworker entitlements and per-member coworker chat threads (#5681, #5673).
 export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
 export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
@@ -6912,6 +6922,7 @@ type Refined = Tables<{
   'ludy_kernel.task': TaskTable;
   'ludy_kernel.task_comment': TaskCommentTable;
   'ludy_kernel.agent_wakeup': AgentWakeupTable;
+  'ludy_kernel.agent_playbook': AgentPlaybookTable;
   'ludy_kernel.kill_switch': KillSwitchTable;
   'ludy_kernel.budget_policy': BudgetPolicyTable;
   'ludy_kernel.channel_connection': ChannelConnectionTable;
