@@ -38,6 +38,7 @@ export const OAUTH_LOGIN_ATTEMPT_KEY = 'ludy-oauth-login-attempted';
 export const OAUTH_LOGIN_ATTEMPT_TTL_MS = 2 * 60_000;
 export const OAUTH_REDIRECT_SETTLE_MS = 8_000;
 export const OAUTH_SIGNED_OUT_KEY = 'ludy-oauth-signed-out';
+export const OAUTH_ACCOUNT_NOT_ALLOWED_KEY = 'ludy-oauth-account-not-allowed';
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
 export const OAUTH_SCOPE = 'openid email profile';
 export const OAUTH_MAX_AGE_MS = 10 * 60_000;
@@ -254,6 +255,56 @@ export function clearOauthSignedOut(storage?: HostedStorage | null): void {
   }
 }
 
+// Tab-scoped hold & notice marker set when signing out from an ACCOUNT_NOT_ALLOWED refusal (#13412):
+// keeps /login from auto-redirecting back into OAuth and shows switch-account guidance without storing PII.
+export function hasOauthAccountNotAllowedHold(storage?: HostedStorage | null): boolean {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return false;
+  try {
+    return target.getItem(OAUTH_ACCOUNT_NOT_ALLOWED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markOauthAccountNotAllowed(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.setItem(OAUTH_ACCOUNT_NOT_ALLOWED_KEY, '1');
+  } catch {
+    // Ignore storage write failures in restricted browsing modes.
+  }
+}
+
+export function clearOauthAccountNotAllowed(storage?: HostedStorage | null): void {
+  const target = storage !== undefined ? storage : defaultSessionStorage();
+  if (!target) return;
+  try {
+    target.removeItem(OAUTH_ACCOUNT_NOT_ALLOWED_KEY);
+  } catch {
+    // Ignore storage removal failures in restricted browsing modes.
+  }
+}
+
+// Extracts the display email from a local JWT access token's payload without verifying or logging the token (#13412).
+export function emailFromAccessToken(token: string | null | undefined): string | null {
+  if (typeof token !== 'string' || token === '') return null;
+  const raw = jwtClaims(token)?.['email'];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed === '' ||
+    trimmed.length > 254 ||
+    !trimmed.includes('@') ||
+    /\s/.test(trimmed) ||
+    [...trimmed].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 const POST_LOGOUT_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 let postLogoutRedirectPending = false;
 
@@ -334,6 +385,9 @@ export function shouldAutoRedirectOauthLogin(opts: {
   if (!opts.hasOauth || opts.hasCallback) return false;
   // On mode=signup (#13150), show the Ludy sign-up card with provider context and LegalConsent first.
   if (isOauthSignupSearch(opts.search)) return false;
+  // After signing out from an ACCOUNT_NOT_ALLOWED refusal (#13412), never auto-redirect back into OAuth:
+  // stay on /login with switch-account guidance until the user explicitly starts a new sign-in.
+  if (hasOauthAccountNotAllowedHold(opts.storage)) return false;
   // An explicit ?auto=1 click from ludy.vn / ludy.so overrides stale sign-out and recent-attempt holds.
   if (isForcedAutoOauthSearch(opts.search)) return true;
   return (

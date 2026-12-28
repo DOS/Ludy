@@ -1,8 +1,18 @@
 // Typed errors on the SPA's plain fetch paths (issue #180): upload, download and export failures carry the kernel's
 // code and the HTTP status like RPC errors, so MFA_REQUIRED and a dead session are recognised there too.
+import { createLudyClient } from '@ludy/client';
 import { describe, expect, it } from 'vitest';
 import { translatorFor } from '../src/i18n/runtime.ts';
-import { ApiError, ClientError, apiErrorFromResponse, describeError, isMfaRequired, isUnauthenticated, retryWhileBusy } from '../src/lib/errors.ts';
+import {
+  ApiError,
+  ClientError,
+  apiErrorFromResponse,
+  describeError,
+  isAccountNotAllowed,
+  isMfaRequired,
+  isUnauthenticated,
+  retryWhileBusy,
+} from '../src/lib/errors.ts';
 
 const vi = translatorFor('vi');
 const en = translatorFor('en');
@@ -86,6 +96,35 @@ describe('describeError', () => {
     const error = new ClientError('inbox.fileTooLarge', (t) => t('inbox.fileTooLarge', { name: 'a.pdf' }));
     expect(describeError(error, vi, 'vi')).toBe('a.pdf vượt quá 25 MB');
     expect(describeError(error, en, 'en')).toBe(en('inbox.fileTooLarge', { name: 'a.pdf' }));
+  });
+
+  // #13412: /api/* auth middleware returns HTTP 403 { code: 'ACCOUNT_NOT_ALLOWED', message } before oRPC;
+  // the client preserves the exact code so describeError renders the dedicated allowlist refusal in both locales.
+  it('renders the dedicated ACCOUNT_NOT_ALLOWED copy across /api/rpc/* in both locales (#13412)', async () => {
+    const client = createLudyClient({
+      origin: 'https://api.example.test',
+      headers: () => ({}),
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ code: 'ACCOUNT_NOT_ALLOWED', message: 'Tài khoản này chưa được phép dùng hệ thống này' }),
+          { status: 403, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    let rpcError: unknown = null;
+    try {
+      await client.me.get();
+    } catch (error) {
+      rpcError = error;
+    }
+    expect(isAccountNotAllowed(rpcError)).toBe(true);
+    expect(isUnauthenticated(rpcError)).toBe(false);
+    expect(isMfaRequired(rpcError)).toBe(false);
+    expect(describeError(rpcError, en, 'en')).toBe(en('kernelErrors.codes.ACCOUNT_NOT_ALLOWED'));
+    expect(describeError(rpcError, en, 'en')).not.toBe('You are not allowed to do this.');
+    expect(describeError(rpcError, vi, 'vi')).toBe('Tài khoản này chưa được phép dùng hệ thống này');
+    expect(describeError(new ApiError('ACCOUNT_NOT_ALLOWED', 403, null), vi, 'vi')).toBe(
+      vi('kernelErrors.codes.ACCOUNT_NOT_ALLOWED'),
+    );
   });
 });
 

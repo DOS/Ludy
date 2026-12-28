@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
+import { Alert } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
@@ -12,9 +13,11 @@ import { screenFailure, screenFailureText, thrownFailure, type ScreenFailure } f
 import { offeredProviders, providerLabel } from '../lib/auth-providers.ts';
 import { startHostedLogin } from '../lib/hosted-login.ts';
 import {
+  clearOauthAccountNotAllowed,
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
+  hasOauthAccountNotAllowedHold,
   markOauthLoginAttempt,
   startOauthLogin,
 } from '../lib/oauth-login.ts';
@@ -44,6 +47,9 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   // The outcome of an email link the app was opened with, if any (see settleCallback). Kept as a code and worded at
   // render, like the errors above.
   const [callback, setCallback] = useState<CallbackNotice | null>(peekCallbackNotice);
+  // Persisted across the local sign-out full reload (#13412) so /login explains why sign-out stayed here;
+  // cleared only when the user explicitly starts a new sign-in (or enters an authenticated route).
+  const [accountNotAllowedNotice, setAccountNotAllowedNotice] = useState<boolean>(() => hasOauthAccountNotAllowedHold());
   // The identity provider's OAuth App as the only way in (AUTH_SIGN_IN=oauth, #4704): no form, no sign-up, no reset.
   const oauthOnly = getConfig().signIn === 'oauth' ? (getConfig().oauthSignIn ?? null) : null;
   useEffect(clearCallbackNotice, []);
@@ -73,6 +79,8 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
       focusFirstInvalid(event.currentTarget);
       return;
     }
+    clearOauthAccountNotAllowed();
+    setAccountNotAllowedNotice(false);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -109,6 +117,8 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   // Leaves for the hosted page with a PKCE challenge; it returns a one-time code that settleCallback redeems.
   async function continueHosted() {
     if (!hosted) return;
+    clearOauthAccountNotAllowed();
+    setAccountNotAllowedNotice(false);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -124,6 +134,8 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   // Leaves for the provider's authorize endpoint with a PKCE challenge; it returns a one-time code that settleCallback redeems.
   async function continueOauth() {
     if (!oauthOnly) return;
+    clearOauthAccountNotAllowed();
+    setAccountNotAllowedNotice(false);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -142,6 +154,8 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
 
   // Leaves for the provider and comes back with the same one-time code an email link brings (settleCallback exchanges it).
   async function continueWith(provider: string) {
+    clearOauthAccountNotAllowed();
+    setAccountNotAllowedNotice(false);
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -178,6 +192,13 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
           <p className="mt-1 text-sm text-muted-foreground">{t('tagline')}</p>
           {providerNote && <p className="mt-3 text-sm text-foreground">{providerNote}</p>}
           <div className="mt-6 space-y-3">
+            {accountNotAllowedNotice && (
+              <Alert role="status" className="text-sm text-foreground">
+                {oauthOnly.name
+                  ? t('signedOutAccountNotAllowedOauthHelp', { provider: oauthOnly.name })
+                  : t('signedOutAccountNotAllowedOauthGenericHelp')}
+              </Alert>
+            )}
             {callback?.error && <ErrorText>{callbackNoticeText(callback, root)}</ErrorText>}
             {callback && !callback.error && <Notice>{callbackNoticeText(callback, root)}</Notice>}
             <Button type="button" size="lg" className="min-h-11 w-full" disabled={busy} onClick={() => void continueOauth()}>
@@ -239,6 +260,11 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
                 />
               )}
             </Field>
+          )}
+          {accountNotAllowedNotice && (
+            <Alert role="status" className="text-sm text-foreground">
+              {t('signedOutAccountNotAllowedHelp')}
+            </Alert>
           )}
           {error && <ErrorText>{screenFailureText(error, root)}</ErrorText>}
           {callback?.error && <ErrorText>{callbackNoticeText(callback, root)}</ErrorText>}

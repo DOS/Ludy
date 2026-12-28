@@ -36,6 +36,12 @@ export const en = {
     configLoadFailed: 'Could not load the configuration',
     reload: 'Reload',
     signOut: 'Sign out',
+    accountNotAllowedTitle: 'Account not allowed',
+    accountNotAllowedEmailLabel: 'Signed-in account',
+    accountNotAllowedOauthHelp:
+      'Signing out of {brand} may keep you signed in to {provider} in this browser. To switch accounts, sign out of {provider}, use a private window or another browser profile, or ask the deployment owner to allowlist this email.',
+    accountNotAllowedOauthGenericHelp:
+      'Signing out of {brand} may keep you signed in to your sign-in provider in this browser. To switch accounts, sign out there, use a private window or another browser profile, or ask the deployment owner to allowlist this email.',
     cancel: 'Cancel',
     copy_failed: 'Copy failed',
     close: 'Close',
@@ -4579,6 +4585,12 @@ export const en = {
     continueHosted: 'Continue with your sign-in provider',
     oauthSignupNote: '{brand} signs you up and in with {provider}. If you do not have an account yet, choose Sign up on the next screen.',
     oauthSignupNoteGeneric: '{brand} uses your sign-in provider to create and verify your account on the next screen.',
+    signedOutAccountNotAllowedHelp:
+      'You signed out because the previous account is not allowed on this deployment. Sign in with an allowed email address.',
+    signedOutAccountNotAllowedOauthHelp:
+      'You signed out because the previous account is not allowed on {brand}. To switch accounts, sign out of {provider} first (or use a private window or another browser profile), then continue.',
+    signedOutAccountNotAllowedOauthGenericHelp:
+      'You signed out because the previous account is not allowed on {brand}. To switch accounts, sign out of your sign-in provider first (or use a private window or another browser profile), then continue.',
     emailRequired: 'Enter your email.',
     emailInvalid: 'Enter an email address such as name@company.vn.',
     passwordRequired: 'Enter your password.',
