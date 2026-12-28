@@ -253,6 +253,8 @@ export const QUEUES = {
   projectsAutomationWebhook: 'projects-automation-webhook',
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
+  // Ludy Flows deterministic event-driven flow dispatch (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  automationFlowRun: 'kernel-automation-flow-run',
   // Created by the Vy Routines migration (20270612160000, #13418, Refs #13366): 1-minute sweep for scheduled & manual Vy routine runs and stale-lease recovery.
   vyRoutineSweep: 'vy-routine-sweep',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
@@ -516,6 +518,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate.
   [QUEUES.projectsPortalZnsDeliver]: CHANNELS,
+  // Ludy Flows deterministic runner (#13408, Refs #13365): runs kernel.flow.dispatch inside Postgres only, zero network egress.
+  [QUEUES.automationFlowRun]: 'none',
   // Vy Routines 1-minute sweep (#13418, Refs #13366): runs deterministic owner-RLS reads and optional metered AI synthesis via VyRoutineWriter ('provider:ai'); falls back deterministically when AI is off.
   [QUEUES.vyRoutineSweep]: ['provider:ai'],
   [QUEUES.deadLetter]: 'none',

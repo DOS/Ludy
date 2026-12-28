@@ -99,6 +99,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['notes', 'projects'],
     why: 'kernel.notes_share.otp_cleanup, kernel.projects_roadmap.otp_cleanup, and kernel.projects_portal.otp_cleanup prune expired/invalidated OTP challenges older than 24 hours through ludy_notes.cleanup_note_share_otp_org (#8344, ADR-0062), crove_projects.cleanup_roadmap_otp_org (#4399, ADR-0053, ADR-0057), and ludy_projects.cleanup_portal_otp_org (#5894, ADR-0062) whether or not notes or projects is switched on',
   },
+  'packages/kernel/src/automation-flows.ts': {
+    modules: ['ads', 'crm', 'email', 'finance', 'hr', 'messenger', 'projects', 'sign', 'social'],
+    why: 'Ludy Flows (#13408, Refs #13365) hydrates authoritative trigger fields across modules, verifies live actor/entity/channel/confidentiality visibility, and prepares R2/R3 approval proposals only after checking ctx.installed and org_app_on module enablement for the trigger/action module (ADR-0031, fail-closed when a module is uninstalled or disabled)',
+  },
   'packages/kernel/src/calendar-connections.ts': {
     modules: ['notes'],
     why: "when a member opts a connection into real-title to-do write-back, the worker calls ludy_notes.todo_writeback_titles (ludy_worker-only definer) inside calendarWriteBackPlan, writtenCopyCuts, and calendarBusyAdd only when notes is installed and active (org_app_on) (#6753)",

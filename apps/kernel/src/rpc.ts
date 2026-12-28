@@ -5,6 +5,9 @@ import {
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
+  type FlowDryRunResult,
+  type FlowRunView,
+  type FlowView,
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
@@ -11880,6 +11883,70 @@ export function createRpcHandler(
       rename: os.savedViews.rename.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.saved_view.rename', input, { actor, orgId }))),
       setShared: os.savedViews.setShared.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.saved_view.set_shared', input, { actor, orgId }))),
       remove: os.savedViews.remove.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.saved_view.delete', input, { actor, orgId }))),
+    },
+    flows: {
+      list: os.flows.list.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowView[]>('kernel.flow.list', input, { actor, orgId })),
+      ),
+      get: os.flows.get.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowView>('kernel.flow.get', input, { actor, orgId })),
+      ),
+      create: os.flows.create.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.create', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      update: os.flows.update.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.update', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      enable: os.flows.enable.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.enable', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      pause: os.flows.pause.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.pause', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      archive: os.flows.archive.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.archive', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
+      ),
+      runsList: os.flows.runsList.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowRunView[]>('kernel.flow.runs.list', input, { actor, orgId })),
+      ),
+      dryRun: os.flows.dryRun.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => runtime.query<FlowDryRunResult>('kernel.flow.dry_run', input, { actor, orgId })),
+      ),
     },
     search: {
       query: os.search.query.handler(({ context, input }) =>

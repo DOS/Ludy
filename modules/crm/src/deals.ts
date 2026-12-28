@@ -44,7 +44,7 @@ import {
   type PartyChoice,
   type PipelineStage,
 } from '@ludy/kernel-contract';
-import { filterCondition, sortTerms } from '@ludy/kernel';
+import { assertAutomationActor, filterCondition, sortTerms } from '@ludy/kernel';
 import { crmCustomFieldFilterResolver } from './custom-fields.ts';
 import type { Database, MemberRole } from '@ludy/db';
 import { z } from 'zod';
@@ -745,7 +745,178 @@ export const dealMove = defineCommand({
         }
       }
     }
+    if (stage.id !== before.stage_id) {
+      const canEmitStageChanged =
+        ctx.actor.type === 'system' ||
+        (ctx.actor.type === 'user' &&
+          !ctx.actor.mcp &&
+          !ctx.actor.extension &&
+          !ctx.actor.bot &&
+          !ctx.agent &&
+          !ctx.memberVy &&
+          !ctx.memberBriefing);
+      if (canEmitStageChanged) {
+        await ctx.emit('crm.deal.stage_changed', {
+          dealId: input.dealId,
+          partyId: before.party_id,
+          stageId: stage.id,
+          fromStageId: before.stage_id,
+          stageKind: stage.kind,
+        });
+      }
+    }
     return loadView(ctx, input.dealId);
+  },
+});
+
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): moves a deal to a target stage on behalf
+// of a live verified actingUserId without calling user-only crm.deal.move. Emits crm.deal.won or crm.deal.stage_changed
+// so loop/lineage tracking captures chained flow triggers.
+export const flowMoveDeal = defineCommand({
+  name: 'crm.flow.move_deal',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    dealId: zId,
+    stageId: zId,
+    lostReason: z.string().trim().max(500).nullable().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'crm.deal', id: input.dealId }),
+  handler: async (ctx, input): Promise<{ dealId: string; stageId: string; stageKind: DealStageKind }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
+    await lockPipeline(ctx);
+    const before = await ctx.trx
+      .selectFrom('ludy_crm.deal as d')
+      .innerJoin('ludy_crm.pipeline_stage as s', (j) => j.onRef('s.org_id', '=', 'd.org_id').onRef('s.id', '=', 'd.stage_id'))
+      .select(['d.id', 'd.party_id', 'd.stage_id', 'd.amount', 'd.currency', 'd.closed_at', 'd.referred_by_party_id', 'd.referral_won_at', 'd.version', 's.kind as stage_kind'])
+      .where('d.org_id', '=', ctx.orgId)
+      .where('d.id', '=', input.dealId)
+      .forUpdate('d')
+      .executeTakeFirst();
+    if (!before) throw notFound();
+    const stage = await stageOf(ctx, input.stageId);
+    if (stage.pipelineArchivedAt !== null) {
+      throw new DomainError('PIPELINE_ARCHIVED', 422, 'Không thể chuyển cơ hội vào quy trình bán hàng đã lưu trữ');
+    }
+    const closing = stage.kind !== 'open';
+    const sameStage = stage.id === before.stage_id;
+    const sameClosedKind = closing && stage.kind === before.stage_kind;
+    const normalizedLostReason = input.lostReason ? oneLine(input.lostReason) || null : null;
+    if (normalizedLostReason && stage.kind !== 'lost') {
+      throw new DomainError('DEAL_LOST_REASON_INVALID', 422, 'Lý do chỉ ghi khi chuyển cơ hội sang giai đoạn thua');
+    }
+    const firstReferralWon = stage.kind === 'won' && before.referred_by_party_id !== null && before.referral_won_at === null;
+    const sortKey = await keyFor(ctx, stage.id, input.dealId, null, null);
+    await ctx.trx
+      .updateTable('ludy_crm.deal')
+      .set({
+        stage_id: stage.id,
+        sort_key: sortKey,
+        ...(sameClosedKind
+          ? {
+              ...(before.closed_at === null ? { closed_at: ctx.now } : {}),
+              ...(normalizedLostReason !== null ? { lost_reason: normalizedLostReason } : {}),
+            }
+          : {
+              closed_at: closing ? ctx.now : null,
+              lost_reason: stage.kind === 'lost' ? normalizedLostReason : null,
+            }),
+        ...(firstReferralWon ? { referral_won_at: ctx.now } : {}),
+        version: before.version + 1,
+        updated_by: input.actingUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.dealId)
+      .execute();
+    if (!sameStage) {
+      await ctx.trx
+        .insertInto('ludy_crm.deal_stage_history')
+        .values({
+          org_id: ctx.orgId,
+          deal_id: input.dealId,
+          from_stage_id: before.stage_id,
+          to_stage_id: stage.id,
+          changed_by: input.actingUserId,
+          changed_at: ctx.now,
+        })
+        .execute();
+    }
+    await closeNextSteps(ctx, input.dealId, closing ? 'deal_closed' : 'deal_moved');
+    ctx.audit({
+      dealId: input.dealId,
+      partyId: before.party_id,
+      fromStageId: before.stage_id,
+      toStageId: stage.id,
+      status: stage.kind,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    if (!sameStage) {
+      const enteredClosedKind = !sameClosedKind && (stage.kind === 'won' || stage.kind === 'lost');
+      const kind = enteredClosedKind ? (stage.kind === 'won' ? 'deal.won' : 'deal.lost') : 'deal.stage_changed';
+      const summary = enteredClosedKind
+        ? stage.kind === 'won'
+          ? 'Cơ hội đã thắng'
+          : 'Cơ hội đã thua'
+        : 'Chuyển cơ hội sang giai đoạn khác';
+      await ctx.activity('kernel.party', before.party_id, kind, summary);
+      if (enteredClosedKind) {
+        await triggerEmailSequencesForCrm(ctx, {
+          triggerKind: stage.kind === 'won' ? 'deal_won' : 'deal_lost',
+          partyIds: [before.party_id],
+          stageId: stage.id,
+        });
+      }
+    }
+    if (before.stage_kind === 'won' && stage.kind !== 'won') {
+      await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId: input.actingUserId });
+    }
+    if (!sameClosedKind && stage.kind === 'won') {
+      await ctx.emit('crm.deal.won', {
+        deal_id: input.dealId,
+        party_id: before.party_id,
+        value_amount: '0',
+        currency: before.currency,
+        won_at: ctx.now.toISOString(),
+      });
+      if (before.amount !== null && money(before.amount).gt(0)) {
+        const linkedOrder = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('deal_id', '=', input.dealId)
+          .where('status', '=', 'confirmed')
+          .limit(1)
+          .executeTakeFirst();
+        if (!linkedOrder) {
+          await evaluateAndIssueReferralRewardInTrx(ctx, {
+            sourceKind: 'deal',
+            dealId: input.dealId,
+            partyId: before.party_id,
+            amount: money(before.amount).toFixed(),
+            currency: before.currency,
+            referredByPartyId: before.referred_by_party_id,
+            userId: input.actingUserId,
+          });
+        }
+      }
+    }
+    if (!sameStage) {
+      await ctx.emit('crm.deal.stage_changed', {
+        dealId: input.dealId,
+        partyId: before.party_id,
+        stageId: stage.id,
+        fromStageId: before.stage_id,
+        stageKind: stage.kind,
+      });
+    }
+    return { dealId: input.dealId, stageId: stage.id, stageKind: stage.kind };
   },
 });
 
@@ -1124,5 +1295,5 @@ export const dealCreateFromLead = defineCommand({
   },
 });
 
-export const dealCommands = [pipelineSetup, dealCreate, dealCreateFromLead, dealUpdate, dealMove, dealDelete];
+export const dealCommands = [pipelineSetup, dealCreate, dealCreateFromLead, dealUpdate, dealMove, flowMoveDeal, dealDelete];
 export const dealQueries = [pipelineStages, dealGet, dealList, dealTitles, partyDeals, partyConversations, dealConversations, partySearch];

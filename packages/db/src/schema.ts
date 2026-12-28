@@ -321,6 +321,69 @@ export type ProposalTable = Refine<
 >;
 export type NotificationTable = Refine<G.KernelNotificationTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
+// Ludy Flows (#13408, Refs #13365): declarative automation flows and execution traces.
+export const AUTOMATION_FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
+export type AutomationFlowStatus = (typeof AUTOMATION_FLOW_STATUSES)[number];
+export const AUTOMATION_FLOW_TRIGGER_TYPES = ['event', 'schedule'] as const;
+export type AutomationFlowTriggerType = (typeof AUTOMATION_FLOW_TRIGGER_TYPES)[number];
+export const AUTOMATION_FLOW_RISKS = ['R0', 'R1', 'R2', 'R3'] as const;
+export type AutomationFlowRisk = (typeof AUTOMATION_FLOW_RISKS)[number];
+export const AUTOMATION_FLOW_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_ai',
+  'succeeded',
+  'partial',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'blocked',
+] as const;
+export type AutomationFlowRunStatus = (typeof AUTOMATION_FLOW_RUN_STATUSES)[number];
+export const AUTOMATION_FLOW_STEP_KINDS = ['action', 'ai'] as const;
+export type AutomationFlowStepKind = (typeof AUTOMATION_FLOW_STEP_KINDS)[number];
+export const AUTOMATION_FLOW_STEP_EXECUTION_MODES = [
+  'auto_executed',
+  'proposal_enqueued',
+  'ai_executed',
+  'ai_fallback',
+  'skipped',
+] as const;
+export type AutomationFlowStepExecutionMode = (typeof AUTOMATION_FLOW_STEP_EXECUTION_MODES)[number];
+export const AUTOMATION_FLOW_STEP_STATUSES = [
+  'running',
+  'succeeded',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'refused',
+] as const;
+export type AutomationFlowStepStatus = (typeof AUTOMATION_FLOW_STEP_STATUSES)[number];
+
+export type AutomationFlowTable = Refine<
+  G.KernelAutomationFlowTable,
+  {
+    status: Generated<AutomationFlowStatus>;
+    trigger_type: AutomationFlowTriggerType;
+    max_risk: AutomationFlowRisk;
+  }
+>;
+export type AutomationFlowRunTable = Refine<
+  G.KernelAutomationFlowRunTable,
+  {
+    status: AutomationFlowRunStatus;
+  }
+>;
+export type AutomationFlowStepRunTable = Refine<
+  G.KernelAutomationFlowStepRunTable,
+  {
+    step_kind: AutomationFlowStepKind;
+    risk_tier: AutomationFlowRisk;
+    execution_mode: AutomationFlowStepExecutionMode;
+    status: AutomationFlowStepStatus;
+  }
+>;
+
 // ADR-0029 Phase 1 (issue #79): agents in an org chart shared with humans. See the migration
 // 20261018050000_crove_kernel_agents_org_chart.sql for the rules the database enforces.
 export const AGENT_RISKS = ['R0', 'R1', 'R2'] as const;
@@ -6944,6 +7007,9 @@ type Refined = Tables<{
   'ludy_kernel.tenant_member': TenantMemberTable;
   'ludy_kernel.member_invite': MemberInviteTable;
   'ludy_kernel.audit_event': AuditEventTable;
+  'ludy_kernel.automation_flow': AutomationFlowTable;
+  'ludy_kernel.automation_flow_run': AutomationFlowRunTable;
+  'ludy_kernel.automation_flow_step_run': AutomationFlowStepRunTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
   'ludy_kernel.contact_share_consent': ContactShareConsentTable;

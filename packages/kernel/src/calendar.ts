@@ -60,6 +60,7 @@ import {
   type OrgHolidayOverrideEntry,
   type WorkingHours,
 } from '@ludy/kernel-contract';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
@@ -2165,10 +2166,84 @@ export const calendarEventSettleJoinUrl = defineCommand({
   },
 });
 
+// Dedicated R1 internal calendar leave-block command for Ludy Flows (#13408, docs/plan/ludy-flows.md §6.1).
+// Never syncs to external calendars (sync_external = false, source_id = null, external_id = null).
+export const calendarLeaveBlockAdd = defineCommand({
+  name: 'kernel.calendar.leave_block_add',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    userId: zId,
+    startsAt: z.iso.datetime({ offset: true }),
+    endsAt: z.iso.datetime({ offset: true }),
+    timeZone: z.string().trim().min(1).max(64).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
+    allDay: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ eventId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin']);
+    const startMs = Date.parse(input.startsAt);
+    const endMs = Date.parse(input.endsAt);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+      throw new DomainError('VALIDATION', 422, 'Thời gian kết thúc phải sau thời gian bắt đầu');
+    }
+    if (endMs - startMs > 31 * DAY_MS) {
+      throw new DomainError('VALIDATION', 422, 'Khối lịch nghỉ phép chỉ kéo dài tối đa 31 ngày');
+    }
+    const targetMember = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', input.userId)
+      .executeTakeFirst();
+    if (!targetMember) {
+      throw new DomainError('MEMBER_NOT_FOUND', 404, 'Không tìm thấy thành viên nhận khối lịch nghỉ phép');
+    }
+    const row = await ctx.trx
+      .insertInto('ludy_kernel.calendar_event')
+      .values({
+        org_id: ctx.orgId,
+        user_id: input.userId,
+        starts_at: input.startsAt,
+        ends_at: input.endsAt,
+        time_zone: input.timeZone ?? 'Asia/Ho_Chi_Minh',
+        title: input.title ?? 'Nghỉ phép',
+        kind: 'time_off',
+        all_day: input.allDay ?? true,
+        join_url: null,
+        sync_external: false,
+        source_id: null,
+        external_id: null,
+        created_by: input.actingUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      eventId: row.id,
+      userId: input.userId,
+      kind: 'time_off',
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      syncExternal: false,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    return { eventId: row.id };
+  },
+});
+
 export function buildCalendarCommands(options: CalendarCommandsOptions = {}) {
   return [
     calendarHoursSave,
     calendarEventAdd,
+    calendarLeaveBlockAdd,
     buildCalendarEventUpdate(options),
     calendarEventCancel,
     calendarEventRsvp,

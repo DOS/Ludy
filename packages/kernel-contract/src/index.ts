@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './automation-flows.ts';
 export * from './agent-profile.ts';
 export * from './vy-activity.ts';
 export * from './vy-routines.ts';
