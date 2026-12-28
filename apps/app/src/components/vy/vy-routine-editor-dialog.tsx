@@ -214,22 +214,43 @@ export function VyRoutineEditorDialog({
       return;
     }
     if (!scheduleValidation.ok) {
-      setFormError(scheduleValidation.message);
+      setFormError(t('editor.errors.invalidSchedule'));
       return;
     }
 
-    const coworkerPlan: VyRoutinePlanStep[] = ROUTINE_STEP_PRESETS.filter((preset) =>
+    const existingSteps = routine?.coworkerPlan ?? [];
+    const presetSteps: VyRoutinePlanStep[] = ROUTINE_STEP_PRESETS.filter((preset) =>
       selectedStepKeys.includes(preset.stepKey),
-    )
-      .slice(0, VY_ROUTINE_MAX_PLAN_STEPS)
-      .map((preset) => ({
-        stepKey: preset.stepKey,
+    ).map((preset) => {
+      const existingMatch = existingSteps.find(
+        (step) =>
+          step.stepKey === preset.stepKey ||
+          (step.coworkerKey === preset.coworkerKey && step.domainRead === preset.domainRead),
+      );
+      return {
+        stepKey: existingMatch?.stepKey ?? preset.stepKey,
         coworkerKey: preset.coworkerKey,
         domainRead: preset.domainRead,
-        actionKind: preset.actionKind,
-      }));
+        actionKind: existingMatch?.actionKind ?? preset.actionKind,
+      };
+    });
+    const unmatchedCustomSteps = existingSteps.filter(
+      (step) =>
+        !ROUTINE_STEP_PRESETS.some(
+          (preset) =>
+            preset.stepKey === step.stepKey ||
+            (preset.coworkerKey === step.coworkerKey && preset.domainRead === step.domainRead),
+        ),
+    );
+    const coworkerPlan: VyRoutinePlanStep[] = [...presetSteps, ...unmatchedCustomSteps].slice(
+      0,
+      VY_ROUTINE_MAX_PLAN_STEPS,
+    );
 
-    const clampedProposals = Math.min(VY_ROUTINE_MAX_PROPOSALS_PER_RUN, Math.max(1, Math.trunc(maxProposalsPerRun || 15)));
+    const clampedProposals = Math.min(
+      VY_ROUTINE_MAX_PROPOSALS_PER_RUN,
+      Math.max(1, Number.isFinite(maxProposalsPerRun) ? Math.trunc(maxProposalsPerRun) : 15),
+    );
 
     if (isEdit && routine) {
       updateMutation.mutate({
@@ -437,7 +458,7 @@ export function VyRoutineEditorDialog({
             </p>
           ) : !scheduleValidation.ok ? (
             <p role="alert" className="text-xs text-destructive">
-              {scheduleValidation.message}
+              {t('editor.errors.invalidSchedule')}
             </p>
           ) : null}
 

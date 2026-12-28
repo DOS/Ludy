@@ -80230,7 +80230,7 @@ export const vi = {
     },
     routines: {
       title: 'Lịch chạy định kỳ',
-      info: '{gm} tự động rà soát công việc, công nợ, cơ hội bán hàng và phối hợp đồng nghiệp theo lịch. Mọi hành động tiền, tin nhắn và chi tiêu luôn tạo đề xuất chờ bạn duyệt.',
+      pageInfo: '{gm} tự động rà soát công việc, công nợ, cơ hội bán hàng và phối hợp đồng nghiệp theo lịch. Mọi hành động tiền, tin nhắn và chi tiêu luôn tạo đề xuất chờ bạn duyệt.',
       backToChat: 'Quay lại hội thoại',
       createButton: 'Tạo lịch chạy',
       noVyPermission: 'Vai trò của bạn chưa được bật quyền làm việc với {gm}.',
@@ -80254,7 +80254,7 @@ export const vi = {
       },
       haltReasons: {
         owner_removed: 'Người phụ trách lịch chạy đã rời tổ chức. Quản trị viên có thể bật lại để tiếp quản.',
-        owner_lost_vy_use: 'Người phụ trách không còn quyền sử dụng Vy.',
+        owner_lost_vy_use: 'Người phụ trách không còn quyền sử dụng {gm}.',
         owner_role_downgraded: 'Vai trò người phụ trách đã chuyển xuống chỉ xem.',
         owner_entity_scope_changed: 'Phạm vi pháp nhân của người phụ trách đã thay đổi.',
         pdpl_erased: 'Lịch chạy bị dừng do yêu cầu xóa dữ liệu cá nhân.',
@@ -80366,7 +80366,7 @@ export const vi = {
         heading: 'Lịch sử chạy gần đây',
         emptyTitle: 'Chưa có lượt chạy nào',
         emptyHint: 'Bấm "Chạy thử ngay" trên một lịch chạy để xem kết quả và luồng điều phối đồng nghiệp.',
-        unnamedRoutine: 'Lịch chạy định kỳ của Vy',
+        unnamedRoutine: 'Lịch chạy định kỳ của {gm}',
         showDetail: 'Xem tóm tắt',
         hideDetail: 'Thu gọn',
         inspectTrace: 'Xem luồng điều phối',
@@ -80383,13 +80383,13 @@ export const vi = {
       editor: {
         createTitle: 'Tạo lịch chạy định kỳ mới',
         editTitle: 'Chỉnh sửa lịch chạy định kỳ',
-        description: 'Thiết lập thời gian, hướng dẫn cho Vy và các bước phối hợp đồng nghiệp (tần suất tối thiểu 60 phút).',
+        description: 'Thiết lập thời gian, hướng dẫn cho {gm} và các bước phối hợp đồng nghiệp (tần suất tối thiểu 60 phút).',
         nameLabel: 'Tên lịch chạy',
         namePlaceholder: 'Ví dụ: Rà soát công nợ thứ Hai hàng tuần',
         descriptionLabel: 'Mô tả ngắn (không bắt buộc)',
         descriptionPlaceholder: 'Mục tiêu ngắn gọn của lịch chạy này...',
-        instructionLabel: 'Hướng dẫn cho Vy',
-        instructionPlaceholder: 'Mô tả nội dung cần rà soát và cách tổng hợp báo cáo...',
+        instructionLabel: 'Hướng dẫn cho {gm}',
+        instructionPlaceholder: 'Mô tả nội dung {gm} cần rà soát và cách tổng hợp báo cáo...',
         scheduleKindLabel: 'Tần suất chạy',
         timezoneLabel: 'Múi giờ',
         hourLabel: 'Giờ (0-23)',
@@ -80407,7 +80407,8 @@ export const vi = {
         createSubmit: 'Tạo & bật lịch',
         errors: {
           nameRequired: 'Vui lòng nhập tên lịch chạy.',
-          instructionRequired: 'Vui lòng nhập hướng dẫn cho Vy.',
+          instructionRequired: 'Vui lòng nhập hướng dẫn cho {gm}.',
+          invalidSchedule: 'Lịch chạy không hợp lệ (cần 5 trường cron chuẩn, phút là số nguyên 0-59 để chạy tối thiểu mỗi 60 phút).',
         },
       },
       toasts: {

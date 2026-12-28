@@ -80224,7 +80224,7 @@ export const en = {
     },
     routines: {
       title: 'Scheduled routines',
-      info: '{gm} runs scheduled checks across tasks, receivables, sales pipeline, and hired coworkers. Money, messages, and spend actions always wait for human approval.',
+      pageInfo: '{gm} runs scheduled checks across tasks, receivables, sales pipeline, and hired coworkers. Money, messages, and spend actions always wait for human approval.',
       backToChat: 'Back to chat',
       createButton: 'New routine',
       noVyPermission: 'Your role does not have permission to work with {gm}.',
@@ -80248,7 +80248,7 @@ export const en = {
       },
       haltReasons: {
         owner_removed: 'The routine owner left the organization. An owner or admin can re-enable it to take over.',
-        owner_lost_vy_use: 'The routine owner no longer has permission to use Vy.',
+        owner_lost_vy_use: 'The routine owner no longer has permission to use {gm}.',
         owner_role_downgraded: 'The routine owner role was downgraded to viewer.',
         owner_entity_scope_changed: 'The routine owner legal entity scope changed.',
         pdpl_erased: 'The routine was halted following a personal data erasure request.',
@@ -80360,7 +80360,7 @@ export const en = {
         heading: 'Recent routine runs',
         emptyTitle: 'No routine runs yet',
         emptyHint: 'Click "Test run now" on any routine to inspect the summary and coworker delegation trace.',
-        unnamedRoutine: 'Vy scheduled routine',
+        unnamedRoutine: '{gm} scheduled routine',
         showDetail: 'Show summary',
         hideDetail: 'Hide',
         inspectTrace: 'View delegation trace',
@@ -80377,13 +80377,13 @@ export const en = {
       editor: {
         createTitle: 'Create scheduled routine',
         editTitle: 'Edit scheduled routine',
-        description: 'Set the schedule, instruction for Vy, and participating coworker reads (minimum cadence 60 minutes).',
+        description: 'Set the schedule, instruction for {gm}, and participating coworker reads (minimum cadence 60 minutes).',
         nameLabel: 'Routine name',
         namePlaceholder: 'e.g. Monday overdue receivables check',
         descriptionLabel: 'Short description (optional)',
         descriptionPlaceholder: 'Brief goal for this routine...',
-        instructionLabel: 'Instruction for Vy',
-        instructionPlaceholder: 'Describe what Vy should check and summarize...',
+        instructionLabel: 'Instruction for {gm}',
+        instructionPlaceholder: 'Describe what {gm} should check and summarize...',
         scheduleKindLabel: 'Schedule frequency',
         timezoneLabel: 'Timezone',
         hourLabel: 'Hour (0-23)',
@@ -80401,7 +80401,8 @@ export const en = {
         createSubmit: 'Create & enable',
         errors: {
           nameRequired: 'Please enter a routine name.',
-          instructionRequired: 'Please enter an instruction for Vy.',
+          instructionRequired: 'Please enter an instruction for {gm}.',
+          invalidSchedule: 'Invalid schedule (requires a 5-field cron expression with an integer minute 0-59 for >= 60 minute cadence).',
         },
       },
       toasts: {

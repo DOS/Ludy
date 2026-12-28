@@ -51,6 +51,7 @@ export interface VyRoutinesPanelProps {
   orgId: string;
   slug: string;
   canUseVy: boolean;
+  permissionsLoaded?: boolean | undefined;
   /** True for non-viewer roles with vy.use (owner, admin, member). */
   canMutateRoutines: boolean;
   /** True strictly for owner / admin; gates /$slug/agents coworker activation links. */
@@ -109,45 +110,40 @@ function isHaltedStatus(status: VyRoutineStatus): boolean {
 function resolveStarterCopy(
   t: ReturnType<typeof useTranslations<'vyWorkspace.routines'>>,
   starterKind: VyRoutineStarterDefinition['starterKind'],
-  coworkerNames: Partial<Record<CoworkerKey, string>>,
 ): { name: string; description: string; instruction: string; scheduleLabel: string } {
-  const gm = resolveCoworkerDisplayName('gm', coworkerNames);
-  const finance = resolveCoworkerDisplayName('finance', coworkerNames);
-  const sales = resolveCoworkerDisplayName('sales', coworkerNames);
-  const marketing = resolveCoworkerDisplayName('marketing', coworkerNames);
   switch (starterKind) {
     case 'morning_executive_brief':
       return {
         name: t('starters.morning_executive_brief.name'),
-        description: t('starters.morning_executive_brief.description', { gm, finance, sales }),
+        description: t('starters.morning_executive_brief.description'),
         instruction: t('starters.morning_executive_brief.instruction'),
         scheduleLabel: t('starters.morning_executive_brief.scheduleLabel'),
       };
     case 'weekly_pipeline_stale_deals':
       return {
         name: t('starters.weekly_pipeline_stale_deals.name'),
-        description: t('starters.weekly_pipeline_stale_deals.description', { gm, sales }),
+        description: t('starters.weekly_pipeline_stale_deals.description'),
         instruction: t('starters.weekly_pipeline_stale_deals.instruction'),
         scheduleLabel: t('starters.weekly_pipeline_stale_deals.scheduleLabel'),
       };
     case 'weekly_receivables_cash_risk':
       return {
         name: t('starters.weekly_receivables_cash_risk.name'),
-        description: t('starters.weekly_receivables_cash_risk.description', { gm, finance }),
+        description: t('starters.weekly_receivables_cash_risk.description'),
         instruction: t('starters.weekly_receivables_cash_risk.instruction'),
         scheduleLabel: t('starters.weekly_receivables_cash_risk.scheduleLabel'),
       };
     case 'weekly_content_campaign_pace':
       return {
         name: t('starters.weekly_content_campaign_pace.name'),
-        description: t('starters.weekly_content_campaign_pace.description', { gm, marketing }),
+        description: t('starters.weekly_content_campaign_pace.description'),
         instruction: t('starters.weekly_content_campaign_pace.instruction'),
         scheduleLabel: t('starters.weekly_content_campaign_pace.scheduleLabel'),
       };
     case 'weekly_teamwork_blockers':
       return {
         name: t('starters.weekly_teamwork_blockers.name'),
-        description: t('starters.weekly_teamwork_blockers.description', { gm }),
+        description: t('starters.weekly_teamwork_blockers.description'),
         instruction: t('starters.weekly_teamwork_blockers.instruction'),
         scheduleLabel: t('starters.weekly_teamwork_blockers.scheduleLabel'),
       };
@@ -179,6 +175,10 @@ function RoutineRunInlineDetail({
   const detailQuery = useQuery({
     ...orpc.vy.routines.runDetail.queryOptions({ input: { runId } }),
     staleTime: 10_000,
+    refetchInterval: (query) => {
+      const status = query.state.data?.run.status;
+      return status === 'queued' || status === 'running' ? 10_000 : false;
+    },
     retry: false,
   });
 
@@ -290,6 +290,7 @@ export function VyRoutinesPanel({
   orgId,
   slug,
   canUseVy,
+  permissionsLoaded = true,
   canMutateRoutines,
   canManageCoworkers,
   coworkerNames,
@@ -348,6 +349,7 @@ export function VyRoutinesPanel({
   const invalidateRoutines = () => {
     void qc.invalidateQueries({ queryKey: orpc.vy.routines.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.routines.runsList.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.routines.runDetail.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
   };
 
@@ -435,13 +437,11 @@ export function VyRoutinesPanel({
     return set;
   }, [routines]);
 
-  const gmName = resolveCoworkerDisplayName('gm', coworkerNames);
-
   const handleActivateStarter = (starter: VyRoutineStarterDefinition) => {
     if (!canMutateRoutines || activatingStarterKind !== null) return;
     setActionError(null);
     setActivatingStarterKind(starter.starterKind);
-    const copy = resolveStarterCopy(t, starter.starterKind, coworkerNames);
+    const copy = resolveStarterCopy(t, starter.starterKind);
     createStarterMutation.mutate({
       name: copy.name,
       description: copy.description,
@@ -489,7 +489,7 @@ export function VyRoutinesPanel({
       <div className="mx-auto w-full max-w-5xl min-w-0 space-y-6 pb-8">
         <PageHeader
           title={t('title')}
-          info={t('info', { gm: gmName })}
+          info={t('pageInfo')}
           actions={
             <div className="flex flex-wrap items-center gap-2">
               <Button
@@ -522,9 +522,9 @@ export function VyRoutinesPanel({
           }
         />
 
-        {!canUseVy ? (
+        {permissionsLoaded && !canUseVy ? (
           <div data-testid="vy-routines-no-permission">
-            <ErrorText>{t('noVyPermission', { gm: gmName })}</ErrorText>
+            <ErrorText>{t('noVyPermission')}</ErrorText>
           </div>
         ) : null}
 
@@ -592,7 +592,7 @@ export function VyRoutinesPanel({
             <Empty
               compact
               title={routines.length === 0 ? t('emptyTitle') : t('emptyFilterTitle')}
-              hint={routines.length === 0 ? t('emptyHint', { gm: gmName }) : undefined}
+              hint={routines.length === 0 ? t('emptyHint') : undefined}
               icon={<RepeatIcon className="size-5 text-muted-foreground" />}
             />
           ) : (
@@ -781,7 +781,7 @@ export function VyRoutinesPanel({
               const unhired = findUnhiredAddOnCoworkers(coworkers, entitlements, provisioningEnabled);
               const alreadyActive = activeStarterKinds.has(starter.starterKind);
               const isActivating = activatingStarterKind === starter.starterKind;
-              const copy = resolveStarterCopy(t, starter.starterKind, coworkerNames);
+              const copy = resolveStarterCopy(t, starter.starterKind);
               const unhiredNames = unhired
                 .map((k) => resolveCoworkerDisplayName(k, coworkerNames))
                 .join(', ');
@@ -830,12 +830,12 @@ export function VyRoutinesPanel({
                       </div>
 
                       {/* Unhired fallback explanation; /$slug/agents activation link gated strictly to owner/admin */}
-                      {unhired.length > 0 ? (
+                      {!coworkersQuery.isPending && unhired.length > 0 ? (
                         <div
                           data-testid={`vy-starter-unhired-note-${starter.starterKind}`}
                           className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
                         >
-                          <p>{t('unhiredFallbackNote', { names: unhiredNames, gm: gmName })}</p>
+                          <p>{t('unhiredFallbackNote', { names: unhiredNames })}</p>
                           {canManageCoworkers ? (
                             <Link
                               to="/$slug/agents"

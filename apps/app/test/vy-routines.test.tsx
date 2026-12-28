@@ -500,7 +500,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     const container = document.createElement('div') as unknown as FakeDomNode;
     document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
-    domHarness.registerRoot(root);
+    domHarness.setMountedRoot(root);
     await act(async () => {
       root.render(
         <QueryClientProvider client={mockState.qc}>
@@ -702,8 +702,9 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       typeInput(container.querySelector('[data-testid="vy-routine-editor-name"]')!, 'Lịch rà soát cuối tuần');
       typeInput(container.querySelector('[data-testid="vy-routine-editor-instruction"]')!, 'Tổng hợp công nợ và hợp đồng.');
     });
+    const form = container.querySelector('[data-testid="vy-routine-editor-dialog"] form')!;
     await act(async () => {
-      clickNode(container.querySelector('[data-testid="vy-routine-editor-submit"]')!);
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
     });
     await flush();
     expect(mockState.createHandler).toHaveBeenCalledWith(

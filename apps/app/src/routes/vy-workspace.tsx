@@ -1163,9 +1163,11 @@ export function VyWorkspacePage() {
         {/* Center pane: keeps CoworkerChatPanel mounted (preserving #13507 instant cache) and swaps in VyRoutinesPanel without leaving /$slug/vy */}
         {centerView === 'routines' && orgId ? (
           <VyRoutinesPanel
+            key={orgId}
             orgId={orgId}
             slug={slug}
             canUseVy={canUseVy}
+            permissionsLoaded={permissionsLoaded}
             canMutateRoutines={canUseVy && canCreateTask}
             canManageCoworkers={canDecideExternalMcp}
             coworkerNames={coworkers}
