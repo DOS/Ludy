@@ -447,25 +447,31 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     expect(crossEntityDispatch.status).toBe('blocked');
     expect(crossEntityDispatch.reasonCode).toBe('RECORD_UNREADABLE');
 
-    // 2. Confidential eSign HR contract created by otherUser (owner not in retained_reader_ids).
+    // 2. Confidential eSign meeting_minutes envelope created by otherUser (owner not in retained_reader_ids).
     const secretEnvelopeId = randomUUID();
     const secretFileId = randomUUID();
+    const secretSourceId = randomUUID();
     const secretSha = randomUUID().replaceAll('-', '').repeat(2);
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.file (
            org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation
-         ) VALUES ($1, $2, $3, $4, 'hr-contract.pdf', 'application/pdf', '100', 'sign_document', $5)`,
+         ) VALUES ($1, $2, $3, $4, 'board-minutes.pdf', 'application/pdf', '100', 'sign_document', $5)`,
         [orgId, secretFileId, secretSha, `org/${orgId}/${secretSha}`, `content:${secretSha}`],
       );
       await c.query(
         `INSERT INTO ludy_sign.envelope (
-           org_id, id, title, status, source_kind, source_file_id, source_storage_key,
-           source_generation, source_sha256, created_by, retained_org_visible, retained_reader_ids
-         ) VALUES ($1, $2, 'Confidential HR Contract', 'draft', 'hr_contract', $3, $4, $5, $6, $7, false, ARRAY[]::uuid[])`,
+           org_id, id, title, status, source_kind, source_id, source_revision, source_file_id,
+           source_storage_key, source_generation, source_sha256, created_by,
+           retained_org_visible, retained_reader_ids
+         ) VALUES (
+           $1, $2, 'Confidential Board Minutes', 'completed', 'meeting_minutes', $3, 'legacy', $4,
+           $5, $6, $7, $8, false, ARRAY[]::uuid[]
+         )`,
         [
           orgId,
           secretEnvelopeId,
+          secretSourceId,
           secretFileId,
           `org/${orgId}/${secretSha}`,
           `content:${secretSha}`,

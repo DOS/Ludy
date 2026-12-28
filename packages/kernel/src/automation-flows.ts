@@ -794,7 +794,7 @@ export const flowProposalRequest = defineCommand({
     );
     const flowAuthorRow = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow')
-      .select(['created_by', 'updated_by'])
+      .select(['created_by', 'updated_by', 'logic_author_ids'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.flowId)
       .executeTakeFirst();
@@ -829,6 +829,9 @@ export const flowProposalRequest = defineCommand({
     }
     if (flowAuthorRow.updated_by) {
       proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: flowAuthorRow.updated_by });
+    }
+    for (const authorId of flowAuthorRow.logic_author_ids ?? []) {
+      proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: authorId });
     }
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
@@ -1182,17 +1185,16 @@ async function hydrateTriggerSnapshot(
         .where('id', '=', cycleId)
         .executeTakeFirst();
       if (!cycle) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      // Read completed-cycle metrics from project_cycle_snapshot so carried-over or later-reopened tasks stay accurate.
       const counts = await trx
-        .selectFrom('ludy_projects.project_task as pt')
-        .innerJoin('ludy_kernel.task as t', (join) =>
-          join.onRef('t.org_id', '=', 'pt.org_id').onRef('t.id', '=', 'pt.task_id'),
-        )
+        .selectFrom('ludy_projects.project_cycle_snapshot as s')
         .select([
           sql<number>`count(*)::int`.as('total'),
-          sql<number>`count(*) FILTER (WHERE t.status = 'done')::int`.as('completed'),
+          sql<number>`count(*) FILTER (WHERE s.task_status = 'done')::int`.as('completed'),
         ])
-        .where('pt.org_id', '=', orgId)
-        .where('pt.cycle_id', '=', cycle.id)
+        .where('s.org_id', '=', orgId)
+        .where('s.project_id', '=', cycle.project_id)
+        .where('s.cycle_id', '=', cycle.id)
         .executeTakeFirst();
       values['cycle.id'] = cycle.id;
       values['cycle.projectId'] = cycle.project_id;
@@ -1572,6 +1574,7 @@ export const flowCreate = defineCommand({
         legal_entity_id: legalEntityId,
         created_by: ctx.actor.userId,
         updated_by: ctx.actor.userId,
+        logic_author_ids: [ctx.actor.userId],
       })
       .returningAll()
       .executeTakeFirstOrThrow();
@@ -1677,6 +1680,16 @@ export const flowUpdate = defineCommand({
     }
 
     const nextVersion = current.version + 1;
+    const nextLogicAuthorIds = logicChanged
+      ? Array.from(
+          new Set([
+            ...(current.logic_author_ids ?? []),
+            current.created_by,
+            current.updated_by,
+            ctx.actor.userId,
+          ]),
+        )
+      : current.logic_author_ids;
     const updated = await ctx.trx
       .updateTable('ludy_kernel.automation_flow')
       .set({
@@ -1694,8 +1707,9 @@ export const flowUpdate = defineCommand({
         max_risk: derived.maxRisk,
         legal_entity_id: legalEntityId,
         version: nextVersion,
-        // Preserve the last logic author across metadata-only edits so four-eyes attribution cannot be cleared by renaming.
+        // Preserve cumulative logic authors across partial logic and metadata-only edits so P10 four-eyes attribution cannot be cleared.
         updated_by: logicChanged ? ctx.actor.userId : current.updated_by,
+        logic_author_ids: nextLogicAuthorIds,
         updated_at: ctx.now,
         ...(mustPauseForReenable
           ? {
@@ -3660,10 +3674,24 @@ async function loadDryRunSamples(
       // Conversations are org-level (no legal_entity_id); fail closed when scoped to specific legal entities.
       if (effectiveEntityIds !== null) return [];
       const convs = await ctx.trx
-        .selectFrom('ludy_kernel.conversation')
-        .select(['id', 'kind', 'assignee_user_id', 'party_id', 'last_seq'])
-        .where('org_id', '=', ctx.orgId)
-        .orderBy('created_at', 'desc')
+        .selectFrom('ludy_kernel.conversation as c')
+        .leftJoin('ludy_kernel.channel_connection as cc', (join) =>
+          join.onRef('cc.org_id', '=', 'c.org_id').onRef('cc.id', '=', 'c.channel_connection_id'),
+        )
+        .leftJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'c.org_id').onRef('p.id', '=', 'c.party_id'),
+        )
+        .select([
+          'c.id',
+          'c.kind',
+          'c.assignee_user_id',
+          'c.party_id',
+          'c.last_seq',
+          'cc.provider as channel_provider',
+          'p.kind as party_kind',
+        ])
+        .where('c.org_id', '=', ctx.orgId)
+        .orderBy('c.created_at', 'desc')
         .limit(limit)
         .execute();
       return convs.map((c) => ({
@@ -3671,9 +3699,11 @@ async function loadDryRunSamples(
         values: {
           'conversation.id': c.id,
           'conversation.kind': c.kind,
+          ...(c.channel_provider ? { 'conversation.provider': c.channel_provider } : {}),
           'conversation.isUnassigned': c.assignee_user_id === null,
           'conversation.isFirstMessage': c.last_seq <= 1,
           'party.id': c.party_id,
+          ...(c.party_kind ? { 'party.kind': c.party_kind } : {}),
         },
         summary: { conversationId: c.id, kind: c.kind },
       }));

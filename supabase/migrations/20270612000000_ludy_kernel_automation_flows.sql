@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.automation_flow (
   version           INTEGER     NOT NULL DEFAULT 1 CHECK (version >= 1),
   created_by        UUID        NOT NULL,
   updated_by        UUID        NOT NULL,
+  logic_author_ids  UUID[]      NOT NULL DEFAULT '{}',
   enabled_by        UUID,
   enabled_at        TIMESTAMPTZ,
   created_at        TIMESTAMPTZ NOT NULL DEFAULT pg_catalog.now(),

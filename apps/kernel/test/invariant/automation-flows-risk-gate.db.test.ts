@@ -453,6 +453,113 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
     expect(singleApprove).toBeDefined();
   });
 
+  it('preserves cumulative logic authors across partial edits so a prior R2/R3 step author cannot self-approve under P10', async () => {
+    // Seed a third and fourth admin so we can test the 3-admin authorship chain plus an independent approver.
+    const db = createDb(pools[0] as pg.Pool);
+    const thirdAdmin = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'admin3@flows-risk.test',
+      name: 'Admin Three',
+    });
+    const fourthAdmin = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'admin4@flows-risk.test',
+      name: 'Admin Four',
+    });
+    await admin(async (c) => {
+      for (const uid of [thirdAdmin, fourthAdmin]) {
+        await c.query(
+          `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+           VALUES ($1, $2, 'admin')`,
+          [orgId, uid],
+        );
+      }
+    });
+
+    // Admin A (owner) creates the flow with a harmless R0 step.
+    const created = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Multi-Author P10 Flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        steps: [
+          {
+            id: 'n1',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+
+    // Admin B (secondAdmin) authors an R2 external-reply step.
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: created.id,
+        steps: [
+          {
+            id: 's_reply',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: { conversationId, body: 'Admin B authored reply' },
+          },
+        ],
+      },
+      { orgId, actor: asUser(secondAdmin) },
+    );
+
+    // Admin C (thirdAdmin) enables the flow and then updates only conditions (retaining Admin B's steps).
+    await app.execute('kernel.flow.enable', { flowId: created.id }, { orgId, actor: asUser(thirdAdmin) });
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: created.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gte', value: '1000000' }],
+        },
+      },
+      { orgId, actor: asUser(thirdAdmin) },
+    );
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: created.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+    expect(dispatched.proposalsEnqueued).toHaveLength(1);
+    const propId = dispatched.proposalsEnqueued[0]!;
+
+    // Admin B (retained R2 step author) MUST still be blocked from approving under P10 four-eyes.
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: propId, revision: 1 },
+        { orgId, actor: asMfa(secondAdmin) },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Independent Admin D (fourthAdmin) approves cleanly.
+    const approved = await app.execute<Record<string, unknown>>(
+      'kernel.proposal.approve',
+      { id: propId, revision: 1 },
+      { orgId, actor: asMfa(fourthAdmin) },
+    );
+    expect(approved).toBeDefined();
+  });
+
   it('evaluates conditions with exact Decimal money arithmetic and blocks prototype pollution in templates', () => {
     const allowlist = {
       'deal.amount': { kind: 'decimal' as const },

@@ -7854,6 +7854,7 @@ export interface KernelAutomationFlowTable {
   version: Generated<number>;
   created_by: string;
   updated_by: string;
+  logic_author_ids: Generated<string[]>;
   enabled_by: string | null;
   enabled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
