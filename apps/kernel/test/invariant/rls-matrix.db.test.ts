@@ -1018,9 +1018,9 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_sign.member_signature', 'false'],
 ]);
 // Tables whose nullable legal_entity_id scopes a row to an entity, NULL being an org-level row every member reads
-// (#1716). The value makes a row of org A's default entity: the table's trigger gives it the entity of the record it
-// names (the fixture's journal entry), so it is seeded as the database owner, and the scoped member's insert names
-// the entity itself. Sorted, one table per line.
+// (#1716). The value makes a row of org A's default entity (either via a table trigger from the record it names, such as
+// the fixture's journal entry, or directly from defaultEntity), so it is seeded as the database owner, and the scoped
+// member's insert names the entity itself. Sorted, one table per line.
 const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture, defaultEntity: string) => Values>([
   ['ludy_kernel.activity', (o) => ({ org_id: o.id, record_type: 'finance.journal_entry', record_id: o.entry, kind: 'rls.matrix', summary: 'RLS matrix entity row' })],
   // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): optional legal_entity_id scopes a flow to one entity; NULL is org-wide.

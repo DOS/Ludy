@@ -350,6 +350,11 @@ describe('job egress (#1653)', () => {
     expect(queueEgress('kernel-mail-send')).toEqual(['provider:mail']);
     expect(queueEgress(QUEUES.signPdfSeal)).toBe('none');
     expect(queueEgress(QUEUES.signPdfSealCsc)).toEqual(['tenant_url']);
+    // Ludy Flows queues (#13365, Slice 1a Step 0 #13386): pin expected egress from base once Slice 1b/2 declares them in jobs-schema.ts.
+    if (ALL_QUEUES.includes('automation-flow-run')) expect(queueEgress('automation-flow-run')).toBe('none');
+    if (ALL_QUEUES.includes('automation-flow-ai')) expect(queueEgress('automation-flow-ai')).toEqual(['provider:ai']);
+    if (ALL_QUEUES.includes('automation-flow-schedule')) expect(queueEgress('automation-flow-schedule')).toBe('none');
+    if (ALL_QUEUES.includes('automation-flow-retention')) expect(queueEgress('automation-flow-retention')).toBe('none');
   });
 
   it('works only declared queues, works every declared queue, and sends and schedules only declared ones', () => {
