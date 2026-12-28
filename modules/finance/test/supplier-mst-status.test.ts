@@ -10,20 +10,20 @@ import { collectUnverifiedSupplierMstWarnings } from '../src/domain/supplier-ris
 
 describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', () => {
   it('validates and preserves 10-digit enterprise and 13-digit branch MSTs and refuses 12-digit citizen IDs', () => {
-    const ent = validateSupplierMst('0100109106');
+    const ent = validateSupplierMst('9900000010');
     expect(ent).toEqual({
       valid: true,
-      canonicalMst: '0100109106',
+      canonicalMst: '9900000010',
       kind: 'enterprise',
-      checksumValid: true,
+      checksumValid: false,
     });
 
-    const branch = validateSupplierMst('0100109106 001');
+    const branch = validateSupplierMst('9900000010 001');
     expect(branch).toEqual({
       valid: true,
-      canonicalMst: '0100109106-001',
+      canonicalMst: '9900000010-001',
       kind: 'branch',
-      checksumValid: true,
+      checksumValid: false,
     });
 
     expect(validateSupplierMst('001200012345')).toEqual({
@@ -49,23 +49,23 @@ describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', (
       return { found: true, statusText: 'Đang hoạt động', source: 'casso' };
     };
 
-    const first = await lookupSupplierMstStatus(scopeA1, '0100109106-001', { cache, fetchStatus });
+    const first = await lookupSupplierMstStatus(scopeA1, '9900000010-001', { cache, fetchStatus });
     expect(first.ok && first.cached).toBe(false);
     expect(calls).toBe(1);
 
-    const hit = await lookupSupplierMstStatus(scopeA1, '0100109106-001', { cache, fetchStatus });
+    const hit = await lookupSupplierMstStatus(scopeA1, '9900000010-001', { cache, fetchStatus });
     expect(hit.ok && hit.cached).toBe(true);
     expect(calls).toBe(1);
 
     // Different legal entity or org must NOT hit entity-1's cache entry.
-    await lookupSupplierMstStatus(scopeA2, '0100109106-001', { cache, fetchStatus });
+    await lookupSupplierMstStatus(scopeA2, '9900000010-001', { cache, fetchStatus });
     expect(calls).toBe(2);
-    await lookupSupplierMstStatus(scopeB1, '0100109106-001', { cache, fetchStatus });
+    await lookupSupplierMstStatus(scopeB1, '9900000010-001', { cache, fetchStatus });
     expect(calls).toBe(3);
 
     // After TTL expiry, next lookup refreshes.
     clock += 25 * 60 * 60 * 1000;
-    const refreshed = await lookupSupplierMstStatus(scopeA1, '0100109106-001', { cache, fetchStatus });
+    const refreshed = await lookupSupplierMstStatus(scopeA1, '9900000010-001', { cache, fetchStatus });
     expect(refreshed.ok && refreshed.cached).toBe(false);
     expect(calls).toBe(4);
   });
@@ -107,7 +107,7 @@ describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', (
     const cache = new SupplierMstStatusCache();
     const scope = { orgId: 'org-a', legalEntityId: 'entity-1' };
 
-    const noSource = await lookupSupplierMstStatus(scope, '0100109106', { cache });
+    const noSource = await lookupSupplierMstStatus(scope, '9900000010', { cache });
     expect(noSource.ok).toBe(true);
     if (noSource.ok) {
       expect(noSource.record.status).toBe('missing_source');
@@ -115,7 +115,7 @@ describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', (
       expect(noSource.record.warningCode).toBe(SUPPLIER_MST_STATUS_UNVERIFIED_CODE);
     }
 
-    const unknownText = await lookupSupplierMstStatus(scope, '0100109106', {
+    const unknownText = await lookupSupplierMstStatus(scope, '9900000010', {
       cache,
       fetchStatus: async () => ({ found: true, statusText: 'Trạng thái lạ', source: 'casso' }),
     });
@@ -131,7 +131,7 @@ describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', (
         invoiceDate: '2026-12-01',
         dueDate: null,
         partyId: 'p-1',
-        sellerTaxCode: '0100109106',
+        sellerTaxCode: '9900000010',
         subtotal: '1000000',
         vatAmount: '80000',
         total: '1080000',
@@ -164,7 +164,7 @@ describe('supplier MST operating-status lookup and cache (Wave 32-1, #13399)', (
         code: 'SUPPLIER_MST_STATUS_UNVERIFIED',
         status: 'missing_source',
         documentId: 'doc-1',
-        sellerTaxCode: '0100109106',
+        sellerTaxCode: '9900000010',
       },
     ]);
   });

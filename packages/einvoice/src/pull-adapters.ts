@@ -261,7 +261,7 @@ interface ProviderSpec {
     creds: Obj;
     query: EInvoicePullXmlQuery;
   }): { method: 'GET' | 'POST'; url: string; headers: Readonly<Record<string, string>>; body: string | null };
-  parseXmlResponse(body: Uint8Array, headers: Readonly<Record<string, string>>, maxBytes: number): Uint8Array;
+  readXmlEnvelope(body: Uint8Array, headers: Readonly<Record<string, string>>, maxBytes: number): Uint8Array;
 }
 
 function parseNormalizedItem(provider: EInvoicePullProviderId, raw: Obj, map: {
@@ -416,7 +416,7 @@ const VIETTEL_SPEC: ProviderSpec = {
       body: null,
     };
   },
-  parseXmlResponse(body, headers, maxBytes) {
+  readXmlEnvelope(body, headers, maxBytes) {
     return extractXmlFromJsonOrRaw(body, headers, maxBytes, ['fileToBytes', 'xml', 'xmlBase64']);
   },
 };
@@ -484,7 +484,7 @@ const VNPT_SPEC: ProviderSpec = {
       body: null,
     };
   },
-  parseXmlResponse(body, headers, maxBytes) {
+  readXmlEnvelope(body, headers, maxBytes) {
     return extractXmlFromJsonOrRaw(body, headers, maxBytes, ['xml', 'xmlContent', 'fileBase64']);
   },
 };
@@ -558,7 +558,7 @@ const BKAV_SPEC: ProviderSpec = {
       body: null,
     };
   },
-  parseXmlResponse(body, headers, maxBytes) {
+  readXmlEnvelope(body, headers, maxBytes) {
     return extractXmlFromJsonOrRaw(body, headers, maxBytes, ['xml', 'invoiceXml', 'dataBase64']);
   },
 };
@@ -630,7 +630,7 @@ const EASYINVOICE_SPEC: ProviderSpec = {
       body: null,
     };
   },
-  parseXmlResponse(body, headers, maxBytes) {
+  readXmlEnvelope(body, headers, maxBytes) {
     return extractXmlFromJsonOrRaw(body, headers, maxBytes, ['XmlData', 'xml', 'fileBase64']);
   },
 };
@@ -772,7 +772,7 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
         timeoutMs: boundedTimeout(query.timeoutMs),
         maxBytes,
       });
-      const xmlBytes = spec.parseXmlResponse(res.body, res.headers, maxBytes);
+      const xmlBytes = spec.readXmlEnvelope(res.body, res.headers, maxBytes);
       return {
         providerRef: query.providerRef,
         xmlBytes,

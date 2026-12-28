@@ -134,7 +134,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
             invoices: [
               {
                 invoiceId: 'vt-1',
-                supplierTaxCode: '0100109106-001',
+                supplierTaxCode: '9900000010-001',
                 buyerTaxCode: '0301234567',
                 templateCode: '1',
                 invoiceSeri: 'C26TAA',
@@ -161,13 +161,13 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
       { fromDate: '2026-12-01', toDate: '2026-12-31' },
     );
     expect(list.items).toHaveLength(1);
-    expect(list.items[0]?.sellerTaxCode).toBe('0100109106-001');
+    expect(list.items[0]?.sellerTaxCode).toBe('9900000010-001');
     expect(list.items[0]?.total).toBe('1080000.54');
     expect(list.items[0]?.status).toBe('replaced');
 
     const xml = await viettel.fetchXml(
       { envelope, key: SAMPLE_KEY, scope },
-      { providerRef: 'vt-1', sellerTaxCode: '0100109106-001', number: '0000012' },
+      { providerRef: 'vt-1', sellerTaxCode: '9900000010-001', number: '0000012' },
     );
     expect(xml.sha256).toBe(sha256Hex(new TextEncoder().encode(SAMPLE_XML)));
 
@@ -179,7 +179,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
       }),
     });
     await expect(
-      xxeProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'fkey-1', sellerTaxCode: '0100109106' }),
+      xxeProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'fkey-1', sellerTaxCode: '9900000010' }),
     ).rejects.toMatchObject({ code: 'xml_rejected' });
   });
 
@@ -199,7 +199,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
           list: [
             {
               invoiceGuid: 'bk-1',
-              sellerTaxCode: '0100109106',
+              sellerTaxCode: '9900000010',
               invoiceSerial: 'C26TBK',
               invoiceNo: '1',
               invoiceDate: '2026-12-10',
@@ -222,7 +222,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
           items: [
             {
               fkey: 'vn-1',
-              sellerTaxCode: '0100109106',
+              sellerTaxCode: '9900000010',
               serial: 'C26TVN',
               no: '1',
               arisingDate: '2026-12-10',
@@ -250,8 +250,8 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
         jsonResponse({
           Data: {
             Invoices: [
-              { Ikey: '1', ComTaxCode: '0100109106', Serial: 'C26TEI', No: '1', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
-              { Ikey: '2', ComTaxCode: '0100109106', Serial: 'C26TEI', No: '2', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
+              { Ikey: '1', ComTaxCode: '9900000010', Serial: 'C26TEI', No: '1', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
+              { Ikey: '2', ComTaxCode: '9900000010', Serial: 'C26TEI', No: '2', ArisingDate: '2026-12-10', Total: '100', VATAmount: '10', Amount: '110', Status: '1' },
             ],
             HasMore: false,
           },
@@ -282,7 +282,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
       }),
     });
     await expect(
-      htmlProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' }),
+      htmlProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '9900000010' }),
     ).rejects.toMatchObject({ code: 'xml_rejected' });
 
     const truncatedProvider = createVnptInvoicePullProvider({
@@ -293,14 +293,14 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
       }),
     });
     await expect(
-      truncatedProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' }),
+      truncatedProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '9900000010' }),
     ).rejects.toMatchObject({ code: 'xml_rejected' });
 
     const rawWithBom = `\uFEFF${SAMPLE_XML}\n`;
     const bomProvider = createVnptInvoicePullProvider({
       transport: async () => jsonResponse({ xml: rawWithBom }),
     });
-    const xmlRes = await bomProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '0100109106' });
+    const xmlRes = await bomProvider.fetchXml(credFor('vnpt_invoice'), { providerRef: 'f-1', sellerTaxCode: '9900000010' });
     expect(new TextDecoder('utf-8', { fatal: true }).decode(xmlRes.xmlBytes)).toBe(rawWithBom);
   });
 
@@ -328,7 +328,7 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
     const created = applyLifecycleUpdate(null, {
       provider: 'viettel_sinvoice',
       providerRef: 'vt-1',
-      sellerTaxCode: '0100109106',
+      sellerTaxCode: '9900000010',
       templateNo: '1',
       symbol: 'C26TAA',
       number: '0000001',

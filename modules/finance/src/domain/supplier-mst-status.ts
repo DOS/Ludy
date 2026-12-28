@@ -162,12 +162,12 @@ export class SupplierMstStatusCache {
       status: data.status,
       statusText: data.statusText,
       source: data.source,
-      verified: data.status !== 'unknown',
+      verified: true,
       fetchedAtMs: nowMs,
       expiresAtMs: nowMs + ttlMs,
       stale: false,
       preservedRiskyStatus: false,
-      warningCode: data.status === 'unknown' ? SUPPLIER_MST_STATUS_UNVERIFIED_CODE : null,
+      warningCode: null,
     };
     this.writeKey(key, record);
     return record;

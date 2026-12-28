@@ -3,10 +3,13 @@
 // Reuses existing `ludy_finance.portal_invoice_row`, `ludy_finance.portal_invoice_list`,
 // `ludy_finance.purchase_document`, and `ludy_finance.purchase_document_void` tables (zero new tables).
 // Blocks PMKT exports when a cancelled or replaced invoice still carries an approved/posted voucher.
+import { sql } from 'kysely';
 import {
+  applyLifecycleUpdate,
   mapVietnameseLifecycleLabel,
-  mergeLifecycleStatus,
   type EInvoiceLifecycleStatus,
+  type LifecycleUpdateResult,
+  type RetainedLifecycleRecord,
 } from '@ludy/einvoice';
 import { normalizeNumber } from '@ludy/l10n-vn';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
@@ -14,6 +17,7 @@ import {
   EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
   evaluateLifecycleExportGate,
   lifecycleMatchKey,
+  mergeLifecycleStatus,
   type LifecycleExportGateResult,
   type LifecycleExportVoucherInput,
   type LifecycleStatusRecordInput,
@@ -78,27 +82,25 @@ export async function loadLifecycleStatusesForEntity(
     .where('l.status', '=', 'done')
     .where('l.removed_at', 'is', null)
     .orderBy('l.recorded_at', 'desc')
-    .limit(rowLimit);
+    .limit(rowLimit + 1);
 
   if (numberFilter && numberFilter.length > 0) {
-    // Match exact raw strings as well as leading-zero-stripped variants via exact equality on normalized candidate set.
-    const candidates = new Set<string>();
-    for (const raw of input.invoiceNumbers ?? []) {
-      const trimmed = raw.trim();
-      if (trimmed) candidates.add(trimmed);
-      const norm = normalizeNumber(trimmed);
-      if (norm) {
-        candidates.add(norm);
-        if (/^\d+$/.test(norm) && norm.length < 8) {
-          candidates.add(norm.padStart(7, '0'));
-          candidates.add(norm.padStart(8, '0'));
-        }
-      }
-    }
-    query = query.where('r.number', 'in', [...candidates]);
+    // Normalize invoice numbers identically to @ludy/l10n-vn normalizeNumber() in SQL so arbitrary leading zeros match.
+    query = query.where(
+      sql<boolean>`pg_catalog.coalesce(pg_catalog.nullif(pg_catalog.ltrim(pg_catalog.btrim(r.number), '0'), ''), '0') = ANY(${numberFilter}::text[])`,
+    );
   }
 
   const rows = await query.execute();
+  if (rows.length > rowLimit) {
+    // Fail closed rather than silently dropping older terminal cancelled/replaced history rows.
+    throw new DomainError(
+      'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',
+      503,
+      'Quá nhiều bản ghi lịch sử hóa đơn để kiểm tra đầy đủ trạng thái hủy/thay thế; hãy thu hẹp phạm vi chứng từ xuất',
+      { limit: rowLimit },
+    );
+  }
 
   const merged = new Map<string, LifecycleStatusRecordInput>();
   const add = (rec: LifecycleStatusRecordInput): void => {
@@ -226,4 +228,26 @@ export async function assertLifecycleExportAllowed(
     );
   }
   return result;
+}
+
+// Monotonically merges a batch of incoming lifecycle snapshots into an existing keyed map,
+// guaranteeing retained raw XML bytes are never overwritten.
+export function mergeLifecycleSnapshotBatch(
+  existingByKey: ReadonlyMap<string, RetainedLifecycleRecord>,
+  incomingBatch: readonly Omit<RetainedLifecycleRecord, 'rawXmlSha256'>[],
+  legalEntityId: string,
+): {
+  readonly records: Map<string, RetainedLifecycleRecord>;
+  readonly results: readonly LifecycleUpdateResult[];
+} {
+  const records = new Map<string, RetainedLifecycleRecord>(existingByKey);
+  const results: LifecycleUpdateResult[] = [];
+  for (const incoming of incomingBatch) {
+    const key = lifecycleMatchKey(legalEntityId, incoming.sellerTaxCode, incoming.symbol, incoming.number);
+    const existing = records.get(key) ?? null;
+    const result = applyLifecycleUpdate(existing, incoming);
+    records.set(key, result.record);
+    results.push(result);
+  }
+  return { records, results };
 }

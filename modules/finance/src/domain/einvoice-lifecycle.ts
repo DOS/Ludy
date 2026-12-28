@@ -2,17 +2,38 @@
 // Pure domain helpers for monotonic e-invoice lifecycle tracking and PMKT export gating (Wave 32-1, #13399).
 // Blocks PMKT exports (MISA SME, Fast Accounting, Bravo) whenever a cancelled or replaced invoice
 // still has an active approved/posted voucher. All money math uses decimal.js strictly.
-import {
-  applyLifecycleUpdate,
-  isTerminalLifecycleStatus,
-  mergeLifecycleStatus,
-  type EInvoiceLifecycleStatus,
-  type LifecycleUpdateResult,
-  type RetainedLifecycleRecord,
-} from '@ludy/einvoice';
+// Strictly pure (no @ludy/einvoice or runtime imports; obeys depcruise domain-pure rule).
 import { money, normalizeNumber, parseTaxCode, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
 import { invoiceSymbol } from './portal-reconcile.ts';
+
+export type LifecycleStatus =
+  | 'active'
+  | 'adjusted_original'
+  | 'adjusted'
+  | 'replaced'
+  | 'cancelled';
+
+const LIFECYCLE_STATUS_RANK: Readonly<Record<LifecycleStatus, number>> = Object.freeze({
+  active: 0,
+  adjusted_original: 1,
+  adjusted: 2,
+  replaced: 3,
+  cancelled: 4,
+});
+
+export function isTerminalLifecycleStatus(
+  status: LifecycleStatus,
+): status is 'cancelled' | 'replaced' {
+  return status === 'cancelled' || status === 'replaced';
+}
+
+export function mergeLifecycleStatus(
+  current: LifecycleStatus,
+  incoming: LifecycleStatus,
+): LifecycleStatus {
+  return LIFECYCLE_STATUS_RANK[incoming] > LIFECYCLE_STATUS_RANK[current] ? incoming : current;
+}
 
 export const EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE = 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED';
 
@@ -34,7 +55,7 @@ export interface LifecycleStatusRecordInput {
   readonly sellerTaxCode: string | null;
   readonly invoiceSeries: string;
   readonly invoiceNumber: string;
-  readonly status: EInvoiceLifecycleStatus;
+  readonly status: LifecycleStatus;
   readonly rawStatus?: string | null | undefined;
   readonly documentId?: string | null | undefined;
 }
@@ -49,7 +70,7 @@ export interface LifecycleExportBlockingFinding {
   readonly invoiceSeries: string;
   readonly invoiceNumber: string;
   readonly sellerTaxCode: string | null;
-  readonly lifecycleStatus: Extract<EInvoiceLifecycleStatus, 'cancelled' | 'replaced'>;
+  readonly lifecycleStatus: Extract<LifecycleStatus, 'cancelled' | 'replaced'>;
   readonly amount: Money;
   readonly remediationVi: string;
   readonly remediationEn: string;
@@ -103,9 +124,9 @@ export function evaluateLifecycleExportGate(
   vouchers: readonly LifecycleExportVoucherInput[],
   lifecycleRecords: readonly LifecycleStatusRecordInput[],
 ): LifecycleExportGateResult {
-  const byDocId = new Map<string, EInvoiceLifecycleStatus>();
-  const byExactKey = new Map<string, EInvoiceLifecycleStatus>();
-  const byLooseKey = new Map<string, EInvoiceLifecycleStatus>();
+  const byDocId = new Map<string, LifecycleStatus>();
+  const byExactKey = new Map<string, LifecycleStatus>();
+  const byLooseKey = new Map<string, LifecycleStatus>();
   const looseKeySellerCount = new Map<string, Set<string>>();
 
   for (const rec of lifecycleRecords) {
@@ -150,7 +171,7 @@ export function evaluateLifecycleExportGate(
     const byKey = byExactKey.get(exactKey);
     // Merge monotonically when both documentId-linked and key-matched records exist so a stale
     // active documentId record can never mask a terminal cancelled/replaced portal record.
-    let status: EInvoiceLifecycleStatus | undefined =
+    let status: LifecycleStatus | undefined =
       byId && byKey ? mergeLifecycleStatus(byId, byKey) : (byId ?? byKey);
     if (status === undefined && !normalizeTaxKey(voucher.sellerTaxCode)) {
       const sellers = looseKeySellerCount.get(looseKey);
@@ -198,26 +219,4 @@ export function evaluateLifecycleExportGate(
     blockingFindings: findings,
     blockedTotalAmount: canonical(blockedTotal),
   };
-}
-
-// Monotonically merges a batch of incoming lifecycle snapshots into an existing keyed map,
-// guaranteeing retained raw XML bytes are never overwritten.
-export function mergeLifecycleSnapshotBatch(
-  existingByKey: ReadonlyMap<string, RetainedLifecycleRecord>,
-  incomingBatch: readonly Omit<RetainedLifecycleRecord, 'rawXmlSha256'>[],
-  legalEntityId: string,
-): {
-  readonly records: Map<string, RetainedLifecycleRecord>;
-  readonly results: readonly LifecycleUpdateResult[];
-} {
-  const records = new Map<string, RetainedLifecycleRecord>(existingByKey);
-  const results: LifecycleUpdateResult[] = [];
-  for (const incoming of incomingBatch) {
-    const key = lifecycleMatchKey(legalEntityId, incoming.sellerTaxCode, incoming.symbol, incoming.number);
-    const existing = records.get(key) ?? null;
-    const result = applyLifecycleUpdate(existing, incoming);
-    records.set(key, result.record);
-    results.push(result);
-  }
-  return { records, results };
 }

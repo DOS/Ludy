@@ -5,8 +5,8 @@ import {
   EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
   evaluateLifecycleExportGate,
   lifecycleMatchKey,
-  mergeLifecycleSnapshotBatch,
 } from '../src/domain/einvoice-lifecycle.ts';
+import { mergeLifecycleSnapshotBatch } from '../src/einvoice-lifecycle.ts';
 
 describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
   const ENTITY_A = '11111111-1111-4111-8111-111111111111';
@@ -20,7 +20,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00001',
           legalEntityId: ENTITY_A,
           direction: 'purchase',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: '1C26TAA',
           invoiceNumber: '0000010',
           amount: '10800000.25',
@@ -31,7 +31,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00002',
           legalEntityId: ENTITY_A,
           direction: 'purchase',
-          sellerTaxCode: '0100109106-001',
+          sellerTaxCode: '9900000010-001',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '11',
           amount: '5500000.75',
@@ -42,7 +42,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00003',
           legalEntityId: ENTITY_A,
           direction: 'purchase',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '12',
           amount: '2000000',
@@ -53,7 +53,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00004',
           legalEntityId: ENTITY_A,
           direction: 'purchase',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '13',
           amount: '9999999',
@@ -64,28 +64,28 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
       [
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '10',
           status: 'cancelled',
         },
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106-001',
+          sellerTaxCode: '9900000010-001',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '0000011',
           status: 'replaced',
         },
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '12',
           status: 'adjusted_original',
         },
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '13',
           status: 'cancelled',
@@ -121,7 +121,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00010',
           legalEntityId: ENTITY_B,
           direction: 'purchase',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '10',
           amount: '1000000',
@@ -131,7 +131,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
       [
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '10',
           status: 'cancelled',
@@ -150,7 +150,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
           voucherNo: 'MH00099',
           legalEntityId: ENTITY_A,
           direction: 'purchase',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: '1C26TAA',
           invoiceNumber: '0000099',
           amount: '3000000',
@@ -161,14 +161,14 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
         {
           documentId: 'doc-stale',
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '99',
           status: 'active',
         },
         {
           legalEntityId: ENTITY_A,
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           invoiceSeries: 'C26TAA',
           invoiceNumber: '0000099',
           status: 'cancelled',
@@ -182,14 +182,14 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
   it('merges lifecycle batches monotonically without mutating retained raw XML bytes', () => {
     const originalXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon></HDon>');
     const replacementXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon><New>true</New></HDon>');
-    const key = lifecycleMatchKey(ENTITY_A, '0100109106', 'C26TAA', '0000001');
+    const key = lifecycleMatchKey(ENTITY_A, '9900000010', 'C26TAA', '0000001');
     const existing = new Map<string, RetainedLifecycleRecord>([
       [
         key,
         {
           provider: 'viettel_sinvoice',
           providerRef: 'ref-1',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           templateNo: '1',
           symbol: 'C26TAA',
           number: '0000001',
@@ -213,7 +213,7 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
         {
           provider: 'viettel_sinvoice',
           providerRef: 'ref-1',
-          sellerTaxCode: '0100109106',
+          sellerTaxCode: '9900000010',
           templateNo: '1',
           symbol: 'C26TAA',
           number: '1',

@@ -1151,6 +1151,7 @@ export {
   assertLifecycleExportAllowed,
   checkLifecycleExportGate,
   loadLifecycleStatusesForEntity,
+  mergeLifecycleSnapshotBatch,
   type CheckLifecycleExportGateInput,
   type LoadLifecycleStatusesInput,
 } from './einvoice-lifecycle.ts';

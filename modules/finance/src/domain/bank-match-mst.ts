@@ -106,7 +106,7 @@ function extractTaxCodesForConflictCheck(text: string): string[] {
   for (const code of taxCodesIn(text)) {
     found.add(normalizeEnterpriseOrBranchMst(code) ?? code);
   }
-  // Also catch contiguous 13-digit branch MSTs (e.g. "0100109106002") without a hyphen.
+  // Also catch contiguous 13-digit branch MSTs (e.g. "9900000010002") without a hyphen.
   for (const m of text.matchAll(/(?<![0-9])([0-9]{13})(?![0-9])/g)) {
     const normalized = normalizeEnterpriseOrBranchMst(m[1]);
     if (normalized) found.add(normalized);

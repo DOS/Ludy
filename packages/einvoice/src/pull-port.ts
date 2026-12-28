@@ -253,7 +253,6 @@ export class EInvoicePullSecurityError extends Error {
 export function isProductionEnv(explicit?: boolean): boolean {
   // Never allow caller `explicit: false` to override a real production environment signal.
   if (explicit === true) return true;
-  if (typeof process === 'undefined' || !process.env) return false;
   if (process.env.NODE_ENV === 'production') return true;
   const publicUrl = process.env.PUBLIC_URL?.trim().toLowerCase() ?? '';
   return publicUrl.startsWith('https://');
