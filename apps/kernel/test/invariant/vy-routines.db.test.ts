@@ -70,6 +70,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
   const pools: pg.Pool[] = [];
   let appRt: Runtime;
   let workerRt: Runtime;
+  let appDb: ReturnType<typeof createDb>;
   let workerDb: ReturnType<typeof createDb>;
 
   let orgA = '';
@@ -217,7 +218,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
     const workerPool = createDbPool({ connectionString: workerUrl, max: 6 }, dbIds);
     pools.push(appPool, workerPool);
 
-    const appDb = createDb(appPool);
+    appDb = createDb(appPool);
     workerDb = createDb(workerPool);
 
     appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
@@ -795,6 +796,158 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       owner_user_id: null,
       next_run_at: null,
     });
+
+    // 5. user_account.disabled_at immediately halts active/paused routines and queued/running runs,
+    //    blocks admin re-enable/run_now for the disabled owner, excludes the routine from vy_routines_due,
+    //    and prevents Mode B claim_tick wake dispatch.
+    const disabledAdmin = await upsertIdentity(appDb, {
+      issuer: 'vy-routines-inv',
+      subject: randomUUID(),
+      email: 'disabled-admin@vy-rt.test',
+      name: 'Disabled Admin',
+    });
+    const viewerUser = await upsertIdentity(appDb, {
+      issuer: 'vy-routines-inv',
+      subject: randomUUID(),
+      email: 'viewer-a@vy-rt.test',
+      name: 'Viewer A',
+    });
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'viewer')`,
+        [orgA, disabledAdmin, viewerUser],
+      ),
+    );
+    const disabledOwnerRoutine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Disabled admin Mode B routine',
+        instruction: 'Check daily pipeline',
+        scheduleKind: 'daily',
+        scheduleCron: '0 8 * * *',
+      },
+      { actor: asUser(disabledAdmin), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const inFlightDisabledRunId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, external_grant_id, private_read, status, wake_deadline_at)
+         VALUES ($1, $2, $3, $4, 'scheduled', now(), 'dos_claw_wake', 'external_mcp', $5, false, 'running', now() + interval '10 minutes')`,
+        [orgA, inFlightDisabledRunId, disabledOwnerRoutine.id, disabledAdmin, grantId],
+      ),
+    );
+
+    // Disable user_account -> trigger halts routine + running Mode B run synchronously.
+    await admin((c) => c.query(`UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1`, [disabledAdmin]));
+
+    const afterDisable = await admin((c) =>
+      c.query<{ status: string; halt_reason: string | null; next_run_at: Date | null }>(
+        `SELECT status, halt_reason, next_run_at FROM ludy_kernel.vy_routine WHERE id = $1`,
+        [disabledOwnerRoutine.id],
+      ),
+    );
+    expect(afterDisable.rows[0]).toEqual({
+      status: 'halted_permission',
+      halt_reason: 'owner_lost_vy_use',
+      next_run_at: null,
+    });
+
+    const afterDisableRun = await admin((c) =>
+      c.query<{ status: string; error_code: string | null; wake_deadline_at: Date | null }>(
+        `SELECT status, error_code, wake_deadline_at FROM ludy_kernel.vy_routine_run WHERE id = $1`,
+        [inFlightDisabledRunId],
+      ),
+    );
+    expect(afterDisableRun.rows[0]).toEqual({
+      status: 'halted',
+      error_code: 'OWNER_DISABLED',
+      wake_deadline_at: null,
+    });
+
+    // Another admin cannot re-enable the routine for the disabled owner.
+    await expect(
+      appRt.execute(
+        'kernel.vy.routine.enable',
+        { routineId: disabledOwnerRoutine.id },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toThrow(/ROUTINE_OWNER_INELIGIBLE|vô hiệu hóa/i);
+
+    // Even if a routine row were forced back to active+due in SQL (bypassing the enable trigger),
+    // vy_routines_due excludes it and claim_tick halts it without dispatching a Mode B wake.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `UPDATE ludy_kernel.vy_routine SET status = 'active', halt_reason = NULL, next_run_at = now() - interval '2 minutes' WHERE id = $1`,
+        [disabledOwnerRoutine.id],
+      );
+      await c.query('COMMIT');
+    });
+
+    const asWorkerCheck = createDbClient({ connectionString: workerUrl }, dbIds);
+    await asWorkerCheck.connect();
+    try {
+      const dueRows = await asWorkerCheck.query<{ routine_id: string }>(`SELECT routine_id FROM ludy_kernel.vy_routines_due(50)`);
+      expect(dueRows.rows.map((r) => r.routine_id)).not.toContain(disabledOwnerRoutine.id);
+    } finally {
+      await asWorkerCheck.end();
+    }
+
+    const claimDisabled = await workerRt.execute<{ claimed: boolean; reason?: string; haltReason?: string }>(
+      'kernel.vy.routine.claim_tick',
+      { routineId: disabledOwnerRoutine.id, modeBEligible: true },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(claimDisabled).toEqual({
+      claimed: false,
+      reason: 'halted_permission',
+      haltReason: 'owner_lost_vy_use',
+    });
+
+    // 6. vy_routine_run_proposal revokes UPDATE from ludy_tenant and refuses INSERT by viewer role.
+    const tenantRole = dbIds ? dbIds.roleName('ludy_tenant') : 'ludy_tenant';
+    const updatePriv = await admin((c) =>
+      c.query<{ ok: boolean }>(
+        `SELECT has_table_privilege($1, 'ludy_kernel.vy_routine_run_proposal', 'UPDATE') AS ok`,
+        [tenantRole],
+      ),
+    );
+    expect(updatePriv.rows[0]?.ok).toBe(false);
+
+    const viewerRoutineId = randomUUID();
+    const viewerRunId = randomUUID();
+    const viewerPropId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine (org_id, id, owner_user_id, name, instruction, schedule_kind, status, created_by)
+         VALUES ($1, $2, $3, 'Demoted viewer routine', 'Check summary', 'manual', 'halted_permission', $3)`,
+        [orgA, viewerRoutineId, viewerUser],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, private_read, status)
+         VALUES ($1, $2, $3, $4, 'manual_run', now(), 'open_core_deterministic', 'worker', false, 'completed')`,
+        [orgA, viewerRunId, viewerRoutineId, viewerUser],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, 'test.routine', 'test.routine', 'pending', 'Viewer link check', '{}'::jsonb, ARRAY[$3]::uuid[], '[]'::jsonb)`,
+        [orgA, viewerPropId, ownerA],
+      );
+    });
+    const viewerSeesOwnRun = await asMemberSql(orgA, viewerUser, async (c) =>
+      (await c.query<{ id: string }>(`SELECT id FROM ludy_kernel.vy_routine_run WHERE id = $1`, [viewerRunId])).rows,
+    );
+    expect(viewerSeesOwnRun).toHaveLength(1);
+    const viewerInsert = await attemptMemberSql(
+      orgA,
+      viewerUser,
+      `INSERT INTO ludy_kernel.vy_routine_run_proposal (org_id, routine_run_id, proposal_id, coworker_key)
+       VALUES ($1, $2, $3, 'gm')`,
+      [orgA, viewerRunId, viewerPropId],
+    );
+    expect(viewerInsert.ok).toBe(false);
   });
 
   it('redacts PII on PDPL erase, halts affected routines, and cleans all 3 tables in org_purge without touching Org B', async () => {

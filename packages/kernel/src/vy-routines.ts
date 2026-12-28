@@ -367,8 +367,18 @@ async function resolveRoutineRuntimeContext(
   };
 }
 
+function rethrowRoutineOwnerDisabled(error: unknown): never {
+  const pg = error as { code?: string; message?: string };
+  if (pg?.code === '42501' && pg.message?.includes('ROUTINE_OWNER_DISABLED')) {
+    throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, 'Tài khoản người phụ trách đã bị vô hiệu hóa', {
+      haltReason: 'owner_lost_vy_use',
+    });
+  }
+  throw error;
+}
+
 async function assertOwnerEligibleForRoutine(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'actor'>,
   ownerUserId: string | null,
   legalEntityId: string | null,
 ): Promise<{ eligible: true } | { eligible: false; haltReason: VyRoutineHaltReason; message: string }> {
@@ -400,6 +410,17 @@ async function assertOwnerEligibleForRoutine(
       haltReason: 'owner_lost_vy_use',
       message: 'Người phụ trách không còn quyền sử dụng Vy',
     };
+  }
+  if (ctx.actor.type === 'system') {
+    const { rows: activeRows } = await sql<{ active: boolean }>`
+      SELECT ludy_kernel.member_vy_member_active(${ctx.orgId}::uuid, ${ownerUserId}::uuid) AS active`.execute(ctx.trx);
+    if (activeRows[0]?.active !== true) {
+      return {
+        eligible: false,
+        haltReason: 'owner_lost_vy_use',
+        message: 'Tài khoản người phụ trách đã bị vô hiệu hóa hoặc không còn hoạt động',
+      };
+    }
   }
   if (!entityCoveredByScope(scope, legalEntityId)) {
     return {
@@ -593,7 +614,7 @@ export const vyRoutineCreate = defineCommand({
       if (pg.code === '54000' && pg.message?.includes('VY_ROUTINE_ORG_CAP')) {
         throw new DomainError('LIMIT_REACHED', 422, `Mỗi tổ chức chỉ tạo tối đa ${VY_ROUTINE_MAX_PER_ORG} lịch chạy định kỳ`);
       }
-      throw error;
+      rethrowRoutineOwnerDisabled(error);
     }
 
     ctx.audit({
@@ -729,19 +750,24 @@ export const vyRoutineEnable = defineCommand({
       ctx.now,
     );
 
-    const updated = await ctx.trx
-      .updateTable('ludy_kernel.vy_routine')
-      .set({
-        owner_user_id: targetOwnerId,
-        status: 'active',
-        halt_reason: null,
-        next_run_at: nextRunAt,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', existing.id)
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    let updated: RawRoutineRow;
+    try {
+      updated = await ctx.trx
+        .updateTable('ludy_kernel.vy_routine')
+        .set({
+          owner_user_id: targetOwnerId,
+          status: 'active',
+          halt_reason: null,
+          next_run_at: nextRunAt,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      rethrowRoutineOwnerDisabled(error);
+    }
 
     ctx.audit({ routine_id: updated.id, owner_user_id: updated.owner_user_id, status: updated.status });
     return toRoutineView(updated);
@@ -877,23 +903,28 @@ export const vyRoutineRunNow = defineCommand({
     }
 
     const triggerKind: VyRoutineRunTriggerKind = input.dryRun ? 'manual_test' : 'manual_run';
-    const inserted = await ctx.trx
-      .insertInto('ludy_kernel.vy_routine_run')
-      .values({
-        org_id: ctx.orgId,
-        routine_id: routine.id,
-        owner_user_id: routine.owner_user_id,
-        trigger_kind: triggerKind,
-        triggered_by_user_id: userId,
-        scheduled_for: ctx.now,
-        execution_mode: 'open_core_deterministic',
-        execution_owner: 'worker',
-        source_scope: 'org',
-        private_read: false,
-        status: 'queued',
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    let inserted: RawRoutineRunRow;
+    try {
+      inserted = await ctx.trx
+        .insertInto('ludy_kernel.vy_routine_run')
+        .values({
+          org_id: ctx.orgId,
+          routine_id: routine.id,
+          owner_user_id: routine.owner_user_id,
+          trigger_kind: triggerKind,
+          triggered_by_user_id: userId,
+          scheduled_for: ctx.now,
+          execution_mode: 'open_core_deterministic',
+          execution_owner: 'worker',
+          source_scope: 'org',
+          private_read: false,
+          status: 'queued',
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    } catch (error: unknown) {
+      rethrowRoutineOwnerDisabled(error);
+    }
 
     ctx.audit({ routine_id: routine.id, run_id: inserted.id, trigger_kind: triggerKind });
     return toRoutineRunView(inserted, routine.name);
@@ -1978,8 +2009,6 @@ interface EntityFilter {
   wholeOrg: boolean;
   allowedEntityIds: readonly string[];
   targetLegalEntityId: string | null;
-  /** Non-null when executing under system actor for a non-owner/admin member to mirror private_project_scope. */
-  privateProjectUserId?: string | null;
 }
 
 async function executeRoutineDomainReadSql(
@@ -1992,7 +2021,6 @@ async function executeRoutineDomainReadSql(
   const targetLe = entityFilter.targetLegalEntityId;
   const restrictedIds = !entityFilter.wholeOrg ? [...entityFilter.allowedEntityIds] : null;
   const offList = [...offApps];
-  const privateProjectUserId = entityFilter.privateProjectUserId ?? null;
 
   const proposalEntitySql = targetLe
     ? sql`AND p.legal_entity_id = ${targetLe}::uuid`
@@ -2006,25 +2034,18 @@ async function executeRoutineDomainReadSql(
       ? sql`AND t.legal_entity_id = ANY(${restrictedIds}::uuid[])`
       : sql``;
 
-  const taskPrivateProjectSql = privateProjectUserId
-    ? sql`AND NOT EXISTS (
-        SELECT 1
-        FROM ludy_projects.project_task pt
-        JOIN ludy_projects.project p
-          ON p.org_id = pt.org_id AND p.id = pt.project_id
-        WHERE pt.org_id = t.org_id
-          AND pt.task_id = t.id
-          AND p.visibility <> 'org'
-          AND p.owner_user_id IS DISTINCT FROM ${privateProjectUserId}::uuid
-          AND NOT EXISTS (
-            SELECT 1
-            FROM ludy_projects.project_member pm
-            WHERE pm.org_id = p.org_id
-              AND pm.project_id = p.id
-              AND pm.user_id = ${privateProjectUserId}::uuid
-          )
-      )`
-    : sql``;
+  // Match member_vy (ludy_projects.task_visible) 1:1 across both AI-on and AI-off paths:
+  // Slice 1 routines always run in org-visible scope (privateRead: false) and never include
+  // tasks linked to private projects (p.visibility <> 'org') in counts or shared review tasks.
+  const taskPrivateProjectSql = sql`AND NOT EXISTS (
+    SELECT 1
+    FROM ludy_projects.project_task pt
+    JOIN ludy_projects.project p
+      ON p.org_id = pt.org_id AND p.id = pt.project_id
+    WHERE pt.org_id = t.org_id
+      AND pt.task_id = t.id
+      AND p.visibility <> 'org'
+  )`;
 
   const activityEntitySql = targetLe
     ? sql`AND a.legal_entity_id = ${targetLe}::uuid`
@@ -2284,7 +2305,6 @@ export const vyRoutineDomainReadSystem = defineQuery({
     }
     const ownerScope = await resolveMemberEntityScope(ctx, input.ownerUserId);
     const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
-    const bypassesPrivateProjects = ownerScope.role === 'owner' || ownerScope.role === 'admin';
     return executeRoutineDomainReadSql(
       ctx.trx,
       ctx.orgId,
@@ -2293,7 +2313,6 @@ export const vyRoutineDomainReadSystem = defineQuery({
         wholeOrg: ownerScope.wholeOrg,
         allowedEntityIds: [...ownerScope.entityIds],
         targetLegalEntityId: targetLe,
-        privateProjectUserId: bypassesPrivateProjects ? null : input.ownerUserId,
       },
       offApps,
     );

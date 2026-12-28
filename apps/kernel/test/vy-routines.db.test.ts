@@ -436,4 +436,105 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(afterFallback.run.executionMode).toBe('open_core_deterministic');
     expect(afterFallback.run.status).toBe('completed');
   });
+
+  it('excludes private-project tasks from Mode A AI-off deterministic counts and shared review tasks', async () => {
+    const privateProjectId = randomUUID();
+    const privateTaskId = randomUUID();
+    const orgTaskId = randomUUID();
+    const duePast = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_projects.project (org_id, id, name, visibility, owner_user_id, created_by)
+         VALUES ($1, $2, 'Secret Private Project', 'private', $3, $3)`,
+        [orgId, privateProjectId, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, status, due, kind, source, created_by_type)
+         VALUES ($1, $2, 'Confidential private project task', 'todo', $4, 'general', 'human', 'system'),
+                ($1, $3, 'Org-visible task', 'todo', $4, 'general', 'human', 'system')`,
+        [orgId, privateTaskId, orgTaskId, duePast],
+      );
+      await c.query(
+        `INSERT INTO ludy_projects.project_task (org_id, project_id, task_id, added_by)
+         VALUES ($1, $2, $3, $4)`,
+        [orgId, privateProjectId, privateTaskId, ownerId],
+      );
+    });
+
+    // Baseline org-visible open tasks before creating the routine (exclude private-project task).
+    const baseline = await admin((c) =>
+      c.query<{ open_n: string; overdue_n: string }>(
+        `SELECT
+           count(*)::text AS open_n,
+           count(*) FILTER (WHERE t.due IS NOT NULL AND t.due < now())::text AS overdue_n
+         FROM ludy_kernel.task t
+         WHERE t.org_id = $1
+           AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
+           AND NOT EXISTS (
+             SELECT 1 FROM ludy_projects.project_task pt
+             JOIN ludy_projects.project p ON p.org_id = pt.org_id AND p.id = pt.project_id
+             WHERE pt.org_id = t.org_id AND pt.task_id = t.id AND p.visibility <> 'org'
+           )`,
+        [orgId],
+      ),
+    );
+    const expectedOpen = Number(baseline.rows[0]?.open_n ?? 0);
+    const expectedOverdue = Number(baseline.rows[0]?.overdue_n ?? 0);
+    expect(expectedOpen).toBeGreaterThanOrEqual(1);
+    expect(expectedOverdue).toBeGreaterThanOrEqual(1);
+
+    // Run Mode A AI-off fallback for ownerId (who CAN see the private project in UI, yet routine output is org-visible).
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Private project exclusion check',
+        instruction: 'Review org-visible blockers only',
+        starterKind: 'weekly_teamwork_blockers',
+        scheduleKind: 'manual',
+        coworkerPlan: [
+          {
+            coworkerKey: 'gm',
+            domainRead: 'projects_today',
+            outputMode: 'review_task',
+          },
+        ],
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    const queued = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: routine.id },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const sweep = await sweepVyRoutines({
+      runtime: workerRt,
+      workerDb,
+      writer: null,
+      wakeEnabled: false,
+    });
+    expect(sweep.executedModeA).toBeGreaterThanOrEqual(1);
+
+    const detail = await appRt.query<VyRoutineRunDetailView>(
+      'kernel.vy.routine.run_detail',
+      { runId: queued.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(detail.run.status).toBe('completed');
+    expect(detail.run.privateRead).toBe(false);
+    expect(detail.run.deterministicCounts.projects_open_tasks).toBe(expectedOpen);
+    expect(detail.run.deterministicCounts.projects_overdue_tasks).toBe(expectedOverdue);
+    expect(detail.run.linkedTaskId).toBeTruthy();
+
+    // Shared review task embeds only the org-visible count, never including the private-project task.
+    const linkedTask = await admin((c) =>
+      c.query<{ description: string | null }>(
+        `SELECT description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, detail.run.linkedTaskId],
+      ),
+    );
+    expect(linkedTask.rows[0]?.description).toContain(`${expectedOpen} việc đang mở`);
+    expect(linkedTask.rows[0]?.description).not.toContain('Confidential private project task');
+  });
 });

@@ -1154,6 +1154,8 @@ const NO_UPDATE = new Set<string>([
   'ludy_email.audience_member',
   // #13110 (Wave J3 Step 0): per-enrollment journey step execution logs are inserted and cascade-deleted on PDPL erasure, never updated in place.
   'ludy_email.journey_step_log',
+  // #13418 (Vy Routines Slice 1 Step 1, Refs #13366): run-to-proposal link rows are inserted and deleted on cascade/purge, never updated in place.
+  'ludy_kernel.vy_routine_run_proposal',
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
   'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.

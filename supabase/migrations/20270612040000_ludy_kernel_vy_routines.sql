@@ -5,8 +5,8 @@
 --      apply_tenant_rls, vy_routine_run_schedule_slot_uq, ai_cost_microusd BIGINT, and restrictive RLS
 --      policies (vy_routine_scope, vy_routine_run_parent_visibility, vy_routine_run_proposal_parent_visibility)
 --      with zero ctx_verified references.
---   2. Add tenant_member BEFORE DELETE halt trigger so member removal by any path halts routines and
---      cancels queued/running runs immediately.
+--   2. Add tenant_member BEFORE DELETE and user_account AFTER UPDATE OF disabled_at halt triggers so
+--      member removal or account disable by any path halts routines and cancels queued/running runs immediately.
 --   3. Extend ludy_kernel.vy_activity_step with 'routine_run' subject_type, nullable delegation/telemetry
 --      columns, parent-visibility RLS branch, and AFTER DELETE cascade trigger on vy_routine_run.
 --   4. Register ('vy.routine_run', 'kernel', 'ADR-0049') in ludy_kernel.member_vy_system_feature.
@@ -21,7 +21,7 @@
 --   8. Extend fixed kernel wake vy.routine_due (mcp_wake_body_ok, agent_wake_delivery constraints/trigger,
 --      mcp_wake_enqueue) from 20270504160000_ludy_kernel_mcp_wake_projects_automation.sql.
 --   9. Create pg-boss queue vy-routine-sweep.
---  10. Restate ludy_kernel.org_purge(integer) from 20270611180000_ludy_crm_help_center_web_inquiry.sql
+--  10. Restate ludy_kernel.org_purge(integer) from 20270612000000_ludy_mail_core.sql
 --      adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine
 --      in child-to-parent order.
 -- Idempotent; applied migrations stay untouched.
@@ -103,7 +103,7 @@ CREATE INDEX IF NOT EXISTS vy_routine_legal_entity_fk_idx
   WHERE legal_entity_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS vy_routine_owner_user_fk_idx
-  ON ludy_kernel.vy_routine (org_id, owner_user_id)
+  ON ludy_kernel.vy_routine (owner_user_id, org_id)
   WHERE owner_user_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS vy_routine_created_by_fk_idx
@@ -337,7 +337,8 @@ CREATE INDEX IF NOT EXISTS vy_routine_run_proposal_step_fk_idx
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.vy_routine_run_proposal');
 
 REVOKE ALL ON ludy_kernel.vy_routine_run_proposal FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ludy_kernel.vy_routine_run_proposal TO ludy_tenant;
+REVOKE UPDATE ON ludy_kernel.vy_routine_run_proposal FROM ludy_tenant;
+GRANT SELECT, INSERT, DELETE ON ludy_kernel.vy_routine_run_proposal TO ludy_tenant;
 
 DROP POLICY IF EXISTS vy_routine_run_proposal_parent_visibility ON ludy_kernel.vy_routine_run_proposal;
 CREATE POLICY vy_routine_run_proposal_parent_visibility ON ludy_kernel.vy_routine_run_proposal
@@ -355,7 +356,21 @@ CREATE POLICY vy_routine_run_proposal_parent_visibility ON ludy_kernel.vy_routin
     )
   )
   WITH CHECK (
-    EXISTS (
+    (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'system'
+      OR (SELECT ludy_kernel.ctx_mcp_engage_write())
+      OR (
+        (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+        AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM ludy_kernel.tenant_member m
+          WHERE m.org_id = vy_routine_run_proposal.org_id
+            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+            AND m.role IN ('owner', 'admin', 'member')
+        )
+      )
+    )
+    AND EXISTS (
       SELECT 1 FROM ludy_kernel.vy_routine_run rr
       WHERE rr.org_id = vy_routine_run_proposal.org_id
         AND rr.id = vy_routine_run_proposal.routine_run_id
@@ -368,7 +383,7 @@ CREATE POLICY vy_routine_run_proposal_parent_visibility ON ludy_kernel.vy_routin
   );
 
 -- ============================================================================
--- 2. Halt member-owned routines immediately when tenant_member is deleted
+-- 2. Halt member-owned routines on tenant_member delete or user_account disable
 -- ============================================================================
 CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_halt_on_member_delete()
 RETURNS trigger
@@ -389,6 +404,8 @@ BEGIN
   UPDATE ludy_kernel.vy_routine_run
      SET status = 'halted',
          error_code = 'OWNER_REMOVED',
+         lease_expires_at = NULL,
+         wake_deadline_at = NULL,
          finished_at = pg_catalog.now(),
          updated_at = pg_catalog.now()
    WHERE org_id = OLD.org_id
@@ -405,7 +422,7 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\')
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\' OR rolname IN ('anon', 'authenticated'))
       AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_halt_on_member_delete() FROM %I', v_role);
@@ -417,6 +434,65 @@ CREATE TRIGGER vy_routine_halt_on_member_delete_trg
   BEFORE DELETE ON ludy_kernel.tenant_member
   FOR EACH ROW
   EXECUTE FUNCTION ludy_kernel.vy_routine_halt_on_member_delete();
+
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_halt_on_user_disable()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.disabled_at IS NULL AND NEW.disabled_at IS NOT NULL THEN
+    -- Update parent vy_routine before child vy_routine_run to preserve global lock ordering.
+    UPDATE ludy_kernel.vy_routine
+       SET status = 'halted_permission',
+           halt_reason = 'owner_lost_vy_use',
+           next_run_at = NULL,
+           updated_at = pg_catalog.now()
+     WHERE owner_user_id = NEW.id
+       AND status IN ('active', 'paused');
+
+    UPDATE ludy_kernel.vy_routine_run rr
+       SET status = 'halted',
+           error_code = 'OWNER_DISABLED',
+           lease_expires_at = NULL,
+           wake_deadline_at = NULL,
+           finished_at = pg_catalog.now(),
+           updated_at = pg_catalog.now()
+     WHERE rr.status IN ('queued', 'running')
+       AND (
+         rr.owner_user_id = NEW.id
+         OR EXISTS (
+           SELECT 1
+             FROM ludy_kernel.vy_routine r
+            WHERE r.org_id = rr.org_id
+              AND r.id = rr.routine_id
+              AND r.owner_user_id = NEW.id
+         )
+       );
+  END IF;
+  RETURN NULL;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_halt_on_user_disable() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\' OR rolname IN ('anon', 'authenticated'))
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_halt_on_user_disable() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS vy_routine_halt_on_user_disable_trg ON ludy_kernel.user_account;
+CREATE TRIGGER vy_routine_halt_on_user_disable_trg
+  AFTER UPDATE OF disabled_at ON ludy_kernel.user_account
+  FOR EACH ROW WHEN (OLD.disabled_at IS NULL AND NEW.disabled_at IS NOT NULL)
+  EXECUTE FUNCTION ludy_kernel.vy_routine_halt_on_user_disable();
 
 -- ============================================================================
 -- 3. Extend ludy_kernel.vy_activity_step for routine_run and delegation
@@ -649,6 +725,7 @@ BEGIN
   SELECT r.org_id, r.id, r.next_run_at
   FROM ludy_kernel.vy_routine r
   JOIN ludy_kernel.tenant t ON t.org_id = r.org_id AND t.status = 'active'
+  JOIN ludy_kernel.user_account u ON u.id = r.owner_user_id AND u.disabled_at IS NULL
   WHERE r.status = 'active'
     AND r.owner_user_id IS NOT NULL
     AND r.next_run_at IS NOT NULL
@@ -751,6 +828,10 @@ BEGIN
 
   v_grant_id := ludy_kernel.ctx_agent_id();
   IF v_grant_id IS NULL THEN
+    RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.org_id IS DISTINCT FROM ludy_kernel.ctx_org_id() THEN
     RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
 
@@ -2019,7 +2100,7 @@ SELECT ludy_jobs.create_queue('vy-routine-sweep', '{"policy":"standard","deadLet
 -- ============================================================================
 -- 10. Restate ludy_kernel.org_purge(integer) adding Vy Routines tables
 -- ============================================================================
--- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270611280000_ludy_finance_expense_categorization_rules.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
+-- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270612000000_ludy_mail_core.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2051,10 +2132,14 @@ DECLARE
   v_project_attachment_keys text[];
   v_hr_cv_keys text[];
   v_coworker_attachment_keys text[];
+  v_mail_keys text[];
   v_prev_lc_messages text;
   v_pin_lc_messages boolean := false;
   -- Rows of these tables are deleted whole, in this order (children before the rows they reference).
   v_kernel_first text[] := ARRAY[
+    'ludy_mail.thread_link', 'ludy_mail.message_attachment', 'ludy_mail.message',
+    'ludy_mail.thread_folder', 'ludy_mail.thread', 'ludy_mail.folder',
+    'ludy_mail.mailbox_credential', 'ludy_mail.mailbox_member', 'ludy_mail.mailbox_account',
     'ludy_email.provider_event_pending', 'ludy_email.provider_account_secret', 'ludy_email.provider_account',
     'ludy_email.webhook_delivery', 'ludy_email.webhook_endpoint',
     'ludy_email.api_daily_usage',
@@ -2569,6 +2654,16 @@ BEGIN
   v_coworker_attachment_keys := ARRAY(
     SELECT DISTINCT a.storage_key FROM ludy_kernel.member_coworker_attachment a
     WHERE a.org_id = v_org AND a.storage_key LIKE 'coworker/' || v_org::text || '/%' ORDER BY 1);
+  v_mail_keys := ARRAY(
+    SELECT DISTINCT k FROM (
+      SELECT m.sanitized_html_key AS k FROM ludy_mail.message m
+      WHERE m.org_id = v_org AND m.sanitized_html_key IS NOT NULL
+        AND m.sanitized_html_key LIKE 'mail/' || v_org::text || '/%'
+      UNION
+      SELECT ma.storage_key AS k FROM ludy_mail.message_attachment ma
+      WHERE ma.org_id = v_org
+        AND ma.storage_key LIKE 'mail/' || v_org::text || '/%'
+    ) s ORDER BY 1);
 
   INSERT INTO ludy_kernel.coworker_agent_end (org_id, coworker_key, external_agent_id)
   SELECT e.org_id, e.coworker_key, e.external_agent_id
@@ -2658,7 +2753,7 @@ BEGIN
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_kernel.file', v_n);
   v_keys := ARRAY(
     SELECT DISTINCT x FROM pg_catalog.unnest(COALESCE(v_keys, ARRAY[]::text[]) || v_hr_cv_keys) AS x ORDER BY 1
-  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys || v_coworker_attachment_keys;
+  ) || v_conversation_keys || v_note_attachment_keys || v_project_attachment_keys || v_coworker_attachment_keys || v_mail_keys;
 
   DELETE FROM ludy_kernel.inbound_message m WHERE m.org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
@@ -2708,7 +2803,8 @@ GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;
 -- ============================================================================
 -- 11. Org-wide routine cap trigger & PDPL child-run cleanup trigger (no runtime EXECUTE)
 -- ============================================================================
--- Enforce <= 20 non-archived routines per org across ALL members/legal entities regardless of caller RLS.
+-- Enforce <= 20 non-archived routines per org across ALL members/legal entities regardless of caller RLS,
+-- and block activating or assigning an active routine to a disabled user_account.
 CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_org_cap_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -2718,6 +2814,16 @@ AS $$
 DECLARE
   v_count integer;
 BEGIN
+  IF NEW.status = 'active' AND NEW.owner_user_id IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1
+        FROM ludy_kernel.user_account u
+       WHERE u.id = NEW.owner_user_id
+         AND u.disabled_at IS NOT NULL
+    ) THEN
+      RAISE EXCEPTION 'ROUTINE_OWNER_DISABLED' USING ERRCODE = '42501';
+    END IF;
+  END IF;
   IF NEW.status <> 'archived' AND (TG_OP = 'INSERT' OR OLD.status = 'archived') THEN
     PERFORM pg_catalog.pg_advisory_xact_lock(
       pg_catalog.hashtextextended('vy_routine_org_cap:' || NEW.org_id::text, 0)
@@ -2741,7 +2847,7 @@ DECLARE
 BEGIN
   FOR v_role IN
     SELECT rolname FROM pg_catalog.pg_roles
-    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\' OR rolname IN ('anon', 'authenticated')) AND rolname <> current_user
   LOOP
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_org_cap_guard() FROM %I', v_role);
   END LOOP;
@@ -2749,9 +2855,53 @@ END $$;
 
 DROP TRIGGER IF EXISTS vy_routine_org_cap_guard_trg ON ludy_kernel.vy_routine;
 CREATE TRIGGER vy_routine_org_cap_guard_trg
-  BEFORE INSERT OR UPDATE OF status ON ludy_kernel.vy_routine
+  BEFORE INSERT OR UPDATE OF status, owner_user_id ON ludy_kernel.vy_routine
   FOR EACH ROW
   EXECUTE FUNCTION ludy_kernel.vy_routine_org_cap_guard();
+
+-- Refuse queuing or starting a routine run when the routine's owner account is disabled (defense-in-depth
+-- across both user-context run_now and system-context claim_tick without exposing a ludy_app definer).
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_run_owner_active_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NEW.status IN ('queued', 'running') THEN
+    IF EXISTS (
+      SELECT 1
+        FROM ludy_kernel.vy_routine r
+        JOIN ludy_kernel.user_account u
+          ON u.id = r.owner_user_id
+       WHERE r.org_id = NEW.org_id
+         AND r.id = NEW.routine_id
+         AND u.disabled_at IS NOT NULL
+    ) THEN
+      RAISE EXCEPTION 'ROUTINE_OWNER_DISABLED' USING ERRCODE = '42501';
+    END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_run_owner_active_guard() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\' OR rolname IN ('anon', 'authenticated')) AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_run_owner_active_guard() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS vy_routine_run_owner_active_guard_trg ON ludy_kernel.vy_routine_run;
+CREATE TRIGGER vy_routine_run_owner_active_guard_trg
+  BEFORE INSERT ON ludy_kernel.vy_routine_run
+  FOR EACH ROW
+  EXECUTE FUNCTION ludy_kernel.vy_routine_run_owner_active_guard();
 
 -- When personal-data erasure halts an erased member's routine (owner_user_id cleared + halt_reason = 'pdpl_erased'),
 -- also halt and scrub owner_user_id / triggered_by_user_id on all child runs including private_read = true rows
