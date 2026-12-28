@@ -4,10 +4,10 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, FLOW_EVENT_TRIGGER_EVENTS, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent, type FlowEventTriggerEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -77,6 +77,10 @@ import {
   type ProjectsAutomationWebhookJob,
 } from './projects-automations-worker.ts';
 import {
+  runAutomationFlowJob,
+  type AutomationFlowRunJob,
+} from './automation-flows-worker.ts';
+import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_EXPIRE_SECONDS,
@@ -136,6 +140,11 @@ import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type Nativ
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import {
+  VY_ROUTINE_SWEEP_CRON,
+  VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  sweepVyRoutines,
+} from './vy-routines-worker.ts';
 import {
   FINANCE_RECURRING_SALES_CRON,
   FINANCE_RECURRING_SALES_TZ,
@@ -372,6 +381,7 @@ const NOTIFY_RETRY_LIMIT = 3;
 // A booking's confirmation (#1318): a failure retries soon, since the visitor's page is waiting on it.
 const BOOKING_RETRY_LIMIT = 3;
 const HR_NOTIFYING_SET: ReadonlySet<string> = new Set(HR_NOTIFYING_EVENTS);
+const FLOW_EVENT_TRIGGER_SET: ReadonlySet<string> = new Set(FLOW_EVENT_TRIGGER_EVENTS);
 const NOTIFYING: ReadonlySet<string> = new Set(NOTIFYING_EVENTS);
 // Team chat alerts (#863): one job per alerting event, never retried. pg-boss refuses a second job with the same
 // singleton key in the same slot of this many seconds, even once the first is done, so a relay batch sent again after a
@@ -562,6 +572,7 @@ export interface OutboxRow {
   event_id: string;
   type: string;
   payload: Record<string, unknown>;
+  actor_id?: string | null;
 }
 
 const EXTRACT_EVENTS: readonly string[] = ['kernel.file.ingested', 'kernel.file.reextract_requested'];
@@ -1675,6 +1686,8 @@ export interface WorkerDeps {
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
+  // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero AI calls.
+  vyRoutineWriter?: VyRoutineWriter | null;
   // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
   // null skips automated post-call summary chaining while keeping transcription active.
   meetingsSummaryWriter?: MeetingsSummaryWriter | null;
@@ -3906,6 +3919,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
+  // Vy Routines 1-minute sweep (#13418, Refs #13366): runs always (100% deterministic Mode A even when AI is off; Mode B wake when wake broker is configured and org has an active gm company wake grant).
+  await boss.work(QUEUES.vyRoutineSweep, { batchSize: 1 }, async () => {
+    const wakeActive = Boolean(wakeBroker && wakeBroker.id !== 'none');
+    const done = await sweepVyRoutines({
+      runtime: deps.runtime,
+      workerDb: deps.workerDb,
+      writer: deps.vyRoutineWriter ?? null,
+      price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+      billingSnapshot,
+      wakeEnabled: wakeActive,
+      ...(wakeActive ? { sendWake } : {}),
+    });
+    if (done.claimed + done.executedModeA + done.dispatchedModeB + done.halted + done.failures > 0) {
+      console.log(
+        `[vy-routines] claimed ${done.claimed}, modeA ${done.executedModeA}, modeB ${done.dispatchedModeB}, fallback ${done.fallbackFromMcp}, halted ${done.halted}, failures ${done.failures}`,
+      );
+    }
+  });
+  await boss.schedule(QUEUES.vyRoutineSweep, VY_ROUTINE_SWEEP_CRON, null, {
+    tz: MEMBER_VY_SWEEP_TZ,
+    missed: 'once',
+    expireInSeconds: VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  });
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.
   if (deps.runtime.installed('meetings') && wakeBroker && wakeBroker.id !== 'none') {
@@ -4295,6 +4331,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.projectsGithubWebhook);
     await dropCron(QUEUES.projectsGithubSweep);
   }
+
+  // Ludy Flows deterministic event-driven runner (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  await boss.work<AutomationFlowRunJob>(
+    QUEUES.automationFlowRun,
+    { batchSize: 1 },
+    async ([job]) => {
+      if (!job) return;
+      await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+    },
+  );
 
   // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
   // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.
@@ -6718,11 +6764,51 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           const rows = plan.rest;
           const priorities = finance ? await extractPriorities(trx, rows) : new Map<OutboxRow, number>();
+          // Ludy Flows (#13408): look up enabled matching flows per unique (org_id, trigger_event) pair per relay batch.
+          const matchingFlowsByEvent = new Map<string, string[]>();
+          const flowLookupCache = new Map<string, string[]>();
+          for (const row of rows) {
+            if (!FLOW_EVENT_TRIGGER_SET.has(row.type)) continue;
+            const cacheKey = `${row.org_id}:${row.type}`;
+            let flowIds = flowLookupCache.get(cacheKey);
+            if (flowIds === undefined) {
+              const { rows: matchedFlows } = await sql<{ flow_id: string }>`
+                SELECT flow_id
+                FROM ludy_kernel.automation_matching_flows(${row.org_id}::uuid, ${row.type}::text)`.execute(trx);
+              flowIds = matchedFlows.map((m) => m.flow_id);
+              flowLookupCache.set(cacheKey, flowIds);
+            }
+            if (flowIds.length > 0) {
+              matchingFlowsByEvent.set(row.event_id, flowIds);
+            }
+          }
           // A failed send rolls back the claim and the batch is relayed again. Each row's step gets `boss` on the claim's
           // transaction (relayBatch, #1705), shadowing the worker's own on purpose, so every job it sends rolls back with
           // the claim and none is queued twice.
           return rows.map(
             (row) => relayStep(row, async (boss: JobSender) => {
+              const matchedFlowIds = matchingFlowsByEvent.get(row.event_id);
+              if (matchedFlowIds && matchedFlowIds.length > 0) {
+                for (const flowId of matchedFlowIds) {
+                  await boss.send(
+                    QUEUES.automationFlowRun,
+                    {
+                      orgId: row.org_id,
+                      flowId,
+                      triggerEventId: row.event_id,
+                      triggerEventType: row.type as FlowEventTriggerEvent,
+                      rawPayload: row.payload,
+                      ...(row.actor_id ? { triggerActorUserId: row.actor_id } : {}),
+                    } satisfies AutomationFlowRunJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),
+                      retryLimit: AGENT_RETRY_LIMIT,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               if (
                 !finance &&
                 (row.type === 'kernel.file.ingested' ||

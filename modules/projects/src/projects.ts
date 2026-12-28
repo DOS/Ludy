@@ -51,7 +51,7 @@ import {
   type ProjectTaskReorderResult,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
-import { filterCondition, sortTerms, taskFields, taskSortColumns } from '@ludy/kernel';
+import { assertAutomationActor, filterCondition, sortTerms, taskFields, taskSortColumns } from '@ludy/kernel';
 import { computeProjectMilestoneBillingSummary } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidScheduleRange } from './domain/timeline.ts';
@@ -1151,6 +1151,152 @@ export const projectTaskCreate = defineCommand({
     });
     await ctx.emit('projects.task.created', { projectId: row.id, taskId });
     await ctx.activity('projects.project', row.id, 'projects.task.created', 'Tạo việc mới trong dự án');
+    return { projectId: row.id, taskId };
+  },
+});
+
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): creates a project task on behalf of a
+// live verified actingUserId (checking non-viewer role, private project membership, non-archived project, and
+// non-completed cycle) and forwards tainted + legalEntityId to kernel.flow.create_task.
+export const flowProjectTaskCreate = defineCommand({
+  name: 'projects.flow.create_task',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    projectId: zId,
+    title: z.string().trim().min(1).max(300),
+    description: z.string().max(10000).nullable().optional(),
+    assigneePositionId: zId.nullable().optional(),
+    due: z.iso.datetime({ offset: true }).nullable().optional(),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).optional(),
+    columnId: zId.optional(),
+    cycleId: zId.optional(),
+    priority: z.enum(['none', 'low', 'medium', 'high', 'urgent']).optional(),
+    issueType: z.enum(['task', 'bug', 'feature', 'improvement']).optional(),
+    legalEntityId: zId.nullable().optional(),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: projectTarget,
+  handler: async (ctx, input): Promise<{ projectId: string; taskId: string }> => {
+    await assertAutomationActor(
+      ctx,
+      input.actingUserId,
+      ['owner', 'admin', 'member'],
+      input.legalEntityId ?? null,
+    );
+    const preview = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
+    assertNotArchived(preview);
+    if (preview.visibility === 'private' && preview.owner_user_id !== input.actingUserId) {
+      const pm = await ctx.trx
+        .selectFrom('ludy_projects.project_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', preview.id)
+        .where('user_id', '=', input.actingUserId)
+        .executeTakeFirst();
+      if (!pm) {
+        throw new DomainError('FORBIDDEN', 403, 'Người kích hoạt quy trình không có quyền truy cập dự án riêng tư này');
+      }
+    }
+    const cycleId = input.cycleId ?? null;
+    if (cycleId !== null) {
+      const cycle = await loadCycle(ctx.trx, ctx.orgId, preview.id, cycleId, false);
+      if (cycle.status === 'completed') {
+        throw new DomainError('CYCLE_COMPLETED', 409, 'Chu kỳ đã hoàn thành nên không thể chỉnh sửa hoặc gán việc');
+      }
+    }
+    let effectiveStatus = input.status ?? 'todo';
+    if (input.columnId !== undefined) {
+      const requestedColumn = await ctx.trx
+        .selectFrom('ludy_projects.project_column')
+        .select(['id', 'task_status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('project_id', '=', preview.id)
+        .where('id', '=', input.columnId)
+        .executeTakeFirst();
+      if (!requestedColumn) {
+        throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+      }
+      if (input.status !== undefined && input.status !== requestedColumn.task_status) {
+        throw new DomainError('COLUMN_STATUS_MISMATCH', 400, 'Trạng thái không khớp với cột đã chọn');
+      }
+      effectiveStatus = requestedColumn.task_status;
+    }
+
+    const { taskId } = await ctx.run<{ taskId: string }>('kernel.flow.create_task', {
+      actingUserId: input.actingUserId,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      title: input.title,
+      description: input.description ?? null,
+      assigneePositionId: input.assigneePositionId ?? null,
+      due: input.due ?? null,
+      status: effectiveStatus,
+      legalEntityId: input.legalEntityId ?? null,
+      sourceRef: { type: 'projects.project', id: preview.id },
+      tainted: input.tainted,
+    });
+
+    const row = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
+    assertNotArchived(row);
+    if (cycleId !== null) {
+      const lockedCycle = await loadCycle(ctx.trx, ctx.orgId, row.id, cycleId, false);
+      if (lockedCycle.status === 'completed') {
+        throw new DomainError('CYCLE_COMPLETED', 409, 'Chu kỳ đã hoàn thành nên không thể chỉnh sửa hoặc gán việc');
+      }
+    }
+    const columns = await loadProjectColumns(ctx.trx, ctx.orgId, row.id, false);
+    let columnId: string | null = null;
+    if (input.columnId !== undefined) {
+      const matched = columns.find((c) => c.id === input.columnId);
+      if (!matched) {
+        throw new DomainError('COLUMN_NOT_FOUND', 404, 'Không tìm thấy cột trên bảng dự án');
+      }
+      columnId = matched.id;
+    } else if (columns.length > 0) {
+      columnId = resolveTaskColumnId(columns, null, effectiveStatus);
+    }
+    const taskNumber = await allocateProjectTaskNumber(ctx.trx, ctx.orgId, row.id, ctx.now);
+    const priority: ProjectTaskPriority = input.priority ?? 'none';
+    const issueType: ProjectTaskIssueType = input.issueType ?? 'task';
+
+    await ctx.trx
+      .insertInto('ludy_projects.project_task')
+      .values({
+        org_id: ctx.orgId,
+        project_id: row.id,
+        task_id: taskId,
+        task_number: taskNumber,
+        column_id: columnId,
+        start_on: null,
+        cycle_id: cycleId,
+        story_points: null,
+        estimated_minutes: null,
+        priority,
+        issue_type: issueType,
+        milestone_id: null,
+        added_by: input.actingUserId,
+        created_at: ctx.now,
+      })
+      .execute();
+
+    ctx.audit({
+      projectId: row.id,
+      taskId,
+      status: effectiveStatus,
+      priority,
+      issueType,
+      tainted: input.tainted,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    await ctx.emit('projects.task.created', { projectId: row.id, taskId });
+    await ctx.activity('projects.project', row.id, 'projects.task.created', 'Tạo việc mới trong dự án qua quy trình tự động');
     return { projectId: row.id, taskId };
   },
 });
@@ -2349,6 +2495,7 @@ export const projectsCommands = [
   projectTaskRemove,
   projectTaskReorder,
   projectTaskCreate,
+  flowProjectTaskCreate,
   tasksFromNoteStart,
   tasksFromNoteConfirm,
 ];

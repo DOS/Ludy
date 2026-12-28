@@ -80,8 +80,16 @@ const zStoredEntry = z.object({
   amount: z.string().nullable(),
 });
 
-function parseStoredEntries(raw: unknown): MisaCatalogEntry[] {
-  const parsed = z.array(zStoredEntry).safeParse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+export function parseStoredEntries(raw: unknown): MisaCatalogEntry[] {
+  let decoded: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      decoded = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  const parsed = z.array(zStoredEntry).safeParse(decoded);
   return parsed.success ? parsed.data : [];
 }
 

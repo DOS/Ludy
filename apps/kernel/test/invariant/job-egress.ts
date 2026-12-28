@@ -223,7 +223,6 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
   flowAiRunner: '#13365',
-  vyRoutineWriter: '#13366',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

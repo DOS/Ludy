@@ -321,6 +321,69 @@ export type ProposalTable = Refine<
 >;
 export type NotificationTable = Refine<G.KernelNotificationTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
+// Ludy Flows (#13408, Refs #13365): declarative automation flows and execution traces.
+export const AUTOMATION_FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
+export type AutomationFlowStatus = (typeof AUTOMATION_FLOW_STATUSES)[number];
+export const AUTOMATION_FLOW_TRIGGER_TYPES = ['event', 'schedule'] as const;
+export type AutomationFlowTriggerType = (typeof AUTOMATION_FLOW_TRIGGER_TYPES)[number];
+export const AUTOMATION_FLOW_RISKS = ['R0', 'R1', 'R2', 'R3'] as const;
+export type AutomationFlowRisk = (typeof AUTOMATION_FLOW_RISKS)[number];
+export const AUTOMATION_FLOW_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_ai',
+  'succeeded',
+  'partial',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'blocked',
+] as const;
+export type AutomationFlowRunStatus = (typeof AUTOMATION_FLOW_RUN_STATUSES)[number];
+export const AUTOMATION_FLOW_STEP_KINDS = ['action', 'ai'] as const;
+export type AutomationFlowStepKind = (typeof AUTOMATION_FLOW_STEP_KINDS)[number];
+export const AUTOMATION_FLOW_STEP_EXECUTION_MODES = [
+  'auto_executed',
+  'proposal_enqueued',
+  'ai_executed',
+  'ai_fallback',
+  'skipped',
+] as const;
+export type AutomationFlowStepExecutionMode = (typeof AUTOMATION_FLOW_STEP_EXECUTION_MODES)[number];
+export const AUTOMATION_FLOW_STEP_STATUSES = [
+  'running',
+  'succeeded',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'refused',
+] as const;
+export type AutomationFlowStepStatus = (typeof AUTOMATION_FLOW_STEP_STATUSES)[number];
+
+export type AutomationFlowTable = Refine<
+  G.KernelAutomationFlowTable,
+  {
+    status: Generated<AutomationFlowStatus>;
+    trigger_type: AutomationFlowTriggerType;
+    max_risk: AutomationFlowRisk;
+  }
+>;
+export type AutomationFlowRunTable = Refine<
+  G.KernelAutomationFlowRunTable,
+  {
+    status: AutomationFlowRunStatus;
+  }
+>;
+export type AutomationFlowStepRunTable = Refine<
+  G.KernelAutomationFlowStepRunTable,
+  {
+    step_kind: AutomationFlowStepKind;
+    risk_tier: AutomationFlowRisk;
+    execution_mode: AutomationFlowStepExecutionMode;
+    status: AutomationFlowStepStatus;
+  }
+>;
+
 // ADR-0029 Phase 1 (issue #79): agents in an org chart shared with humans. See the migration
 // 20261018050000_crove_kernel_agents_org_chart.sql for the rules the database enforces.
 export const AGENT_RISKS = ['R0', 'R1', 'R2'] as const;
@@ -359,6 +422,16 @@ export type AgentTable = Refine<
   }
 >;
 
+// Per-org per-coworker Company Playbook / SOP (#13441, Refs #13379).
+export const AGENT_PLAYBOOK_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type AgentPlaybookCoworkerKey = (typeof AGENT_PLAYBOOK_COWORKER_KEYS)[number];
+export type AgentPlaybookTable = Refine<
+  G.KernelAgentPlaybookTable,
+  {
+    coworker_key: AgentPlaybookCoworkerKey;
+  }
+>;
+
 // External coworker entitlements and per-member coworker chat threads (#5681, #5673).
 export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
 export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
@@ -392,7 +465,7 @@ export type MemberCoworkerThreadTable = Refine<
   }
 >;
 
-export const VY_ACTIVITY_SUBJECT_TYPES = ['task', 'proposal', 'external_mcp_action'] as const;
+export const VY_ACTIVITY_SUBJECT_TYPES = ['task', 'proposal', 'external_mcp_action', 'routine_run'] as const;
 export type VyActivitySubjectType = (typeof VY_ACTIVITY_SUBJECT_TYPES)[number];
 
 export const VY_ACTIVITY_STEP_KINDS = [
@@ -416,6 +489,15 @@ export type VyActivityCoworkerKey = (typeof VY_ACTIVITY_COWORKER_KEYS)[number];
 export const VY_ACTIVITY_ACTOR_TYPES = ['user', 'system', 'agent'] as const;
 export type VyActivityActorType = (typeof VY_ACTIVITY_ACTOR_TYPES)[number];
 
+export const VY_ACTIVITY_DELEGATION_STATUSES = [
+  'running',
+  'waiting_approval',
+  'completed',
+  'skipped_unhired',
+  'failed',
+] as const;
+export type VyActivityDelegationStatus = (typeof VY_ACTIVITY_DELEGATION_STATUSES)[number];
+
 export type VyActivityStepTable = Refine<
   G.KernelVyActivityStepTable,
   {
@@ -424,6 +506,104 @@ export type VyActivityStepTable = Refine<
     status: VyActivityStepStatus;
     coworker_key: VyActivityCoworkerKey | null;
     actor_type: VyActivityActorType;
+    delegated_from_coworker: VyActivityCoworkerKey | null;
+    delegated_to_coworker: VyActivityCoworkerKey | null;
+    delegation_status: VyActivityDelegationStatus | null;
+  }
+>;
+
+export const VY_ROUTINE_STARTER_KINDS = [
+  'morning_executive_brief',
+  'weekly_pipeline_stale_deals',
+  'weekly_receivables_cash_risk',
+  'weekly_content_campaign_pace',
+  'weekly_teamwork_blockers',
+  'custom',
+] as const;
+export type VyRoutineStarterKind = (typeof VY_ROUTINE_STARTER_KINDS)[number];
+
+export const VY_ROUTINE_SCHEDULE_KINDS = [
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom_cron',
+  'manual',
+] as const;
+export type VyRoutineScheduleKind = (typeof VY_ROUTINE_SCHEDULE_KINDS)[number];
+
+export const VY_ROUTINE_UNHIRED_POLICIES = ['deterministic_fallback', 'skip_step', 'pause_routine'] as const;
+export type VyRoutineUnhiredPolicy = (typeof VY_ROUTINE_UNHIRED_POLICIES)[number];
+
+export const VY_ROUTINE_STATUSES = ['active', 'paused', 'halted_permission', 'halted_kill_switch', 'archived'] as const;
+export type VyRoutineStatus = (typeof VY_ROUTINE_STATUSES)[number];
+
+export const VY_ROUTINE_HALT_REASONS = [
+  'owner_removed',
+  'owner_lost_vy_use',
+  'owner_role_downgraded',
+  'owner_entity_scope_changed',
+  'pdpl_erased',
+  'kill_switch',
+  'coworker_disabled',
+  'system_paused',
+] as const;
+export type VyRoutineHaltReason = (typeof VY_ROUTINE_HALT_REASONS)[number];
+
+export const VY_ROUTINE_RUN_TRIGGER_KINDS = ['scheduled', 'manual_run', 'manual_test'] as const;
+export type VyRoutineRunTriggerKind = (typeof VY_ROUTINE_RUN_TRIGGER_KINDS)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_MODES = ['open_core_deterministic', 'open_core_metered_ai', 'dos_claw_wake'] as const;
+export type VyRoutineRunExecutionMode = (typeof VY_ROUTINE_RUN_EXECUTION_MODES)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_OWNERS = ['worker', 'external_mcp'] as const;
+export type VyRoutineRunExecutionOwner = (typeof VY_ROUTINE_RUN_EXECUTION_OWNERS)[number];
+
+export const VY_ROUTINE_RUN_SOURCE_SCOPES = ['org', 'member_private'] as const;
+export type VyRoutineRunSourceScope = (typeof VY_ROUTINE_RUN_SOURCE_SCOPES)[number];
+
+export const VY_ROUTINE_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'completed',
+  'partial',
+  'failed',
+  'halted',
+  'skipped',
+] as const;
+export type VyRoutineRunStatus = (typeof VY_ROUTINE_RUN_STATUSES)[number];
+
+export const VY_ROUTINE_PROPOSAL_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type VyRoutineProposalCoworkerKey = (typeof VY_ROUTINE_PROPOSAL_COWORKER_KEYS)[number];
+
+export type VyRoutineTable = Refine<
+  G.KernelVyRoutineTable,
+  {
+    starter_kind: VyRoutineStarterKind | null;
+    schedule_kind: VyRoutineScheduleKind;
+    unhired_policy: Generated<VyRoutineUnhiredPolicy>;
+    status: Generated<VyRoutineStatus>;
+    halt_reason: VyRoutineHaltReason | null;
+    last_run_status: VyRoutineRunStatus | null;
+  }
+>;
+
+export type VyRoutineRunTable = Refine<
+  G.KernelVyRoutineRunTable,
+  {
+    trigger_kind: VyRoutineRunTriggerKind;
+    execution_mode: VyRoutineRunExecutionMode;
+    execution_owner: Generated<VyRoutineRunExecutionOwner>;
+    source_scope: Generated<VyRoutineRunSourceScope>;
+    status: Generated<VyRoutineRunStatus>;
+  }
+>;
+
+export type VyRoutineRunProposalTable = Refine<
+  G.KernelVyRoutineRunProposalTable,
+  {
+    coworker_key: VyRoutineProposalCoworkerKey;
   }
 >;
 
@@ -6827,6 +7007,9 @@ type Refined = Tables<{
   'ludy_kernel.tenant_member': TenantMemberTable;
   'ludy_kernel.member_invite': MemberInviteTable;
   'ludy_kernel.audit_event': AuditEventTable;
+  'ludy_kernel.automation_flow': AutomationFlowTable;
+  'ludy_kernel.automation_flow_run': AutomationFlowRunTable;
+  'ludy_kernel.automation_flow_step_run': AutomationFlowStepRunTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
   'ludy_kernel.contact_share_consent': ContactShareConsentTable;
@@ -6846,6 +7029,7 @@ type Refined = Tables<{
   'ludy_kernel.task': TaskTable;
   'ludy_kernel.task_comment': TaskCommentTable;
   'ludy_kernel.agent_wakeup': AgentWakeupTable;
+  'ludy_kernel.agent_playbook': AgentPlaybookTable;
   'ludy_kernel.kill_switch': KillSwitchTable;
   'ludy_kernel.budget_policy': BudgetPolicyTable;
   'ludy_kernel.channel_connection': ChannelConnectionTable;
@@ -6891,6 +7075,9 @@ type Refined = Tables<{
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
   'ludy_kernel.vy_activity_step': VyActivityStepTable;
+  'ludy_kernel.vy_routine': VyRoutineTable;
+  'ludy_kernel.vy_routine_run': VyRoutineRunTable;
+  'ludy_kernel.vy_routine_run_proposal': VyRoutineRunProposalTable;
   'ludy_kernel.web_chat_widget': WebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;

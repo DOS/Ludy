@@ -37,6 +37,7 @@ import type {
   MemberRole,
   VyActivityActorType,
   VyActivityCoworkerKey,
+  VyActivityDelegationStatus,
   VyActivityStepKind,
   VyActivityStepStatus,
   VyActivitySubjectType,
@@ -60,6 +61,7 @@ const ACTIVITY_COMPLETED_TASK_LIMIT = 30;
 const ACTIVITY_PROPOSAL_LIMIT = 50;
 const ACTIVITY_DECIDED_PROPOSAL_LIMIT = 20;
 const ACTIVITY_EXTERNAL_MCP_LIMIT = 20;
+const ACTIVITY_ROUTINE_RUN_LIMIT = 20;
 const ACTIVITY_TIMELINE_LIMIT = 100;
 
 export interface AppendVyActivityStepInput {
@@ -75,6 +77,24 @@ export interface AppendVyActivityStepInput {
   /** Structured metadata: IDs, codes, and counts only (never raw PII or message text). */
   detail?: Record<string, unknown>;
   occurredAt?: Date | string;
+  delegatedFromCoworker?: VyActivityCoworkerKey | null;
+  delegatedToCoworker?: VyActivityCoworkerKey | null;
+  delegationStatus?: VyActivityDelegationStatus | null;
+  recordsReadCount?: number | null;
+  tokenCost?: number | null;
+}
+
+export interface UpdateVyActivityStepInput {
+  orgId: string;
+  subjectType: VyActivitySubjectType;
+  subjectId: string;
+  stepId: string;
+  status?: VyActivityStepStatus;
+  summary?: string;
+  detail?: Record<string, unknown>;
+  delegationStatus?: VyActivityDelegationStatus | null;
+  recordsReadCount?: number | null;
+  tokenCost?: number | null;
 }
 
 export interface VyActivityStepRow {
@@ -91,6 +111,11 @@ export interface VyActivityStepRow {
   summary: string;
   detail: Record<string, unknown>;
   occurredAt: Date;
+  delegatedFromCoworker: VyActivityCoworkerKey | null;
+  delegatedToCoworker: VyActivityCoworkerKey | null;
+  delegationStatus: VyActivityDelegationStatus | null;
+  recordsReadCount: number | null;
+  tokenCost: number | null;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -176,6 +201,26 @@ export async function lockVyActivityParent(
        WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid`.execute(trx);
     return rows.length === 1;
   }
+  if (subjectType === 'routine_run') {
+    // Serialize with vy_activity_step_cleanup_on_parent_delete() under READ COMMITTED via advisory lock,
+    // then verify parent visibility via plain SELECT under vy_routine_run_parent_visibility RLS (so MCP engage-write
+    // contexts can append bounded steps without requiring UPDATE RLS on vy_routine_run).
+    const { rows: isoRows } = await sql<{ iso: string }>`SELECT pg_catalog.current_setting('transaction_isolation') AS iso`.execute(trx);
+    const iso = isoRows[0]?.iso;
+    if (iso !== 'read committed') {
+      throw new DomainError('CONFLICT', 409, 'Giao dịch cần ở mức READ COMMITTED để ghi bước hoạt động lịch chạy Vy', {
+        isolation: iso ?? 'unknown',
+      });
+    }
+    await acquireAdvisoryXactLock(
+      trx,
+      advisoryLockKey('ludy.vy_activity', orgId.toLowerCase(), 'routine_run', subjectId.toLowerCase()),
+    );
+    const { rows } = await sql<{ id: string }>`
+      SELECT id FROM ludy_kernel.vy_routine_run
+       WHERE org_id = ${orgId}::uuid AND id = ${subjectId}::uuid`.execute(trx);
+    return rows.length === 1;
+  }
   throw new DomainError('VALIDATION', 400, 'Loại đối tượng bước hoạt động không hợp lệ');
 }
 
@@ -225,6 +270,11 @@ export async function appendVyActivityStep(
       summary,
       detail: JSON.stringify(detail),
       ...(input.occurredAt !== undefined ? { occurred_at: input.occurredAt } : {}),
+      ...(input.delegatedFromCoworker !== undefined ? { delegated_from_coworker: input.delegatedFromCoworker } : {}),
+      ...(input.delegatedToCoworker !== undefined ? { delegated_to_coworker: input.delegatedToCoworker } : {}),
+      ...(input.delegationStatus !== undefined ? { delegation_status: input.delegationStatus } : {}),
+      ...(input.recordsReadCount !== undefined ? { records_read_count: input.recordsReadCount } : {}),
+      ...(input.tokenCost !== undefined ? { tokens_used: input.tokenCost } : {}),
     })
     .returningAll()
     .executeTakeFirstOrThrow();
@@ -243,6 +293,76 @@ export async function appendVyActivityStep(
     summary: inserted.summary,
     detail: isPlainObject(inserted.detail) ? inserted.detail : {},
     occurredAt: inserted.occurred_at,
+    delegatedFromCoworker: inserted.delegated_from_coworker,
+    delegatedToCoworker: inserted.delegated_to_coworker,
+    delegationStatus: inserted.delegation_status,
+    recordsReadCount: inserted.records_read_count,
+    tokenCost: inserted.tokens_used,
+  };
+}
+
+/**
+ * Updates an existing vy_activity_step in place after locking its parent subject row under caller RLS.
+ */
+export async function updateVyActivityStep(
+  trx: CommandContext['trx'],
+  input: UpdateVyActivityStepInput,
+): Promise<VyActivityStepRow> {
+  let summary: string | undefined;
+  if (input.summary !== undefined) {
+    summary = input.summary.trim();
+    if (summary.length === 0 || summary.length > VY_ACTIVITY_SUMMARY_MAX) {
+      throw new DomainError('VALIDATION', 400, `Tóm tắt bước hoạt động phải từ 1 đến ${VY_ACTIVITY_SUMMARY_MAX} ký tự`);
+    }
+  }
+  if (input.detail !== undefined) {
+    if (!isPlainObject(input.detail)) {
+      throw new DomainError('VALIDATION', 400, 'Trường detail của bước hoạt động phải là đối tượng JSON');
+    }
+    assertSafeVyActivityDetail(input.detail);
+  }
+  const locked = await lockVyActivityParent(trx, input.orgId, input.subjectType, input.subjectId);
+  if (!locked) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đối tượng hoạt động hoặc bạn không có quyền cập nhật');
+  }
+  const updated = await trx
+    .updateTable('ludy_kernel.vy_activity_step')
+    .set({
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+      ...(input.detail !== undefined ? { detail: JSON.stringify(input.detail) } : {}),
+      ...(input.delegationStatus !== undefined ? { delegation_status: input.delegationStatus } : {}),
+      ...(input.recordsReadCount !== undefined ? { records_read_count: input.recordsReadCount } : {}),
+      ...(input.tokenCost !== undefined ? { tokens_used: input.tokenCost } : {}),
+    })
+    .where('org_id', '=', input.orgId)
+    .where('subject_type', '=', input.subjectType)
+    .where('subject_id', '=', input.subjectId)
+    .where('id', '=', input.stepId)
+    .returningAll()
+    .executeTakeFirst();
+  if (!updated) {
+    throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy bước hoạt động cần cập nhật');
+  }
+  return {
+    id: updated.id,
+    orgId: updated.org_id,
+    subjectType: updated.subject_type,
+    subjectId: updated.subject_id,
+    stepOrder: updated.step_order,
+    kind: updated.kind,
+    status: updated.status,
+    coworkerKey: updated.coworker_key,
+    actorType: updated.actor_type,
+    actorId: updated.actor_id,
+    summary: updated.summary,
+    detail: isPlainObject(updated.detail) ? updated.detail : {},
+    occurredAt: updated.occurred_at,
+    delegatedFromCoworker: updated.delegated_from_coworker,
+    delegatedToCoworker: updated.delegated_to_coworker,
+    delegationStatus: updated.delegation_status,
+    recordsReadCount: updated.records_read_count,
+    tokenCost: updated.tokens_used,
   };
 }
 
@@ -342,6 +462,16 @@ function mapExternalMcpLifecycle(status: string): { group: VyActivityGroup; life
   if (status === 'unknown') return { group: 'active', lifecycleStatus: 'needs_attention' };
   if (status === 'executed') return { group: 'completed', lifecycleStatus: 'completed' };
   if (status === 'failed') return { group: 'active', lifecycleStatus: 'failed' };
+  return { group: 'completed', lifecycleStatus: 'dismissed' };
+}
+
+function mapRoutineRunLifecycle(status: string): { group: VyActivityGroup; lifecycleStatus: VyActivityLifecycleStatus } {
+  if (status === 'queued') return { group: 'active', lifecycleStatus: 'started' };
+  if (status === 'running') return { group: 'active', lifecycleStatus: 'working' };
+  if (status === 'waiting_approval') return { group: 'active', lifecycleStatus: 'ready_for_review' };
+  if (status === 'failed') return { group: 'active', lifecycleStatus: 'failed' };
+  if (status === 'partial' || status === 'halted') return { group: 'active', lifecycleStatus: 'needs_attention' };
+  if (status === 'completed') return { group: 'completed', lifecycleStatus: 'completed' };
   return { group: 'completed', lifecycleStatus: 'dismissed' };
 }
 
@@ -828,6 +958,72 @@ export const vyActivityList = defineQuery({
       });
     }
 
+    // 4b. Read recent visible Vy routine runs (active + last 7 days completed) under caller RLS.
+    const { rows: routineRunRows } = await sql<{
+      id: string;
+      routine_id: string;
+      routine_name: string | null;
+      status: string;
+      linked_task_id: string | null;
+      proposal_count: string;
+      updated_at: Date;
+      created_at: Date;
+    }>`
+      (
+        SELECT rr.id, rr.routine_id, r.name AS routine_name, rr.status, rr.linked_task_id,
+               (SELECT count(*)::text FROM ludy_kernel.vy_routine_run_proposal p
+                 WHERE p.org_id = rr.org_id AND p.routine_run_id = rr.id) AS proposal_count,
+               rr.updated_at, rr.created_at
+          FROM ludy_kernel.vy_routine_run rr
+          LEFT JOIN ludy_kernel.vy_routine r
+            ON r.org_id = rr.org_id AND r.id = rr.routine_id
+         WHERE rr.org_id = ${ctx.orgId}::uuid
+           AND rr.status IN ('queued', 'running', 'waiting_approval', 'partial', 'failed', 'halted')
+         ORDER BY rr.updated_at DESC, rr.id DESC
+         LIMIT ${ACTIVITY_ROUTINE_RUN_LIMIT}
+      )
+      UNION ALL
+      (
+        SELECT rr.id, rr.routine_id, r.name AS routine_name, rr.status, rr.linked_task_id,
+               (SELECT count(*)::text FROM ludy_kernel.vy_routine_run_proposal p
+                 WHERE p.org_id = rr.org_id AND p.routine_run_id = rr.id) AS proposal_count,
+               rr.updated_at, rr.created_at
+          FROM ludy_kernel.vy_routine_run rr
+          LEFT JOIN ludy_kernel.vy_routine r
+            ON r.org_id = rr.org_id AND r.id = rr.routine_id
+         WHERE rr.org_id = ${ctx.orgId}::uuid
+           AND rr.status IN ('completed', 'skipped')
+           AND rr.updated_at >= pg_catalog.now() - interval '7 days'
+         ORDER BY rr.updated_at DESC, rr.id DESC
+         LIMIT ${ACTIVITY_ROUTINE_RUN_LIMIT}
+      )`.execute(ctx.trx);
+
+    for (const row of routineRunRows) {
+      const { group, lifecycleStatus } = mapRoutineRunLifecycle(row.status);
+      const hasProposal = Number(row.proposal_count) > 0;
+      items.push({
+        id: `routine_run:${row.id}`,
+        subjectType: 'routine_run',
+        subjectId: row.id,
+        group,
+        lifecycleStatus,
+        title: truncateSummary(row.routine_name || 'Lịch chạy định kỳ của Vy'),
+        coworkerKey: 'gm',
+        coworkerName: resolveCoworkerName('gm', roster),
+        severity: lifecycleStatus === 'failed' ? 'block' : lifecycleStatus === 'ready_for_review' || lifecycleStatus === 'needs_attention' ? 'warn' : null,
+        amount: null,
+        currency: null,
+        dueAt: null,
+        updatedAt: toIso(row.updated_at ?? row.created_at),
+        hasProposal,
+        proposalId: null,
+        taskId: row.linked_task_id,
+        linkedThreadId: null,
+        deepLink: `/vy/routines/${encodeURIComponent(row.routine_id)}?run=${encodeURIComponent(row.id)}`,
+        inspectable: false,
+      });
+    }
+
     // 6. Add non-proposal Today signals and HR watches as deterministic items.
     const nowIso = new Date().toISOString();
     for (const signal of todayData?.items ?? []) {
@@ -924,7 +1120,22 @@ async function loadVyActivitySteps(
   const rows = (
     await ctx.trx
       .selectFrom('ludy_kernel.vy_activity_step')
-      .select(['id', 'step_order', 'kind', 'status', 'coworker_key', 'actor_type', 'actor_id', 'summary', 'occurred_at'])
+      .select([
+        'id',
+        'step_order',
+        'kind',
+        'status',
+        'coworker_key',
+        'actor_type',
+        'actor_id',
+        'summary',
+        'occurred_at',
+        'delegated_from_coworker',
+        'delegated_to_coworker',
+        'delegation_status',
+        'records_read_count',
+        'tokens_used',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('subject_type', '=', subjectType)
       .where('subject_id', '=', subjectId)
@@ -936,6 +1147,8 @@ async function loadVyActivitySteps(
 
   return rows.map((row) => {
     const coworkerKey = (row.coworker_key as CoworkerKey | null) ?? null;
+    const delegatedFrom = (row.delegated_from_coworker as CoworkerKey | null) ?? null;
+    const delegatedTo = (row.delegated_to_coworker as CoworkerKey | null) ?? null;
     return {
       id: `step:${row.id}`,
       stepOrder: row.step_order,
@@ -948,6 +1161,11 @@ async function loadVyActivitySteps(
       summary: truncateSummary(row.summary),
       occurredAt: toIso(row.occurred_at),
       source: 'step',
+      ...(delegatedFrom !== null ? { delegatedFromCoworker: delegatedFrom } : {}),
+      ...(delegatedTo !== null ? { delegatedToCoworker: delegatedTo } : {}),
+      ...(row.delegation_status !== null ? { delegationStatus: row.delegation_status } : {}),
+      ...(row.records_read_count !== null ? { recordsReadCount: row.records_read_count } : {}),
+      ...(row.tokens_used !== null ? { tokenCost: row.tokens_used } : {}),
     };
   });
 }
@@ -1372,6 +1590,103 @@ export const vyActivityDetail = defineQuery({
         linkedThreadId: linkedThread?.id ?? null,
         deepLink: `/inbox/${encodeURIComponent(embeddedProposal.id)}`,
         steps: sortTimelineSteps(mergedSteps),
+        embeddedProposal,
+        externalMcpProposal: null,
+        sourceRecords,
+      };
+    }
+
+    if (input.subjectType === 'routine_run') {
+      const { rows: runRows } = await sql<{
+        id: string;
+        routine_id: string;
+        routine_name: string | null;
+        status: string;
+        summary: string | null;
+        error_code: string | null;
+        linked_task_id: string | null;
+        created_at: Date;
+        updated_at: Date;
+        finished_at: Date | null;
+      }>`
+        SELECT rr.id, rr.routine_id, r.name AS routine_name, rr.status, rr.summary, rr.error_code,
+               rr.linked_task_id, rr.created_at, rr.updated_at, rr.finished_at
+          FROM ludy_kernel.vy_routine_run rr
+          LEFT JOIN ludy_kernel.vy_routine r
+            ON r.org_id = rr.org_id AND r.id = rr.routine_id
+         WHERE rr.org_id = ${ctx.orgId}::uuid
+           AND rr.id = ${input.subjectId}::uuid`.execute(ctx.trx);
+      const run = runRows[0];
+      if (!run) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy hoạt động này');
+      }
+
+      const { lifecycleStatus } = mapRoutineRunLifecycle(run.status);
+      const explicitSteps = await loadVyActivitySteps(ctx, 'routine_run', run.id, userId, roster);
+      const linkedProposals = await ctx.trx
+        .selectFrom('ludy_kernel.vy_routine_run_proposal as rp')
+        .innerJoin('ludy_kernel.proposal as p', (j) =>
+          j.onRef('p.org_id', '=', 'rp.org_id').onRef('p.id', '=', 'rp.proposal_id'),
+        )
+        .select(['p.id', 'p.title'])
+        .where('rp.org_id', '=', ctx.orgId)
+        .where('rp.routine_run_id', '=', run.id)
+        .orderBy('rp.created_at', 'asc')
+        .limit(25)
+        .execute();
+
+      const sourceRecords: VySourceRecord[] = [
+        {
+          id: run.routine_id,
+          label: truncateSummary(run.routine_name || 'Lịch chạy định kỳ của Vy'),
+          kind: 'vy_routine',
+          href: `/vy/routines/${encodeURIComponent(run.routine_id)}`,
+        },
+      ];
+      if (run.linked_task_id) {
+        sourceRecords.push({
+          id: run.linked_task_id,
+          label: 'Công việc rà soát kết quả',
+          kind: 'task',
+          href: `/tasks/${encodeURIComponent(run.linked_task_id)}`,
+        });
+      }
+      for (const prop of linkedProposals) {
+        sourceRecords.push({
+          id: prop.id,
+          label: truncateSummary(prop.title),
+          kind: 'proposal',
+          href: `/inbox/${encodeURIComponent(prop.id)}`,
+        });
+      }
+
+      const firstProposalId = linkedProposals[0]?.id ?? null;
+      let embeddedProposal: InboxDetail | null = null;
+      if (firstProposalId) {
+        try {
+          embeddedProposal = await queryOk<InboxDetail>(ctx, 'kernel.inbox.get', { id: firstProposalId });
+        } catch {
+          embeddedProposal = null;
+        }
+      }
+
+      return {
+        subjectType: 'routine_run',
+        subjectId: run.id,
+        title: truncateSummary(run.routine_name || 'Lịch chạy định kỳ của Vy'),
+        description: run.summary ?? run.error_code ?? null,
+        lifecycleStatus,
+        coworkerKey: 'gm',
+        coworkerName: resolveCoworkerName('gm', roster),
+        dueAt: null,
+        createdAt: toIso(run.created_at),
+        updatedAt: toIso(run.finished_at ?? run.updated_at ?? run.created_at),
+        taskId: run.linked_task_id,
+        taskStatus: null,
+        proposalId: embeddedProposal?.id ?? null,
+        linkedThreadId: null,
+        deepLink: `/vy/routines/${encodeURIComponent(run.routine_id)}?run=${encodeURIComponent(run.id)}`,
+        steps: sortTimelineSteps(explicitSteps),
         embeddedProposal,
         externalMcpProposal: null,
         sourceRecords,

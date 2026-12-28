@@ -10,6 +10,7 @@ import { analyticsContract } from './contract-analytics.ts';
 import { messengerContract } from './contract-messenger.ts';
 import { mailContract } from './contract-mail.ts';
 import { inboxContractParts } from './contract-inbox.ts';
+import { automationFlowsContract } from './automation-flows.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
 
@@ -90,6 +91,8 @@ export type ContractRouter = {
   expenseClaims: typeof financeContractParts.expenseClaims;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
+  financeCloseAutopilot: typeof financeContractParts.financeCloseAutopilot;
+  financeExpenseCatRules: typeof financeContractParts.financeExpenseCatRules;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeCosting: typeof financeContractParts.financeCosting;
@@ -136,6 +139,7 @@ export type ContractRouter = {
   analytics: typeof analyticsContract;
   messenger: typeof messengerContract;
   mail: typeof mailContract;
+  flows: typeof automationFlowsContract;
 };
 
 export const contract: ContractRouter = {
@@ -210,6 +214,8 @@ export const contract: ContractRouter = {
   expenseClaims: financeContractParts.expenseClaims,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
+  financeCloseAutopilot: financeContractParts.financeCloseAutopilot,
+  financeExpenseCatRules: financeContractParts.financeExpenseCatRules,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
   financeCosting: financeContractParts.financeCosting,
@@ -256,6 +262,7 @@ export const contract: ContractRouter = {
   analytics: analyticsContract,
   messenger: messengerContract,
   mail: mailContract,
+  flows: automationFlowsContract,
 };
 
 export type Contract = typeof contract;

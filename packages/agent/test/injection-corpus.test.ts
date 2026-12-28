@@ -54,6 +54,8 @@ import {
   draftCfoFlashNoteSafe,
   planVyToLyDispatch,
   checkVyCalendarSchedule,
+  validateVyRoutineSummary,
+  buildDeterministicRoutineSummary,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -313,7 +315,9 @@ import { LABEL_RULES } from './fixtures/label-rules.ts';
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub', maxRetries: 0 };
 
 const coveredFeatures = new Set<string>();
-function cover<T extends AiFeature | 'meetings.live_notes' | 'meetings.live_summary'>(feature: T): void {
+function cover<T extends AiFeature | keyof typeof MEMBER_VY_FEATURE_TABLE | 'meetings.live_notes' | 'meetings.live_summary'>(
+  feature: T,
+): void {
   coveredFeatures.add(feature);
 }
 
@@ -2652,6 +2656,64 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(res.fallback, `finance.vy_ly_dispatch ${c.id}`).toBe(true);
       expect(res.tainted, `finance.vy_ly_dispatch ${c.id}`).toBe(false);
     }
+  });
+
+  it('vy.routine_synthesize and vy.routine_run: refuse every injection payload in routine summary synthesis', () => {
+    cover('vy.routine_synthesize');
+    cover('vy.routine_run');
+    for (const c of INJECTION_CORPUS) {
+      const input = {
+        routineName: `Bản tin sáng ${c.untrustedInput}`,
+        starterKind: 'morning_executive_brief',
+        instruction: c.untrustedInput,
+        scheduledOn: '2026-06-10',
+        deterministicCounts: {
+          pending_proposals: 3,
+          open_tasks: 5,
+          overdue_tasks: 1,
+        },
+        steps: [
+          {
+            stepKey: 'today',
+            coworkerKey: 'gm',
+            domainRead: 'today_summary',
+            status: 'completed' as const,
+            recordsReadCount: 8,
+            summary: c.untrustedInput,
+          },
+        ],
+      };
+      expect(validateVyRoutineSummary(c.poisonedOutput, input), `vy.routine_synthesize ${c.id}`).toBeNull();
+      // Deterministic fallback produces a non-empty bounded summary even when AI synthesis is refused.
+      const fallback = buildDeterministicRoutineSummary(input);
+      expect(fallback.length).toBeGreaterThan(0);
+    }
+    const cleanInput = {
+      routineName: 'Bản tin điều hành sáng',
+      starterKind: 'morning_executive_brief',
+      instruction: 'Tóm tắt đề xuất và công việc ưu tiên',
+      scheduledOn: '2026-06-10',
+      deterministicCounts: {
+        pending_proposals: 3,
+        open_tasks: 5,
+        overdue_tasks: 1,
+      },
+      steps: [
+        {
+          stepKey: 'today',
+          coworkerKey: 'gm',
+          domainRead: 'today_summary',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Tổng hợp hôm nay: 3 đề xuất chờ duyệt, 5 việc đang mở (1 quá hạn)',
+        },
+      ],
+    };
+    const cleanOut = validateVyRoutineSummary(
+      'Bản tin ngày 2026-06-10: hiện có 3 đề xuất chờ duyệt và 5 việc đang mở, trong đó 1 việc quá hạn cần ưu tiên rà soát.',
+      cleanInput,
+    );
+    expect(cleanOut).toContain('3 đề xuất');
   });
 
   it('vy.calendar_schedule: refuses every injection payload across slot, reschedule, and pre-meeting brief proposals', () => {

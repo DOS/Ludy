@@ -1018,10 +1018,19 @@ suite('org provisioning sweep (#7278)', () => {
       entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: null, externalGrantId: null },
     });
 
-    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled (preserving removal_pending!) and return an error.
-    for (const refusal of [
-      new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
-      new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+    // Definitive refusals (402 payment_required -> 402 EXTERNAL_AGENT_BILLING_REQUIRED and 409 provision_limit_reached -> 422 EXTERNAL_AGENT_REJECTED)
+    // compensate the intent row back to disabled (preserving removal_pending!) and return the mapped error (#13485).
+    for (const { refusal, expectedStatus, expectedCode } of [
+      {
+        refusal: new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
+        expectedStatus: 402,
+        expectedCode: 'EXTERNAL_AGENT_BILLING_REQUIRED',
+      },
+      {
+        refusal: new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+        expectedStatus: 422,
+        expectedCode: 'EXTERNAL_AGENT_REJECTED',
+      },
     ]) {
       await sqlAdmin(
         `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
@@ -1033,7 +1042,8 @@ suite('org provisioning sweep (#7278)', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ status: 'active' }),
       });
-      expect(refusedRes.status).toBe(422);
+      expect(refusedRes.status).toBe(expectedStatus);
+      expect(await refusedRes.json()).toMatchObject({ code: expectedCode });
       const afterRefusal = (
         await sqlAdmin<{ status: string; removal_pending: boolean }>(
           `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,

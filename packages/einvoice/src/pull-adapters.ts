@@ -398,7 +398,13 @@ const VIETTEL_SPEC: ProviderSpec = {
       }),
     );
     const nextCursor = asText(json.nextCursor);
-    const totalRows = typeof json.totalRows === 'number' && Number.isFinite(json.totalRows) ? json.totalRows : null;
+    const parsedTotalRows =
+      typeof json.totalRows === 'number' && Number.isFinite(json.totalRows) && json.totalRows >= 0
+        ? json.totalRows
+        : typeof json.totalRows === 'string' && /^\d+$/.test(json.totalRows.trim())
+          ? Number.parseInt(json.totalRows.trim(), 10)
+          : null;
+    const totalRows = parsedTotalRows !== null && Number.isSafeInteger(parsedTotalRows) ? parsedTotalRows : null;
     const hasMore =
       json.hasMore === true ||
       nextCursor !== null ||
@@ -730,6 +736,13 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
         collected.push(...pageResult.items);
 
         if (!pageResult.hasMore) {
+          break;
+        }
+        // Break early on an empty page with no cursor to avoid burning maxPages on providers
+        // that keep echoing hasMore/totalRows with zero rows. Preserve cursor loop checks when
+        // nextCursor is present (and flag truncated when breaking with hasMore still true).
+        if (pageResult.items.length === 0 && pageResult.nextCursor === null) {
+          truncated = true;
           break;
         }
         if (page === maxPages) {

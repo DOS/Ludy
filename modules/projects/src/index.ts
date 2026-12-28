@@ -930,6 +930,7 @@ import {
   projectTaskRecurrenceSet,
 } from './recurring.ts';
 import {
+  flowProjectCreateFromTemplate,
   projectCreateFromTemplate,
   projectTemplateArchive,
   projectTemplateCreate,
@@ -1268,6 +1269,7 @@ export {
   type ProjectRecurringAdvanceResult,
 } from './recurring.ts';
 export {
+  flowProjectCreateFromTemplate,
   projectCreateFromTemplate,
   projectTemplateArchive,
   projectTemplateCreate,
@@ -1781,6 +1783,7 @@ export const projectsCommands: CommandDef<unknown, unknown>[] = [
   projectTemplateCreate,
   projectTemplateArchive,
   projectCreateFromTemplate,
+  flowProjectCreateFromTemplate,
   ...projectImportCommands,
   projectTaskRecurrenceSet,
   projectTaskRecurrenceClear,

@@ -158,6 +158,33 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
     expect(unchanged.approvalInvalidated).toBe(false);
     expect(unchanged.draft.approvalStatus).toBe('approved');
     expect(unchanged.draft.approvedBy).toBe('user-approver');
+
+    // Empty line metadata inherits an already-approved matching header without spuriously invalidating approval.
+    const inheritedEmptyLine = propagateBankMatchMstToDraft({
+      draft: makeDraft({
+        partyId: 'party-a',
+        partnerTaxCode: '9900000010-001',
+        partnerName: 'Cong ty TNHH Mau ABC',
+        approvalStatus: 'approved',
+        approvedBy: 'user-approver',
+        approvedAt: '2026-12-01T10:00:00Z',
+        lines: [{ lineNo: 1, account: '331', amount: '5500000.50' }],
+      }),
+      bankLine: { amount: '-5500000.50', description: 'TT HD 12', ambiguous: false },
+      match: {
+        group: 'clean',
+        why: null,
+        candidateCount: 1,
+        suggestedPartyId: 'party-a',
+        matchedInvoices: [makeInvoice()],
+      },
+    });
+    expect(inheritedEmptyLine.propagated).toBe(true);
+    expect(inheritedEmptyLine.identityChanged).toBe(false);
+    expect(inheritedEmptyLine.approvalInvalidated).toBe(false);
+    expect(inheritedEmptyLine.draft.approvalStatus).toBe('approved');
+    expect(inheritedEmptyLine.draft.lines[0]?.partnerTaxCode).toBe('9900000010-001');
+    expect(inheritedEmptyLine.draft.lines[0]?.partnerName).toBe('Cong ty TNHH Mau ABC');
   });
 
   it('skips ambiguous, multi-MST, amount-mismatch, posted, locked, cross-entity, and 12-digit CCCD matches', () => {
@@ -201,6 +228,48 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
         draft: makeDraft(),
         bankLine: { ...cleanLine, description: 'TT MST 9900000010 002' },
         match: cleanMatch,
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010 123' },
+        match: cleanMatch,
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010-12' },
+        match: { ...cleanMatch, matchedInvoices: [makeInvoice({ partnerTaxCode: '9900000010' })] },
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010--001' },
+        match: { ...cleanMatch, matchedInvoices: [makeInvoice({ partnerTaxCode: '9900000010' })] },
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010--001' },
+        match: { ...cleanMatch, matchedInvoices: [makeInvoice({ partnerTaxCode: '9900000010-001' })] },
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010- -001' },
+        match: { ...cleanMatch, matchedInvoices: [makeInvoice({ partnerTaxCode: '9900000010' })] },
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010  001' },
+        match: { ...cleanMatch, matchedInvoices: [makeInvoice({ partnerTaxCode: '9900000010' })] },
       }).reason,
     ).toBe('multi_mst_detected');
     expect(

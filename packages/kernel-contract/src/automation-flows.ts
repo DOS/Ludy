@@ -1,0 +1,491 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Contracts, schemas, registries, and oRPC definitions for Ludy Flows (#13408, Refs #13365, docs/plan/ludy-flows.md).
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+import { zId } from './schemas.ts';
+
+export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
+export type FlowStatus = (typeof FLOW_STATUSES)[number];
+
+export const FLOW_TRIGGER_TYPES = ['event', 'schedule'] as const;
+export type FlowTriggerType = (typeof FLOW_TRIGGER_TYPES)[number];
+
+export const FLOW_RISKS = ['R0', 'R1', 'R2', 'R3'] as const;
+export type FlowRisk = (typeof FLOW_RISKS)[number];
+
+export const FLOW_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_ai',
+  'succeeded',
+  'partial',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'blocked',
+] as const;
+export type FlowRunStatus = (typeof FLOW_RUN_STATUSES)[number];
+
+export const FLOW_STEP_KINDS = ['action', 'ai'] as const;
+export type FlowStepKind = (typeof FLOW_STEP_KINDS)[number];
+
+export const FLOW_STEP_EXECUTION_MODES = [
+  'auto_executed',
+  'proposal_enqueued',
+  'ai_executed',
+  'ai_fallback',
+  'skipped',
+] as const;
+export type FlowStepExecutionMode = (typeof FLOW_STEP_EXECUTION_MODES)[number];
+
+export const FLOW_STEP_STATUSES = [
+  'running',
+  'succeeded',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'refused',
+] as const;
+export type FlowStepStatus = (typeof FLOW_STEP_STATUSES)[number];
+
+export const FLOW_EVENT_TRIGGER_EVENTS = [
+  'crm.deal.won',
+  'crm.deal.stage_changed',
+  'crm.quote.accepted',
+  'crm.booking.scheduled',
+  'crm.booking.cancelled',
+  'sign.envelope.completed',
+  'finance.payment_collection.received',
+  'finance.voucher.recorded',
+  'projects.task.created',
+  'projects.cycle.completed',
+  'projects.budget.threshold_crossed',
+  'meetings.minutes.published',
+  'hr.leave.approved',
+  'hr.payslip.published',
+  'kernel.conversation.inbound_recorded',
+  'social.variant.outperforming',
+] as const;
+export type FlowEventTriggerEvent = (typeof FLOW_EVENT_TRIGGER_EVENTS)[number];
+
+export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
+  'crm.deal.stale',
+  'sign.envelope.expiring_soon',
+  'finance.invoice.overdue',
+  'schedule.cron',
+] as const;
+export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
+
+export const FLOW_TRIGGER_EVENTS = [
+  ...FLOW_EVENT_TRIGGER_EVENTS,
+  ...FLOW_SCHEDULE_TRIGGER_EVENTS,
+] as const;
+export type FlowTriggerEvent = (typeof FLOW_TRIGGER_EVENTS)[number];
+
+export const FLOW_AUTO_RUN_ACTIONS = [
+  'projects.flow.create_project_from_template',
+  'projects.flow.create_task',
+  'kernel.flow.create_task',
+  'crm.flow.move_deal',
+  'kernel.flow.assign_conversation',
+  'kernel.flow.add_conversation_note',
+  'kernel.calendar.leave_block_add',
+  'messenger.message.system_post',
+  'kernel.notification.dispatch',
+] as const;
+export type FlowAutoRunAction = (typeof FLOW_AUTO_RUN_ACTIONS)[number];
+
+export const FLOW_PROPOSAL_ACTIONS = [
+  'finance.voucher.record',
+  'finance.einvoice.issue',
+  'finance.einvoice_draft.create_approved',
+  'finance.payment_reminder.send_approved',
+  'kernel.conversation.reply_approved',
+  'crm.quote.send_approved',
+  'crm.booking.zns_remind_approved',
+  'crm.order.zns_notify_approved',
+  'ads.campaign.launch',
+  'email.campaign.schedule_approved',
+] as const;
+export type FlowProposalAction = (typeof FLOW_PROPOSAL_ACTIONS)[number];
+
+export const FLOW_AI_ACTIONS = [
+  'ai.classify',
+  'ai.extract',
+  'ai.summarize',
+  'ai.draft',
+] as const;
+export type FlowAiAction = (typeof FLOW_AI_ACTIONS)[number];
+
+export const FLOW_ALLOWED_ACTIONS = [
+  ...FLOW_AUTO_RUN_ACTIONS,
+  ...FLOW_PROPOSAL_ACTIONS,
+  ...FLOW_AI_ACTIONS,
+] as const;
+export type FlowAllowedAction = (typeof FLOW_ALLOWED_ACTIONS)[number];
+
+export const FLOW_CONDITION_OPS = [
+  'eq',
+  'neq',
+  'in',
+  'not_in',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'contains',
+  'not_contains',
+  'starts_with',
+  'is_set',
+  'is_empty',
+] as const;
+export type FlowConditionOp = (typeof FLOW_CONDITION_OPS)[number];
+
+export const FLOW_AI_UNAVAILABLE_MODES = [
+  'use_deterministic_fallback',
+  'skip_step',
+  'stop_run',
+] as const;
+export type FlowAiUnavailableMode = (typeof FLOW_AI_UNAVAILABLE_MODES)[number];
+
+export const FLOW_LIMITS = {
+  MAX_ENABLED_FLOWS_PER_ORG: 30,
+  MAX_SCHEDULED_FLOWS_PER_ORG: 10,
+  MAX_STEPS_PER_FLOW: 8,
+  MAX_CONDITION_DEPTH: 2,
+  MAX_CONDITION_LEAVES: 15,
+  MAX_IN_LIST_ITEMS: 25,
+  MAX_STRING_OPERAND_LENGTH: 200,
+  MAX_TRIGGER_CONFIG_BYTES: 4096,
+  MAX_CONDITIONS_BYTES: 8192,
+  MAX_STEPS_BYTES: 16384,
+  MAX_RECURSION_DEPTH: 3,
+  MAX_RUNS_PER_FLOW_HOUR: 60,
+  MAX_RUNS_PER_FLOW_DAY: 500,
+  MAX_RUNS_PER_ORG_HOUR: 300,
+  MAX_RUNS_PER_ORG_DAY: 2000,
+  MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG: 5,
+  CIRCUIT_BREAKER_CONSECUTIVE_FAILS: 10,
+  LEASE_SECONDS: 120,
+  DRY_RUN_LIMIT: 20,
+} as const;
+
+const zConditionScalar = z.union([
+  z.string().max(FLOW_LIMITS.MAX_STRING_OPERAND_LENGTH),
+  z.number().finite(),
+  z.boolean(),
+]);
+
+const zConditionList = z
+  .array(z.union([z.string().max(FLOW_LIMITS.MAX_STRING_OPERAND_LENGTH), z.number().finite()]))
+  .min(1)
+  .max(FLOW_LIMITS.MAX_IN_LIST_ITEMS);
+
+export const zFlowConditionLeaf = z.strictObject({
+  kind: z.literal('rule'),
+  field: z.string().regex(/^[a-z][a-zA-Z0-9_]*(\.[a-z][a-zA-Z0-9_]*){1,3}$/),
+  op: z.enum(FLOW_CONDITION_OPS),
+  value: z.union([zConditionScalar, zConditionList]).optional(),
+});
+export type FlowConditionLeaf = z.infer<typeof zFlowConditionLeaf>;
+
+export interface FlowConditionGroup {
+  kind?: 'group' | undefined;
+  combinator: 'and' | 'or';
+  rules: ReadonlyArray<FlowConditionLeaf | FlowConditionGroup>;
+}
+
+const zNestedConditionGroup = z.strictObject({
+  kind: z.literal('group'),
+  combinator: z.enum(['and', 'or']),
+  rules: z.array(zFlowConditionLeaf).max(FLOW_LIMITS.MAX_CONDITION_LEAVES),
+});
+
+const UTF8_ENCODER = new TextEncoder();
+
+// Match PostgreSQL jsonb::text spacing (": " and ", ") so contract size checks never lag behind DB CHECK constraints.
+function serializePgJsonbText(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => serializePgJsonbText(item === undefined ? null : item)).join(', ')}]`;
+  }
+  const entries: string[] = [];
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v === undefined) continue;
+    entries.push(`${JSON.stringify(k)}: ${serializePgJsonbText(v)}`);
+  }
+  return `{${entries.join(', ')}}`;
+}
+
+function pgJsonbByteLength(value: unknown): number {
+  return UTF8_ENCODER.encode(serializePgJsonbText(value)).byteLength;
+}
+
+export const zFlowConditions = z
+  .strictObject({
+    kind: z.literal('group').optional(),
+    combinator: z.enum(['and', 'or']),
+    rules: z.array(z.union([zFlowConditionLeaf, zNestedConditionGroup])).max(FLOW_LIMITS.MAX_CONDITION_LEAVES),
+  })
+  .superRefine((group, ctx) => {
+    let leaves = 0;
+    for (const item of group.rules) {
+      if (item.kind === 'rule') {
+        leaves += 1;
+      } else {
+        leaves += item.rules.length;
+      }
+    }
+    if (leaves > FLOW_LIMITS.MAX_CONDITION_LEAVES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `At most ${FLOW_LIMITS.MAX_CONDITION_LEAVES} condition rules are allowed`,
+      });
+    }
+    const bytes = pgJsonbByteLength(group);
+    if (bytes > FLOW_LIMITS.MAX_CONDITIONS_BYTES) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Conditions JSON exceeds ${FLOW_LIMITS.MAX_CONDITIONS_BYTES} bytes`,
+      });
+    }
+  });
+export type FlowConditions = z.infer<typeof zFlowConditions>;
+
+export const zFlowStep = z.strictObject({
+  id: z.string().regex(/^[a-z0-9_-]{1,40}$/),
+  kind: z.enum(FLOW_STEP_KINDS),
+  actionType: z.enum(FLOW_ALLOWED_ACTIONS),
+  config: z.record(z.string(), z.unknown()).default({}),
+  onAiUnavailable: z.enum(FLOW_AI_UNAVAILABLE_MODES).optional(),
+});
+export type FlowStep = z.infer<typeof zFlowStep>;
+
+export const zFlowSteps = z
+  .array(zFlowStep)
+  .min(1)
+  .max(FLOW_LIMITS.MAX_STEPS_PER_FLOW)
+  .superRefine((steps, ctx) => {
+    const ids = new Set<string>();
+    for (let i = 0; i < steps.length; i += 1) {
+      const step = steps[i]!;
+      if (ids.has(step.id)) {
+        ctx.addIssue({ code: 'custom', path: [i, 'id'], message: `Duplicate step id: ${step.id}` });
+      }
+      ids.add(step.id);
+      const isAi = (FLOW_AI_ACTIONS as readonly string[]).includes(step.actionType);
+      if (step.kind === 'ai' && !isAi) {
+        ctx.addIssue({ code: 'custom', path: [i, 'actionType'], message: `AI step must use an ai.* action` });
+      }
+      if (step.kind === 'action' && isAi) {
+        ctx.addIssue({ code: 'custom', path: [i, 'actionType'], message: `Action step cannot use an ai.* action` });
+      }
+    }
+    const bytes = pgJsonbByteLength(steps);
+    if (bytes > FLOW_LIMITS.MAX_STEPS_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `Steps JSON exceeds ${FLOW_LIMITS.MAX_STEPS_BYTES} bytes` });
+    }
+  });
+
+const zTriggerConfig = z
+  .record(z.string(), z.unknown())
+  .default({})
+  .superRefine((cfg, ctx) => {
+    const bytes = pgJsonbByteLength(cfg);
+    if (bytes > FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES) {
+      ctx.addIssue({ code: 'custom', message: `Trigger config exceeds ${FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES} bytes` });
+    }
+  });
+
+const zTemplateKey = z
+  .string()
+  .regex(/^[a-z0-9_]{1,64}$/)
+  .nullable()
+  .optional();
+
+function checkFlowTriggerCompatibility(
+  val: { triggerType: FlowTriggerType; triggerEvent: FlowTriggerEvent },
+  ctx: z.RefinementCtx,
+): void {
+  const isSchedule = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(val.triggerEvent);
+  if (val.triggerType === 'schedule' && !isSchedule) {
+    ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Schedule flow requires a schedule trigger event` });
+  }
+  if (val.triggerType === 'event' && isSchedule) {
+    ctx.addIssue({ code: 'custom', path: ['triggerEvent'], message: `Event flow requires an event trigger` });
+  }
+}
+
+const zFlowCreateBase = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).nullable().optional(),
+  templateKey: zTemplateKey,
+  triggerType: z.enum(FLOW_TRIGGER_TYPES),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS),
+  triggerConfig: zTriggerConfig.optional(),
+  conditions: zFlowConditions.optional(),
+  steps: zFlowSteps,
+  legalEntityId: zId.nullable().optional(),
+});
+
+export const zFlowCreateInput = zFlowCreateBase.superRefine(checkFlowTriggerCompatibility);
+export type FlowCreateInput = z.infer<typeof zFlowCreateInput>;
+
+export const zFlowUpdateInput = z.strictObject({
+  flowId: zId,
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).nullable().optional(),
+  triggerType: z.enum(FLOW_TRIGGER_TYPES).optional(),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  triggerConfig: zTriggerConfig.optional(),
+  conditions: zFlowConditions.optional(),
+  steps: zFlowSteps.optional(),
+  legalEntityId: zId.nullable().optional(),
+});
+export type FlowUpdateInput = z.infer<typeof zFlowUpdateInput>;
+
+export const zFlowIdInput = z.strictObject({
+  flowId: zId,
+});
+
+export const zFlowPauseInput = z.strictObject({
+  flowId: zId,
+  reason: z.string().regex(/^[a-z0-9_]{1,64}$/).optional(),
+});
+
+export const zFlowListInput = z.strictObject({
+  status: z.enum(FLOW_STATUSES).optional(),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
+export const zFlowRunsListInput = z.strictObject({
+  flowId: zId.optional(),
+  status: z.enum(FLOW_RUN_STATUSES).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
+export const zFlowDryRunInput = z.strictObject({
+  flowId: zId.optional(),
+  triggerType: z.enum(FLOW_TRIGGER_TYPES).optional(),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  conditions: zFlowConditions.optional(),
+  legalEntityId: zId.nullable().optional(),
+  limit: z.number().int().min(1).max(FLOW_LIMITS.DRY_RUN_LIMIT).optional(),
+});
+
+export const zFlowDispatchInput = z.strictObject({
+  flowId: zId,
+  triggerEventId: zId,
+  triggerEventType: z.enum(FLOW_TRIGGER_EVENTS),
+  rawPayload: z.record(z.string(), z.unknown()).default({}),
+  triggerActorUserId: zId.nullable().optional(),
+  idempotencyKey: z.string().min(1).max(160).optional(),
+  resumeRunId: zId.optional(),
+});
+export type FlowDispatchInput = z.infer<typeof zFlowDispatchInput>;
+
+export const zFlowView = z.object({
+  id: zId,
+  name: z.string(),
+  description: z.string().nullable(),
+  templateKey: z.string().nullable(),
+  status: z.enum(FLOW_STATUSES),
+  triggerType: z.enum(FLOW_TRIGGER_TYPES),
+  triggerEvent: z.string(),
+  triggerConfig: z.record(z.string(), z.unknown()),
+  conditions: z.record(z.string(), z.unknown()),
+  steps: z.array(zFlowStep),
+  requiredModules: z.array(z.string()),
+  maxRisk: z.enum(FLOW_RISKS),
+  legalEntityId: zId.nullable(),
+  pausedReason: z.string().nullable(),
+  consecutiveFails: z.number().int(),
+  version: z.number().int(),
+  createdBy: zId,
+  updatedBy: zId,
+  enabledBy: zId.nullable(),
+  enabledAt: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type FlowView = z.infer<typeof zFlowView>;
+
+export const zFlowStepRunView = z.object({
+  id: zId,
+  runId: zId,
+  stepIndex: z.number().int(),
+  stepId: z.string(),
+  stepKind: z.enum(FLOW_STEP_KINDS),
+  actionType: z.string(),
+  riskTier: z.enum(FLOW_RISKS),
+  executionMode: z.enum(FLOW_STEP_EXECUTION_MODES),
+  status: z.enum(FLOW_STEP_STATUSES),
+  taintedOutput: z.boolean(),
+  targetCommand: z.string().nullable(),
+  proposalId: zId.nullable(),
+  aiStepId: zId.nullable(),
+  inputSummary: z.record(z.string(), z.unknown()),
+  outputSummary: z.record(z.string(), z.unknown()),
+  errorCode: z.string().nullable(),
+  startedAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type FlowStepRunView = z.infer<typeof zFlowStepRunView>;
+
+export const zFlowRunView = z.object({
+  id: zId,
+  flowId: zId,
+  flowVersion: z.number().int(),
+  triggerEventId: zId,
+  triggerEventType: z.string(),
+  idempotencyKey: z.string(),
+  causationRootEventId: zId,
+  causationParentRunId: zId.nullable(),
+  recursionDepth: z.number().int(),
+  actingUserId: zId,
+  nextStepIndex: z.number().int(),
+  status: z.enum(FLOW_RUN_STATUSES),
+  reasonCode: z.string().nullable(),
+  aiTokensIn: z.number().int(),
+  aiTokensOut: z.number().int(),
+  startedAt: z.string(),
+  updatedAt: z.string(),
+  finishedAt: z.string().nullable(),
+  steps: z.array(zFlowStepRunView).optional(),
+});
+export type FlowRunView = z.infer<typeof zFlowRunView>;
+
+export const zFlowDryRunResult = z.object({
+  triggerEvent: z.string(),
+  checked: z.number().int(),
+  matched: z.number().int(),
+  samples: z.array(
+    z.object({
+      recordId: zId,
+      matched: z.boolean(),
+      summary: z.record(z.string(), z.unknown()),
+    }),
+  ),
+});
+export type FlowDryRunResult = z.infer<typeof zFlowDryRunResult>;
+
+const zIdempotencyKey = z.string().min(1).max(128).optional();
+
+const zFlowCreateRpcInput = zFlowCreateBase
+  .extend({ idempotencyKey: zIdempotencyKey })
+  .superRefine(checkFlowTriggerCompatibility);
+
+export const automationFlowsContract = {
+  list: oc.input(zFlowListInput).output(z.array(zFlowView)),
+  get: oc.input(zFlowIdInput).output(zFlowView),
+  create: oc.input(zFlowCreateRpcInput).output(zFlowView),
+  update: oc.input(zFlowUpdateInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
+  enable: oc.input(zFlowIdInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
+  pause: oc.input(zFlowPauseInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
+  archive: oc.input(zFlowIdInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
+  runsList: oc.input(zFlowRunsListInput).output(z.array(zFlowRunView)),
+  dryRun: oc.input(zFlowDryRunInput).output(zFlowDryRunResult),
+};

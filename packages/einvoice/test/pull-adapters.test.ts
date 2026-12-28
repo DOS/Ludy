@@ -266,6 +266,49 @@ describe('VN e-invoice read-only pull adapters (Wave 32-1, #13399)', () => {
     expect(oversized.truncated).toBe(true);
   });
 
+  it('handles Viettel numeric-string totalRows and breaks early on empty items array', async () => {
+    let calls = 0;
+    const viettel = createViettelSInvoicePullProvider({
+      transport: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return jsonResponse({
+            invoices: [
+              {
+                invoiceId: 'vt-1',
+                supplierTaxCode: '9900000010',
+                templateCode: '1',
+                invoiceSeri: 'C26TAA',
+                invoiceNo: '1',
+                issueDate: '2026-12-10',
+                totalBeforeTax: '1000',
+                taxAmount: '100',
+                total: '1100',
+                invoiceStatus: '1',
+              },
+            ],
+            totalRows: '5',
+          });
+        }
+        return jsonResponse({
+          invoices: [],
+          totalRows: '5',
+          hasMore: true,
+        });
+      },
+    });
+    const res = await viettel.listInvoices(credFor('viettel_sinvoice'), {
+      fromDate: '2026-12-01',
+      toDate: '2026-12-31',
+      pageSize: 1,
+      maxPages: 10,
+    });
+    expect(calls).toBe(2);
+    expect(res.pagesFetched).toBe(2);
+    expect(res.items).toHaveLength(1);
+    expect(res.truncated).toBe(true);
+  });
+
   it('rejects HTML/truncated XML, preserves raw BOM and trailing newline bytes, and rejects baseUrl with query/path', async () => {
     expect(() =>
       createViettelSInvoicePullProvider({

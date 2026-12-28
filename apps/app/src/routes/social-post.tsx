@@ -4708,7 +4708,7 @@ function PostScreen({ slug, postId }: { slug: string; postId: string }) {
       <PageHeader
         title={t('postTitle')}
         titleId="social-post-title"
-        subtitle={`${t(`postStatus.${status.key}`, { when: status.at ? f.dateTime(status.at) : '' })} ${t('postSubtitle', { updated: f.dateTime(p.updatedAt) })}`}
+        inlineSubtitle={`${t(`postStatus.${status.key}`, { when: status.at ? f.dateTime(status.at) : '' })} ${t('postSubtitle', { updated: f.dateTime(p.updatedAt) })}`}
         actions={
           <>
             {/* The list the person came from, with its tab and filters (#3656). */}

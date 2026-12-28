@@ -19,6 +19,7 @@
 // Nothing the customer wrote reaches an audit row, an event or a log: those carry ids, counts and lengths (ADR-0037).
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
   BIO_INQUIRY_PROVIDER,
   WEB_INQUIRY_PROVIDER,
@@ -10933,6 +10934,94 @@ export const conversationDraftDiscard: CommandDef<any, any> = defineCommand({
 });
 
 
+export const flowConversationAssign = defineCommand({
+  name: 'kernel.flow.assign_conversation',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    conversationId: zId,
+    assigneeUserId: zId.nullable(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ conversationId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
+    const conversation = await lockConversation(ctx, input.conversationId);
+    if (!(await mayAssign(ctx, conversation, input.actingUserId))) {
+      throw new DomainError('FORBIDDEN', 403, 'Người kích hoạt quy trình không có quyền thao tác trên hội thoại này');
+    }
+    if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
+      throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({
+        assignee_user_id: input.assigneeUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .execute();
+    ctx.audit({
+      conversation_id: conversation.id,
+      assigned: input.assigneeUserId !== null,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    return { conversationId: conversation.id };
+  },
+});
+
+export const flowConversationAddNote = defineCommand({
+  name: 'kernel.flow.add_conversation_note',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    conversationId: zId,
+    body: z.string().trim().min(1).max(2000),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ noteId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
+    const conversation = await lockConversation(ctx, input.conversationId);
+    if (!(await mayAssign(ctx, conversation, input.actingUserId))) {
+      throw new DomainError('FORBIDDEN', 403, 'Người kích hoạt quy trình không có quyền thao tác trên hội thoại này');
+    }
+    const note = await ctx.trx
+      .insertInto('ludy_kernel.conversation_note')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        author_user_id: input.actingUserId,
+        body: input.body,
+        tainted: input.tainted,
+        mentioned_user_ids: [],
+        created_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      conversation_id: conversation.id,
+      note_id: note.id,
+      length: input.body.length,
+      tainted: input.tainted,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    return { noteId: note.id };
+  },
+});
+
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
 export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
@@ -10956,11 +11045,13 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationHideRecord,
     conversationHideStale,
     conversationAssign,
+    flowConversationAssign,
     conversationResolve,
     conversationReopen,
     conversationBulkResolve,
     conversationBulkAssign,
     conversationNoteAdd,
+    flowConversationAddNote,
     conversationLinkContact,
     conversationFollowUp,
     conversationTaskTitleAudit,

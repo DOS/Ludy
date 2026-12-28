@@ -216,15 +216,15 @@
   }
 }
 
-/* Keep the Meetings page header actions on a single row at laptop/desktop widths (>= 1024px). */
+/* Keep the Meetings page header title + (i) unobscured while keeping actions on a single row at desktop widths (>= 1024px). */
 @media (width >= 64rem) {
   .meetings-page-header > div > div.flex {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
   }
 
   .meetings-page-header > div > div.flex > div:first-child {
-    flex: 1 1 0%;
-    min-width: 0;
+    flex: 1 1 auto;
+    min-width: max-content;
   }
 
   .meetings-page-header > div > div.flex > div:not(:first-child) {

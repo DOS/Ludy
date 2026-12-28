@@ -420,6 +420,12 @@ export const quoteAccept = defineCommand({
     await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId, newOrderId: orderId });
     // Internal zero-egress trigger for optional automatic Zalo ZNS order confirmation (#8178); feeds crm-order-zns-auto (egress: 'none').
     await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
+    await ctx.emit('crm.quote.accepted', {
+      quoteId: quote.id,
+      dealId: quote.deal_id,
+      partyId: quote.party_id,
+      salesOrderId: orderId,
+    });
     return { quoteId: quote.id, status: 'accepted', orderId, orderNumber: number };
   },
 });
@@ -741,6 +747,12 @@ async function ensurePublicAcceptedSalesOrder(
   }
   await recomputePartyLoyaltyInTrx(ctx, quote.party_id, { userId: ownerUserId, newOrderId: orderId });
   await ctx.emit(ORDER_ZNS_AUTO_TRIGGER_EVENT, { orderId, noticeType: 'order_confirmed' });
+  await ctx.emit('crm.quote.accepted', {
+    quoteId: quote.id,
+    dealId: quote.deal_id,
+    partyId: quote.party_id,
+    salesOrderId: orderId,
+  });
 
   return { orderId, orderNumber, createdOrder: true, selectedLineCount: selectedItems.length };
 }

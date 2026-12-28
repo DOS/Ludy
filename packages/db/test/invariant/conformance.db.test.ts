@@ -93,9 +93,7 @@ const EVENT_TRIGGER_EXCEPTIONS: Record<string, { shape: string; reason: string }
 // Exceptions whose object an open PR adds, fixes, or renames. CI runs main's copy of this file on that PR, so both
 // the old and new keys stay listed until that PR merges and this set is emptied again. One key per line, sorted, with
 // a trailing comma.
-const PENDING_EXCEPTIONS = new Set<string>([
-  'ludy_kernel.automation_flow_emitted_event',
-]);
+const PENDING_EXCEPTIONS = new Set<string>([]);
 
 type Rule = 'pk' | 'fk-shape' | 'fk-index' | 'timestamp' | 'money' | 'cross-module' | 'trigger' | 'event-trigger';
 interface Violation {
