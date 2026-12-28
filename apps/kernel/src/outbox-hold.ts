@@ -85,6 +85,8 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'sign.docx_merge.': 'sign',
   'sign.drive_import.': 'sign',
   'sign.vault.': 'sign',
+  // Ludy Chat (Messenger) human mention notifications (#13387): park while Messenger is off.
+  'messenger.message.': 'messenger',
 };
 
 /** The app whose events wait while it is off, for this event type, or null when the event is never parked. */

@@ -281,6 +281,7 @@ describe('resolveShellWidthMode (Navigation & Shell v2 Slice 1, #13300)', () => 
       '/acme/reports',
       '/acme/sign/envelopes',
       '/acme/analytics',
+      '/acme/apps',
       '/acme/agents',
       '/acme/ai-usage',
       '/acme/ai-connections',

@@ -84,10 +84,23 @@ describe('notificationKinds', () => {
       'hr.payslip_published',
       'hr.certificate_renewal_due',
     ]);
+    // Unified @mention backend for Ludy Messenger (#13387): content-free teammate @mention notice.
+    expect(notificationKinds(['messenger']).slice(-1)).toEqual(['messenger.mention']);
+    expect(isKnownKind('messenger.mention')).toBe(true);
+    expect(notificationApp('messenger.mention')).toBe('teamwork');
+    expect(kindKey('messenger.mention')).toBe('messenger_mention');
+    expect(vi.notifications.kinds.messenger_mention).toBeTruthy();
+    expect(en.notifications.kinds.messenger_mention).toBeTruthy();
+    expect(vi.notifications.detail.titles.messenger_mention).toBeTruthy();
+    expect(en.notifications.detail.titles.messenger_mention).toBeTruthy();
+    expect(vi.notifications.detail.actions.messenger).toBeTruthy();
+    expect(en.notifications.detail.actions.messenger).toBeTruthy();
+    expect(vi.notifications.text.messenger_mention).toBeTruthy();
+    expect(en.notifications.text.messenger_mention).toBeTruthy();
   });
 
   it('has a label for every kind in both languages', () => {
-    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr'])) {
+    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr', 'messenger'])) {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
     }
@@ -248,6 +261,16 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: id, detail: { channelId, parentMessageId: threadId } })).toEqual({
+      to: 'messenger',
+      channelId,
+      threadId,
+    });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: id, detail: { channelId } })).toEqual({
+      to: 'messenger',
+      channelId,
+    });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: null, detail: {} })).toEqual({ to: 'messenger' });
     expect(notificationTarget({ kind: 'sign.approval_approved', subjectId: id, detail: { round: '2' } })).toEqual({ to: 'signEnvelope', id });
     expect(notificationTarget({ kind: 'sign.approval_changes_requested', subjectId: null, detail: { round: '1' } })).toEqual({ to: 'signEnvelopes' });
     expect(notificationTarget({ kind: 'sign.scheduled_send_failed', subjectId: 'env-1', detail: { code: 'SIGN_SCHEDULE_MISSED' } })).toEqual({

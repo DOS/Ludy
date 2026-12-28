@@ -187,34 +187,35 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Navigation & Shell v2 Slice 3 (#13302): Workplace categorized launcher & personal AppRail pin/unpin.
-  const workplaceTrigger = appRail.getByTestId('rail-workplace-trigger');
-  await expect(workplaceTrigger).toBeVisible();
-  await workplaceTrigger.click();
-  const workplacePopover = page.getByTestId('workplace-launcher-popover');
-  await expect(workplacePopover).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-category-collaboration')).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-category-growth')).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-category-operations')).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-category-intelligence')).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-manage-apps-link')).toBeVisible();
+  // Unified Apps & AI Hub (#13388): single rail-app-link-ai opens full-page /$slug/apps with search, pin/unpin, and org controls.
+  const appsHubTrigger = appRail.getByTestId('rail-app-link-ai');
+  await expect(appsHubTrigger).toBeVisible();
+  await expect(appRail.getByTestId('rail-workplace-trigger')).toHaveCount(0);
+  await appsHubTrigger.click();
+  await expect(page).toHaveURL(/\/apps$/);
+  await expect(appsHubTrigger).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByTestId('apps-hub-category-collaboration')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-category-growth')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-category-operations')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-category-intelligence')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-pinned-strip')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-setup-finance')).toBeVisible();
 
-  // Instant Vietnamese diacritic-insensitive search inside Workplace launcher.
-  const workplaceSearch = workplacePopover.getByTestId('workplace-search-input');
-  await workplaceSearch.fill('tai chinh');
-  await expect(workplacePopover.getByTestId('workplace-app-card-finance')).toBeVisible();
-  await expect(workplacePopover.getByTestId('workplace-app-card-crm')).toHaveCount(0);
+  // Instant Vietnamese diacritic-insensitive search inside full-page Apps Hub.
+  const hubSearch = page.getByTestId('apps-hub-search');
+  await hubSearch.fill('tai chinh');
+  await expect(page.getByTestId('apps-hub-card-finance')).toBeVisible();
+  await expect(page.getByTestId('apps-hub-card-crm')).toHaveCount(0);
 
   // Unpin Finance from AppRail, persist across reload with stable rail geometry, and show transient active slot on visit.
-  const financePinToggle = workplacePopover.getByTestId('workplace-pin-toggle-finance');
+  const financePinToggle = page.getByTestId('apps-hub-pin-finance');
   await expect(financePinToggle).toHaveAttribute('aria-pressed', 'true');
   await financePinToggle.click();
   await expect(financePinToggle).toHaveAttribute('aria-pressed', 'false');
   await expect(appRail.getByTestId('rail-app-link-finance')).toHaveCount(0);
 
-  // Launch unpinned Finance directly from Workplace -> closes popover and renders transient active slot above Workplace.
-  await workplacePopover.getByTestId('workplace-app-launch-finance').click();
-  await expect(workplacePopover).toBeHidden();
+  // Launch unpinned Finance directly from Apps Hub -> renders transient active slot on AppRail.
+  await page.getByTestId('apps-hub-open-finance').click();
   await expect(page).toHaveURL(/\/accounting$/);
   await expect(appRail.getByTestId('rail-app-transient-finance')).toBeVisible();
 
@@ -228,19 +229,14 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect(page).toHaveURL(/\/vy$/);
   await expect(appRail.getByTestId('rail-app-transient-finance')).toHaveCount(0);
 
-  // Reset default from Workplace restores Finance to AppRail.
-  await workplaceTrigger.click();
-  await expect(workplacePopover).toBeVisible();
-  await workplacePopover.getByTestId('workplace-reset-default').click();
+  // Reset default from Apps Hub restores Finance to AppRail.
+  await appsHubTrigger.click();
+  await expect(page).toHaveURL(/\/apps$/);
+  await page.getByTestId('apps-hub-reset-rail').click();
   await expect(appRail.getByTestId('rail-app-link-finance')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(workplacePopover).toBeHidden();
-  await expect(workplaceTrigger).toBeFocused();
 
   // Re-unpin one app right before logout so we verify clearShellChromeCache wipes ludy-app-rail-hidden:* on sign-out.
-  await workplaceTrigger.click();
-  await workplacePopover.getByTestId('workplace-pin-toggle-finance').click();
-  await page.keyboard.press('Escape');
+  await page.getByTestId('apps-hub-pin-finance').click();
 
   // Back to the home screen: some linked screens have their own layout without this sidebar.
   await page.goto('/');
@@ -340,19 +336,19 @@ test.describe('at phone width', () => {
     await page.mouse.click(350, 400);
     await expect(drawer).toBeHidden();
 
-    // Mobile Workplace Sheet (#13302): opens from NavDrawer rail-workplace-trigger with >= 44px targets and zero horizontal overflow.
+    // Mobile Apps & AI Hub (#13388): navigates directly from NavDrawer rail-app-link-ai to /$slug/apps with >= 44px targets and zero horizontal overflow.
     await open.click();
     await expect(drawer).toBeVisible();
-    const mobileWorkplaceTrigger = drawer.getByTestId('rail-workplace-trigger');
-    await expect(mobileWorkplaceTrigger).toBeVisible();
-    expect((await mobileWorkplaceTrigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
-    await mobileWorkplaceTrigger.click();
-    const workplaceSheet = page.getByTestId('workplace-launcher-sheet');
-    await expect(workplaceSheet).toBeVisible();
+    const mobileAppsHubTrigger = drawer.getByTestId('rail-app-link-ai');
+    await expect(mobileAppsHubTrigger).toBeVisible();
+    expect((await mobileAppsHubTrigger.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+    await mobileAppsHubTrigger.click();
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(/\/apps$/);
     for (const control of [
-      workplaceSheet.getByTestId('workplace-sheet-close'),
-      workplaceSheet.getByTestId('workplace-search-input'),
-      workplaceSheet.getByTestId('workplace-pin-toggle-finance'),
+      page.getByTestId('apps-hub-search'),
+      page.getByTestId('apps-hub-open-finance'),
+      page.getByTestId('apps-hub-pin-finance'),
     ]) {
       expect((await control.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
@@ -360,9 +356,7 @@ test.describe('at phone width', () => {
       () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
     );
     expect(mobileOverflow).toBe(true);
-    await workplaceSheet.getByTestId('workplace-app-launch-finance').click();
-    await expect(workplaceSheet).toBeHidden();
-    await expect(drawer).toBeHidden();
+    await page.getByTestId('apps-hub-open-finance').click();
     await expect(page).toHaveURL(/\/accounting$/);
   });
 });

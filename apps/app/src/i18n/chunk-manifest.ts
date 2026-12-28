@@ -357,6 +357,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'legalEntities',
       'approvalPreset',
       'members',
+      'appsHubPage',
       'aiUsagePage',
       'aiConnectionsPage',
       'integrations',

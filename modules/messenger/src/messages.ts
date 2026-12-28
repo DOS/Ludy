@@ -4,8 +4,13 @@
 import { sql } from 'kysely';
 import type { MemberRole, ProposalStatus } from '@ludy/db';
 import {
+  COWORKER_BY_MODULE,
+  COWORKER_ROSTER,
+  MESSENGER_COWORKER_KEYS,
+  MESSENGER_MAX_MENTIONS,
   tableWrite,
   zMessengerAppCard,
+  zMessengerMentionCandidatesInput,
   zMessengerMessageDeleteInput,
   zMessengerMessageEditInput,
   zMessengerMessageGetInput,
@@ -18,6 +23,13 @@ import {
   zMessengerVyReplyStatusInput,
   type MessengerAppCard,
   type MessengerApprovalCardView,
+  type MessengerChannelMemberRole,
+  type MessengerCoworkerDispatchView,
+  type MessengerCoworkerKey,
+  type MessengerCoworkerReadiness,
+  type MessengerMentionCandidateCoworker,
+  type MessengerMentionCandidateHuman,
+  type MessengerMentionCandidatesResult,
   type MessengerMessageListResult,
   type MessengerMessageSenderKind,
   type MessengerMessageSendResult,
@@ -28,7 +40,12 @@ import {
   type MessengerReactionToggleResult,
   type MessengerReadCursorView,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  MESSENGER_COWORKER_ROLE_TITLES,
+  detectCoworkerMentions,
+  type CoworkerCustomNames,
+} from './coworker-mention.ts';
 import { messengerManifest } from './manifest.ts';
 import { detectVyMention } from './vy-mention.ts';
 import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
@@ -36,6 +53,152 @@ import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PARTICIPANTS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MAX_REACTIONS_PER_USER_PER_MESSAGE = 20;
+const MENTION_CANDIDATE_DB_LIMIT = 200;
+const COWORKER_AGENT_SCAN_LIMIT = 200;
+const COWORKER_APP_NAME_PREFIX = 'coworker:';
+
+const COWORKER_MODULES = Object.keys(COWORKER_BY_MODULE);
+const COWORKER_SWITCHABLE_MODULES: Readonly<Record<MessengerCoworkerKey, readonly string[]>> = {
+  gm: [],
+  finance: ['finance', 'hr'],
+  marketing: ['social', 'ads', 'email'],
+  sales: ['crm'],
+};
+const COWORKER_KILL_SWITCH_MODULES: Readonly<Record<MessengerCoworkerKey, readonly string[]>> = {
+  gm: ['kernel', 'messenger'],
+  finance: ['kernel', 'messenger', 'finance', 'hr'],
+  marketing: ['kernel', 'messenger', 'social', 'ads', 'email'],
+  sales: ['kernel', 'messenger', 'crm'],
+};
+
+interface ResolvedCoworkerState {
+  coworkerKey: MessengerCoworkerKey;
+  displayName: string;
+  defaultName: string;
+  roleTitle: string;
+  readiness: MessengerCoworkerReadiness;
+  agentIds: string[];
+}
+
+function encodeCoworkerAppName(key: MessengerCoworkerKey): string | null {
+  return key === 'gm' ? null : `${COWORKER_APP_NAME_PREFIX}${key}`;
+}
+
+function decodeCoworkerKey(senderKind: MessengerMessageSenderKind, appName: string | null): MessengerCoworkerKey | null {
+  if (senderKind !== 'vy') return null;
+  if (!appName) return 'gm';
+  if (appName.startsWith(COWORKER_APP_NAME_PREFIX)) {
+    const raw = appName.slice(COWORKER_APP_NAME_PREFIX.length);
+    if ((MESSENGER_COWORKER_KEYS as readonly string[]).includes(raw)) {
+      return raw as MessengerCoworkerKey;
+    }
+  }
+  return 'gm';
+}
+
+function normalizeSearchToken(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .trim()
+    .toLowerCase();
+}
+
+async function loadMessengerCoworkers(
+  ctx: Pick<QueryContext | CommandContext, 'orgId' | 'trx' | 'installed' | 'appEnabled'>,
+): Promise<Record<MessengerCoworkerKey, ResolvedCoworkerState>> {
+  const [agentRowsResult, entitlementRows, tenantRow] = await Promise.all([
+    sql<{ id: string; module: string; name: string }>`
+      SELECT a.id, t.module, a.display_name AS name
+      FROM ludy_kernel.agent a
+      JOIN ludy_kernel.agent_template t ON t.key = a.template_key
+      WHERE a.org_id = ${ctx.orgId}::uuid
+        AND a.kind = 'org_chart'
+        AND a.status <> 'retired'
+        AND t.module IN (${sql.join(COWORKER_MODULES)})
+      ORDER BY a.created_at, a.id
+      LIMIT ${COWORKER_AGENT_SCAN_LIMIT}`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_kernel.org_coworker_entitlement')
+      .select(['coworker_key', 'status', 'billing_entitled'])
+      .where('org_id', '=', ctx.orgId)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['apps_off'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst(),
+  ]);
+
+  const appsOff = new Set<string>(tenantRow?.apps_off ?? []);
+  const customNames: Partial<Record<MessengerCoworkerKey, string>> = {};
+  const agentIdsByKey: Record<MessengerCoworkerKey, string[]> = {
+    gm: [],
+    finance: [],
+    sales: [],
+    marketing: [],
+  };
+  for (const row of agentRowsResult.rows) {
+    const key = COWORKER_BY_MODULE[row.module];
+    if (key === undefined || key === 'system' || key === 'analytics') continue;
+    agentIdsByKey[key].push(row.id);
+    if (!customNames[key] && row.name.trim().length > 0) {
+      customNames[key] = row.name.trim();
+    }
+  }
+
+  const entByKey = new Map<string, { status: string; billing_entitled: boolean }>();
+  for (const row of entitlementRows) {
+    entByKey.set(row.coworker_key, { status: row.status, billing_entitled: row.billing_entitled });
+  }
+
+  const out = {} as Record<MessengerCoworkerKey, ResolvedCoworkerState>;
+  for (const key of MESSENGER_COWORKER_KEYS) {
+    const defaultName = COWORKER_ROSTER[key];
+    const displayName = customNames[key] ?? defaultName;
+    const ent = entByKey.get(key);
+    let readiness: MessengerCoworkerReadiness;
+
+    if (key === 'gm') {
+      readiness = ent && ent.status !== 'active' ? 'disabled' : 'active';
+    } else if (!ent) {
+      readiness = 'unhired';
+    } else if (ent.status !== 'active') {
+      readiness = 'disabled';
+    } else if (!ent.billing_entitled) {
+      readiness = 'unhired';
+    } else {
+      const switchable = COWORKER_SWITCHABLE_MODULES[key];
+      let hasEnabledModule = switchable.length === 0;
+      for (const mod of switchable) {
+        const enabled = ctx.appEnabled
+          ? await ctx.appEnabled(mod)
+          : ctx.installed(mod) && !appsOff.has(mod);
+        if (enabled) {
+          hasEnabledModule = true;
+          break;
+        }
+      }
+      readiness = hasEnabledModule ? 'active' : 'disabled';
+    }
+
+    out[key] = {
+      coworkerKey: key,
+      displayName,
+      defaultName,
+      roleTitle: MESSENGER_COWORKER_ROLE_TITLES[key],
+      readiness,
+      agentIds: agentIdsByKey[key],
+    };
+  }
+  return out;
+}
+
+function coworkerReplyIdempotencyKey(coworkerKey: MessengerCoworkerKey, triggerMessageId: string): string {
+  return coworkerKey === 'gm' ? `vy-reply:${triggerMessageId}` : `coworker-reply:${coworkerKey}:${triggerMessageId}`;
+}
 
 interface MessageRow {
   id: string;
@@ -95,13 +258,15 @@ function toMessageView(
   reactions: MessengerReactionSummary[],
   approvalCard: MessengerApprovalCardView | null,
 ): MessengerMessageView {
+  const coworkerKey = decodeCoworkerKey(row.sender_kind, row.app_name);
   return {
     id: row.id,
     channelId: row.channel_id,
     parentMessageId: row.parent_message_id,
     senderKind: row.sender_kind,
     authorUserId: row.author_user_id,
-    appName: row.app_name ?? null,
+    coworkerKey,
+    appName: row.sender_kind === 'vy' ? null : (row.app_name ?? null),
     appCard: row.deleted_at ? null : parseAppCard(row.app_card),
     body: row.body,
     mentions: parseMentions(row.mentions),
@@ -318,6 +483,10 @@ export interface MessengerVyReplyStatusView {
   allowed: boolean;
   existingReplyId: string | null;
   killSwitched?: boolean;
+  coworkerKey?: MessengerCoworkerKey;
+  displayName?: string;
+  readiness?: MessengerCoworkerReadiness;
+  customNames?: CoworkerCustomNames;
 }
 
 export const messengerMessageVyReplyStatus = defineQuery({
@@ -328,32 +497,158 @@ export const messengerMessageVyReplyStatus = defineQuery({
     if (ctx.actor.type !== 'user') {
       return { allowed: false, existingReplyId: null };
     }
+    const coworkerKey: MessengerCoworkerKey = input.coworkerKey ?? 'gm';
+    const coworkers = await loadMessengerCoworkers(ctx);
+    const info = coworkers[coworkerKey];
+    const customNames: CoworkerCustomNames = {};
+    for (const key of MESSENGER_COWORKER_KEYS) {
+      customNames[key] = coworkers[key].displayName;
+    }
+
     const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
     const allowed = vyCheck.rows[0]?.allowed === true;
     if (!allowed) {
-      return { allowed: false, existingReplyId: null };
+      return {
+        allowed: false,
+        existingReplyId: null,
+        coworkerKey,
+        displayName: info.displayName,
+        readiness: info.readiness,
+        customNames,
+      };
     }
+
+    const idempotencyKey = coworkerReplyIdempotencyKey(coworkerKey, input.triggerMessageId);
     const existing = await ctx.trx
       .selectFrom('ludy_messenger.message')
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('channel_id', '=', input.channelId)
       .where('sender_kind', '=', 'vy')
-      .where('client_idempotency_key', '=', `vy-reply:${input.triggerMessageId}`)
+      .where('client_idempotency_key', '=', idempotencyKey)
       .executeTakeFirst();
-    const moduleKill = await sql<{ stopped: boolean }>`
-      SELECT EXISTS (
+
+    const moduleTargets = COWORKER_KILL_SWITCH_MODULES[coworkerKey];
+    const agentTargets = [...new Set([coworkerKey, ...info.agentIds])];
+    const killCheck = await sql<{ stopped: boolean }>`
+      SELECT ludy_kernel.global_kill_switch_on('ai') OR EXISTS (
         SELECT 1 FROM ludy_kernel.kill_switch k
         WHERE k.org_id = ${ctx.orgId}::uuid
           AND k.released_at IS NULL
-          AND k.scope = 'module'
-          AND k.target = 'messenger'
+          AND (
+            k.scope = 'org'
+            OR (k.scope = 'module' AND k.target = ANY(${moduleTargets}::text[]))
+            OR (k.scope = 'agent' AND k.target = ANY(${agentTargets}::text[]))
+          )
       ) AS stopped`.execute(ctx.trx);
+
     return {
       allowed: true,
       existingReplyId: existing?.id ?? null,
-      killSwitched: moduleKill.rows[0]?.stopped === true,
+      killSwitched: killCheck.rows[0]?.stopped === true,
+      coworkerKey,
+      displayName: info.displayName,
+      readiness: info.readiness,
+      customNames,
     };
+  },
+});
+
+export const messengerMentionCandidates = defineQuery({
+  name: 'messenger.mention.candidates',
+  input: zMessengerMentionCandidatesInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<MessengerMentionCandidatesResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Messenger mention candidates require a signed-in user');
+    }
+
+    const channel = await ctx.trx
+      .selectFrom('ludy_messenger.channel')
+      .select(['id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.channelId)
+      .executeTakeFirst();
+    if (!channel) {
+      throw new DomainError('NOT_FOUND', 404, 'Channel not found');
+    }
+
+    const [memberRows, coworkerMap] = await Promise.all([
+      channel.kind === 'public'
+        ? sql<{ user_id: string; channel_role: string | null }>`
+            SELECT tm.user_id, cm.role AS channel_role
+            FROM ludy_kernel.tenant_member tm
+            LEFT JOIN ludy_messenger.channel_member cm
+              ON cm.org_id = tm.org_id
+             AND cm.channel_id = ${channel.id}::uuid
+             AND cm.user_id = tm.user_id
+            WHERE tm.org_id = ${ctx.orgId}::uuid
+            ORDER BY (cm.role IS NOT NULL) DESC, tm.user_id ASC
+            LIMIT ${MENTION_CANDIDATE_DB_LIMIT}`.execute(ctx.trx)
+        : sql<{ user_id: string; channel_role: string | null }>`
+            SELECT cm.user_id, cm.role AS channel_role
+            FROM ludy_messenger.channel_member cm
+            JOIN ludy_kernel.tenant_member tm
+              ON tm.org_id = cm.org_id
+             AND tm.user_id = cm.user_id
+            WHERE cm.org_id = ${ctx.orgId}::uuid
+              AND cm.channel_id = ${channel.id}::uuid
+            ORDER BY cm.joined_at ASC, cm.user_id ASC
+            LIMIT ${MENTION_CANDIDATE_DB_LIMIT}`.execute(ctx.trx),
+      loadMessengerCoworkers(ctx),
+    ]);
+
+    const userIds = memberRows.rows.map((r) => r.user_id);
+    const profileMap = new Map<string, string | null>();
+    if (userIds.length > 0) {
+      const { rows: profiles } = await sql<{ user_id: string; display_name: string | null }>`
+        SELECT user_id, display_name
+        FROM ludy_kernel.member_profiles(${userIds}::uuid[])`.execute(ctx.trx);
+      for (const profile of profiles) {
+        profileMap.set(profile.user_id, profile.display_name);
+      }
+    }
+
+    const qNorm = input.q ? normalizeSearchToken(input.q) : '';
+
+    const humans: MessengerMentionCandidateHuman[] = [];
+    for (const row of memberRows.rows) {
+      const displayName = profileMap.get(row.user_id) ?? null;
+      if (qNorm.length > 0) {
+        const hay = displayName ? normalizeSearchToken(displayName) : '';
+        if (!hay.includes(qNorm)) continue;
+      }
+      const role: MessengerChannelMemberRole | null =
+        row.channel_role === 'owner' || row.channel_role === 'member' ? row.channel_role : null;
+      humans.push({
+        userId: row.user_id,
+        displayName,
+        role,
+      });
+      if (humans.length >= input.limit) break;
+    }
+
+    const coworkers: MessengerMentionCandidateCoworker[] = [];
+    for (const key of MESSENGER_COWORKER_KEYS) {
+      const state = coworkerMap[key];
+      if (qNorm.length > 0) {
+        const matches =
+          normalizeSearchToken(state.displayName).includes(qNorm) ||
+          normalizeSearchToken(state.defaultName).includes(qNorm) ||
+          normalizeSearchToken(state.roleTitle).includes(qNorm) ||
+          key.includes(qNorm);
+        if (!matches) continue;
+      }
+      coworkers.push({
+        coworkerKey: state.coworkerKey,
+        displayName: state.displayName,
+        defaultName: state.defaultName,
+        roleTitle: state.roleTitle,
+        readiness: state.readiness,
+      });
+    }
+
+    return { humans, coworkers };
   },
 });
 
@@ -488,8 +783,69 @@ export const messengerMessageSend = defineCommand({
         .execute();
     }
 
-    const mentionsVy = detectVyMention(input.body);
-    const mentions = [...new Set(input.mentions ?? [])];
+    const mentions = [...new Set((input.mentions ?? []).map((id) => id.toLowerCase()))];
+    if (mentions.length > MESSENGER_MAX_MENTIONS) {
+      throw new DomainError('VALIDATION', 422, `At most ${MESSENGER_MAX_MENTIONS} human mentions are allowed per message`);
+    }
+
+    const mentionedHumanNames = new Set<string>();
+    if (mentions.length > 0) {
+      const activeOrgMembers = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', 'in', mentions)
+        .execute();
+      if (activeOrgMembers.length !== mentions.length) {
+        throw new DomainError(
+          'VALIDATION',
+          422,
+          'One or more mentioned users are not active members of this organization',
+        );
+      }
+      if (channel.kind === 'private' || channel.kind === 'dm') {
+        const channelMembers = await ctx.trx
+          .selectFrom('ludy_messenger.channel_member')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('channel_id', '=', channel.id)
+          .where('user_id', 'in', mentions)
+          .execute();
+        if (channelMembers.length !== mentions.length) {
+          throw new DomainError(
+            'VALIDATION',
+            422,
+            'One or more mentioned users are not members of this channel',
+          );
+        }
+      }
+      // Resolve explicitly mentioned human teammate names so a human named e.g. "Ly" or "Minh Anh"
+      // never accidentally triggers the AI coworker of the same name.
+      const { rows: mentionedProfiles } = await sql<{ display_name: string | null }>`
+        SELECT display_name
+        FROM ludy_kernel.member_profiles(${mentions}::uuid[])`.execute(ctx.trx);
+      for (const profile of mentionedProfiles) {
+        if (typeof profile.display_name === 'string') {
+          const normalized = profile.display_name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+          if (normalized.length > 0) mentionedHumanNames.add(normalized);
+        }
+      }
+    }
+
+    const coworkerMap = await loadMessengerCoworkers(ctx);
+    const customNames: CoworkerCustomNames = {
+      gm: coworkerMap.gm.displayName,
+      finance: coworkerMap.finance.displayName,
+      marketing: coworkerMap.marketing.displayName,
+      sales: coworkerMap.sales.displayName,
+    };
+    const mentionedCoworkers = detectCoworkerMentions(
+      input.body,
+      customNames,
+      MESSENGER_COWORKER_KEYS,
+      mentionedHumanNames.size > 0 ? mentionedHumanNames : undefined,
+    );
+    const mentionsVy = mentionedCoworkers.includes('gm');
 
     const inserted = (await ctx.trx
       .insertInto('ludy_messenger.message')
@@ -524,15 +880,34 @@ export const messengerMessageSend = defineCommand({
     }
     const row = inserted;
 
+    const selfUserIdLower = userId.toLowerCase();
+    const notifyTargets = mentions.filter((mentionedUserId) => mentionedUserId !== selfUserIdLower);
+    if (notifyTargets.length > 0) {
+      await ctx.emit('messenger.message.mentioned', {
+        channelId: channel.id,
+        messageId: row.id,
+        parentMessageId: row.parent_message_id,
+        mentionedUserIds: notifyTargets,
+      });
+    }
+
     let vyStatus: 'none' | 'queued' | 'not_allowed' = 'none';
     let vyNote: string | null = null;
-    if (mentionsVy) {
+    let coworkerDispatches: MessengerCoworkerDispatchView[] = [];
+    if (mentionedCoworkers.length > 0) {
       const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
-      if (vyCheck.rows[0]?.allowed === true) {
-        vyStatus = 'queued';
-      } else {
-        vyStatus = 'not_allowed';
-        vyNote = 'Vy access is not enabled for this member';
+      const allowed = vyCheck.rows[0]?.allowed === true;
+      coworkerDispatches = mentionedCoworkers.map((key) => ({
+        coworkerKey: key,
+        displayName: coworkerMap[key].displayName,
+        status: allowed ? 'queued' : 'not_allowed',
+        replyMessageId: null,
+        proposalId: null,
+        note: allowed ? null : 'Vy access is not enabled for this member',
+      }));
+      if (mentionsVy) {
+        vyStatus = allowed ? 'queued' : 'not_allowed';
+        vyNote = allowed ? null : 'Vy access is not enabled for this member';
       }
     }
 
@@ -554,6 +929,8 @@ export const messengerMessageSend = defineCommand({
       objectType: row.object_type,
       objectId: row.object_id,
       approvalId: row.approval_id,
+      mentionCount: notifyTargets.length,
+      coworkerMentionCount: mentionedCoworkers.length,
     });
 
     return {
@@ -564,6 +941,7 @@ export const messengerMessageSend = defineCommand({
         replyMessageId: null,
         note: vyNote,
       },
+      ...(coworkerDispatches.length > 0 ? { coworkerDispatches } : {}),
     };
   },
 });
@@ -585,9 +963,11 @@ export const messengerMessageVyReply = defineCommand({
       'parent_message_id',
       'sender_kind',
       'author_user_id',
+      'app_name',
       'body',
       'mentions',
       'mentions_vy',
+      'approval_id',
       'client_idempotency_key',
     ]),
   ],
@@ -614,6 +994,8 @@ export const messengerMessageVyReply = defineCommand({
       throw new DomainError('CONFLICT', 409, 'Cannot post replies to an archived channel');
     }
 
+    const coworkerKey: MessengerCoworkerKey = input.coworkerKey ?? 'gm';
+
     const findExisting = async () => {
       if (!input.clientIdempotencyKey) return undefined;
       return (await ctx.trx
@@ -628,7 +1010,25 @@ export const messengerMessageVyReply = defineCommand({
 
     const existing = await findExisting();
     if (existing) {
-      return toMessageView(existing, [], null);
+      let existingApprovalCard: MessengerApprovalCardView | null = null;
+      if (existing.approval_id !== null) {
+        const existingProposal = await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select(['id', 'kind', 'title', 'status', 'revision'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.approval_id)
+          .executeTakeFirst();
+        if (existingProposal) {
+          existingApprovalCard = {
+            id: existingProposal.id,
+            kind: existingProposal.kind,
+            title: existingProposal.title,
+            status: existingProposal.status as ProposalStatus,
+            revision: existingProposal.revision,
+          };
+        }
+      }
+      return toMessageView(existing, [], existingApprovalCard);
     }
 
     if (input.parentMessageId) {
@@ -643,6 +1043,26 @@ export const messengerMessageVyReply = defineCommand({
       }
     }
 
+    let approvalCard: MessengerApprovalCardView | null = null;
+    if (input.approvalId) {
+      const proposal = await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(['id', 'kind', 'title', 'status', 'revision'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.approvalId)
+        .executeTakeFirst();
+      if (!proposal) {
+        throw new DomainError('NOT_FOUND', 404, 'Approval proposal not found or outside your scope');
+      }
+      approvalCard = {
+        id: proposal.id,
+        kind: proposal.kind,
+        title: proposal.title,
+        status: proposal.status as ProposalStatus,
+        revision: proposal.revision,
+      };
+    }
+
     const inserted = (await ctx.trx
       .insertInto('ludy_messenger.message')
       .values({
@@ -651,9 +1071,11 @@ export const messengerMessageVyReply = defineCommand({
         parent_message_id: input.parentMessageId ?? null,
         sender_kind: 'vy',
         author_user_id: null,
+        app_name: encodeCoworkerAppName(coworkerKey),
         body: input.body,
         mentions: JSON.stringify([]),
         mentions_vy: false,
+        approval_id: input.approvalId ?? null,
         client_idempotency_key: input.clientIdempotencyKey ?? null,
       })
       .onConflict((oc) => oc.doNothing())
@@ -662,13 +1084,20 @@ export const messengerMessageVyReply = defineCommand({
 
     if (!inserted) {
       const raced = await findExisting();
-      if (raced) return toMessageView(raced, [], null);
+      if (raced) return toMessageView(raced, [], approvalCard);
       throw new DomainError('CONFLICT', 409, 'Vy reply could not be recorded due to a concurrent write');
     }
     const row = inserted;
 
-    ctx.audit({ channelId: channel.id, messageId: row.id, senderKind: 'vy' });
-    return toMessageView(row, [], null);
+    ctx.audit({
+      channelId: channel.id,
+      messageId: row.id,
+      parentMessageId: row.parent_message_id,
+      senderKind: 'vy',
+      coworkerKey,
+      ...(row.approval_id ? { approvalId: row.approval_id } : {}),
+    });
+    return toMessageView(row, [], approvalCard);
   },
 });
 
@@ -1087,4 +1516,9 @@ export const messageCommands = [
   messengerReadMark,
 ];
 
-export const messageQueries = [messengerMessageList, messengerMessageGet, messengerMessageVyReplyStatus];
+export const messageQueries = [
+  messengerMessageList,
+  messengerMessageGet,
+  messengerMessageVyReplyStatus,
+  messengerMentionCandidates,
+];

@@ -11,7 +11,7 @@ export const APP_ICON: Record<AppId, NavIconName> = {
   hr: 'appHr',
   sign: 'journal',
   analytics: 'appAnalytics',
-  ai: 'agents',
+  ai: 'settingsApps',
 };
 
 // A menu item's icon is the one named like its label (packages/ui nav-icon.tsx), and no two items of the menus share one (#3588,
