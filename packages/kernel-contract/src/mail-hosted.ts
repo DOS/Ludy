@@ -206,8 +206,20 @@ export type MailHostedMailboxView = z.infer<typeof zMailHostedMailboxView>;
 export const zMailHostedMailboxListInput = z.strictObject({
   hostedDomainId: zId.optional(),
   includeDisconnected: z.boolean().default(false),
+  limit: z.number().int().min(1).max(500).default(200),
 });
 export type MailHostedMailboxListInput = z.infer<typeof zMailHostedMailboxListInput>;
+
+export const zMailHostedMailboxGetInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailHostedMailboxGetInput = z.infer<typeof zMailHostedMailboxGetInput>;
+
+export const zMailHostedMailboxGetResult = z.strictObject({
+  mailbox: zMailHostedMailboxView,
+  domainStatus: zMailHostedDomainStatus,
+});
+export type MailHostedMailboxGetResult = z.infer<typeof zMailHostedMailboxGetResult>;
 
 export const zMailHostedMailboxListResult = z.strictObject({
   mailboxes: z.array(zMailHostedMailboxView),
@@ -282,6 +294,25 @@ export const zMailHostedMailboxTransferRpcInput = zMailHostedMailboxTransferFiel
     message: 'Target mailbox must differ from source mailbox',
   });
 export type MailHostedMailboxTransferRpcInput = z.infer<typeof zMailHostedMailboxTransferRpcInput>;
+
+export const zMailHostedMailboxTransferPreflightInput = z
+  .strictObject({
+    sourceMailboxId: zId,
+    targetMailboxId: zId,
+    targetManagerUserId: zId.optional(),
+  })
+  .refine((v) => v.sourceMailboxId !== v.targetMailboxId, {
+    message: 'Target mailbox must differ from source mailbox',
+  });
+export type MailHostedMailboxTransferPreflightInput = z.infer<typeof zMailHostedMailboxTransferPreflightInput>;
+
+export const zMailHostedMailboxTransferPreflightResult = z.strictObject({
+  source: zMailHostedMailboxView,
+  target: zMailHostedMailboxView,
+  sourceDomainStatus: zMailHostedDomainStatus,
+  targetDomainStatus: zMailHostedDomainStatus,
+});
+export type MailHostedMailboxTransferPreflightResult = z.infer<typeof zMailHostedMailboxTransferPreflightResult>;
 
 export const zMailHostedMailboxTransferResult = z.strictObject({
   sourceMailboxId: zId,

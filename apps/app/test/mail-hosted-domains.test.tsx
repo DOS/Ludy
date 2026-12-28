@@ -49,12 +49,12 @@ function assertPairedLabels(html: string): void {
 function makeDomain(overrides: Partial<MailHostedDomainView> = {}): MailHostedDomainView {
   return {
     id: '01950000-0000-7000-8000-000000000501',
-    domain: 'congty.vn',
+    domain: 'congty.example.com',
     provisioningProvider: 'sandbox',
     status: 'verified',
     dkimSelector: 'ludy202706',
-    mxTarget: 'mail.congty.vn',
-    spfInclude: '_spf.congty.vn',
+    mxTarget: 'mail.congty.example.com',
+    spfInclude: '_spf.congty.example.com',
     mxVerified: true,
     spfVerified: true,
     dkimVerified: true,
@@ -66,8 +66,8 @@ function makeDomain(overrides: Partial<MailHostedDomainView> = {}): MailHostedDo
       {
         purpose: 'mx',
         type: 'MX',
-        name: 'congty.vn',
-        value: 'mail.congty.vn',
+        name: 'congty.example.com',
+        value: 'mail.congty.example.com',
         priority: 10,
         status: 'verified',
         verified: true,
@@ -78,8 +78,8 @@ function makeDomain(overrides: Partial<MailHostedDomainView> = {}): MailHostedDo
       {
         purpose: 'spf',
         type: 'TXT',
-        name: 'congty.vn',
-        value: 'v=spf1 include:_spf.congty.vn ~all',
+        name: 'congty.example.com',
+        value: 'v=spf1 include:_spf.congty.example.com ~all',
         priority: null,
         status: 'verified',
         verified: true,
@@ -90,7 +90,7 @@ function makeDomain(overrides: Partial<MailHostedDomainView> = {}): MailHostedDo
       {
         purpose: 'dkim',
         type: 'TXT',
-        name: 'ludy202706._domainkey.congty.vn',
+        name: 'ludy202706._domainkey.congty.example.com',
         value: 'v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A',
         priority: null,
         status: 'verified',
@@ -102,8 +102,8 @@ function makeDomain(overrides: Partial<MailHostedDomainView> = {}): MailHostedDo
       {
         purpose: 'dmarc',
         type: 'TXT',
-        name: '_dmarc.congty.vn',
-        value: 'v=DMARC1; p=none; rua=mailto:dmarc@congty.vn',
+        name: '_dmarc.congty.example.com',
+        value: 'v=DMARC1; p=none; rua=mailto:dmarc@congty.example.com',
         priority: null,
         status: 'verified',
         verified: true,
@@ -127,14 +127,14 @@ function makeMailbox(overrides: Partial<MailHostedMailboxView> = {}): MailHosted
   return {
     id: '01950000-0000-7000-8000-000000000601',
     hostedDomainId: '01950000-0000-7000-8000-000000000501',
-    domain: 'congty.vn',
-    emailAddress: 'sales@congty.vn',
+    domain: 'congty.example.com',
+    emailAddress: 'sales@congty.example.com',
     displayName: 'Sales Team',
     status: 'active',
     provisioningProvider: 'sandbox',
-    externalId: 'sbx:sales@congty.vn',
+    externalId: 'sbx:sales@congty.example.com',
     quotaBytes: 5 * 1024 * 1024 * 1024,
-    aliases: ['info@congty.vn'],
+    aliases: ['info@congty.example.com'],
     transferredToMailboxId: null,
     transferredAt: null,
     operatorManaged: false,
@@ -194,7 +194,7 @@ describe('MailHostedDomainsView (#13551)', () => {
     const sales = makeMailbox();
     const ops = makeMailbox({
       id: '01950000-0000-7000-8000-000000000602',
-      emailAddress: 'ops@congty.vn',
+      emailAddress: 'ops@congty.example.com',
       displayName: 'Operations',
       status: 'suspended',
       aliases: [],
@@ -209,20 +209,20 @@ describe('MailHostedDomainsView (#13551)', () => {
       });
       assertPairedLabels(html);
       expect(html).toContain('data-testid="mail-hosted-external-notice"');
-      expect(html).toContain('data-testid="mail-hosted-domain-card-congty.vn"');
+      expect(html).toContain('data-testid="mail-hosted-domain-card-congty.example.com"');
       expect(html).toContain('data-testid="mail-hosted-dns-row-mx"');
       expect(html).toContain('data-testid="mail-hosted-dns-row-spf"');
       expect(html).toContain('data-testid="mail-hosted-dns-row-dkim"');
       expect(html).toContain('data-testid="mail-hosted-dns-row-dmarc"');
-      expect(html).toContain('ludy202706._domainkey.congty.vn');
+      expect(html).toContain('ludy202706._domainkey.congty.example.com');
       expect(html).toContain('data-testid="mail-hosted-create-mailbox-form"');
       expect(html).toContain('type="password"');
-      expect(html).toContain('sales@congty.vn');
-      expect(html).toContain('info@congty.vn');
-      expect(html).toContain('ops@congty.vn');
-      expect(html).toContain('data-testid="mail-hosted-suspend-btn-sales@congty.vn"');
-      expect(html).toContain('data-testid="mail-hosted-resume-btn-ops@congty.vn"');
-      expect(html).toContain('data-testid="mail-hosted-transfer-open-ops@congty.vn"');
+      expect(html).toContain('sales@congty.example.com');
+      expect(html).toContain('info@congty.example.com');
+      expect(html).toContain('ops@congty.example.com');
+      expect(html).toContain('data-testid="mail-hosted-suspend-btn-sales@congty.example.com"');
+      expect(html).toContain('data-testid="mail-hosted-resume-btn-ops@congty.example.com"');
+      expect(html).toContain('data-testid="mail-hosted-transfer-open-ops@congty.example.com"');
       // Respects DESIGN.md 1.1 Vy-only boundary (zero coworker chat prompts).
       expect(html).not.toMatch(/Hỏi\s+(Ly|Uy|Dy|My|Ty)/i);
     }
@@ -240,7 +240,7 @@ describe('MailHostedDomainsView (#13551)', () => {
       mailboxes: [],
       stepUpRequired: true,
     });
-    expect(html).toContain('data-testid="mail-hosted-held-warning-congty.vn"');
+    expect(html).toContain('data-testid="mail-hosted-held-warning-congty.example.com"');
     expect(html).toContain('data-testid="mail-hosted-no-verified-domain"');
     expect(html).toContain('data-testid="mail-hosted-transfer-stepup"');
   });

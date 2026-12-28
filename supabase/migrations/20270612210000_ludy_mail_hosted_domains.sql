@@ -82,7 +82,23 @@ CREATE POLICY member_vy_sealed_closed ON ludy_mail.hosted_domain AS RESTRICTIVE 
   USING (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy')
   WITH CHECK (((SELECT ludy_kernel.ctx_verified()) ->> 'kind') IS DISTINCT FROM 'member_vy');
 
--- Owner/admin or system-only write policies on ludy_mail.hosted_domain.
+-- Owner/admin or system-only read & write policies on ludy_mail.hosted_domain.
+-- migration-lint: cross-module #13551 hosted_domain select policy checks owner/admin role in ludy_kernel.tenant_member
+DROP POLICY IF EXISTS hosted_domain_admin_select ON ludy_mail.hosted_domain;
+CREATE POLICY hosted_domain_admin_select ON ludy_mail.hosted_domain AS RESTRICTIVE FOR SELECT TO ludy_tenant
+  USING (
+    ((SELECT ludy_kernel.ctx_actor_type()) = 'system' AND (SELECT ludy_kernel.ctx_agent_id()) IS NULL)
+    OR (
+      (SELECT ludy_kernel.ctx_actor_type()) = 'user'
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = hosted_domain.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin')
+      )
+    )
+  );
+
 -- migration-lint: cross-module #13551 hosted_domain write policies check owner/admin role in ludy_kernel.tenant_member
 DROP POLICY IF EXISTS hosted_domain_admin_insert ON ludy_mail.hosted_domain;
 CREATE POLICY hosted_domain_admin_insert ON ludy_mail.hosted_domain AS RESTRICTIVE FOR INSERT TO ludy_tenant
@@ -286,7 +302,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_mail.mailbox_account
       ADD CONSTRAINT mailbox_account_hosted_domain_fk
-      FOREIGN KEY (org_id, hosted_domain_id) REFERENCES ludy_mail.hosted_domain (org_id, id) ON DELETE SET NULL;
+      FOREIGN KEY (org_id, hosted_domain_id) REFERENCES ludy_mail.hosted_domain (org_id, id) ON DELETE SET NULL (hosted_domain_id);
   END IF;
 
   IF NOT EXISTS (
@@ -326,7 +342,7 @@ BEGIN
   ) THEN
     ALTER TABLE ludy_mail.mailbox_account
       ADD CONSTRAINT mailbox_account_hosted_transfer_fk
-      FOREIGN KEY (org_id, hosted_transferred_to_mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE SET NULL;
+      FOREIGN KEY (org_id, hosted_transferred_to_mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE SET NULL (hosted_transferred_to_mailbox_id);
   END IF;
 END $$;
 

@@ -16,22 +16,24 @@ import {
   type MailHostedDomainView,
   type MailHostedMailboxAliasSetInput,
   type MailHostedMailboxCreateRpcInput,
+  type MailHostedMailboxGetResult,
   type MailHostedMailboxListInput,
   type MailHostedMailboxListResult,
   type MailHostedMailboxStatusActionInput,
+  type MailHostedMailboxTransferPreflightResult,
   type MailHostedMailboxTransferResult,
   type MailHostedMailboxTransferRpcInput,
   type MailHostedMailboxView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
-  hasFreshMfa,
   type CredentialBroker,
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
 import {
   ProvisioningError,
+  normalizeMailboxAddress,
   redactProvisioningText,
   verifyHostedMailDnsRecords,
   type DnsRecordReader,
@@ -41,7 +43,6 @@ import {
   MAX_HOSTED_DOMAINS_PER_ORG,
   defaultMxTargetForDomain,
   generateHostedDkimMaterial,
-  normalizeHostedEmailAddress,
   normalizeHostedMailDomain,
   normalizeHostedSpfInclude,
 } from '@ludy/mod-mail';
@@ -110,6 +111,35 @@ function mapProvisioningError(error: unknown, secrets: readonly string[] = []): 
   return new DomainError('MAIL_PROVISIONING_FAILED', 503, 'Không thể thực hiện thao tác trên máy chủ cấp phát hộp thư');
 }
 
+// Re-hydrates in-memory non-Stalwart adapters (sandbox / external_imap) from Postgres state
+// so alias/suspend/resume/transfer survive API restarts and multi-replica routing cleanly.
+async function ensureAdapterMailbox(
+  provisioning: MailboxProvisioningAdapter,
+  mailbox: MailHostedMailboxView,
+): Promise<void> {
+  if (provisioning.provider === 'stalwart') return;
+  await provisioning.provisionDomain({ domain: mailbox.domain, idempotent: true });
+  const at = mailbox.emailAddress.indexOf('@');
+  const localPart = at > 0 ? mailbox.emailAddress.slice(0, at) : mailbox.emailAddress;
+  await provisioning.createMailbox({
+    domain: mailbox.domain,
+    localPart,
+    displayName: mailbox.displayName,
+    ...(mailbox.quotaBytes !== null ? { quotaBytes: mailbox.quotaBytes } : {}),
+    idempotent: true,
+  });
+  for (const aliasAddress of mailbox.aliases) {
+    await provisioning.addAlias({
+      mailboxAddress: mailbox.emailAddress,
+      aliasAddress,
+      idempotent: true,
+    });
+  }
+  if (mailbox.status === 'suspended') {
+    await provisioning.suspendMailbox({ address: mailbox.emailAddress });
+  }
+}
+
 export async function listHostedDomainsRpc(
   deps: MailHostedRpcDeps,
   orgId: string,
@@ -156,7 +186,9 @@ export async function registerHostedDomainRpc(
     }
   }
 
-  // Check duplicates and org cap before spending CPU on 2048-bit RSA keygen or calling upstream.
+  // Check duplicates and org cap before spending CPU on 2048-bit RSA keygen.
+  // Note: upstream provisioning.provisionDomain() is intentionally deferred until after DNS ownership
+  // is verified (when creating the first mailbox), so unverified domains never pollute a shared mail server.
   const current = await deps.runtime.query<MailHostedDomainListResult>(
     'mail.hosted_domain.list',
     {},
@@ -181,12 +213,6 @@ export async function registerHostedDomainRpc(
     sealed = broker.seal(privateKeyPem, mailHostedDkimBinding(orgId, hostedDomainId));
   } finally {
     privateKeyPem = null;
-  }
-
-  try {
-    await provisioning.provisionDomain({ domain, idempotent: true });
-  } catch (error) {
-    throw mapProvisioningError(error);
   }
 
   return deps.runtime.execute<MailHostedDomainView>(
@@ -221,7 +247,7 @@ export async function verifyHostedDomainRpc(
   );
 
   // Optional read-only live DNS diagnostic preview strictly outside DB transactions;
-  // authoritative verification status is still persisted by QUEUES.mailDomainCheck in system context.
+  // authoritative verification status is persisted by QUEUES.mailDomainCheck in system context.
   let liveCheck: MailHostedDomainVerifyResult['liveCheck'] = null;
   if (deps.dns) {
     try {
@@ -238,7 +264,7 @@ export async function verifyHostedDomainRpc(
           found.domain,
           {
             mx: { exchange: found.mxTarget },
-            ...(found.spfInclude ? { spf: { include: found.spfInclude } } : {}),
+            spf: found.spfInclude ? { include: found.spfInclude } : { mechanisms: ['mx'] },
             dkim: { selector: found.dkimSelector, publicKey: dkimPublicKey },
             dmarc: { minPolicy: 'none' },
           },
@@ -326,9 +352,21 @@ export async function createHostedMailboxRpc(
     );
   }
 
+  const candidateAddress = `${input.localPart.toLowerCase()}@${domainRow.domain}`;
+  const existingBoxes = await deps.runtime.query<MailHostedMailboxListResult>(
+    'mail.hosted_mailbox.list',
+    { hostedDomainId: domainRow.id, includeDisconnected: false, limit: 500 },
+    { actor, orgId },
+  );
+  if (existingBoxes.mailboxes.some((m) => m.emailAddress.toLowerCase() === candidateAddress)) {
+    throw new DomainError('HOSTED_MAILBOX_EXISTS', 409, 'Địa chỉ hộp thư công ty này đã tồn tại');
+  }
+
   const secretList = input.initialPassword ? [input.initialPassword] : [];
   let created;
   try {
+    // Provision the verified domain idempotently before creating the mailbox, strictly outside DB tx.
+    await provisioning.provisionDomain({ domain: domainRow.domain, idempotent: true });
     // initialPassword stays strictly in this external call outside DB tx and is never persisted or returned.
     created = await provisioning.createMailbox({
       domain: domainRow.domain,
@@ -342,25 +380,33 @@ export async function createHostedMailboxRpc(
     throw mapProvisioningError(error, secretList);
   }
 
-  return deps.runtime.execute<MailHostedMailboxView>(
-    'mail.hosted_mailbox.create',
-    {
-      hostedDomainId: domainRow.id,
-      localPart: input.localPart,
-      displayName: input.displayName,
-      ...(created.quotaBytes !== null
-        ? { quotaBytes: created.quotaBytes }
-        : input.quotaBytes !== undefined
-          ? { quotaBytes: input.quotaBytes }
-          : {}),
-      externalId: created.externalId,
-      ...(input.assignUserId ? { assignUserId: input.assignUserId } : {}),
-      memberRole: input.memberRole,
-      operatorManaged: created.operatorManaged,
-      operatorActionHint: created.operatorActionHint ?? null,
-    },
-    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-  );
+  try {
+    return await deps.runtime.execute<MailHostedMailboxView>(
+      'mail.hosted_mailbox.create',
+      {
+        hostedDomainId: domainRow.id,
+        localPart: input.localPart,
+        displayName: input.displayName,
+        ...(created.quotaBytes !== null
+          ? { quotaBytes: created.quotaBytes }
+          : input.quotaBytes !== undefined
+            ? { quotaBytes: input.quotaBytes }
+            : {}),
+        externalId: created.externalId,
+        ...(input.assignUserId ? { assignUserId: input.assignUserId } : {}),
+        memberRole: input.memberRole,
+        operatorManaged: created.operatorManaged,
+        operatorActionHint: created.operatorActionHint ?? null,
+      },
+      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    );
+  } catch (error) {
+    // Best-effort rollback of a newly provisioned upstream mailbox if the DB write fails (e.g. invalid assignUserId).
+    if (created.status === 'active') {
+      await provisioning.deleteMailbox({ address: created.address, idempotent: true }).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 export async function setHostedMailboxAliasesRpc(
@@ -370,20 +416,23 @@ export async function setHostedMailboxAliasesRpc(
   input: MailHostedMailboxAliasSetInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
   const provisioning = requireProvisioning(deps);
-  const listed = await deps.runtime.query<MailHostedMailboxListResult>(
-    'mail.hosted_mailbox.list',
-    { includeDisconnected: false },
+  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+    'mail.hosted_mailbox.get',
+    { mailboxId: input.mailboxId },
     { actor, orgId },
   );
-  const mailbox = listed.mailboxes.find((m) => m.id === input.mailboxId);
-  if (!mailbox) {
-    throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+  if (domainStatus === 'pending') {
+    throw new DomainError(
+      'HOSTED_DOMAIN_NOT_VERIFIED',
+      409,
+      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+    );
   }
 
   const primaryAddr = mailbox.emailAddress.toLowerCase();
   const nextSet = new Set<string>();
   for (const raw of input.aliases) {
-    const parsed = normalizeHostedEmailAddress(raw);
+    const parsed = normalizeMailboxAddress(raw);
     if (!parsed || parsed.domain !== mailbox.domain) {
       throw new DomainError(
         'HOSTED_ALIAS_INVALID',
@@ -403,13 +452,17 @@ export async function setHostedMailboxAliasesRpc(
 
   let operatorManaged = provisioning.provider === 'external_imap';
   let operatorActionHint: string | null = null;
+  const added: string[] = [];
+  const removed: string[] = [];
   try {
+    await ensureAdapterMailbox(provisioning, mailbox);
     for (const aliasAddress of toAdd) {
       const res = await provisioning.addAlias({
         mailboxAddress: mailbox.emailAddress,
         aliasAddress,
         idempotent: true,
       });
+      if (res.status === 'added') added.push(aliasAddress);
       operatorManaged = res.operatorManaged;
       operatorActionHint = res.operatorActionHint ?? operatorActionHint;
     }
@@ -419,10 +472,22 @@ export async function setHostedMailboxAliasesRpc(
         aliasAddress,
         idempotent: true,
       });
+      if (res.status === 'removed') removed.push(aliasAddress);
       operatorManaged = res.operatorManaged;
       operatorActionHint = res.operatorActionHint ?? operatorActionHint;
     }
   } catch (error) {
+    // Best-effort compensation so partial alias loops do not drift upstream from DB.
+    for (const aliasAddress of added) {
+      await provisioning
+        .removeAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
+        .catch(() => undefined);
+    }
+    for (const aliasAddress of removed) {
+      await provisioning
+        .addAlias({ mailboxAddress: mailbox.emailAddress, aliasAddress, idempotent: true })
+        .catch(() => undefined);
+    }
     throw mapProvisioningError(error);
   }
 
@@ -445,18 +510,22 @@ export async function suspendHostedMailboxRpc(
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
   const provisioning = requireProvisioning(deps);
-  const listed = await deps.runtime.query<MailHostedMailboxListResult>(
-    'mail.hosted_mailbox.list',
-    { includeDisconnected: false },
+  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+    'mail.hosted_mailbox.get',
+    { mailboxId: input.mailboxId },
     { actor, orgId },
   );
-  const mailbox = listed.mailboxes.find((m) => m.id === input.mailboxId);
-  if (!mailbox) {
-    throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+  if (domainStatus === 'pending') {
+    throw new DomainError(
+      'HOSTED_DOMAIN_NOT_VERIFIED',
+      409,
+      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+    );
   }
 
   let result;
   try {
+    await ensureAdapterMailbox(provisioning, mailbox);
     result = await provisioning.suspendMailbox({
       address: mailbox.emailAddress,
       ...(input.reason ? { reason: input.reason } : {}),
@@ -484,18 +553,25 @@ export async function resumeHostedMailboxRpc(
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
   const provisioning = requireProvisioning(deps);
-  const listed = await deps.runtime.query<MailHostedMailboxListResult>(
-    'mail.hosted_mailbox.list',
-    { includeDisconnected: false },
+  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+    'mail.hosted_mailbox.get',
+    { mailboxId: input.mailboxId },
     { actor, orgId },
   );
-  const mailbox = listed.mailboxes.find((m) => m.id === input.mailboxId);
-  if (!mailbox) {
-    throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+  if (domainStatus === 'pending') {
+    throw new DomainError(
+      'HOSTED_DOMAIN_NOT_VERIFIED',
+      409,
+      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+    );
+  }
+  if (mailbox.status !== 'suspended') {
+    throw new DomainError('MAILBOX_NOT_SUSPENDED', 409, 'Hộp thư hiện không ở trạng thái tạm khóa');
   }
 
   let result;
   try {
+    await ensureAdapterMailbox(provisioning, mailbox);
     result = await provisioning.resumeMailbox({
       address: mailbox.emailAddress,
       ...(input.reason ? { reason: input.reason } : {}),
@@ -522,34 +598,27 @@ export async function transferHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxTransferRpcInput,
 ): Promise<MailHostedMailboxTransferResult> {
-  // R3 fresh-MFA step-up gate enforced BEFORE any external provisioning call (and enforced again inside Runtime.execute).
-  if (!hasFreshMfa(actor)) {
-    throw new DomainError(
-      'STEP_UP_REQUIRED',
-      403,
-      'Cần xác thực hai lớp (MFA) trong 5 phút gần nhất để bàn giao hộp thư công ty khi nhân sự nghỉ việc',
-    );
-  }
-  const provisioning = requireProvisioning(deps);
-  const listed = await deps.runtime.query<MailHostedMailboxListResult>(
-    'mail.hosted_mailbox.list',
-    { includeDisconnected: false },
+  // Run R3 preflight through Runtime BEFORE any external provisioning call:
+  // enforces live session verification (Supabase Auth in jwt mode), fresh 5-min MFA, human admin,
+  // active domain ownership, target mailbox status, and targetManagerUserId membership.
+  const preflight = await deps.runtime.execute<MailHostedMailboxTransferPreflightResult>(
+    'mail.hosted_mailbox.transfer_preflight',
+    {
+      sourceMailboxId: input.sourceMailboxId,
+      targetMailboxId: input.targetMailboxId,
+      ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
+    },
     { actor, orgId },
   );
-  const source = listed.mailboxes.find((m) => m.id === input.sourceMailboxId);
-  const target = listed.mailboxes.find((m) => m.id === input.targetMailboxId);
-  if (!source || !target) {
-    throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư nguồn hoặc hộp thư nhận bàn giao');
-  }
-  if (target.status !== 'active') {
-    throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
-  }
 
+  const provisioning = requireProvisioning(deps);
   let transferResult;
   try {
+    await ensureAdapterMailbox(provisioning, preflight.source);
+    await ensureAdapterMailbox(provisioning, preflight.target);
     transferResult = await provisioning.transferMailbox({
-      sourceAddress: source.emailAddress,
-      targetAddress: target.emailAddress,
+      sourceAddress: preflight.source.emailAddress,
+      targetAddress: preflight.target.emailAddress,
       mode: input.mode,
       suspendSource: input.suspendSource,
       addSourceAsAlias: input.addSourceAsAlias,
@@ -561,8 +630,8 @@ export async function transferHostedMailboxRpc(
   return deps.runtime.execute<MailHostedMailboxTransferResult>(
     'mail.hosted_mailbox.transfer',
     {
-      sourceMailboxId: source.id,
-      targetMailboxId: target.id,
+      sourceMailboxId: preflight.source.id,
+      targetMailboxId: preflight.target.id,
       mode: transferResult.mode,
       suspendSource: transferResult.sourceSuspended,
       addSourceAsAlias: transferResult.aliasAdded,

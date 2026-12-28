@@ -242,6 +242,13 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
     });
     expect(seenByB).toEqual([]);
 
+    // Plain member in Org A cannot SELECT ludy_mail.hosted_domain (hosted_domain_admin_select).
+    const seenByMemberA = await asTenantUser(orgA, memberA, async (c) => {
+      const { rows } = await c.query<{ id: string }>('SELECT id FROM ludy_mail.hosted_domain');
+      return rows.map((r) => r.id);
+    });
+    expect(seenByMemberA).toEqual([]);
+
     // Non-system user cannot force status = 'verified' via direct SQL (b_hosted_domain_guard).
     await expect(
       asTenantUser(orgA, ownerA, (c) =>
@@ -330,7 +337,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
     );
     const privateBox = await api.execute<{ id: string }>(
       'mail.mailbox.connect',
-      { provider: 'sandbox', emailAddress: 'personal@gmail.com', displayName: 'Personal Gmail' },
+      { provider: 'sandbox', emailAddress: 'personal@example.com', displayName: 'Personal Mail' },
       { actor: asUser(ownerId), orgId },
     );
 

@@ -99,16 +99,27 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
   }
 
   async function forceDue(hostedDomainId: string): Promise<void> {
-    await adminQuery(
-      `ALTER TABLE ludy_mail.hosted_domain DISABLE TRIGGER b_hosted_domain_guard;
-       UPDATE ludy_mail.hosted_domain
-       SET next_check_at = now() - interval '2 minutes',
-           checked_at = now() - interval '2 hours',
-           check_requested_at = NULL
-       WHERE id = $1;
-       ALTER TABLE ludy_mail.hosted_domain ENABLE ALWAYS TRIGGER b_hosted_domain_guard;`,
-      [hostedDomainId],
-    );
+    const client = new pg.Client({ connectionString: adminUrl });
+    await client.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('ALTER TABLE ludy_mail.hosted_domain DISABLE TRIGGER b_hosted_domain_guard');
+      await client.query(
+        `UPDATE ludy_mail.hosted_domain
+         SET next_check_at = now() - interval '2 minutes',
+             checked_at = now() - interval '2 hours',
+             check_requested_at = NULL
+         WHERE id = $1`,
+        [hostedDomainId],
+      );
+      await client.query('ALTER TABLE ludy_mail.hosted_domain ENABLE ALWAYS TRIGGER b_hosted_domain_guard');
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      await client.end();
+    }
   }
 
   beforeAll(async () => {
@@ -170,7 +181,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
 
     // 1. Register custom domain for Org A.
     const domainView = await registerHostedDomainRpc(rpcDeps(), orgA, asUser(ownerA), {
-      domain: 'congty-a.vn',
+      domain: 'congty-a.example.com',
     });
     expect(domainView.status).toBe('pending');
     expect(domainView.mxTarget).toBe('mx.ludy-test.vn');
@@ -197,10 +208,10 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
 
     // 2. Publish expected MX/SPF/DKIM/DMARC records in fake DNS and run worker sweep.
     const dkimRec = domainView.records.find((r) => r.purpose === 'dkim')!;
-    dnsZone.mx.set('congty-a.vn', [{ priority: 10, exchange: 'mx.ludy-test.vn' }]);
-    dnsZone.txt.set('congty-a.vn', ['v=spf1 include:_spf.ludy-test.vn ~all']);
+    dnsZone.mx.set('congty-a.example.com', [{ priority: 10, exchange: 'mx.ludy-test.vn' }]);
+    dnsZone.txt.set('congty-a.example.com', ['v=spf1 include:_spf.ludy-test.vn ~all']);
     dnsZone.txt.set(dkimRec.name.toLowerCase(), [dkimRec.value]);
-    dnsZone.txt.set('_dmarc.congty-a.vn', ['v=DMARC1; p=quarantine; rua=mailto:dmarc@congty-a.vn']);
+    dnsZone.txt.set('_dmarc.congty-a.example.com', ['v=DMARC1; p=quarantine; rua=mailto:dmarc@congty-a.example.com']);
 
     const verifyResp = await verifyHostedDomainRpc(rpcDeps(), orgA, asUser(ownerA), { id: domainView.id });
     expect(verifyResp.queued).toBe(true);
@@ -220,7 +231,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
 
     // 3. Cross-org claim guard: Org B registering the same domain stays pending with heldElsewhere = true.
     const domainB = await registerHostedDomainRpc(rpcDeps(), orgB, asUser(ownerB), {
-      domain: 'congty-a.vn',
+      domain: 'congty-a.example.com',
     });
     const dkimRecB = domainB.records.find((r) => r.purpose === 'dkim')!;
     dnsZone.txt.set(dkimRecB.name.toLowerCase(), [dkimRecB.value]);
@@ -245,7 +256,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       initialPassword: sentinelPassword,
       memberRole: 'manager',
     });
-    expect(salesBox.emailAddress).toBe('sales@congty-a.vn');
+    expect(salesBox.emailAddress).toBe('sales@congty-a.example.com');
     expect(salesBox.status).toBe('active');
     expect(JSON.stringify(salesBox)).not.toContain(sentinelPassword);
 
@@ -272,10 +283,10 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     // 5. Set aliases, suspend, resume.
     const aliased = await setHostedMailboxAliasesRpc(rpcDeps(), orgA, asUser(ownerA), {
       mailboxId: salesBox.id,
-      aliases: ['kinhdoanh@congty-a.vn', 'info@congty-a.vn'],
+      aliases: ['kinhdoanh@congty-a.example.com', 'info@congty-a.example.com'],
       operatorManaged: false,
     });
-    expect(aliased.aliases).toEqual(['info@congty-a.vn', 'kinhdoanh@congty-a.vn']);
+    expect(aliased.aliases).toEqual(['info@congty-a.example.com', 'kinhdoanh@congty-a.example.com']);
 
     const suspended = await suspendHostedMailboxRpc(rpcDeps(), orgA, asUser(ownerA), {
       mailboxId: salesBox.id,
@@ -316,12 +327,13 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     const allMailboxes = await listHostedMailboxesRpc(rpcDeps(), orgA, asUser(ownerA), {
       hostedDomainId: domainView.id,
       includeDisconnected: false,
+      limit: 200,
     });
     const refreshedOps = allMailboxes.mailboxes.find((m) => m.id === opsBox.id)!;
     const refreshedSales = allMailboxes.mailboxes.find((m) => m.id === salesBox.id)!;
     expect(refreshedSales.status).toBe('suspended');
     expect(refreshedSales.transferredToMailboxId).toBe(opsBox.id);
-    expect(refreshedOps.aliases).toContain('sales@congty-a.vn');
+    expect(refreshedOps.aliases).toContain('sales@congty-a.example.com');
 
     // Cannot remove domain while company mailboxes still exist.
     await expect(
@@ -329,7 +341,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     ).rejects.toMatchObject({ code: 'HOSTED_DOMAIN_HAS_MAILBOXES' });
 
     // 7. Breaking DNS transitions verified -> failing.
-    dnsZone.mx.set('congty-a.vn', []);
+    dnsZone.mx.set('congty-a.example.com', []);
     await forceDue(domainView.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: fakeDns });
     const failingList = await listHostedDomainsRpc(rpcDeps(), orgA, asUser(ownerA));

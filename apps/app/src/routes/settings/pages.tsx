@@ -475,7 +475,7 @@ export function SettingsConnectionsPage() {
               defaultOpen={false}
             >
               <Anchor id={SETTINGS_CARD.mailHostedDomains}>
-                <MailHostedDomainsCard key={`mail-hosted:${org.slug}`} slug={org.slug} role={org.role} />
+                <MailHostedDomainsCard key={`mail-hosted:${org.slug}`} slug={org.slug} role={org.role} members={org.members} />
               </Anchor>
             </SettingsSection>
           )}

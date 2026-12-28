@@ -1990,18 +1990,30 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               config.AI_BASE_URL && config.AI_MODEL
                 ? { baseURL: config.AI_BASE_URL, apiKey: config.AI_API_KEY ?? null, model: config.AI_MODEL, supportsStructuredOutputs: config.AI_STRUCTURED_OUTPUTS === 'true', maxRetries: config.AI_MAX_RETRIES }
                 : null;
-            const mailProvisioning: MailboxProvisioningAdapter =
-              config.MAIL_PROVISION_PROVIDER === 'stalwart' && config.MAIL_PROVISION_ADMIN_URL && config.MAIL_PROVISION_ADMIN_TOKEN
-                ? createMailboxProvisioningAdapter({
-                    provider: 'stalwart',
-                    adminUrl: config.MAIL_PROVISION_ADMIN_URL,
-                    auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
-                    allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
-                    allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
-                  })
-                : createMailboxProvisioningAdapter({
-                    provider: config.MAIL_PROVISION_PROVIDER ?? (isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap'),
-                  });
+            const mailProvisioning: MailboxProvisioningAdapter = (() => {
+              const prov = config.MAIL_PROVISION_PROVIDER;
+              if (prov === 'stalwart') {
+                if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
+                  throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
+                }
+                return createMailboxProvisioningAdapter({
+                  provider: 'stalwart',
+                  adminUrl: config.MAIL_PROVISION_ADMIN_URL,
+                  auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
+                  allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
+                  allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
+                });
+              }
+              if (prov === 'external_imap') {
+                return createMailboxProvisioningAdapter({ provider: 'external_imap' });
+              }
+              if (prov === 'sandbox') {
+                return createMailboxProvisioningAdapter({ provider: 'sandbox' });
+              }
+              return createMailboxProvisioningAdapter({
+                provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
+              });
+            })();
             return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), mailProvisioning, mailDns: createDnsRecordReader(), mailProvisioningDefaults: { mxTarget: config.MAIL_PROVISION_MX_TARGET, spfInclude: config.MAIL_PROVISION_SPF_INCLUDE }, adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), ...(worker && workerUrl && resolved.broker.id !== 'none' ? { meetingHubCreator: { create: (req) => requireMeetingHubCreator().create(req), update: (req) => requireMeetingHubCreator().update(req), cancel: (req) => requireMeetingHubCreator().cancel(req) } } : {}), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}), ...(messengerAiConfig ? { messengerVyResponder: (prompt: Readonly<{ system: string; user: string }>, signal: AbortSignal) => generateMessengerVyReplyText(messengerAiConfig, prompt, signal), projectTriageThreadAi: createProjectTriageThreadAi(messengerAiConfig) } : {}) };
           })(),
           ...(stream ? { stream } : {}),

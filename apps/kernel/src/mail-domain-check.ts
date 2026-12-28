@@ -92,7 +92,7 @@ export async function checkHostedDomain(
     claim.domain,
     {
       mx: { exchange: mxExchange },
-      ...(claim.spfInclude ? { spf: { include: claim.spfInclude } } : {}),
+      spf: claim.spfInclude ? { include: claim.spfInclude } : { mechanisms: ['mx'] },
       dkim: {
         selector: claim.dkimSelector,
         publicKey: claim.dkimPublicKey,

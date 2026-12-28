@@ -17,9 +17,13 @@ import {
   zMailHostedDomainView,
   zMailHostedMailboxAliasSetInput,
   zMailHostedMailboxCreateInput,
+  zMailHostedMailboxGetInput,
+  zMailHostedMailboxGetResult,
   zMailHostedMailboxListInput,
   zMailHostedMailboxStatusActionInput,
   zMailHostedMailboxTransferInput,
+  zMailHostedMailboxTransferPreflightInput,
+  zMailHostedMailboxTransferPreflightResult,
   zMailHostedMailboxTransferResult,
   zMailHostedMailboxView,
   type MailFolderKind,
@@ -28,7 +32,9 @@ import {
   type MailHostedDomainRemoveResult,
   type MailHostedDomainStatus,
   type MailHostedDomainView,
+  type MailHostedMailboxGetResult,
   type MailHostedMailboxListResult,
+  type MailHostedMailboxTransferPreflightResult,
   type MailHostedMailboxTransferResult,
   type MailHostedMailboxView,
   type MailHostedProvisioningProvider,
@@ -77,8 +83,8 @@ function requireHumanAdmin(
     ctx.actor.type !== 'user' ||
     ctx.actor.mcp !== undefined ||
     ctx.actor.extension !== undefined ||
-    ctx.agent !== undefined ||
-    ctx.memberVy !== undefined ||
+    ctx.agent != null ||
+    ctx.memberVy != null ||
     !ctx.role ||
     !ADMINS.includes(ctx.role)
   ) {
@@ -482,6 +488,10 @@ export const mailHostedDomainRecordCheck = defineCommand({
     }
 
     const previous = row.status;
+    // Serialize concurrent DNS checks for the same domain across orgs before checking held_elsewhere.
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_mail.hosted_domain.claim:${row.domain}`}, 0))`.execute(
+      ctx.trx,
+    );
     const heldElsewhere =
       !input.unavailable &&
       (
@@ -585,6 +595,7 @@ export const mailHostedDomainRemove = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
+  runsWhenOff: true,
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', ['domain']),
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_dkim_key', ['hosted_domain_id']),
@@ -721,7 +732,7 @@ export const mailHostedMailboxList = defineQuery({
       q = q.where('status', '<>', 'disconnected');
     }
 
-    const rows = (await q.orderBy('email_address', 'asc').execute()) as unknown as HostedMailboxRow[];
+    const rows = (await q.orderBy('email_address', 'asc').limit(input.limit).execute()) as unknown as HostedMailboxRow[];
     const mailboxes: MailHostedMailboxView[] = [];
     for (const row of rows) {
       if (!row.hosted_domain_id) continue;
@@ -731,6 +742,61 @@ export const mailHostedMailboxList = defineQuery({
     }
 
     return { mailboxes };
+  },
+});
+
+export const mailHostedMailboxGet = defineQuery({
+  name: 'mail.hosted_mailbox.get',
+  input: zMailHostedMailboxGetInput,
+  access: ADMINS,
+  handler: async (ctx, input): Promise<MailHostedMailboxGetResult> => {
+    requireHumanAdmin(ctx);
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select([
+        'id',
+        'scope',
+        'hosted_domain_id',
+        'email_address',
+        'display_name',
+        'status',
+        'hosted_external_id',
+        'hosted_quota_bytes',
+        'hosted_aliases',
+        'hosted_transferred_to_mailbox_id',
+        'hosted_transferred_at',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .executeTakeFirst()) as unknown as (HostedMailboxRow & { scope: string }) | undefined;
+
+    if (!row || row.status === 'disconnected') {
+      throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư công ty');
+    }
+    if (!row.hosted_domain_id || row.scope !== 'shared') {
+      throw new DomainError('HOSTED_MAILBOX_REQUIRED', 422, 'Thao tác này chỉ áp dụng cho hộp thư công ty được cấp phát');
+    }
+
+    const domainRow = await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .select(['id', 'domain', 'provisioning_provider', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.hosted_domain_id)
+      .executeTakeFirst();
+    if (!domainRow) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+
+    return zMailHostedMailboxGetResult.parse({
+      mailbox: toHostedMailboxView(row, {
+        domain: domainRow.domain,
+        provisioning_provider: domainRow.provisioning_provider as MailHostedProvisioningProvider,
+      }),
+      domainStatus: domainRow.status as MailHostedDomainStatus,
+    });
   },
 });
 
@@ -775,8 +841,8 @@ export const mailHostedMailboxCreate = defineCommand({
     if (domainRow.status === 'failing') {
       throw new DomainError('HOSTED_DOMAIN_FAILING', 409, 'Bản ghi DNS của tên miền đang lỗi; hãy khắc phục và kiểm tra lại trước khi tạo hộp thư');
     }
-    if (domainRow.provisioning_provider === 'stalwart' && domainRow.status !== 'verified') {
-      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 422, 'Tên miền cần xác minh DNS xong trước khi cấp phát hộp thư trên máy chủ thư');
+    if (domainRow.status !== 'verified') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tên miền cần xác minh DNS xong trước khi cấp phát hộp thư công ty');
     }
 
     const emailAddress = normalizeHostedEmailAddress(`${input.localPart}@${domainRow.domain}`);
@@ -827,9 +893,7 @@ export const mailHostedMailboxCreate = defineCommand({
         provider: 'hosted_jmap',
         email_address: emailAddress,
         display_name: displayName,
-        signature_markdown: '',
         status: 'active',
-        auto_ai_triage_enabled: true,
         hosted_domain_id: domainRow.id,
         hosted_external_id: input.externalId ?? null,
         hosted_quota_bytes: input.quotaBytes !== undefined ? String(input.quotaBytes) : null,
@@ -922,23 +986,26 @@ export const mailHostedMailboxAliasSet = defineCommand({
 
     const domainRow = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider'])
+      .select(['id', 'domain', 'provisioning_provider', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.hosted_domain_id)
       .executeTakeFirst();
     if (!domainRow) {
       throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
     }
+    if (domainRow.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
+    }
 
     const primaryLower = row.email_address.toLowerCase();
     const normalizedSet = new Set<string>();
     for (const rawAlias of input.aliases) {
       const normalized = normalizeHostedEmailAddress(rawAlias);
-      if (!normalized) {
-        throw new DomainError('HOSTED_ALIAS_INVALID', 422, 'Địa chỉ bí danh không hợp lệ');
+      if (!normalized || normalized.slice(normalized.indexOf('@') + 1) !== domainRow.domain) {
+        throw new DomainError('HOSTED_ALIAS_INVALID', 422, `Mỗi bí danh phải là địa chỉ email hợp lệ thuộc tên miền ${domainRow.domain}`);
       }
       if (normalized === primaryLower) {
-        throw new DomainError('HOSTED_ALIAS_PRIMARY_CONFLICT', 422, 'Bí danh phải khác địa chỉ hộp thư chính');
+        throw new DomainError('HOSTED_ALIAS_PRIMARY', 422, 'Bí danh phải khác địa chỉ hộp thư chính');
       }
       normalizedSet.add(normalized);
     }
@@ -997,10 +1064,16 @@ export const mailHostedMailboxSuspend = defineCommand({
 
     const domainRow = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider'])
+      .select(['id', 'domain', 'provisioning_provider', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.hosted_domain_id)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!domainRow) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (domainRow.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
@@ -1057,10 +1130,16 @@ export const mailHostedMailboxResume = defineCommand({
 
     const domainRow = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider'])
+      .select(['id', 'domain', 'provisioning_provider', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.hosted_domain_id)
-      .executeTakeFirstOrThrow();
+      .executeTakeFirst();
+    if (!domainRow) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (domainRow.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
+    }
 
     const updated = (await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
@@ -1135,6 +1214,17 @@ export const mailHostedMailboxTransfer = defineCommand({
       );
     }
 
+    const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
+    const domains = await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', domainIds)
+      .execute();
+    if (domains.length !== domainIds.length || domains.some((d) => d.status === 'pending')) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');
+    }
+
     if (input.targetManagerUserId) {
       const targetMember = await ctx.trx
         .selectFrom('ludy_kernel.tenant_member')
@@ -1148,8 +1238,8 @@ export const mailHostedMailboxTransfer = defineCommand({
       }
     }
 
-    const shouldSuspend = input.suspendSource || input.mode === 'alias_and_suspend';
-    const shouldAddAlias = input.addSourceAsAlias || input.mode === 'alias_and_suspend';
+    const shouldSuspend = input.suspendSource;
+    const shouldAddAlias = input.addSourceAsAlias;
 
     await ctx.trx
       .updateTable('ludy_mail.mailbox_account')
@@ -1249,6 +1339,101 @@ export const mailHostedMailboxTransfer = defineCommand({
   },
 });
 
+export const mailHostedMailboxTransferPreflight = defineCommand({
+  name: 'mail.hosted_mailbox.transfer_preflight',
+  input: zMailHostedMailboxTransferPreflightInput,
+  risk: 'R3',
+  sideEffect: 'none',
+  access: ADMINS,
+  target: (input) => ({ type: 'mail.mailbox', id: input.sourceMailboxId }),
+  writes: [],
+  handler: async (ctx, input): Promise<MailHostedMailboxTransferPreflightResult> => {
+    requireHumanAdmin(ctx);
+
+    const rows = (await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select([
+        'id',
+        'scope',
+        'hosted_domain_id',
+        'email_address',
+        'display_name',
+        'status',
+        'hosted_external_id',
+        'hosted_quota_bytes',
+        'hosted_aliases',
+        'hosted_transferred_to_mailbox_id',
+        'hosted_transferred_at',
+        'created_at',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', [input.sourceMailboxId, input.targetMailboxId])
+      .execute()) as unknown as Array<HostedMailboxRow & { scope: string }>;
+
+    const source = rows.find((r) => r.id === input.sourceMailboxId);
+    const target = rows.find((r) => r.id === input.targetMailboxId);
+    if (!source || source.status === 'disconnected') {
+      throw new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư nguồn cần bàn giao');
+    }
+    if (!target || target.status === 'disconnected') {
+      throw new DomainError('TARGET_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư đích nhận bàn giao');
+    }
+    if (!source.hosted_domain_id || source.scope !== 'shared' || !target.hosted_domain_id || target.scope !== 'shared') {
+      throw new DomainError(
+        'HOSTED_MAILBOX_REQUIRED',
+        422,
+        'Bàn giao nghỉ việc chỉ áp dụng cho hộp thư công ty được cấp phát, không áp dụng cho hộp thư cá nhân bên ngoài',
+      );
+    }
+    if (target.status !== 'active') {
+      throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
+    }
+
+    const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
+    const domainRows = await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .select(['id', 'domain', 'provisioning_provider', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', domainIds)
+      .execute();
+    const domById = new Map(domainRows.map((d) => [d.id, d]));
+    const sourceDom = domById.get(source.hosted_domain_id);
+    const targetDom = domById.get(target.hosted_domain_id);
+    if (!sourceDom || !targetDom) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (sourceDom.status === 'pending' || targetDom.status === 'pending') {
+      throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');
+    }
+
+    if (input.targetManagerUserId) {
+      const targetMember = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id', 'role'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.targetManagerUserId)
+        .executeTakeFirst();
+      if (!targetMember || targetMember.role === 'viewer') {
+        throw new DomainError('INVALID_TRANSFER_MANAGER', 422, 'Người quản lý nhận bàn giao phải là thành viên hoạt động của tổ chức');
+      }
+    }
+
+    return zMailHostedMailboxTransferPreflightResult.parse({
+      source: toHostedMailboxView(source, {
+        domain: sourceDom.domain,
+        provisioning_provider: sourceDom.provisioning_provider as MailHostedProvisioningProvider,
+      }),
+      target: toHostedMailboxView(target, {
+        domain: targetDom.domain,
+        provisioning_provider: targetDom.provisioning_provider as MailHostedProvisioningProvider,
+      }),
+      sourceDomainStatus: sourceDom.status as MailHostedDomainStatus,
+      targetDomainStatus: targetDom.status as MailHostedDomainStatus,
+    });
+  },
+});
+
 export const hostedDomainCommands = [
   mailHostedDomainRegister,
   mailHostedDomainVerify,
@@ -1258,10 +1443,12 @@ export const hostedDomainCommands = [
   mailHostedMailboxAliasSet,
   mailHostedMailboxSuspend,
   mailHostedMailboxResume,
+  mailHostedMailboxTransferPreflight,
   mailHostedMailboxTransfer,
 ] as const;
 
 export const hostedDomainQueries = [
   mailHostedDomainList,
   mailHostedMailboxList,
+  mailHostedMailboxGet,
 ] as const;

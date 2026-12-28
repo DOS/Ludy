@@ -27,8 +27,7 @@ import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
-import { brandName } from '../i18n/brand.ts';
-import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { client, errorMessage, isStepUpRequired, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { StepUpPrompt } from './two-factor.tsx';
@@ -38,30 +37,60 @@ export function canManageHostedMail(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
 }
 
+export interface HostedMailOrgMember {
+  userId: string;
+  displayName: string | null;
+  email: string;
+  role?: string | undefined;
+}
+
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 const DEFAULT_QUOTA_GB = '5';
+const PENDING_POLL_INTERVAL_MS = 10_000;
+const PENDING_POLL_WINDOW_MS = 3 * 60_000;
 
-const GUIDANCE_KEYS = new Set([
-  'mail.dns.mx.verified',
-  'mail.dns.mx.missing',
-  'mail.dns.mx.mismatch',
-  'mail.dns.mx.lookup_failed',
-  'mail.dns.spf.verified',
-  'mail.dns.spf.missing',
-  'mail.dns.spf.multiple',
-  'mail.dns.spf.permissive',
-  'mail.dns.spf.mismatch',
-  'mail.dns.spf.lookup_failed',
-  'mail.dns.dkim.verified',
-  'mail.dns.dkim.missing',
-  'mail.dns.dkim.mismatch',
-  'mail.dns.dkim.lookup_failed',
-  'mail.dns.dmarc.verified',
-  'mail.dns.dmarc.missing',
-  'mail.dns.dmarc.multiple',
-  'mail.dns.dmarc.mismatch',
-  'mail.dns.dmarc.lookup_failed',
-]);
+type GuidanceKey =
+  | 'mx_verified'
+  | 'mx_missing'
+  | 'mx_mismatch'
+  | 'mx_lookup_failed'
+  | 'spf_verified'
+  | 'spf_missing'
+  | 'spf_multiple'
+  | 'spf_permissive'
+  | 'spf_mismatch'
+  | 'spf_lookup_failed'
+  | 'dkim_verified'
+  | 'dkim_missing'
+  | 'dkim_mismatch'
+  | 'dkim_lookup_failed'
+  | 'dmarc_verified'
+  | 'dmarc_missing'
+  | 'dmarc_multiple'
+  | 'dmarc_mismatch'
+  | 'dmarc_lookup_failed';
+
+const GUIDANCE_KEY_MAP: Readonly<Record<string, GuidanceKey>> = {
+  'mail.dns.mx.verified': 'mx_verified',
+  'mail.dns.mx.missing': 'mx_missing',
+  'mail.dns.mx.mismatch': 'mx_mismatch',
+  'mail.dns.mx.lookup_failed': 'mx_lookup_failed',
+  'mail.dns.spf.verified': 'spf_verified',
+  'mail.dns.spf.missing': 'spf_missing',
+  'mail.dns.spf.multiple': 'spf_multiple',
+  'mail.dns.spf.permissive': 'spf_permissive',
+  'mail.dns.spf.mismatch': 'spf_mismatch',
+  'mail.dns.spf.lookup_failed': 'spf_lookup_failed',
+  'mail.dns.dkim.verified': 'dkim_verified',
+  'mail.dns.dkim.missing': 'dkim_missing',
+  'mail.dns.dkim.mismatch': 'dkim_mismatch',
+  'mail.dns.dkim.lookup_failed': 'dkim_lookup_failed',
+  'mail.dns.dmarc.verified': 'dmarc_verified',
+  'mail.dns.dmarc.missing': 'dmarc_missing',
+  'mail.dns.dmarc.multiple': 'dmarc_multiple',
+  'mail.dns.dmarc.mismatch': 'dmarc_mismatch',
+  'mail.dns.dmarc.lookup_failed': 'dmarc_lookup_failed',
+};
 
 function domainBadgeVariant(status: MailHostedDomainStatus): 'default' | 'secondary' | 'destructive' {
   if (status === 'verified') return 'default';
@@ -89,6 +118,13 @@ export interface HostedMailboxTransferDraft {
   mode: MailHostedTransferMode;
   suspendSource: boolean;
   addSourceAsAlias: boolean;
+  departingUserId?: string | undefined;
+  targetManagerUserId?: string | undefined;
+}
+
+interface StoredLiveCheck {
+  checkedAtMs: number;
+  check: NonNullable<MailHostedDomainVerifyResult['liveCheck']>;
 }
 
 export interface MailHostedDomainsViewProps {
@@ -96,12 +132,15 @@ export interface MailHostedDomainsViewProps {
   provider: MailHostedProvisioningProvider;
   domains: readonly MailHostedDomainView[];
   mailboxes: readonly MailHostedMailboxView[];
+  members?: readonly HostedMailOrgMember[];
   loading?: boolean;
   error?: unknown;
   busyAction?: string | null;
   liveChecksByDomainId?: Readonly<Record<string, NonNullable<MailHostedDomainVerifyResult['liveCheck']>>>;
   liveAnnouncement?: string | null;
   stepUpRequired?: boolean;
+  registerSuccessVersion?: number;
+  createSuccessVersion?: number;
   onStepUpVerified?: () => void;
   onStepUpCancel?: () => void;
   onRegisterDomain?: (input: { domain: string; mxTarget?: string | undefined; spfInclude?: string | undefined }) => void;
@@ -125,12 +164,15 @@ export function MailHostedDomainsView({
   provider,
   domains,
   mailboxes,
+  members = [],
   loading = false,
   error = null,
   busyAction = null,
   liveChecksByDomainId = {},
   liveAnnouncement = null,
   stepUpRequired = false,
+  registerSuccessVersion = 0,
+  createSuccessVersion = 0,
   onStepUpVerified,
   onStepUpCancel,
   onRegisterDomain,
@@ -144,7 +186,6 @@ export function MailHostedDomainsView({
 }: MailHostedDomainsViewProps) {
   const t = useTranslations('mailHosted');
   const canManage = canManageHostedMail(role);
-  const brand = brandName();
 
   // Domain registration form state
   const [domainInput, setDomainInput] = useState('');
@@ -170,6 +211,24 @@ export function MailHostedDomainsView({
   const [transferMode, setTransferMode] = useState<MailHostedTransferMode>('alias_and_suspend');
   const [transferSuspendSource, setTransferSuspendSource] = useState(true);
   const [transferAddAlias, setTransferAddAlias] = useState(true);
+  const [transferDepartingUserId, setTransferDepartingUserId] = useState('');
+  const [transferTargetManagerUserId, setTransferTargetManagerUserId] = useState('');
+
+  useEffect(() => {
+    if (registerSuccessVersion > 0) {
+      setDomainInput('');
+      setMxTargetInput('');
+      setSpfIncludeInput('');
+    }
+  }, [registerSuccessVersion]);
+
+  useEffect(() => {
+    if (createSuccessVersion > 0) {
+      setLocalPart('');
+      setDisplayName('');
+      setQuotaGb(DEFAULT_QUOTA_GB);
+    }
+  }, [createSuccessVersion]);
 
   useEffect(() => {
     if (verifiedDomains.length > 0 && !verifiedDomains.some((d) => d.id === selectedDomainId)) {
@@ -180,6 +239,10 @@ export function MailHostedDomainsView({
   const activeMailboxes = useMemo(
     () => mailboxes.filter((m) => m.status === 'active'),
     [mailboxes],
+  );
+  const eligibleManagerMembers = useMemo(
+    () => members.filter((m) => m.role !== 'viewer'),
+    [members],
   );
 
   const selectedDomain = verifiedDomains.find((d) => d.id === selectedDomainId) ?? verifiedDomains[0] ?? null;
@@ -193,9 +256,6 @@ export function MailHostedDomainsView({
       ...(mxTargetInput.trim() ? { mxTarget: mxTargetInput.trim() } : {}),
       ...(spfIncludeInput.trim() ? { spfInclude: spfIncludeInput.trim() } : {}),
     });
-    setDomainInput('');
-    setMxTargetInput('');
-    setSpfIncludeInput('');
   }
 
   function handleCreateMailboxSubmit(event: FormEvent) {
@@ -204,7 +264,7 @@ export function MailHostedDomainsView({
     const parsedGb = Number(quotaGb);
     const quotaBytes = Number.isFinite(parsedGb) && parsedGb > 0 ? Math.round(parsedGb * BYTES_PER_GIB) : undefined;
     const passwordToSubmit = initialPassword.trim() || undefined;
-    // Never keep an initial password in React state after submission.
+    // Always clear initial password from React state immediately upon submission.
     setInitialPassword('');
     onCreateMailbox({
       hostedDomainId: selectedDomain.id,
@@ -213,9 +273,6 @@ export function MailHostedDomainsView({
       ...(quotaBytes !== undefined ? { quotaBytes } : {}),
       ...(passwordToSubmit !== undefined ? { initialPassword: passwordToSubmit } : {}),
     });
-    setLocalPart('');
-    setDisplayName('');
-    setQuotaGb(DEFAULT_QUOTA_GB);
   }
 
   function startEditAliases(mailbox: MailHostedMailboxView) {
@@ -240,6 +297,8 @@ export function MailHostedDomainsView({
     setTransferMode('alias_and_suspend');
     setTransferSuspendSource(true);
     setTransferAddAlias(true);
+    setTransferDepartingUserId('');
+    setTransferTargetManagerUserId('');
   }
 
   if (!canManage) {
@@ -277,7 +336,7 @@ export function MailHostedDomainsView({
         <CardContent className="space-y-4 p-0">
           {provider === 'external_imap' && (
             <Alert data-testid="mail-hosted-external-notice">
-              <AlertDescription>{t('externalManagedNotice', { brand })}</AlertDescription>
+              <AlertDescription>{t('externalManagedNotice')}</AlertDescription>
             </Alert>
           )}
 
@@ -414,7 +473,7 @@ export function MailHostedDomainsView({
 
                     {removeBlocked && (
                       <p className="text-xs text-muted-foreground">
-                        {t('removeDomainBlockedHint', { count: domain.mailboxCount })}
+                        {t('removeDomainBlockedHint', { count: String(domain.mailboxCount) })}
                       </p>
                     )}
 
@@ -451,17 +510,15 @@ export function MailHostedDomainsView({
                         </TableHeader>
                         <TableBody>
                           {recordsToShow.map((rec) => {
-                            const guidanceText =
-                              rec.guidanceKey && GUIDANCE_KEYS.has(rec.guidanceKey)
-                                ? t(`guidance.${rec.guidanceKey}` as Parameters<typeof t>[0])
-                                : null;
+                            const mappedGuidance = rec.guidanceKey ? GUIDANCE_KEY_MAP[rec.guidanceKey] : undefined;
+                            const guidanceText = mappedGuidance ? t(`guidance.${mappedGuidance}`) : null;
                             return (
                               <TableRow key={`${domain.id}:${rec.purpose}`} data-testid={`mail-hosted-dns-row-${rec.purpose}`}>
                                 <TableCell className="align-top font-medium uppercase">
                                   <div>{rec.purpose}</div>
                                   {rec.priority !== null && (
                                     <div className="text-xs font-normal text-muted-foreground">
-                                      {t('priorityTag', { priority: rec.priority })}
+                                      {t('priorityTag', { priority: String(rec.priority) })}
                                     </div>
                                   )}
                                 </TableCell>
@@ -472,8 +529,8 @@ export function MailHostedDomainsView({
                                     copyLabel={t('copyLabel')}
                                     copiedLabel={t('copiedLabel')}
                                     inputAriaLabel={`${rec.purpose.toUpperCase()} ${t('dnsColumns.name')}`}
-                                    onCopied={() => toast.success(t('copySuccessToast'))}
-                                    onCopyError={() => toast.error(t('copyErrorToast'))}
+                                    onCopied={() => toast(t('copySuccessToast'))}
+                                    onCopyError={() => toast(t('copyErrorToast'), 'error')}
                                   />
                                 </TableCell>
                                 <TableCell className="min-w-64 align-top">
@@ -482,8 +539,8 @@ export function MailHostedDomainsView({
                                     copyLabel={t('copyLabel')}
                                     copiedLabel={t('copiedLabel')}
                                     inputAriaLabel={`${rec.purpose.toUpperCase()} ${t('dnsColumns.value')}`}
-                                    onCopied={() => toast.success(t('copySuccessToast'))}
-                                    onCopyError={() => toast.error(t('copyErrorToast'))}
+                                    onCopied={() => toast(t('copySuccessToast'))}
+                                    onCopyError={() => toast(t('copyErrorToast'), 'error')}
                                   />
                                   {guidanceText && (
                                     <p className="mt-1 text-xs text-muted-foreground">{guidanceText}</p>
@@ -629,7 +686,10 @@ export function MailHostedDomainsView({
               {mailboxes.map((mb) => {
                 const isEditingAliases = editingAliasMailboxId === mb.id;
                 const isTransferOpen = transferSourceId === mb.id;
-                const transferTargets = activeMailboxes.filter((candidate) => candidate.id !== mb.id);
+                const hasOtherActiveTarget = activeMailboxes.some((candidate) => candidate.id !== mb.id);
+                const transferTargets = isTransferOpen
+                  ? activeMailboxes.filter((candidate) => candidate.id !== mb.id)
+                  : [];
                 const selectedTransferTarget = transferTargets.find((c) => c.id === transferTargetId) ?? null;
                 const quotaDisplayGb =
                   mb.quotaBytes !== null ? Math.max(1, Math.round(mb.quotaBytes / BYTES_PER_GIB)) : null;
@@ -653,7 +713,9 @@ export function MailHostedDomainsView({
                         </div>
                         <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                           <span>{mb.displayName}</span>
-                          {quotaDisplayGb !== null && <span>{t('quotaSummary', { gb: quotaDisplayGb })}</span>}
+                          {quotaDisplayGb !== null && (
+                            <span>{t('quotaSummary', { gb: String(quotaDisplayGb) })}</span>
+                          )}
                         </div>
                         <div className="text-xs text-muted-foreground">
                           {t('aliasesLabel')}:{' '}
@@ -716,7 +778,7 @@ export function MailHostedDomainsView({
                           </ConfirmDialog>
                         ) : null}
 
-                        {transferTargets.length > 0 && mb.status !== 'disconnected' && (
+                        {hasOtherActiveTarget && mb.status !== 'disconnected' && (
                           <Button
                             type="button"
                             variant="outline"
@@ -802,11 +864,52 @@ export function MailHostedDomainsView({
                               data-testid="mail-hosted-transfer-mode-select"
                             >
                               <option value="alias_and_suspend">{t('transferModes.alias_and_suspend')}</option>
-                              <option value="archive_copy">{t('transferModes.archive_copy')}</option>
-                              <option value="reassign_owner">{t('transferModes.reassign_owner')}</option>
+                              {provider !== 'stalwart' && (
+                                <option value="reassign_owner">{t('transferModes.reassign_owner')}</option>
+                              )}
                             </select>
                           </div>
                         </div>
+
+                        {members.length > 0 && (
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="space-y-1.5">
+                              <Label htmlFor={`transfer-departing-${mb.id}`}>{t('transferDepartingMemberLabel')}</Label>
+                              <select
+                                id={`transfer-departing-${mb.id}`}
+                                value={transferDepartingUserId}
+                                onChange={(e) => setTransferDepartingUserId(e.target.value)}
+                                className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                                data-testid="mail-hosted-transfer-departing-select"
+                              >
+                                <option value="">{t('transferMemberNone')}</option>
+                                {members.map((member) => (
+                                  <option key={member.userId} value={member.userId}>
+                                    {member.displayName ? `${member.displayName} (${member.email})` : member.email}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <Label htmlFor={`transfer-manager-${mb.id}`}>{t('transferTargetManagerLabel')}</Label>
+                              <select
+                                id={`transfer-manager-${mb.id}`}
+                                value={transferTargetManagerUserId}
+                                onChange={(e) => setTransferTargetManagerUserId(e.target.value)}
+                                className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                                data-testid="mail-hosted-transfer-manager-select"
+                              >
+                                <option value="">{t('transferMemberNone')}</option>
+                                {eligibleManagerMembers.map((member) => (
+                                  <option key={member.userId} value={member.userId}>
+                                    {member.displayName ? `${member.displayName} (${member.email})` : member.email}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        )}
 
                         <div className="flex flex-col gap-2 sm:flex-row sm:gap-6">
                           <label className="flex min-h-11 items-center gap-2 text-sm text-foreground">
@@ -843,6 +946,10 @@ export function MailHostedDomainsView({
                                 mode: transferMode,
                                 suspendSource: transferSuspendSource,
                                 addSourceAsAlias: transferAddAlias,
+                                ...(transferDepartingUserId ? { departingUserId: transferDepartingUserId } : {}),
+                                ...(transferTargetManagerUserId
+                                  ? { targetManagerUserId: transferTargetManagerUserId }
+                                  : {}),
                               });
                               setTransferSourceId(null);
                             }}
@@ -880,26 +987,60 @@ export function MailHostedDomainsView({
   );
 }
 
-export function MailHostedDomainsCard({ slug, role }: { slug: string; role: string | null | undefined }) {
+export function MailHostedDomainsCard({
+  slug,
+  role,
+  members = [],
+}: {
+  slug: string;
+  role: string | null | undefined;
+  members?: readonly HostedMailOrgMember[];
+}) {
   const t = useTranslations('mailHosted');
   const canManage = canManageHostedMail(role);
-  const [liveChecks, setLiveChecks] = useState<
-    Record<string, NonNullable<MailHostedDomainVerifyResult['liveCheck']>>
-  >({});
+  const [liveChecks, setLiveChecks] = useState<Record<string, StoredLiveCheck>>({});
   const [liveAnnouncement, setLiveAnnouncement] = useState<string | null>(null);
   const [pendingTransfer, setPendingTransfer] = useState<HostedMailboxTransferDraft | null>(null);
+  const [registerSuccessVersion, setRegisterSuccessVersion] = useState(0);
+  const [createSuccessVersion, setCreateSuccessVersion] = useState(0);
 
   const domainsQuery = useQuery<MailHostedDomainListResult>({
     queryKey: ['mailHosted', 'domains', slug],
-    queryFn: () => orpc.mailHosted.listDomains({}),
+    queryFn: () => client.mailHosted.listDomains({}),
     enabled: canManage,
+    // Bounded polling while a recently requested DNS check is waiting for the 1-minute worker sweep.
+    refetchInterval: (query) => {
+      const list = query.state.data?.domains ?? [];
+      const now = Date.now();
+      const awaitingWorker = list.some((d) => {
+        if (d.status !== 'pending' || !d.checkRequestedAt) return false;
+        const requestedMs = Date.parse(d.checkRequestedAt);
+        const checkedMs = d.checkedAt ? Date.parse(d.checkedAt) : 0;
+        return requestedMs > checkedMs && now - requestedMs < PENDING_POLL_WINDOW_MS;
+      });
+      return awaitingWorker ? PENDING_POLL_INTERVAL_MS : false;
+    },
   });
 
   const mailboxesQuery = useQuery<MailHostedMailboxListResult>({
     queryKey: ['mailHosted', 'mailboxes', slug],
-    queryFn: () => orpc.mailHosted.listMailboxes({ includeDisconnected: false }),
+    queryFn: () => client.mailHosted.listMailboxes({ includeDisconnected: false, limit: 200 }),
     enabled: canManage,
   });
+
+  // Drop stale liveCheck previews once the authoritative worker check has completed newer than the preview.
+  const activeLiveChecks = useMemo(() => {
+    const out: Record<string, NonNullable<MailHostedDomainVerifyResult['liveCheck']>> = {};
+    for (const domain of domainsQuery.data?.domains ?? []) {
+      const stored = liveChecks[domain.id];
+      if (!stored) continue;
+      const authoritativeCheckedMs = domain.checkedAt ? Date.parse(domain.checkedAt) : 0;
+      if (authoritativeCheckedMs < stored.checkedAtMs) {
+        out[domain.id] = stored.check;
+      }
+    }
+    return out;
+  }, [domainsQuery.data?.domains, liveChecks]);
 
   function invalidateAll() {
     void queryClient.invalidateQueries({ queryKey: ['mailHosted', 'domains', slug] });
@@ -908,24 +1049,28 @@ export function MailHostedDomainsCard({ slug, role }: { slug: string; role: stri
 
   const registerMutation = useMutation({
     mutationFn: (input: { domain: string; mxTarget?: string | undefined; spfInclude?: string | undefined }) =>
-      orpc.mailHosted.registerDomain(input),
+      client.mailHosted.registerDomain(input),
     onSuccess: (created) => {
+      setRegisterSuccessVersion((v) => v + 1);
       const msg = t('registeredToast', { domain: created.domain });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const verifyMutation = useMutation({
-    mutationFn: (domain: MailHostedDomainView) => orpc.mailHosted.verifyDomain({ id: domain.id }),
+    mutationFn: (domain: MailHostedDomainView) => client.mailHosted.verifyDomain({ id: domain.id }),
     onSuccess: (result) => {
       if (result.liveCheck) {
-        setLiveChecks((prev) => ({ ...prev, [result.id]: result.liveCheck! }));
+        setLiveChecks((prev) => ({
+          ...prev,
+          [result.id]: { checkedAtMs: Date.now(), check: result.liveCheck! },
+        }));
       }
       const msg = t('verifyQueuedToast', { domain: result.domain });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(
         result.liveCheck
           ? result.liveCheck.allVerified
@@ -935,18 +1080,18 @@ export function MailHostedDomainsCard({ slug, role }: { slug: string; role: stri
       );
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const removeMutation = useMutation({
-    mutationFn: (domain: MailHostedDomainView) => orpc.mailHosted.removeDomain({ id: domain.id }),
+    mutationFn: (domain: MailHostedDomainView) => client.mailHosted.removeDomain({ id: domain.id }),
     onSuccess: (_, domain) => {
       const msg = t('removedDomainToast', { domain: domain.domain });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const createMailboxMutation = useMutation({
@@ -956,63 +1101,62 @@ export function MailHostedDomainsCard({ slug, role }: { slug: string; role: stri
       displayName: string;
       quotaBytes?: number | undefined;
       initialPassword?: string | undefined;
-    }) => orpc.mailHosted.createMailbox({ ...input, memberRole: 'manager' }),
+    }) => client.mailHosted.createMailbox({ ...input, memberRole: 'manager' }),
     onSuccess: (created) => {
+      setCreateSuccessVersion((v) => v + 1);
       const msg = t('createdMailboxToast', { address: created.emailAddress });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const aliasMutation = useMutation({
     mutationFn: ({ mailbox, aliases }: { mailbox: MailHostedMailboxView; aliases: string[] }) =>
-      orpc.mailHosted.setAliases({ mailboxId: mailbox.id, aliases, operatorManaged: false }),
+      client.mailHosted.setAliases({ mailboxId: mailbox.id, aliases, operatorManaged: false }),
     onSuccess: (updated) => {
       const msg = t('aliasesUpdatedToast', { address: updated.emailAddress });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const suspendMutation = useMutation({
     mutationFn: (mailbox: MailHostedMailboxView) =>
-      orpc.mailHosted.suspendMailbox({ mailboxId: mailbox.id, operatorManaged: false }),
+      client.mailHosted.suspendMailbox({ mailboxId: mailbox.id, operatorManaged: false }),
     onSuccess: (updated) => {
       const msg = t('suspendedToast', { address: updated.emailAddress });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const resumeMutation = useMutation({
     mutationFn: (mailbox: MailHostedMailboxView) =>
-      orpc.mailHosted.resumeMailbox({ mailboxId: mailbox.id, operatorManaged: false }),
+      client.mailHosted.resumeMailbox({ mailboxId: mailbox.id, operatorManaged: false }),
     onSuccess: (updated) => {
       const msg = t('resumedToast', { address: updated.emailAddress });
-      toast.success(msg);
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
-    onError: (err) => toast.error(errorMessage(err)),
+    onError: (err) => toast(errorMessage(err), 'error'),
   });
 
   const transferMutation = useMutation({
     mutationFn: (input: HostedMailboxTransferDraft) =>
-      orpc.mailHosted.transferMailbox({ ...input, operatorManaged: false }),
+      client.mailHosted.transferMailbox({ ...input, operatorManaged: false }),
     onSuccess: (res) => {
       setPendingTransfer(null);
-      const msg = t('transferredToast', {
-        source: res.sourceAddress,
-        target: res.targetAddress,
-        folder: res.archiveFolderName,
-      });
-      toast.success(msg);
+      const msg = res.operatorManaged
+        ? t('transferredOperatorToast', { source: res.sourceAddress, target: res.targetAddress })
+        : t('transferredToast', { source: res.sourceAddress, target: res.targetAddress });
+      toast(msg);
       setLiveAnnouncement(msg);
       invalidateAll();
     },
@@ -1021,7 +1165,7 @@ export function MailHostedDomainsCard({ slug, role }: { slug: string; role: stri
         setPendingTransfer(variables);
         return;
       }
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -1049,12 +1193,15 @@ export function MailHostedDomainsCard({ slug, role }: { slug: string; role: stri
       provider={domainsQuery.data?.provider ?? 'sandbox'}
       domains={domainsQuery.data?.domains ?? []}
       mailboxes={mailboxesQuery.data?.mailboxes ?? []}
+      members={members}
       loading={domainsQuery.isLoading || mailboxesQuery.isLoading}
       error={domainsQuery.error ?? mailboxesQuery.error}
       busyAction={busyAction}
-      liveChecksByDomainId={liveChecks}
+      liveChecksByDomainId={activeLiveChecks}
       liveAnnouncement={liveAnnouncement}
       stepUpRequired={pendingTransfer !== null}
+      registerSuccessVersion={registerSuccessVersion}
+      createSuccessVersion={createSuccessVersion}
       onStepUpVerified={() => {
         if (!pendingTransfer) return;
         const retry = pendingTransfer;
