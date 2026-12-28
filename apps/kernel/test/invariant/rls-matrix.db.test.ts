@@ -129,6 +129,9 @@ const MACHINERY = new Set([
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
   // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_kernel.web_chat_session',
+  // #13355 / #13495 (Ludy Mail Phase 2 Step 0b, ADR-0071): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key envelope per hosted custom domain:
+  // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_mail.hosted_dkim_key',
   // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): definer-only CredentialBroker-sealed Gmail/Outlook OAuth and IMAP/SMTP credential envelope per mailbox:
   // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_mail.mailbox_credential',
@@ -332,6 +335,9 @@ const PENDING_TABLES = new Set<string>([
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 9 ludy_mail.* tables (8 tenant tables + definer-only mailbox_credential MACHINERY) graduated to active RLS checks.
+  // #13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, ADR-0071): hosted custom domains and definer-only sealed DKIM private keys (MACHINERY). Land before their Slice 5b migration.
+  'ludy_mail.hosted_dkim_key',
+  'ludy_mail.hosted_domain',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
@@ -587,6 +593,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Step 0 #13385): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
   ['ludy_mail.folder', () => 'false'], // Ludy Mail folders (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
+  ['ludy_mail.hosted_domain', () => 'false'], // Ludy Mail Phase 2 hosted custom domains (#13355, Step 0b #13495): closed to member_vy by member_vy_sealed_closed; owner/admin in user context or system DNS check worker only.
   ['ludy_mail.mailbox_account', () => 'false'], // Ludy Mail mailbox accounts (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
   ['ludy_mail.mailbox_member', () => 'false'], // Ludy Mail shared mailbox memberships (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
   ['ludy_mail.message', () => 'false'], // Ludy Mail messages (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
@@ -11192,6 +11199,52 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // #13355 / #13495 (Ludy Mail Phase 2 Step 0b, ADR-0071): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key envelope per hosted custom domain (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its Slice 5b migration.
+  'ludy_mail.hosted_dkim_key': {
+    make: (o) => {
+      const hostedDomainId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.hosted_domain',
+            values: {
+              org_id: o.id,
+              id: hostedDomainId,
+              domain: `rls-${tag()}.vn`,
+              provisioning_provider: 'sandbox',
+              status: 'pending',
+              dkim_selector: 'ludy202612',
+              dkim_public_key: 'A'.repeat(120),
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          hosted_domain_id: hostedDomainId,
+          selector: 'ludy202612',
+          key_id: 'rls-matrix',
+          envelope: '\\x00',
+        },
+      };
+    },
+  },
+  // #13355 / #13495 (Ludy Mail Phase 2 Step 0b, ADR-0071): custom domain for company-provisioned hosted mailboxes (PRIMARY KEY (org_id, id), apply_tenant_rls, RESTRICTIVE mcp_sealed_closed, member_vy_sealed_closed). Starts pending and unchecked; update probes assign updated_at to itself (matching ludy_email.sender_domain). Lands in PENDING_TABLES before its Slice 5b migration.
+  'ludy_mail.hosted_domain': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        domain: `rls-${tag()}.vn`,
+        provisioning_provider: 'sandbox',
+        status: 'pending',
+        dkim_selector: 'ludy202612',
+        dkim_public_key: 'A'.repeat(120),
+      },
+    }),
   },
   // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): connected private or shared mailbox account (PRIMARY KEY (org_id, id), RESTRICTIVE mailbox_visibility, mcp_sealed_closed, member_vy_sealed_closed). Lands in PENDING_TABLES before its Slice 1 migration.
   'ludy_mail.mailbox_account': {

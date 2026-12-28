@@ -274,6 +274,10 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('startWorker', 'mail-sync')]: {
     reason: 'scheduled cron tick for Ludy Mail mailbox sync sweep (#13355, #13404, ADR-0071): syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared; tightened to commands once @ludy/mod-mail is imported in Slice 2',
   },
+  // Ludy Mail Phase 2 Step 0b (#13355, #13495, ADR-0071): minute sweep that checks hosted custom domains that are due (mail-domain-check); reads MX/SPF/DKIM/DMARC DNS records via mail.dns only (no HTTP, no mail sent) for domains added by an owner or admin.
+  [otherSendKey('startWorker', 'mail-domain-check')]: {
+    reason: 'reads MX/SPF/DKIM/DMARC DNS records via mail.dns for hosted custom domains an owner or admin added (Ludy Mail Phase 2 #13355, #13495) and sends no mail and no tenant request',
+  },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -283,6 +287,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
   [otherSendKey('startWorker', 'mail-sync')]: '#13355',
+  [otherSendKey('startWorker', 'mail-domain-check')]: '#13355',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
@@ -369,6 +374,8 @@ describe('job egress (#1653)', () => {
     if (ALL_QUEUES.includes('automation-flow-ai')) expect(queueEgress('automation-flow-ai')).toEqual(['provider:ai']);
     if (ALL_QUEUES.includes('automation-flow-schedule')) expect(queueEgress('automation-flow-schedule')).toBe('none');
     if (ALL_QUEUES.includes('automation-flow-retention')) expect(queueEgress('automation-flow-retention')).toBe('none');
+    // Ludy Mail Phase 2 hosted-domain DNS check queue (#13355, Step 0b #13495): pin expected egress from base once Slice 5b declares it in jobs-schema.ts.
+    if (ALL_QUEUES.includes('mail-domain-check')) expect(queueEgress('mail-domain-check')).toEqual(['provider:mail']);
   });
 
   it('works only declared queues, works every declared queue, and sends and schedules only declared ones', () => {
