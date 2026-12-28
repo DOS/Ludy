@@ -78,6 +78,7 @@ export interface LudyCrmSchema {
   'ludy_crm.group_session': CrmGroupSessionTable;
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.help_article': CrmHelpArticleTable;
+  'ludy_crm.help_center_inquiry': CrmHelpCenterInquiryTable;
   'ludy_crm.help_center_settings': CrmHelpCenterSettingsTable;
   'ludy_crm.help_collection': CrmHelpCollectionTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
@@ -2015,6 +2016,16 @@ export interface CrmHelpArticleTable {
   search: ColumnType<string | null, never, never>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_crm.help_center_inquiry */
+export interface CrmHelpCenterInquiryTable {
+  org_id: string;
+  id: Generated<string>;
+  conversation_id: string | null;
+  consent_version: string;
+  consented_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_crm.help_center_settings */

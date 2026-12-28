@@ -100,6 +100,7 @@ import {
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
   type ConversationAttachmentType,
+  HELP_CENTER_PUBLIC_PREFIX,
   WEB_CHAT_TOKEN_HEADER,
   WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
@@ -433,13 +434,20 @@ import {
 } from './feedback-link.ts';
 import {
   HELP_CENTER_ARTICLE_PER_MINUTE,
+  HELP_CENTER_INQUIRY_BODY_MAX,
+  HELP_CENTER_INQUIRY_PER_IP_PER_ORG_PER_HOUR,
+  HELP_CENTER_INQUIRY_PER_ORG_PER_MINUTE,
+  HELP_CENTER_INQUIRY_REQUESTS_PER_MINUTE,
   HELP_CENTER_LIST_PER_MINUTE,
   HELP_CENTER_VOTE_PER_MINUTE,
   HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE,
   helpCenterPublicArticle,
+  helpCenterPublicInquirySubmit,
   helpCenterPublicList,
   helpCenterPublicVote,
+  matchPublicHelpCenterPagePath,
   normalizeHelpCenterSlug,
+  resolveHelpCenterEmbedFrameAncestors,
 } from './help-center-public.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
@@ -1143,6 +1151,14 @@ export interface HttpDeps {
   helpCenterArticleLimit?: RateLimiter;
   helpCenterVoteLimit?: RateLimiter;
   helpCenterVoteTargetLimit?: RateLimiter;
+  helpCenterInquiryLimits?: {
+    requests?: RateLimiter;
+    perOrg?: RateLimiter;
+    perIpPerOrgHour?: WindowRateLimiter;
+    challengeSecret?: string | Buffer;
+    challengeDifficulty?: number;
+    now?: () => number;
+  };
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -2142,7 +2158,7 @@ export function createHttpApp(deps: HttpDeps) {
   // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
   app.use('*', async (c, next) => {
     await next();
-    if (c.req.path === SIGN_PAGE_PATH) {
+    if (c.req.path === SIGN_PAGE_PATH || c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`)) {
       const csp = c.res.headers.get('content-security-policy') ?? '';
       if (csp.includes('frame-ancestors https://')) {
         c.res.headers.delete('x-frame-options');
@@ -4508,6 +4524,19 @@ export function createHttpApp(deps: HttpDeps) {
     const helpCenterArticleLimit = deps.helpCenterArticleLimit ?? new RateLimiter({ perMinute: HELP_CENTER_ARTICLE_PER_MINUTE });
     const helpCenterVoteLimit = deps.helpCenterVoteLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_MINUTE });
     const helpCenterVoteTargetLimit = deps.helpCenterVoteTargetLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE });
+    const helpCenterInquiryLimit =
+      deps.helpCenterInquiryLimits?.requests ?? new RateLimiter({ perMinute: HELP_CENTER_INQUIRY_REQUESTS_PER_MINUTE });
+    const helpCenterInquiryPerOrg =
+      deps.helpCenterInquiryLimits?.perOrg ?? new RateLimiter({ perMinute: HELP_CENTER_INQUIRY_PER_ORG_PER_MINUTE });
+    const helpCenterInquiryPerIpPerOrgHour =
+      deps.helpCenterInquiryLimits?.perIpPerOrgHour ??
+      new WindowRateLimiter({
+        limit: HELP_CENTER_INQUIRY_PER_IP_PER_ORG_PER_HOUR,
+        windowMs: 3_600_000,
+        now: deps.helpCenterInquiryLimits?.now,
+      });
+    const helpCenterInquiryChallengeSecret = deriveEdgeChallengeSecret(deps.helpCenterInquiryLimits?.challengeSecret);
+    const helpCenterInquiryChallengeStore = new ChallengeStore();
     const setHelpCenterPublicHeaders = (c: Context) => {
       c.header('content-security-policy', PUBLIC_PAGE_CSP);
       c.header('cache-control', 'no-store');
@@ -4586,6 +4615,96 @@ export function createHttpApp(deps: HttpDeps) {
           );
           return result ? c.json(result) : helpCenterNotFound(c);
         } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    app.post(
+      '/api/help-center/:orgSlug/inquiry',
+      async (c, next) => {
+        setHelpCenterPublicHeaders(c);
+        return next();
+      },
+      bodyLimit({
+        maxSize: HELP_CENTER_INQUIRY_BODY_MAX,
+        onError: (c) =>
+          c.json(
+            { code: 'TOO_LARGE', message: 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại' },
+            413,
+          ),
+      }),
+      async (c) => {
+        const rawSlug = c.req.param('orgSlug');
+        const normOrg = normalizeHelpCenterSlug(rawSlug, HELP_CENTER_ORG_SLUG_MAX);
+        const parsedJson = await c.req.json().catch(() => null);
+        const rawPayload =
+          parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
+            ? (parsedJson as Record<string, unknown>)
+            : null;
+        const challengeToken = typeof rawPayload?.challengeToken === 'string' ? rawPayload.challengeToken : undefined;
+        const challengeNonce = typeof rawPayload?.challengeNonce === 'string' ? rawPayload.challengeNonce : undefined;
+        let inquiryPayload: unknown = rawPayload;
+        if (rawPayload && ('challengeToken' in rawPayload || 'challengeNonce' in rawPayload)) {
+          const stripped: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k !== 'challengeToken' && k !== 'challengeNonce') stripped[k] = v;
+          }
+          inquiryPayload = stripped;
+        }
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const rl = rateLimit(c, {
+          ipKey,
+          target: normOrg ?? '__invalid__',
+          perIp: helpCenterInquiryLimit,
+          perTarget: helpCenterInquiryPerOrg,
+          perIpPerTarget: helpCenterInquiryPerIpPerOrgHour,
+          challenge: {
+            secret: helpCenterInquiryChallengeSecret,
+            store: helpCenterInquiryChallengeStore,
+            kind: 'pow',
+            token: challengeToken,
+            nonce: challengeNonce,
+            difficulty: deps.helpCenterInquiryLimits?.challengeDifficulty,
+            nowMs: deps.helpCenterInquiryLimits?.now?.(),
+          },
+          onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+        });
+        if (!rl.allowed) {
+          const message = rl.challenge
+            ? 'Bạn gửi nhiều yêu cầu liên tiếp. Đang xác minh trình duyệt để tiếp tục.'
+            : rl.scope === 'per_ip_target_hour'
+              ? 'Bạn đã đạt giới hạn gửi yêu cầu hỗ trợ trong giờ này, vui lòng thử lại sau.'
+              : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
+          c.header('retry-after', String(rl.retryAfterSeconds));
+          return c.json(
+            {
+              code: rl.challenge ? 'CHALLENGE_REQUIRED' : 'RATE_LIMITED',
+              message,
+              retryAfterSeconds: rl.retryAfterSeconds,
+              ...(rl.challenge ? { challenge: rl.challenge } : {}),
+            },
+            429,
+          );
+        }
+        try {
+          const result = await helpCenterPublicInquirySubmit(
+            runtime,
+            rawSlug,
+            inquiryPayload,
+            c.req.header('user-agent'),
+          );
+          if (!result) {
+            rl.refundNotStored();
+            return helpCenterNotFound(c);
+          }
+          if (result.droppedBot) {
+            rl.refundNotStored();
+          }
+          return c.json({ accepted: true }, 202);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 422 || error.status === 429)) {
+            rl.refundNotStored();
+          }
           return problem(c, error);
         }
       },
@@ -15439,6 +15558,7 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === '/-/review' ||
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
+      const helpCenterRoute = matchPublicHelpCenterPagePath(c.req.path);
       let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage ? signCsp : csp;
       if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {
         const frameAncestors = await resolveSignEmbedFrameAncestors(runtime, roadmapBilling, c.req.query('org'));
@@ -15451,14 +15571,17 @@ export function createHttpApp(deps: HttpDeps) {
             ? await resolveRoadmapEmbedFrameAncestors(runtime, roadmapBilling, roadmapRoute.orgSlug, roadmapRoute.boardSlug)
             : null;
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
+      } else if (helpCenterRoute && c.req.query('embed') === '1') {
+        const frameAncestors = await resolveHelpCenterEmbedFrameAncestors(runtime, helpCenterRoute.orgSlug);
+        pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
+      if (isSignPage || isCareersPage || roadmapRoute || helpCenterRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage) {
+      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage || (helpCenterRoute && c.req.query('embed') === '1')) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

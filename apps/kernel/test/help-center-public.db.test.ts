@@ -14,19 +14,23 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  HelpArticleItem,
-  HelpCenterPublicArticleResponse,
-  HelpCenterPublicList,
-  HelpCenterPublicVoteResult,
-  HelpCenterSettings,
-  HelpCenterStarterSeedResult,
-  HelpCollectionItem,
+import {
+  WEB_INQUIRY_CONSENT_VERSION,
+  type ConversationDetail,
+  type HelpArticleItem,
+  type HelpCenterPublicArticleResponse,
+  type HelpCenterPublicList,
+  type HelpCenterPublicVoteResult,
+  type HelpCenterSettings,
+  type HelpCenterStarterSeedResult,
+  type HelpCollectionItem,
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { loadConfig } from '../src/config.ts';
-import { createHttpApp } from '../src/http.ts';
+import { runConversationIntake } from '../src/conversations-worker.ts';
+import { createHttpApp, type HttpDeps } from '../src/http.ts';
+import { WindowRateLimiter, solveProofOfWork } from '../src/public-edge.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -39,8 +43,11 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
   let adminUrl = '';
   let adminPool: pg.Pool;
   let appPool: pg.Pool;
+  let workerPool: pg.Pool;
   let db: Db;
+  let workerDb: Db;
   let rt: Runtime;
+  let workerRt: Runtime;
 
   const asUser = (userId: string): UserActor => ({
     type: 'user',
@@ -56,6 +63,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
       articleLimit?: RateLimiter;
       voteLimit?: RateLimiter;
       voteTargetLimit?: RateLimiter;
+      inquiryLimits?: HttpDeps['helpCenterInquiryLimits'];
     },
   ) {
     const webDist = mkdtempSync(join(tmpdir(), 'ludy-help-public-'));
@@ -80,6 +88,7 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
       ...(overrides?.articleLimit ? { helpCenterArticleLimit: overrides.articleLimit } : {}),
       ...(overrides?.voteLimit ? { helpCenterVoteLimit: overrides.voteLimit } : {}),
       ...(overrides?.voteTargetLimit ? { helpCenterVoteTargetLimit: overrides.voteTargetLimit } : {}),
+      ...(overrides?.inquiryLimits ? { helpCenterInquiryLimits: overrides.inquiryLimits } : {}),
     });
   }
 
@@ -98,15 +107,23 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     appUrl.username = 'ludy_app';
     appUrl.password = 'test-app-pw';
     appPool = createPool({ connectionString: appUrl.toString(), max: 4 });
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createPool({ connectionString: workerUrl.toString(), max: 4 });
     db = createDb(appPool);
-    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+    workerDb = createDb(workerPool);
+    const registry = {
       commands: [...kernelCommands, ...crmCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries],
-    });
+    };
+    rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register(registry);
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(registry);
   });
 
   afterAll(async () => {
     await appPool?.end();
+    await workerPool?.end();
     await adminPool?.end();
     if (!ADMIN) return;
     const rootPool = createPool({ connectionString: ADMIN, max: 1, resetOnRelease: false });
@@ -252,5 +269,279 @@ suite('Public Customer Support Help Center HTTP edge (#13306)', () => {
     await rt.execute('kernel.org.set_app', { module: 'crm', enabled: false }, { actor, orgId });
     expect((await http.request(`/api/help-center/${slug}`)).status).toBe(404);
     expect((await http.request(`/api/help-center/${slug}/articles/chinh-sach-doi-tra`)).status).toBe(404);
+  });
+
+  it('enforces dynamic frame-ancestors CSP on /-/help/:orgSlug?embed=1 and processes hardened web_inquiry intake (#13308)', async () => {
+    const owner = await upsertIdentity(db, {
+      issuer: 'test-help-embed',
+      subject: randomUUID(),
+      email: `owner-${randomUUID().slice(0, 8)}@help-embed.test`,
+      name: 'Chủ Shop Nhúng',
+    });
+    const { orgId, slug } = await createOrg(rt, asUser(owner), `Embed Help ${randomUUID().slice(0, 6)}`);
+    const actor = asUser(owner);
+    const http = makeHttp(rt, {
+      inquiryLimits: {
+        requests: new RateLimiter({ perMinute: 20 }),
+        perOrg: new RateLimiter({ perMinute: 20 }),
+        perIpPerOrgHour: new WindowRateLimiter({ limit: 20, windowMs: 3_600_000 }),
+        challengeSecret: 's'.repeat(32),
+        challengeDifficulty: 8,
+      },
+    });
+
+    // Portal disabled -> ?embed=1 keeps frame-ancestors 'none' and X-Frame-Options: SAMEORIGIN; POST inquiry -> opaque 404.
+    const embedDisabledRes = await http.request(`/-/help/${slug}?embed=1`);
+    expect(embedDisabledRes.status).toBe(200);
+    expect(embedDisabledRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(embedDisabledRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+
+    const inquiryDisabledRes = await http.request(`/api/help-center/${slug}/inquiry`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'user-agent': 'Mozilla/5.0 Chrome/126.0.0.0 Safari/537.36',
+      },
+      body: JSON.stringify({
+        name: 'Minh Anh',
+        email: 'minh@example.com',
+        message: 'Cần hỗ trợ',
+        consent: true,
+        consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+      }),
+    });
+    expect(inquiryDisabledRes.status).toBe(404);
+
+    // Enable portal with embed_enabled = false -> still frame-ancestors 'none' and X-Frame-Options: SAMEORIGIN.
+    await rt.execute<HelpCenterSettings>(
+      'crm.help_center.settings_save',
+      {
+        enabled: true,
+        title: 'Trung tâm trợ giúp Nhúng',
+        embedEnabled: false,
+        embedAllowedOrigins: ['https://shop.example.com'],
+      },
+      { actor, orgId },
+    );
+    const embedOffRes = await http.request(`/-/help/${slug}?embed=1`);
+    expect(embedOffRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(embedOffRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+
+    // Enable embed_enabled = true with exact HTTPS allowlist -> ?embed=1 emits exact frame-ancestors, strips X-Frame-Options, sets CORP: cross-origin.
+    await rt.execute<HelpCenterSettings>(
+      'crm.help_center.settings_save',
+      {
+        enabled: true,
+        embedEnabled: true,
+        embedAllowedOrigins: ['https://shop.example.com', 'https://help.example.vn:8443'],
+      },
+      { actor, orgId },
+    );
+    const embedOnRes = await http.request(`/-/help/${slug}?embed=1`);
+    expect(embedOnRes.status).toBe(200);
+    expect(embedOnRes.headers.get('content-security-policy')).toContain(
+      'frame-ancestors https://shop.example.com https://help.example.vn:8443',
+    );
+    expect(embedOnRes.headers.get('x-frame-options')).toBeNull();
+    expect(embedOnRes.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+
+    // Non-embed route /-/help/:orgSlug still stays strictly un-embeddable.
+    const nonEmbedRes = await http.request(`/-/help/${slug}`);
+    expect(nonEmbedRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(nonEmbedRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+
+    // Inquiry validation: missing consent, missing email+phone, unknown orgId -> 422; >4 KB body -> 413.
+    const humanHeaders = {
+      'content-type': 'application/json',
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+    };
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: humanHeaders,
+          body: JSON.stringify({
+            name: 'Lan',
+            email: 'lan@example.com',
+            message: 'Hỏi bảo hành',
+            consent: false,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+          }),
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: humanHeaders,
+          body: JSON.stringify({
+            name: 'Lan',
+            message: 'Không có email hay số điện thoại',
+            consent: true,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+          }),
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: humanHeaders,
+          body: JSON.stringify({
+            orgId,
+            name: 'Lan',
+            email: 'lan@example.com',
+            message: 'Chèn trường lạ',
+            consent: true,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+          }),
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: humanHeaders,
+          body: JSON.stringify({
+            name: 'Lan',
+            email: 'lan@example.com',
+            message: 'a'.repeat(5000),
+            consent: true,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+          }),
+        })
+      ).status,
+    ).toBe(413);
+
+    // Honeypot and bot UA are silently accepted (202) without writing DB rows.
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: humanHeaders,
+          body: JSON.stringify({
+            name: 'Bot',
+            email: 'bot@example.com',
+            message: 'Spam',
+            consent: true,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+            website: 'https://spam.invalid',
+          }),
+        })
+      ).status,
+    ).toBe(202);
+    expect(
+      (
+        await http.request(`/api/help-center/${slug}/inquiry`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'user-agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+          body: JSON.stringify({
+            name: 'Crawler',
+            email: 'crawler@example.com',
+            message: 'Ping',
+            consent: true,
+            consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+          }),
+        })
+      ).status,
+    ).toBe(202);
+    expect(
+      (await adminPool.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_crm.help_center_inquiry WHERE org_id = $1', [orgId])).rows[0]?.n,
+    ).toBe(0);
+
+    // Valid human submission -> 202 -> worker intake creates web_inquiry Inbox conversation with sender_unverified = true & party_id = NULL.
+    const okRes = await http.request(`/api/help-center/${slug}/inquiry`, {
+      method: 'POST',
+      headers: humanHeaders,
+      body: JSON.stringify({
+        name: 'Trần Minh Anh',
+        email: 'minhanh@example.com',
+        phone: '0901 234 567',
+        message: 'Đơn hàng #1024 giao tới quận 1 khi nào?',
+        consent: true,
+        consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+      }),
+    });
+    expect(okRes.status).toBe(202);
+    expect(await okRes.json()).toEqual({ accepted: true });
+
+    await runConversationIntake({
+      runtime: workerRt,
+      workerDb,
+    });
+
+    const inquiryRow = (
+      await adminPool.query<{ id: string; conversation_id: string | null; consent_version: string }>(
+        'SELECT id, conversation_id, consent_version FROM ludy_crm.help_center_inquiry WHERE org_id = $1',
+        [orgId],
+      )
+    ).rows[0];
+    expect(inquiryRow?.consent_version).toBe(WEB_INQUIRY_CONSENT_VERSION);
+    expect(inquiryRow?.conversation_id).toBeTruthy();
+
+    // Auto-draft sweep skips web_inquiry conversations so one-shot Help Center forms never starve global drafting.
+    const dueDrafts = await workerPool.query<{ conversation_id: string }>(
+      'SELECT conversation_id FROM ludy_kernel.conversation_draft_due(50)',
+    );
+    expect(dueDrafts.rows.some((r) => r.conversation_id === inquiryRow!.conversation_id)).toBe(false);
+
+    const detail = await rt.query<ConversationDetail>(
+      'kernel.conversation.get',
+      { conversationId: inquiryRow!.conversation_id! },
+      { actor, orgId },
+    );
+    expect(detail.conversation.channel.provider).toBe('web_inquiry');
+    expect(detail.conversation.senderUnverified).toBe(true);
+    expect(detail.conversation.contact.partyId).toBeNull();
+    expect(detail.messages[0]?.body).toContain('Trần Minh Anh');
+    expect(detail.messages[0]?.body).toContain('minhanh@example.com');
+    expect(detail.messages[0]?.body).toContain('Đơn hàng #1024');
+
+    // Burst past per-IP rate limit -> 429 CHALLENGE_REQUIRED -> solved PoW in JSON body succeeds (202).
+    const powHttp = makeHttp(rt, {
+      inquiryLimits: {
+        requests: new RateLimiter({ perMinute: 1 }),
+        perOrg: new RateLimiter({ perMinute: 10 }),
+        perIpPerOrgHour: new WindowRateLimiter({ limit: 10, windowMs: 3_600_000 }),
+        challengeSecret: 'p'.repeat(32),
+        challengeDifficulty: 8,
+      },
+    });
+    const validObj = {
+      name: 'Khách Hai',
+      phone: '0000 000 100',
+      message: 'Kiểm tra bảo hành',
+      consent: true,
+      consentVersion: WEB_INQUIRY_CONSENT_VERSION,
+    };
+    const validPayload = JSON.stringify(validObj);
+    expect((await powHttp.request(`/api/help-center/${slug}/inquiry`, { method: 'POST', headers: humanHeaders, body: validPayload })).status).toBe(202);
+
+    const challenged = await powHttp.request(`/api/help-center/${slug}/inquiry`, {
+      method: 'POST',
+      headers: humanHeaders,
+      body: validPayload,
+    });
+    expect(challenged.status).toBe(429);
+    const challengeBody = (await challenged.json()) as {
+      code: string;
+      challenge: { kind: string; token: string; difficulty: number };
+    };
+    expect(challengeBody.code).toBe('CHALLENGE_REQUIRED');
+    expect(challengeBody.challenge.kind).toBe('pow');
+    const solvedNonce = solveProofOfWork(challengeBody.challenge.token, challengeBody.challenge.difficulty);
+    const afterPow = await powHttp.request(`/api/help-center/${slug}/inquiry`, {
+      method: 'POST',
+      headers: humanHeaders,
+      body: JSON.stringify({
+        ...validObj,
+        challengeToken: challengeBody.challenge.token,
+        challengeNonce: solvedNonce,
+      }),
+    });
+    expect(afterPow.status).toBe(202);
   });
 });

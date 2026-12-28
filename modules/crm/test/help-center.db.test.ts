@@ -150,16 +150,49 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
       403,
     );
 
-    // Owner updates settings cleanly.
+    // Owner updates settings cleanly including exact HTTPS embed allowlist normalization and deduplication (#13308).
     const savedSettings = await exec<HelpCenterSettings>(o, 'crm.help_center.settings_save', {
       enabled: true,
       title: 'Hỗ trợ khách hàng Shop ABC',
       subtitle: 'Giải đáp đơn hàng và bảo hành',
       supportEmail: 'hotro@example.com',
+      embedEnabled: true,
+      embedAllowedOrigins: ['HTTPS://Shop.Example.com:443', 'https://shop.example.com', 'https://support.example.vn:8443'],
     });
     expect(savedSettings.enabled).toBe(true);
     expect(savedSettings.title).toBe('Hỗ trợ khách hàng Shop ABC');
     expect(savedSettings.supportEmail).toBe('hotro@example.com');
+    expect(savedSettings.embedEnabled).toBe(true);
+    expect(savedSettings.embedAllowedOrigins).toEqual(['https://shop.example.com', 'https://support.example.vn:8443']);
+
+    // Invalid embed origins (HTTP, wildcard, path) are rejected with 422.
+    await expectDomainError(
+      exec(o, 'crm.help_center.settings_save', { embedAllowedOrigins: ['http://insecure.example.com'] }),
+      'VALIDATION',
+      422,
+    );
+    await expectDomainError(
+      exec(o, 'crm.help_center.settings_save', { embedAllowedOrigins: ['https://*.example.com'] }),
+      'VALIDATION',
+      422,
+    );
+    await expectDomainError(
+      exec(o, 'crm.help_center.settings_save', { embedAllowedOrigins: ['https://example.com/subpath'] }),
+      'VALIDATION',
+      422,
+    );
+
+    // crm.help_center.inquiry_link is system-only (refuses user actors with 403).
+    await expectDomainError(
+      exec(
+        o,
+        'crm.help_center.inquiry_link',
+        { inquiryId: randomUUID(), conversationId: randomUUID() },
+        asUser(o.owner),
+      ),
+      'FORBIDDEN',
+      403,
+    );
 
     // Seed 4 VN starter FAQs (idempotent on second call).
     const seed1 = await exec<HelpCenterStarterSeedResult>(o, 'crm.help_center.starter_seed', { publish: true }, asUser(o.admin));
@@ -274,6 +307,10 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
 
     await exec<HelpCenterSettings>(orgA, 'crm.help_center.settings_save', { enabled: true });
     await exec<HelpCenterStarterSeedResult>(orgA, 'crm.help_center.starter_seed', { publish: true });
+    await adminPool.query(
+      `INSERT INTO ludy_crm.help_center_inquiry (org_id, id, consent_version) VALUES ($1, $2, 'v1')`,
+      [orgA.orgId, randomUUID()],
+    );
     const listA = await query<HelpArticleListResult>(orgA, 'crm.help_center.article_list', {});
     expect(listA.items.length).toBe(4);
 
@@ -325,6 +362,7 @@ suite('CRM Customer Support Help Center Slice 1 on PostgreSQL (#13306)', () => {
         expect(r.rows[0]?.outcome).toBe('ok');
         expect(r.rows[0]?.counts.deleted['ludy_crm.help_article']).toBe(4);
         expect(r.rows[0]?.counts.deleted['ludy_crm.help_collection']).toBe(1);
+        expect(r.rows[0]?.counts.deleted['ludy_crm.help_center_inquiry']).toBe(1);
         expect(r.rows[0]?.counts.deleted['ludy_crm.help_center_settings']).toBe(1);
         await wc.query('ROLLBACK');
       } finally {

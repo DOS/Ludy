@@ -6,15 +6,19 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { HelpCenterPublicArticleResponse, HelpCenterPublicList } from '@ludy/kernel-contract';
+import { WEB_INQUIRY_CONSENT_VERSION, type HelpCenterPublicArticleResponse, type HelpCenterPublicList } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  buildHelpCenterEmbedSnippet,
   fetchPublicHelpArticle,
   fetchPublicHelpList,
   formatHelpArticleInboxSnippet,
+  parseHelpCenterEmbedOriginsText,
   publicHelpArticlePath,
   publicHelpArticleUrl,
+  publicHelpCenterEmbedUrl,
   slugifyHelpTitle,
+  submitPublicHelpInquiry,
   submitPublicHelpVote,
 } from '../src/lib/help-center-public.ts';
 
@@ -31,17 +35,27 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
       children,
       to,
       params,
+      search,
       ...rest
     }: {
       children?: ReactNode;
       to: string;
       params?: Record<string, string>;
+      search?: Record<string, string | number | undefined>;
       'data-testid'?: string;
       className?: string;
     }) => {
-      const href = params
+      const base = params
         ? Object.entries(params).reduce((acc, [k, v]) => acc.replace(`$${k}`, encodeURIComponent(v)), to)
         : to;
+      const qs = search
+        ? new URLSearchParams(
+            Object.entries(search)
+              .filter((entry): entry is [string, string | number] => entry[1] !== undefined)
+              .map(([k, v]) => [k, String(v)]),
+          ).toString()
+        : '';
+      const href = qs ? `${base}?${qs}` : base;
       return createElement('a', { href, 'data-testid': rest['data-testid'], className: rest.className }, children);
     },
   };
@@ -89,6 +103,62 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     expect(
       await submitPublicHelpVote('demo-org', 'chinh-sach-doi-tra', true, rateLimitedFetch as unknown as typeof fetch),
     ).toEqual({ kind: 'rateLimited' });
+  });
+
+  it('builds safe embed snippets, parses/validates HTTPS embed origins, and retries PoW challenge on inquiry submit (#13308)', async () => {
+    expect(publicHelpCenterEmbedUrl('https://app.ludy.vn/', 'Shop-ABC')).toBe(
+      'https://app.ludy.vn/-/help/shop-abc?embed=1',
+    );
+    const snippet = buildHelpCenterEmbedSnippet('https://app.ludy.vn', 'shop-abc', 'Trợ giúp "Shop" <1>');
+    expect(snippet).toContain('src="https://app.ludy.vn/-/help/shop-abc?embed=1"');
+    expect(snippet).toContain('title="Trợ giúp &quot;Shop&quot; &lt;1&gt;"');
+    expect(snippet).not.toContain('<script');
+
+    const parsed = parseHelpCenterEmbedOriginsText(
+      'HTTPS://Shop.Example.com:443\nhttps://shop.example.com\nhttp://bad.example.com\nhttps://*.wild.com\nhttps://ok.vn/path',
+    );
+    expect(parsed.origins).toEqual(['https://shop.example.com']);
+    expect(parsed.invalid).toEqual(['http://bad.example.com', 'https://*.wild.com', 'https://ok.vn/path']);
+    expect(parsed.tooMany).toBe(false);
+
+    // 429 CHALLENGE_REQUIRED automatically solves SHA-256 PoW and retries with challengeToken/challengeNonce in JSON body.
+    let calls = 0;
+    let secondBody: Record<string, unknown> | null = null;
+    const powFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({
+            code: 'CHALLENGE_REQUIRED',
+            challenge: { kind: 'pow', token: 'v1.4.9999999999.aabbcc.deadbeef', difficulty: 4 },
+          }),
+          { status: 429, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      secondBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ accepted: true }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const result = await submitPublicHelpInquiry(
+      'shop-abc',
+      {
+        name: 'Lan Anh',
+        email: 'lan@example.com',
+        message: 'Cần hỗ trợ đơn hàng',
+        consent: true,
+      },
+      powFetch as unknown as typeof fetch,
+    );
+    expect(result).toEqual({ kind: 'ok' });
+    expect(calls).toBe(2);
+    expect(secondBody).not.toBeNull();
+    expect(secondBody!.challengeToken).toBe('v1.4.9999999999.aabbcc.deadbeef');
+    expect(typeof secondBody!.challengeNonce).toBe('string');
+    expect(String(secondBody!.challengeNonce).length).toBeGreaterThan(0);
+    expect(secondBody!.consentVersion).toBe(WEB_INQUIRY_CONSENT_VERSION);
   });
 });
 
@@ -187,5 +257,31 @@ describe('Public Help Center SSR & security rendering (#13306)', () => {
     expect(html).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
     expect(html).toContain('Chính sách bảo hành');
     expect(html).not.toContain('Hỏi Dy');
+  });
+
+  it('renders compact ?embed=1 mode with preserved ?embed=1 article links and escalation contact form (#13308)', () => {
+    const html = renderToStaticMarkup(
+      wrap(
+        'vi',
+        <PublicHelpCenterView
+          orgSlug="shop-abc"
+          embed={true}
+          state={{ kind: 'ok', data: sampleList }}
+          searchInput=""
+          activeQuery=""
+          selectedCollection={null}
+          onSearchInputChange={() => undefined}
+          onClearSearch={() => undefined}
+          onSelectCollection={() => undefined}
+        />,
+      ),
+    );
+    expect(html).toContain('data-embed="1"');
+    expect(html).toContain('/-/help/shop-abc/chinh-sach-doi-tra?embed=1');
+    expect(html).toContain('data-testid="public-help-inquiry-form"');
+    expect(html).toContain('data-testid="public-help-inquiry-consent"');
+    expect(html).not.toContain('/shop-abc/help-center');
+    expect(html).not.toContain('Hỏi Dy');
+    expect(html).not.toContain('Ask Dy');
   });
 });

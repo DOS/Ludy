@@ -2047,6 +2047,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'bio_inquiry',
   'web_chat',
   'landing_page',
+  'web_inquiry',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -2589,6 +2590,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'bio_inquiry',
   'landing_page',
   'web_chat',
+  'web_inquiry',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,

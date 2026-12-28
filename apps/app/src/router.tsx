@@ -577,24 +577,30 @@ const feedbackPublicRoute = createRoute({
   component: FeedbackPublicPage,
 });
 
-// Public Customer Support Help Center portal (#13306): /-/help/$orgSlug and /-/help/$orgSlug/$articleSlug, no account.
+// Public Customer Support Help Center portal (#13306, #13308): /-/help/$orgSlug and /-/help/$orgSlug/$articleSlug, with optional ?embed=1 compact mode.
 const publicHelpCenterRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/-/help/$orgSlug',
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: function PublicHelpCenterRouteView() {
     const { orgSlug } = publicHelpCenterRoute.useParams();
-    return <PublicHelpCenterPage orgSlug={orgSlug} />;
+    const { embed } = publicHelpCenterRoute.useSearch();
+    return <PublicHelpCenterPage orgSlug={orgSlug} embed={embed === 1} />;
   },
 });
 
 const publicHelpArticleRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/-/help/$orgSlug/$articleSlug',
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: function PublicHelpArticleRouteView() {
     const { orgSlug, articleSlug } = publicHelpArticleRoute.useParams();
-    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} />;
+    const { embed } = publicHelpArticleRoute.useSearch();
+    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} embed={embed === 1} />;
   },
 });
 

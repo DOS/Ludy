@@ -352,14 +352,14 @@ const PUBLIC: Record<string, string> = {
     'public CRM Help Center single published article view (#13306, Slice 1 graduated from Step 0 #13309): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
   '/api/help-center/:orgSlug/articles/:articleSlug/vote':
     'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 graduated from Step 0 #13309): POST only, 1 KB JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
+  '/api/help-center/:orgSlug/inquiry':
+    'public CRM Help Center website escalation inquiry form (#13308, Slice 3 graduated from Step 0 #13342): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated and honeypot field, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/help-center/:orgSlug/inquiry':
-    'public CRM Help Center website escalation inquiry form (#13308, Slice 3 Step 0): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL (Step 1 moves to PUBLIC)',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -494,28 +494,25 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
-  it('pins HTTP methods on /api/help-center/* routes (#13306)', () => {
+  it('pins HTTP methods on /api/help-center/* routes (#13306, #13308)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
     const helpCenterRoutes = registered.filter(
       (r) =>
         r.path === '/api/help-center/:orgSlug' ||
         r.path === '/api/help-center/:orgSlug/articles/:articleSlug' ||
-        r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote',
+        r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote' ||
+        r.path === '/api/help-center/:orgSlug/inquiry',
     );
-    expect(helpCenterRoutes.length).toBe(3);
+    expect(helpCenterRoutes.length).toBe(4);
     for (const route of helpCenterRoutes) {
       if (route.path === '/api/help-center/:orgSlug' || route.path === '/api/help-center/:orgSlug/articles/:articleSlug') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
-      } else if (route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote') {
+      } else if (
+        route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote' ||
+        route.path === '/api/help-center/:orgSlug/inquiry'
+      ) {
         expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
       }
-    }
-  });
-
-  it('keeps /api/help-center/:orgSlug/inquiry POST-only once registered (#13308)', () => {
-    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/help-center/:orgSlug/inquiry');
-    for (const route of registered) {
-      expect(route.method, `/api/help-center/:orgSlug/inquiry must be POST-only, found ${route.method}`).toBe('POST');
     }
   });
 

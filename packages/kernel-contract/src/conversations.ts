@@ -160,12 +160,17 @@ export const CONVERSATION_PROVIDER_RULES: Readonly<Record<string, ConversationPr
   // Website live chat widget (#12307, Wave E5): two-way direct chat embedded on /p/<slug>, /b/<slug>, and allowed external origins.
   // Visitor sessions stay active for 7 days (168h) after the last visitor message, so replies close once the session expires.
   web_chat: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: 168 },
+  // Help Center website inquiry form (#13308): direct inquiry from /-/help/:orgSlug or embedded widget. No external platform behind it,
+  // so human staff follow up via the customer's email/phone or linked channel, with no reply window or hide action.
+  web_inquiry: { kinds: ['direct'], replyMax: CONVERSATION_REPLY_MAX, canHide: false, windowHours: null },
 };
 // Customer email (#2439, plan section 6.7): a conversation channel with no platform behind it, so no reply window and nothing to hide; a
 // reply goes out through the kernel mail pipeline, not an adapter. The connection is made when the first mail arrives.
 export const EMAIL_PROVIDER = 'email';
 // Public bio page inquiry form (#6828, owner decision 2026-12-06): virtual direct channel created on first inquiry.
 export const BIO_INQUIRY_PROVIDER = 'bio_inquiry';
+// Public Help Center escalation inquiry form (#13308): virtual direct channel created on first inquiry.
+export const WEB_INQUIRY_PROVIDER = 'web_inquiry';
 // Public campaign landing page lead form (#12123): virtual lead channel created on first submission.
 export const LANDING_PAGE_PROVIDER = 'landing_page';
 // Public landing page mini-catalog checkout (#12504, Wave G1): zero-PII worker intake notice for attribution & Dy wake.
@@ -173,6 +178,9 @@ export const LANDING_PAGE_CHECKOUT_PROVIDER = 'landing_page_checkout';
 // Consent wording version stored on each ludy_social.bio_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
 export const BIO_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
 export const BIO_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, số điện thoại và nội dung tin nhắn này để cửa hàng liên hệ tư vấn.';
+// Consent wording version stored on each ludy_crm.help_center_inquiry row. Final Vietnamese consent wording is pending lawyer review (#62).
+export const WEB_INQUIRY_CONSENT_VERSION = 'v1-draft-pending-62';
+export const WEB_INQUIRY_CONSENT_LINE_VI = 'Tôi đồng ý gửi tên, thông tin liên hệ và nội dung yêu cầu này để doanh nghiệp phản hồi hỗ trợ.';
 // Consent wording version stored on each ludy_social.landing_page_submission row. Final Vietnamese consent wording is pending lawyer review (#62).
 export const LANDING_PAGE_CONSENT_VERSION = 'v1-draft-pending-62';
 export const LANDING_PAGE_CONSENT_LINE_VI = 'Tôi đồng ý gửi thông tin liên hệ trên biểu mẫu này để doanh nghiệp liên hệ tư vấn.';
@@ -352,6 +360,24 @@ export const zConversationBioInquiryIngest = z.strictObject({
   clickIdKind: z.enum(ATTRIBUTION_CLICK_ID_KINDS).nullable().optional(),
 });
 export type ConversationBioInquiryIngestInput = z.infer<typeof zConversationBioInquiryIngest>;
+// What the conversations worker hands the core for one public Help Center contact inquiry (#13308): the org was resolved
+// strictly from the enabled Help Center portal by ludy_crm.help_center_public_inquiry_submit, never from visitor input.
+export const zConversationWebInquiryIngest = z
+  .strictObject({
+    inquiryId: zId,
+    orgSlug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/).max(60),
+    name: zText(100).pipe(z.string().min(1)),
+    email: zText(254).nullable().optional(),
+    phone: zText(30).nullable().optional(),
+    message: zText(2000).pipe(z.string().min(1)),
+    consentVersion: zText(64).pipe(z.string().min(1)),
+    consentedAt: z.iso.datetime({ offset: true }),
+  })
+  .refine(
+    (v) => Boolean((v.email && v.email.trim().length > 0) || (v.phone && v.phone.trim().length > 0)),
+    'At least one contact method (email or phone) is required',
+  );
+export type ConversationWebInquiryIngestInput = z.infer<typeof zConversationWebInquiryIngest>;
 // What the conversations worker hands the core for one public campaign landing page lead submission (#12123): the org was resolved
 // strictly from the published landing page by ludy_social.landing_page_submit, never from visitor input.
 export const zConversationLandingPageLeadIngest = z.strictObject({
@@ -1985,6 +2011,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'bio_inquiry',
   'landing_page',
   'web_chat',
+  'web_inquiry',
 ] as const;
 export type ConversationRoutingProvider = (typeof CONVERSATION_ROUTING_PROVIDERS)[number];
 export const CONVERSATION_ROUTING_ASSIGN_MODES = ['member', 'round_robin'] as const;
