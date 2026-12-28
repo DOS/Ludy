@@ -15925,10 +15925,11 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     expect(entityTables, 'tables scoped by legal entity').toContain('ludy_finance.journal_entry');
     expect(entityTables).toContain('ludy_kernel.legal_entity');
     expect(entityTables).not.toContain('ludy_kernel.role_assignment');
-    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one (except pending tables whose migration has not landed yet).
+    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one (except pending tables not yet created in relations).
+    const existingTables = new Set(relations.map((r) => r.name));
     const nullable = relations.filter((r) => r.nullableEntity).map((r) => r.name).sort();
     const scopedLists = [...NULLABLE_ENTITY_SCOPED.keys()].filter((t) => !NULLABLE_ENTITY_SCOPE_PENDING.has(t) || nullable.includes(t));
-    const unscopedLists = [...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => !PENDING_TABLES.has(t) || nullable.includes(t));
+    const unscopedLists = [...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => !PENDING_TABLES.has(t) || existingTables.has(t));
     expect(nullable, 'tables with a nullable legal_entity_id: list each in NULLABLE_ENTITY_SCOPED or NULLABLE_ENTITY_UNSCOPED').toEqual(
       [...scopedLists, ...unscopedLists].sort(),
     );

@@ -1651,7 +1651,92 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
     // Every table it names exists in the catalog (a renamed table would otherwise leave a branch that allows nothing, unnoticed).
     // Pending Step 0 tables are checked once named in mcp_write_row_ok, so Step 0 can land ahead of the migration creating the table (#9313).
     const exist = (await q<{ t: string }>(`SELECT n.nspname || '.' || c.relname AS t FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p')`)).rows.map((r) => r.t);
+    expect(exist, 'vy_activity_step exists').toContain('ludy_kernel.vy_activity_step');
     for (const t of [...ENGAGE_TABLES, ...ENGAGE_TABLES_PENDING.filter((pending) => namedEngage.includes(pending)), ...ADS_TABLES, ...(notesIdx !== -1 ? NOTES_DRAFT_TABLES : [])]) expect(exist, t).toContain(t);
+  });
+
+  it('refuses mcp_engage_write from inserting, updating, or deleting legacy vy_activity_step subject types (task, proposal, external_mcp_action) (#13385)', async () => {
+    const taskId = randomUUID();
+    const proposalId = randomUUID();
+    const extServerId = randomUUID();
+    const extActionId = randomUUID();
+    const taskStepId = randomUUID();
+    const proposalStepId = randomUUID();
+    const extActionStepId = randomUUID();
+    const g = await grant(orgId, users.owner);
+    try {
+      await q(
+        `INSERT INTO ludy_kernel.task (org_id, id, title, source, created_by_type) VALUES ($1, $2, 'MCP guard test task', 'human', 'user')`,
+        [orgId, taskId],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload) VALUES ($1, $2, 'mcp.guard', 'mcp.guard', 'rejected', 'MCP guard test proposal', '{}'::jsonb)`,
+        [orgId, proposalId],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.external_mcp_server (org_id, id, name, server_url, auth_mode, auth_header_name, masked_token_suffix, enabled, status, created_by, updated_by)
+         VALUES ($1, $2, 'MCP guard server', 'https://mcp.example.com/v1', 'bearer', 'Authorization', '1234', true, 'pending', $3, $3)`,
+        [orgId, extServerId, users.owner],
+      );
+      await q(
+        `INSERT INTO ludy_kernel.external_mcp_action_proposal (org_id, id, server_id, tool_name, arguments, summary, tainted, status, proposed_by)
+         VALUES ($1, $2, $3, 'write_guard', '{}'::jsonb, 'MCP guard action', true, 'pending', $4)`,
+        [orgId, extActionId, extServerId, users.owner],
+      );
+      for (const [stepId, subjectType, subjectId] of [
+        [taskStepId, 'task', taskId],
+        [proposalStepId, 'proposal', proposalId],
+        [extActionStepId, 'external_mcp_action', extActionId],
+      ] as const) {
+        await q(
+          `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+           VALUES ($1, $2, $3, $4, 1, 'started', 'done', 'gm', 'user', $5, 'Seeded legacy step', '{}'::jsonb)`,
+          [orgId, stepId, subjectType, subjectId, users.owner],
+        );
+      }
+
+      await inWrite(g, ENGAGE, async (attempt) => {
+        for (const [subjectType, subjectId] of [
+          ['task', taskId],
+          ['proposal', proposalId],
+          ['external_mcp_action', extActionId],
+        ] as const) {
+          const insertErr = await attempt(
+            `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+             VALUES ($1, $2, $3, $4, 2, 'tool_run', 'done', 'gm', 'agent', $5, 'Forged MCP step', '{}'::jsonb)`,
+            [orgId, randomUUID(), subjectType, subjectId, g],
+          );
+          expect(insertErr, `vy_activity_step insert for legacy subject_type=${subjectType}`).toMatch(/AGENT_FORBIDDEN|row-level security|permission denied/);
+        }
+        for (const [subjectType, stepId] of [
+          ['task', taskStepId],
+          ['proposal', proposalStepId],
+          ['external_mcp_action', extActionStepId],
+        ] as const) {
+          refused(
+            `vy_activity_step update for legacy subject_type=${subjectType}`,
+            await attempt(`UPDATE ludy_kernel.vy_activity_step SET summary = 'Tampered' WHERE org_id = $1 AND id = $2`, [orgId, stepId]),
+          );
+          const delErr = await attempt(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = $2`, [orgId, stepId]);
+          if (delErr !== null) expect(delErr, `vy_activity_step delete for legacy subject_type=${subjectType}`).toMatch(REFUSED);
+        }
+      });
+
+      const remaining = (
+        await q<{ id: string; summary: string }>(
+          `SELECT id::text AS id, summary FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id`,
+          [orgId, [taskStepId, proposalStepId, extActionStepId]],
+        )
+      ).rows;
+      expect(remaining).toHaveLength(3);
+      for (const row of remaining) expect(row.summary).toBe('Seeded legacy step');
+    } finally {
+      await q(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [taskStepId, proposalStepId, extActionStepId]]);
+      await q(`DELETE FROM ludy_kernel.external_mcp_action_proposal WHERE org_id = $1 AND id = $2`, [orgId, extActionId]);
+      await q(`DELETE FROM ludy_kernel.external_mcp_server WHERE org_id = $1 AND id = $2`, [orgId, extServerId]);
+      await q(`DELETE FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`, [orgId, proposalId]);
+      await q(`DELETE FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`, [orgId, taskId]);
+    }
   });
 
   it('never reaches another org: the sealed context of org A writes and updates nothing of org B, whatever the row names', async () => {
