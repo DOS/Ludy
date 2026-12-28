@@ -311,6 +311,173 @@ export function notUnsubscribedEmailSql(
         )`;
 }
 
+// Checks whether the org-level Email sequence/marketing guard pause (#13305) is active.
+// Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031, plan §5.4).
+export async function isEmailSequenceGuardPaused(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
+): Promise<boolean> {
+  if (!ctx.installed('email')) return false;
+  const { rows } = await sql<{ paused: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_email.marketing_setting ms
+      WHERE ms.org_id = ${ctx.orgId}::uuid
+        AND ms.guard_paused_at IS NOT NULL
+    ) AS paused
+  `.execute(ctx.trx);
+  return rows[0]?.paused === true;
+}
+
+// SQL predicate excluding canonical parties with a guard-paused or opt-out/suppression-stopped Email drip sequence
+// enrollment (#13305, #13463), including parent `sequence.status = 'paused'` and matching normalized email addresses
+// across unmerged party records. Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031, plan §5.4).
+export function notSequenceGuardBlockedSql(
+  ctx: Pick<QueryContext, 'orgId' | 'installed'>,
+  canonicalPartyCol: ReturnType<typeof sql.raw>,
+): ReturnType<typeof sql> {
+  if (!ctx.installed('email')) return sql``;
+  return sql`
+        AND NOT EXISTS (
+          SELECT 1
+          FROM party_members pm
+          LEFT JOIN ludy_kernel.contact_point cp_member
+            ON cp_member.org_id = ${ctx.orgId}::uuid
+           AND cp_member.party_id = pm.member_party_id
+           AND cp_member.kind = 'email'
+           AND cp_member.erased_at IS NULL
+          JOIN ludy_kernel.contact_point cp
+            ON cp.org_id = ${ctx.orgId}::uuid
+           AND cp.kind = 'email'
+           AND cp.erased_at IS NULL
+           AND (
+             cp.party_id = pm.member_party_id
+             OR (
+               pm.member_email IS NOT NULL
+               AND pg_catalog.btrim(pm.member_email) <> ''
+               AND cp.value_norm = pg_catalog.lower(pg_catalog.btrim(pm.member_email))
+             )
+             OR (
+               cp_member.value_norm IS NOT NULL
+               AND pg_catalog.btrim(cp_member.value_norm) <> ''
+               AND cp.value_norm = cp_member.value_norm
+             )
+           )
+          WHERE pm.canonical_party_id = ${canonicalPartyCol}
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM ludy_email.subscription sub
+                WHERE sub.org_id = cp.org_id
+                  AND sub.contact_point_id = cp.id
+                  AND sub.status = 'unsubscribed'
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_email.sequence_enrollment se
+                LEFT JOIN ludy_email.sequence seq
+                  ON seq.org_id = se.org_id
+                 AND seq.id = se.sequence_id
+                WHERE se.org_id = cp.org_id
+                  AND se.contact_point_id = cp.id
+                  AND (
+                    se.status IN ('paused', 'stopped_unsubscribed', 'stopped_suppressed')
+                    OR (se.status = 'active' AND seq.status = 'paused')
+                  )
+              )
+            )
+        )`;
+}
+
+// Single-party check for Email sequence pause guard (#13305) and Email unsubscribe/stop status (#13463),
+// matching both party cluster membership AND normalized email address across unmerged party records, as well as
+// parent `sequence.status = 'paused'`. Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031).
+export async function partySequenceGuardBlocked(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'installed'>,
+  canonicalPartyId: string,
+): Promise<'guard_paused' | 'suppressed' | null> {
+  if (!ctx.installed('email')) return null;
+  if (await isEmailSequenceGuardPaused(ctx)) return 'guard_paused';
+  const { rows } = await sql<{
+    has_paused: boolean;
+    has_suppressed: boolean;
+  }>`
+    WITH members AS (
+      SELECT p.id, p.email
+      FROM ludy_kernel.party p
+      WHERE p.org_id = ${ctx.orgId}::uuid
+        AND p.erased_at IS NULL
+        AND (
+          p.id = ${canonicalPartyId}::uuid
+          OR p.duplicate_of = ${canonicalPartyId}::uuid
+          OR p.company_id = ${canonicalPartyId}::uuid
+        )
+    ),
+    member_emails AS (
+      SELECT DISTINCT pg_catalog.lower(pg_catalog.btrim(m.email)) AS email_norm
+      FROM members m
+      WHERE m.email IS NOT NULL AND pg_catalog.btrim(m.email) <> ''
+      UNION
+      SELECT DISTINCT cp.value_norm AS email_norm
+      FROM members m
+      JOIN ludy_kernel.contact_point cp
+        ON cp.org_id = ${ctx.orgId}::uuid
+       AND cp.party_id = m.id
+       AND cp.kind = 'email'
+       AND cp.erased_at IS NULL
+       AND cp.value_norm IS NOT NULL
+       AND pg_catalog.btrim(cp.value_norm) <> ''
+    ),
+    matched_cps AS (
+      SELECT DISTINCT cp.id
+      FROM ludy_kernel.contact_point cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.kind = 'email'
+        AND cp.erased_at IS NULL
+        AND (
+          cp.party_id IN (SELECT id FROM members)
+          OR (
+            cp.value_norm IS NOT NULL
+            AND cp.value_norm IN (SELECT email_norm FROM member_emails)
+          )
+        )
+    )
+    SELECT
+      EXISTS (
+        SELECT 1
+        FROM matched_cps mc
+        JOIN ludy_email.sequence_enrollment se
+          ON se.org_id = ${ctx.orgId}::uuid
+         AND se.contact_point_id = mc.id
+        LEFT JOIN ludy_email.sequence seq
+          ON seq.org_id = se.org_id
+         AND seq.id = se.sequence_id
+        WHERE se.status = 'paused'
+           OR (se.status = 'active' AND seq.status = 'paused')
+      ) AS has_paused,
+      (
+        EXISTS (
+          SELECT 1
+          FROM matched_cps mc
+          JOIN ludy_email.subscription sub
+            ON sub.org_id = ${ctx.orgId}::uuid
+           AND sub.contact_point_id = mc.id
+           AND sub.status = 'unsubscribed'
+        )
+        OR EXISTS (
+          SELECT 1
+          FROM matched_cps mc
+          JOIN ludy_email.sequence_enrollment se
+            ON se.org_id = ${ctx.orgId}::uuid
+           AND se.contact_point_id = mc.id
+           AND se.status IN ('stopped_unsubscribed', 'stopped_suppressed')
+        )
+      ) AS has_suppressed
+  `.execute(ctx.trx);
+  if (rows[0]?.has_paused) return 'guard_paused';
+  if (rows[0]?.has_suppressed) return 'suppressed';
+  return null;
+}
+
 // SQL predicate requiring at least one active, non-archived subscribed Email marketing topic on the canonical party
 // cluster (#12846). Lives in the kernel so CRM never names `ludy_email.*` directly (ADR-0031, plan §5.4).
 export function subscribedEmailMarketingSql(

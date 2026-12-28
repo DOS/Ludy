@@ -230,6 +230,67 @@ export async function raiseCrmNextSteps(deps: { runtime: Runtime; workerDb: Db }
   return { orgs, raised };
 }
 
+const DY_STALE_TRIAGE_ORGS_BATCH = 200;
+const DY_STALE_TRIAGE_MAX_BATCHES = 50;
+const DY_STALE_TRIAGE_ORG_CHUNKS_MAX = 20;
+const DY_STALE_TRIAGE_CHUNK_SIZE = 50;
+const DY_STALE_TRIAGE_ACTOR = { type: 'system' as const, component: 'crm.dy_stale_triage' };
+
+// Dy AI CSKH & Sales Slice 2 (#13463): walks active CRM-enabled orgs with open deals past their
+// configurable dy_stale_followup_days threshold (default 5, independent of #2381 deal_next_step)
+// via ludy_crm.dy_stale_deal_orgs. Preflights with read-only `crm.dy_cskh.stale_deals_pending`
+// so already-triaged orgs write zero `audit_event` rows, and loops up to DY_STALE_TRIAGE_ORG_CHUNKS_MAX
+// chunks per org so large backlogs (> 50 stale deals) converge promptly via Runtime.execute().
+export async function sweepDyStaleDealTriage(
+  deps: { runtime: Runtime; workerDb: Db },
+): Promise<{ orgs: number; triaged: number }> {
+  let after: string | null = null;
+  let orgs = 0;
+  let triaged = 0;
+  for (let batch = 0; batch < DY_STALE_TRIAGE_MAX_BATCHES; batch++) {
+    const { rows } = await sql<{ org_id: string }>`
+      SELECT org_id
+      FROM ludy_crm.dy_stale_deal_orgs(${after}::uuid, ${DY_STALE_TRIAGE_ORGS_BATCH}::int)
+      ORDER BY org_id
+    `.execute(deps.workerDb);
+    for (const row of rows) {
+      try {
+        if (!(await deps.runtime.appOn(row.org_id, 'crm'))) continue;
+        const preflight = await deps.runtime.query<{ pending: boolean }>(
+          'crm.dy_cskh.stale_deals_pending',
+          {},
+          { actor: DY_STALE_TRIAGE_ACTOR, orgId: row.org_id },
+        );
+        if (!preflight.pending) continue;
+        let orgTriaged = 0;
+        for (let chunk = 0; chunk < DY_STALE_TRIAGE_ORG_CHUNKS_MAX; chunk++) {
+          const done = await deps.runtime.execute<{ triagedCount: number }>(
+            'crm.dy_cskh.stale_deals_triage',
+            {},
+            { actor: DY_STALE_TRIAGE_ACTOR, orgId: row.org_id },
+          );
+          orgTriaged += done.triagedCount;
+          if (done.triagedCount < DY_STALE_TRIAGE_CHUNK_SIZE) break;
+        }
+        if (orgTriaged > 0) {
+          triaged += orgTriaged;
+          orgs += 1;
+        }
+      } catch (error) {
+        if (moduleOffOf(error)) continue;
+        console.warn(
+          `[crm-dy-stale-triage] org ${row.org_id.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      }
+    }
+    const last = rows.at(-1);
+    if (rows.length < DY_STALE_TRIAGE_ORGS_BATCH || !last) break;
+    after = last.org_id;
+  }
+  return { orgs, triaged };
+}
+
 const LEAD_SCORE_DECAY_MAX_BATCHES = 50;
 const LEAD_SCORE_DECAY_ORG_CHUNKS_MAX = 20;
 const LEAD_SCORE_DECAY_ACTOR = { type: 'system' as const, component: 'crm.lead_scoring' };

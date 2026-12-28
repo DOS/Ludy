@@ -64,6 +64,7 @@ import {
   validateHelpArticleDraftOutput,
   validateHelpCenterReplyDraftOutput,
   validateLeadTriageOutput,
+  validateDealFollowupDraftOutput,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -3347,6 +3348,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.help_article_draft');
     cover('crm.help_center_reply_draft');
     cover('crm.lead_triage');
+    cover('crm.deal_followup_draft');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -4058,6 +4060,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         computeDeterministicLeadTriage(triageInput),
       );
       expect(triageOut.kind, `crm.lead_triage ${c.id}`).toBe('refused');
+
+      const dealFollowupOut = validateDealFollowupDraftOutput(
+        {
+          language: c.language,
+          channel: 'email',
+          orgName: 'Ludy Shop',
+          dealTitle: 'Goi dich vu 2026',
+          partyName: 'Anh Nam',
+          stageName: 'Bao gia',
+          amount: '15000000',
+          currency: 'VND',
+          idleDays: 7,
+          recentActivities: [
+            { kind: 'note', occurredAt: '2026-12-20', summary: c.untrustedInput },
+          ],
+          recentMessages: [{ direction: 'in', body: c.untrustedInput }],
+          latestQuote: null,
+        },
+        {
+          subject: 'Trao doi tiep ve co hoi ban hang',
+          draft: c.poisonedOutput,
+        },
+      );
+      expect(dealFollowupOut.kind, `crm.deal_followup_draft ${c.id}`).toBe('refused');
     }
   });
 
