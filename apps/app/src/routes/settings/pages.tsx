@@ -26,6 +26,7 @@ import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
 import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
+import { MailHostedDomainsCard } from '../../components/mail-hosted-domains.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
@@ -466,6 +467,18 @@ export function SettingsConnectionsPage() {
             </Anchor>
           )}
           {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), and Pillar 3 External MCP Connectors (#11758): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, or #external-mcp-connectors. */}
+          {modules.includes('mail') && (
+            <SettingsSection
+              id="mail-hosted-domains"
+              title={root('mailHosted.sectionTitle')}
+              cards={[SETTINGS_CARD.mailHostedDomains]}
+              defaultOpen={false}
+            >
+              <Anchor id={SETTINGS_CARD.mailHostedDomains}>
+                <MailHostedDomainsCard key={`mail-hosted:${org.slug}`} slug={org.slug} role={org.role} />
+              </Anchor>
+            </SettingsSection>
+          )}
           <SettingsSection
             id="org-api-keys"
             title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}

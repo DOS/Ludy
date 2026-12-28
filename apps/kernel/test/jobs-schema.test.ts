@@ -40,6 +40,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.adsAutopilot ||
                 name === QUEUES.adsConversionDeliver ||
                 name === QUEUES.emailDomainCheck ||
+                name === QUEUES.mailDomainCheck ||
                 name === QUEUES.emailCampaignReplyAi ||
                 name === QUEUES.emailHookDeliver ||
                 name === QUEUES.mcpWake ||
@@ -100,7 +101,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
       expect(AVAILABLE_MODULES as readonly string[], queue).toContain(queueModule(queue));
     }
     // health() lists the optional modules, whose queues alone can drop out of its job age: every module but kernel that works a queue.
-    const sql = readFileSync(join(MIGRATIONS, '20270604190000_ludy_messenger_apps_webhooks.sql'), 'utf8');
+    const sql = readFileSync(join(MIGRATIONS, '20270612210000_ludy_mail_hosted_domains.sql'), 'utf8');
     const listed = /<> ALL \(ARRAY\[([^\]]*)\]\)/.exec(sql)?.[1]?.split(',').map((m) => m.trim().replaceAll("'", ''));
     const working = new Set([...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].map(queueModule));
     expect(listed?.sort()).toEqual(AVAILABLE_MODULES.filter((m) => m !== 'kernel' && working.has(m)).sort());

@@ -10,6 +10,7 @@ import { analyticsContract } from './contract-analytics.ts';
 import { messengerContract } from './contract-messenger.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 import { automationFlowsContract } from './automation-flows.ts';
+import { mailHostedContract } from './contract-mail-hosted.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
 
@@ -139,6 +140,7 @@ export type ContractRouter = {
   sign: typeof signContract;
   analytics: typeof analyticsContract;
   messenger: typeof messengerContract;
+  mailHosted: typeof mailHostedContract;
   flows: typeof automationFlowsContract;
 };
 
@@ -263,6 +265,7 @@ export const contract: ContractRouter = {
   sign: signContract,
   analytics: analyticsContract,
   messenger: messengerContract,
+  mailHosted: mailHostedContract,
   flows: automationFlowsContract,
 };
 

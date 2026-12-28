@@ -287,7 +287,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('kernel-automation-flow-run handler', 'automation-flow-ai')]: '#13534',
   [otherSendKey('startWorker', 'mail-sync')]: '#13355',
-  [otherSendKey('startWorker', 'mail-domain-check')]: '#13355',
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): startWorker -> mail-domain-check graduated to active check in OTHER_SENDS above.
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.

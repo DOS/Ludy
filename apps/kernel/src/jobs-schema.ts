@@ -173,6 +173,8 @@ export const QUEUES = {
   adsAutopilot: 'ads-autopilot',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
+  // Created by the Ludy Mail hosted domains migration (20270612210000, #13551): periodic MX/SPF/DKIM/DMARC DNS verification sweep.
+  mailDomainCheck: 'mail-domain-check',
   // Created by the campaign replies migration (20270601220000): two-stage Uy opt-out classifier on campaign replies (#9834).
   emailCampaignReplyEval: 'email-campaign-reply-eval',
   emailCampaignReplyAi: 'email-campaign-reply-ai',
@@ -441,6 +443,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsAutopilot]: ['provider:ai'],
   // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
   [QUEUES.emailDomainCheck]: ['provider:mail'],
+  // Hosted custom-domain DNS verification sweep (#13551): MX and TXT resolver lookups only through deps.mail.dns, zero HTTP.
+  [QUEUES.mailDomainCheck]: ['provider:mail'],
   // Campaign reply deterministic opt-out evaluator (#9834): reads inbound reply via runtime and stages a proposal or queues AI classification; never calls a model directly.
   [QUEUES.emailCampaignReplyEval]: 'none',
   // Campaign reply AI opt-out classifier (#9834): calls EmailReplyOptOutWriter (provider:ai) via AI budget meter on non-keyword replies.
@@ -548,6 +552,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.adsAutopilot]: 'stately',
   [QUEUES.adsConversionDeliver]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
+  [QUEUES.mailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.emailHookDeliver]: 'stately',
   [QUEUES.messengerHookDeliver]: 'stately',

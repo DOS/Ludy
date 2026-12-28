@@ -6609,6 +6609,21 @@ export const MAIL_DRAFT_VISIBILITIES = ['author_only', 'shared'] as const;
 export type MailDraftVisibility = (typeof MAIL_DRAFT_VISIBILITIES)[number];
 export const MAIL_THREAD_LINK_TARGET_KINDS = ['messenger_message', 'task', 'crm_party', 'crm_deal', 'finance_document'] as const;
 export type MailThreadLinkTargetKind = (typeof MAIL_THREAD_LINK_TARGET_KINDS)[number];
+export const MAIL_HOSTED_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
+export type MailHostedDomainStatus = (typeof MAIL_HOSTED_DOMAIN_STATUSES)[number];
+export const MAIL_HOSTED_PROVISIONING_PROVIDERS = ['sandbox', 'stalwart', 'external_imap'] as const;
+export type MailHostedProvisioningProvider = (typeof MAIL_HOSTED_PROVISIONING_PROVIDERS)[number];
+export const MAIL_HOSTED_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type MailHostedDmarcPolicy = (typeof MAIL_HOSTED_DMARC_POLICIES)[number];
+
+export type MailHostedDomainTable = Refine<
+  G.MailHostedDomainTable,
+  {
+    provisioning_provider: Generated<MailHostedProvisioningProvider>;
+    status: Generated<MailHostedDomainStatus>;
+    dmarc_policy: MailHostedDmarcPolicy | null;
+  }
+>;
 
 export type MailMailboxAccountTable = Refine<
   G.MailMailboxAccountTable,
@@ -6650,6 +6665,7 @@ type Refined = Tables<{
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
   'ludy_mail.folder': MailFolderTable;
+  'ludy_mail.hosted_domain': MailHostedDomainTable;
   'ludy_mail.mailbox_account': MailMailboxAccountTable;
   'ludy_mail.mailbox_member': MailMailboxMemberTable;
   'ludy_mail.message': LudyMailMessageTable;
