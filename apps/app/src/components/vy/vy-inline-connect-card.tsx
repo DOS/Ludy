@@ -25,14 +25,18 @@ function mcpScreenOn(): boolean {
 export function VyInlineConnectCard({
   connector,
   slug,
+  installedModules,
   onNavigate,
 }: {
   connector: VyConnector;
   slug: string;
+  installedModules: readonly string[];
   onNavigate?: (() => void) | undefined;
 }) {
   const t = useTranslations('coworkerChat.connectCard');
   if (connector === 'ludy_mcp' && !mcpScreenOn()) return null;
+  // The member's own mailbox is a section of the CRM settings.
+  if (connector === 'gmail' && !installedModules.includes('crm')) return null;
   const target = VY_CONNECT_CARD_TARGETS[connector];
 
   return (

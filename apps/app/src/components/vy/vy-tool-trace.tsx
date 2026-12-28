@@ -37,7 +37,9 @@ export function VyToolTrace({
   const toggleRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (live || !handoff) return;
-    if (handoff.current.focused) toggleRef.current?.focus();
+    // Only a focus that was lost with the live trace: never take it from where the person is typing now.
+    const active = document.activeElement;
+    if (handoff.current.focused && (active === null || active === document.body)) toggleRef.current?.focus();
     handoff.current = { open: false, focused: false };
   }, [live, handoff]);
   if (steps === undefined || steps.length === 0) return null;
@@ -72,11 +74,11 @@ export function VyToolTrace({
         <span>{live ? t('working') : t('used', { count: steps.length })}</span>
       </button>
       <ul id={listId} hidden={!open} className="mt-1 space-y-1 border-l border-border pl-3">
-        {steps.map((step) => {
+        {steps.map((step, index) => {
           // A call without a result in a finished turn: the outcome is unknown, so it is not shown as still running.
           const unknown = step.status === 'running' && !live;
           return (
-            <li key={step.id} data-testid="vy-tool-trace-step" className="flex items-start gap-2">
+            <li key={`${index}:${step.id}`} data-testid="vy-tool-trace-step" className="flex items-start gap-2">
               <span
                 aria-hidden="true"
                 className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', unknown ? 'bg-muted-foreground/60' : DOT_CLASS[step.status])}

@@ -612,7 +612,7 @@ function sanitizeUsage(
 // What `redact` cannot match once a text was cut inside a secret: a JWT without its last part, a URL password without its "@"
 // (a port number is not a password).
 const CUT_JWT_RE = /\bey[J][A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*/g;
-const CUT_URL_PASSWORD_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]{1,256}):(?!\d{1,5}(?:[/?#\s]|$))[^\s@/]+/gi;
+const CUT_URL_PASSWORD_RE = /\b([a-z][a-z0-9+.-]{0,31}:\/\/[^\s:/@]{0,256}):(?!\d{1,5}(?:[/?#\s]|$))[^\s@/]+/gi;
 
 /** One plain line of tool trace: invisible characters dropped, secrets blanked, and only then cut at `max`. */
 function toolTraceLine(value: string, max: number): string {

@@ -511,7 +511,7 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
           { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'tasks.list' },
           result(`${'x'.repeat(170)} postgres://ludy:Secret-One-${'p'.repeat(60)}@db.test/x`),
           { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'deals.list' },
-          result('postgres://ludy:Secret-Two'),
+          result('postgres://ludy:Secret-Two redis://:Secret-Three@h/0'),
           result('http://localhost:8080/x'),
         ],
         nextCursor: null,

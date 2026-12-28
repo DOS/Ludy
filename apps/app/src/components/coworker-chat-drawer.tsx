@@ -1663,6 +1663,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         createdAt: new Date().toISOString(),
       };
       const turnStreamEvents: CoworkerStreamEvent[] = [];
+      traceHandoffRef.current = { open: false, focused: false };
       setChatScope({ orgId: submitOrgId, threadId });
       setChatState((prev) => ({
         ...prev,
@@ -2137,7 +2138,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               <SafeChatMarkdown text={message.text} />
             )}
             {connectors.map((connector) => (
-              <VyInlineConnectCard key={connector} connector={connector} slug={slug} onNavigate={onClose} />
+              <VyInlineConnectCard key={connector} connector={connector} slug={slug} installedModules={orgInstalledModules} onNavigate={onClose} />
             ))}
             {onOpenEntity && entityRefs.length > 0 ? (
               <div className="flex flex-wrap gap-1.5" data-testid="vy-entity-chips">
