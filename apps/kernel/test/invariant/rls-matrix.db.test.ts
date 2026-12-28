@@ -260,6 +260,8 @@ const PENDING_TABLES = new Set<string>([
   // #9888 (Wave 5B-1, Step 0 #9895 -> Slice 1): ludy_finance.balance_confirmation_request graduated to active RLS checks.
   // #9532 (Tingee payment collection & VA foundation, Step 1 graduated from Step 0 #9613): ludy_finance.payment_collection_intent, ludy_finance.payment_collection_webhook_event, and ludy_finance.virtual_account_assignment graduated to active RLS checks.
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
+  // #13357 (Wave 30-2, Step 0): optional per-project/contract/department target budget and minimum gross-margin% thresholds per legal entity. Lands before its migration.
+  'ludy_finance.cost_object_target',
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
   // 'ludy_finance.document_request_item',
@@ -6189,6 +6191,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     update: { set: 'terms_days = terms_days' },
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (finance-payment-reminders-settings.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
+  },
+  // #13357 (Wave 30-2, Step 0): optional per-project/contract/department target budget and minimum gross-margin% thresholds per legal entity.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update editable columns (target_budget, min_gross_margin_pct, updated_at), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.cost_object_target': {
+    update: { set: 'target_budget = target_budget' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        cost_object_kind: 'project',
+        cost_object_code: `PRJ-${tag().toUpperCase()}`,
+        target_budget: '100000000.00',
+        min_gross_margin_pct: '20.00',
+        created_by: o.owner,
+      },
+    }),
   },
   // #2488: what the org set for one customer: its own payment terms, and a date until which no reminder is drafted for it. One row per customer (UNIQUE
   // (org_id, party_id)), so each row seeds a customer of its own. Tenant roles update the two values and who set them (a column grant).
