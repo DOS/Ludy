@@ -194,6 +194,9 @@ const MACHINERY = new Set([
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_sign.webhook',
   'ludy_sign.webhook_delivery',
+  // #13453 (Social external REST API v1, step 0): scoped org API keys storing SHA-256 key hashes only (key_sha256):
+  // reached only by definers with RLS enabled and zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_social.api_key',
   'ludy_social.chat_alert_target',
   // #9894 (Step 0): definer-only CredentialBroker-sealed HMAC signing secret envelope per BYO social listening webhook source: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_social.listening_source_secret',
@@ -408,6 +411,8 @@ const PENDING_TABLES = new Set<string>([
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
   // #12848 (Wave I4, graduated from Step 0 #12854): ludy_social.marketing_campaign and ludy_social.marketing_campaign_item graduated to active RLS checks.
+  // #13453 (Social external REST API v1, step 0): definer-only MACHINERY table storing SHA-256 hashes of scoped ludy_sk_ keys. Lands before its table.
+  'ludy_social.api_key',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -15134,6 +15139,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), channel_connection_id: connection.id, captured_on: '2026-10-20', followers: 120 },
       };
     },
+  },
+  // Definer-only machinery (Social external REST API v1, #13453, step 0): scoped org API keys storing SHA-256 key hashes only.
+  'ludy_social.api_key': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix Social API key ${tag()}`,
+        key_prefix: `ludy_${'sk'}_${'0'.repeat(8)}`,
+        key_sha256: hex64(),
+        scopes: '{social:read}',
+        created_by: o.owner,
+      },
+    }),
   },
   // A banned or sensitive phrase of the org (#1055), warned or blocked before approval. One per normalized phrase and
   // org, so each row gets its own phrase however many rows an org gets.
