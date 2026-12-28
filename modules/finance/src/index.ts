@@ -1153,3 +1153,14 @@ export * from './domain/closing-dossier.ts';
 export * from './domain/cfo-flash-report.ts';
 export { applyMisaCatalogToTemplate } from './misa.ts';
 export { loadMisaCatalogCodeIndex } from './misa-master-catalog.ts';
+export * from './domain/einvoice-lifecycle.ts';
+export {
+  assertLifecycleExportAllowed,
+  checkLifecycleExportGate,
+  loadLifecycleStatusesForEntity,
+  mergeLifecycleSnapshotBatch,
+  type CheckLifecycleExportGateInput,
+  type LoadLifecycleStatusesInput,
+} from './einvoice-lifecycle.ts';
+export * from './domain/supplier-mst-status.ts';
+export * from './domain/bank-match-mst.ts';
