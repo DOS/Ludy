@@ -244,6 +244,7 @@ export {
   sanitizeCoworkerThreadTitle,
   suggestedWorkflowsForMime,
   zBoundedExternalId,
+  mergeCachedEvents,
   windowCachedEvents,
   zCoworkerCachedEvent,
   zCoworkerAttachmentExtractionStatus,

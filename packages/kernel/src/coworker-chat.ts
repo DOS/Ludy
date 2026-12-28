@@ -386,7 +386,16 @@ function parseStoredCachedEvents(raw: unknown): CoworkerCachedEvent[] {
   return out;
 }
 
-function mergeCachedEvents(
+type CachedToolResult = Extract<CoworkerCachedEvent, { type: 'agent.tool_result' }>;
+
+/** Same finished step: by event id, else by run and call id. A call id alone may be reused by a later turn. */
+function isSameToolResult(a: CachedToolResult, b: CachedToolResult): boolean {
+  if (a.eventId && b.eventId) return a.eventId === b.eventId;
+  return Boolean(a.runId) && a.runId === b.runId && a.toolCallId === b.toolCallId;
+}
+
+/** Adds a turn to the cache; a message or tool step a background refresh already stored is replaced in place. */
+export function mergeCachedEvents(
   existing: readonly CoworkerCachedEvent[],
   incoming: readonly CoworkerCachedEvent[],
 ): CoworkerCachedEvent[] {
@@ -407,6 +416,10 @@ function mergeCachedEvents(
         messageIndexById.set(ev.messageId, merged.length);
         merged.push(ev);
       }
+    } else if (ev.type === 'agent.tool_result') {
+      const existingIdx = merged.findIndex((m) => m.type === 'agent.tool_result' && isSameToolResult(m, ev));
+      if (existingIdx >= 0) merged[existingIdx] = ev;
+      else merged.push(ev);
     } else {
       merged.push(ev);
     }

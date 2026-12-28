@@ -10,6 +10,7 @@ import {
   type ExternalAgentStreamEvent,
 } from '@ludy/agent';
 import {
+  mergeCachedEvents,
   windowCachedEvents,
   zCoworkerCachedEvent,
   type CoworkerCachedEvent,
@@ -536,6 +537,30 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events?limit=2`);
     const json = (await res.json()) as { events: CoworkerCachedEvent[] };
     expect(json.events.map((ev) => (ev.type === 'agent.message' ? ev.messageId : 'tool'))).toEqual(['tool', 'm2', 'tool', 'tool', 'm3']);
+  });
+
+  it('does not add a tool step twice when a refresh cached the turn first (#13586)', () => {
+    const step = (toolCallId: string, ids: { eventId?: string; runId?: string }): CoworkerCachedEvent => ({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId,
+      status: 'ok',
+      ...ids,
+    });
+    const reply: CoworkerCachedEvent = {
+      type: 'agent.message',
+      sessionId: SESSION_ID,
+      messageId: 'm1',
+      role: 'assistant',
+      text: 'Xong',
+    };
+    const turn = [step('c1', { eventId: 'e1', runId: 'r1' }), step('c2', { runId: 'r1' }), reply];
+    expect(mergeCachedEvents(turn, turn)).toEqual(turn);
+    // One copy without an event id still matches on its run and call id.
+    expect(mergeCachedEvents(turn, [step('c1', { runId: 'r1' })])).toHaveLength(3);
+    // A later turn may reuse a call id: a new step.
+    expect(mergeCachedEvents(turn, [step('c1', { eventId: 'e9', runId: 'r2' })])).toHaveLength(4);
+    expect(mergeCachedEvents(turn, [step('c1', {})])).toHaveLength(4);
   });
 
   it('caps cached tool results so they do not push messages out of the window (#13586)', () => {
