@@ -56,9 +56,57 @@ export function canCreateMeetingsWith(provider: MeetingPlatformProvider, scopes:
   return false;
 }
 
+const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+/**
+ * Returns true if a URL hostname is a loopback, private, link-local, unspecified, reserved IP literal,
+ * IPv6 literal, single-label host, or internal-only suffix (.localhost, .local, .internal, .home.arpa).
+ */
+export function isPrivateOrLoopbackHost(rawHostname: string): boolean {
+  const host = rawHostname.trim().toLowerCase();
+  if (host === '' || host.startsWith('[') || host.endsWith(']')) return true;
+  if (host.includes(':')) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return true;
+  }
+  const labels = host.split('.');
+  if (labels.length < 2 || labels.some((label) => label.length === 0)) return true;
+
+  const ipv4 = IPV4_LITERAL_RE.exec(host);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    // 0.0.0.0/8 (unspecified), 10.0.0.0/8 (RFC1918), 100.64.0.0/10 (CGNAT), 127.0.0.0/8 (loopback),
+    // 169.254.0.0/16 (link-local/metadata), 172.16.0.0/12 (RFC1918), 192.168.0.0/16 (RFC1918), 224.0.0.0/4+ (multicast/reserved).
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Validates a strict HTTPS meeting join URL for Meetings Hub schedule/instant flows.
- * Rejects http://, javascript:, data:, embedded credentials, control/BiDi characters, and URLs over 2048 chars.
+ * Rejects http://, javascript:, data:, private/loopback hosts, embedded credentials, explicit ports,
+ * control/BiDi characters, and URLs over 2048 chars.
  */
 export function safeMeetingHubHttpsUrl(raw: string | null | undefined): string | null {
   const safe = safeCalendarJoinUrl(raw);
@@ -70,6 +118,7 @@ export function safeMeetingHubHttpsUrl(raw: string | null | undefined): string |
     return null;
   }
   if (parsed.protocol !== 'https:' || parsed.port !== '') return null;
+  if (isPrivateOrLoopbackHost(parsed.hostname)) return null;
   return parsed.href;
 }
 
