@@ -4,13 +4,6 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const config = vi.hoisted(() => ({ mcpEnabled: true }));
-
-vi.mock('../src/lib/auth.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/lib/auth.ts')>()),
-  getConfig: () => ({ mcpEnabled: config.mcpEnabled }),
-}));
-
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ to, params, hash, children, ...rest }: { to: string; params: { slug: string }; hash?: string; children?: ReactNode }) => (
     <a href={`${to.replace('$slug', params.slug)}${hash ? `#${hash}` : ''}`} {...rest}>
@@ -49,7 +42,6 @@ const RESULT = { type: 'agent.tool_result', toolCallId: 'c1', status: 'ok', dura
 const REPLY = { type: 'agent.message', messageId: 'a1', role: 'assistant', text: 'Xong.' };
 
 afterEach(() => {
-  config.mcpEnabled = true;
   setActiveLocale('vi');
 });
 
@@ -126,6 +118,7 @@ describe('chat state with tool events', () => {
     });
     expect(event).toMatchObject({ refs: [{ type: 'task', id: TASK }] });
     expect(event).not.toHaveProperty('missingConnector');
+    expect(events({ ...RESULT, missingConnector: 'ludy_mcp' })[0]).not.toHaveProperty('missingConnector');
     expect(JSON.stringify(event)).not.toContain('\u202e');
     expect(parseCoworkerStreamEvent({ type: 'agent.tool_call', sessionId: 's1' })).toBeNull();
     expect(events({ ...CALL, tool: 'tool' })[0]).toMatchObject({ tool: null });
@@ -170,23 +163,18 @@ describe('components', () => {
 
   it('links a connect card only to its fixed in-app route', () => {
     expect(VY_CONNECTORS.map((connector) => VY_CONNECT_CARD_TARGETS[connector].to)).toEqual([
-      '/$slug/ai-connections',
       '/$slug/settings/sales',
       '/$slug/settings/sales',
     ]);
-    expect(render(<VyInlineConnectCard connector="google_calendar" slug="acme" installedModules={['crm']} />)).toContain(
+    expect(render(<VyInlineConnectCard connector="google_calendar" slug="acme" installedModules={['crm']} canConnectPersonal />)).toContain(
       'href="/acme/settings/sales#booking-settings"',
     );
-    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={['crm']} />)).toContain('href="/acme/settings/sales#rep-mailbox"');
-    expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} />)).toContain('href="/acme/ai-connections"');
-    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={[]} />)).toBe('');
+    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={['crm']} canConnectPersonal />)).toContain(
+      'href="/acme/settings/sales#rep-mailbox"',
+    );
+    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={[]} canConnectPersonal />)).toBe('');
     expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toBe('');
     expect(render(<VyInlineConnectCard connector="google_calendar" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toBe('');
-    expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toContain(
-      'href="/acme/ai-connections"',
-    );
-    config.mcpEnabled = false;
-    expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} />)).toBe('');
     expect(missingConnectorsOf([{ id: 'c1', tool: null, status: 'error', missingConnector: 'gmail' }])).toEqual(['gmail']);
   });
 

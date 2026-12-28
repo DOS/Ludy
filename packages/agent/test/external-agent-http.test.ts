@@ -1043,6 +1043,13 @@ describe('tool trace events (#13586)', () => {
       eventId: 'e9',
       status: 'ok',
     });
+    // First-party Vy has automatic server-side org context (#13553): ludy_mcp must be dropped by the allowlist.
+    expect(parse({ type: 'agent.tool_result', tool_call_id: 'c3', missing_connector: 'ludy_mcp' })).toEqual({
+      type: 'agent.tool_result',
+      sessionId: 's1',
+      toolCallId: 'c3',
+      status: 'ok',
+    });
   });
 
   it('bounds a long label and summary, leaving the display cut to the relay that blanks secrets first', () => {

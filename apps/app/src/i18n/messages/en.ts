@@ -766,12 +766,10 @@ export const en = {
     },
     connectCard: {
       message: {
-        ludy_mcp: 'An AI connection to Ludy is needed to continue.',
         google_calendar: 'Google Calendar is not connected yet.',
         gmail: 'Gmail is not connected yet.',
       },
       action: {
-        ludy_mcp: 'Open AI connections',
         google_calendar: 'Connect Google Calendar',
         gmail: 'Connect Gmail',
       },

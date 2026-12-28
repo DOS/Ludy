@@ -349,7 +349,7 @@ export const zCoworkerCachedEvent = z.discriminatedUnion('type', [
     status: z.enum(['ok', 'error']),
     durationMs: z.number().int().min(0).optional(),
     summary: z.string().max(400).optional(),
-    missingConnector: z.enum(['ludy_mcp', 'google_calendar', 'gmail']).optional(),
+    missingConnector: z.enum(['google_calendar', 'gmail']).optional(),
     refs: z.array(z.strictObject({ type: z.enum(['task', 'proposal']), id: zId })).max(5).optional(),
     runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
     eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),

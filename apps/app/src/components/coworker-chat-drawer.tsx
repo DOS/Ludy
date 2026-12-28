@@ -2146,7 +2146,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 connector={connector}
                 slug={slug}
                 installedModules={orgInstalledModules}
-                canConnectPersonal={role !== 'viewer'}
+                canConnectPersonal={role !== undefined && role !== 'viewer'}
                 onNavigate={onClose}
               />
             ))}

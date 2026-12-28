@@ -796,12 +796,10 @@ export const vi = {
     },
     connectCard: {
       message: {
-        ludy_mcp: 'Cần kết nối AI với Ludy để tiếp tục.',
         google_calendar: 'Google Calendar chưa được kết nối.',
         gmail: 'Gmail chưa được kết nối.',
       },
       action: {
-        ludy_mcp: 'Mở Kết nối AI',
         google_calendar: 'Kết nối Google Calendar',
         gmail: 'Kết nối Gmail',
       },

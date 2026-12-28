@@ -6,39 +6,27 @@ import { useTranslations } from 'use-intl';
 import { buttonVariants } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
-import { aiConnectionsVisible } from '../../lib/agents.ts';
-import { getConfig } from '../../lib/auth.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { VY_CONNECT_CARD_TARGETS, type VyConnector } from '../../lib/vy-tool-trace.ts';
 
-const CONNECTOR_ICON = { ludy_mcp: 'aiConnections', google_calendar: 'calendar', gmail: 'mail' } as const;
-
-// The AI connections screen is off on a server without MCP: no card may lead there.
-function mcpScreenOn(): boolean {
-  try {
-    return aiConnectionsVisible(getConfig().mcpEnabled);
-  } catch {
-    return false;
-  }
-}
+const CONNECTOR_ICON = { google_calendar: 'calendar', gmail: 'mail' } as const;
 
 export function VyInlineConnectCard({
   connector,
   slug,
   installedModules,
-  canConnectPersonal = true,
+  canConnectPersonal,
   onNavigate,
 }: {
   connector: VyConnector;
   slug: string;
   installedModules: readonly string[];
-  canConnectPersonal?: boolean | undefined;
+  canConnectPersonal: boolean;
   onNavigate?: (() => void) | undefined;
 }) {
   const t = useTranslations('coworkerChat.connectCard');
-  if (connector === 'ludy_mcp' && !mcpScreenOn()) return null;
-  // Viewers cannot connect personal mailboxes (hidden section) or external calendars (read-only) in Settings.
-  if ((connector === 'gmail' || connector === 'google_calendar') && !canConnectPersonal) return null;
+  // Fail closed when role is unknown or viewer: personal mailboxes (hidden section) and external calendars (read-only) cannot be connected.
+  if (!canConnectPersonal) return null;
   // The member's own mailbox is a section of the CRM settings.
   if (connector === 'gmail' && !installedModules.includes('crm')) return null;
   const target = VY_CONNECT_CARD_TARGETS[connector];

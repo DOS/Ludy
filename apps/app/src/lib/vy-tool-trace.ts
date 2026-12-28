@@ -2,12 +2,11 @@
 // Tool trace, connect hints and record references on Vy's turns (#13586, docs/plan/vy-workspace-v2.md section 4, Slice 3).
 // Everything here comes from the AI gateway, so it is tainted display data (ADR-0018): connectors and record types are matched
 // against fixed lists, ids must be UUIDs, and a destination never comes from the event.
-export const VY_CONNECTORS = ['ludy_mcp', 'google_calendar', 'gmail'] as const;
+export const VY_CONNECTORS = ['google_calendar', 'gmail'] as const;
 export type VyConnector = (typeof VY_CONNECTORS)[number];
 
 /** The only places a connect card can lead. */
 export const VY_CONNECT_CARD_TARGETS = {
-  ludy_mcp: { to: '/$slug/ai-connections' },
   google_calendar: { to: '/$slug/settings/sales', hash: 'booking-settings' },
   // The member's own mailbox: any member but a viewer can connect it, unlike the shared mailboxes of /mail.
   gmail: { to: '/$slug/settings/sales', hash: 'rep-mailbox' },

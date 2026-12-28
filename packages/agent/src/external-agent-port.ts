@@ -161,7 +161,8 @@ export interface ExternalAgentSessionErrorEvent {
 }
 
 // Tool trace of a turn (#13586). Display data only: it is tainted like the reply text and gates nothing.
-export const EXTERNAL_AGENT_CONNECTORS = ['ludy_mcp', 'google_calendar', 'gmail'] as const;
+// First-party Vy has automatic server-side org context (#13553), so only third-party personal connectors are allowed here.
+export const EXTERNAL_AGENT_CONNECTORS = ['google_calendar', 'gmail'] as const;
 export type ExternalAgentConnector = (typeof EXTERNAL_AGENT_CONNECTORS)[number];
 export const EXTERNAL_AGENT_ENTITY_TYPES = ['task', 'proposal'] as const;
 export type ExternalAgentEntityType = (typeof EXTERNAL_AGENT_ENTITY_TYPES)[number];

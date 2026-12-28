@@ -460,6 +460,13 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
             { type: 'task', id: 'not-an-id' },
           ],
         };
+        yield {
+          type: 'agent.tool_result',
+          sessionId: 'spoofed',
+          toolCallId: 'c2',
+          status: 'error',
+          missingConnector: 'ludy_mcp' as never,
+        };
         yield { type: 'agent.message', sessionId: SESSION_ID, messageId: 'a-1', role: 'assistant', text: 'Xong.' };
         yield { type: 'session.status_idle', sessionId: SESSION_ID };
       },
@@ -477,12 +484,13 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
     expect(body).toContain('Bearer [redacted] done');
     expect(body).not.toContain('abcdefghijklmnop');
     expect(body).not.toContain('evil.test');
+    expect(body).not.toContain('ludy_mcp');
     expect(body).not.toContain('not-an-id');
     expect(body).not.toContain('spoofed');
 
     const append = cacheWrites.find((write) => write.mode === 'append');
     const events = (append?.events ?? []) as CoworkerCachedEvent[];
-    expect(events.map((ev) => ev.type)).toEqual(['agent.message', 'agent.tool_result', 'agent.message']);
+    expect(events.map((ev) => ev.type)).toEqual(['agent.message', 'agent.tool_result', 'agent.tool_result', 'agent.message']);
     expect(events[1]).toEqual({
       type: 'agent.tool_result',
       sessionId: SESSION_ID,
@@ -493,7 +501,22 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
       summary: 'Bearer [redacted] done',
       refs: [{ type: 'task', id: taskId }],
     });
+    expect(events[2]).toEqual({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c2',
+      status: 'error',
+    });
     for (const event of events) expect(zCoworkerCachedEvent.safeParse(event).success).toBe(true);
+    expect(
+      zCoworkerCachedEvent.safeParse({
+        type: 'agent.tool_result',
+        sessionId: SESSION_ID,
+        toolCallId: 'c2',
+        status: 'error',
+        missingConnector: 'ludy_mcp',
+      }).success,
+    ).toBe(false);
   });
 
   it('blanks a secret that crosses the display cut, and names a reused call id per turn (#13586)', async () => {
