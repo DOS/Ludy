@@ -511,6 +511,12 @@ export function EinvoicePullPreviewPanel({
       }),
   });
 
+  const transportErrorCode = (() => {
+    const err = previewMutation.error as { code?: unknown } | null;
+    if (!err) return null;
+    return safeErrorCode(typeof err.code === 'string' ? err.code : null);
+  })();
+
   return (
     <EinvoicePullPreviewView
       slug={slug}
@@ -543,15 +549,7 @@ export function EinvoicePullPreviewPanel({
       result={previewMutation.data ?? null}
       loading={previewMutation.isPending}
       invalidRange={invalidRange}
-      transportErrorCode={
-        previewMutation.error
-          ? safeErrorCode(
-              typeof (previewMutation.error as { code?: unknown }).code === 'string'
-                ? String((previewMutation.error as { code: string }).code)
-                : null,
-            )
-          : null
-      }
+      transportErrorCode={transportErrorCode}
     />
   );
 }

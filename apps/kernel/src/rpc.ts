@@ -12554,7 +12554,7 @@ export function createRpcHandler(
               const rawItems = Array.isArray(details.blockedItems) ? details.blockedItems : [];
               const blockedItems: EInvoiceLifecycleBlockedItem[] = rawItems
                 .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-                .map((item) => ({
+                .map((item): EInvoiceLifecycleBlockedItem => ({
                   documentId: typeof item.documentId === 'string' ? item.documentId : '',
                   voucherNo: typeof item.voucherNo === 'string' ? item.voucherNo : null,
                   invoiceSeries: typeof item.invoiceSeries === 'string' ? item.invoiceSeries : null,
