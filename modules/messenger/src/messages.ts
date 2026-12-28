@@ -619,10 +619,12 @@ export interface MessengerVyReplyStatusView {
   allowed: boolean;
   existingReplyId: string | null;
   killSwitched?: boolean;
+  channelKind?: MessengerChannelKind;
   coworkerKey?: MessengerCoworkerKey;
   displayName?: string;
   readiness?: MessengerCoworkerReadiness;
   customNames?: CoworkerCustomNames;
+  mentionedHumanNames?: string[];
 }
 
 export const messengerMessageVyReplyStatus = defineQuery({
@@ -655,14 +657,47 @@ export const messengerMessageVyReplyStatus = defineQuery({
     }
 
     const idempotencyKey = coworkerReplyIdempotencyKey(coworkerKey, input.triggerMessageId);
-    const existing = await ctx.trx
-      .selectFrom('ludy_messenger.message')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('channel_id', '=', input.channelId)
-      .where('sender_kind', '=', 'vy')
-      .where('client_idempotency_key', '=', idempotencyKey)
-      .executeTakeFirst();
+    const [existing, channel, triggerMsg] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_messenger.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_id', '=', input.channelId)
+        .where('sender_kind', '=', 'vy')
+        .where('client_idempotency_key', '=', idempotencyKey)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_messenger.channel')
+        .select('kind')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.channelId)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_messenger.message')
+        .select('mentions')
+        .where('org_id', '=', ctx.orgId)
+        .where('channel_id', '=', input.channelId)
+        .where('id', '=', input.triggerMessageId)
+        .executeTakeFirst(),
+    ]);
+
+    const mentionIds = triggerMsg ? parseMentions(triggerMsg.mentions) : [];
+    const mentionedHumanNames: string[] = [];
+    if (mentionIds.length > 0) {
+      const { rows: profiles } = await sql<{ display_name: string | null }>`
+        SELECT display_name
+        FROM ludy_kernel.member_profiles(${mentionIds}::uuid[])`.execute(ctx.trx);
+      const seenNames = new Set<string>();
+      for (const profile of profiles) {
+        if (typeof profile.display_name === 'string') {
+          const normalized = profile.display_name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+          if (normalized.length > 0 && !seenNames.has(normalized)) {
+            seenNames.add(normalized);
+            mentionedHumanNames.push(normalized);
+          }
+        }
+      }
+    }
 
     const moduleTargets = COWORKER_KILL_SWITCH_MODULES[coworkerKey];
     const agentTargets = [...new Set([coworkerKey, ...info.agentIds])];
@@ -682,10 +717,12 @@ export const messengerMessageVyReplyStatus = defineQuery({
       allowed: true,
       existingReplyId: existing?.id ?? null,
       killSwitched: killCheck.rows[0]?.stopped === true,
+      ...(channel ? { channelKind: channel.kind as MessengerChannelKind } : {}),
       coworkerKey,
       displayName: info.displayName,
       readiness: info.readiness,
       customNames,
+      ...(mentionedHumanNames.length > 0 ? { mentionedHumanNames } : {}),
     };
   },
 });

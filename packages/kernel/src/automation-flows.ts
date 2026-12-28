@@ -1674,11 +1674,19 @@ async function hydrateTriggerSnapshot(
       if (triggerEvent === 'crm.deal.stale' && deal.closed_at !== null) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
+      // For crm.deal.stage_changed, pin the immutable target stage from the queued outbox event
+      // (falling back to live deal.stage_id only for legacy payloads lacking it) so rapid A -> B -> C
+      // moves evaluate (A -> B) and (B -> C) accurately without skipping B or firing C twice.
+      const eventToStageId =
+        triggerEvent === 'crm.deal.stage_changed'
+          ? (ref.ids.toStageId ?? ref.ids.stageId ?? null)
+          : null;
+      const effectiveStageId = eventToStageId ?? deal.stage_id;
       const stage = await trx
         .selectFrom('ludy_crm.pipeline_stage')
         .select(['id', 'kind'])
         .where('org_id', '=', orgId)
-        .where('id', '=', deal.stage_id)
+        .where('id', '=', effectiveStageId)
         .executeTakeFirst();
       const party = deal.party_id
         ? await trx
@@ -1691,7 +1699,7 @@ async function hydrateTriggerSnapshot(
       values['deal.id'] = deal.id;
       values['deal.amount'] = deal.amount ?? '0';
       values['deal.currency'] = deal.currency ?? 'VND';
-      values['deal.stageId'] = deal.stage_id;
+      values['deal.stageId'] = effectiveStageId;
       values['deal.stageKind'] = stage?.kind ?? ref.scalars.stageKind ?? null;
       values['deal.ownerUserId'] = deal.owner_user_id;
       if (ref.ids.fromStageId) values['deal.fromStageId'] = ref.ids.fromStageId;

@@ -760,6 +760,7 @@ export const dealMove = defineCommand({
           dealId: input.dealId,
           partyId: before.party_id,
           stageId: stage.id,
+          toStageId: stage.id,
           fromStageId: before.stage_id,
           stageKind: stage.kind,
         });
@@ -912,6 +913,7 @@ export const flowMoveDeal = defineCommand({
         dealId: input.dealId,
         partyId: before.party_id,
         stageId: stage.id,
+        toStageId: stage.id,
         fromStageId: before.stage_id,
         stageKind: stage.kind,
       });

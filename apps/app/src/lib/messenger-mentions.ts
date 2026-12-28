@@ -511,9 +511,32 @@ export function resolveSubmissionMentions(
   return ids;
 }
 
+function matchNormalizedMentionAliasAt(lower: string, start: number, normalized: string): number {
+  let srcIdx = start;
+  let patIdx = 0;
+  while (patIdx < normalized.length) {
+    const pCh = normalized[patIdx]!;
+    if (pCh === ' ') {
+      let wsCount = 0;
+      while (srcIdx < lower.length && (lower[srcIdx] === ' ' || lower[srcIdx] === '\t')) {
+        srcIdx += 1;
+        wsCount += 1;
+      }
+      if (wsCount === 0) return -1;
+      patIdx += 1;
+      continue;
+    }
+    if (srcIdx >= lower.length || lower[srcIdx] !== pCh) return -1;
+    srcIdx += 1;
+    patIdx += 1;
+  }
+  return srcIdx;
+}
+
 /**
  * Client-side coworker mention detector matching backend `detectCoworkerMentions` rules.
- * Recognizes all 4 org coworkers plus custom org display names outside markdown code spans.
+ * Recognizes all 4 org coworkers plus custom org display names outside markdown code spans,
+ * suppressing human teammate mention spans longest-first so e.g. "@Ly Nguyễn" never triggers coworker "Ly".
  */
 export function detectCoworkerMentionsClient(
   body: string,
@@ -524,24 +547,33 @@ export function detectCoworkerMentionsClient(
   const stripped = stripMarkdownCodePreservingOffsets(nfc);
   const lower = stripped.toLowerCase();
 
-  const aliases: Array<{ key: MessengerCoworkerKey; normalized: string }> = [];
+  const candidates: Array<{ kind: 'human' | 'coworker'; key: MessengerCoworkerKey | null; normalized: string }> = [];
   const seenAlias = new Set<string>();
 
+  if (excludedHumanNames) {
+    for (const rawHuman of excludedHumanNames) {
+      const norm = normalizeMentionAlias(rawHuman);
+      if (norm && !seenAlias.has(norm)) {
+        seenAlias.add(norm);
+        candidates.push({ kind: 'human', key: null, normalized: norm });
+      }
+    }
+  }
   for (const cw of coworkers) {
     const norm = normalizeMentionAlias(cw.displayName);
-    if (norm && !seenAlias.has(norm) && !excludedHumanNames?.has(norm)) {
+    if (norm && !seenAlias.has(norm)) {
       seenAlias.add(norm);
-      aliases.push({ key: cw.coworkerKey, normalized: norm });
+      candidates.push({ kind: 'coworker', key: cw.coworkerKey, normalized: norm });
     }
   }
   for (const key of MESSENGER_COWORKER_KEYS) {
     const norm = normalizeMentionAlias(COWORKER_ROSTER[key]);
-    if (norm && !seenAlias.has(norm) && !excludedHumanNames?.has(norm)) {
+    if (norm && !seenAlias.has(norm)) {
       seenAlias.add(norm);
-      aliases.push({ key, normalized: norm });
+      candidates.push({ kind: 'coworker', key, normalized: norm });
     }
   }
-  aliases.sort((a, b) => b.normalized.length - a.normalized.length);
+  candidates.sort((a, b) => b.normalized.length - a.normalized.length);
 
   const ordered: MessengerCoworkerKey[] = [];
   const seenKeys = new Set<MessengerCoworkerKey>();
@@ -549,20 +581,20 @@ export function detectCoworkerMentionsClient(
 
   while (i < stripped.length) {
     if (stripped[i] === '@' && isValidMentionStart(stripped, i)) {
-      let matchedLen = 0;
-      for (const alias of aliases) {
-        const end = i + 1 + alias.normalized.length;
-        if (end <= lower.length && lower.slice(i + 1, end) === alias.normalized && isValidMentionEnd(stripped, end)) {
-          if (!seenKeys.has(alias.key)) {
-            seenKeys.add(alias.key);
-            ordered.push(alias.key);
+      let matchedEnd = -1;
+      for (const candidate of candidates) {
+        const end = matchNormalizedMentionAliasAt(lower, i + 1, candidate.normalized);
+        if (end > i + 1 && isValidMentionEnd(stripped, end)) {
+          if (candidate.kind === 'coworker' && candidate.key !== null && !seenKeys.has(candidate.key)) {
+            seenKeys.add(candidate.key);
+            ordered.push(candidate.key);
           }
-          matchedLen = end - i;
+          matchedEnd = end;
           break;
         }
       }
-      if (matchedLen > 0) {
-        i += matchedLen;
+      if (matchedEnd > i) {
+        i = matchedEnd;
         continue;
       }
     }

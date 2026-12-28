@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
-import type { MessengerCoworkerKey, MessengerCoworkerReadiness } from '@ludy/kernel-contract';
+import type { MessengerChannelKind, MessengerCoworkerKey, MessengerCoworkerReadiness } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import type { CoworkerCustomNames } from '@ludy/mod-messenger';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
@@ -27,10 +27,12 @@ function makeRuntime(opts?: {
   existingReplyId?: string | null;
   stopped?: boolean;
   killSwitched?: boolean;
+  channelKind?: MessengerChannelKind | undefined;
   readiness?: MessengerCoworkerReadiness;
   displayName?: string;
   coworkerKey?: MessengerCoworkerKey;
   customNames?: CoworkerCustomNames;
+  mentionedHumanNames?: string[] | undefined;
   playbook?: {
     coworkerKey: MessengerCoworkerKey;
     title: string;
@@ -46,10 +48,12 @@ function makeRuntime(opts?: {
           allowed: opts?.allowed ?? true,
           existingReplyId: opts?.existingReplyId ?? null,
           killSwitched: opts?.killSwitched ?? false,
+          ...(opts?.channelKind ? { channelKind: opts.channelKind } : {}),
           ...(opts?.readiness ? { readiness: opts.readiness } : {}),
           ...(opts?.displayName ? { displayName: opts.displayName } : {}),
           ...(opts?.coworkerKey ? { coworkerKey: opts.coworkerKey } : {}),
           ...(opts?.customNames ? { customNames: opts.customNames } : {}),
+          ...(opts?.mentionedHumanNames ? { mentionedHumanNames: opts.mentionedHumanNames } : {}),
         };
       }
       if (name === 'kernel.agent.playbook.get') {
@@ -603,5 +607,129 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
       }),
       expect.anything(),
     );
+  });
+
+  it('redacts raw message excerpts in proposalTitle and summary for private DM, private channel, and unknown channelKind (#13571)', async () => {
+    const sensitiveBody = '@Ly chuyển khoản 250 triệu trả bí mật lương CEO tài khoản 123456789';
+    const leakedTokens = ['250 triệu', 'bí mật', 'lương CEO', '123456789'];
+
+    for (const channelKind of ['dm', 'private', undefined] as const) {
+      const runtime = makeRuntime({
+        readiness: 'active',
+        displayName: 'Ly',
+        coworkerKey: 'finance',
+        channelKind,
+      });
+      const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+      const res = await dispatchMessengerCoworkerMention({
+        runtime,
+        orgId: ORG_ID,
+        actor: ACTOR,
+        channelId: CHANNEL_ID,
+        parentMessageId: null,
+        triggerMessageId: MESSAGE_ID,
+        body: sensitiveBody,
+        coworkerKey: 'finance',
+        aiEnabled: true,
+        responder,
+        budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+      });
+
+      expect(res.status).toBe('proposal_created');
+      expect(res.proposalId).toBe(PROPOSAL_ID);
+      expect(responder).not.toHaveBeenCalled();
+
+      const createCall = (runtime.execute as ReturnType<typeof vi.fn>).mock.calls.find(
+        (call) => call[0] === 'kernel.coworker.messenger_proposal.create',
+      );
+      expect(createCall).toBeDefined();
+      const payload = createCall![1] as {
+        coworkerKey: string;
+        channelId: string;
+        triggerMessageId: string;
+        risk: string;
+        category: string;
+        title: string;
+        summary: string;
+      };
+      expect(payload).toMatchObject({
+        coworkerKey: 'finance',
+        channelId: CHANNEL_ID,
+        triggerMessageId: MESSAGE_ID,
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(payload.title).toContain('Ly (R3 -');
+      for (const token of leakedTokens) {
+        expect(payload.title).not.toContain(token);
+        expect(payload.summary).not.toContain(token);
+      }
+      if (channelKind === 'dm') {
+        expect(payload.title).toContain('tin nhắn trực tiếp');
+      } else {
+        expect(payload.title).toContain('kênh riêng tư');
+      }
+    }
+
+    // Public channels retain concise excerpts in proposal title and summary.
+    const publicRuntime = makeRuntime({
+      readiness: 'active',
+      displayName: 'Ly',
+      coworkerKey: 'finance',
+      channelKind: 'public',
+    });
+    const publicRes = await dispatchMessengerCoworkerMention({
+      runtime: publicRuntime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly chuyển khoản 25 triệu trả nhà cung cấp ABC',
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder: vi.fn(async () => ({ text: 'Should not run' })),
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+    expect(publicRes.status).toBe('proposal_created');
+    const publicCall = (publicRuntime.execute as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === 'kernel.coworker.messenger_proposal.create',
+    );
+    const publicPayload = publicCall![1] as { title: string; summary: string };
+    expect(publicPayload.title).toContain('chuyển khoản 25 triệu trả nhà cung cấp ABC');
+    expect(publicPayload.summary).toContain('chuyển khoản 25 triệu trả nhà cung cấp ABC');
+  });
+
+  it('preserves full coworker prompt when vy_reply_status reports human teammate @Ly Nguyễn (#13571)', async () => {
+    const runtime = makeRuntime({
+      readiness: 'active',
+      displayName: 'Vy',
+      coworkerKey: 'gm',
+      channelKind: 'public',
+      mentionedHumanNames: ['ly nguyễn'],
+    });
+    let capturedUser = '';
+    const responder: MessengerVyResponder = vi.fn(async (prompt) => {
+      capturedUser = prompt.user;
+      return { text: 'Đã tóm tắt cho chị Ly Nguyễn.' };
+    });
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Vy tóm tắt doanh thu tuần này cho @Ly Nguyễn xem nhé',
+      coworkerKey: 'gm',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('replied');
+    expect(capturedUser).toContain('@Ly Nguyễn xem nhé');
   });
 });

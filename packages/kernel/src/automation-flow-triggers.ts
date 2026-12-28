@@ -300,13 +300,13 @@ export function normalizeTriggerEvent(
     case 'crm.deal.stage_changed': {
       const dealId = readUuid(rawPayload, 'dealId', 'deal_id');
       const partyId = readUuid(rawPayload, 'partyId', 'party_id');
-      const stageId = readUuid(rawPayload, 'stageId', 'stage_id');
+      const toStageId = readUuid(rawPayload, 'toStageId', 'to_stage_id', 'stageId', 'stage_id');
       const fromStageId = readUuid(rawPayload, 'fromStageId', 'from_stage_id');
       const stageKind = readStr(rawPayload, 'stageKind', 'stage_kind');
       return {
         eventType,
         recordId: dealId,
-        ids: { dealId, partyId, stageId, fromStageId },
+        ids: { dealId, partyId, stageId: toStageId, toStageId, fromStageId },
         scalars: { stageKind },
       };
     }
