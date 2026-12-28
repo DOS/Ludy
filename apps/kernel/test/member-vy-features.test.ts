@@ -50,6 +50,7 @@ describe('member-Vy features (kernel side)', () => {
       'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
       'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
       'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
+      'mail.triage_and_extract': { module: 'mail', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
     });
   });
 });

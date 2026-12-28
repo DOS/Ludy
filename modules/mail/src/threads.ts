@@ -4,6 +4,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  zMailAiActionItem,
   zMailAttachmentFinderItem,
   zMailAttachmentGetInput,
   zMailAttachmentListInput,
@@ -22,6 +23,7 @@ import {
   zMailThreadSetFlaggedInput,
   zMailThreadSummaryView,
   type MailAddress,
+  type MailAiActionItem,
   type MailAttachmentFinderItem,
   type MailAttachmentView,
   type MailFolderKind,
@@ -131,6 +133,17 @@ export function parseAddressList(raw: unknown): MailAddress[] {
   return out;
 }
 
+function parseAiActionItems(raw: unknown): MailAiActionItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MailAiActionItem[] = [];
+  for (const item of raw) {
+    const parsed = zMailAiActionItem.safeParse(item);
+    if (parsed.success) out.push(parsed.data);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
 export function toThreadSummaryView(row: {
   id: string;
   mailbox_id: string;
@@ -147,6 +160,11 @@ export function toThreadSummaryView(row: {
   has_invoice_candidate: boolean;
   labels: string[];
   private_draft_author_user_id: string | null;
+  ai_summary?: string | null;
+  ai_category?: string | null;
+  ai_action_items?: unknown;
+  ai_tainted?: boolean;
+  ai_updated_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }): MailThreadSummaryView {
@@ -166,6 +184,11 @@ export function toThreadSummaryView(row: {
     hasInvoiceCandidate: row.has_invoice_candidate,
     labels: row.labels ?? [],
     privateDraftAuthorUserId: row.private_draft_author_user_id,
+    aiSummary: row.ai_summary ?? null,
+    aiCategory: row.ai_category ?? null,
+    aiActionItems: parseAiActionItems(row.ai_action_items),
+    aiTainted: row.ai_tainted === true,
+    aiUpdatedAt: row.ai_updated_at ? isoOf(row.ai_updated_at) : null,
     createdAt: isoOf(row.created_at),
     updatedAt: isoOf(row.updated_at),
   });
@@ -183,6 +206,7 @@ export function toAttachmentView(row: {
   is_inline: boolean;
   content_id: string | null;
   invoice_candidate: boolean;
+  finance_file_id?: string | null;
   created_at: Date | string;
 }): MailAttachmentView {
   return zMailAttachmentView.parse({
@@ -197,6 +221,7 @@ export function toAttachmentView(row: {
     isInline: row.is_inline,
     contentId: row.content_id,
     invoiceCandidate: row.invoice_candidate,
+    financeFileId: row.finance_file_id ?? null,
     createdAt: isoOf(row.created_at),
   });
 }

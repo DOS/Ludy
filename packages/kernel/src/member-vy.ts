@@ -112,6 +112,8 @@ export const MEMBER_VY_FEATURES = {
   'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
   // Scheduled & manual Vy Routine runs (#13418, Refs #13366): system-started in the routine owner's member_vy context, counts-only result row, never supersedes an active run.
   'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
+  // Background Vy triage of private Ludy Mail threads (#13559, Step 0 #13567, Refs #13355, ADR-0071): system-started in the mailbox owner's member_vy context, counts-only result row, never supersedes an active run.
+  'mail.triage_and_extract': { module: 'mail', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
 } as const;
 export type MemberVyFeature = keyof typeof MEMBER_VY_FEATURES;
 type MemberVyFeatureDef = (typeof MEMBER_VY_FEATURES)[MemberVyFeature];

@@ -2,14 +2,16 @@
 // Unit tests for mail-worker Batch 105 P1 hardening (#13572, Refs #13355):
 // - Bounded raw-message RAM buffering in runMailSyncJob (per-folder + per-byte-cap flushing).
 // - Isolated post-send recordOutcome in runMailSendJob (transient DB errors never downgrade 'sent' to 'ambiguous').
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
-import type {
-  MailMailboxWorkerContextView,
-  MailMessageBeginSendResult,
-  MailSyncApplyInput,
-  MailSyncImapStateView,
+import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract';
+import {
+  zMailSyncApplyInput,
+  type MailMailboxWorkerContextView,
+  type MailMessageBeginSendResult,
+  type MailSyncApplyInput,
+  type MailSyncImapStateView,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -24,6 +26,7 @@ import {
   mailCredentialBinding,
   type LudyMailGmailConnector,
   type LudyMailImapSmtpConnector,
+  type LudyMailOutlookConnector,
   type WebmailSyncedRawMessage,
 } from '@ludy/mail';
 import { runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
@@ -565,5 +568,1033 @@ describe('mail-worker P1 hardening (#13572)', () => {
     );
 
     expect(providerFailOutcomes).toEqual([{ outcome: 'ambiguous', errorCode: 'SEND_OUTCOME_AMBIGUOUS' }]);
+  });
+});
+
+describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
+  function makeOAuthContext(
+    broker: CredentialVault,
+    provider: 'gmail' | 'outlook',
+    opts?: { expiresAt?: string | null; refreshToken?: string | null },
+  ): MailMailboxWorkerContextView {
+    const sealed = broker.seal(
+      JSON.stringify({
+        kind: 'oauth',
+        accessToken: 'tok-access',
+        refreshToken: opts?.refreshToken ?? null,
+        scopes: ['mail.read'],
+        expiresAt: opts?.expiresAt ?? null,
+      }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, provider),
+    );
+    return {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider,
+      emailAddress: 'inbox@example.com',
+      status: 'active',
+      syncCursor: 'cursor-prev',
+      lastSyncedAt: null,
+      imapHost: null,
+      imapPort: null,
+      smtpHost: null,
+      smtpPort: null,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: opts?.expiresAt ?? null,
+      },
+    };
+  }
+
+  function makeContractCheckingRuntime(
+    ctxView: MailMailboxWorkerContextView,
+    imapState?: MailSyncImapStateView,
+  ): { runtime: Runtime; applyCalls: MailSyncApplyInput[] } {
+    const applyCalls: MailSyncApplyInput[] = [];
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.imap_state') return imapState ?? { folders: [] };
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        // Validate every batch against the exact Zod contract that mail.sync.apply enforces.
+        const parsed = zMailSyncApplyInput.parse(input);
+        applyCalls.push(parsed);
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+    return { runtime, applyCalls };
+  }
+
+  it('sanitizes oversized (>254-char) and malformed addresses and falls back cleanly without 422 VALIDATION sync stall', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const ctxView = makeOAuthContext(broker, 'gmail');
+    const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+
+    const oversizedAddr = `${'a'.repeat(250)}@evil.example.com`;
+    const attBytes = Buffer.from('hello-attachment', 'utf8');
+    const attSha = createHash('sha256').update(attBytes).digest('hex');
+
+    const rawLongIdMsg: WebmailSyncedRawMessage = {
+      providerMessageId: `gm-${'m'.repeat(300)}`,
+      providerThreadId: `gt-${'t'.repeat(300)}`,
+      providerFolderIds: ['', 'INBOX'],
+      isRead: false,
+      isFlagged: false,
+      labels: ['x'.repeat(200)],
+      internalDate: '2026-12-28T17:00:00+07:00',
+      rawRfc822: Buffer.from('Subject: Oversized From\r\n\r\nHello', 'utf8'),
+    };
+    const rawMalformedFromMsg: WebmailSyncedRawMessage = {
+      providerMessageId: 'gm-short-from',
+      providerThreadId: 'gt-short-from',
+      providerFolderIds: ['INBOX'],
+      isRead: true,
+      isFlagged: false,
+      internalDate: '2026-12-28T10:00:00.000Z',
+      rawRfc822: Buffer.from('Subject: Malformed From\r\n\r\nBody', 'utf8'),
+    };
+    const rawCorruptFieldMsg = {
+      providerMessageId: 'gm-corrupt-dir',
+      providerThreadId: 'gt-corrupt-dir',
+      providerFolderIds: ['INBOX'],
+      isRead: false,
+      isFlagged: false,
+      direction: 'not_a_valid_direction' as unknown as 'inbound',
+      internalDate: '2026-12-28T11:00:00.000Z',
+      rawRfc822: Buffer.from('Subject: Fallback Test\r\n\r\nBody', 'utf8'),
+    } satisfies WebmailSyncedRawMessage;
+
+    let callIdx = 0;
+    const extractStub: ExtractClient = {
+      async extract() {
+        callIdx += 1;
+        if (callIdx === 1) {
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: oversizedAddr, name: `${'a'.repeat(199)}😀` },
+              to: [
+                { address: 'a@', name: 'Too Short' },
+                { address: '@nodomain.test', name: null },
+                { address: 'dot@bad.', name: null },
+                { address: oversizedAddr, name: 'Too Long' },
+                { address: 'Valid.To@Example.COM', name: `${'b'.repeat(199)}🚀` },
+              ],
+              cc: [
+                { address: 'x@', name: null },
+                { address: 'valid-cc@example.com', name: null },
+              ],
+              bcc: [{ address: oversizedAddr, name: null }],
+              replyTo: [],
+              subject: 'Oversized From',
+              messageId: '<oversized@evil.test>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T17:00:00+07:00',
+              bodyText: 'Hello',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [
+                {
+                  filename: 'invoice.pdf',
+                  contentType: 'application/pdf',
+                  sizeBytes: attBytes.byteLength,
+                  sha256: attSha,
+                  isInline: false,
+                  contentId: 'c'.repeat(300),
+                  contentBase64: attBytes.toString('base64'),
+                  truncated: false,
+                },
+              ],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        }
+        return {
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'a@', name: null },
+            to: [],
+            cc: [],
+            bcc: [],
+            replyTo: [],
+            subject: callIdx === 2 ? 'Malformed From' : 'Fallback Subject',
+            messageId: null,
+            inReplyTo: null,
+            references: [],
+            sentAt: '2026-12-28T10:00:00.000Z',
+            bodyText: 'Body',
+            sanitizedHtml: null,
+            hasRemoteImages: false,
+            strippedTrackingPixels: 0,
+            attachments: [],
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
+          },
+        } as never;
+      },
+    };
+
+    const gmailStub = {
+      provider: 'gmail' as const,
+      async syncIncremental() {
+        return {
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+          upserts: [rawLongIdMsg, rawMalformedFromMsg, rawCorruptFieldMsg],
+          deletedProviderMessageIds: [],
+          flagUpdates: [],
+          nextCursor: 'cursor-next-ok',
+        };
+      },
+    } as unknown as LudyMailGmailConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: extractStub,
+        broker,
+        mailProviders: {
+          gmail: gmailStub,
+          imapSmtp: {} as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(applyCalls).toHaveLength(1);
+    const batch = applyCalls[0]!;
+    expect(batch.nextCursor).toBe('cursor-next-ok');
+    expect(batch.messages).toHaveLength(3);
+
+    const [first, second, third] = batch.messages;
+    expect(first?.providerMessageId.length).toBeLessThanOrEqual(256);
+    expect(first?.providerThreadId.length).toBeLessThanOrEqual(256);
+    expect(first?.providerFolderIds).toEqual(['INBOX']);
+    expect(first?.fromAddress).toBe('unknown@unknown.invalid');
+    expect(first?.direction).toBe('inbound');
+    // Surrogate-safe cut avoids splitting a trailing emoji at UTF-16 index 199 (Postgres jsonb safe).
+    expect(first?.fromName).toBe('a'.repeat(199));
+    expect(first?.fromName?.isWellFormed()).toBe(true);
+    expect(first?.toAddresses).toEqual([{ email: 'valid.to@example.com', name: 'b'.repeat(199) }]);
+    expect(first?.toAddresses[0]?.name?.isWellFormed()).toBe(true);
+    expect(first?.ccAddresses).toEqual([{ email: 'valid-cc@example.com', name: null }]);
+    expect(first?.bccAddresses).toEqual([]);
+    expect(first?.sentAt).toBe('2026-12-28T10:00:00.000Z');
+    expect(first?.attachments[0]?.contentId?.length).toBe(255);
+    expect(first?.labels[0]?.length).toBe(100);
+
+    expect(second?.fromAddress).toBe('unknown@unknown.invalid');
+    expect(second?.direction).toBe('inbound');
+
+    // Defense-in-depth zMailSyncMessageItem.safeParse fallback emits a valid placeholder envelope.
+    expect(third?.providerMessageId).toBe('gm-corrupt-dir');
+    expect(third?.direction).toBe('inbound');
+    expect(third?.fromAddress).toBe('unknown@unknown.invalid');
+    expect(third?.subject).toBe('Fallback Subject');
+    expect(third?.bodyText).toContain('validation_fallback');
+  });
+
+  it('handles Gmail permanent & exhausted-limit extract failures as placeholders and holds cursor on service busy', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const ctxView = makeOAuthContext(broker, 'gmail');
+
+    // Case 1: Permanent extract failures (invalid & too_large) on Gmail store placeholders and advance cursor.
+    {
+      const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+      const extractCalls: string[] = [];
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          extractCalls.push(text);
+          if (text.includes('CORRUPT')) {
+            return { ok: false, code: 'invalid', message: 'corrupt MIME' };
+          }
+          return { ok: false, code: 'too_large', message: 'exceeds 40 MiB' };
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-invalid-1',
+                providerThreadId: 'gt-invalid-1',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: true,
+                internalDate: '2026-12-28T10:00:00.000Z',
+                rawRfc822: Buffer.from('CORRUPT', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-large-2',
+                providerThreadId: 'gt-large-2',
+                providerFolderIds: ['INBOX'],
+                isRead: true,
+                isFlagged: false,
+                internalDate: '2026-12-28T10:05:00.000Z',
+                rawRfc822: Buffer.from('TOO_LARGE', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-2',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            gmail: gmailStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      // Permanent failures are NOT retried.
+      expect(extractCalls).toHaveLength(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('gm-cursor-2');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'gm-invalid-1',
+          providerUid: null,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: invalid]',
+          isFlagged: true,
+        },
+        {
+          providerMessageId: 'gm-large-2',
+          providerUid: null,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: too_large]',
+          isRead: true,
+        },
+      ]);
+    }
+
+    // Case 2: Persistent input-limit timeout retries once (EXTRACT_LIMIT_RETRIES=1), then stores a placeholder
+    // so subsequent messages still sync and one crafted email cannot permanently stall the mailbox.
+    {
+      const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+      const extractAttempts: string[] = [];
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          extractAttempts.push(text);
+          if (text.includes('POISON_TIMEOUT')) {
+            return { ok: false, code: 'timeout', message: 'parse timed out' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'alice@example.com', name: 'Alice' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'After Timeout',
+              messageId: '<after-timeout@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:00:00.000Z',
+              bodyText: 'Delivered cleanly after poison message',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-timeout-1',
+                providerThreadId: 'gt-timeout-1',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('POISON_TIMEOUT', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-ok-2',
+                providerThreadId: 'gt-ok-2',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('GOOD_MSG_2', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-after-timeout-placeholder',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            gmail: gmailStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      // Poison message tried twice (initial + EXTRACT_LIMIT_RETRIES=1); following message synced normally.
+      expect(extractAttempts).toEqual(['POISON_TIMEOUT', 'POISON_TIMEOUT', 'GOOD_MSG_2']);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('gm-cursor-after-timeout-placeholder');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'gm-timeout-1',
+          providerUid: null,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: timeout]',
+        },
+        {
+          providerMessageId: 'gm-ok-2',
+          subject: 'After Timeout',
+        },
+      ]);
+    }
+
+    // Case 3: Service failure ('busy') on second message retries once, flushes first message WITHOUT nextCursor, and throws.
+    {
+      const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+      const extractAttempts: string[] = [];
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          extractAttempts.push(text);
+          if (text.includes('MSG2')) {
+            return { ok: false, code: 'busy', message: 'sandbox overloaded' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'alice@example.com', name: 'Alice' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'First OK',
+              messageId: '<m1@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:00:00.000Z',
+              bodyText: 'First OK body',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-ok-1',
+                providerThreadId: 'gt-ok-1',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('MSG1', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-busy-2',
+                providerThreadId: 'gt-busy-2',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('MSG2', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: ['gm-deleted-9'],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-must-not-commit',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await expect(
+        runMailSyncJob(
+          {
+            workerDb: {} as Db,
+            runtime,
+            store: makeMemoryStore(),
+            extract: extractStub,
+            broker,
+            mailProviders: {
+              gmail: gmailStub,
+              imapSmtp: {} as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+          },
+          { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+        ),
+      ).rejects.toMatchObject({ code: 'MAIL_EXTRACT_TRANSIENT' });
+
+      // MSG1 extracted once; MSG2 extracted twice (initial + EXTRACT_LIMIT_RETRIES=1).
+      expect(extractAttempts).toEqual(['MSG1', 'MSG2', 'MSG2']);
+      // Prior message flushed safely, WITHOUT nextCursor and WITHOUT committing deletions ahead of held cursor.
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.messages.map((m) => m.providerMessageId)).toEqual(['gm-ok-1']);
+      expect(applyCalls[0]?.nextCursor).toBeUndefined();
+      expect(applyCalls[0]?.deletedProviderMessageIds).toEqual([]);
+    }
+
+    // Case 4: Transient timeout that succeeds on bounded retry persists message AND advances nextCursor.
+    {
+      const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+      let attempts = 0;
+      const extractStub: ExtractClient = {
+        async extract() {
+          attempts += 1;
+          if (attempts === 1) {
+            return { ok: false, code: 'timeout', message: 'brief spike' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'bob@example.com', name: 'Bob' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'Recovered on retry',
+              messageId: '<bob@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:10:00.000Z',
+              bodyText: 'Recovered',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-retry-ok',
+                providerThreadId: 'gt-retry-ok',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('Subject: Retry OK', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-recovered',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            gmail: gmailStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      expect(attempts).toBe(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('gm-cursor-recovered');
+      expect(applyCalls[0]?.messages[0]?.subject).toBe('Recovered on retry');
+    }
+  });
+
+  it('handles Outlook permanent & transient extract failures (preserving refreshedCredential without advancing cursor) and IMAP parity', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+
+    // Case 1: Outlook permanent 'invalid' stores placeholder envelope and advances delta cursor.
+    {
+      const outlookCtx = makeOAuthContext(broker, 'outlook');
+      const { runtime, applyCalls } = makeContractCheckingRuntime(outlookCtx);
+      const extractStub: ExtractClient = {
+        async extract() {
+          return { ok: false, code: 'invalid', message: 'malformed MIME' };
+        },
+      };
+      const outlookStub = {
+        provider: 'outlook' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'inbox-id', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'ol-invalid-1',
+                providerThreadId: 'ol-thr-1',
+                providerFolderIds: ['inbox-id'],
+                isRead: false,
+                isFlagged: false,
+                internalDate: '2026-12-28T12:00:00.000Z',
+                rawRfc822: Buffer.from('BROKEN', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'ol-delta-2',
+          };
+        },
+      } as unknown as LudyMailOutlookConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            outlook: outlookStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('ol-delta-2');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'ol-invalid-1',
+          providerUid: null,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: invalid]',
+        },
+      ]);
+    }
+
+    // Case 2: Outlook persistent 'memory' retries once, then stores placeholder and advances cursor (no permanent DoS).
+    {
+      const outlookCtx = makeOAuthContext(broker, 'outlook');
+      const { runtime, applyCalls } = makeContractCheckingRuntime(outlookCtx);
+      let extractCalls = 0;
+      const extractStub: ExtractClient = {
+        async extract() {
+          extractCalls += 1;
+          return { ok: false, code: 'memory', message: 'sandbox OOM on crafted message' };
+        },
+      };
+      const outlookStub = {
+        provider: 'outlook' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'inbox-id', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'ol-oom-1',
+                providerThreadId: 'ol-thr-oom',
+                providerFolderIds: ['inbox-id'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('HEAVY', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'ol-delta-after-oom',
+          };
+        },
+      } as unknown as LudyMailOutlookConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            outlook: outlookStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      expect(extractCalls).toBe(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('ol-delta-after-oom');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'ol-oom-1',
+          providerUid: null,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: memory]',
+        },
+      ]);
+    }
+
+    // Case 3: Outlook service failure ('busy') with rotated OAuth token preserves refreshedCredential WITHOUT advancing cursor.
+    {
+      const nearExpiry = new Date(Date.now() + 60_000).toISOString();
+      const outlookCtx = makeOAuthContext(broker, 'outlook', {
+        expiresAt: nearExpiry,
+        refreshToken: 'rt-old',
+      });
+      const { runtime, applyCalls } = makeContractCheckingRuntime(outlookCtx);
+      let extractCalls = 0;
+      const extractStub: ExtractClient = {
+        async extract() {
+          extractCalls += 1;
+          return { ok: false, code: 'busy', message: 'sandbox busy' };
+        },
+      };
+      const outlookStub = {
+        provider: 'outlook' as const,
+        async refreshToken() {
+          return {
+            kind: 'oauth' as const,
+            accessToken: 'tok-fresh',
+            refreshToken: 'rt-new',
+            scopes: ['mail.read'],
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          };
+        },
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'inbox-id', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'ol-busy-1',
+                providerThreadId: 'ol-thr-busy',
+                providerFolderIds: ['inbox-id'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('BUSY_MSG', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'ol-delta-must-hold',
+          };
+        },
+      } as unknown as LudyMailOutlookConnector;
+
+      await expect(
+        runMailSyncJob(
+          {
+            workerDb: {} as Db,
+            runtime,
+            store: makeMemoryStore(),
+            extract: extractStub,
+            broker,
+            mailProviders: {
+              outlook: outlookStub,
+              imapSmtp: {} as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+          },
+          { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+        ),
+      ).rejects.toMatchObject({ code: 'MAIL_EXTRACT_TRANSIENT' });
+
+      expect(extractCalls).toBe(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.messages).toEqual([]);
+      expect(applyCalls[0]?.folders).toEqual([]);
+      expect(applyCalls[0]?.refreshedCredential).toBeDefined();
+      expect(applyCalls[0]?.nextCursor).toBeUndefined();
+    }
+
+    // Case 4: IMAP folder service failure ('internal') holds imapUidnext/imapHighestmodseq & nextCursor and stops before next folder.
+    {
+      const imapSealed = broker.seal(
+        JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+        mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+      );
+      const imapCtx: MailMailboxWorkerContextView = {
+        mailboxId: MAILBOX_ID,
+        scope: 'private',
+        ownerUserId: null,
+        provider: 'imap_smtp',
+        emailAddress: 'inbox@example.com',
+        status: 'active',
+        syncCursor: null,
+        lastSyncedAt: null,
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 587,
+        credential: {
+          keyId: imapSealed.keyId,
+          envelope: imapSealed.envelope.toString('base64'),
+          tokenExpiresAt: null,
+        },
+      };
+      const { runtime, applyCalls } = makeContractCheckingRuntime(imapCtx, { folders: [] });
+      const syncedFolders: string[] = [];
+
+      const imapStub = {
+        provider: 'imap_smtp' as const,
+        async verifyAndListFolders() {
+          return [
+            { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+            { providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 },
+          ];
+        },
+        async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+          syncedFolders.push(folderName);
+          return {
+            state: {
+              providerFolderId: folderName,
+              uidvalidity: 77,
+              uidnext: 10,
+              highestmodseq: '777',
+              uidvalidityReset: true,
+            },
+            upserts: [
+              {
+                providerMessageId: 'imap:INBOX:77:1',
+                providerThreadId: 'imap:INBOX:77:1',
+                providerFolderIds: ['INBOX'],
+                providerUid: 1,
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('IMAP_INVALID', 'utf8'),
+              },
+              {
+                providerMessageId: 'imap:INBOX:77:2',
+                providerThreadId: 'imap:INBOX:77:2',
+                providerFolderIds: ['INBOX'],
+                providerUid: 2,
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('IMAP_INTERNAL', 'utf8'),
+              },
+            ],
+            deletedUids: [],
+            flagUpdates: [],
+            nextFlagSweepOffset: 1,
+            hasMore: false,
+          };
+        },
+      } as unknown as LudyMailImapSmtpConnector;
+
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          if (text === 'IMAP_INVALID') return { ok: false, code: 'invalid', message: 'bad mime' };
+          return { ok: false, code: 'internal', message: 'sandbox internal error' };
+        },
+      };
+
+      await expect(
+        runMailSyncJob(
+          {
+            workerDb: {} as Db,
+            runtime,
+            store: makeMemoryStore(),
+            extract: extractStub,
+            broker,
+            mailProviders: {
+              imapSmtp: imapStub,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+          },
+          { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+        ),
+      ).rejects.toMatchObject({ code: 'MAIL_EXTRACT_TRANSIENT' });
+
+      expect(syncedFolders).toEqual(['INBOX']);
+      expect(applyCalls).toHaveLength(1);
+      // Permanent failure UID 1 stored as placeholder; service-failed UID 2 held without committing final watermarks or cursor.
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'imap:INBOX:77:1',
+          providerUid: 1,
+          fromAddress: 'unknown@unknown.invalid',
+          subject: '[Unreadable message]',
+        },
+      ]);
+      expect(applyCalls[0]?.folders[0]).toMatchObject({
+        providerFolderId: 'INBOX',
+        imapUidvalidity: 77,
+        imapUidnext: null,
+        imapHighestmodseq: null,
+        uidvalidityReset: true,
+      });
+      expect(applyCalls[0]?.nextCursor).toBeUndefined();
+    }
+
+    // Case 5: Thrown ExtractServiceError (unreachable sandbox) also holds cursor and flushes prior messages safely.
+    {
+      const gmailCtx = makeOAuthContext(broker, 'gmail');
+      const { runtime, applyCalls } = makeContractCheckingRuntime(gmailCtx);
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          if (Buffer.from(bytes).toString('utf8').includes('SERVICE_DOWN')) {
+            throw new ExtractServiceError('unreachable', 'crove-extract is unreachable');
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'ok@example.com', name: 'OK' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'Before Outage',
+              messageId: '<before-outage@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T13:00:00.000Z',
+              bodyText: 'Before outage',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-before-outage',
+                providerThreadId: 'gt-before-outage',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('OK_MSG', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-during-outage',
+                providerThreadId: 'gt-during-outage',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('SERVICE_DOWN', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-must-hold-service-err',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await expect(
+        runMailSyncJob(
+          {
+            workerDb: {} as Db,
+            runtime,
+            store: makeMemoryStore(),
+            extract: extractStub,
+            broker,
+            mailProviders: {
+              gmail: gmailStub,
+              imapSmtp: {} as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+          },
+          { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+        ),
+      ).rejects.toThrow(ExtractServiceError);
+
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.messages.map((m) => m.providerMessageId)).toEqual(['gm-before-outage']);
+      expect(applyCalls[0]?.nextCursor).toBeUndefined();
+    }
   });
 });

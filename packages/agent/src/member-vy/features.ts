@@ -91,4 +91,6 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
   // Vy Routines Slice 1 (#13418, Refs #13366): system-started scheduled and manual routine runs executing under the routine owner's live RLS via enter_member_vy_context; counts-only result row, full summary on vy_routine_run.
   'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
+  // Background Vy triage of private Ludy Mail threads (#13559, Step 0 #13567, Refs #13355, ADR-0071): system-started in the mailbox owner's member_vy context, counts-only result row, never supersedes an active run.
+  'mail.triage_and_extract': { module: 'mail', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
 } as const;

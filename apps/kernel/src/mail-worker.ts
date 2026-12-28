@@ -6,23 +6,46 @@
 // Zero raw network calls here (all provider I/O goes through deps.mailProviders).
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
+import {
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  MailAiDisabledError,
+  buildFallbackMailTriage,
+  withAiScope,
+  type MailTriageData,
+  type MailTriageInput,
+  type MailTriageResult,
+} from '@ludy/agent';
 import type { Db } from '@ludy/db';
-import type { ExtractClient } from '@ludy/extract-contract';
-import type {
-  MailMailboxWorkerContextView,
-  MailMessageBeginSendResult,
-  MailSyncApplyInput,
-  MailSyncImapStateView,
+import { EXTRACT_LIMIT_RETRIES, type ExtractClient, type ExtractErrorCode } from '@ludy/extract-contract';
+import {
+  MEMBER_VY_RUN_ERROR_CODES,
+  type BillingSnapshotPort,
+  type MemberVyRunErrorCode,
+} from '@ludy/kernel';
+import {
+  zMailAddress,
+  zMailSyncAttachmentItem,
+  zMailSyncMessageItem,
+  type MailAddress,
+  type MailAiTriageMetaView,
+  type MailAiTriageSourceView,
+  type MailMailboxWorkerContextView,
+  type MailMessageBeginSendResult,
+  type MailSyncApplyInput,
+  type MailSyncImapStateView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
   EgressError,
   mailKey,
+  memberVyRuntime,
   type BlobStore,
   type CredentialBroker,
   type Runtime,
   type SystemActor,
 } from '@ludy/kernel-runtime';
+import { guardAiMeter, memberVyRunMeter, systemMeter, type AiPrice } from './ai-meter.ts';
 import {
   buildOutboundRfc822,
   mailCredentialBinding,
@@ -63,6 +86,29 @@ export interface MailRevokeJob {
   userId: string;
 }
 
+export interface MailAiTriageJob {
+  orgId: string;
+  mailboxId: string;
+  threadId: string;
+}
+
+export type MailAiTriageFn = (input: MailTriageInput) => Promise<MailTriageResult>;
+
+export interface MailAiTriageWorkerDeps {
+  runtime: Runtime;
+  triageWriter: MailAiTriageFn | null;
+  price?: AiPrice | undefined;
+  defaultMonthlyBudget?: string | null | undefined;
+  billingSnapshot?: BillingSnapshotPort | undefined;
+}
+
+export interface MailAiTriageRunOutcome {
+  status: 'applied' | 'skipped' | 'deferred';
+  mode: 'ai' | 'deterministic' | 'skipped';
+  reason?: string | undefined;
+  category?: string | undefined;
+}
+
 export interface MailSyncWorkerDeps {
   workerDb: Db;
   runtime: Runtime;
@@ -72,6 +118,8 @@ export interface MailSyncWorkerDeps {
   mailProviders: MailProvidersBundle;
   /** Optional override for bounded raw-message RAM budget (defaults to 25 MiB). */
   maxRawBufferBytes?: number;
+  /** Optional override for bounded retries on transient extract failures (defaults to EXTRACT_LIMIT_RETRIES). */
+  extractTransientRetries?: number;
 }
 
 export interface MailSendWorkerDeps {
@@ -92,6 +140,7 @@ export interface MailRevokeWorkerDeps {
 const SYSTEM_SYNC_ACTOR: SystemActor = { type: 'system', component: 'mail.sync' };
 const SYSTEM_SEND_ACTOR: SystemActor = { type: 'system', component: 'mail.send' };
 const SYSTEM_REVOKE_ACTOR: SystemActor = { type: 'system', component: 'mail.revoke' };
+const SYSTEM_TRIAGE_ACTOR: SystemActor = { type: 'system', component: 'mail.ai_triage' };
 
 const MAIL_SWEEP_BATCH_LIMIT = 50;
 const OAUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
@@ -101,6 +150,27 @@ export const MAIL_SYNC_MAX_RAW_BUFFER_BYTES = 25 * 1024 * 1024;
 const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
 const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
 const RECORD_SENT_RETRY_DELAYS_MS: readonly number[] = [150, 450];
+const MAX_TRANSIENT_EXTRACT_RETRIES = 3;
+const FALLBACK_MAIL_ADDRESS = 'unknown@unknown.invalid';
+
+// Input resource-limit failures (timeout, memory) can come from either transient sandbox load or a hostile email:
+// retry boundedly (EXTRACT_LIMIT_RETRIES), then store a contract-valid placeholder so one crafted email cannot
+// permanently DoS a mailbox or monopolize the shared parser slot (packages/extract-contract/src/index.ts).
+const INPUT_LIMIT_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'timeout',
+  'memory',
+]);
+
+// Service/infrastructure failures (busy, internal, or thrown ExtractServiceError) are not caused by the email input:
+// retry boundedly and hold cursor advancement so incoming mail is never dropped during an extract outage.
+const SERVICE_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'busy',
+  'internal',
+]);
+
+// Basic local@domain shape with zero whitespace or C0/C1 control chars; length (3..254) is enforced by zMailAddress.
+// oxlint-disable-next-line no-control-regex
+const MAIL_ADDR_CHAR_RE = /^[^\s@\u0000-\u001f\u007f-\u009f]+@[^\s@\u0000-\u001f\u007f-\u009f]+$/;
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -129,6 +199,142 @@ function isPermanentAuthError(error: unknown): boolean {
 
 function sha256Hex(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+function cutSafe(value: string, max: number): string {
+  const wellFormed = value.toWellFormed();
+  if (wellFormed.length <= max) return wellFormed;
+  const code = wellFormed.charCodeAt(max - 1);
+  return wellFormed.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
+function sanitizeMailEmail(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.toWellFormed().trim().toLowerCase();
+  if (normalized.length < 3 || normalized.length > 254) return null;
+  if (!MAIL_ADDR_CHAR_RE.test(normalized)) return null;
+  const atIdx = normalized.indexOf('@');
+  const domain = normalized.slice(atIdx + 1);
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return null;
+  const parsed = zMailAddress.shape.email.safeParse(normalized);
+  return parsed.success ? parsed.data : null;
+}
+
+function sanitizeDisplayName(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = cutSafe(raw.trim(), 200).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function sanitizeMailAddress(addr: { address: string; name: string | null }): MailAddress | null {
+  const email = sanitizeMailEmail(addr.address);
+  if (!email) return null;
+  const parsed = zMailAddress.safeParse({
+    email,
+    name: sanitizeDisplayName(addr.name),
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+function sanitizeMailAddressList(list: ReadonlyArray<{ address: string; name: string | null }>): MailAddress[] {
+  const out: MailAddress[] = [];
+  for (const entry of list) {
+    if (out.length >= 100) break;
+    const sanitized = sanitizeMailAddress(entry);
+    if (sanitized) out.push(sanitized);
+  }
+  return out;
+}
+
+function safeProviderId(raw: string | null | undefined, fallback: string): string {
+  if (typeof raw !== 'string' || raw.length === 0) return cutSafe(fallback, 256);
+  const wellFormed = raw.toWellFormed();
+  if (wellFormed.length <= 256) return wellFormed;
+  const digest = sha256Hex(Buffer.from(wellFormed, 'utf8')).slice(0, 32);
+  return `${cutSafe(wellFormed, 223)}:${digest}`;
+}
+
+function sanitizeFolderIds(rawFolderIds: readonly string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawFolderIds ?? []) {
+    if (out.length >= 20) break;
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    const wellFormed = raw.toWellFormed();
+    const bounded =
+      wellFormed.length <= 256
+        ? wellFormed
+        : `${cutSafe(wellFormed, 223)}:${sha256Hex(Buffer.from(wellFormed, 'utf8')).slice(0, 32)}`;
+    if (seen.has(bounded)) continue;
+    seen.add(bounded);
+    out.push(bounded);
+  }
+  return out.length > 0 ? out : ['INBOX'];
+}
+
+function sanitizeLabels(rawLabels: readonly string[] | undefined): string[] {
+  const out: string[] = [];
+  for (const label of rawLabels ?? []) {
+    if (out.length >= 50) break;
+    if (typeof label !== 'string') continue;
+    out.push(cutSafe(label, 100));
+  }
+  return out;
+}
+
+function normalizeProviderUid(raw: number | null | undefined): number | null {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) ? raw : null;
+}
+
+function normalizeIsoDatetime(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  const iso = new Date(ms).toISOString();
+  return /^\d{4}-\d{2}-\d{2}T/.test(iso) ? iso : null;
+}
+
+function buildPlaceholderSyncMessage(
+  rawMsg: WebmailSyncedRawMessage,
+  mailboxEmail: string,
+  reasonCode: string,
+  fallbackSubject?: string | null,
+): MailSyncApplyInput['messages'][number] {
+  const fallbackMsgId = `msg:${sha256Hex(rawMsg.rawRfc822).slice(0, 32)}`;
+  const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
+  const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
+  const direction = rawMsg.direction === 'outbound' ? 'outbound' : 'inbound';
+  const fromAddress =
+    direction === 'outbound'
+      ? (sanitizeMailEmail(mailboxEmail) ?? FALLBACK_MAIL_ADDRESS)
+      : FALLBACK_MAIL_ADDRESS;
+  const trimmedSubject = typeof fallbackSubject === 'string' ? cutSafe(fallbackSubject.trim(), 1000).trim() : '';
+  const safeReason = reasonCode.replace(/[^\w.-]/g, '_').slice(0, 64) || 'unknown';
+
+  return zMailSyncMessageItem.parse({
+    providerMessageId,
+    providerThreadId,
+    providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
+    providerUid: normalizeProviderUid(rawMsg.providerUid),
+    rfcMessageId: null,
+    inReplyTo: null,
+    referencesIds: [],
+    direction,
+    fromAddress,
+    fromName: null,
+    toAddresses: [],
+    ccAddresses: [],
+    bccAddresses: [],
+    subject: trimmedSubject.length > 0 ? trimmedSubject : '[Unreadable message]',
+    bodyText: `[Message content could not be parsed: ${safeReason}]`,
+    sanitizedHtmlKey: null,
+    hasRemoteImages: false,
+    isRead: Boolean(rawMsg.isRead),
+    isFlagged: Boolean(rawMsg.isFlagged),
+    labels: sanitizeLabels(rawMsg.labels),
+    sentAt: normalizeIsoDatetime(rawMsg.internalDate) ?? new Date().toISOString(),
+    attachments: [],
+  });
 }
 
 function isInvoiceCandidateAttachment(filename: string, contentType: string): boolean {
@@ -277,41 +483,40 @@ async function extractAndStoreRawMessage(
   orgId: string,
   mailboxEmail: string,
   rawMsg: WebmailSyncedRawMessage,
-): Promise<MailSyncApplyInput['messages'][number] | null> {
-  const extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
-  if (!extracted.ok) {
+  maxTransientRetries: number,
+): Promise<MailSyncApplyInput['messages'][number]> {
+  const isRetryableExtractCode = (code: ExtractErrorCode): boolean =>
+    INPUT_LIMIT_EXTRACT_ERROR_CODES.has(code) || SERVICE_EXTRACT_ERROR_CODES.has(code);
+
+  let extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
+  let retryCount = 0;
+  while (!extracted.ok && isRetryableExtractCode(extracted.code) && retryCount < maxTransientRetries) {
+    retryCount += 1;
     console.warn(
-      `[mail-sync] mail_mime extract failed for ${rawMsg.providerMessageId}: ${extracted.code}`,
+      `[mail-sync] retryable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; retrying (${retryCount}/${maxTransientRetries})`,
     );
-    // For UID-tracked IMAP messages, persist a safe metadata-only placeholder so the UID enters knownUids
-    // and never stalls subsequent sync runs in an infinite re-fetch loop.
-    if (rawMsg.providerUid != null) {
-      return {
-        providerMessageId: rawMsg.providerMessageId.slice(0, 512),
-        providerThreadId: rawMsg.providerThreadId.slice(0, 512),
-        providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
-        providerUid: rawMsg.providerUid,
-        rfcMessageId: null,
-        inReplyTo: null,
-        referencesIds: [],
-        direction: rawMsg.direction ?? 'inbound',
-        fromAddress: mailboxEmail.trim().toLowerCase().slice(0, 320),
-        fromName: null,
-        toAddresses: [],
-        ccAddresses: [],
-        bccAddresses: [],
-        subject: '[Unreadable message]',
-        bodyText: `[Message content could not be parsed: ${extracted.code}]`,
-        sanitizedHtmlKey: null,
-        hasRemoteImages: false,
-        isRead: rawMsg.isRead,
-        isFlagged: rawMsg.isFlagged,
-        labels: (rawMsg.labels ?? []).slice(0, 50),
-        sentAt: rawMsg.internalDate ?? new Date().toISOString(),
-        attachments: [],
-      };
+    extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
+  }
+
+  if (!extracted.ok) {
+    if (SERVICE_EXTRACT_ERROR_CODES.has(extracted.code)) {
+      console.warn(
+        `[mail-sync] extract service failure persisted (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; holding cursor`,
+      );
+      throw new DomainError(
+        'MAIL_EXTRACT_TRANSIENT',
+        503,
+        `Transient mail_mime extraction service failure (${extracted.code}); sync cursor held for retry`,
+        { extractCode: extracted.code },
+      );
     }
-    return null;
+    console.warn(
+      `[mail-sync] unreadable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; storing placeholder`,
+    );
+    // Store a contract-valid metadata placeholder across ALL providers (Gmail, Outlook, IMAP, Sandbox)
+    // for deterministic failures (invalid, too_large, bad_request) and exhausted per-input limits (timeout, memory),
+    // so the user sees the envelope notice and one crafted email can never permanently stall sync or starve the parser.
+    return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, extracted.code);
   }
 
   const mail = extracted.message;
@@ -330,58 +535,80 @@ async function extractAndStoreRawMessage(
     const actualSha = sha256Hex(bytes);
     if (actualSha !== att.sha256.toLowerCase()) {
       console.warn(
-        `[mail-sync] attachment sha256 mismatch from sandbox for ${rawMsg.providerMessageId}`,
+        `[mail-sync] attachment sha256 mismatch from sandbox for ${cutSafe(rawMsg.providerMessageId, 64)}`,
       );
       continue;
     }
     const storageKey = mailKey(orgId, actualSha);
-    await deps.store.put(storageKey, bytes, att.contentType);
-    attachments.push({
-      filename: att.filename.slice(0, 512),
-      contentType: att.contentType.slice(0, 255),
+    const parsedAtt = zMailSyncAttachmentItem.safeParse({
+      filename: cutSafe(att.filename.trim(), 512).trim() || 'attachment',
+      contentType: cutSafe(att.contentType.trim(), 255).trim() || 'application/octet-stream',
       sizeBytes: bytes.byteLength,
       sha256: actualSha,
       storageKey,
       isInline: att.isInline,
-      contentId: att.contentId ? att.contentId.slice(0, 512) : null,
+      contentId: att.contentId ? cutSafe(att.contentId, 255) : null,
       invoiceCandidate: isInvoiceCandidateAttachment(att.filename, att.contentType),
     });
+    if (!parsedAtt.success) {
+      console.warn(
+        `[mail-sync] skipping attachment failing contract validation for ${cutSafe(rawMsg.providerMessageId, 64)}`,
+      );
+      continue;
+    }
+    await deps.store.put(storageKey, bytes, parsedAtt.data.contentType);
+    attachments.push(parsedAtt.data);
   }
 
-  const fromAddress = (mail.from?.address ?? mailboxEmail).trim().toLowerCase().slice(0, 320);
+  const normalizedMailboxEmail = sanitizeMailEmail(mailboxEmail);
+  const parsedFromEmail = sanitizeMailEmail(mail.from?.address);
+  const fromAddress =
+    parsedFromEmail ??
+    (rawMsg.direction === 'outbound' ? (normalizedMailboxEmail ?? FALLBACK_MAIL_ADDRESS) : FALLBACK_MAIL_ADDRESS);
   const direction =
     rawMsg.direction ??
-    (fromAddress === mailboxEmail.trim().toLowerCase() ? 'outbound' : 'inbound');
+    (parsedFromEmail !== null && normalizedMailboxEmail !== null && parsedFromEmail === normalizedMailboxEmail
+      ? 'outbound'
+      : 'inbound');
 
-  const normAddr = (a: { address: string; name: string | null }) => ({
-    email: a.address.trim().toLowerCase().slice(0, 320),
-    name: a.name ? a.name.slice(0, 200) : null,
-  });
+  const fallbackMsgId = `msg:${sha256Hex(rawMsg.rawRfc822).slice(0, 32)}`;
+  const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
+  const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
 
-  return {
-    providerMessageId: rawMsg.providerMessageId.slice(0, 512),
-    providerThreadId: rawMsg.providerThreadId.slice(0, 512),
-    providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
-    providerUid: rawMsg.providerUid ?? null,
-    rfcMessageId: mail.messageId ? mail.messageId.slice(0, 512) : null,
-    inReplyTo: mail.inReplyTo ? mail.inReplyTo.slice(0, 512) : null,
-    referencesIds: mail.references.slice(0, 100).map((r) => r.slice(0, 512)),
+  const candidate = {
+    providerMessageId,
+    providerThreadId,
+    providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
+    providerUid: normalizeProviderUid(rawMsg.providerUid),
+    rfcMessageId: mail.messageId ? cutSafe(mail.messageId, 512) : null,
+    inReplyTo: mail.inReplyTo ? cutSafe(mail.inReplyTo, 512) : null,
+    referencesIds: mail.references.slice(0, 100).map((r) => cutSafe(r, 512)),
     direction,
     fromAddress,
-    fromName: mail.from?.name ? mail.from.name.slice(0, 200) : null,
-    toAddresses: mail.to.slice(0, 100).map(normAddr),
-    ccAddresses: mail.cc.slice(0, 100).map(normAddr),
-    bccAddresses: mail.bcc.slice(0, 100).map(normAddr),
-    subject: (mail.subject ?? '').slice(0, 1000),
-    bodyText: (mail.bodyText ?? '').slice(0, 200_000),
+    fromName: sanitizeDisplayName(mail.from?.name),
+    toAddresses: sanitizeMailAddressList(mail.to),
+    ccAddresses: sanitizeMailAddressList(mail.cc),
+    bccAddresses: sanitizeMailAddressList(mail.bcc),
+    subject: cutSafe(mail.subject ?? '', 1000),
+    bodyText: cutSafe(mail.bodyText ?? '', 200_000),
     sanitizedHtmlKey,
     hasRemoteImages: mail.hasRemoteImages,
-    isRead: rawMsg.isRead,
-    isFlagged: rawMsg.isFlagged,
-    labels: (rawMsg.labels ?? []).slice(0, 50).map((l) => l.slice(0, 100)),
-    sentAt: mail.sentAt ?? rawMsg.internalDate ?? null,
+    isRead: Boolean(rawMsg.isRead),
+    isFlagged: Boolean(rawMsg.isFlagged),
+    labels: sanitizeLabels(rawMsg.labels),
+    sentAt: normalizeIsoDatetime(mail.sentAt) ?? normalizeIsoDatetime(rawMsg.internalDate),
     attachments,
   };
+
+  const validated = zMailSyncMessageItem.safeParse(candidate);
+  if (validated.success) {
+    return validated.data;
+  }
+
+  console.warn(
+    `[mail-sync] sync message failed contract validation for ${cutSafe(providerMessageId, 64)}: ${validated.error.issues.map((issue) => `${issue.path.map(String).join('.')}:${issue.code}`).join(', ')}`,
+  );
+  return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, 'validation_fallback', candidate.subject);
 }
 
 async function applyParsedSyncBatch(args: {
@@ -431,16 +658,50 @@ async function applyParsedSyncBatch(args: {
     return [];
   };
 
+  const maxTransientRetries =
+    deps.extractTransientRetries !== undefined &&
+    Number.isInteger(deps.extractTransientRetries) &&
+    deps.extractTransientRetries >= 0
+      ? Math.min(deps.extractTransientRetries, MAX_TRANSIENT_EXTRACT_RETRIES)
+      : EXTRACT_LIMIT_RETRIES;
+
   // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract,
   // releasing each raw buffer immediately after extraction and flushing within the raw-byte RAM budget.
   while (rawUpserts.length > 0) {
     const rawMsg = rawUpserts.shift()!;
     const rawSize = rawMsg.rawRfc822.byteLength;
-    const item = await extractAndStoreRawMessage(deps, orgId, mailboxEmail, rawMsg);
-    if (item) {
-      pendingMessages.push(item);
-      bufferedRawBytes += rawSize;
+    let item: MailSyncApplyInput['messages'][number];
+    try {
+      item = await extractAndStoreRawMessage(deps, orgId, mailboxEmail, rawMsg, maxTransientRetries);
+    } catch (error) {
+      // On transient extraction/service failure, preserve already-parsed earlier messages (and any rotated OAuth
+      // credential) WITHOUT advancing nextCursor or final IMAP watermarks so the failed message retries next run.
+      if (pendingMessages.length > 0 || (isFirstFlush && refreshedCredential)) {
+        try {
+          await deps.runtime.execute(
+            'mail.sync.apply',
+            {
+              mailboxId,
+              folders: pendingMessages.length > 0 && isFirstFlush ? initialFolders : [],
+              messages: pendingMessages,
+              deletedProviderMessageIds: [],
+              deletedProviderUids: [],
+              flagUpdates: [],
+              ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
+            },
+            { actor: SYSTEM_SYNC_ACTOR, orgId },
+          );
+        } catch (flushError) {
+          console.warn(
+            `[mail-sync] best-effort pre-abort flush failed for mailbox ${mailboxId.slice(0, 8)}:`,
+            flushError instanceof Error ? flushError.message : String(flushError),
+          );
+        }
+      }
+      throw error;
     }
+    pendingMessages.push(item);
+    bufferedRawBytes += rawSize;
 
     const reachedCap =
       pendingMessages.length >= SYNC_APPLY_MESSAGE_CHUNK_SIZE ||
@@ -1202,4 +1463,336 @@ export async function runMailRevokeJob(deps: MailRevokeWorkerDeps, job: MailRevo
     { userId: job.userId },
     { actor: SYSTEM_REVOKE_ACTOR, orgId: job.orgId },
   );
+}
+
+function triageFailureCodeOf(error: unknown): MemberVyRunErrorCode {
+  if (error instanceof AiBudgetExhaustedError) return 'AI_BUDGET_EXHAUSTED';
+  if (error instanceof AiMeterMissingError) return 'TRANSCRIBE_FAILED';
+  let code = 'TRANSCRIBE_FAILED';
+  if (error instanceof DomainError) {
+    if (error.code === 'BUDGET_EXHAUSTED' || error.code === 'AI_BUDGET_EXHAUSTED') code = 'AI_BUDGET_EXHAUSTED';
+    else if (error.code === 'KILL_SWITCH_ON' || error.code === 'KILL_SWITCH' || error.code === 'MODULE_OFF') {
+      code = 'AI_STOPPED';
+    } else if (error.code === 'VY_NOT_ALLOWED') code = 'VY_NOT_ALLOWED';
+    else if (error.code === 'VY_RUN_NOT_LIVE') code = 'AGENT_RUN_NOT_LIVE';
+    else if (error.code === 'USER_DISABLED') code = 'MEMBER_NOT_ACTIVE';
+    else code = error.code;
+  }
+  return (MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code)
+    ? (code as MemberVyRunErrorCode)
+    : 'TRANSCRIBE_FAILED';
+}
+
+/**
+ * Background Vy email triage worker (`QUEUES.mailAiTriage`):
+ * - Preflights strictly via metadata-only `mail.ai.triage_meta` (zero email bodies/subjects/addresses read).
+ * - Private mailboxes MUST enter a real `member_vy` context (ADR-0049, checking active member, `vy.use`,
+ *   opt-in `auto_ai_triage_enabled`, org/module/agent/global kill switches, and budget) BEFORE loading
+ *   private message content or invoking AI, and verify result storage before persisting triage metadata.
+ * - Re-checks mailbox/thread eligibility + kill switches both before and after AI admission, and inside
+ *   `mail.ai.triage_apply`.
+ * - Shared mailboxes read strictly shared non-draft messages and run under org/module kill switches & budget.
+ * - With AI off or budget exhausted, degrades cleanly to deterministic `buildFallbackMailTriage` flagging
+ *   `.xml` / invoice-named `.pdf` attachments with zero errors.
+ */
+export async function runMailAiTriageJob(
+  deps: MailAiTriageWorkerDeps,
+  job: MailAiTriageJob,
+): Promise<MailAiTriageRunOutcome> {
+  const { orgId, mailboxId, threadId } = job;
+  const appOn = await deps.runtime.appOn(orgId, 'mail').catch(() => false);
+  if (!appOn) {
+    return { status: 'skipped', mode: 'skipped', reason: 'MODULE_OFF' };
+  }
+
+  // Metadata-only preflight: never reads private message bodies, subjects, recipients, or attachment names.
+  const meta = await deps.runtime.query<MailAiTriageMetaView>(
+    'mail.ai.triage_meta',
+    { mailboxId, threadId },
+    { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+  );
+  if (!meta.eligible || !meta.mailboxScope) {
+    return { status: 'skipped', mode: 'skipped', reason: meta.skipReason ?? 'not_eligible' };
+  }
+
+  const checkMailTriageBlocked = async (agentId: string | null): Promise<boolean> => {
+    const live = await deps.runtime.query<MailAiTriageMetaView>(
+      'mail.ai.triage_meta',
+      { mailboxId, threadId, agentId },
+      { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+    );
+    return !live.eligible || live.aiStopped;
+  };
+
+  let triageData: MailTriageData | null = null;
+  let mode: 'ai' | 'deterministic' = 'deterministic';
+  let privateAgentId: string | null = null;
+  let sourceDigest: string | undefined;
+
+  if (meta.mailboxScope === 'private') {
+    if (!meta.ownerUserId) {
+      return { status: 'skipped', mode: 'skipped', reason: 'MISSING_PRIVATE_OWNER' };
+    }
+
+    let started: { agentId: string; runId: string; resultId: string; expiresAt: string } | null = null;
+    let vy: ReturnType<typeof memberVyRuntime> | null = null;
+    let aiBlockedByGate = meta.aiStopped || !deps.triageWriter;
+    let memberVyErrorCode: MemberVyRunErrorCode | null = null;
+    let storedResultFailed = false;
+
+    try {
+      try {
+        started = await deps.runtime.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
+          'kernel.member_vy.run.start_daily',
+          { userId: meta.ownerUserId, feature: 'mail.triage_and_extract', subjectId: meta.threadId },
+          { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+        );
+        privateAgentId = started.agentId;
+        vy = memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId });
+        await vy.query('kernel.member_vy.run.check', {});
+      } catch (error: unknown) {
+        if (error instanceof DomainError) {
+          if (error.code === 'VY_RUN_BUSY') {
+            return { status: 'deferred', mode: 'skipped', reason: 'VY_RUN_BUSY' };
+          }
+          if (
+            error.code === 'VY_NOT_ALLOWED' ||
+            error.code === 'MEMBER_NOT_ACTIVE' ||
+            error.code === 'USER_DISABLED' ||
+            error.code === 'FORBIDDEN' ||
+            error.code === 'AGENT_RUN_NOT_LIVE' ||
+            error.code === 'VY_RUN_NOT_LIVE'
+          ) {
+            memberVyErrorCode = triageFailureCodeOf(error);
+            return { status: 'skipped', mode: 'skipped', reason: error.code };
+          }
+          if (error.code === 'MODULE_OFF') {
+            return { status: 'skipped', mode: 'skipped', reason: 'MODULE_OFF' };
+          }
+          if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED') {
+            aiBlockedByGate = true;
+          } else {
+            throw error;
+          }
+        } else {
+          throw error;
+        }
+      }
+
+      // Load private thread messages ONLY AFTER member_vy run start/check (or verified active-member fallback).
+      const source = await deps.runtime.query<MailAiTriageSourceView>(
+        'mail.ai.triage_source',
+        { mailboxId, threadId },
+        { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+      );
+      if (!source.eligible) {
+        return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
+      }
+      sourceDigest = source.sourceDigest;
+
+      const triageInput: MailTriageInput = {
+        language: 'vi',
+        threadSubject: source.threadSubject,
+        messages: source.messages,
+        candidateLinks: source.candidateLinks,
+      };
+      triageData = buildFallbackMailTriage(triageInput);
+
+      if (!aiBlockedByGate && deps.triageWriter && vy && started) {
+        try {
+          await vy.query('kernel.member_vy.run.check', {});
+          const blockedNow = await checkMailTriageBlocked(started.agentId);
+          if (!blockedNow) {
+            const baseMeter = memberVyRunMeter({
+              runtime: deps.runtime,
+              vy,
+              actor: SYSTEM_TRIAGE_ACTOR,
+              orgId,
+              agentId: started.agentId,
+              price: deps.price,
+              billingSnapshot: deps.billingSnapshot,
+            });
+            const guarded = guardAiMeter(baseMeter, {
+              isStopped: () => checkMailTriageBlocked(started!.agentId),
+              stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI hoặc điều kiện phân loại của hộp thư đã thay đổi'),
+              checkStoppedAfterAdmit: true,
+            });
+            const res = await withAiScope(
+              { orgId, agentId: started.agentId, memberRunId: started.runId, meter: guarded },
+              () => deps.triageWriter!(triageInput),
+            );
+            if (res.kind === 'ok') {
+              triageData = res.data;
+              mode = 'ai';
+            }
+          }
+        } catch (error: unknown) {
+          if (error instanceof AiMeterMissingError) throw error;
+          if (
+            error instanceof DomainError &&
+            (error.code === 'VY_NOT_ALLOWED' ||
+              error.code === 'MEMBER_NOT_ACTIVE' ||
+              error.code === 'USER_DISABLED' ||
+              error.code === 'AGENT_RUN_NOT_LIVE' ||
+              error.code === 'VY_RUN_NOT_LIVE')
+          ) {
+            memberVyErrorCode = triageFailureCodeOf(error);
+            return { status: 'skipped', mode: 'skipped', reason: error.code };
+          }
+          // AI-off / budget exhausted / kill switch / transient model failure: deterministic fallback.
+          if (
+            !(error instanceof AiBudgetExhaustedError) &&
+            !(error instanceof MailAiDisabledError) &&
+            !(error instanceof DomainError && error.code === 'AI_STOPPED')
+          ) {
+            console.warn(
+              `[mail-ai-triage] fallback for thread ${threadId.slice(0, 8)}:`,
+              error instanceof Error ? error.name : typeof error,
+            );
+          }
+        }
+      }
+
+      if (vy && started) {
+        const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+          'kernel.member_vy.result.store',
+          {
+            runId: started.runId,
+            outcome: {
+              status: 'ready',
+              body: JSON.stringify({
+                v: 1,
+                facts: source.messages.length,
+                lines: triageData.actionItems.length,
+                dropped: 0,
+              }),
+            },
+          },
+        );
+        if (!stored.stored) {
+          memberVyErrorCode = 'AI_STOPPED';
+          storedResultFailed = true;
+          return { status: 'skipped', mode: 'skipped', reason: 'AI_STOPPED' };
+        }
+      }
+    } catch (error: unknown) {
+      memberVyErrorCode = triageFailureCodeOf(error);
+      throw error;
+    } finally {
+      if (vy && started) {
+        const startedRunId = started.runId;
+        if (memberVyErrorCode !== null && !storedResultFailed) {
+          await vy
+            .execute('kernel.member_vy.result.store', {
+              runId: startedRunId,
+              outcome: { status: 'failed', errorCode: memberVyErrorCode },
+            })
+            .catch(() => undefined);
+        }
+        await deps.runtime
+          .execute(
+            'kernel.member_vy.run.finish',
+            { runId: startedRunId, errorCode: memberVyErrorCode },
+            { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+          )
+          .catch(() => undefined);
+      }
+    }
+  } else {
+    // Shared mailbox: strictly non-draft shared messages, metered via systemMeter under mail kill switches.
+    const source = await deps.runtime.query<MailAiTriageSourceView>(
+      'mail.ai.triage_source',
+      { mailboxId, threadId },
+      { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+    );
+    if (!source.eligible) {
+      return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
+    }
+    sourceDigest = source.sourceDigest;
+
+    const triageInput: MailTriageInput = {
+      language: 'vi',
+      threadSubject: source.threadSubject,
+      messages: source.messages,
+      candidateLinks: source.candidateLinks,
+    };
+    triageData = buildFallbackMailTriage(triageInput);
+
+    if (!source.aiStopped && deps.triageWriter) {
+      const blockedNow = await checkMailTriageBlocked(null);
+      if (!blockedNow) {
+        const baseMeter = systemMeter(deps.runtime, {
+          price: deps.price,
+          defaultMonthlyBudget: deps.defaultMonthlyBudget,
+          billingSnapshot: deps.billingSnapshot,
+        });
+        const guarded = guardAiMeter(baseMeter, {
+          isStopped: () => checkMailTriageBlocked(null),
+          stoppedError: () => new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI hoặc điều kiện phân loại của hộp thư đã thay đổi'),
+          checkStoppedAfterAdmit: true,
+        });
+        try {
+          const res = await withAiScope({ orgId, meter: guarded }, () => deps.triageWriter!(triageInput));
+          if (res.kind === 'ok') {
+            triageData = res.data;
+            mode = 'ai';
+          }
+        } catch (error: unknown) {
+          if (error instanceof AiMeterMissingError) throw error;
+          // Budget exhausted / AI off / kill switch / model failure: deterministic fallback.
+          if (
+            !(error instanceof AiBudgetExhaustedError) &&
+            !(error instanceof MailAiDisabledError) &&
+            !(error instanceof DomainError && error.code === 'AI_STOPPED')
+          ) {
+            console.warn(
+              `[mail-ai-triage] shared fallback for thread ${threadId.slice(0, 8)}:`,
+              error instanceof Error ? error.name : typeof error,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (!triageData) {
+    return { status: 'skipped', mode: 'skipped', reason: 'not_eligible' };
+  }
+
+  try {
+    await deps.runtime.execute(
+      'mail.ai.triage_apply',
+      {
+        mailboxId: meta.mailboxId,
+        threadId: meta.threadId,
+        priority: triageData.priority,
+        category: triageData.category,
+        intent: triageData.intent,
+        reason: triageData.reason,
+        actionItems: triageData.actionItems,
+        invoiceAttachmentNames: triageData.invoiceAttachmentNames,
+        mode,
+        agentId: privateAgentId,
+        ...(sourceDigest ? { sourceDigest } : {}),
+      },
+      { actor: SYSTEM_TRIAGE_ACTOR, orgId },
+    );
+  } catch (error: unknown) {
+    if (
+      error instanceof DomainError &&
+      (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' ||
+        error.code === 'MAIL_THREAD_NOT_FOUND' ||
+        error.code === 'MAIL_THREAD_CHANGED' ||
+        error.code === 'AI_STOPPED')
+    ) {
+      return { status: 'skipped', mode: 'skipped', reason: error.code };
+    }
+    throw error;
+  }
+
+  return {
+    status: 'applied',
+    mode,
+    category: triageData.category,
+  };
 }
