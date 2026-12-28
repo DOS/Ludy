@@ -14,6 +14,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { AgentPlaybookView, AgentProfile } from '@ludy/kernel-contract';
 import { Runtime, type BlobStore, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
+import { financeCommands } from '@ludy/mod-finance';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { enterUser } from './fixtures/context-token.ts';
 import {
@@ -204,12 +205,12 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     const queries = kernelQueries({ inboundDomain: null });
 
     appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
-      commands: kernelCommands,
+      commands: [...kernelCommands, ...financeCommands],
       queries,
     });
 
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands, orgPurgeCommand({ store: noBlobs })],
+      commands: [...kernelCommands, ...financeCommands, orgPurgeCommand({ store: noBlobs })],
       queries,
     });
 
@@ -238,7 +239,7 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     // Provision one org-chart agent + running ai_run through standard Runtime commands.
     const installed = await appRt.execute<{ agentId: string; positionId: string }>(
       'kernel.agent.template.install',
-      { templateKey: 'finance.chief_accountant' },
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
       { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
     );
     await appRt.execute<{ taskId: string }>(

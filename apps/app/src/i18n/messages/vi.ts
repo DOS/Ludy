@@ -64672,6 +64672,12 @@ export const vi = {
           engage: 'Dừng AI',
           release: 'Cho AI chạy lại',
         },
+        playbook: {
+          upsert: 'Lưu quy chuẩn làm việc của đồng nghiệp AI',
+        },
+        profile: {
+          get: 'Xem hồ sơ nhân sự đồng nghiệp AI',
+        },
         proposal: {
           approve: 'Thực hiện lượt duyệt của đồng nghiệp AI',
           create: 'Tạo đề xuất theo yêu cầu của đồng nghiệp AI',

@@ -64639,6 +64639,12 @@ export const en = {
           engage: 'Stop AI',
           release: 'Let AI run again',
         },
+        playbook: {
+          upsert: 'Save AI coworker playbook',
+        },
+        profile: {
+          get: 'View AI coworker employee profile',
+        },
         proposal: {
           approve: "Carry out an AI coworker's approval",
           create: "Create an AI coworker's proposal",

@@ -28,6 +28,7 @@ const KERNEL_SCREENS = {
     // Unified Apps & AI Hub (#13388): full-page app catalog, AI coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
     { path: 'apps' },
     { path: 'agents' },
+    { path: 'agents/$agentKey', app: 'ai' },
     { path: 'ai-usage' },
     { path: 'ai-connections' },
     { path: 'settings' },

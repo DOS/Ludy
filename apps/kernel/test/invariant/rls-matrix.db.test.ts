@@ -17658,8 +17658,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           ).toBe(1);
 
           const factory = factoryFor(table);
-          const orgBuilt = factory.make(orgs.A);
-          const probeBuilt = factory.make(orgs.A);
+          const orgBuiltRaw = factory.make(orgs.A);
+          const probeBuiltRaw = factory.make(orgs.A);
+          // ludy_kernel.agent_playbook enforces UNIQUE (org_id, coworker_key) and beforeAll already seeded 'gm' in orgs.A.
+          const orgBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...orgBuiltRaw, row: { ...orgBuiltRaw.row, coworker_key: 'finance' } }
+              : orgBuiltRaw;
+          const probeBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...probeBuiltRaw, row: { ...probeBuiltRaw.row, coworker_key: 'sales' } }
+              : probeBuiltRaw;
           const orgSetup = orgBuilt.setup ?? [];
           const probeSetup = probeBuilt.setup ?? [];
           const orgRowId = String(orgBuilt.row.id);
@@ -17770,7 +17779,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
                 : {}),
               ...(table === 'ludy_kernel.agent_playbook' && 'coworker_key' in baseRow
-                ? { coworker_key: (['finance', 'sales', 'marketing', 'analytics', 'system'] as const)[++freshSeqNo % 5] }
+                ? { coworker_key: (['sales', 'marketing', 'analytics', 'system'] as const)[++freshSeqNo % 4] }
                 : {}),
               ...(table === 'ludy_projects.project_rfi_submittal' && 'code' in baseRow
                 ? { code: `RFI-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` }
