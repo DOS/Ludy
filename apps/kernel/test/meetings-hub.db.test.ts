@@ -468,4 +468,27 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect((err as DomainError).code).toBe('MEETING_PLATFORM_EXPIRED');
     expect((err as DomainError).message).not.toContain('sandbox-secret-token-xyz');
   });
+
+  it('serializes concurrent join_by_link clicks via advisory lock without duplicating events or AI Minutes (#13501)', async () => {
+    const org1 = await makeOrg();
+
+    // Concurrent join_by_link clicks for the same Meet link serialize via advisory lock and share 1 event + 1 meeting
+    const joinUrl = 'https://meet.google.com/con-curr-ent';
+    const [first, second] = await Promise.all([
+      org1.exec<MeetingHubJoinByLinkResult>(org1.member, 'meetings.hub.join_by_link', {
+        joinUrl,
+        title: 'Concurrent Hop',
+        autoAttachMinutes: true,
+      }),
+      org1.exec<MeetingHubJoinByLinkResult>(org1.member, 'meetings.hub.join_by_link', {
+        joinUrl,
+        title: 'Concurrent Hop',
+        autoAttachMinutes: true,
+      }),
+    ]);
+    expect(first.calendarEventId).toBe(second.calendarEventId);
+    expect(first.meetingId).toBe(second.meetingId);
+    expect([first.createdMeeting, second.createdMeeting].filter(Boolean)).toHaveLength(1);
+    expect([first.createdEvent, second.createdEvent].filter(Boolean)).toHaveLength(1);
+  });
 });

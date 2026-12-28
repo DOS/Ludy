@@ -52,6 +52,7 @@ function fakeRuntime(
       if (name === 'kernel.calendar.busy_replace') return { replaced: true, added: 2, removed: 1 };
       if (name === 'kernel.calendar.refresh') return { refreshed: true, updatedAt: '2026-11-03T05:30:00.000Z' };
       if (name === 'kernel.calendar.finish_disconnect') return { finished: true };
+      if (name === 'kernel.calendar.link.prepare') return { prepared: true };
       return { marked: true };
     },
   } as unknown as Runtime;
@@ -593,6 +594,20 @@ describe('write-back in the sweep', () => {
         throw new Error(`unexpected query ${name}`);
       },
       execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.link.prepare') {
+          const eventId = String(input.eventId);
+          const prev = links.get(eventId);
+          if (!prev || prev.state === 'removed' || prev.syncedHash === 'deleted') {
+            links.set(eventId, {
+              state: 'pending',
+              syncedHash: 'pending',
+              attempts: 0,
+              updatedAtMs: clockMs,
+              error: null,
+            });
+          }
+          return { connectionId: CONNECTION, eventId, prepared: true };
+        }
         if (name === 'kernel.calendar.link.record') {
           const eventId = String(input.eventId);
           const state = String(input.state);
@@ -892,6 +907,73 @@ describe('write-back in the sweep', () => {
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
     expect(a.writes).toEqual(['write ext1ext1ext1']);
     expect(records(base.calls)).toEqual([{ eventId: 'e1', state: 'written', hash: 'sha256:aaa', error: undefined }]);
+  });
+
+  it('persists pending link intent via kernel.calendar.link.prepare before external upsert, re-checks after prepare, and skips writeEvent when prepare rejects (#13427)', async () => {
+    const e3 = { ...upsert, eventId: 'e3', externalId: 'ext3ext3ext3', summary: 'Opted out right before prepare', hash: 'sha256:e3' };
+    const e4 = { ...upsert, eventId: 'e4', externalId: 'ext4ext4ext4', summary: 'Private Todo Title', hash: 'sha256:e4-private' };
+    let e4Current = e4;
+    const { runtime: baseRuntime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, e3, e4, remove] });
+    const baseQuery = (baseRuntime as unknown as { query: (n: string, i: Record<string, unknown>) => Promise<unknown> }).query;
+    const baseExec = (baseRuntime as unknown as { execute: (n: string, i: Record<string, unknown>) => Promise<unknown> }).execute;
+    const sequence: string[] = [];
+    const runtime = {
+      ...baseRuntime,
+      query: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.writeback_plan' && typeof input.eventId === 'string') {
+          calls.push({ kind: 'query', name, input });
+          const byId: Record<string, unknown> = { e1: upsert, e2: remove, e3, e4: e4Current };
+          const found = byId[input.eventId];
+          return { actions: found ? [found] : [] };
+        }
+        return baseQuery(name, input);
+      },
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.link.prepare') {
+          sequence.push(`prepare:${String(input.eventId)}`);
+          calls.push({ kind: 'execute', name, input });
+          if (input.eventId === 'e4') {
+            // Simulate todo_write_back_titles turned off while prepare waited on locks: post-prepare re-check must pick up generic title.
+            e4Current = { ...e4, summary: 'Bận - Việc cá nhân', hash: 'sha256:e4-generic' };
+          }
+          return { prepared: input.eventId !== 'e3' };
+        }
+        if (name === 'kernel.calendar.link.record') {
+          sequence.push(`record:${String(input.eventId)}:${String(input.state)}`);
+        }
+        return baseExec(name, input);
+      },
+    } as unknown as Runtime;
+    const a = adapter({
+      writeEvent: async (_secret, event) => {
+        sequence.push(`write:${event.externalId}:${event.summary}`);
+        a.writes.push(`write ${event.externalId} ${event.summary}`);
+        return { ok: true };
+      },
+      removeEvent: async (_secret, externalId) => {
+        sequence.push(`remove:${externalId}`);
+        a.writes.push(`remove ${externalId}`);
+        return { ok: true };
+      },
+    });
+    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
+    // e1 prepared before writeEvent and recorded after; e3 skipped when prepare returns false; e4 sends post-prepare redacted title; delete (e2) skips prepare.
+    expect(sequence).toEqual([
+      'prepare:e1',
+      'write:ext1ext1ext1:Tư vấn: Lan',
+      'record:e1:written',
+      'prepare:e3',
+      'prepare:e4',
+      'write:ext4ext4ext4:Bận - Việc cá nhân',
+      'record:e4:written',
+      'remove:ext2ext2ext2',
+      'record:e2:removed',
+    ]);
+    expect(a.writes).toEqual([
+      'write ext1ext1ext1 Tư vấn: Lan',
+      'write ext4ext4ext4 Bận - Việc cá nhân',
+      'remove ext2ext2ext2',
+    ]);
   });
 });
 

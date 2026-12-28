@@ -3428,6 +3428,9 @@ export function createRpcHandler(
     requestCalendarConference: boolean;
     cleanup?: (() => Promise<void>) | undefined;
   }> => {
+    if (actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới có thể tạo phòng họp tự động');
+    }
     if (params.provider === 'manual' || (params.joinUrl !== undefined && params.joinUrl !== null)) {
       if (params.provider !== 'manual' && params.joinUrl !== undefined && params.joinUrl !== null) {
         if (safeProviderJoinUrl(params.provider, params.joinUrl) === null) {
@@ -3496,7 +3499,8 @@ export function createRpcHandler(
     const matching = normalizedConnId
       ? connections.find((c) => c.id.toLowerCase() === normalizedConnId && c.provider === requestedProvider)
       : (connections.find((c) => c.provider === requestedProvider && c.status === 'active' && c.canCreateMeetings === true) ??
-        connections.find((c) => c.provider === requestedProvider && c.status === 'active'));
+        connections.find((c) => c.provider === requestedProvider && c.status === 'active') ??
+        connections.find((c) => c.provider === requestedProvider));
 
     const hasGoogleCalendarConferenceWriter = async (): Promise<boolean> => {
       if (mode !== 'scheduled' || requestedProvider !== 'google_meet' || !(params.syncExternal || params.requestCalendarConference)) {
@@ -3553,7 +3557,7 @@ export function createRpcHandler(
         return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
       }
       throw new DomainError(
-        'MEETING_PLATFORM_EXPIRED',
+        'MEETING_PROVIDER_RECONNECT_REQUIRED',
         409,
         'Kết nối nền tảng họp đã hết hạn hoặc bị thu hồi quyền; hãy kết nối lại để tạo phòng họp tự động',
       );
@@ -3563,7 +3567,7 @@ export function createRpcHandler(
         return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
       }
       throw new DomainError(
-        'MEETING_PLATFORM_WRITE_SCOPE_MISSING',
+        'MEETING_PROVIDER_RECONNECT_REQUIRED',
         409,
         'Kết nối nền tảng họp chưa có quyền tạo cuộc họp; hãy kết nối lại để bật quyền tạo link tự động',
       );
@@ -3574,10 +3578,22 @@ export function createRpcHandler(
     if (params.connectionId && !matching) {
       throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy kết nối nền tảng họp phù hợp');
     }
+    // Fail closed with 503 when this deployment does not configure automatic conference creation for the
+    // requested provider; otherwise the server supports it and the member simply needs to connect (409).
+    const serverSupportsProvider =
+      Boolean(channels?.meetingHubCreator) &&
+      hasMeetingCreation(channels?.meetingPlatforms?.[requestedProvider]);
+    if (!serverSupportsProvider) {
+      throw new DomainError(
+        'MEETING_PROVIDER_CREATE_UNAVAILABLE',
+        503,
+        'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+      );
+    }
     throw new DomainError(
-      'MEETING_PROVIDER_CREATE_UNAVAILABLE',
-      503,
-      'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+      'MEETING_PROVIDER_NOT_CONNECTED',
+      409,
+      'Bạn chưa kết nối nền tảng họp này; hãy kết nối hoặc dùng liên kết thủ công',
     );
   };
   // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.

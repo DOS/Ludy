@@ -13,3 +13,5 @@ export * from './webmail-gmail.ts';
 export * from './webmail-outlook.ts';
 export * from './webmail-imap-smtp.ts';
 export * from './webmail-sandbox.ts';
+export * from './hosted-dns.ts';
+export * from './provisioning/index.ts';

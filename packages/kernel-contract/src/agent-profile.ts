@@ -63,6 +63,16 @@ export const zAgentPlaybookView = z.object({
 });
 export type AgentPlaybookView = z.infer<typeof zAgentPlaybookView>;
 
+export const zAgentPlaybookRuntimeView = z.object({
+  id: zId,
+  coworkerKey: zAgentPlaybookCoworkerKey,
+  title: z.string(),
+  instructions: z.string(),
+  version: z.number().int().positive(),
+  updatedAt: z.string(),
+});
+export type AgentPlaybookRuntimeView = z.infer<typeof zAgentPlaybookRuntimeView>;
+
 export const zAgentProfileInput = z.strictObject({
   coworkerKey: zAgentPlaybookCoworkerKey,
 });
