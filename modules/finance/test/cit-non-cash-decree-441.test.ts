@@ -444,6 +444,47 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
       payrollPayments: [],
     });
     expect(resOverdue.purchaseCandidates.map((c) => c.id)).toEqual(['doc-deferred']);
+
+    // Same-day grouping keeps deferred 3M purchase_document in day total so unlinked 3M sibling flags same_day_total; TM is never suppressed
+    const resSameDay = evaluateCitDecree441Exceptions({
+      asOfDate: '2026-12-20',
+      purchases: [
+        {
+          id: 'sd-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '3000000',
+          partyId: 'hkd-3',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-SD',
+          deferredDueDate: '2026-12-31',
+        },
+        {
+          id: 'sd-unlinked',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '3000000',
+          partyId: 'hkd-3',
+          partyKind: 'household_business',
+        },
+        {
+          id: 'doc-cash-tm',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '6000000',
+          paymentMethod: 'TM',
+          partyId: 'hkd-4',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-TM',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resSameDay.purchaseCandidates.map((c) => [c.id, c.triggerReason])).toEqual([
+      ['sd-unlinked', 'same_day_total'],
+      ['doc-cash-tm', 'single'],
+    ]);
   });
 });
 

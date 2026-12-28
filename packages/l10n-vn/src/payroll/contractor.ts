@@ -3,8 +3,9 @@
 // Deterministic contractor PIT withholding (TT111/2013 Art. 25 legacy 2M VND vs Decree 253/2026 Art. 50(2) 5M VND)
 // and TT133 / TT99 accounting maps for CTV, freelancer, and seasonal contractor payouts.
 // All rates and thresholds live in rules/pit.ts and remain status: 'commentary' pending accountant #2535 sign-off.
+import { isCalendarDate } from '../invoice.ts';
 import { Decimal, money, toMoney } from '../money.ts';
-import { ruleInForce, type RuleStatus } from '../rule-types.ts';
+import { ruleInForce, type RuleStatus } from './rule-types.ts';
 import { CONTRACTOR_PIT_RATE_DECIMALS } from './rules/currencies.ts';
 import { PIT_RULES } from './rules/pit.ts';
 import {
@@ -16,7 +17,6 @@ import {
 import type { PayFunction, PayrollRegime } from './posting.ts';
 
 export const CONTRACTOR_PIT_THRESHOLD_VND = '2000000' as const;
-export const CONTRACTOR_PIT_THRESHOLD_2026_VND = '5000000' as const;
 export const CONTRACTOR_PIT_RATE_ZERO = '0.0000' as const;
 export const CONTRACTOR_PIT_RATE_RESIDENT = '0.1000' as const;
 export const CONTRACTOR_PIT_RATE_NON_RESIDENT = '0.2000' as const;
@@ -32,13 +32,23 @@ export interface ContractorPitRuleResolution {
   sourceCite: string;
 }
 
+function normalizeOptionalPayoutDate(payoutDate?: string | null): string | null {
+  if (payoutDate === undefined || payoutDate === null) return null;
+  const trimmed = payoutDate.trim();
+  if (trimmed.length === 0) return null;
+  if (!isCalendarDate(trimmed)) {
+    throw new RangeError(`invalid contractor payoutDate (expected YYYY-MM-DD): ${payoutDate}`);
+  }
+  return trimmed;
+}
+
 /**
  * Resolves the date-aware contractor PIT withholding threshold from PIT_RULES:
  * - Pre-2026-01-01 (or when payoutDate is omitted for legacy compatibility): 2,000,000 VND (TT111/2013 Art. 25).
  * - From 2026-01-01: 5,000,000 VND (Decree 253/2026/ND-CP Art. 50(2), status: 'commentary' pending accountant #2535).
  */
 export function resolveContractorPitRule(payoutDate?: string | null): ContractorPitRuleResolution {
-  const effectiveLookupDate = payoutDate && payoutDate.trim().length > 0 ? payoutDate.trim() : '2025-12-31';
+  const effectiveLookupDate = normalizeOptionalPayoutDate(payoutDate) ?? '2025-12-31';
   const rule = ruleInForce(PIT_RULES, 'pit_withholding', 'no_or_short_contract', effectiveLookupDate);
   if (rule) {
     return {
@@ -101,10 +111,11 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
   }
   const existing = money(input.existingMonthlyNonVoidGross);
   const monthlyCumulative = existing.plus(gross);
-  const hasDate = input.payoutDate !== undefined && input.payoutDate !== null && input.payoutDate.trim().length > 0;
-  const resolved = resolveContractorPitRule(input.payoutDate);
+  const normalizedDate = normalizeOptionalPayoutDate(input.payoutDate);
+  const hasDate = normalizedDate !== null;
+  const resolved = resolveContractorPitRule(normalizedDate);
   const threshold = money(resolved.thresholdVnd);
-  const ruleMeta = hasDate
+  const residentRuleMeta = hasDate
     ? {
         thresholdApplied: resolved.thresholdVnd,
         ruleId: resolved.ruleId,
@@ -114,17 +125,33 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
     : {};
 
   if (input.residencyStatus === 'non_resident') {
-    const pitAmount = gross.times(CONTRACTOR_PIT_RATE_NON_RESIDENT).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+    const nonResidentRule = hasDate ? ruleInForce(PIT_RULES, 'pit_non_resident', 'default', normalizedDate) : undefined;
+    const nonResidentRate = nonResidentRule
+      ? money(nonResidentRule.value.percent)
+          .div(100)
+          .toDecimalPlaces(CONTRACTOR_PIT_RATE_DECIMALS, Decimal.ROUND_HALF_UP)
+          .toFixed(CONTRACTOR_PIT_RATE_DECIMALS)
+      : CONTRACTOR_PIT_RATE_NON_RESIDENT;
+    const pitAmount = gross.times(nonResidentRate).toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
     const netAmount = gross.minus(pitAmount);
+    const nonResidentMeta = hasDate
+      ? {
+          ruleId: nonResidentRule?.id ?? 'pit_non_resident.default@2026-01-01',
+          ruleStatus: nonResidentRule?.status ?? ('commentary' as RuleStatus),
+          sourceCite:
+            nonResidentRule?.source.cite ??
+            'Law 109/2025/QH15: non-resident flat 20% PIT without threshold; pending accountant confirmation (#2535)',
+        }
+      : {};
     return {
       grossAmount: gross.toFixed(0),
-      pitRate: CONTRACTOR_PIT_RATE_NON_RESIDENT,
+      pitRate: nonResidentRate,
       pitAmount: pitAmount.toFixed(0),
       netAmount: netAmount.toFixed(0),
       exemptionCommitmentId: null,
       splitPaymentWarning: false,
       monthlyCumulativeGross: monthlyCumulative.toFixed(0),
-      ...ruleMeta,
+      ...nonResidentMeta,
     };
   }
 
@@ -137,7 +164,7 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
       exemptionCommitmentId: null,
       splitPaymentWarning: monthlyCumulative.gte(threshold),
       monthlyCumulativeGross: monthlyCumulative.toFixed(0),
-      ...ruleMeta,
+      ...residentRuleMeta,
     };
   }
 
@@ -150,7 +177,7 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
       exemptionCommitmentId: input.activeCommitmentId,
       splitPaymentWarning: false,
       monthlyCumulativeGross: monthlyCumulative.toFixed(0),
-      ...ruleMeta,
+      ...residentRuleMeta,
     };
   }
 
@@ -164,7 +191,7 @@ export function computeContractorPit(input: ContractorPitInput): ContractorPitRe
     exemptionCommitmentId: null,
     splitPaymentWarning: false,
     monthlyCumulativeGross: monthlyCumulative.toFixed(0),
-    ...ruleMeta,
+    ...residentRuleMeta,
   };
 }
 

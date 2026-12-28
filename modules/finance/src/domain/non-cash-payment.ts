@@ -52,28 +52,32 @@ export function paymentMethodKind(method: string | null): PaymentMethodKind {
 }
 
 /**
- * Returns true when an invoice carries a written deferred-payment contract reference and a valid
- * non-overdue contractual due date (>= issueDate, and >= asOfDate when asOfDate is provided).
+ * Returns true when an invoice carries a written deferred-payment contract reference, a valid
+ * contractual due date (>= issueDate), AND a valid `asOfDate` proving the invoice is not yet
+ * overdue (`asOfDate <= deferredDueDate`).
+ * Missing/blank/invalid `asOfDate` never suppresses an alert (fail closed).
  * Per Decree 181/2025/ND-CP Art. 26 (and legacy Circular 219/2013/TT-BTC Art. 15), qualifying
  * deferred-payment purchases remain eligible before their due date without immediate bank proof.
  */
 export function hasValidDeferredPaymentContract(
   invoice: {
     issueDate: string;
+    paymentMethod?: string | null | undefined;
     deferredContractRef?: string | null | undefined;
     deferredDueDate?: string | null | undefined;
   },
   asOfDate?: string | null | undefined,
 ): boolean {
+  // An invoice already recorded as paid in cash (TM / tiền mặt) cannot be rescued by a deferred contract.
+  if (invoice.paymentMethod !== undefined && paymentMethodKind(invoice.paymentMethod) === 'cash') {
+    return false;
+  }
   const ref = invoice.deferredContractRef?.trim() ?? '';
   const due = invoice.deferredDueDate?.trim() ?? '';
-  if (ref.length === 0 || !isCalendarDate(due)) return false;
+  const checkDate = asOfDate?.trim() ?? '';
+  if (ref.length === 0 || !isCalendarDate(due) || !isCalendarDate(checkDate)) return false;
   if (!isCalendarDate(invoice.issueDate) || due < invoice.issueDate) return false;
-  if (asOfDate !== undefined && asOfDate !== null && asOfDate.trim().length > 0) {
-    const checkDate = asOfDate.trim();
-    if (!isCalendarDate(checkDate) || checkDate > due) return false;
-  }
-  return true;
+  return checkDate <= due;
 }
 
 // Whether an input invoice needs proof of non-cash payment checked: at or above the threshold of its date, not

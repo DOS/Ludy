@@ -302,7 +302,7 @@ describe('decideCitRate: what is known decides the rate', () => {
       basis: 'reduced_17',
     });
 
-    // Disqualifiers: restructuring, related company, invalid date, pre-2025
+    // Disqualifiers: restructuring, related company, invalid date, pre-2025-05-17 enactment
     expect(isRes198ThreeYearExempt(2026, { ...profile, excludedByRestructuring: true }, false)).toBe(false);
     expect(isRes198ThreeYearExempt(2026, profile, true)).toBe(false);
     expect(decideCitRate({ ...base, relatedCompany: true, booksRevenue: '5000000000', citProfile: profile })).toMatchObject({
@@ -310,6 +310,7 @@ describe('decideCitRate: what is known decides the rate', () => {
       basis: 'standard_related_company',
     });
     expect(isRes198ThreeYearExempt(2026, { ...profile, firstRegistrationDate: '2026-02-30' }, false)).toBe(false);
+    expect(isRes198ThreeYearExempt(2025, { ...profile, firstRegistrationDate: '2025-05-16' }, false)).toBe(false);
     expect(isRes198ThreeYearExempt(2024, { ...profile, firstRegistrationDate: '2024-01-01' }, false)).toBe(false);
 
     // Decree 141/2026 <=1B exempt band remains intact even without Res 198 opt-in

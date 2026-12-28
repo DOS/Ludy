@@ -66,6 +66,17 @@ describe('reconcileMarketplaceWithholding (#13400)', () => {
     expect(pre.doubleTaxWarning).toBe(false);
     expect(pre.warnings.map((w) => w.code)).toEqual(['pre_effective_withholding']);
 
+    const preCompany = reconcileMarketplaceWithholding({
+      sellerKind: 'company',
+      settlementDate: '2025-06-30',
+      grossSales: '1000000',
+      platformWithheldVat: '10000',
+      bankNetReceived: '990000',
+    });
+    expect(preCompany.warnings.map((w) => w.code)).toEqual(['pre_effective_withholding', 'double_tax_risk']);
+    expect(preCompany.warnings[1]?.messageEn).toContain('prior to the 2025-07-01 effective date');
+    expect(preCompany.warnings[1]?.messageEn).not.toContain('under Decree 117/2025/ND-CP');
+
     const hkd = reconcileMarketplaceWithholding({
       sellerKind: 'household',
       settlementDate: '2025-12-15',

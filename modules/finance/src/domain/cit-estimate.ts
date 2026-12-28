@@ -37,13 +37,14 @@ export interface CitRateRow {
 export const CIT_LAW_67 = 'Luật 67/2025/QH15';
 export const CIT_DECREE_320 = 'Nghị định 320/2025/NĐ-CP';
 export const CIT_RES_198 = 'Nghị quyết 198/2025/QH15';
+export const CIT_RES_198_EFFECTIVE_FROM = '2025-05-17';
 export const CIT_RES_198_FIRST_YEAR = 2025;
 export const CIT_RES_198_EXEMPTION_YEARS = 3;
 
 export interface CitProfileRes198Eligibility {
   /** Explicit opt-in flag confirming the enterprise meets SME criteria under Resolution 198/2025/QH15 Art. 10(4). Never assumed. */
   res198SmeExemptionOptIn: boolean;
-  /** First Enterprise Registration Certificate (ERC) issuance date (YYYY-MM-DD) starting the 3-year window. */
+  /** First Enterprise Registration Certificate (ERC) issuance date (YYYY-MM-DD, >= 2025-05-17) starting the 3-year window. */
   firstRegistrationDate: string | null;
   /** Set true when excluded (e.g. spin-off, restructuring, or legal rep previously running another enterprise). */
   excludedByRestructuring?: boolean | undefined;
@@ -53,8 +54,9 @@ const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 /**
  * Pure opt-in evaluator for the Resolution 198/2025/QH15 Art. 10(4) 3-year SME CIT exemption.
- * Never assumes exemption silently: requires explicit opt-in, a valid ERC registration date,
- * non-related-company status, no restructuring disqualification, and tax year in [firstYear, firstYear + 2] (year >= 2025).
+ * Never assumes exemption silently: requires explicit opt-in, a valid ERC registration date
+ * on or after 2025-05-17 (effective date of Res 198/2025/QH15), non-related-company status,
+ * no restructuring disqualification, and tax year in [firstYear, firstYear + 2] (year >= 2025).
  */
 export function isRes198ThreeYearExempt(
   year: number,
@@ -70,6 +72,7 @@ export function isRes198ThreeYearExempt(
   const [y, m, d] = regDate.split('-').map(Number) as [number, number, number];
   const probe = new Date(Date.UTC(y, m - 1, d));
   if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) return false;
+  if (regDate < CIT_RES_198_EFFECTIVE_FROM) return false;
   return year >= firstYear && year < firstYear + CIT_RES_198_EXEMPTION_YEARS;
 }
 

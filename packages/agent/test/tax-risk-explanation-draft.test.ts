@@ -229,7 +229,9 @@ describe('finance.tax_risk_explanation_draft', () => {
     expect(fallback.kind).toBe('fallback');
     expect(fallback.draftOnly).toBe(true);
     expect(fallback.autoResolved).toBe(false);
+    expect(fallback.draft).not.toContain('441/2026');
     expect(fallback.citationWarnings.map((w) => w.status)).toEqual(['expired']);
+    expect(() => resolveLegalCitationsForTriage([], '2026-02-30', 'en')).toThrow(RangeError);
 
     // Metered coworker attaches verified citation warnings and rejects bad AI output back to fallback
     const coworker = new LegalCitedExceptionTriageCoworker(STUB_CONFIG, async () => ({
@@ -279,5 +281,22 @@ describe('finance.tax_risk_explanation_draft', () => {
     expect(degraded.kind).toBe('fallback');
     expect(degraded.draftOnly).toBe(true);
     expect(degraded.autoResolved).toBe(false);
+
+    const throwingCoworker = new LegalCitedExceptionTriageCoworker(STUB_CONFIG, async () => {
+      throw new Error('budget exhausted');
+    });
+    const recovered = await throwingCoworker.triage({
+      ...BASE_FACTS,
+      findingCode: 'non_cash_invoice_unchecked',
+      pair: 'cash_threshold_unusual',
+      language: 'en',
+      asOfDate: '2025-12-15',
+      citationIds: ['vn/tt/219-2013-btc/art-15'],
+    });
+    expect(recovered.kind).toBe('fallback');
+    expect(recovered.draftOnly).toBe(true);
+    expect(recovered.autoResolved).toBe(false);
+    expect(recovered.draft).not.toContain('441/2026');
+    expect(recovered.citationWarnings.map((w) => w.status)).toEqual(['expired']);
   });
 });

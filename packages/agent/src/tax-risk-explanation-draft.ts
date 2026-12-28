@@ -8,6 +8,7 @@
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
 import {
+  isCalendarDate,
   isLegalCitationId,
   resolveLegalCitation,
   type LegalCitationId,
@@ -582,10 +583,16 @@ export interface LegalCitedExceptionTriageResult {
   citationWarnings: LegalCitedTriageWarning[];
 }
 
+function sanitizeUnknownCitationId(raw: string): string {
+  return raw.replace(/\p{Cc}/gu, '').slice(0, 120);
+}
+
 /**
  * Resolves candidate citation IDs strictly against @ludy/l10n-vn LEGAL_CITATION_REGISTRY
  * as of `asOfDate`, surfacing explicit warnings for expired (superseded), not_yet_effective,
  * and unknown citations. Never invents or trusts unverified law references.
+ * Note: `activeSuccessorId` holds the active replacement (successor for `expired`, predecessor
+ * for `not_yet_effective`) when one exists in the registry.
  */
 export function resolveLegalCitationsForTriage(
   citationIds: readonly string[],
@@ -595,12 +602,15 @@ export function resolveLegalCitationsForTriage(
   citations: TriageResolvedCitation[];
   warnings: LegalCitedTriageWarning[];
 } {
+  if (!isCalendarDate(asOfDate)) {
+    throw new RangeError(`invalid asOfDate (expected YYYY-MM-DD): ${asOfDate}`);
+  }
   const citations: TriageResolvedCitation[] = [];
   const warnings: LegalCitedTriageWarning[] = [];
   const seen = new Set<string>();
 
   for (const rawId of citationIds) {
-    const id = rawId.trim();
+    const id = sanitizeUnknownCitationId(rawId.trim());
     if (!id || seen.has(id)) continue;
     seen.add(id);
 
@@ -675,14 +685,32 @@ export function resolveLegalCitationsForTriage(
   return { citations, warnings };
 }
 
+function dateSafeFallback(facts: LegalCitedExceptionTriageFacts): TaxRiskExplanationDraftContent {
+  const base = deterministicTaxRiskExplanationFallback(facts);
+  // Avoid citing Decree 441/2026/ND-CP before its 2026-12-14 effective date in non-cash VAT fallback text.
+  if (facts.findingCode === 'non_cash_invoice_unchecked' && facts.asOfDate < '2026-12-14') {
+    const prefix = facts.reopened ? reopenedPrefix(facts.directionOfChange, facts.language) : '';
+    const body =
+      facts.language === 'en'
+        ? 'Suggested explanation (input VAT deduction scope): Purchase invoices at or above the statutory VAT non-cash threshold lack linked bank payment evidence. Please attach bank transfer proofs or written deferred payment contracts before the due date to support input VAT deduction.'
+        : 'Gợi ý giải trình (phạm vi khấu trừ thuế GTGT đầu vào): Có hóa đơn mua vào đạt hoặc vượt ngưỡng bắt buộc thanh toán không dùng tiền mặt theo quy định thuế GTGT nhưng chưa gắn chứng từ thanh toán ngân hàng. Cần bổ sung chứng từ chuyển khoản hoặc hợp đồng trả chậm còn hạn theo đúng điều kiện khấu trừ thuế GTGT đầu vào.';
+    return {
+      draft: `${prefix}${body}`.slice(0, TAX_RISK_EXPLANATION_DRAFT_MAX),
+      checklist: base.checklist,
+    };
+  }
+  return base;
+}
+
 /**
  * Deterministic AI-off fallback for legal-cited exception triage drafts.
- * Always grounded strictly in legal-registry.ts and always marks draftOnly=true, autoResolved=false.
+ * Always grounded strictly in legal-registry.ts, date-safe with respect to `asOfDate`,
+ * and always marks draftOnly=true, autoResolved=false.
  */
 export function deterministicLegalCitedTriageFallback(
   facts: LegalCitedExceptionTriageFacts,
 ): LegalCitedExceptionTriageResult {
-  const base = deterministicTaxRiskExplanationFallback(facts);
+  const base = dateSafeFallback(facts);
   const { citations, warnings } = resolveLegalCitationsForTriage(
     facts.citationIds,
     facts.asOfDate,
@@ -759,7 +787,7 @@ export class LegalCitedExceptionTriageCoworker {
       facts.language,
     );
     if (!FINDING_CODE_RE.test(facts.findingCode)) {
-      const base = deterministicTaxRiskExplanationFallback(facts);
+      const base = dateSafeFallback(facts);
       return {
         kind: 'fallback',
         draftOnly: true,
@@ -771,15 +799,30 @@ export class LegalCitedExceptionTriageCoworker {
       };
     }
 
-    const { output, usage } = await this.generate({
-      system: taxRiskExplanationDraftInstructions(facts.language),
-      prompt: legalCitedTriagePrompt(facts, citations),
-    });
+    let generated: { output: z.infer<typeof zTaxRiskExplanationDraftOut> | null; usage?: AiUsage };
+    try {
+      generated = await this.generate({
+        system: taxRiskExplanationDraftInstructions(facts.language),
+        prompt: legalCitedTriagePrompt(facts, citations),
+      });
+    } catch {
+      const base = dateSafeFallback(facts);
+      return {
+        kind: 'fallback',
+        draftOnly: true,
+        autoResolved: false,
+        draft: base.draft,
+        checklist: base.checklist,
+        citations,
+        citationWarnings: warnings,
+      };
+    }
+    const { output, usage } = generated;
     if (usage) onUsage?.(usage);
 
     const checked = checkTaxRiskExplanationDraftOutput(facts, output);
     if (checked.kind !== 'draft') {
-      const base = deterministicTaxRiskExplanationFallback(facts);
+      const base = dateSafeFallback(facts);
       return {
         kind: 'fallback',
         draftOnly: true,

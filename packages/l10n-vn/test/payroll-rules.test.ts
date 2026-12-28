@@ -211,6 +211,28 @@ describe('payroll rule data', () => {
       thresholdApplied: '5000000',
     });
 
+    // Invalid payoutDate throws RangeError instead of silently matching the 5M rule
+    expect(() => resolveContractorPitRule('not-a-date')).toThrow(RangeError);
+    expect(() => resolveContractorPitRule('2026-1-1')).toThrow(RangeError);
+
+    // Non-resident payout with payoutDate reports pit_non_resident metadata without resident thresholdApplied
+    const nonRes = computeContractorPit({
+      grossAmount: '3000000',
+      residencyStatus: 'non_resident',
+      hasTaxCode: true,
+      activeCommitmentId: 'ignored',
+      existingMonthlyNonVoidGross: '0',
+      payoutDate: '2026-07-01',
+    });
+    expect(nonRes).toMatchObject({
+      pitRate: '0.2000',
+      pitAmount: '600000',
+      netAmount: '2400000',
+      ruleId: 'pit_non_resident.default@2026-01-01',
+      ruleStatus: 'commentary',
+    });
+    expect(nonRes.thresholdApplied).toBeUndefined();
+
     // Omitting payoutDate preserves exact legacy 2M behavior for backward compatibility
     expect(
       computeContractorPit({

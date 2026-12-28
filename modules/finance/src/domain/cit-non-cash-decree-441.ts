@@ -259,22 +259,26 @@ function resolveSellerGroupKey(input: CitDecree441CashPurchaseInput): string {
   return '';
 }
 
-function isNonBankPurchase(input: CitDecree441CashPurchaseInput, asOfDate?: string | null): boolean {
+function isNonBankPurchase(input: CitDecree441CashPurchaseInput): boolean {
   if (input.hasVerifiedBankSettlement === true) return false;
   if (input.sourceKind === 'cash_voucher') return true;
-  if (
-    hasValidDeferredPaymentContract(
-      {
-        issueDate: input.transactionDate,
-        deferredContractRef: input.deferredContractRef,
-        deferredDueDate: input.deferredDueDate,
-      },
-      asOfDate,
-    )
-  ) {
-    return false;
-  }
   return paymentMethodKind(input.paymentMethod ?? null) !== 'bank';
+}
+
+function isDeferredPurchaseDocument(
+  input: CitDecree441CashPurchaseInput,
+  asOfDate?: string | null,
+): boolean {
+  if (input.sourceKind !== 'purchase_document') return false;
+  return hasValidDeferredPaymentContract(
+    {
+      issueDate: input.transactionDate,
+      paymentMethod: input.paymentMethod ?? null,
+      deferredContractRef: input.deferredContractRef,
+      deferredDueDate: input.deferredDueDate,
+    },
+    asOfDate,
+  );
 }
 
 export function findCitDecree441PurchaseCandidates(
@@ -286,24 +290,28 @@ export function findCitDecree441PurchaseCandidates(
   const flaggedReason = new Map<string, { reason: 'single' | 'same_day_total'; groupDayTotal: Money }>();
   const bySourceSellerDay = new Map<string, CitDecree441CashPurchaseInput[]>();
   const eligibleById = new Map<string, CitDecree441CashPurchaseInput>();
+  const deferredIds = new Set<string>();
 
   for (const item of purchases) {
     if (!isCitDecree441EffectiveDate(item.transactionDate)) continue;
-    if (!isNonBankPurchase(item, asOfDate)) continue;
+    if (!isNonBankPurchase(item)) continue;
     if (!isAgriculturalOrList01TndnPurchase(item)) continue;
     const amt = money(item.amount);
     if (!amt.greaterThan(0)) continue;
 
+    const isDeferred = isDeferredPurchaseDocument(item, asOfDate);
+    if (isDeferred) deferredIds.add(item.id);
     eligibleById.set(item.id, item);
 
-    if (amt.greaterThanOrEqualTo(threshold)) {
+    if (!isDeferred && amt.greaterThanOrEqualTo(threshold)) {
       flaggedReason.set(item.id, { reason: 'single', groupDayTotal: canonical(amt) });
     }
 
     const sellerKey = resolveSellerGroupKey(item);
     if (sellerKey.length === 0) continue;
     // Scope same-day grouping per sourceKind so a purchase document and its own cash payment voucher
-    // are never double-counted into one combined daily sum.
+    // are never double-counted into one combined daily sum. Deferred purchase_document siblings still
+    // contribute to the same-day total (matching non-cash-payment.ts) while being suppressed individually.
     const groupKey = `${item.sourceKind}\0${sellerKey}\0${item.transactionDate}`;
     const list = bySourceSellerDay.get(groupKey);
     if (list) list.push(item);
@@ -319,6 +327,7 @@ export function findCitDecree441PurchaseCandidates(
     if (!dayTotal.greaterThanOrEqualTo(threshold)) continue;
     const canonicalTotal = canonical(dayTotal);
     for (const item of group) {
+      if (deferredIds.has(item.id)) continue;
       const existing = flaggedReason.get(item.id);
       if (existing) {
         flaggedReason.set(item.id, { reason: existing.reason, groupDayTotal: canonicalTotal });

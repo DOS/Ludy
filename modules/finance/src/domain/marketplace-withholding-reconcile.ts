@@ -126,17 +126,25 @@ export function reconcileMarketplaceWithholding(
   if (hasWithholding && input.sellerKind === 'company') {
     doubleTaxWarning = true;
     recommendedReceivableAccount = '1388';
-    const lawLabelVi =
-      regimePeriod === 'decree_252' ? 'Nghị định 252/2026/NĐ-CP Điều 43-46' : 'Nghị định 117/2025/NĐ-CP';
-    const lawLabelEn =
-      regimePeriod === 'decree_252' ? 'Decree 252/2026/ND-CP Arts. 43-46' : 'Decree 117/2025/ND-CP';
+    const messageVi =
+      regimePeriod === 'pre_decree_117'
+        ? 'Người bán là doanh nghiệp (không phải HKD) bị sàn khấu trừ thuế GTGT/TNCN trước ngày Nghị định 117/2025/NĐ-CP có hiệu lực; tránh nộp trùng thuế khi kê khai GTGT/TNDN và theo dõi khoản khấu trừ trên TK 1388 chờ đối chiếu/hoàn (chờ kế toán #61 xác nhận).'
+        : regimePeriod === 'decree_252'
+          ? 'Người bán là doanh nghiệp (không phải HKD) bị sàn khấu trừ thuế GTGT/TNCN theo Nghị định 252/2026/NĐ-CP Điều 43-46; tránh nộp trùng thuế khi kê khai GTGT/TNDN và theo dõi khoản khấu trừ trên TK 1388 chờ đối chiếu/hoàn (chờ kế toán #61 xác nhận).'
+          : 'Người bán là doanh nghiệp (không phải HKD) bị sàn khấu trừ thuế GTGT/TNCN theo Nghị định 117/2025/NĐ-CP; tránh nộp trùng thuế khi kê khai GTGT/TNDN và theo dõi khoản khấu trừ trên TK 1388 chờ đối chiếu/hoàn (chờ kế toán #61 xác nhận).';
+    const messageEn =
+      regimePeriod === 'pre_decree_117'
+        ? 'Corporate (non-HKD) seller had VAT/PIT withheld by the platform prior to the 2025-07-01 effective date of Decree 117/2025/ND-CP; avoid double-paying VAT/CIT on returns and track the withheld balance in account 1388 pending reconciliation/refund (pending accountant #61 confirmation).'
+        : regimePeriod === 'decree_252'
+          ? 'Corporate (non-HKD) seller had VAT/PIT withheld by the platform under Decree 252/2026/ND-CP Arts. 43-46; avoid double-paying VAT/CIT on returns and track the withheld balance in account 1388 pending reconciliation/refund (pending accountant #61 confirmation).'
+          : 'Corporate (non-HKD) seller had VAT/PIT withheld by the platform under Decree 117/2025/ND-CP; avoid double-paying VAT/CIT on returns and track the withheld balance in account 1388 pending reconciliation/refund (pending accountant #61 confirmation).';
     warnings.push({
       code: 'double_tax_risk',
       severity: 'high',
       legalRefId,
       status: 'commentary',
-      messageVi: `Người bán là doanh nghiệp (không phải HKD) bị sàn khấu trừ thuế GTGT/TNCN theo ${lawLabelVi}; tránh nộp trùng thuế khi kê khai GTGT/TNDN và theo dõi khoản khấu trừ trên TK 1388 chờ đối chiếu/hoàn (chờ kế toán #61 xác nhận).`,
-      messageEn: `Corporate (non-HKD) seller had VAT/PIT withheld by the platform under ${lawLabelEn}; avoid double-paying VAT/CIT on returns and track the withheld balance in account 1388 pending reconciliation/refund (pending accountant #61 confirmation).`,
+      messageVi,
+      messageEn,
     });
   }
 

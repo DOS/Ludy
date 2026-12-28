@@ -200,6 +200,11 @@ describe('findPaymentChecks: same-day multi-invoice aggregation (#6646)', () => 
 
     expect(hasValidDeferredPaymentContract(invValid, '2025-09-30')).toBe(true);
     expect(hasValidDeferredPaymentContract(invValid, '2025-10-01')).toBe(false);
+    // Missing/blank asOfDate fails closed (never suppresses indefinitely)
+    expect(hasValidDeferredPaymentContract(invValid)).toBe(false);
+    expect(hasValidDeferredPaymentContract(invValid, '   ')).toBe(false);
+    // Cash-paid invoice (TM) is never rescued by a deferred contract
+    expect(hasValidDeferredPaymentContract({ ...invValid, paymentMethod: 'TM' }, '2025-07-10')).toBe(false);
     expect(hasValidDeferredPaymentContract(invNoRef, '2025-07-10')).toBe(false);
     expect(hasValidDeferredPaymentContract(invBackdatedDue, '2025-07-01')).toBe(false);
 
