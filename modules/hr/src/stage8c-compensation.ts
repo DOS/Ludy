@@ -396,10 +396,18 @@ export const recurringAllowanceCreate = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRecurringAllowanceActionResult> => {
     const callerUserId = userOf(ctx.actor);
+    const preEmp = await loadActiveEmployeeStatus(ctx.trx, ctx.orgId, input.employeeId);
+    if (!preEmp) throw new DomainError('HR_EMPLOYEE_NOT_FOUND', 404, 'Không tìm thấy nhân viên này');
+    await resolveScopedEntity(ctx, preEmp.legal_entity_id);
+    // Canonical lock order matching job-pay-changes.ts and addendum-esign.ts:
+    // open draft payroll runs -> employee erasure -> employee row FOR UPDATE.
+    await lockOpenDraftRunsForEntities(ctx.trx, ctx.orgId, [preEmp.legal_entity_id]);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, input.employeeId);
     const emp = await loadEmployee(ctx, input.employeeId);
+    if (emp.legal_entity_id !== preEmp.legal_entity_id) {
+      throw new DomainError('RETRY', 409, 'Xung đột đồng thời, hãy thử lại');
+    }
     requireActive(emp);
-    await resolveScopedEntity(ctx, emp.legal_entity_id);
 
     if (input.calcBasis === 'flat_monthly' && input.prorateCapDays !== undefined && input.prorateCapDays !== null) {
       throw new DomainError(
@@ -524,16 +532,24 @@ export const recurringAllowanceUpdate = defineCommand({
       .where('id', '=', input.allowanceId)
       .executeTakeFirst();
     if (!preRead) throw allowanceNotFound();
+    await resolveScopedEntity(ctx, preRead.legal_entity_id);
 
+    // Canonical lock order matching job-pay-changes.ts and addendum-esign.ts:
+    // open draft payroll runs -> employee erasure -> employee row FOR UPDATE -> allowance row FOR UPDATE.
+    await lockOpenDraftRunsForEntities(ctx.trx, ctx.orgId, [preRead.legal_entity_id]);
     await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
     const emp = await loadEmployee(ctx, preRead.employee_id);
+    if (emp.legal_entity_id !== preRead.legal_entity_id) {
+      throw new DomainError('RETRY', 409, 'Xung đột đồng thời, hãy thử lại');
+    }
     requireActive(emp);
-    await resolveScopedEntity(ctx, preRead.legal_entity_id);
 
     const existing = await ctx.trx
       .selectFrom('ludy_hr.recurring_allowance')
       .select([
         'id',
+        'legal_entity_id',
+        'employee_id',
         'code',
         'label',
         'amount',
@@ -551,6 +567,9 @@ export const recurringAllowanceUpdate = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw allowanceNotFound();
+    if (existing.employee_id !== preRead.employee_id || existing.legal_entity_id !== preRead.legal_entity_id) {
+      throw new DomainError('RETRY', 409, 'Xung đột đồng thời, hãy thử lại');
+    }
 
     const nextEffectiveFrom =
       input.effectiveFrom === undefined
@@ -699,6 +718,24 @@ export const recurringAllowanceDeactivate = defineCommand({
   ],
   handler: async (ctx, input): Promise<HrRecurringAllowanceActionResult> => {
     userOf(ctx.actor);
+    const preRead = await ctx.trx
+      .selectFrom('ludy_hr.recurring_allowance')
+      .select(['id', 'legal_entity_id', 'employee_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.allowanceId)
+      .executeTakeFirst();
+    if (!preRead) throw allowanceNotFound();
+    await resolveScopedEntity(ctx, preRead.legal_entity_id);
+
+    // Canonical lock order matching job-pay-changes.ts and addendum-esign.ts:
+    // open draft payroll runs -> employee erasure -> employee row FOR UPDATE -> allowance row FOR UPDATE.
+    await lockOpenDraftRunsForEntities(ctx.trx, ctx.orgId, [preRead.legal_entity_id]);
+    await lockEmployeeErasure(ctx.trx, ctx.orgId, preRead.employee_id);
+    const emp = await loadEmployee(ctx, preRead.employee_id);
+    if (emp.legal_entity_id !== preRead.legal_entity_id) {
+      throw new DomainError('RETRY', 409, 'Xung đột đồng thời, hãy thử lại');
+    }
+
     const existing = await ctx.trx
       .selectFrom('ludy_hr.recurring_allowance')
       .select(['id', 'legal_entity_id', 'employee_id', 'code', 'active'])
@@ -707,9 +744,9 @@ export const recurringAllowanceDeactivate = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!existing) throw allowanceNotFound();
-    await lockEmployeeErasure(ctx.trx, ctx.orgId, existing.employee_id);
-    await loadEmployee(ctx, existing.employee_id);
-    await resolveScopedEntity(ctx, existing.legal_entity_id);
+    if (existing.employee_id !== preRead.employee_id || existing.legal_entity_id !== preRead.legal_entity_id) {
+      throw new DomainError('RETRY', 409, 'Xung đột đồng thời, hãy thử lại');
+    }
 
     if (existing.active) {
       await ctx.trx
