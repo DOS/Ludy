@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import { zAgentPlaybookUpsertInput, zAgentPlaybookView, zAgentProfile, zAgentProfileInput } from './agent-profile.ts';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
 import { zAdvanceRefundPrepareInput, zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
@@ -730,6 +731,10 @@ export const inboxContractParts = {
       .output(z.object({ agentId: zId, positionId: zId })),
   },
   agents: {
+    // 6-Section AI Coworker Employee Profile (#13441): every member reads; budget amounts are owner/admin only.
+    profile: oc.input(zAgentProfileInput).output(zAgentProfile),
+    // Owners and admins: save per-org Company Playbook / SOP for a coworker (subordinate to R2/R3 guardrails).
+    upsertPlaybook: oc.input(zAgentPlaybookUpsertInput).output(zAgentPlaybookView),
     // Owner (R3): status (pausing or retiring stops its runs at once), max_risk, name and daily run cap.
     update: oc
       .input(

@@ -18,6 +18,7 @@ const MIGRATIONS = join(ROOT, 'supabase/migrations');
 const ORG_LEVEL = new Map<string, string>([
   ['finance.org_account', "the org's chart of accounts is org-wide"],
   ['kernel.agent', 'the org chart is org-wide'],
+  ['kernel.agent_playbook', 'org-wide per-coworker operating playbook / SOP (no legal_entity_id, #13441)'],
   ['kernel.file', 'a file has no entity (its readings do)'],
   ['kernel.member', 'a member of the org (an assignment limited to an entity is a role change, kept org-wide, #1725)'],
   ['kernel.member_invite', 'an invite to the org'],
