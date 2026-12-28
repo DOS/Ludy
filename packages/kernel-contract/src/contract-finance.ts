@@ -11,8 +11,40 @@ import {
   zPartnerInboxInput,
   zPartnerInboxResponse,
 } from './accounting-partner-connect.ts';
+import {
+  zEInvoiceLifecycleCheckExportInput,
+  zEInvoiceLifecycleCheckExportResult,
+  zEInvoicePullPreviewInput,
+  zEInvoicePullPreviewResult,
+} from './finance-einvoice-pull.ts';
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
+import {
+  zFinanceCfoFlashDraftInput,
+  zFinanceCfoFlashDraftOut,
+  zFinanceClosingDossierInput,
+  zFinanceClosingDossierPollInput,
+  zFinanceClosingDossierPreviewOut,
+  zFinanceClosingDossierRenderPdfOut,
+} from './finance-cfo-dossier.ts';
+import {
+  zCloseAutopilotBriefOut,
+  zFinanceCloseAutopilotPrepareInput,
+  zFinanceCloseAutopilotPrepareResult,
+  zFinanceCloseAutopilotPreviewInput,
+  zFinanceCloseAutopilotPreviewResult,
+} from './finance-close-autopilot.ts';
+import {
+  EXPENSE_CAT_RULE_PRIORITY_MAX,
+  EXPENSE_CAT_RULE_PRIORITY_MIN,
+  zExpenseCatRule,
+  zExpenseCatRuleApproveInput,
+  zExpenseCatRuleDeleteInput,
+  zExpenseCatRuleRejectInput,
+  zExpenseCatRuleSetEnabledInput,
+  zExpenseCatRulesListInput,
+  zExpenseCatRuleUpdatePriorityInput,
+} from './finance-expense-cat-rules.ts';
 import {
   zPeriodReviewQueryCreateInput,
   zPeriodReviewQueryReplyInput,
@@ -172,10 +204,19 @@ import {
 } from './marketplace-stock-writeback.ts';
 import { zLyActionDraftInput, zLyActionDraftOutput } from './ly-ops.ts';
 import {
+  zCostingOverheadNoteAsk,
+  zCostingOverheadNoteOut,
+  zCostingOverheadPreviewInput,
+  zCostingOverheadPreviewOut,
+  zCostingOverheadProposeOut,
   zCostingProfitabilityInput,
   zCostingProfitabilityReport,
   zCostingProjectPnlInput,
   zCostingProjectPnlReport,
+  zCostingTargetListInput,
+  zCostingTargetListOutput,
+  zCostingTargetSetInput,
+  zCostingTargetSetOutput,
 } from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
@@ -246,6 +287,16 @@ import {
   zExportTemplateSuggestResult,
   zExportTemplateUpdate,
 } from './finance-export-templates.ts';
+import {
+  zMisaCatalogClearInput,
+  zMisaCatalogClearResult,
+  zMisaCatalogGetInput,
+  zMisaCatalogListInput,
+  zMisaCatalogSlotSummary,
+  zMisaCatalogSlotView,
+  zMisaCatalogUploadAndSyncInput,
+  zMisaCatalogUploadAndSyncResult,
+} from './misa-master-catalog.ts';
 import { zIntegrationProbeInput, zIntegrationProbeResult } from './finance-integration-probe.ts';
 import {
   zMarketplaceBalance,
@@ -1746,6 +1797,39 @@ export const financeContractParts = {
     get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
     explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
   },
+  // Wave 33-2 (Refs #13539, #13401): CFO Flash Report 5-line snapshot & Closing Dossier PDF export.
+  financeCfoFlash: {
+    draft: oc.input(zFinanceCfoFlashDraftInput).output(zFinanceCfoFlashDraftOut),
+  },
+  financeClosingDossier: {
+    preview: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierPreviewOut),
+    renderPdf: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierRenderPdfOut),
+    poll: oc.input(zFinanceClosingDossierPollInput).output(zFinanceClosingDossierRenderPdfOut),
+  },
+  // Wave 31-1 / 31-4 (Refs #13374, #13377): Ly Auto-Close Autopilot preview, idempotent R1 draft pack, and metered zero-PII brief.
+  financeCloseAutopilot: {
+    preview: oc.input(zFinanceCloseAutopilotPreviewInput).output(zFinanceCloseAutopilotPreviewResult),
+    prepare: oc.input(zFinanceCloseAutopilotPrepareInput).output(zFinanceCloseAutopilotPrepareResult),
+    brief: oc
+      .input(zFinanceCloseAutopilotPreviewInput.extend({ lang: z.enum(['vi', 'en']).optional() }))
+      .output(zCloseAutopilotBriefOut),
+  },
+  // Wave 31-2 / 31-4 (Refs #13375, #13377): Ly self-learning expense categorization & costObject rules management.
+  financeExpenseCatRules: {
+    list: oc.input(zExpenseCatRulesListInput).output(z.array(zExpenseCatRule)),
+    approve: oc.input(zExpenseCatRuleApproveInput).output(z.object({ id: zId, status: z.literal('active') })),
+    reject: oc.input(zExpenseCatRuleRejectInput).output(z.object({ id: zId, status: z.literal('rejected') })),
+    setEnabled: oc
+      .input(zExpenseCatRuleSetEnabledInput)
+      .output(z.object({ id: zId, status: z.enum(['active', 'disabled']) })),
+    updatePriority: oc.input(zExpenseCatRuleUpdatePriorityInput).output(
+      z.object({
+        id: zId,
+        priority: z.number().int().min(EXPENSE_CAT_RULE_PRIORITY_MIN).max(EXPENSE_CAT_RULE_PRIORITY_MAX),
+      }),
+    ),
+    delete: oc.input(zExpenseCatRuleDeleteInput).output(z.object({ id: zId })),
+  },
   // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
   financeMonthEnd: {
@@ -1781,9 +1865,18 @@ export const financeContractParts = {
   },
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
   // Wave 29-2 (Refs #13187): GL-reconciled Project/Contract/Department P&L engine.
+  // Wave 30-3 (Refs #13358): Overhead allocation preview, draft PKT proposal, and metered zero-PII AI note.
+  // Wave 30-2 (Refs #13357): optional per-project target budget and minimum gross-margin% thresholds.
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
     projectPnl: oc.input(zCostingProjectPnlInput).output(zCostingProjectPnlReport),
+    overheadPreview: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadPreviewOut),
+    overheadPropose: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadProposeOut),
+    overheadNote: oc.input(zCostingOverheadNoteAsk).output(zCostingOverheadNoteOut),
+    targets: {
+      list: oc.input(zCostingTargetListInput).output(zCostingTargetListOutput),
+      set: oc.input(zCostingTargetSetInput).output(zCostingTargetSetOutput),
+    },
   },
   // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
   financeWorkingCapital: {
@@ -2144,6 +2237,14 @@ export const financeContractParts = {
     delete: oc.input(zExportTemplateDelete).output(z.object({ removed: z.boolean() })),
     suggest: oc.input(zExportTemplateSuggestInput).output(zExportTemplateSuggestResult),
   },
+  // MISA 5-catalog master sync (Wave 33-1, Refs #13538; backend #13401): lightweight summaries, bounded preview,
+  // verified purpose='import' .xlsx upload -> ludy-extract sandbox -> Runtime.execute, and per-slot clear.
+  financeMisaCatalog: {
+    list: oc.input(zMisaCatalogListInput.optional()).output(z.array(zMisaCatalogSlotSummary)),
+    get: oc.input(zMisaCatalogGetInput).output(zMisaCatalogSlotView.nullable()),
+    uploadAndSync: oc.input(zMisaCatalogUploadAndSyncInput).output(zMisaCatalogUploadAndSyncResult),
+    clear: oc.input(zMisaCatalogClearInput).output(zMisaCatalogClearResult),
+  },
   // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
   integrationProbes: {
     test: oc.input(zIntegrationProbeInput).output(zIntegrationProbeResult),
@@ -2185,5 +2286,12 @@ export const financeContractParts = {
     partnerAuditList: oc.input(zPartnerAuditListInput.optional()).output(z.array(zPartnerAuditListItem)),
     partnerInbox: oc.input(zPartnerInboxInput.optional()).output(zPartnerInboxResponse),
     partnerDocumentRequestFulfill: oc.input(zPartnerDocumentRequestFulfillInput).output(zPartnerDocumentRequestFulfillResult),
+  },
+  // Wave 33-3 (Refs #13540): read-only VN e-invoice pull preview & export lifecycle guard check.
+  financeEinvoicePull: {
+    preview: oc.input(zEInvoicePullPreviewInput).output(zEInvoicePullPreviewResult),
+  },
+  financeEinvoiceLifecycle: {
+    checkExport: oc.input(zEInvoiceLifecycleCheckExportInput).output(zEInvoiceLifecycleCheckExportResult),
   },
 };

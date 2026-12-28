@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared types, Zod credential schemas, and CredentialBroker AAD binding for Ludy Mail connectors (#13414).
+import { z } from 'zod';
+import type { CredentialBinding } from '@ludy/kernel-runtime';
+
+export const WEBMAIL_PROVIDERS = ['gmail', 'outlook', 'imap_smtp', 'hosted_jmap', 'sandbox'] as const;
+export type WebmailProvider = (typeof WEBMAIL_PROVIDERS)[number];
+
+export const WEBMAIL_FOLDER_KINDS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'custom'] as const;
+export type WebmailFolderKind = (typeof WEBMAIL_FOLDER_KINDS)[number];
+
+export const zWebmailOAuthSecret = z.strictObject({
+  kind: z.literal('oauth'),
+  accessToken: z.string().min(1).max(16_384),
+  refreshToken: z.string().min(1).max(16_384).nullable(),
+  scopes: z.array(z.string().max(256)).max(32),
+  expiresAt: z.iso.datetime().nullable(),
+});
+export type WebmailOAuthSecret = z.infer<typeof zWebmailOAuthSecret>;
+
+export const zWebmailImapSmtpSecret = z.strictObject({
+  kind: z.literal('imap_smtp'),
+  username: z.string().min(1).max(254),
+  password: z.string().min(1).max(1024),
+  smtpUsername: z.string().min(1).max(254).optional(),
+  smtpPassword: z.string().min(1).max(1024).optional(),
+});
+export type WebmailImapSmtpSecret = z.infer<typeof zWebmailImapSmtpSecret>;
+
+export const zWebmailSandboxSecret = z.strictObject({
+  kind: z.literal('sandbox'),
+  tag: z.string().min(1).max(128),
+});
+export type WebmailSandboxSecret = z.infer<typeof zWebmailSandboxSecret>;
+
+export const zWebmailSecret = z.discriminatedUnion('kind', [
+  zWebmailOAuthSecret,
+  zWebmailImapSmtpSecret,
+  zWebmailSandboxSecret,
+]);
+export type WebmailSecret = z.infer<typeof zWebmailSecret>;
+
+export interface WebmailOAuthAuthorizeArgs {
+  state: string;
+  redirectUri: string;
+  codeChallenge: string;
+}
+
+export interface WebmailOAuthExchangeResult {
+  emailAddress: string;
+  displayName: string;
+  scopes: string[];
+  expiresAt: string | null;
+  secret: WebmailOAuthSecret;
+}
+
+export type WebmailRevokeResult =
+  | { revoked: true }
+  | { revoked: false; permanent: true; reason: string }
+  | { revoked: false; permanent: false; reason: string };
+
+export interface WebmailFolderSummary {
+  providerFolderId: string;
+  name: string;
+  kind: WebmailFolderKind;
+  sortOrder: number;
+}
+
+export interface WebmailImapSmtpConfig {
+  imapHost: string;
+  imapPort: 993;
+  smtpHost: string;
+  smtpPort: 465 | 587;
+}
+
+export interface WebmailRawSendInput {
+  fromAddress: string;
+  recipients: readonly string[];
+  rawRfc822: string;
+  providerThreadId?: string | null;
+}
+
+export interface WebmailRawSendResult {
+  providerMessageId: string;
+  providerThreadId: string | null;
+}
+
+export interface WebmailSyncedRawMessage {
+  providerMessageId: string;
+  providerThreadId: string;
+  providerFolderIds: string[];
+  providerUid?: number | null;
+  rawRfc822: Uint8Array;
+  isRead: boolean;
+  isFlagged: boolean;
+  labels?: string[];
+  internalDate?: string | null;
+  direction?: 'inbound' | 'outbound';
+}
+
+export interface WebmailFlagUpdate {
+  providerMessageId?: string;
+  providerUid?: number;
+  providerFolderId?: string;
+  isRead?: boolean;
+  isFlagged?: boolean;
+  labels?: string[];
+  providerFolderIds?: string[];
+}
+
+export interface WebmailFolderSyncState {
+  providerFolderId: string;
+  uidvalidity: number | null;
+  uidnext: number | null;
+  highestmodseq: string | null;
+  uidvalidityReset?: boolean;
+}
+
+export interface WebmailSyncBatchResult {
+  folders?: WebmailFolderSummary[];
+  upserts: WebmailSyncedRawMessage[];
+  deletedProviderMessageIds: string[];
+  deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;
+  flagUpdates: WebmailFlagUpdate[];
+  folderSyncState?: WebmailFolderSyncState[];
+  nextCursor: string | null;
+}
+
+export type WebmailSentLookupResult =
+  | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
+  | { kind: 'not_found' }
+  | { kind: 'unsupported' };
+
+/**
+ * CredentialBroker AAD binding for a Ludy Mail mailbox credential envelope.
+ * Binds ciphertext to the exact `(orgId, provider, mailboxId)` triple so an envelope
+ * can never be replayed across orgs, providers, or mailboxes.
+ */
+export function mailCredentialBinding(
+  orgId: string,
+  mailboxId: string,
+  provider: WebmailProvider,
+): CredentialBinding {
+  return {
+    orgId,
+    provider: `mail_${provider}`,
+    externalAccountId: mailboxId,
+  };
+}

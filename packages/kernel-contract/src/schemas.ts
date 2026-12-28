@@ -846,7 +846,12 @@ export const zInboxItem = z.object({
   confidenceTier: zConfidenceTier.optional(),
   confidenceScore: zConfidenceScore.optional(),
   confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+  // Ludy Flows provenance (#13408, #13542): set when a cross-app automation flow enqueued this proposal.
+  sourceFlowId: zId.nullable().optional(),
+  sourceFlowRunId: zId.nullable().optional(),
+  sourceFlowName: z.string().nullable().optional(),
 });
+export type InboxItem = z.infer<typeof zInboxItem>;
 
 // Cash and bank vouchers (issue #327; cash-voucher.ts has the rest).
 // cash_receipt: phiếu thu (money into the cash box, 111); cash_payment: phiếu chi (out of it); bank_credit: giấy báo
@@ -1382,6 +1387,57 @@ export const zInboxExpenseClaimPreview = z.object({
 });
 export type InboxExpenseClaimPreview = z.infer<typeof zInboxExpenseClaimPreview>;
 
+// Safe preview for Vy -> Ly draft-only action proposals (kind finance.vy_ly_action_draft, #13376).
+// Exposed strictly to owner/admin reviewers; approval records review/acknowledgment only (zero send, transfer, or posting).
+export const zInboxVyLyDraftArItem = z.object({
+  partyId: zId,
+  partyName: z.string().min(1).max(300).nullable(),
+  stage: z.enum(['pre_due_3d', 'due', 'overdue']),
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  invoiceCount: z.number().int().positive(),
+  total: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  note: z.string().max(240).nullable(),
+});
+
+export const zInboxVyLyDraftApItem = z.object({
+  supplierPaymentId: zId,
+  purchaseDocumentId: zId,
+  partyId: zId,
+  partyName: z.string().min(1).max(300).nullable(),
+  invoiceNumber: z.string().max(120),
+  dueDate: zLocalDate.nullable(),
+  amount: zMoney,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+
+export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
+  z.object({
+    draftType: z.literal('ar_reminder_drafts'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    stage: z.enum(['pre_due_3d', 'due', 'overdue']),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zMoney,
+    itemCount: z.number().int().positive(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftArItem).min(1).max(20),
+  }),
+  z.object({
+    draftType: z.literal('ap_payout_batch_draft'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zMoney,
+    itemCount: z.number().int().positive(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftApItem).min(1).max(50),
+  }),
+]);
+export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;
+
 export const zInboxDetail = zInboxItem.extend({
   revision: z.number().int(),
   // Parsed by kind: a purchase (kind finance.purchase), a reversal (kind finance.journal_reversal) or a cash or bank
@@ -1399,6 +1455,8 @@ export const zInboxDetail = zInboxItem.extend({
   advanceRefund: zInboxAdvanceRefundPreview.nullable().optional(),
   // Standalone expense claim / advance settlement (kind finance.expense_claim, #10103, Wave 5C-B2); null for any other kind.
   expenseClaim: zInboxExpenseClaimPreview.nullable().optional(),
+  // Vy -> Ly draft-only action proposal preview (kind finance.vy_ly_action_draft, #13376); owner/admin only, null otherwise.
+  vyLyDraft: zInboxVyLyDraftPreview.nullable().optional(),
   // The ask of an AI coworker in an Engage line (a reply, a quote, a booking change, a post, an ad change), for its card; null for every other proposal.
   engage: zEngageProposalView.nullable(),
   error: z.string().nullable(),
@@ -1456,6 +1514,7 @@ export const zInboxDetail = zInboxItem.extend({
   // are never changed by it). signature: the result of checking the original's seal, null when it carries none.
   originals: z.array(zInboxOriginal),
 });
+export type InboxDetail = z.infer<typeof zInboxDetail>;
 
 // Rows below the header whose date cell held no digit yet carried an amount (#2188): kept bounded on the summary
 // so the Inbox card and file list stay small while `skippedRowCount` gives the full count.
@@ -2385,6 +2444,7 @@ export const zAgentStatus = z.enum(['active', 'paused', 'retired']);
 export const zPositionStatus = z.enum(['active', 'paused', 'archived']);
 export const zAgentScope = z.enum(['org', 'module', 'agent']);
 export const zTaskStatus = z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done', 'cancelled']);
+export type TaskStatus = z.infer<typeof zTaskStatus>;
 // A non-negative amount with up to 6 decimals (ai_run cost), as a decimal string.
 export const zAiAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'decimal string');
 export const zJobDescription = z.record(z.string(), z.unknown());

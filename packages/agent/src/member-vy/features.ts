@@ -8,10 +8,10 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'notes.todo_suggest': { module: 'notes', expiryMinutes: 30 },
   'notes.todo_plan': { module: 'notes', expiryMinutes: 30 },
   'notes.organize': { module: 'notes', expiryMinutes: 30 },
-  // The recorder's Vy transcribing one meeting in the background (#2578, M4b): the longest run, the kernel's 4 hour cap.
-  'meetings.transcribe': { module: 'meetings', expiryMinutes: 240 },
-  // The recorder's Vy summarizing one meeting in the foreground (#2580, M6): one model call over the transcript, the member waiting for it.
-  'meetings.summary': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy transcribing one meeting in the background (#2578, M4b; #13450 post-call auto-start): the longest run, the kernel's 4 hour cap.
+  'meetings.transcribe': { module: 'meetings', expiryMinutes: 240, systemStartable: true, allowUserStart: true, countsOnly: false },
+  // The recorder's Vy summarizing one meeting in the foreground (#2580, M6; #13450 post-call auto-chain): one model call over the transcript, strictly private until copied.
+  'meetings.summary': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: true, countsOnly: false },
   // The recorder's Vy taking live notes of one meeting being recorded (#3110, L4a-2): one run per window of one or two pieces (15 to 30 seconds), so a window that
   // fails or is abandoned never holds the next one; its own key, so it never cuts off a transcription or a summary (#3029).
   'meetings.live_notes': { module: 'meetings', expiryMinutes: 30 },
@@ -28,7 +28,7 @@ export const MEMBER_VY_FEATURE_TABLE = {
   // facts, the member waiting for it. Its own key, so it never cuts off a transcription, a summary, a translation, a question or live notes (#3029); the run's result row holds counts only.
   'meetings.brief': { module: 'meetings', expiryMinutes: 30 },
   // The member's Vy preparing checked daily prep lines for up to five meetings on the morning briefing (#5073): system-started only when opted in, counts-only result row, never supersedes an active run.
-  'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true },
+  'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
   // The recorder's Vy writing the table of contents of one meeting in the foreground (#3844): one model call over the transcript, the member waiting for it. Its own key, so it never cuts off a transcription, a summary, a translation, a question or live notes (#3029).
   'meetings.chapters': { module: 'meetings', expiryMinutes: 30 },
   // The recorder's Vy suggesting up to three titles for one meeting from its transcript in the foreground (#3947): one model call, the member waiting for it, the candidates shown and never stored. Its own key, so it
@@ -89,4 +89,8 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
   'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
+  // Vy Routines Slice 1 (#13418, Refs #13366): system-started scheduled and manual routine runs executing under the routine owner's live RLS via enter_member_vy_context; counts-only result row, full summary on vy_routine_run.
+  'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
+  // Background Vy triage of private Ludy Mail threads (#13559, Step 0 #13567, Refs #13355, ADR-0071): system-started in the mailbox owner's member_vy context, counts-only result row, never supersedes an active run.
+  'mail.triage_and_extract': { module: 'mail', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
 } as const;

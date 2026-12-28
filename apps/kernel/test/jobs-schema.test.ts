@@ -40,6 +40,7 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
                 name === QUEUES.adsAutopilot ||
                 name === QUEUES.adsConversionDeliver ||
                 name === QUEUES.emailDomainCheck ||
+                name === QUEUES.mailDomainCheck ||
                 name === QUEUES.emailCampaignReplyAi ||
                 name === QUEUES.emailHookDeliver ||
                 name === QUEUES.mcpWake ||
@@ -92,14 +93,17 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
   });
 
   // ludy_kernel.health() takes a queue's module from its name up to the first '-' (#1877).
+  // Exception: 'vy-routine-sweep' (#13397/#13418) belongs to kernel and is always monitored by health()
+  // because 'vy' is not in health()'s optional-module skip list.
   it('names every queue after the module that works it', () => {
+    const queueModule = (queue: string): string => (queue === QUEUES.vyRoutineSweep ? 'kernel' : (queue.split('-')[0] ?? ''));
     for (const queue of [...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES]) {
-      expect(AVAILABLE_MODULES as readonly string[], queue).toContain(queue.split('-')[0]);
+      expect(AVAILABLE_MODULES as readonly string[], queue).toContain(queueModule(queue));
     }
     // health() lists the optional modules, whose queues alone can drop out of its job age: every module but kernel that works a queue.
-    const sql = readFileSync(join(MIGRATIONS, '20270604190000_ludy_messenger_apps_webhooks.sql'), 'utf8');
+    const sql = readFileSync(join(MIGRATIONS, '20270612200000_ludy_mail_slice2b_hardening_and_sync.sql'), 'utf8');
     const listed = /<> ALL \(ARRAY\[([^\]]*)\]\)/.exec(sql)?.[1]?.split(',').map((m) => m.trim().replaceAll("'", ''));
-    const working = new Set([...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].map((queue) => queue.split('-')[0]));
+    const working = new Set([...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES].map(queueModule));
     expect(listed?.sort()).toEqual(AVAILABLE_MODULES.filter((m) => m !== 'kernel' && working.has(m)).sort());
   });
 

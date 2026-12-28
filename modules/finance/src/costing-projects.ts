@@ -11,19 +11,28 @@ import type { MemberRole } from '@ludy/db';
 import {
   isInternationalRegime,
   zCostingProjectPnlInput,
+  zCostingTargetListInput,
+  zCostingTargetListOutput,
+  zCostingTargetSetInput,
+  zCostingTargetSetOutput,
   type AccountingRegime,
   type CostObjectKind,
   type CostingProjectPnlInput,
   type CostingProjectPnlReportOut,
+  type CostingTargetListInput,
+  type CostingTargetListOutput,
+  type CostingTargetSetInput,
+  type CostingTargetSetOutput,
 } from '@ludy/kernel-contract';
-import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { orgBookCurrency } from './book-currency.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import {
   buildProjectPnlReport,
   projectPnlPrefixesFor,
   resolveProjectPnlRange,
+  type CostObjectTargetThreshold,
   type ProjectPnlPeriodTotals,
   type RawProjectPnlRow,
 } from './domain/costing-projects.ts';
@@ -36,6 +45,50 @@ import { resolveLegalEntity } from './legal-entity.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const TARGET_LIST_LIMIT_DEFAULT = 100;
+const TARGET_LIST_LIMIT_MAX = 200;
+
+const usersOnlyTargets = () =>
+  new DomainError('FORBIDDEN', 403, 'Only user actors may update project/contract costing targets');
+
+function normalizePct2(raw: string): string {
+  const rounded = money(raw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return rounded.isZero() ? '0.00' : rounded.toFixed(2);
+}
+
+async function lockCostObjectTarget(
+  ctx: CommandContext,
+  entity: string,
+  kind: CostObjectKind,
+  code: string,
+): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.cost_object_target:${ctx.orgId}:${entity}:${kind}:${code}`}, 0))`.execute(
+    ctx.trx,
+  );
+}
+
+async function readTargetsForCodes(
+  ctx: QueryContext,
+  entity: string,
+  codes: readonly string[],
+): Promise<CostObjectTargetThreshold[]> {
+  if (codes.length === 0) return [];
+  // Single array parameter avoids PostgreSQL's 65,535 bind-parameter ceiling on large ledgers.
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.cost_object_target')
+    .select(['cost_object_kind', 'cost_object_code', 'target_budget', 'min_gross_margin_pct'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where(sql<boolean>`cost_object_code = ANY(${[...codes]}::text[])`)
+    .execute();
+  return rows.map((r) => ({
+    costObjectKind: r.cost_object_kind,
+    costObjectCode: r.cost_object_code,
+    targetBudget: r.target_budget,
+    minGrossMarginPct: r.min_gross_margin_pct,
+  }));
+}
 
 function orPrefixes(column: RawBuilder<unknown>, prefixes: readonly string[]): RawBuilder<boolean> {
   if (prefixes.length === 0) return sql<boolean>`false`;
@@ -303,10 +356,16 @@ export async function financeCostingProjectPnl(
   ]);
 
   const projectIds = new Set<string>();
+  const codes = new Set<string>();
   for (const r of rows) {
     if (r.costObjectKind === 'project' && r.costObjectId !== null) projectIds.add(r.costObjectId);
+    if (input.code === undefined && r.costObjectCode !== null) codes.add(r.costObjectCode);
   }
-  const projectLookup = await loadOptionalProjectNames(ctx, projectIds);
+  const targetCodes = input.code !== undefined ? [input.code] : [...codes];
+  const [projectLookup, targets] = await Promise.all([
+    loadOptionalProjectNames(ctx, projectIds),
+    readTargetsForCodes(ctx, entity, targetCodes),
+  ]);
 
   return buildProjectPnlReport({
     periodKind: range.periodKind,
@@ -315,12 +374,14 @@ export async function financeCostingProjectPnl(
     to: range.to,
     legalEntityId: entity,
     regime: books.regime,
+    currency: bookCurrency,
     projectsLookupAvailable: projectLookup.available,
     projectNamesById: projectLookup.names,
     limit: input.limit,
     filterKind: input.kind,
     filterCode: input.code,
     rows,
+    targets,
     periodTotals,
   });
 }
@@ -331,3 +392,170 @@ export const financeCostingProjectPnlQuery = defineQuery({
   access: ALL,
   handler: (ctx, input): Promise<CostingProjectPnlReportOut> => financeCostingProjectPnl(ctx, input),
 });
+
+export const financeCostingTargetListQuery = defineQuery({
+  name: 'finance.costing.target.list',
+  input: zCostingTargetListInput,
+  access: ALL,
+  handler: async (ctx, input: CostingTargetListInput): Promise<CostingTargetListOutput> => {
+    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const limit = Math.max(1, Math.min(TARGET_LIST_LIMIT_MAX, input.limit ?? TARGET_LIST_LIMIT_DEFAULT));
+    let query = ctx.trx
+      .selectFrom('ludy_finance.cost_object_target')
+      .select([
+        'id',
+        'legal_entity_id',
+        'cost_object_kind',
+        'cost_object_code',
+        'target_budget',
+        'min_gross_margin_pct',
+        'updated_at',
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .orderBy('cost_object_kind')
+      .orderBy('cost_object_code')
+      .limit(limit + 1);
+    if (input.kind !== undefined) query = query.where('cost_object_kind', '=', input.kind);
+    if (input.code !== undefined) query = query.where('cost_object_code', '=', input.code);
+    const rows = await query.execute();
+    const truncated = rows.length > limit;
+    const pageRows = truncated ? rows.slice(0, limit) : rows;
+    return zCostingTargetListOutput.parse({
+      legalEntityId: entity,
+      items: pageRows.map((r) => ({
+        id: r.id,
+        legalEntityId: r.legal_entity_id,
+        kind: r.cost_object_kind,
+        code: r.cost_object_code,
+        targetBudget: r.target_budget !== null ? canonical(money(r.target_budget)) : null,
+        minGrossMarginPct: r.min_gross_margin_pct !== null ? normalizePct2(r.min_gross_margin_pct) : null,
+        updatedAt: new Date(r.updated_at).toISOString(),
+      })),
+      truncated,
+    });
+  },
+});
+
+export const financeCostingTargetSetCommand = defineCommand({
+  name: 'finance.costing.target.set',
+  input: zCostingTargetSetInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input: CostingTargetSetInput): Promise<CostingTargetSetOutput> => {
+    if (ctx.actor.type !== 'user') throw usersOnlyTargets();
+    const [entity, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
+    const validatedBudget =
+      input.targetBudget !== null ? assertBookAmount(input.targetBudget, bookCurrency) : null;
+    const budgetDec = validatedBudget !== null ? money(validatedBudget) : null;
+    const targetBudgetDb =
+      budgetDec !== null
+        ? budgetDec.isZero()
+          ? '0.00'
+          : budgetDec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
+        : null;
+    const minMarginDb = input.minGrossMarginPct !== null ? normalizePct2(input.minGrossMarginPct) : null;
+    const targetBudgetOut = budgetDec !== null ? canonical(budgetDec) : null;
+
+    await lockCostObjectTarget(ctx, entity, input.kind, input.code);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.cost_object_target')
+      .select(['id', 'target_budget', 'min_gross_margin_pct'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entity)
+      .where('cost_object_kind', '=', input.kind)
+      .where('cost_object_code', '=', input.code)
+      .executeTakeFirst();
+
+    if (targetBudgetDb === null && minMarginDb === null) {
+      if (existing) {
+        await ctx.trx
+          .deleteFrom('ludy_finance.cost_object_target')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .execute();
+      }
+      // Omit raw user-entered cost_object_code from immutable audit_event.detail (ADR-0017).
+      ctx.audit({
+        target_id: existing?.id ?? null,
+        legal_entity_id: entity,
+        cost_object_kind: input.kind,
+        target_budget: null,
+        previous_target_budget: existing?.target_budget ?? null,
+        min_gross_margin_pct: null,
+        previous_min_gross_margin_pct: existing?.min_gross_margin_pct ?? null,
+        deleted: true,
+      });
+      return zCostingTargetSetOutput.parse({
+        id: null,
+        legalEntityId: entity,
+        kind: input.kind,
+        code: input.code,
+        targetBudget: null,
+        minGrossMarginPct: null,
+        deleted: true,
+      });
+    }
+
+    let savedId: string;
+    if (existing) {
+      const updated = await ctx.trx
+        .updateTable('ludy_finance.cost_object_target')
+        .set({
+          target_budget: targetBudgetDb,
+          min_gross_margin_pct: minMarginDb,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      savedId = updated.id;
+    } else {
+      const inserted = await ctx.trx
+        .insertInto('ludy_finance.cost_object_target')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: entity,
+          cost_object_kind: input.kind,
+          cost_object_code: input.code,
+          target_budget: targetBudgetDb,
+          min_gross_margin_pct: minMarginDb,
+          created_by: ctx.actor.userId,
+        })
+        .returning(['id'])
+        .executeTakeFirstOrThrow();
+      savedId = inserted.id;
+    }
+
+    // Omit raw user-entered cost_object_code from immutable audit_event.detail (ADR-0017).
+    ctx.audit({
+      target_id: savedId,
+      legal_entity_id: entity,
+      cost_object_kind: input.kind,
+      target_budget: targetBudgetDb,
+      previous_target_budget: existing?.target_budget ?? null,
+      min_gross_margin_pct: minMarginDb,
+      previous_min_gross_margin_pct: existing?.min_gross_margin_pct ?? null,
+      deleted: false,
+    });
+
+    return zCostingTargetSetOutput.parse({
+      id: savedId,
+      legalEntityId: entity,
+      kind: input.kind,
+      code: input.code,
+      targetBudget: targetBudgetOut,
+      minGrossMarginPct: minMarginDb,
+      deleted: false,
+    });
+  },
+});
+
+export const costingTargetCommands = [financeCostingTargetSetCommand];
+export const costingTargetQueries = [financeCostingTargetListQuery];

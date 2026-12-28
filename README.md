@@ -7,7 +7,7 @@
 
 <p align="center">
   <b>The open-source, all-in-one Business OS with a built-in AI team for solo founders and SMEs.</b><br>
-  Seven integrated apps on one kernel. AI coworkers prepare the work. You approve.
+  Nine integrated apps across 13 modules on one kernel. AI coworkers prepare the work. You approve.
 </p>
 
 <p align="center">
@@ -15,13 +15,13 @@
   <a href="https://github.com/DOS/Ludy/releases"><img src="https://img.shields.io/github/v/release/DOS/Ludy?include_prereleases&label=Release" alt="Latest Release"></a>
   <a href="https://github.com/DOS/Ludy/actions/workflows/ci.yml"><img src="https://github.com/DOS/Ludy/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#30-second-quick-start"><img src="https://img.shields.io/badge/Self--Host-docker%20compose-2496ED?logo=docker&logoColor=white" alt="Self-Host with Docker Compose"></a>
-  <a href="#connect-claude-and-chatgpt-via-mcp"><img src="https://img.shields.io/badge/MCP-130%20tools-7C3AED" alt="MCP Ready: 130 tools"></a>
+  <a href="#connect-claude-and-chatgpt-via-mcp"><img src="https://img.shields.io/badge/MCP-179%20tools-7C3AED" alt="MCP Ready: 179 tools"></a>
   <a href="https://ludy.so"><img src="https://img.shields.io/badge/Website-ludy.so-10B981" alt="Website: ludy.so"></a>
 </p>
 
 <p align="center">
   <a href="#30-second-quick-start">Quick Start</a> ·
-  <a href="#the-7-app-suite">7-App Suite</a> ·
+  <a href="#the-9-app-suite">9-App Suite</a> ·
   <a href="#how-it-works">How It Works</a> ·
   <a href="#connect-claude-and-chatgpt-via-mcp">MCP</a> ·
   <a href="#in-numbers">In Numbers</a> ·
@@ -37,24 +37,26 @@
   </picture>
 </p>
 
-## The 7-App Suite
+## The 9-App Suite
 
-Ludy replaces fragmented SaaS tools with seven integrated apps sharing one database, one command runtime, and one AI coworker team: **Vy** (general manager, coworker and assistant) coordinates **Ly** (Finance & HR), **Dy** (CRM), and **Uy** (Marketing). Every model call runs through the AI budget meter, core workflows run with AI turned off, and a person always approves money, messages, and spend.
+Ludy replaces fragmented SaaS tools with nine integrated apps across 13 switchable modules sharing one kernel, one database, one command runtime, and one AI coworker team: **Vy** (general manager, coworker and assistant) coordinates **Ly** (Finance & HR), **Dy** (CRM), and **Uy** (Marketing). Every model call runs through the AI budget meter, core workflows run with AI turned off, and a person always approves money, messages, and spend.
 
 | App | Modules | What it does | AI Coworker |
 |---|---|---|---|
-| **Teamwork** | `projects`, `notes`, `meetings` | Project and task boards, linked notes, meeting recordings, transcripts, and AI minutes | **Vy** |
+| **Teamwork** | `projects`, `notes`, `meetings`, `mail` | Project and task boards, linked notes, meeting recordings, transcripts, AI minutes, and shared/private webmail | **Vy** |
 | **Finance** | `finance` | TT133 double-entry ledger, Vietnamese e-invoice XML/PDF/photo parsing, bank matching, VAT and B01/B02 tax reports, Excel and MISA exports | **Ly** |
 | **CRM** | `crm` | Unified customer inbox, contacts and companies, deal pipeline, quotes, sales orders, and public booking pages | **Dy** |
 | **Marketing** | `social`, `ads`, `email` | Social publishing and client review links, ad spend and attribution tracking, email campaigns and dynamic segments | **Uy** |
 | **HR** | `hr` | Employee records, contracts, leave and timekeeping, payroll runs, declarations, and self-service hub | **Ly** |
 | **eSign** | `sign` | PDF and `.docx` signing envelopes, reusable templates, Zalo/email/QR signing links, and offline verification | **Vy** |
-| **AI** | `packages/agent`, `/mcp` | Built-in AI Inbox, coworker team (Vy, Ly, Dy, Uy), AI budget metering, AI-off fallback, and 130 scoped MCP tools for Claude & ChatGPT | **Vy, Ly, Dy, Uy** |
+| **Messenger** | `messenger` | Team channels, direct messages, record-linked threads, inline approval cards, and in-channel `@Vy` dispatch | **Vy** |
+| **Analytics** | `analytics` | Cross-app KPIs across Finance, CRM, Marketing, external data sources, and CSV metric series | **Vy** |
+| **AI** | `packages/agent`, `/mcp` | Built-in AI Inbox, coworker team (Vy, Ly, Dy, Uy), AI budget metering, AI-off fallback, and 179 scoped MCP tools for Claude & ChatGPT | **Vy, Ly, Dy, Uy** |
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/features-dark.svg">
-    <img src="docs/assets/readme/features-light.svg" alt="The 7-app Ludy suite: Teamwork, Finance, CRM, Marketing, HR and Payroll, eSign, AI Coworkers, MCP Ready, private by design, yours to run." width="880">
+    <img src="docs/assets/readme/features-light.svg" alt="The 9-app Ludy suite: Teamwork, Finance, CRM, Marketing, HR and Payroll, eSign, Messenger, Analytics, AI Coworkers, MCP Ready, private by design, yours to run." width="880">
   </picture>
 </p>
 
@@ -129,7 +131,7 @@ docker compose up
 
 Ludy ships a built-in remote **Model Context Protocol (MCP)** server at `PUBLIC_URL/mcp` over Streamable HTTP with OAuth 2.1 dynamic client registration.
 
-- **130 scoped tools** (72 read-only, 58 scoped draft/proposal/write) covering Finance, CRM, Marketing, Teamwork, HR, and cross-app signals.
+- **179 scoped tools** (100 read-only, 79 scoped draft/proposal/write) covering Finance, CRM, Marketing, Teamwork, HR, and cross-app signals.
 - **Owner-controlled consent**: only an organization owner or admin can authorize a connection, disconnect it immediately in Settings, and inspect every tool call in the audit log.
 - **Built-in guardrails**: daily row limits, expiring grants, Stop-AI kill switch, and zero autonomous approvals, publishing, or spending.
 
@@ -147,20 +149,20 @@ See the step-by-step [Claude & ChatGPT Connection Guide](docs/runbooks/mcp-conne
 <details>
 <summary>How these numbers are counted</summary>
 
-Every number is computed directly from the repository by `node tools/readme-assets.mjs` (`node tools/readme-assets.mjs --check` fails CI if any SVG or stat drifts). Counted on 2026-12-15:
+Every number is computed directly from the repository by `node tools/readme-assets.mjs` (run `node tools/readme-assets.mjs --check` to verify the committed SVGs and `apps/web/src/content/stats.ts` match the repository). Counted on 2026-12-28:
 
 | Number | How it is counted |
 |---|---|
-| 10 modules | Directories under `modules/` (`ads`, `crm`, `email`, `finance`, `hr`, `meetings`, `notes`, `projects`, `sign`, `social`), on top of the always-on `kernel`. |
-| 3,032 commands + queries | Registered kernel and module runtime operations: 1,782 commands and 1,250 queries. |
-| 1,551 database migrations | Tracked forward-only `supabase/migrations/*.sql` files. |
-| 31,000+ test cases | Lines opening an `it(` or `test(` case in tracked `*.test.ts(x)` files (31,652; table-driven `it.each` counts once). |
-| 360 invariant test suites | Files under `test/invariant/` plus pgTAP gate files `supabase/tests/database/_*.test.sql` ([what they guard](docs/security/invariant-suite.md)). |
-| 57 design decisions | Tracked Architecture Decision Records in `docs/adr/NNNN-*.md`. |
+| 13 modules | Directories under `modules/` (`ads`, `analytics`, `crm`, `email`, `finance`, `hr`, `mail`, `meetings`, `messenger`, `notes`, `projects`, `sign`, `social`), on top of the always-on `kernel`. |
+| 4,498 commands + queries | Registered kernel and module runtime operations: 2,603 commands and 1,895 queries. |
+| 1,831 database migrations | Tracked forward-only `supabase/migrations/*.sql` files. |
+| 50,000+ test cases | Lines opening an `it(` or `test(` case in tracked `*.test.ts(x)` files (50,769; table-driven `it.each` counts once). |
+| 652 invariant test suites | Files under `test/invariant/` plus pgTAP gate files `supabase/tests/database/_*.test.sql` ([what they guard](docs/security/invariant-suite.md)). |
+| 54 design decisions | Tracked Architecture Decision Records in `docs/adr/NNNN-*.md` (excluding `.vi.md` translations). |
 | 2 app languages | Message bundles in `apps/app/src/i18n/messages/` (Vietnamese and English). |
 | 4 AI coworkers | Shipped coworkers on the active roster (`Vy`, `Ly`, `Dy`, `Uy`). |
-| 130 MCP tools | Unique `ludy_*` tools in the snapshot-tested catalog `apps/kernel/test/fixtures/mcp-tool-catalog.json` (72 read-only, 58 scoped draft/proposal/write; 57 in `company_read`). |
-| 2,930k+ lines of TypeScript | `git ls-files '*.ts' '*.tsx' \| xargs cat \| wc -l` (2,932,523), tests and generated code included. |
+| 179 MCP tools | Unique `ludy_*` tools in the snapshot-tested catalog `apps/kernel/test/fixtures/mcp-tool-catalog.json` (100 read-only, 79 scoped draft/proposal/write; 80 in `company_read`). |
+| 6,210k+ lines of TypeScript | `git ls-files '*.ts' '*.tsx' \| xargs cat \| wc -l` (6,215,386), tests and generated code included. |
 
 </details>
 
@@ -200,6 +202,9 @@ modules/sign              eSign PDF/.docx envelopes, templates, QR/link signing,
 modules/projects          Teamwork project and task boards
 modules/meetings          Teamwork recordings, transcripts, and AI meeting minutes
 modules/notes             Teamwork personal and shared notes linked to business records
+modules/mail              Teamwork private and shared webmail accounts, RBAC members, sealed credentials
+modules/messenger         Team channels, DMs, record-linked threads, approval cards, and @Vy triggers
+modules/analytics         Cross-app business analytics, daily rollups, external sources, and CSV metrics
 supabase/migrations       Forward-only SQL migrations (the only place for schema changes)
 ```
 

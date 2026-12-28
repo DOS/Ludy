@@ -11,7 +11,7 @@
 // This file holds the shapes and the pure code both sides use (the model call is in packages/agent, the card in apps/app). No model call, database or network access here.
 import { z } from 'zod';
 import { zAskStatus } from './meeting-ask.ts';
-import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, type FactHold } from './meeting-fact-guard.ts';
+import { MEETING_FACT_RAW_CHARS_MAX, MEETING_FACT_TEXT_CHARS, cutUtf16, factEligible, factFlat, factsHeldBack, leaveOutCutEdge, sentInRounds, type FactHold } from './meeting-fact-guard.ts';
 import { PROJECT_MEETINGS_MAX, zProjectMeetingsInput } from './meetings.ts';
 import { zId } from './schemas.ts';
 
@@ -62,6 +62,8 @@ export const zProjectStatusMeeting = z.strictObject({
   open: z.array(zFactText).max(PROJECT_STATUS_OPEN_PER_MEETING_MAX),
   // How many open items the read left out of `open` (a cap), so the card can say there are more.
   openMore: z.number().int().min(0).max(100_000),
+  // True when the cap of facts of one meeting cut its list: the last facts kept may be the first pieces of a contact detail whose other pieces were cut off (#9150).
+  cut: z.boolean().optional(),
 });
 export type ProjectStatusMeeting = z.infer<typeof zProjectStatusMeeting>;
 
@@ -259,12 +261,17 @@ const eligibleFactsOf = (meeting: ProjectStatusMeeting, hold: ProjectStatusHold)
     const text = projectStatusFlat(entry.text);
     if (text !== '') out.push({ kind: entry.kind, text });
   }
-  return out;
+  // A meeting whose list was cut loses the end of what was kept, after the guard has read all of it (#9150).
+  return meeting.cut === true ? leaveOutCutEdge(out, (fact) => fact.text) : out;
 };
 
-/** How many facts may be given in all, before the cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */
-export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): number =>
-  safeMeetingsOf(facts).reduce((sum, meeting) => sum + eligibleFactsOf(meeting, hold).length, 0);
+/** How many facts may be given in all after per-meeting and cross-meeting guards, before the 60-fact cap: more than PROJECT_STATUS_FACTS_MAX means the numbered lines left some out. */
+export const projectStatusEligibleCount = (facts: ProjectStatusFacts, hold: ProjectStatusHold = {}): number => {
+  const lists = safeMeetingsOf(facts).map((meeting) => eligibleFactsOf(meeting, hold));
+  const total = lists.reduce((sum, list) => sum + list.length, 0);
+  if (total <= 1) return total;
+  return sentInRounds(lists, PROJECT_STATUS_FACTS_READ_MAX, PROJECT_STATUS_FACTS_PER_MEETING_MAX, hold).length;
+};
 
 /**
  * The facts Vy is given, numbered from 1: those that may be given (no contact detail, alone or across neighbours), at most PROJECT_STATUS_FACTS_MAX, taken in rounds over the meetings (the first fact of each meeting,
@@ -277,14 +284,17 @@ export function projectStatusLines(facts: ProjectStatusFacts, hold: ProjectStatu
     meetingId: typeof meeting.meetingId === 'string' ? meeting.meetingId : '',
     entries: eligibleFactsOf(meeting, hold),
   }));
-  const lines: Omit<ProjectStatusLine, 'n'>[] = [];
-  for (let round = 0; lines.length < PROJECT_STATUS_FACTS_MAX && round < PROJECT_STATUS_FACTS_PER_MEETING_MAX; round += 1) {
-    for (const meeting of perMeeting) {
-      const entry = meeting.entries[round];
-      if (entry !== undefined && lines.length < PROJECT_STATUS_FACTS_MAX) lines.push({ meetingId: meeting.meetingId, kind: entry.kind, text: entry.text, ...meeting.where });
-    }
-  }
-  return lines.map((line, index) => ({ ...line, n: index + 1 }));
+  // The lines are read once more as the one sequence the model is sent, in the order sent and in the form sent (#9150): the facts of two meetings sit side by side in it.
+  const sent = sentInRounds(
+    perMeeting.map((meeting) => meeting.entries),
+    PROJECT_STATUS_FACTS_MAX,
+    PROJECT_STATUS_FACTS_PER_MEETING_MAX,
+    hold,
+  );
+  return sent.map(({ list, entry }, index) => {
+    const meeting = perMeeting[list] as (typeof perMeeting)[number];
+    return { meetingId: meeting.meetingId, kind: entry.kind, text: entry.text, ...meeting.where, n: index + 1 };
+  });
 }
 
 /**

@@ -4,8 +4,9 @@
 // screen is the form with its links, as before.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
+import { OAUTH_ACCOUNT_NOT_ALLOWED_KEY } from '../src/lib/oauth-login.ts';
 
 const config = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 
@@ -29,6 +30,10 @@ const render = (mode: 'login' | 'signup' | 'reset', locale: 'en' | 'vi' = 'en') 
   );
 
 describe('hosted-only sign-in (AUTH_SIGN_IN=oauth)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it.each(['login', 'reset'] as const)('shows one button and no form, field, sign-up or reset in %s mode', (mode) => {
     config.current = { signIn: 'oauth', oauthSignIn: OAUTH };
     const html = render(mode);
@@ -91,5 +96,37 @@ describe('hosted-only sign-in (AUTH_SIGN_IN=oauth)', () => {
       expect(html).toContain('type="password"');
       expect(html).not.toContain('Example ID');
     }
+  });
+
+  it('shows a clear switch-account notice on /login after signing out from ACCOUNT_NOT_ALLOWED (#13412)', () => {
+    const store = new Map<string, string>([[OAUTH_ACCOUNT_NOT_ALLOWED_KEY, '1']]);
+    vi.stubGlobal('window', {
+      location: { search: '' },
+      sessionStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => store.set(key, value),
+        removeItem: (key: string) => store.delete(key),
+      },
+    });
+
+    config.current = { signIn: 'oauth', oauthSignIn: OAUTH };
+    const oauthEn = render('login', 'en');
+    expect(oauthEn).toContain('role="status"');
+    expect(oauthEn).toContain('You signed out because the previous account is not allowed on Ludy.');
+    expect(oauthEn).toContain('sign out of Example ID first');
+    expect(oauthEn.match(/<button/g)).toHaveLength(1);
+    expect(oauthEn).not.toMatch(/<form|<input/);
+
+    const oauthVi = render('login', 'vi');
+    expect(oauthVi).toContain('Bạn đã đăng xuất vì tài khoản trước đó chưa được phép dùng Ludy.');
+    expect(oauthVi).toContain('đăng xuất khỏi Example ID trước');
+
+    config.current = { signIn: 'oauth', oauthSignIn: { ...OAUTH, name: null } };
+    expect(render('login', 'en')).toContain('sign out of your sign-in provider first');
+    expect(render('login', 'vi')).toContain('đăng xuất khỏi nhà cung cấp đăng nhập trước');
+
+    config.current = { signIn: 'form', oauthSignIn: null };
+    expect(render('login', 'en')).toContain('You signed out because the previous account is not allowed on this deployment. Sign in with an allowed email address.');
+    expect(render('login', 'vi')).toContain('Bạn đã đăng xuất vì tài khoản trước đó chưa được phép dùng hệ thống này. Hãy đăng nhập bằng email đã được cấp quyền.');
   });
 });

@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { EXPORT_TABLE_NAMES, OWNER_RUN_EXPORT_TABLE_NAMES, createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { GlossaryTerms } from '@ludy/kernel-contract';
+import { GLOSSARY_TERMS_MAX, type GlossaryTerms } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { meetingsCommands, meetingsQueries } from '@ludy/mod-meetings';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
@@ -217,5 +217,95 @@ suite('the glossary an organization keeps (#4043)', () => {
     expect(theirs.termId).toBeTruthy();
     expect((await list('ownerB', otherOrgId)).map((t) => t.id)).toEqual([theirs.termId]);
     await wipe(otherOrgId);
+  });
+
+  it('refuses MCP company/member grants and system actors across all five glossary handlers (#10879)', async () => {
+    await wipe();
+    const existing = await add('owner', 'Ludy');
+    const meetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES ($1, $2, 'Họp tuần', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $3, 'org', 'ready', 'told_at_start', $3, now(), '1.0', current_date + 30, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1)`,
+      [orgId, meetingId, users.adm],
+    );
+    const seedGrant = async (userId: string, kind: 'company' | 'member') => {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.agent_grant
+         (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Glossary MCP', 'client.glossary.test', ARRAY['ludy.read'], $5, clock_timestamp(), now() + interval '30 days', $3, $6, ${kind === 'member' ? '$3' : 'NULL'})`,
+        [orgId, id, userId, `client-${id}`, `oauth-${id}`, kind],
+      );
+      return {
+        type: 'user' as const,
+        userId,
+        aal: 'aal1' as const,
+        mcp: { grantId: id, clientId: `client-${id}`, clientName: 'Glossary MCP', scopes: ['ludy.read'], kind },
+      };
+    };
+    const companyMcp = await seedGrant(users.owner as string, 'company');
+    const memberMcp = await seedGrant(users.adm as string, 'member');
+    const systemActor = { type: 'system' as const, component: 'glossary-test' };
+
+    for (const actor of [companyMcp, memberMcp, systemActor]) {
+      expect(await refuses(runtime.execute('meetings.glossary.add', { term: 'Blocked' }, { actor, orgId }))).toBe('FORBIDDEN');
+      expect(await refuses(runtime.execute('meetings.glossary.update', { termId: existing.termId, term: 'Blocked' }, { actor, orgId }))).toBe('FORBIDDEN');
+      expect(await refuses(runtime.execute('meetings.glossary.remove', { termId: existing.termId }, { actor, orgId }))).toBe('FORBIDDEN');
+      expect(await refuses(runtime.query('meetings.glossary.list', {}, { actor, orgId }))).toBe('FORBIDDEN');
+      expect(await refuses(runtime.query('meetings.glossary.for_meeting', { meetingId }, { actor, orgId }))).toBe('FORBIDDEN');
+    }
+    expect(await stored(existing.termId)).toBe('Ludy');
+    expect((await list('owner')).map((t) => t.id)).toEqual([existing.termId]);
+  });
+
+  it('serializes concurrent glossary writes per org at the 60-term cap and keeps audit counts accurate (#10879)', async () => {
+    await wipe();
+    const seeded: string[] = [];
+    for (let i = 0; i < GLOSSARY_TERMS_MAX - 1; i += 1) {
+      const done = await add('owner', `Mục ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + Math.floor(i / 26))}`);
+      seeded.push(done.termId);
+    }
+    const [firstRace, secondRace] = await Promise.all([
+      add('owner', 'Mục sáu mươi A').then(
+        () => 'ok',
+        (e: { code?: string }) => e.code ?? 'ERR',
+      ),
+      add('adm', 'Mục sáu mươi B').then(
+        () => 'ok',
+        (e: { code?: string }) => e.code ?? 'ERR',
+      ),
+    ]);
+    expect([firstRace, secondRace].sort()).toEqual(['GLOSSARY_MAX', 'ok']);
+    expect((await list('owner')).length).toBe(GLOSSARY_TERMS_MAX);
+
+    const updateTarget = seeded[0] as string;
+    const removeTarget = seeded[1] as string;
+    await Promise.all([
+      exec('owner', 'meetings.glossary.update', { termId: updateTarget, term: 'Mục đã cập nhật' }),
+      exec('adm', 'meetings.glossary.remove', { termId: removeTarget }),
+    ]);
+    expect(await stored(updateTarget)).toBe('Mục đã cập nhật');
+    expect(await stored(removeTarget)).toBeUndefined();
+    expect((await list('owner')).length).toBe(GLOSSARY_TERMS_MAX - 1);
+  });
+
+  it('enforces text_retention_date on meetings.glossary.for_meeting and bounds recorder output (#10879)', async () => {
+    await wipe();
+    await add('owner', 'Ludy');
+    await add('adm', 'MISA AMIS');
+    const openMeetingId = randomUUID();
+    const expiredMeetingId = randomUUID();
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.meeting (org_id, id, title, language, started_at, ended_at, length_seconds, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+       VALUES
+         ($1, $2, 'Họp còn hạn', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $4, 'org', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 1),
+         ($1, $3, 'Họp hết hạn', 'vi', '2026-11-10T03:00:00Z', '2026-11-10T03:30:00Z', 1800, $4, 'org', 'ready', 'told_at_start', $4, now(), '1.0', current_date + 30, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)`,
+      [orgId, openMeetingId, expiredMeetingId, users.rec],
+    );
+    const openRes = await query<{ meetingId: string; terms: string[] }>('rec', 'meetings.glossary.for_meeting', { meetingId: openMeetingId });
+    expect(openRes.meetingId).toBe(openMeetingId);
+    expect(openRes.terms.sort()).toEqual(['Ludy', 'MISA AMIS']);
+    expect(await refuses(query('owner', 'meetings.glossary.for_meeting', { meetingId: openMeetingId }))).toBe('FORBIDDEN');
+    expect(await refuses(query('rec', 'meetings.glossary.for_meeting', { meetingId: expiredMeetingId }))).toBe('MEETING_NOT_FOUND');
   });
 });

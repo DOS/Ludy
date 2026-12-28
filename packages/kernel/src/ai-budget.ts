@@ -23,6 +23,7 @@ import {
   defineCommand,
   defineQuery,
   type CommandContext,
+  type QueryContext,
 } from "@ludy/kernel-runtime";
 import { AI_STEP_OUTCOMES, MEMBER_ROLES, type AgentScope, type MemberRole } from "@ludy/db";
 import { acquireAdvisoryXactLock, advisoryLockKey } from "./advisory-lock.ts";
@@ -1020,6 +1021,88 @@ export interface AiMeterStatus {
   resetAt: string;
 }
 
+export async function readAiMeterStatus(
+  ctx: Pick<QueryContext, "orgId" | "trx">,
+  module?: string,
+  billingSnapshot?: BillingSnapshotPort,
+): Promise<AiMeterStatus> {
+  const commercial = extractCommercialAiBudget(
+    await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
+  );
+  const { rows } = await sql<{ reset_at: Date }>`
+    SELECT ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at`.execute(
+    ctx.trx,
+  );
+  const resetAt = (rows[0]?.reset_at ?? new Date()).toISOString();
+  if (commercial !== null) {
+    const { rows: ownerBudgets } = await sql<BudgetRow>`
+      SELECT b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop,
+             s.spent::text AS spent,
+             CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent,
+             pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month
+      FROM ludy_kernel.budget_policy b
+      CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
+      WHERE b.org_id = ${ctx.orgId}::uuid
+        AND b.scope <> 'agent'
+        AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
+        AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${module ?? ""}))
+      ORDER BY b.scope, b.target`.execute(ctx.trx);
+    const { rows: commRows } = await sql<{ percent: number }>`
+      WITH c AS (
+        SELECT
+          ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*') AS spent,
+          ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)} AS ceiling
+      )
+      SELECT CASE WHEN c.ceiling <= 0 THEN 100 ELSE LEAST(pg_catalog.floor(c.spent * 100 / c.ceiling), 100000)::int END AS percent
+      FROM c`.execute(ctx.trx);
+    const commercialRow: BudgetRow = {
+      scope: "org",
+      target: "*",
+      monthly_limit: commercial.monthlyCap,
+      warn_percent: 80,
+      hard_stop: true,
+      spent: "0",
+      percent: commRows[0]?.percent ?? 0,
+      month: commercial.billingPeriod,
+    };
+    const allBudgets = [...ownerBudgets, commercialRow];
+    let worst: BudgetRow | null = null;
+    for (const b of allBudgets) {
+      if (worst === null || b.percent > worst.percent) worst = b;
+    }
+    if (!worst) return { state: "none", percent: null, scope: null, resetAt };
+    const spentOut = worst.percent >= 100 && worst.hard_stop;
+    return {
+      state: spentOut
+        ? "stop"
+        : worst.percent >= worst.warn_percent
+          ? "warn"
+          : "ok",
+      percent: Math.min(worst.percent, 100),
+      scope: worst.scope,
+      resetAt,
+    };
+  }
+  const budgets = (await coveringBudgets(ctx, module ?? "", null)).filter(
+    (b) => b.scope !== "agent",
+  );
+  let worst: BudgetRow | null = null;
+  for (const b of budgets)
+    if (worst === null || b.percent > worst.percent) worst = b;
+  if (!worst) return { state: "none", percent: null, scope: null, resetAt };
+  const spentOut = worst.percent >= 100 && worst.hard_stop;
+  return {
+    state: spentOut
+      ? "stop"
+      : worst.percent >= worst.warn_percent
+        ? "warn"
+        : "ok",
+    percent: Math.min(worst.percent, 100),
+    scope: worst.scope,
+    resetAt,
+  };
+}
+
 // What the small meter beside the AI panels shows: where the tightest org or module budget stands. No amounts: every
 // member sees it, the report with the money is the owners' and admins'.
 const buildAiMeterStatus = (billingSnapshot?: BillingSnapshotPort) =>
@@ -1027,83 +1110,8 @@ const buildAiMeterStatus = (billingSnapshot?: BillingSnapshotPort) =>
     name: "kernel.ai.meter.status",
     input: z.strictObject({ module: zModule.optional() }),
     access: ["owner", "admin", "member", "viewer"],
-    handler: async (ctx, input): Promise<AiMeterStatus> => {
-      const commercial = extractCommercialAiBudget(
-        await resolveBillingSnapshotSafe(billingSnapshot, ctx.orgId),
-      );
-      const { rows } = await sql<{ reset_at: Date }>`
-        SELECT ((pg_catalog.date_trunc('month', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') + pg_catalog.make_interval(months => 1)) AT TIME ZONE 'Asia/Ho_Chi_Minh') AS reset_at`.execute(
-        ctx.trx,
-      );
-      const resetAt = (rows[0]?.reset_at ?? new Date()).toISOString();
-      if (commercial !== null) {
-        const { rows: ownerBudgets } = await sql<BudgetRow>`
-          SELECT b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop,
-                 s.spent::text AS spent,
-                 CASE WHEN b.monthly_limit = 0 THEN 100 ELSE LEAST(pg_catalog.floor(s.spent * 100 / b.monthly_limit), 100000)::int END AS percent,
-                 pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS month
-          FROM ludy_kernel.budget_policy b
-          CROSS JOIN LATERAL (SELECT ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target) AS spent) s
-          WHERE b.org_id = ${ctx.orgId}::uuid
-            AND b.scope <> 'agent'
-            AND NOT (b.scope = 'org' AND b.updated_by = ${DEPLOYMENT_DEFAULT_SETTER}::uuid)
-            AND (b.scope = 'org' OR (b.scope = 'module' AND b.target = ${input.module ?? ""}))
-          ORDER BY b.scope, b.target`.execute(ctx.trx);
-        const { rows: commRows } = await sql<{ percent: number }>`
-          WITH c AS (
-            SELECT
-              ludy_kernel.ai_budget_spent(${ctx.orgId}::uuid, 'org', '*') AS spent,
-              ${commercialCeilingSql(sql`${ctx.orgId}::uuid`, commercial)} AS ceiling
-          )
-          SELECT CASE WHEN c.ceiling <= 0 THEN 100 ELSE LEAST(pg_catalog.floor(c.spent * 100 / c.ceiling), 100000)::int END AS percent
-          FROM c`.execute(ctx.trx);
-        const commercialRow: BudgetRow = {
-          scope: "org",
-          target: "*",
-          monthly_limit: commercial.monthlyCap,
-          warn_percent: 80,
-          hard_stop: true,
-          spent: "0",
-          percent: commRows[0]?.percent ?? 0,
-          month: commercial.billingPeriod,
-        };
-        const allBudgets = [...ownerBudgets, commercialRow];
-        let worst: BudgetRow | null = null;
-        for (const b of allBudgets) {
-          if (worst === null || b.percent > worst.percent) worst = b;
-        }
-        if (!worst) return { state: "none", percent: null, scope: null, resetAt };
-        const spentOut = worst.percent >= 100 && worst.hard_stop;
-        return {
-          state: spentOut
-            ? "stop"
-            : worst.percent >= worst.warn_percent
-              ? "warn"
-              : "ok",
-          percent: Math.min(worst.percent, 100),
-          scope: worst.scope,
-          resetAt,
-        };
-      }
-      const budgets = (
-        await coveringBudgets(ctx, input.module ?? "", null)
-      ).filter((b) => b.scope !== "agent");
-      let worst: BudgetRow | null = null;
-      for (const b of budgets)
-        if (worst === null || b.percent > worst.percent) worst = b;
-      if (!worst) return { state: "none", percent: null, scope: null, resetAt };
-      const spentOut = worst.percent >= 100 && worst.hard_stop;
-      return {
-        state: spentOut
-          ? "stop"
-          : worst.percent >= worst.warn_percent
-            ? "warn"
-            : "ok",
-        percent: Math.min(worst.percent, 100),
-        scope: worst.scope,
-        resetAt,
-      };
-    },
+    handler: async (ctx, input): Promise<AiMeterStatus> =>
+      readAiMeterStatus(ctx, input.module, billingSnapshot),
   });
 export const aiMeterStatus = buildAiMeterStatus();
 

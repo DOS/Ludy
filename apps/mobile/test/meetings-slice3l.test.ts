@@ -737,6 +737,26 @@ describe('Mobile Meetings Slice 3l: meeting labels validation, CRUD, quick-picks
       'Mã ０９１２３４５',
       'Quý 4 2026',
       'Sprint 123456',
+      // (#11635) Unicode spaces collapse to one ASCII space, as on the server; the fillers, an unpaired surrogate and a fullwidth or small "@" are refused.
+      'Khách\u3000Hoa\u2003Sen',
+      'Khách\u00a0Hoa\u202fSen',
+      '\u2003Khách  Hoa \t Sen\u3000',
+      '\u1680Dự\u205fán\u2009website\u200a',
+      'a\u3164b',
+      'a\u115fb',
+      'a\u1160b',
+      'a\uffa0b',
+      'a\u2800b',
+      'a\u034fb',
+      'a\u180bb',
+      'a\u2066b',
+      'a\u{e0041}b',
+      'a\ud800b',
+      'x\udc00y',
+      'cuối\ud83d',
+      'an\uff20example.com',
+      'an\ufe6bexample.com',
+      'Gọi\u3000０９１２\u3000３４５\u3000６７８',
     ];
 
     for (const sample of samples) {

@@ -109,7 +109,8 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
   tags.
 - Owner decision 2026-12-12 (Platform PO chat, popup A1,
   https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487 and
-  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010):
+  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010; refined for
+  Ludy Chat `Messenger` on 2026-12-28 below):
   **Vy (`gm`) is the single user-facing conversational Q&A and task-dispatch
   interface across all Ludy apps.** Users ask Vy and can delegate tasks to Vy,
   who coordinates and dispatches work to the appropriate hired monthly
@@ -178,6 +179,27 @@ and it carries JOY's authority, so a change to it is a change to agent instructi
      (`po_context_compact_tokens: 400000`, flat Neon pricing to avoid
      premature cache-busting) and Gatekeeper at `10 min`
      (`gatekeeper_cron_minutes: 10`, `0-token` idle).
+- Owner decision 2026-12-28 (Platform PO chat, interactive popup A1 & A2,
+  https://github.com/DOS/Ludy/issues/13378 and
+  https://github.com/DOS/Ludy/issues/13379):
+  1. **A1 (Refinement of 2026-12-12 `DESIGN.md` 1.1 rule for Ludy Chat
+     `Messenger`, `#13378`):** keep domain apps clean (no domain app may add
+     separate `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"` buttons, separate coworker
+     chat drawers, or coworker chat switchers; Vy (`gm`) remains the single
+     top-level conversational assistant and cross-app coordinator). Inside
+     **Ludy Chat (`Messenger`)**, because hired operational coworkers (`Ly`,
+     `Uy`, `Dy`) are real org-chart team members, users can directly
+     `@mention` any human teammate or any AI coworker (`@Vy`, `@Ly`, `@Uy`,
+     `@Dy`) from a single unified `@mention` picker for fast task dispatch.
+     Strict anti-spam and safety guardrails: AI coworkers NEVER self-interject
+     or broadcast uninvited messages in channels; they ONLY reply when
+     explicitly `@mentioned` by a user, replying cleanly inside the message
+     thread (R0/R1 internal actions auto-run with trace; R2/R3 money,
+     external-send, or spend actions post inline Proposal Approval Cards for
+     1-click human approval; unhired or disabled add-on coworkers reply
+     cleanly without spending tokens).
+  2. **A2 (AI Coworker Profile, `#13379`):** approved building a 6-section AI
+     Coworker Profile and Company Playbooks/SOP for `Vy`, `Ly`, `Uy`, `Dy`.
 
 ## Board
 
@@ -254,13 +276,23 @@ turn on `sprint_review` with `line_scopes`.
   per-org add-ons.
 - Owner decision 2026-12-12 on Vy as the single Q&A and task-dispatch
   interface (https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487,
-  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010): across
-  every product line, Vy (`gm`) is the only conversational assistant users ask
-  or delegate tasks to (dispatching to hired monthly operational coworkers
-  `Ly`, `Uy`, `Dy`, `My`, `Ty` when hired). Domain lines never build separate
-  `"Hỏi <coworker>"` drawers or coworker chat switchers; domain coworkers do
-  operational work and surface proposals in domain screens and the approval
-  queue.
+  https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010), refined on
+  2026-12-28 (https://github.com/DOS/Ludy/issues/13378,
+  https://github.com/DOS/Ludy/issues/13379): across every domain product line,
+  Vy (`gm`) remains the only top-level conversational assistant and cross-app
+  coordinator users ask or delegate tasks to (dispatching to hired monthly
+  operational coworkers `Ly`, `Uy`, `Dy`, `My`, `Ty` when hired). Domain lines
+  never build separate `"Hỏi <coworker>"` buttons, coworker chat drawers, or
+  coworker chat switchers; domain coworkers do autonomous operational work and
+  surface proposals in domain screens and the approval queue. Inside **Ludy
+  Chat (`Messenger`)**, users may directly `@mention` any human teammate or
+  any AI coworker (`@Vy`, `@Ly`, `@Uy`, `@Dy`) from one unified `@mention`
+  picker; AI coworkers never self-interject or broadcast uninvited messages in
+  channels and reply only in-thread when explicitly `@mentioned` (R0/R1
+  auto-run with trace; R2/R3 post inline Proposal Approval Cards; unhired or
+  disabled coworkers reply cleanly with zero tokens spent). Each coworker
+  (`Vy`, `Ly`, `Uy`, `Dy`) also exposes a 6-section AI Coworker Profile and
+  Company Playbooks/SOP (`#13379`).
 - Owner decision 2026-11-13: slice 3d of the member-bound MCP grant (the first private tool
   and signal for member grants) is deferred, because of the risk of exposing private
   data. No private tool is built; the member catalog stays empty and the scope

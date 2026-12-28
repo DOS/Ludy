@@ -71,6 +71,15 @@ vi.mock('../src/components/form-dialog.tsx', () => ({
   ),
 }));
 
+// InfoPopover portals to the body, which renderToStaticMarkup omits: draw its content in place so SSR tests verify (i) copy (#13506).
+vi.mock('@ludy/ui/components/info-popover', () => ({
+  InfoPopover: (p: { label: string; children: ReactNode }) => (
+    <span data-slot="info-popover-trigger" aria-label={p.label}>
+      {p.children}
+    </span>
+  ),
+}));
+
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient } = await import('@tanstack/react-query');
   state.qc = new QueryClient();
@@ -716,7 +725,7 @@ describe('Payment Reminders by localization pack (#12108)', () => {
 
       const html = render(<PaymentRemindersPage />, locale, 'USD');
       const msgs = (locale === 'en' ? en : viMessages).paymentReminders;
-      expect(html).toContain(msgs.intl.subtitle);
+      expect(html).toContain(msgs.infoBody);
       expect(html).toContain('data-testid="reminder-settings-email-only"');
       expect(html).not.toContain('data-testid="reminder-settings-channel"');
       expect(html).not.toContain('data-testid="reminder-channel-filter"');
@@ -747,7 +756,7 @@ describe('Payment Reminders by localization pack (#12108)', () => {
     state.qc.setQueryData(['org', 'get'], { slug: 'acme', role: 'owner', localizationPack: 'vn' });
     seedList();
     const vnHtml = render(<PaymentRemindersPage />, 'en', 'VND');
-    expect(vnHtml).toContain(en.paymentReminders.subtitle);
+    expect(vnHtml).toContain(en.paymentReminders.infoBody);
     expect(vnHtml).toContain('data-testid="reminder-settings-channel"');
     expect(vnHtml).toContain('data-testid="reminder-channel-filter"');
     expect(vnHtml).toContain('Zalo OA');
@@ -755,7 +764,7 @@ describe('Payment Reminders by localization pack (#12108)', () => {
     // Org switch guard: stale Global org ('other') must not apply to route slug 'acme'.
     state.qc.setQueryData(['org', 'get'], { slug: 'other', role: 'owner', localizationPack: 'global' });
     const switchedHtml = render(<PaymentRemindersPage />, 'en', 'VND');
-    expect(switchedHtml).toContain(en.paymentReminders.subtitle);
+    expect(switchedHtml).toContain(en.paymentReminders.infoBody);
     expect(switchedHtml).toContain('data-testid="reminder-channel-filter"');
     expect(switchedHtml).not.toContain(en.paymentReminders.intl.subtitle);
   });

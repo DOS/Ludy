@@ -3,6 +3,7 @@
 // mandatory certificate/license expiry tracking, org-scoped evidence files, and Global parity.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { readAccessibleOrgFile } from '@ludy/kernel';
 import {
   HR_CERTIFICATE_CATEGORIES,
   HR_CERTIFICATE_LIST_LIMIT_MAX,
@@ -327,15 +328,44 @@ const certificateNotFound = () =>
 const certificateFileNotFound = () =>
   new DomainError('HR_CERTIFICATE_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp minh chứng này trong tổ chức');
 
-async function assertFileExistsInOrg(ctx: QueryContext, fileId: string | null): Promise<void> {
+const ALLOWED_CERTIFICATE_FILE_SOURCES = ['hr_evidence', 'upload'] as const;
+
+const certificateFileInvalidSource = () =>
+  new DomainError(
+    'FILE_SOURCE_CONFLICT',
+    409,
+    'Tệp này thuộc mục đích khác trong tổ chức; hãy tải lên tệp minh chứng nhân sự mới',
+  );
+
+async function assertCertificateFileAllowed(
+  ctx: QueryContext,
+  fileId: string | null,
+  employeeLegalEntityId: string,
+): Promise<void> {
   if (fileId === null) return;
-  const row = await ctx.trx
-    .selectFrom('ludy_kernel.file')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', fileId)
-    .executeTakeFirst();
-  if (!row) throw certificateFileNotFound();
+  let row: { id: string; source: string; upload_entity_id: string | null };
+  try {
+    row = await readAccessibleOrgFile(ctx, fileId);
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'NOT_FOUND') {
+      throw certificateFileNotFound();
+    }
+    throw err;
+  }
+  if (!(ALLOWED_CERTIFICATE_FILE_SOURCES as readonly string[]).includes(row.source)) {
+    throw certificateFileInvalidSource();
+  }
+  if (
+    row.source === 'hr_evidence' &&
+    row.upload_entity_id !== null &&
+    row.upload_entity_id !== employeeLegalEntityId
+  ) {
+    throw new DomainError(
+      'HR_CERTIFICATE_FILE_ENTITY_MISMATCH',
+      409,
+      'Tệp minh chứng này đã được gắn với pháp nhân khác trong tổ chức',
+    );
+  }
 }
 
 async function preReadAndLockCertificate(ctx: CommandContext, certificateId: string) {
@@ -603,7 +633,7 @@ export const certificateCreate = defineCommand({
     requireActive(employee);
 
     const fileId = input.fileId ?? null;
-    await assertFileExistsInOrg(ctx, fileId);
+    await assertCertificateFileAllowed(ctx, fileId, employee.legal_entity_id);
 
     const expiresOn = input.expiresOn ?? null;
     assertValidExpiryBounds(input.issuedOn, expiresOn);
@@ -717,8 +747,8 @@ export const certificateUpdate = defineCommand({
     assertValidExpiryBounds(nextIssuedOn, nextExpiresOn);
 
     const nextFileId = input.fileId !== undefined ? input.fileId : existing.file_id;
-    if (input.fileId !== undefined) {
-      await assertFileExistsInOrg(ctx, nextFileId);
+    if (input.fileId !== undefined && input.fileId !== existing.file_id) {
+      await assertCertificateFileAllowed(ctx, nextFileId, employee.legal_entity_id);
     }
 
     const nextCategory = input.category ?? existing.category;
@@ -750,29 +780,41 @@ export const certificateUpdate = defineCommand({
     const nextNote =
       input.note !== undefined ? (input.note ? sanitizeNoEmDash(input.note) : null) : existing.note;
 
-    await ctx.trx
-      .updateTable('ludy_hr.employee_certificate')
-      .set({
-        category: nextCategory,
-        record_kind: nextRecordKind,
-        skill_area: nextSkillArea,
-        proficiency_level: nextProficiencyLevel,
-        training_hours: nextTrainingHours,
-        completion_status: nextCompletionStatus,
-        is_mandatory: nextIsMandatory,
-        file_id: nextFileId,
-        title: nextTitle,
-        issuer: nextIssuer,
-        certificate_no: nextCertNo,
-        issued_on: nextIssuedOn,
-        expires_on: nextExpiresOn,
-        renewal_reminder_days: nextReminder,
-        note: nextNote,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.certificateId)
-      .execute();
+    try {
+      await ctx.trx
+        .updateTable('ludy_hr.employee_certificate')
+        .set({
+          category: nextCategory,
+          record_kind: nextRecordKind,
+          skill_area: nextSkillArea,
+          proficiency_level: nextProficiencyLevel,
+          training_hours: nextTrainingHours,
+          completion_status: nextCompletionStatus,
+          is_mandatory: nextIsMandatory,
+          file_id: nextFileId,
+          title: nextTitle,
+          issuer: nextIssuer,
+          certificate_no: nextCertNo,
+          issued_on: nextIssuedOn,
+          expires_on: nextExpiresOn,
+          renewal_reminder_days: nextReminder,
+          note: nextNote,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.certificateId)
+        .execute();
+    } catch (error) {
+      const pg = error as { code?: string; message?: string };
+      if (pg.code === '23514' && pg.message?.includes('HR_CERTIFICATE_FILE_HISTORY_LIMIT')) {
+        throw new DomainError(
+          'HR_CERTIFICATE_FILE_HISTORY_LIMIT',
+          409,
+          'Chứng chỉ này đã đạt giới hạn 500 lần thay tệp đính kèm; hãy tạo bản ghi mới hoặc gia hạn thay thế',
+        );
+      }
+      throw error;
+    }
 
     ctx.audit({
       certificateId: input.certificateId,
@@ -849,7 +891,7 @@ export const certificateRenew = defineCommand({
     // Require explicit evidence file on renewal instead of silently reusing a superseded file.
     const nextFileId = input.fileId !== undefined ? input.fileId : null;
     if (nextFileId !== null) {
-      await assertFileExistsInOrg(ctx, nextFileId);
+      await assertCertificateFileAllowed(ctx, nextFileId, employee.legal_entity_id);
     }
 
     const nextReminder = input.renewalReminderDays ?? existing.renewal_reminder_days;

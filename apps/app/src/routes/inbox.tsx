@@ -41,19 +41,23 @@ import {
   bulkExclusion,
   bulkSelectable,
   countByConfidenceTier,
+  countFlowOriginated,
   filesNeedingAttention,
   countUnclassified,
   hasUnclassifiedLines,
   highConfidenceSelectable,
   matchesConfidenceFilter,
+  matchesFlowFilter,
   canApproveProposals,
   planBatches,
   proposalName,
   sendBatches,
+  splitFlowApprovalBuckets,
   steppedIndex,
   type BulkBatch,
   type BulkProgress,
   type ConfidenceFilter,
+  type FlowProposalFilter,
   type InboxSearch,
   type InboxTab,
 } from '../lib/review.ts';
@@ -151,7 +155,21 @@ export function InboxPage() {
   const search: InboxSearch = useSearch({ strict: false });
   const navigate = useNavigate();
   const tab: InboxTab = search.status ?? 'pending';
-  const setTab = (next: InboxTab) => void navigate({ to: '/$slug/inbox', params: { slug }, search: next === 'pending' ? {} : { status: next } });
+  const setTab = (next: InboxTab) =>
+    void navigate({
+      to: '/$slug/inbox',
+      params: { slug },
+      search: {
+        ...(next === 'pending' ? {} : { status: next }),
+        ...(search.flow ? { flow: search.flow } : {}),
+      },
+    });
+  const clearFlowParam = () =>
+    void navigate({
+      to: '/$slug/inbox',
+      params: { slug },
+      search: tab === 'pending' ? {} : { status: tab },
+    });
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // Where focus goes once the two-factor offer is gone (#3599).
@@ -169,24 +187,55 @@ export function InboxPage() {
     refetchInterval: (query) => pollEvery(live, (query.state.data ?? []).some((f) => f.status === 'processing') ? 2000 : 30_000, SAFETY_POLL_MS),
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
-
-  // The "Chưa phân loại" filter (#2091) and deterministic 3-tier confidence triage filter (#8837).
+  // The "Chưa phân loại" filter (#2091), deterministic 3-tier confidence triage filter (#8837), and Ludy Flows source_flow_id filter (#13542).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
   const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
+  const [flowOnly, setFlowOnly] = useState(false);
+  const specificFlowId = search.flow && search.flow !== 'any' ? search.flow : null;
+  const activeFlowFilter: FlowProposalFilter = specificFlowId
+    ? specificFlowId
+    : search.flow === 'any' || flowOnly
+      ? 'any_flow'
+      : 'all';
+  const usingFlowQuery = activeFlowFilter !== 'all';
+  // When filtered to a specific flow (?flow=<uuid>) or any flow-originated proposal (?flow=any or toggle), query server-side so proposals beyond the newest 200 unfiltered rows are never missed (#13542).
+  const flowFilteredItems = useQuery({
+    ...orpc.inbox.list.queryOptions({
+      input: {
+        status: tab,
+        ...(specificFlowId ? { sourceFlowId: specificFlowId } : { fromFlowOnly: true }),
+      },
+    }),
+    enabled: usingFlowQuery,
+    refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS),
+  });
   const unclassifiedCount = countUnclassified(items.data ?? []);
   const tierCounts = countByConfidenceTier(items.data ?? []);
+  const flowCount = countFlowOriginated(items.data ?? []);
   // The filters are Finance's: with Finance off their buttons are gone, so they must not go on hiding the proposals of the other apps.
   const financeInstalled = installedModules().includes('finance');
   const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
+  const listQuery = usingFlowQuery ? flowFilteredItems : items;
   const listed = useMemo(() => {
-    const base = items.data ?? [];
+    const base = usingFlowQuery ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
     return base.filter((item) => {
       if (unclassifiedFilter && !hasUnclassifiedLines(item)) return false;
       if (activeConfidenceFilter !== 'all' && !matchesConfidenceFilter(item, activeConfidenceFilter)) return false;
+      if (activeFlowFilter !== 'all' && !matchesFlowFilter(item, activeFlowFilter)) return false;
       return true;
     });
-  }, [unclassifiedFilter, activeConfidenceFilter, items.data]);
+  }, [usingFlowQuery, flowFilteredItems.data, items.data, unclassifiedFilter, activeConfidenceFilter, activeFlowFilter]);
+  const flowBuckets = useMemo(
+    () => (tab === 'pending' && activeFlowFilter !== 'all' ? splitFlowApprovalBuckets(listed, REVERSAL_KIND) : null),
+    [tab, activeFlowFilter, listed],
+  );
+  const activeFlowLabel = useMemo(() => {
+    if (!specificFlowId) return null;
+    const pool = flowFilteredItems.data ?? items.data ?? [];
+    const match = pool.find((item) => item.sourceFlowId === specificFlowId && item.sourceFlowName);
+    return match?.sourceFlowName ?? null;
+  }, [specificFlowId, flowFilteredItems.data, items.data]);
 
   // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
   const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {
@@ -543,6 +592,7 @@ export function InboxPage() {
           setTab(value as InboxTab);
           setSelected(new Set());
           setConfidenceFilter('all');
+          setFlowOnly(false);
         }}
       >
         {/* On a narrow screen the tabs scroll inside their row (#1270), as the ledger's do (#615). */}
@@ -623,7 +673,7 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled)) && (
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled) || (items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
             <div className="accounting-panel-reveal mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
@@ -656,91 +706,155 @@ export function InboxPage() {
                         )}
                       </div>
                     )}
-                    {tab === 'pending' && financeInstalled && (
+                    {((tab === 'pending' && financeInstalled) || (items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
                       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
-                        <Button
-                          variant={!unclassifiedOnly && confidenceFilter === 'all' ? 'secondary' : 'outline'}
-                          size="sm"
-                          className="min-h-11"
-                          aria-pressed={!unclassifiedOnly && confidenceFilter === 'all'}
-                          onClick={() => {
-                            setUnclassifiedOnly(false);
-                            setConfidenceFilter('all');
-                          }}
-                        >
-                          {t('filter.all', { count: items.data?.length ?? 0 })}
-                        </Button>
-                        <Button
-                          variant={confidenceFilter === 'high' ? 'secondary' : 'outline'}
-                          size="sm"
-                          className="min-h-11"
-                          aria-pressed={confidenceFilter === 'high'}
-                          data-testid="filter-confidence-high"
-                          onClick={() => setConfidenceFilter((current) => (current === 'high' ? 'all' : 'high'))}
-                        >
-                          {t('filter.confidenceHigh', { count: tierCounts.high })}
-                        </Button>
-                        <Button
-                          variant={confidenceFilter === 'medium' ? 'secondary' : 'outline'}
-                          size="sm"
-                          className="min-h-11"
-                          aria-pressed={confidenceFilter === 'medium'}
-                          data-testid="filter-confidence-medium"
-                          onClick={() => setConfidenceFilter((current) => (current === 'medium' ? 'all' : 'medium'))}
-                        >
-                          {t('filter.confidenceMedium', { count: tierCounts.medium })}
-                        </Button>
-                        <Button
-                          variant={confidenceFilter === 'low' ? 'secondary' : 'outline'}
-                          size="sm"
-                          className="min-h-11"
-                          aria-pressed={confidenceFilter === 'low'}
-                          data-testid="filter-confidence-low"
-                          onClick={() => setConfidenceFilter((current) => (current === 'low' ? 'all' : 'low'))}
-                        >
-                          {t('filter.confidenceLow', { count: tierCounts.low })}
-                        </Button>
-                        <Button
-                          variant={unclassifiedOnly ? 'secondary' : 'outline'}
-                          size="sm"
-                          className="min-h-11"
-                          aria-pressed={unclassifiedOnly}
-                          data-testid="filter-unclassified"
-                          onClick={() => setUnclassifiedOnly((current) => !current)}
-                        >
-                          {t('filter.unclassified', { count: unclassifiedCount })}
-                        </Button>
+                        {tab === 'pending' && financeInstalled && (
+                          <>
+                            <Button
+                              variant={!unclassifiedOnly && confidenceFilter === 'all' && activeFlowFilter === 'all' ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="min-h-11"
+                              aria-pressed={!unclassifiedOnly && confidenceFilter === 'all' && activeFlowFilter === 'all'}
+                              onClick={() => {
+                                setUnclassifiedOnly(false);
+                                setConfidenceFilter('all');
+                                setFlowOnly(false);
+                                if (search.flow) clearFlowParam();
+                              }}
+                            >
+                              {t('filter.all', { count: items.data?.length ?? 0 })}
+                            </Button>
+                            <Button
+                              variant={confidenceFilter === 'high' ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="min-h-11"
+                              aria-pressed={confidenceFilter === 'high'}
+                              data-testid="filter-confidence-high"
+                              onClick={() => setConfidenceFilter((current) => (current === 'high' ? 'all' : 'high'))}
+                            >
+                              {t('filter.confidenceHigh', { count: tierCounts.high })}
+                            </Button>
+                            <Button
+                              variant={confidenceFilter === 'medium' ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="min-h-11"
+                              aria-pressed={confidenceFilter === 'medium'}
+                              data-testid="filter-confidence-medium"
+                              onClick={() => setConfidenceFilter((current) => (current === 'medium' ? 'all' : 'medium'))}
+                            >
+                              {t('filter.confidenceMedium', { count: tierCounts.medium })}
+                            </Button>
+                            <Button
+                              variant={confidenceFilter === 'low' ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="min-h-11"
+                              aria-pressed={confidenceFilter === 'low'}
+                              data-testid="filter-confidence-low"
+                              onClick={() => setConfidenceFilter((current) => (current === 'low' ? 'all' : 'low'))}
+                            >
+                              {t('filter.confidenceLow', { count: tierCounts.low })}
+                            </Button>
+                            <Button
+                              variant={unclassifiedOnly ? 'secondary' : 'outline'}
+                              size="sm"
+                              className="min-h-11"
+                              aria-pressed={unclassifiedOnly}
+                              data-testid="filter-unclassified"
+                              onClick={() => setUnclassifiedOnly((current) => !current)}
+                            >
+                              {t('filter.unclassified', { count: unclassifiedCount })}
+                            </Button>
+                          </>
+                        )}
+                        {((items.data?.length ?? 0) > 0 || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
+                          <Button
+                            type="button"
+                            variant={activeFlowFilter !== 'all' ? 'secondary' : 'outline'}
+                            size="sm"
+                            className="min-h-11"
+                            aria-pressed={activeFlowFilter !== 'all'}
+                            data-testid="filter-flow-originated"
+                            onClick={() => {
+                              if (search.flow) {
+                                setFlowOnly(false);
+                                clearFlowParam();
+                              } else {
+                                setFlowOnly((current) => !current);
+                              }
+                            }}
+                          >
+                            {activeFlowLabel
+                              ? t('filter.fromFlowNamed', { name: activeFlowLabel, count: listed.length })
+                              : t('filter.fromFlow', { count: activeFlowFilter !== 'all' ? listed.length : flowCount })}
+                          </Button>
+                        )}
                         {unclassifiedOnly && <span className="text-xs text-subtle-foreground">{t('filter.unclassifiedHint')}</span>}
                       </div>
                     )}
                   </>
                 }
-                hasActiveFilters={unclassifiedOnly || confidenceFilter !== 'all'}
+                hasActiveFilters={unclassifiedOnly || confidenceFilter !== 'all' || activeFlowFilter !== 'all'}
                 onClearAll={() => {
                   setUnclassifiedOnly(false);
                   setConfidenceFilter('all');
+                  setFlowOnly(false);
+                  if (search.flow) clearFlowParam();
                 }}
                 clearLabel={t('clearFilter')}
               />
             </div>
           )}
+          {flowBuckets && listed.length > 0 && (
+            <div
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground"
+              role="status"
+              data-testid="inbox-flow-buckets-summary"
+            >
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-medium text-foreground">{t('filter.flowBucketsTitle')}</span>
+                <span data-testid="inbox-flow-batch-count">
+                  {t('filter.flowBatchBucket', { count: flowBuckets.batchEligible.length })}
+                </span>
+                <span data-testid="inbox-flow-single-count">
+                  {t('filter.flowSingleBucket', { count: flowBuckets.singleOnly.length })}
+                </span>
+              </div>
+              {bulkEnabled && flowBuckets.batchEligible.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 md:min-h-7"
+                  disabled={sending}
+                  data-testid="inbox-select-flow-batch"
+                  onClick={() => setSelected(new Set(flowBuckets.batchEligible.map((item) => item.id)))}
+                >
+                  {t('filter.selectFlowBatch', { count: flowBuckets.batchEligible.length })}
+                </Button>
+              )}
+            </div>
+          )}
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
-          {!items.isLoading && !items.error && (
+          {!listQuery.isLoading && !listQuery.error && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
-              {unclassifiedFilter && activeConfidenceFilter === 'all'
-                ? t('filter.unclassified', { count: listed.length })
-                : !unclassifiedFilter && activeConfidenceFilter === 'high'
-                  ? t('filter.confidenceHigh', { count: listed.length })
-                  : !unclassifiedFilter && activeConfidenceFilter === 'medium'
-                    ? t('filter.confidenceMedium', { count: listed.length })
-                    : !unclassifiedFilter && activeConfidenceFilter === 'low'
-                      ? t('filter.confidenceLow', { count: listed.length })
-                      : !unclassifiedFilter && activeConfidenceFilter === 'all'
-                        ? t('filter.all', { count: listed.length })
-                        : `${t(`tabs.${tab}`)}: ${listed.length}`}
+              {activeFlowFilter !== 'all' && !unclassifiedFilter && activeConfidenceFilter === 'all'
+                ? activeFlowLabel
+                  ? t('filter.fromFlowNamed', { name: activeFlowLabel, count: listed.length })
+                  : t('filter.fromFlow', { count: listed.length })
+                : unclassifiedFilter && activeConfidenceFilter === 'all'
+                  ? t('filter.unclassified', { count: listed.length })
+                  : !unclassifiedFilter && activeConfidenceFilter === 'high'
+                    ? t('filter.confidenceHigh', { count: listed.length })
+                    : !unclassifiedFilter && activeConfidenceFilter === 'medium'
+                      ? t('filter.confidenceMedium', { count: listed.length })
+                      : !unclassifiedFilter && activeConfidenceFilter === 'low'
+                        ? t('filter.confidenceLow', { count: listed.length })
+                        : !unclassifiedFilter && activeConfidenceFilter === 'all'
+                          ? t('filter.all', { count: listed.length })
+                          : `${t(`tabs.${tab}`)}: ${listed.length}`}
             </p>
           )}
-          {items.isLoading ? (
+          {listQuery.isLoading ? (
             split ? (
               <div
                 className="grid grid-cols-[minmax(19rem,0.75fr)_minmax(0,1.25fr)] items-start gap-6"
@@ -760,24 +874,26 @@ export function InboxPage() {
                 ))}
               </div>
             )
-          ) : items.error && listed.length === 0 ? (
+          ) : listQuery.error && listed.length === 0 ? (
             // A list that failed to load is not an empty one: say so, and offer the retry (#6193).
             <div className="accounting-panel-reveal">
-              <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
+              <LoadError error={listQuery.error} refetch={listQuery.refetch} isFetching={listQuery.isFetching} />
             </div>
           ) : listed.length === 0 ? (
             <div className="accounting-panel-reveal">
               <Empty
                 title={
-                  unclassifiedFilter
-                    ? t('filter.unclassifiedEmpty')
-                    : activeConfidenceFilter !== 'all'
-                      ? t('filter.confidenceEmpty')
-                      : tab === 'pending'
-                        ? t('emptyPending')
-                        : t('emptyOther')
+                  activeFlowFilter !== 'all'
+                    ? t('filter.fromFlowEmpty')
+                    : unclassifiedFilter
+                      ? t('filter.unclassifiedEmpty')
+                      : activeConfidenceFilter !== 'all'
+                        ? t('filter.confidenceEmpty')
+                        : tab === 'pending'
+                          ? t('emptyPending')
+                          : t('emptyOther')
                 }
-                hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' ? t('emptyPendingHint') : undefined}
+                hint={tab === 'pending' && !unclassifiedFilter && activeConfidenceFilter === 'all' && activeFlowFilter === 'all' ? t('emptyPendingHint') : undefined}
                 action={
                   tab === 'pending' && installedModules().includes('finance') ? (
                     <Link
@@ -799,7 +915,7 @@ export function InboxPage() {
               <section
                 aria-label={t('queueRegion')}
                 data-testid="inbox-split-queue"
-                className="sticky top-16 max-h-[calc(100dvh-5rem)] overflow-y-auto"
+                className="sticky top-16 max-h-[calc(100dvh-5rem)] overflow-y-auto md:top-4"
               >
                 <div className="overflow-hidden rounded-xl border bg-card">
                   <div className="accounting-table-region">

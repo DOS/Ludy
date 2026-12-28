@@ -27,6 +27,7 @@ import {
   type HrProbationRemindersResult,
   type HrProbationReviewView,
   type HrProbationTaskFact,
+  type HrSummaryMetaResult,
   type ProjectMemberCompletedTasksResult,
 } from '@ludy/kernel-contract';
 import { addCalendarDaysIso, diffCalendarDays, money, parseIsoCalendarDate } from '@ludy/l10n-vn';
@@ -545,7 +546,7 @@ interface ProbationDueQueueBundle {
   tenantSlug: string | null;
 }
 
-function buildProbationReminderMeta(item: HrProbationDueQueueItem): Record<string, string | number | null> {
+function buildProbationReminderMeta(item: HrProbationDueQueueItem): HrSummaryMetaResult {
   const title =
     item.milestone === 'day_30_checkin'
       ? `Ludy HR: Nhac check-in thu viec 30 ngay (${item.employeeCode})`
@@ -553,7 +554,7 @@ function buildProbationReminderMeta(item: HrProbationDueQueueItem): Record<strin
         ? `Ludy HR: Nhan su sap ket thuc thu viec (${item.employeeCode})`
         : `Ludy HR: Den han danh gia ket thuc thu viec (${item.employeeCode})`;
   const status = item.daysRemaining < 0 ? 'overdue' : item.daysRemaining === 0 ? 'due_today' : 'upcoming';
-  const checked = validateHrChatSummaryMeta({
+  return validateHrChatSummaryMeta({
     event: 'probation_milestone_reminder',
     kind: item.milestone,
     date: item.milestoneDate,
@@ -561,10 +562,6 @@ function buildProbationReminderMeta(item: HrProbationDueQueueItem): Record<strin
     count: 1,
     status,
   });
-  if (!checked.ok) {
-    throw new DomainError(checked.code, 422, checked.message);
-  }
-  return checked.value;
 }
 
 async function loadProbationDueQueue(
@@ -934,6 +931,8 @@ export const probationRemindersSend = defineCommand({
 
     const planned: PlannedDelivery[] = [];
     const skippedItems: HrProbationReminderDispatchItem[] = [];
+    let skippedNoChannelCount = 0;
+    let skippedRefusedCount = 0;
 
     for (const entry of bundle.evaluatedItems) {
       const { item, managerChannelId } = entry;
@@ -941,6 +940,7 @@ export const probationRemindersSend = defineCommand({
       const recipientUserId = managerChannelId !== null ? item.managerUserId : null;
 
       if (!targetChannelId) {
+        skippedNoChannelCount += 1;
         skippedItems.push({
           employeeId: item.employeeId,
           milestone: item.milestone,
@@ -961,7 +961,22 @@ export const probationRemindersSend = defineCommand({
       }
 
       const dedupeKey = `prob_rem:${item.employeeId}:${item.milestone}:${item.milestoneDate}`;
-      const summaryMeta = buildProbationReminderMeta(item);
+      const summaryMetaResult = buildProbationReminderMeta(item);
+      if (!summaryMetaResult.ok) {
+        // Fail closed per item: skip and record the refusal without aborting the rest of the org batch.
+        skippedRefusedCount += 1;
+        skippedItems.push({
+          employeeId: item.employeeId,
+          milestone: item.milestone,
+          milestoneDate: item.milestoneDate,
+          queuedChannels: 0,
+          deduplicated: false,
+          skippedNoChannel: false,
+          skippedRefused: true,
+          skipCode: summaryMetaResult.code,
+        });
+        continue;
+      }
 
       planned.push({
         employeeId: item.employeeId,
@@ -971,7 +986,7 @@ export const probationRemindersSend = defineCommand({
         recipientUserId,
         dedupeKey,
         deepLinkPath,
-        summaryMetaJson: JSON.stringify(summaryMeta),
+        summaryMetaJson: JSON.stringify(summaryMetaResult.value),
       });
     }
 
@@ -1053,7 +1068,8 @@ export const probationRemindersSend = defineCommand({
       candidatesCount: bundle.evaluatedItems.length,
       queuedCount,
       deduplicatedCount,
-      skippedNoChannelCount: skippedItems.length,
+      skippedNoChannelCount,
+      skippedRefusedCount,
     });
 
     return {
@@ -1062,7 +1078,8 @@ export const probationRemindersSend = defineCommand({
       candidatesCount: bundle.evaluatedItems.length,
       queuedCount,
       deduplicatedCount,
-      skippedNoChannelCount: skippedItems.length,
+      skippedNoChannelCount,
+      skippedRefusedCount,
       items,
     };
   },

@@ -6,7 +6,7 @@
 import { EXPORT_TABLES, OWNER_RUN_EXPORT_TABLES } from '@ludy/kernel';
 
 // The schemas the check covers: every crove_* schema with org_id tables. A new schema is a failure until its tables are decided (exported or named below).
-export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
+export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel', 'ludy_crm', 'ludy_hr', 'ludy_meetings', 'ludy_notes', 'ludy_social', 'ludy_ads', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger', 'ludy_mail'];
 
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
@@ -28,6 +28,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_kernel.external_mcp_tool': 'cached external Remote MCP tool schemas and per-tool toggles: deployment-bound integration cache ended when the org closes (#11758)',
   'ludy_kernel.external_mcp_action_proposal': 'human-reviewed external Remote MCP write action proposals: transient tainted integration queue ended when the org closes (#11758)',
   'ludy_kernel.conversation_routing_cursor': 'transient deterministic round-robin pointer state for Inbox smart routing: runtime machinery (#12124)',
+  'ludy_kernel.automation_flow_emitted_event': 'runtime outbox event causation lineage mapping flow runs to emitted event IDs for loop prevention: runtime machinery (#13408)',
   'ludy_kernel.conversation_faq_hit': 'per-conversation/rule FAQ auto-reply cooldown log: runtime rate-limit machinery, no message content (#12306)',
   'ludy_kernel.web_chat_session': 'public website live chat visitor session token hashes (token_sha256): ephemeral definer-only credentials purged with the org and on PDPL erasure (#12307)',
   // Private to one member by row security (no owner or admin path): the snapshot reads as the system context, which would give the owner what the app never shows them.
@@ -86,6 +87,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.bot_session': 'a meeting bot session: the SHA-256 of a one-time capture grant, runtime machinery (#6080)',
   'ludy_meetings.member_hook': "a member's own webhook with its sealed secret: a credential, private to its member",
   'ludy_sign.api_key': 'scoped external eSign REST API key hashes (key_sha256): definer-only credentials',
+  'ludy_social.api_key': 'scoped external Social REST API key hashes (key_sha256): definer-only credentials (#13453)',
   'ludy_sign.ca_connection': 'sealed CA provider credentials (secret_envelope): definer-only credentials',
   'ludy_sign.member_ca_connection': "private to its member: a member's own sealed personal CA credentials (secret_envelope), definer-only (#12483)",
   'ludy_sign.webhook': 'outbound eSign webhook endpoints with broker-sealed HMAC secrets (secret_envelope): definer-only credentials',
@@ -155,6 +157,17 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.transcript_segment': 'the published transcript segments of those shared, unexpired meetings, through ludy_kernel.meeting_transcript_export_rows() (meetings.transcript_segment)',
   'ludy_meetings.meeting_result': 'the published summary and decisions of those shared, unexpired meetings, through ludy_kernel.meeting_result_export_rows() (meetings.result)',
   'ludy_meetings.action_item': 'the published action items of those shared, unexpired meetings, through ludy_kernel.meeting_action_item_export_rows() (meetings.action_item)',
+  // Ludy Mail (#13414, ADR-0071): shared mailboxes and their child records export via dedicated filtered ludy_kernel.mail_shared_*_export_rows() definers; private mailboxes stay out and are counted per owner in ludy_kernel.mail_private_counts() (mail.private_count); sealed credentials never export.
+  'ludy_mail.hosted_dkim_key': 'sealed 2048-bit RSA DKIM private key per hosted custom domain (envelope): definer-only credentials (#13551)',
+  'ludy_mail.mailbox_credential': 'sealed Gmail/Microsoft OAuth and IMAP/SMTP credentials per mailbox (envelope): definer-only credentials (#13414)',
+  'ludy_mail.mailbox_account': 'shared mailboxes export through ludy_kernel.mail_shared_export_rows() (mail.shared_mailbox); private mailboxes stay out and are counted per owner in mail.private_count (#13414)',
+  'ludy_mail.mailbox_member': 'shared mailbox memberships export through ludy_kernel.mail_shared_member_export_rows() (mail.shared_member) (#13414)',
+  'ludy_mail.folder': 'shared mailbox folders export through ludy_kernel.mail_shared_folder_export_rows() (mail.shared_folder); private mailbox folders stay out (#13414)',
+  'ludy_mail.thread': 'shared mailbox threads export through ludy_kernel.mail_shared_thread_export_rows() (mail.shared_thread); private mailbox threads stay out (#13414)',
+  'ludy_mail.thread_folder': 'shared mailbox thread-folder mappings export through ludy_kernel.mail_shared_thread_folder_export_rows() (mail.shared_thread_folder); private mailbox mappings stay out (#13414)',
+  'ludy_mail.message': 'shared mailbox messages (excluding author_only drafts) export through ludy_kernel.mail_shared_message_export_rows() (mail.shared_message); private mailbox messages and private drafts stay out (#13414)',
+  'ludy_mail.message_attachment': 'shared mailbox attachment metadata (excluding author_only draft attachments and raw blobs) exports through ludy_kernel.mail_shared_attachment_export_rows() (mail.shared_attachment); private mailbox attachments stay out (#13414)',
+  'ludy_mail.thread_link': 'shared mailbox thread links export through ludy_kernel.mail_shared_thread_link_export_rows() (mail.shared_thread_link); private mailbox links stay out (#13414)',
   // Runtime machinery, caches and logs.
   'ludy_meetings.hook_delivery': 'a webhook delivery queue row: runtime machinery',
   'ludy_social.digest_week': 'a weekly digest marker (sent_at): machinery',

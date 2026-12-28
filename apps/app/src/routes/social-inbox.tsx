@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // The Inbox of the Social app (CV3, #2306, plan docs/plan/conversations.md section 11): the comments on the org's posts and the private messages of its
-// channels, together, in two panes (the conversation and the contact beside it from 2xl). The comment inbox of CV1 (#2303) redirects here; a post page keeps its own "Bình luận" tab, a second view of the same
-// comment conversations. How long conversations are kept is an org setting, in Settings (#3582); saved replies and auto-draft live in the Inbox settings drawer (#3673).
+// channels, together, in a unified edge-to-edge split workspace inside the standard CRM app shell (#13449). The comment inbox of CV1 (#2303) redirects
+// here; a post page keeps its own "Bình luận" tab, a second view of the same comment conversations. How long conversations are kept is an org setting,
+// in Settings (#3582); saved replies and auto-draft live in the Inbox settings drawer (#3673).
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useRef, type RefObject } from 'react';
@@ -18,30 +19,18 @@ import { useMe } from '../components/conversation-inbox.tsx';
 import { AvailabilityControl, InboxScreen } from '../components/conversation-inbox-screen.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
 import { orpc } from '../lib/api.ts';
-import { installedApps, isShellItemHidden, MENU_JOB_NAME, type NavMessage } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { parseConversationInboxSearch, type InboxSearch } from '../lib/conversation-inbox.ts';
-import { menuIcon } from '../lib/menu-icons.ts';
-import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
+import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { withSearch } from '../lib/search.ts';
 
 export function SocialInboxPage() {
   const t = useTranslations('conversations.inbox');
-  const tNav = useTranslations('nav');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const search: InboxSearch = useSearch({ strict: false });
   const navigate = useNavigate();
+  const split = useMediaQuery(INBOX_SPLIT_UP);
   const { canWrite, isAdmin } = useMe();
-  useModulesVersion();
-  const modules = installedModules();
-  const crmNavItems = (() => {
-    if (!modules.includes('crm')) return [];
-    const crmApp = installedApps(modules).find((app) => app.id === 'crm');
-    if (!crmApp) return [];
-    const visibility = { manager: isAdmin, hrMember: canWrite, showAiConnections: false };
-    return crmApp.groups.flatMap((group) => group.items).filter((item) => !isShellItemHidden(item, visibility));
-  })();
-  const showCrmTopNav = crmNavItems.length > 1;
   const aiOn = getConfig().aiEnabled === true;
   const settingsOpen = search.settings === true;
   const settingsTriggerRef = useRef<HTMLButtonElement>(null);
@@ -54,74 +43,44 @@ export function SocialInboxPage() {
     });
   };
   return (
-    // On a phone the open conversation takes the whole screen: the heading and the status line give way to it (the screen marks `data-reading`).
+    // On desktop (>= xl, split=true), the standard CRM subsidebar stays visible on the left and the Inbox renders edge-to-edge
+    // immediately under the 40px GlobalTopBar with Hộp thư filter header + Settings in the list header and Availability in the list
+    // footer (#13300, #13449). On mobile/tablet (< xl), the compact header stays visible and gives way when reading a thread (`data-reading`).
     // When the compact Vy dock is active on desktop (#13287), reserve a 56px bottom gutter inside the workspace canvas so the bottom-right trigger never overlaps the reply composer or panes.
-    <div className="flex flex-col bg-muted/40 xl:h-[max(34rem,calc(100dvh-3.5rem))] group-data-[vy-dock-compact=true]/main:xl:h-[max(34rem,calc(100dvh-3rem))] group-data-[vy-dock-compact=true]/main:xl:pb-14 max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
+    <div className="flex flex-col bg-background xl:h-[max(34rem,calc(100dvh-var(--shell-topbar-h)))] group-data-[vy-dock-compact=true]/main:xl:pb-14 max-xl:[&:has([data-reading=true])_[data-inbox-intro]]:hidden">
       <ScreenTitle name={t('pageTitle')} />
-      <header
-        data-inbox-intro
-        className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-x-clip border-b border-border/60 bg-background/85 px-4 py-1.5 backdrop-blur-xs"
-      >
-        <div className="flex min-w-0 max-w-full items-center gap-2.5">
-          {showCrmTopNav ? (
-            <>
-              <h1 className="sr-only">{t('pageTitle')}</h1>
-              <nav
-                aria-label={t('crmNavLabel')}
-                data-testid="crm-inbox-top-nav"
-                className="flex min-w-0 max-w-full flex-wrap items-center gap-1"
-              >
-                {crmNavItems.map((item) => {
-                  const isCurrent = item.to === '/$slug/social/inbox';
-                  const navKey = (MENU_JOB_NAME[item.label] ?? item.label) as NavMessage;
-                  const label = isCurrent ? t('pageTitle') : tNav(navKey);
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      params={{ slug }}
-                      {...(isCurrent ? { 'aria-current': 'page' as const } : {})}
-                      data-testid={`crm-inbox-nav-${item.label}`}
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-md:min-h-11 pointer-coarse:min-h-11',
-                        isCurrent
-                          ? 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
-                          : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
-                      )}
-                    >
-                      <NavIcon name={menuIcon(item.label)} className="size-4 shrink-0" />
-                      <span>{label}</span>
-                    </Link>
-                  );
-                })}
-              </nav>
-            </>
-          ) : (
-            <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">{t('pageTitle')}</h1>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <AvailabilityControl paused={settingsOpen} />
-          <Button
-            ref={settingsTriggerRef}
-            type="button"
-            variant="ghost"
-            size="sm"
-            aria-haspopup="dialog"
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen(true)}
-            className="max-md:min-h-11 pointer-coarse:min-h-11"
-            data-testid="inbox-settings-trigger"
-          >
-            <NavIcon name="settings" className="mr-1.5 size-3.5" />
-            {t('settingsTrigger')}
-          </Button>
-        </div>
-      </header>
+      {!split && (
+        <header
+          data-inbox-intro
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 overflow-x-clip border-b border-border/60 bg-background px-4 py-1.5"
+        >
+          <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">{t('pageTitle')}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <AvailabilityControl paused={settingsOpen} />
+            <Button
+              ref={settingsTriggerRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-haspopup="dialog"
+              aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen(true)}
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              data-testid="inbox-settings-trigger"
+            >
+              <NavIcon name="settings" className="mr-1.5 size-3.5" />
+              {t('settingsTrigger')}
+            </Button>
+          </div>
+        </header>
+      )}
       <UrgentListeningStrip slug={slug} paused={settingsOpen} />
       <InboxScreen
         search={search}
         covered={settingsOpen}
+        settingsOpen={settingsOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
+        settingsTriggerRef={settingsTriggerRef}
         onSearch={(next) => void navigate({ to: '/$slug/social/inbox', params: { slug }, search: next, replace: true })}
       />
       <InboxSettingsDrawer
@@ -148,7 +107,7 @@ function UrgentListeningStrip({ slug, paused }: { slug: string; paused: boolean 
   const urgentCount = summary.data?.urgentCount ?? 0;
   if (urgentCount <= 0) return null;
   return (
-    <div data-inbox-intro className="shrink-0 border-b border-border/60 bg-background/85 px-4 py-2">
+    <div data-inbox-intro className="shrink-0 border-b border-border/60 bg-background px-4 py-2">
       <CollapsibleAlertBar
         tone="warning"
         title={t('listeningUrgentTitle')}

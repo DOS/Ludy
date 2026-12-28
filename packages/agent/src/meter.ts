@@ -55,6 +55,14 @@ export const AI_FEATURES = {
   'crm.booking_schedule': 'crm',
   // Dy operational coworker grounded "Hàng đã về" restock notice draft (#12849, Wave I5): zero customer PII in prompt, grounded strictly on catalog price & org name, zero DB writes, always tainted=true.
   'crm.restock_waitlist_notice_draft': 'crm',
+  // Dy operational coworker FAQ draft extraction from a resolved Inbox conversation (#13307, Help Center Slice 2): PII-scrubbed conversation messages only, zero DB writes, returns tainted draft for human editing and explicit publishing.
+  'crm.help_article_draft': 'crm',
+  // Dy operational coworker Help Center RAG cited reply draft for Inbox (#13371, Dy CSKH & Sales Slice 1): strictly org-scoped published Help Center excerpts fenced per ADR-0018, deterministic citation ID allowlist check, AI-off fallback to quick-insert links, zero auto-send.
+  'crm.help_center_reply_draft': 'crm',
+  // Dy operational coworker automatic safe internal lead intent classification, fit score (0-100), rationale, and tagging (#13371, Dy CSKH & Sales Slice 1): Owner Decision A2 safe internal write via Runtime.execute(), zero outbound sends, deterministic AI-off fallback.
+  'crm.lead_triage': 'crm',
+  // Dy operational coworker stale-deal personalized follow-up draft generator (#13463, Dy CSKH & Sales Slice 2): ADR-0018 fenced deal/activity/quote context, fail-closed Zod + anti-fabrication price/discount/link guards, 100% deterministic VI/EN AI-off fallback, strictly human-in-the-loop (zero auto-send).
+  'crm.deal_followup_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
@@ -72,8 +80,18 @@ export const AI_FEATURES = {
   'kernel.coworker_chat': 'kernel',
   // Pillar 3 External MCP Connectors read-only tool invocation by Vy (gm) (#11758): counts against kernel budget and requires withAiScope.
   'kernel.external_mcp_tool': 'kernel',
+  // Unified Calendar Slice 3 (#13333): metered Vy scheduling proposals (optimal shared slots, conflict reschedules, pre-meeting briefs) grounded strictly on deterministic candidates; always tainted, human approval required.
+  'vy.calendar_schedule': 'kernel',
+  // Vy Routines Slice 1 (#13418, Refs #13366): metered Vietnamese executive synthesis over deterministic routine reads with deterministic AI-off fallback; always tainted, human approval required for R2/R3 actions.
+  'vy.routine_synthesize': 'kernel',
+  // Vy Routines Slice 3 (#13556, Refs #13366): bounded zero-tool natural-language routine draft parser with deterministic Vietnamese/English AI-off fallback; pure preview, zero DB writes, always tainted=true.
+  'vy.routine_draft_parse': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
+  // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.
+  'ads.autopilot_draft': 'ads',
+  // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection & 1-tap VND proposal rationales with deterministic AI-off fallback; strictly grounded numbers, zero auto-spend.
+  'ads.optimization_proposals': 'ads',
   // AI Creative Asset Studio (Wave K2, #13207): metered 3-variant Vietnamese ad copy and OpenAI-compatible image generation.
   'ads.creative_copy': 'ads',
   'ads.creative_image': 'ads',
@@ -100,6 +118,10 @@ export const AI_FEATURES = {
   'finance.month_close_explain': 'finance',
   // Ly's 1-page month-end executive brief (#7930, Wave 64b; Refs #7891): reads aggregate counts, risk score, ratios, and closed codes only (zero PII), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
   'finance.month_end_summary': 'finance',
+  // Ly's Auto-Close Autopilot executive brief (#13374, Wave 31-1): strictly zero-PII aggregate counts, regime, account codes, and decimal totals only; deterministic fallback when AI is off or over budget.
+  'finance.close_autopilot_brief': 'finance',
+  // Wave 31-3 Vy -> Ly draft-only action-proposal dispatcher (#13376): classifies task text into the 3 draft-only kinds and allowed read-only LY_FINANCE_TOOLS; deterministic fallback with AI off; zero ledger/send/bank side effect.
+  'finance.vy_ly_dispatch': 'finance',
   // Ly's autonomous tax calendar priority brief (#9886, Wave 5A-1; Refs #9885): reads strictly PII-free counts, obligation codes, periods, daysLeft, and readiness states only (zero amounts/names/tax codes), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
   'finance.tax_calendar_brief': 'finance',
   // The finance coworker's note on the year-end checklist (#5283): it puts the open items that can be done now in the order to do them and says why, told which items are open and no count, date or amount; refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when its order is not exactly the open items.
@@ -122,6 +144,8 @@ export const AI_FEATURES = {
   'finance.tax_risk_explanation_draft': 'finance',
   // Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572): reads PII-free booleans, risk bands, and counts only (zero raw VND amounts, party names, or tax codes), rejects digits/amounts/URLs/HTML/promises, <= 350 chars, falls back deterministically when AI is off, never writes to DB.
   'finance.owner_tax_brief': 'finance',
+  // Ly coworker's optional zero-PII advisory note accompanying the 5-line Vietnamese CFO Flash Report draft (#13401): reads strictly PII-free booleans, risk band, and missing-source flags (zero raw VND amounts, party names, or tax codes), rejects digits/currency/URLs/HTML/promises, <= 280 chars, falls back deterministically when AI is off, never writes to DB.
+  'finance.cfo_flash_report': 'finance',
   // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.supplier_risk_summary': 'finance',
   // Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093): reads strictly aggregate counts by category/status and total CIT exposure VND only (zero vendor names, zero MSTs, zero invoice numbers, zero UUIDs), falls back deterministically when AI is off or capped, never writes to DB.
@@ -130,6 +154,8 @@ export const AI_FEATURES = {
   'finance.tax_dossier_readiness': 'finance',
   // Ly coworker's metered PII-free Working Capital (DSO/DPO), AR/AP Aging & Concentration executive commentary (Wave 7C-2A, #10960): reads strictly aggregate aging buckets, DSO/DPO/gap days, Top-3 concentration percentages, and watchlist aggregate count/VND only (zero party names, zero MSTs, zero contact details), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.working_capital_commentary': 'finance',
+  // Ly coworker's metered strictly zero-PII overhead allocation note (Wave 30-3, #13358): explains allocation weights and spread from anonymized aggregates only (zero project codes/names, zero party names, zero UUIDs), deterministic fallback when AI is off, tainted output disclaimer, never writes to DB.
+  'finance.costing_allocation_note': 'finance',
   // Ly coworker's metered PII-free Inventory Capital Health executive commentary (Wave 8C-1, #11094): reads strictly aggregate GL/sub-ledger balances, 60/90/180d+ aging totals, DIO days, negative-stock/unpriced/unclosed counts, and TT48 TK 2294 readiness flags only (zero SKU names/codes, zero supplier names, zero document IDs), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.inventory_health_commentary': 'finance',
   // Ly coworker's metered PII-free Comparative Financial Statement Variance commentary (Wave 7C-1A, #10958): reads strictly aggregated statement line codes, numeric deltaVnd/deltaPct, and period labels only (zero counterparty names, zero MSTs, zero voucher descriptions), falls back deterministically when AI is off or capped, never writes to DB.
@@ -194,6 +220,8 @@ export const AI_FEATURES = {
   // description, no account); a line that states a figure it was not given is refused, and a person asks for the payment and approves it.
   'finance.bank_match_explain': 'finance',
   'finance.bank_line_account': 'finance',
+  // Ly self-learning expense categorization rule keyword normalizer (Wave 31-2, Refs #13375): receives only sanitized memo tokens (emails, URLs, handles, markup, and digit runs removed), never posts or activates rules, and falls back deterministically when AI is off or over budget.
+  'finance.expense_keyword_normalize': 'finance',
   // The finance coworker's one line on the Sàn screen (#2516 slice E): code read the facts from the books (settlements waiting to be posted, what the platforms owe, fees awaiting an invoice), the model
   // only words them from those four numbers; a line that states a figure it was not given, a link, or says something was posted, approved or paid is refused. A read, never a post.
   'finance.marketplace_line': 'finance',
@@ -663,6 +691,11 @@ export const AI_FEATURES = {
   'email.journey_step_copy': 'email',
   // Ludy Messenger Phase 2A (#9580, Refs #9274): @Vy mention replies in channels/DMs/threads, metered through the org AI budget.
   'messenger.vy_mention': 'messenger',
+  // Ludy Mail Slice 4a (#13451, Epic #13355, docs/plan/ludy-mail.md section 6): tool-less, ADR-0018 cryptographic-nonce-fenced
+  // inbound email triage & action extraction, multi-message thread summary, and author-private reply draft.
+  'mail.triage_and_extract': 'mail',
+  'mail.thread_summary': 'mail',
+  'mail.reply_draft': 'mail',
   // Vy's metered Client Portal payment-nudge, CSAT recovery & testimonial drafter (#10913, Wave 35A Slice 3): zero tools, <<< >>> fenced untrusted text, decimal.js money/bank/memo grounding, 100% deterministic VI/EN fallback; zero DB writes or auto-sends.
   'projects.portal_cash_csat_draft': 'projects',
 } as const satisfies Record<string, string>;

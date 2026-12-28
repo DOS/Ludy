@@ -21,7 +21,8 @@ import { z } from 'zod';
 // marketplace_columns: the same kind of file when no platform profile fits its headers (#4035, #3850 slice 1b). The request is a JSON envelope (the file as base64, and with it the platform the person
 // picked and the column mapping to check); the answer is the masked sheet (header texts and the SHAPES of a few values, never a value, buyer columns blanked) or the result of checking the mapping on the real file.
 // image_vision: a PNG, JPEG or WebP rebuilt without its metadata (EXIF, GPS, XMP, comments, thumbnails) for a vision model (#13114).
-export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr', 'image_vision'] as const;
+// mail_mime: a full RFC 5322 email parsed for Ludy Mail with deterministic allowlist HTML sanitization, tracking-pixel removal, and bounded attachment metadata (#13416).
+export const EXTRACT_KINDS = ['einvoice_xml', 'pdf_text', 'pdf_pages_text', 'docx_text', 'xlsx_text', 'csv_text', 'pptx_pages_text', 'docx_to_pdf', 'docx_merge_to_pdf', 'pdf_inspect', 'pdf_transform', 'pdf_seal', 'pdf_embed_cms', 'mime', 'mail_mime', 'zip', 'portal_invoice_list', 'dsn', 'html_meta', 'feed', 'bank_statement', 'marketplace_orders', 'marketplace_income', 'marketplace_columns', 'hr_id_ocr', 'hr_receipt_ocr', 'image_vision', 'misa_catalog', 'closing_dossier_pdf'] as const;
 export type ExtractKind = (typeof EXTRACT_KINDS)[number];
 export const zExtractKind = z.enum(EXTRACT_KINDS);
 
@@ -140,6 +141,23 @@ export const EXTRACT_LIMITS = {
   maxVisionImageBytes: 2 * MiB,
   maxVisionImageEdge: 8192,
   maxVisionImagePixels: 50_000_000,
+  // Ludy Mail RFC 5322 MIME parsing and allowlist HTML pre-sanitization (#13416, docs/plan/ludy-mail.md Section 7).
+  maxMailHtmlChars: 512_000,
+  maxMailPlainTextChars: 200_000,
+  maxMailAttachments: 50,
+  maxMailAttachmentBytes: 25 * MiB,
+  maxMailTotalAttachmentBytes: 36 * MiB,
+  maxMailFilenameChars: 255,
+  maxMailContentTypeChars: 128,
+  maxMailContentIdChars: 255,
+  maxMailSignatureMarkdownChars: 8_000,
+  // MISA 5-catalog import (.xlsx envelope) and deterministic closing PDF dossier (#13401).
+  maxMisaCatalogBytes: 10 * MiB,
+  maxMisaCatalogRequestBytes: Math.ceil((10 * MiB) / 3) * 4 + 16 * 1024,
+  maxMisaCatalogRows: 20_000,
+  // 200 findings * 2,000 Vietnamese UTF-8 chars can exceed 1 MiB, so allow 2 MiB for the JSON envelope.
+  maxClosingDossierRequestBytes: 2 * MiB,
+  maxClosingDossierPdfBytes: 5 * MiB,
 } as const;
 
 export const DOCX_MERGE_VAR_KEY_PATTERN = /^(?:[a-z0-9_]{1,64}|[a-z0-9_]{1,32}\.[a-z0-9_]{1,32})$/;
@@ -176,7 +194,7 @@ export type ArchiveRejection = (typeof ARCHIVE_REJECTIONS)[number];
 export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'docx_to_pdf') return EXTRACT_LIMITS.maxSignDocxBytes;
   if (kind === 'docx_merge_to_pdf') return EXTRACT_LIMITS.maxDocxMergeRequestBytes;
-  if (kind === 'mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
+  if (kind === 'mime' || kind === 'mail_mime' || kind === 'dsn') return EXTRACT_LIMITS.maxEmailBytes;
   if (kind === 'pdf_seal') return EXTRACT_LIMITS.maxPdfSealRequestBytes;
   if (kind === 'pdf_transform') return EXTRACT_LIMITS.maxPdfTransformRequestBytes;
   if (kind === 'pdf_embed_cms') return EXTRACT_LIMITS.maxPdfEmbedCmsRequestBytes;
@@ -190,6 +208,8 @@ export function maxRequestBytes(kind: ExtractKind): number {
   if (kind === 'hr_receipt_ocr') return EXTRACT_LIMITS.maxReceiptOcrBytes;
   if (kind === 'image_vision') return EXTRACT_LIMITS.maxVisionSourceBytes;
   if (kind === 'xlsx_text' || kind === 'csv_text') return EXTRACT_LIMITS.maxXlsxTextBytes;
+  if (kind === 'misa_catalog') return EXTRACT_LIMITS.maxMisaCatalogRequestBytes;
+  if (kind === 'closing_dossier_pdf') return EXTRACT_LIMITS.maxClosingDossierRequestBytes;
   return EXTRACT_LIMITS.maxFileBytes;
 }
 
@@ -335,6 +355,53 @@ export const zExtractedEmail = z.strictObject({
     .optional(),
 });
 export type ExtractedEmail = z.infer<typeof zExtractedEmail>;
+
+// Structured Ludy Mail MIME extraction result (#13416): normalized addresses, safe plain-text fallback,
+// allowlist-sanitized HTML, tracking-pixel neutralization telemetry, and bounded attachment metadata/bytes.
+export const zExtractedMailAddress = z.strictObject({
+  address: zText.min(1),
+  name: zText.nullable(),
+});
+export type ExtractedMailAddress = z.infer<typeof zExtractedMailAddress>;
+
+export const zExtractedMailAttachment = z
+  .strictObject({
+    filename: z.string().min(1).max(EXTRACT_LIMITS.maxMailFilenameChars),
+    contentType: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentTypeChars),
+    sizeBytes: z.number().int().min(0).max(EXTRACT_LIMITS.maxEmailBytes),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    isInline: z.boolean(),
+    contentId: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentIdChars).nullable(),
+    contentBase64: z.base64().max(Math.ceil(EXTRACT_LIMITS.maxMailAttachmentBytes / 3) * 4).nullable(),
+    truncated: z.boolean(),
+  })
+  .refine((a) => (a.contentBase64 === null) === a.truncated, {
+    message: 'contentBase64 must be null if and only if truncated is true',
+  });
+export type ExtractedMailAttachment = z.infer<typeof zExtractedMailAttachment>;
+
+export const zExtractedMailMime = z.strictObject({
+  messageId: zText.nullable(),
+  inReplyTo: zText.nullable(),
+  references: z.array(zText).max(EXTRACT_LIMITS.maxMailRefs),
+  from: zExtractedMailAddress.nullable(),
+  to: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  cc: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  bcc: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  replyTo: z.array(zExtractedMailAddress).max(EXTRACT_LIMITS.maxRecipients),
+  subject: zText.nullable(),
+  sentAt: z.iso.datetime({ offset: true }).nullable(),
+  bodyText: z.string().min(1).max(EXTRACT_LIMITS.maxMailPlainTextChars).nullable(),
+  sanitizedHtml: z.string().min(1).max(EXTRACT_LIMITS.maxMailHtmlChars).nullable(),
+  hasRemoteImages: z.boolean(),
+  strippedTrackingPixels: z.number().int().min(0).max(10_000),
+  attachments: z.array(zExtractedMailAttachment).max(EXTRACT_LIMITS.maxMailAttachments),
+  truncatedAttachments: z.number().int().min(0).max(10_000),
+  automated: z.boolean(),
+  multipleFrom: z.boolean(),
+  authResults: z.array(z.string().max(EXTRACT_LIMITS.maxAuthResultChars)).max(EXTRACT_LIMITS.maxAuthResults),
+});
+export type ExtractedMailMime = z.infer<typeof zExtractedMailMime>;
 
 // A delivery status notification (RFC 3464, #539): each recipient's action and status code, and the Message-ID of the
 // bounced mail when the report quotes its headers. No address or diagnostic text leaves the sandbox.
@@ -1421,6 +1488,100 @@ export const zDocxMergeToPdfResult = z.strictObject({
 });
 export type DocxMergeToPdfResult = z.infer<typeof zDocxMergeToPdfResult>;
 
+export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'general_ledger'] as const;
+export type MisaCatalogSlot = (typeof MISA_CATALOG_SLOTS)[number];
+export const zMisaCatalogSlot = z.enum(MISA_CATALOG_SLOTS);
+
+export const zMisaCatalogRequestEnvelope = z.strictObject({
+  expectedSlot: zMisaCatalogSlot,
+  xlsxBase64: z.string().min(1).max(EXTRACT_LIMITS.maxMisaCatalogRequestBytes),
+});
+export type MisaCatalogRequestEnvelope = z.infer<typeof zMisaCatalogRequestEnvelope>;
+
+export const zMisaCatalogParsedRow = z.strictObject({
+  rowNo: z.number().int().min(1).max(1_048_576),
+  code: z.string().max(120),
+  name: z.string().max(500).nullable(),
+  taxCode: z.string().max(40).nullable(),
+  address: z.string().max(500).nullable(),
+  unit: z.string().max(100).nullable(),
+  warehouseCode: z.string().max(60).nullable(),
+  stockAccount: z.string().max(40).nullable(),
+  parentCode: z.string().max(40).nullable(),
+  entryDate: z.string().max(20).nullable(),
+  voucherNo: z.string().max(80).nullable(),
+  debitAccount: z.string().max(40).nullable(),
+  creditAccount: z.string().max(40).nullable(),
+  amount: z.string().max(40).nullable(),
+});
+export type MisaCatalogParsedRow = z.infer<typeof zMisaCatalogParsedRow>;
+
+export const zMisaCatalogResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('misa_catalog'),
+  slot: zMisaCatalogSlot,
+  detectedSlot: zMisaCatalogSlot,
+  sheetName: z.string().max(200),
+  rows: z.array(zMisaCatalogParsedRow).max(EXTRACT_LIMITS.maxMisaCatalogRows),
+  skippedCount: z.number().int().min(0).max(EXTRACT_LIMITS.maxMisaCatalogRows + 1000),
+  truncated: z.boolean(),
+});
+export type MisaCatalogResult = z.infer<typeof zMisaCatalogResult>;
+
+export const zClosingDossierFinding = z.strictObject({
+  findingKey: z.string().max(120),
+  findingCode: z.string().max(80),
+  disposition: z.string().max(60),
+  explanation: z.string().max(EXTRACT_LIMITS.maxStringChars),
+  version: z.number().int().min(1),
+});
+
+export const zClosingDossierReceipt = z.strictObject({
+  returnKind: z.string().max(80),
+  period: z.string().max(20),
+  receiptNumber: z.string().max(120).nullable(),
+  submittedOn: z.string().max(20).nullable(),
+  fileSha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export const zClosingDossierArchiveHash = z.strictObject({
+  label: z.string().max(120),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export const zClosingDossierPdfInput = z.strictObject({
+  period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  periodFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periodTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  lockedThrough: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  orgSlug: z.string().max(120),
+  legalEntityName: z.string().max(240),
+  legalEntityTaxCode: z.string().max(40).nullable(),
+  crossAudit: z.strictObject({
+    score: z.number().int().min(0).max(100),
+    riskBand: z.string().max(40),
+    hardBlockers: z.number().int().min(0),
+    highCount: z.number().int().min(0),
+    mediumCount: z.number().int().min(0),
+    lowCount: z.number().int().min(0),
+  }),
+  findings: z.array(zClosingDossierFinding).max(200),
+  receipts: z.array(zClosingDossierReceipt).max(100),
+  archiveHashes: z.array(zClosingDossierArchiveHash).max(50),
+  payloadSha256: z.string().regex(/^[0-9a-f]{64}$/),
+});
+export type ClosingDossierPdfInput = z.infer<typeof zClosingDossierPdfInput>;
+
+export const zClosingDossierPdfResult = z.strictObject({
+  ok: z.literal(true),
+  kind: z.literal('closing_dossier_pdf'),
+  pdfBase64: z.string().min(1).max(Math.ceil((EXTRACT_LIMITS.maxClosingDossierPdfBytes / 3) * 4) + 16),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  pageCount: z.number().int().min(1).max(100),
+  bytes: z.number().int().min(1).max(EXTRACT_LIMITS.maxClosingDossierPdfBytes),
+});
+export type ClosingDossierPdfResult = z.infer<typeof zClosingDossierPdfResult>;
+
 export const zExtractSuccess = z.discriminatedUnion('kind', [
   z.strictObject({ ok: z.literal(true), kind: z.literal('einvoice_xml'), invoice: zExtractedInvoice }),
   z.strictObject({
@@ -1483,6 +1644,7 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   zPdfSealResult,
   zPdfEmbedCmsResult,
   z.strictObject({ ok: z.literal(true), kind: z.literal('mime'), email: zExtractedEmail }),
+  z.strictObject({ ok: z.literal(true), kind: z.literal('mail_mime'), message: zExtractedMailMime }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('zip'), archive: zExtractedArchive }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('portal_invoice_list'), list: zExtractedPortalList }),
   z.strictObject({ ok: z.literal(true), kind: z.literal('dsn'), report: zExtractedDsn }),
@@ -1495,6 +1657,8 @@ export const zExtractSuccess = z.discriminatedUnion('kind', [
   zHrIdOcrResult,
   zHrReceiptOcrResult,
   zImageVisionResult,
+  zMisaCatalogResult,
+  zClosingDossierPdfResult,
 ]);
 export type ExtractSuccess = z.infer<typeof zExtractSuccess>;
 

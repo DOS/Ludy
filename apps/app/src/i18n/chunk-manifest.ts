@@ -54,8 +54,8 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       meetings: { keys: ['chip'] },
       // Shared upload/download ClientError keys in lib/api.ts and lib/sign-api.ts.
       inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
-      // ClientError('FILE_TOO_LARGE') in lib/api.ts.
-      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
+      // ClientError('FILE_TOO_LARGE') in lib/api.ts and early boot ACCOUNT_NOT_ALLOWED (#13412).
+      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED'] } },
     },
   },
 
@@ -113,6 +113,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'interviewBookingPublic',
       'preboardingPublic',
       'hrKiosk',
+      'publicHelp',
     ],
     partials: {
       nav: { keys: ['support'] },
@@ -168,7 +169,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       deals: { keys: ['preMeetingBrief'] },
       social: { keys: ['notifications', 'providerBioInquiry', 'providerSandbox'] },
       inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
-      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
+      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED'] } },
     },
   },
 
@@ -228,11 +229,12 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'affiliates',
       'leadScoring',
       'repMailbox',
+      'helpCenter',
     ],
   },
 
   'email-ads': {
-    namespaces: ['email', 'ads'],
+    namespaces: ['email', 'ads', 'ludyMail'],
   },
 
   notes: {
@@ -255,6 +257,10 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
   finance: {
     namespaces: [
       'financeOverview',
+      'financeCfoFlash',
+      'financeClosingDossier',
+      'lyAutopilot',
+      'vnComplianceFlux',
       'stock',
       'inboxDetail',
       'financeMonthEndHub',
@@ -291,10 +297,13 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'financeAskBooks',
       'accountingPartnerSettings',
       'einvoiceConnections',
+      'einvoicePull',
+      'exportLifecycleGuard',
       'booksRegime',
       'globalBooks',
       'openingInvoiceDraft',
       'exportTemplates',
+      'misaCatalog',
       'documents',
       'accountRules',
       'financeRules',
@@ -343,6 +352,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'aiMeter',
       'audit',
       'agents',
+      'agentProfile',
       'orgMcpGrants',
       'integrationsHub',
       'sessions',
@@ -355,12 +365,15 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'legalEntities',
       'approvalPreset',
       'members',
+      'appsHubPage',
       'aiUsagePage',
       'aiConnectionsPage',
+      'aiFlowsPage',
       'integrations',
       'integrationProbe',
       'connectorProbe',
       'wormVerifier',
+      'mailHosted',
     ],
   },
 
@@ -416,6 +429,7 @@ export function initialChunksForPath(pathname: string): readonly LocaleChunkId[]
     isPathOrPrefix(p, '/-/balance-confirm') ||
     isPathOrPrefix(p, '/-/note') ||
     isPathOrPrefix(p, '/-/wiki') ||
+    isPathOrPrefix(p, '/-/help') ||
     isPathOrPrefix(p, '/careers') ||
     isPathOrPrefix(p, '/-/interview') ||
     isPathOrPrefix(p, '/kiosk')

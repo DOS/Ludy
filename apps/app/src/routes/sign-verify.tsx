@@ -800,7 +800,7 @@ function SignVerifyPageInner({ orgSlug }: { orgSlug: string }) {
   return (
     <PageCanvas>
       <div className="print:hidden">
-        <PageHeader title={t('title')} subtitle={t('subtitle')} info={t('offlineNote')} />
+        <PageHeader title={t('title')} info={`${t('subtitle')} ${t('offlineNote')}`} />
       </div>
       <SignVerifyWorkspaceBody
         scopeKey={orgSlug}

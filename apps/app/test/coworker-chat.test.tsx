@@ -16,11 +16,16 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const apiState = vi.hoisted(() => ({
   queryClient: null as unknown as QueryClient,
   pathname: '/acme/overview',
+  mcpEnabled: true,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
   accessToken: async () => 'test-access-token',
-  getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'crm', 'social', 'ads'], supportUrl: 'mailto:support@example.com' }),
+  getConfig: () => ({
+    modules: ['kernel', 'finance', 'notes', 'crm', 'social', 'ads'],
+    supportUrl: 'mailto:support@example.com',
+    mcpEnabled: apiState.mcpEnabled,
+  }),
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -679,6 +684,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     setActiveLocale('vi');
     apiState.queryClient.clear();
     apiState.pathname = '/acme/overview';
+    apiState.mcpEnabled = true;
     activeRoot = null;
   });
 
@@ -778,7 +784,8 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(findAll(replyNode, (n) => n.tagName === 'img' || n.tagName === 'script' || n.tagName === 'a')).toEqual([]);
 
     const disclaimer = findByTestId(container, 'coworker-chat-disclaimer')!;
-    expect(textContentOf(disclaimer)).toContain('Chứng từ chờ duyệt');
+    expect(textContentOf(disclaimer)).toContain('AI chỉ tham khảo; chi tiền, gửi tin và ký số đều cần duyệt.');
+    expect(textContentOf(disclaimer)).toContain('Chờ duyệt →');
     const inboxLink = findByTestId(container, 'coworker-chat-inbox-link')!;
     expect(inboxLink.attrs.get('href')).toBe('/acme/inbox');
     expect(inboxLink.className).toContain('max-md:min-h-11');
@@ -1028,10 +1035,15 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
   it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
     let resolveCoworkers!: (res: Response) => void;
-    globalThis.fetch = (() =>
-      new Promise<Response>((resolve) => {
-        resolveCoworkers = resolve;
-      })) as typeof fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/coworkers')) {
+        return new Promise<Response>((resolve) => {
+          resolveCoworkers = resolve;
+        });
+      }
+      return new Promise<Response>(() => {});
+    }) as typeof fetch;
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');
@@ -2070,5 +2082,274 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       () => errEventsCalls >= 2 && textContentOf(container).includes('Tra loi 2 sau loi mang'),
       'mid-stream error after first event triggered recovery and restored missed turn 2',
     );
+  });
+
+  it('never shows a third-party MCP disconnected banner for first-party Vy, uses a concise single-line composer placeholder, and strips internal org context framing (#13553)', async () => {
+    const coworkersPayload: Record<string, unknown> = {
+      enabled: true,
+      coworkers: ACTIVE_ENTITLEMENTS,
+      mcpConnected: false,
+      mcpStatusScope: 'org',
+    };
+    const mockThreads = [
+      {
+        id: THREAD_GM_ID,
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-first-party',
+        title: 'Cash forecast',
+        archivedAt: null,
+        createdAt: '2026-12-28T00:00:00Z',
+        updatedAt: '2026-12-28T00:00:00Z',
+      },
+    ];
+    const framedUserText = [
+      'Dự báo dòng tiền 30 ngày tới',
+      '',
+      '<<<LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>',
+      '[LUDY SYSTEM CONTEXT - FIRST-PARTY VY LIVE ORG DATA]',
+      '<ludy_org_live_data>',
+      '{"finance":{"openingCash":"50000000"}}',
+      '</ludy_org_live_data>',
+      '<<<END_LUDY_FIRST_PARTY_ORG_CONTEXT_V1>>>',
+    ].join('\n');
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/coworkers')) {
+        return new Response(JSON.stringify(coworkersPayload), { status: 200 });
+      }
+      if (url.includes('/coworkers/gm/threads?')) {
+        return new Response(JSON.stringify({ threads: mockThreads }), { status: 200 });
+      }
+      if (url.includes(`/coworkers/gm/threads/${THREAD_GM_ID}/events`)) {
+        return new Response(
+          JSON.stringify({
+            events: [
+              {
+                type: 'agent.message',
+                sessionId: 'sess-first-party',
+                messageId: 'u-1',
+                role: 'user',
+                text: framedUserText,
+              },
+              {
+                type: 'agent.message',
+                sessionId: 'sess-first-party',
+                messageId: 'a-1',
+                role: 'assistant',
+                text: 'Số dư tiền mặt hiện tại là 50.000.000 đ.',
+              },
+            ],
+            nextCursor: null,
+            cached: true,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/attachments')) {
+        return new Response(JSON.stringify({ attachments: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              layout="workspace"
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => textContentOf(container).includes('Số dư tiền mặt hiện tại là 50.000.000 đ.'),
+      'cached transcript rendered',
+    );
+
+    // First-party Vy must NEVER show third-party MCP disconnected warning banner or link.
+    expect(findByTestId(container, 'coworker-chat-mcp-banner')).toBeUndefined();
+    expect(findByTestId(container, 'coworker-chat-mcp-link')).toBeUndefined();
+    expect(textContentOf(container)).not.toContain('chưa kết nối dữ liệu tổ chức qua MCP');
+    expect(textContentOf(container)).not.toContain('Connections & MCP');
+
+    // Internal <ludy_org_live_data> framing must NEVER appear in displayed user messages.
+    const userMsg = findByTestId(container, 'coworker-message-user');
+    expect(userMsg).toBeDefined();
+    expect(textContentOf(userMsg!)).toContain('Dự báo dòng tiền 30 ngày tới');
+    expect(textContentOf(userMsg!)).not.toContain('ludy_org_live_data');
+    expect(textContentOf(userMsg!)).not.toContain('LUDY_FIRST_PARTY_ORG_CONTEXT_V1');
+
+    // Composer placeholder is concise for 375px viewports and uses single-line truncation.
+    const composer = findByTestId(container, 'coworker-chat-input');
+    expect(composer).toBeDefined();
+    const placeholder = composer?.attrs.get('placeholder') ?? '';
+    expect(placeholder.length).toBeGreaterThan(0);
+    expect(placeholder.length).toBeLessThanOrEqual(40);
+    expect(composer?.className).toContain('placeholder:truncate');
+  });
+
+  it('renders 1-click new-conversation recovery CTA on EXTERNAL_AGENT_REJECTED/NOT_FOUND and localized billing error on 402 (#13485)', async () => {
+    const onNewThread = vi.fn();
+    let mode: 'http_rejected' | 'stream_not_found' | 'http_billing' = 'http_rejected';
+    const freshThreadId = '00000000-0000-7000-8000-000000000109';
+    const mockThreads = [
+      {
+        id: THREAD_GM_ID,
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-err',
+        title: 'Stale thread',
+        archivedAt: null,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/coworkers')) {
+        return new Response(
+          JSON.stringify({
+            enabled: true,
+            coworkers: ACTIVE_ENTITLEMENTS,
+            mcpConnected: true,
+            mcpStatusScope: 'org',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
+        return new Response(JSON.stringify({ threads: mockThreads }), { status: 200 });
+      }
+      if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
+        const freshThread = {
+          id: freshThreadId,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-fresh',
+          title: 'Fresh thread',
+          archivedAt: null,
+          createdAt: '2026-12-02T00:00:00Z',
+          updatedAt: '2026-12-02T00:00:00Z',
+        };
+        if (!mockThreads.some((item) => item.id === freshThread.id)) {
+          mockThreads.unshift(freshThread);
+        }
+        return new Response(JSON.stringify({ thread: freshThread }), { status: 201 });
+      }
+      if (url.includes('/events')) {
+        return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
+      }
+      if (url.endsWith('/messages') && method === 'POST') {
+        if (mode === 'http_rejected') {
+          return new Response(
+            JSON.stringify({
+              code: 'EXTERNAL_AGENT_REJECTED',
+              message: 'Yêu cầu trò chuyện bị cổng đồng nghiệp AI từ chối',
+            }),
+            { status: 422, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (mode === 'stream_not_found') {
+          return sseResponse([
+            'event: session.error\ndata: {"type":"session.error","sessionId":"sess-fresh","code":"EXTERNAL_AGENT_NOT_FOUND","message":"not found","retryable":false}\n\n',
+          ]);
+        }
+        return new Response(
+          JSON.stringify({
+            code: 'EXTERNAL_AGENT_BILLING_REQUIRED',
+            message: 'Tài khoản cổng đồng nghiệp AI đã hết hạn mức hoặc chưa sẵn sàng thanh toán',
+          }),
+          { status: 402, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }) as typeof fetch;
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = mountIntoBody(container);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={apiState.queryClient}>
+          <I18nProvider>
+            <CoworkerChatPanel
+              orgId={ORG_ID}
+              slug="acme"
+              open
+              canUseVy
+              permissionsLoaded
+              aiMeter={METER_OK}
+              onNewThread={onNewThread}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () =>
+        Boolean(findByTestId(container, 'coworker-chat-input')) &&
+        Boolean(findByTestId(container, 'coworker-chat-empty')),
+      'composer ready and initial history hydrated',
+    );
+
+    // Case 1: HTTP 422 EXTERNAL_AGENT_REJECTED renders recovery CTA; clicking it clears error & notifies onNewThread.
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Thu gui tin');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-error-new-thread')), 'action error recovery CTA visible');
+
+    const actionCta = findByTestId(container, 'coworker-chat-error-new-thread')!;
+    expect(actionCta.className).toContain('max-md:min-h-11');
+    await act(async () => {
+      clickNode(actionCta);
+    });
+    expect(onNewThread).toHaveBeenCalledTimes(1);
+    expect(findByTestId(container, 'coworker-chat-action-error')).toBeUndefined();
+
+    // Case 2: Mid-stream session.error EXTERNAL_AGENT_NOT_FOUND also shows recovery CTA.
+    mode = 'stream_not_found';
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Thu stream not found');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-stream-error')), 'stream error visible');
+    expect(findByTestId(container, 'coworker-chat-error-new-thread')).toBeDefined();
+
+    // Case 3: HTTP 402 EXTERNAL_AGENT_BILLING_REQUIRED shows localized Vietnamese billing error without stale-thread CTA.
+    mode = 'http_billing';
+    await act(async () => {
+      typeInput(findByTestId(container, 'coworker-chat-input')!, 'Thu billing');
+    });
+    await act(async () => {
+      findByTestId(container, 'coworker-chat-form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-action-error')), 'billing action error visible');
+    expect(textContentOf(findByTestId(container, 'coworker-chat-action-error')!)).toContain('hết hạn mức');
+    expect(findByTestId(container, 'coworker-chat-error-new-thread')).toBeUndefined();
   });
 });

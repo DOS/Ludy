@@ -20,10 +20,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createAgentProvisioningHttpClient, ExternalAgentHttpError, NOOP_EXTERNAL_AGENT_CHAT_PORT, type AgentProvisioningPort } from '@ludy/agent';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { DomainError, Runtime, type BlobStore } from '@ludy/kernel-runtime';
+import { createOrg, kernelCommands, kernelQueries, MCP_WAKE_PROVIDER, upsertIdentity } from '@ludy/kernel';
+import { CredentialVault, DomainError, generateVaultKey, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import type { AuthUser } from '../src/auth.ts';
 import type { Config } from '../src/config.ts';
+import { noCredentialBroker } from '../src/credentials.ts';
 import { mountCoworkerChatRoutes } from '../src/coworker-chat.ts';
 import { RateLimiter } from '../src/rate-limit.ts';
 import {
@@ -1018,10 +1019,19 @@ suite('org provisioning sweep (#7278)', () => {
       entitlement: { coworkerKey: 'finance', status: 'active', externalAgentId: null, externalGrantId: null },
     });
 
-    // Definitive refusals (402 payment_required and 409 provision_limit_reached) compensate the intent row back to disabled (preserving removal_pending!) and return an error.
-    for (const refusal of [
-      new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
-      new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+    // Definitive refusals (402 payment_required -> 402 EXTERNAL_AGENT_BILLING_REQUIRED and 409 provision_limit_reached -> 422 EXTERNAL_AGENT_REJECTED)
+    // compensate the intent row back to disabled (preserving removal_pending!) and return the mapped error (#13485).
+    for (const { refusal, expectedStatus, expectedCode } of [
+      {
+        refusal: new ExternalAgentHttpError(402, 'no payment', { errorCode: 'payment_required', retryable: false }),
+        expectedStatus: 402,
+        expectedCode: 'EXTERNAL_AGENT_BILLING_REQUIRED',
+      },
+      {
+        refusal: new ExternalAgentHttpError(409, 'limit reached', { errorCode: 'provision_limit_reached', retryable: false }),
+        expectedStatus: 422,
+        expectedCode: 'EXTERNAL_AGENT_REJECTED',
+      },
     ]) {
       await sqlAdmin(
         `UPDATE ludy_kernel.org_coworker_entitlement SET status = 'disabled', external_agent_id = NULL, external_grant_id = NULL, removal_pending = true WHERE org_id = $1 AND coworker_key = 'finance'`,
@@ -1033,7 +1043,8 @@ suite('org provisioning sweep (#7278)', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ status: 'active' }),
       });
-      expect(refusedRes.status).toBe(422);
+      expect(refusedRes.status).toBe(expectedStatus);
+      expect(await refusedRes.json()).toMatchObject({ code: expectedCode });
       const afterRefusal = (
         await sqlAdmin<{ status: string; removal_pending: boolean }>(
           `SELECT status, removal_pending FROM ludy_kernel.org_coworker_entitlement WHERE org_id = $1 AND coworker_key = 'finance'`,
@@ -1555,5 +1566,256 @@ suite('org provisioning sweep (#7278)', () => {
       external_grant_id: 'grant-fresh-aba-2',
       removal_pending: false,
     });
+  });
+
+  it('auto-binds sealed wake credentials on provisioning, preserves manual owner wake targets, skips unsafe wake metadata, and enforces worker-only bind_wake (#13531)', async () => {
+    const [orgA, orgB, orgC, orgD] = orgs as [string, string, string, string];
+    const vault = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const publicResolve = async () => [{ address: '93.184.216.34' }];
+    const privateResolve = async () => [{ address: '127.0.0.1' }];
+
+    async function insertCompanyGrant(orgId: string, userId: string): Promise<string> {
+      const id = randomUUID();
+      await sqlAdmin(
+        `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+         VALUES ($1, $2, $3, $4, 'Test Provisioning MCP', 'client.example.test', ARRAY['ludy.read']::text[], $5, now(), now() + interval '30 days', $3, 'company', NULL)`,
+        [orgId, id, userId, `client-${id}`, `oauth-${id}`],
+      );
+      return id;
+    }
+
+    const grantA = await insertCompanyGrant(orgA, ownerOf[orgA] as string);
+    const grantB = await insertCompanyGrant(orgB, ownerOf[orgB] as string);
+    const grantC = await insertCompanyGrant(orgC, ownerOf[orgC] as string);
+    const grantD = await insertCompanyGrant(orgD, ownerOf[orgD] as string);
+
+    // 1. Happy path: gateway returns valid wakeUrl + wakeSecret (with uppercase grantId to verify lowercase normalization before sealing) -> sealed in agent_grant_wake, visible in readiness, audit has zero URL/secret.
+    await setRow(orgA, 'active', null, null);
+    const secretA = 'test-gateway-wake-value-0001';
+    const wakeUrlA = 'https://wake.dosclaw.example/hooks/vy-secret-path-token';
+    const wakePortA: AgentProvisioningPort = {
+      async provisionOrgDefault() {
+        return {
+          externalAgentId: 'agent-wake-a',
+          externalGrantId: grantA.toUpperCase(),
+          status: 'active',
+          wakeUrl: wakeUrlA,
+          wakeSecret: secretA,
+        };
+      },
+      async setEntitlement(input) {
+        return { orgId: input.orgId, coworkerKey: input.coworkerKey, status: input.status, externalAgentId: null, externalGrantId: null };
+      },
+    };
+    const resA = await sweepCoworkerProvisioning({
+      runtime: workerRuntime,
+      workerDb,
+      port: wakePortA,
+      broker: vault,
+      wakeResolve: publicResolve,
+      sleep: noSleep,
+    });
+    expect(resA).toMatchObject({ provisioned: 1, failed: 0 });
+
+    const wakeRowA = (
+      await sqlAdmin<{ url: string; enabled: boolean; secret_sealed: { keyId: string; envelope: string }; secret_hint: string }>(
+        `SELECT url, enabled, secret_sealed, secret_hint FROM ludy_kernel.agent_grant_wake WHERE org_id = $1 AND grant_id = $2`,
+        [orgA, grantA],
+      )
+    ).rows[0];
+    expect(wakeRowA).toBeTruthy();
+    expect(wakeRowA!.url).toBe(wakeUrlA);
+    expect(wakeRowA!.enabled).toBe(true);
+    expect(wakeRowA!.secret_hint).toMatch(/^whk_[0-9a-f]{8}$/);
+    const opened = vault.open(
+      { keyId: wakeRowA!.secret_sealed.keyId, envelope: Buffer.from(wakeRowA!.secret_sealed.envelope, 'base64') },
+      { orgId: orgA, provider: MCP_WAKE_PROVIDER, externalAccountId: grantA },
+    );
+    expect(opened).toBe(secretA);
+
+    const readinessA = await appRuntime.query<{
+      coworkers: Array<{
+        coworkerKey: string;
+        state: string;
+        externalAgentProvisioned: boolean;
+        externalGrantReady: boolean;
+        wakeBound: boolean;
+      }>;
+    }>(
+      'kernel.coworker.readiness.list',
+      {},
+      { actor: { type: 'user', userId: ownerOf[orgA] as string, aal: 'aal1' }, orgId: orgA },
+    );
+    const gmA = readinessA.coworkers.find((c) => c.coworkerKey === 'gm');
+    expect(gmA).toMatchObject({
+      coworkerKey: 'gm',
+      state: 'active_ready',
+      externalAgentProvisioned: true,
+      externalGrantReady: true,
+      wakeBound: true,
+    });
+
+    const bindAuditA = (
+      await sqlAdmin<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'kernel.coworker.provision.bind_wake' ORDER BY occurred_at DESC LIMIT 1`,
+        [orgA],
+      )
+    ).rows[0];
+    expect(bindAuditA?.detail).toMatchObject({
+      grantId: grantA,
+      host: 'wake.dosclaw.example',
+      bound: true,
+    });
+    expect(JSON.stringify(bindAuditA?.detail ?? {})).not.toContain('vy-secret-path-token');
+    expect(JSON.stringify(bindAuditA?.detail ?? {})).not.toContain(secretA);
+
+    // 2. Manual owner wake config is NEVER overwritten by gateway auto-bind.
+    const dummyWakeVal = 'x'.repeat(24);
+    const manualSealed = vault.seal(dummyWakeVal, {
+      orgId: orgB,
+      provider: MCP_WAKE_PROVIDER,
+      externalAccountId: grantB,
+    });
+    await appRuntime.execute(
+      'kernel.mcp.wake.set',
+      {
+        grantId: grantB,
+        url: 'https://owner.manual.example/hook',
+        schedule: 'off',
+        enabled: true,
+        credential: {
+          keyId: manualSealed.keyId,
+          envelope: manualSealed.envelope.toString('base64'),
+          hint: 'whk_1234abcd',
+        },
+      },
+      { actor: { type: 'user', userId: ownerOf[orgB] as string, aal: 'aal1' }, orgId: orgB },
+    );
+    await setRow(orgB, 'active', null, null);
+    const wakePortB: AgentProvisioningPort = {
+      ...wakePortA,
+      async provisionOrgDefault() {
+        return {
+          externalAgentId: 'agent-wake-b',
+          externalGrantId: grantB,
+          status: 'active',
+          wakeUrl: 'https://gateway.should.not.overwrite.example/hook',
+          wakeSecret: dummyWakeVal,
+        };
+      },
+    };
+    const resB = await sweepCoworkerProvisioning({
+      runtime: workerRuntime,
+      workerDb,
+      port: wakePortB,
+      broker: vault,
+      wakeResolve: publicResolve,
+      sleep: noSleep,
+    });
+    expect(resB).toMatchObject({ provisioned: 1, failed: 0 });
+    const wakeRowB = (
+      await sqlAdmin<{ url: string; secret_hint: string }>(
+        `SELECT url, secret_hint FROM ludy_kernel.agent_grant_wake WHERE org_id = $1 AND grant_id = $2`,
+        [orgB, grantB],
+      )
+    ).rows[0];
+    expect(wakeRowB).toEqual({ url: 'https://owner.manual.example/hook', secret_hint: 'whk_1234abcd' });
+
+    // 3. Unsafe wake metadata (private IP DNS) is skipped safely without failing agent provisioning.
+    await setRow(orgC, 'active', null, null);
+    const wakePortC: AgentProvisioningPort = {
+      ...wakePortA,
+      async provisionOrgDefault() {
+        return {
+          externalAgentId: 'agent-wake-c',
+          externalGrantId: grantC,
+          status: 'active',
+          wakeUrl: 'https://internal.ssrf.example/hook',
+          wakeSecret: dummyWakeVal,
+        };
+      },
+    };
+    const resC = await sweepCoworkerProvisioning({
+      runtime: workerRuntime,
+      workerDb,
+      port: wakePortC,
+      broker: vault,
+      wakeResolve: privateResolve,
+      sleep: noSleep,
+    });
+    expect(resC).toMatchObject({ provisioned: 1, failed: 0 });
+    expect((await row(orgC))?.external_agent_id).toBe('agent-wake-c');
+    const wakeRowC = (
+      await sqlAdmin<{ url: string }>(
+        `SELECT url FROM ludy_kernel.agent_grant_wake WHERE org_id = $1 AND grant_id = $2`,
+        [orgC, grantC],
+      )
+    ).rows[0];
+    expect(wakeRowC).toBeUndefined();
+
+    // 4. Safe no-op when broker is unconfigured (noCredentialBroker).
+    await setRow(orgD, 'active', null, null);
+    const wakePortD: AgentProvisioningPort = {
+      ...wakePortA,
+      async provisionOrgDefault() {
+        return {
+          externalAgentId: 'agent-wake-d',
+          externalGrantId: grantD,
+          status: 'active',
+          wakeUrl: 'https://wake.dosclaw.example/hooks/no-broker',
+          wakeSecret: dummyWakeVal,
+        };
+      },
+    };
+    const resD = await sweepCoworkerProvisioning({
+      runtime: workerRuntime,
+      workerDb,
+      port: wakePortD,
+      broker: noCredentialBroker,
+      wakeResolve: publicResolve,
+      sleep: noSleep,
+    });
+    expect(resD).toMatchObject({ provisioned: 1, failed: 0 });
+    const wakeRowD = (
+      await sqlAdmin<{ url: string }>(
+        `SELECT url FROM ludy_kernel.agent_grant_wake WHERE org_id = $1 AND grant_id = $2`,
+        [orgD, grantD],
+      )
+    ).rows[0];
+    expect(wakeRowD).toBeUndefined();
+
+    // 5. Security boundary: ludy_app cannot call coworker_provision_bind_wake, human users cannot call kernel.coworker.provision.bind_wake,
+    //    and a disabled coworker cannot bind a wake target even with a standing company grant.
+    await expect(
+      sql`SELECT ludy_kernel.coworker_provision_bind_wake('gm', ${grantD}::uuid, 'https://wake.dosclaw.example/h', '{"keyId":"k1","envelope":"AAAAAAAAAAAAAAAAAAAA"}'::jsonb, 'whk_00112233')`.execute(
+        appDb,
+      ),
+    ).rejects.toThrow();
+    await expect(
+      appRuntime.execute(
+        'kernel.coworker.provision.bind_wake',
+        {
+          coworkerKey: 'gm',
+          grantId: grantD,
+          url: 'https://wake.dosclaw.example/h',
+          credential: { keyId: 'k1', envelope: 'AAAAAAAAAAAAAAAAAAAA', hint: 'whk_00112233' },
+        },
+        { actor: { type: 'user', userId: ownerOf[orgD] as string, aal: 'aal1' }, orgId: orgD },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await setRow(orgD, 'disabled', 'agent-wake-d', grantD);
+    await expect(
+      workerRuntime.execute(
+        'kernel.coworker.provision.bind_wake',
+        {
+          coworkerKey: 'gm',
+          grantId: grantD,
+          url: 'https://wake.dosclaw.example/h',
+          credential: { keyId: 'k1', envelope: 'AAAAAAAAAAAAAAAAAAAA', hint: 'whk_00112233' },
+        },
+        { actor: { type: 'system', component: 'kernel.coworker_provision' }, orgId: orgD },
+      ),
+    ).rejects.toMatchObject({ code: 'MCP_WAKE_GRANT_NOT_FOUND' });
   });
 });

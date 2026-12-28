@@ -1133,6 +1133,16 @@ import {
   zAdsAutopilotStateView,
 } from './ads-autopilot.ts';
 import {
+  ADS_OPTIMIZATION_ROAS_RANGE_ISSUE,
+  validAdsOptimizationGuardrails,
+  zAdsOptimizationEvaluateInput,
+  zAdsOptimizationEvaluationView,
+  zAdsOptimizationGuardrailsOverrides,
+  zAdsOptimizationStateView,
+  zAdsOptimizationSubmitProposalInput,
+  zAdsOptimizationSubmitProposalResult,
+} from './ads-optimization.ts';
+import {
   ADS_SANDBOX_CURRENCIES,
   zAdAccountLiveView,
   zAdAccountView,
@@ -1184,6 +1194,8 @@ import {
   zAdsCampaignRequestCall,
   zAdsCampaignRequestView,
   zAdsFlightView,
+  zAdsAutopilotDraftInput,
+  zAdsAutopilotDraftResult,
   zAdsFlightsInput,
   zAdsLaunchCancelCall,
   zAdsLaunchLiveView,
@@ -1554,6 +1566,9 @@ export const adsContract = {
   // is rationed by the member's draft budget (RATE_LIMITED over it) and the org's AI budget (the job records AI_BUDGET), and the core works with AI off.
   campaignRequests: oc.input(z.strictObject({ adAccountId: zId.optional() })).output(z.array(zAdsCampaignRequestView)),
   requestCampaignDraft: oc.input(zAdsCampaignRequestCall).output(zAdsCampaignRequestAsked),
+  // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): interactive brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback.
+  // Read-only preview: never writes DB or spends money; user saves via saveCampaignDraft and submits for 1-tap human approval via requestChange.
+  generateAutopilotDraft: oc.input(zAdsAutopilotDraftInput).output(zAdsAutopilotDraftResult),
   // AI Creative Asset Studio (Wave K2, #13207): org-scoped creative assets, async AI/template requests, and media library.
   creativeAssets: oc.input(z.strictObject({ includeArchived: z.boolean().optional(), limit: z.number().int().min(1).max(100).optional() })).output(z.array(zAdsCreativeAssetView)),
   creativeRequests: oc.input(z.strictObject({ limit: z.number().int().min(1).max(50).optional() })).output(z.array(zAdsCreativeRequestView)),
@@ -1614,6 +1629,20 @@ export const adsContract = {
   autopilotRevokePolicy: oc
     .input(zAdsAutopilotPolicyRevokeInput.extend({ idempotencyKey: zId }))
     .output(z.object({ policyId: zId, status: z.literal('revoked') })),
+  // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection,
+  // and 1-tap human-in-the-loop VND proposals (Owner Decision A2).
+  optimizationState: oc.input(z.strictObject({ adAccountId: zId })).output(zAdsOptimizationStateView),
+  optimizationGuardrailsSet: oc
+    .input(
+      zAdsOptimizationGuardrailsOverrides
+        .extend({ adAccountId: zId, idempotencyKey: zId })
+        .refine(validAdsOptimizationGuardrails, ADS_OPTIMIZATION_ROAS_RANGE_ISSUE),
+    )
+    .output(zAdsOptimizationStateView),
+  optimizationEvaluate: oc.input(zAdsOptimizationEvaluateInput).output(zAdsOptimizationEvaluationView),
+  optimizationSubmitProposal: oc
+    .input(zAdsOptimizationSubmitProposalInput)
+    .output(zAdsOptimizationSubmitProposalResult),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.

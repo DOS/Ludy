@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit & SSR tests for Dy AI CSKH & Sales Slice 1 Inbox UI (#13371):
+// - formatDyHelpReplyInsert appends canonical public Help Center URLs only when portal is enabled
+// - DyTriageBadge renders intent + lead fit score badge & respects paused / crm module guard
+// - DyHelpReplyCard renders grounded AI cited reply draft with 1-tap insert (human still clicks Send)
+//   and deterministic AI-off quick-insert links with ZERO "Hỏi Dy" / "Ask Dy" chatbot buttons (DESIGN.md 1.1)
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  ConversationDetail,
+  ConversationSummary,
+  DyConversationTriage,
+  DyHelpReplyDraftResult,
+} from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+
+const state = vi.hoisted(() => ({
+  modules: ['kernel', 'social', 'crm'] as string[],
+  triageData: null as DyConversationTriage | null,
+  helpDraftData: null as DyHelpReplyDraftResult | null,
+  queries: [] as Array<{ queryKey?: unknown; enabled?: unknown }>,
+}));
+
+vi.mock('../src/lib/org-modules.ts', () => ({
+  installedModules: () => state.modules,
+}));
+
+vi.mock('../src/components/conversation-drafts.tsx', () => ({
+  activeOrg: () => 'ludy-shop',
+  activeOrgEpoch: () => 1,
+  isSameOrgEpoch: () => true,
+}));
+
+vi.mock('../src/lib/api.ts', () => ({
+  client: {
+    crm: {
+      dyCskh: {
+        triageConversation: vi.fn(),
+        triageGet: vi.fn(),
+      },
+    },
+  },
+  orpc: {
+    chart: {
+      get: { queryOptions: () => ({ queryKey: ['chart', 'get'], queryFn: async () => null }) },
+      templates: { queryOptions: () => ({ queryKey: ['chart', 'templates'], queryFn: async () => [] }) },
+    },
+    crm: {
+      dyCskh: {
+        helpReplyDraft: {
+          queryOptions: (opts: { input: unknown }) => ({
+            queryKey: ['crm', 'dyCskh', 'helpReplyDraft', opts.input],
+            queryFn: async () => state.helpDraftData,
+          }),
+        },
+      },
+    },
+  },
+  queryClient: { setQueryData: vi.fn() },
+  errorMessage: (e: unknown) => String(e),
+}));
+
+vi.mock('@tanstack/react-query', () => ({
+  useQuery: (opts: { queryKey?: unknown; enabled?: unknown }) => {
+    state.queries.push({ queryKey: opts.queryKey, enabled: opts.enabled });
+    const key = Array.isArray(opts.queryKey) ? opts.queryKey : [];
+    if (key.includes('triage')) {
+      return { data: state.triageData, isPending: false, isError: false };
+    }
+    if (key.includes('helpReplyDraft')) {
+      return { data: state.helpDraftData, isPending: false, isError: false };
+    }
+    return { data: undefined, isPending: false, isError: false };
+  },
+  useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
+}));
+
+const { DyHelpReplyCard, DyTriageBadge, formatDyHelpReplyInsert } = await import(
+  '../src/components/conversation-dy-cskh.tsx'
+);
+
+const wrap = (node: React.ReactNode, locale: 'vi' | 'en' = 'vi') =>
+  renderToStaticMarkup(
+    <IntlProvider locale={locale} messages={catalog(locale)}>
+      {node}
+    </IntlProvider>,
+  );
+
+const sampleSummary = (): ConversationSummary =>
+  ({
+    id: 'conv-1',
+    lastSeq: 2,
+    status: 'new',
+    kind: 'direct',
+  }) as unknown as ConversationSummary;
+
+const sampleDetail = (): ConversationDetail =>
+  ({
+    conversation: sampleSummary(),
+    reply: { allowed: true, reason: null },
+    messages: [
+      {
+        id: 'm1',
+        seq: 1,
+        direction: 'in',
+        body: 'Shop ơi đổi trả mấy ngày ạ?',
+        removed: false,
+      },
+    ],
+    notes: [],
+    draft: null,
+    suggestions: [],
+  }) as unknown as ConversationDetail;
+
+describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
+  beforeEach(() => {
+    state.modules = ['kernel', 'social', 'crm'];
+    state.triageData = null;
+    state.helpDraftData = null;
+    state.queries = [];
+  });
+
+  it('formats Help Center reply insert with canonical public links only when portal is enabled', () => {
+    const citations = [
+      {
+        articleId: '11111111-1111-4111-8111-111111111111',
+        slug: 'chinh-sach-doi-tra',
+        title: 'Chính sách đổi trả',
+        summary: 'Đổi trả trong 7 ngày',
+        publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
+      },
+    ];
+
+    const withPortalVi = formatDyHelpReplyInsert({
+      draft: 'Dạ shop đổi trả miễn phí trong 7 ngày ạ.',
+      citations,
+      portalEnabled: true,
+      orgSlug: 'ludy-shop',
+      origin: 'https://app.ludy.vn',
+      locale: 'vi',
+    });
+    expect(withPortalVi).toContain('Tham khảo thêm:');
+    expect(withPortalVi).toContain('https://app.ludy.vn/-/help/ludy-shop/chinh-sach-doi-tra');
+
+    const withPortalEn = formatDyHelpReplyInsert({
+      draft: 'Free returns within 7 days.',
+      citations,
+      portalEnabled: true,
+      orgSlug: 'ludy-shop',
+      origin: 'https://app.ludy.vn',
+      locale: 'en',
+    });
+    expect(withPortalEn).toContain('Reference:');
+
+    const withoutPortal = formatDyHelpReplyInsert({
+      draft: 'Dạ shop đổi trả miễn phí trong 7 ngày ạ.',
+      citations,
+      portalEnabled: false,
+      orgSlug: 'ludy-shop',
+      origin: 'https://app.ludy.vn',
+      locale: 'vi',
+    });
+    expect(withoutPortal).toBe('Dạ shop đổi trả miễn phí trong 7 ngày ạ.');
+    expect(withoutPortal).not.toContain('https://');
+  });
+
+  it('renders DyTriageBadge with Vietnamese/English intent + lead score chip and pauses queries when paused', () => {
+    state.triageData = {
+      intent: 'pricing_quote',
+      score: 88,
+      tier: 'hot',
+      rationale: 'Khách hỏi báo giá số lượng lớn.',
+      tags: ['pricing-quote', 'high-intent'],
+      source: 'ai',
+      lastSeq: 2,
+      triagedAt: '2026-12-28T00:00:00.000Z',
+    };
+
+    const htmlVi = wrap(<DyTriageBadge conversation={sampleSummary()} canWrite />);
+    expect(htmlVi).toContain('data-testid="conversation-dy-triage-badge"');
+    expect(htmlVi).toContain('Hỏi báo giá');
+    expect(htmlVi).toContain('88/100');
+    expect(htmlVi).not.toContain('Hỏi Dy');
+
+    const htmlEn = wrap(<DyTriageBadge conversation={sampleSummary()} canWrite />, 'en');
+    expect(htmlEn).toContain('Pricing quote');
+    expect(htmlEn).toContain('88/100 · Hot');
+    expect(htmlEn).not.toContain('Ask Dy');
+
+    state.queries = [];
+    wrap(<DyTriageBadge conversation={sampleSummary()} canWrite paused />);
+    expect(state.queries[0]?.enabled).toBe(false);
+
+    state.modules = ['kernel', 'social'];
+    expect(wrap(<DyTriageBadge conversation={sampleSummary()} canWrite />)).toBe('');
+  });
+
+  it('renders DyHelpReplyCard for both cited AI reply draft and AI-off quick-insert fallback with zero coworker chat buttons', () => {
+    const article = {
+      articleId: '11111111-1111-4111-8111-111111111111',
+      slug: 'chinh-sach-doi-tra',
+      title: 'Chính sách đổi trả 7 ngày',
+      summary: 'Đổi trả miễn phí trong 7 ngày.',
+      publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
+    };
+
+    // 1. Grounded AI cited reply draft mode
+    state.helpDraftData = {
+      ai: 'used',
+      tainted: true,
+      portalEnabled: true,
+      orgSlug: 'ludy-shop',
+      draft: 'Dạ shop hỗ trợ đổi trả miễn phí trong 7 ngày nếu còn nguyên tem nhãn ạ.',
+      citations: [article],
+      matchedArticles: [article],
+    };
+    const aiHtmlVi = wrap(<DyHelpReplyCard detail={sampleDetail()} onInsert={() => true} />, 'vi');
+    expect(aiHtmlVi).toContain('data-testid="conversation-dy-help-reply-card"');
+    expect(aiHtmlVi).toContain('data-testid="conversation-dy-help-draft-text"');
+    expect(aiHtmlVi).toContain('data-testid="conversation-dy-help-citation-chinh-sach-doi-tra"');
+    expect(aiHtmlVi).toContain('Chèn vào ô trả lời');
+    expect(aiHtmlVi).toContain('AI đề xuất');
+    expect(aiHtmlVi).not.toContain('Hỏi Dy');
+
+    // Keeps card visible when the only outbound reply failed to send (customer still unanswered)
+    const failedOutboundDetail = {
+      ...sampleDetail(),
+      messages: [
+        ...sampleDetail().messages,
+        {
+          id: 'm2-failed',
+          seq: 2,
+          direction: 'out',
+          body: 'Dạ shop đã hỗ trợ ạ.',
+          removed: false,
+          isAutoReply: false,
+          sendState: 'failed',
+        },
+      ],
+    } as unknown as ConversationDetail;
+    expect(wrap(<DyHelpReplyCard detail={failedOutboundDetail} onInsert={() => true} />, 'vi')).toContain(
+      'data-testid="conversation-dy-help-reply-card"',
+    );
+
+    // Hides card when staff has successfully replied to the customer's latest message
+    const answeredDetail = {
+      ...sampleDetail(),
+      messages: [
+        ...sampleDetail().messages,
+        {
+          id: 'm2',
+          seq: 2,
+          direction: 'out',
+          body: 'Dạ shop đã hỗ trợ ạ.',
+          removed: false,
+          isAutoReply: false,
+          sendState: 'sent',
+        },
+      ],
+    } as unknown as ConversationDetail;
+    expect(wrap(<DyHelpReplyCard detail={answeredDetail} onInsert={() => true} />, 'vi')).toBe('');
+
+    // 2. AI-off deterministic fallback mode -> 1-click matched Help Center quick-insert links
+    state.helpDraftData = {
+      ai: 'off',
+      tainted: false,
+      portalEnabled: true,
+      orgSlug: 'ludy-shop',
+      draft: null,
+      citations: [],
+      matchedArticles: [article],
+    };
+    const fallbackHtmlVi = wrap(<DyHelpReplyCard detail={sampleDetail()} onInsert={() => true} />, 'vi');
+    expect(fallbackHtmlVi).toContain('data-testid="conversation-dy-help-fallback-links"');
+    expect(fallbackHtmlVi).toContain('data-testid="conversation-dy-help-quick-insert-chinh-sach-doi-tra"');
+    expect(fallbackHtmlVi).toContain('Chính sách đổi trả 7 ngày');
+    expect(fallbackHtmlVi).not.toContain('data-testid="conversation-dy-help-insert-draft"');
+    expect(fallbackHtmlVi).not.toContain('Hỏi Dy');
+
+    const fallbackHtmlEn = wrap(<DyHelpReplyCard detail={sampleDetail()} onInsert={() => true} />, 'en');
+    expect(fallbackHtmlEn).toContain('Help Center');
+    expect(fallbackHtmlEn).not.toContain('Ask Dy');
+
+    // 3. Pauses query when Inbox settings drawer is open
+    state.queries = [];
+    wrap(<DyHelpReplyCard detail={sampleDetail()} paused onInsert={() => true} />);
+    expect(state.queries[0]?.enabled).toBe(false);
+  });
+});

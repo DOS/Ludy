@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
   TASK_DONE_COUNT_READ,
   auditValue,
@@ -64,6 +65,8 @@ import { memberProfiles } from './profiles.ts';
 import { lockChartChanges, rerouteStrandedTasks } from './task-reroute.ts';
 import { filterCondition, sortTerms } from './saved-view-filter.ts';
 import { taskFields, taskSortColumns } from './task-filter.ts';
+import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
+import { settleRoutineRunForProposal } from './vy-routines.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -89,6 +92,20 @@ const WAKEUP_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'agent_wakeup', ['or
 // writes per table against its declaration (#1710), so a command that writes a task or a comment declares these too.
 const RUN_TAINT_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'ai_run', ['tainted']);
 const TASK_TAINT_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'task', ['tainted']);
+const VY_ACTIVITY_STEP_WRITE = tableWrite(TASK_TABLES, 'ludy_kernel', 'vy_activity_step', [
+  'org_id',
+  'subject_type',
+  'subject_id',
+  'step_order',
+  'kind',
+  'status',
+  'coworker_key',
+  'actor_type',
+  'actor_id',
+  'summary',
+  'detail',
+  'occurred_at',
+]);
 
 const zModule = z.string().regex(/^[a-z][a-z0-9_]*$/).max(50);
 const zRoleKey = z.string().regex(/^[a-z][a-z0-9_.]*$/).max(100);
@@ -680,13 +697,40 @@ export const createTask = defineCommand({
     assigneePositionId: zId.nullable(),
     due: z.iso.datetime().optional(),
     checklist: zTaskChecklist.optional(),
+    proposalId: zId.optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
   handler: async (ctx, input) => {
     requireUser(ctx);
-    return insertHumanTask(ctx, { ...input, description: input.description ?? null, due: input.due ?? null, checklist: input.checklist ?? [], sourceRef: null, tainted: false });
+    let sourceRef: Record<string, unknown> | null = null;
+    let tainted = false;
+    if (input.proposalId !== undefined) {
+      // Verify the proposal exists and is visible under caller RLS before linking source_ref (#13279),
+      // and inherit its taint flag (including extraction taint) so AI-authored proposals remain tainted.
+      const proposal = await ctx.trx
+        .selectFrom('ludy_kernel.proposal as p')
+        .leftJoin('ludy_kernel.extraction as e', (j) =>
+          j.onRef('e.org_id', '=', 'p.org_id').onRef('e.id', '=', 'p.extraction_id'),
+        )
+        .select(['p.id', 'p.tainted as proposal_tainted', 'p.extraction_id', 'e.tainted as extraction_tainted'])
+        .where('p.org_id', '=', ctx.orgId)
+        .where('p.id', '=', input.proposalId)
+        .executeTakeFirst();
+      if (!proposal) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy đề xuất liên kết');
+      tainted = proposal.proposal_tainted || (proposal.extraction_id !== null ? proposal.extraction_tainted !== false : false);
+      sourceRef = { type: 'kernel.proposal', id: proposal.id };
+    }
+    return insertHumanTask(ctx, {
+      title: input.title,
+      description: input.description ?? null,
+      assigneePositionId: input.assigneePositionId,
+      due: input.due ?? null,
+      checklist: input.checklist ?? [],
+      sourceRef,
+      tainted,
+    });
   },
 });
 
@@ -905,6 +949,7 @@ export const createTaskFromSource = defineCommand({
       'kernel.conversation',
       'messenger.message',
       'crm.rep_mailbox_message',
+      'mail.thread',
     ]),
     sourceId: zId,
     channelId: zId.optional(),
@@ -1413,7 +1458,7 @@ export const setTaskStatus = defineCommand({
   sideEffect: 'internal',
   access: MEMBERS,
   agent: { roles: 'any', taint: 'propagate' },
-  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task', LEASE_COLUMNS), WAKEUP_WRITE, RUN_TAINT_WRITE],
+  writes: [tableWrite(TASK_TABLES, 'ludy_kernel', 'task', LEASE_COLUMNS), WAKEUP_WRITE, RUN_TAINT_WRITE, VY_ACTIVITY_STEP_WRITE],
   target: (input) => ({ type: 'kernel.task', id: input.id }),
   handler: async (ctx, input) => {
     const release = input.status !== 'in_progress';
@@ -1442,6 +1487,40 @@ export const setTaskStatus = defineCommand({
       .executeTakeFirst();
     if (!updated) throw new DomainError('TASK_NOT_FOUND', 404, 'Không tìm thấy việc này');
     ctx.audit({ task: input.id, status: input.status });
+    if (ctx.actor.type === 'user' && existingTask.status !== input.status) {
+      const stepKind = input.status === 'done' ? 'completed' : input.status === 'cancelled' ? 'failed' : 'checkpoint';
+      const stepStatus =
+        input.status === 'done'
+          ? 'done'
+          : input.status === 'cancelled'
+            ? 'failed'
+            : input.status === 'waiting' || input.status === 'in_review'
+              ? 'needs_attention'
+              : 'active';
+      const statusSummary =
+        input.status === 'done'
+          ? 'Hoàn thành công việc'
+          : input.status === 'cancelled'
+            ? 'Đã hủy công việc'
+            : input.status === 'in_progress'
+              ? 'Bắt đầu xử lý công việc'
+              : input.status === 'in_review'
+                ? 'Chuyển sang chờ duyệt'
+                : input.status === 'waiting'
+                  ? 'Chuyển sang chờ phản hồi'
+                  : 'Mở lại công việc';
+      await appendVyActivityStepIfAvailable(ctx.trx, {
+        orgId: ctx.orgId,
+        subjectType: 'task',
+        subjectId: input.id,
+        kind: stepKind,
+        status: stepStatus,
+        actorType: 'user',
+        actorId: ctx.actor.userId,
+        summary: statusSummary,
+        detail: { from_status: existingTask.status, to_status: input.status },
+      });
+    }
     if (ctx.actor.type === 'user' && input.status === 'todo') {
       await requestWakeup(ctx, updated.assignee_position_id, { taskId: input.id, why: 'reopened' }, updated.tainted, updated.request_depth);
     }
@@ -1990,9 +2069,30 @@ export const finishAgentRun = defineCommand({
       .where('status', '=', 'running')
       .returning('agent_id')
       .executeTakeFirst();
-    await ctx.trx.updateTable('ludy_kernel.task').set({ checkout_run_id: null, lock_expires_at: null }).where('org_id', '=', ctx.orgId).where('checkout_run_id', '=', input.runId).execute();
+    const checkedOutTasks = await ctx.trx
+      .updateTable('ludy_kernel.task')
+      .set({ checkout_run_id: null, lock_expires_at: null })
+      .where('org_id', '=', ctx.orgId)
+      .where('checkout_run_id', '=', input.runId)
+      .returning('id')
+      .execute();
     await ctx.trx.updateTable('ludy_kernel.agent_wakeup').set({ status: 'done', updated_at: ctx.now }).where('org_id', '=', ctx.orgId).where('run_id', '=', input.runId).where('status', '=', 'claimed').execute();
     if (!run) return { finished: false };
+    if (checkedOutTasks.length > 0) {
+      const failed = input.outcome === 'failed';
+      for (const task of checkedOutTasks) {
+        await appendVyActivityStepIfAvailable(ctx.trx, {
+          orgId: ctx.orgId,
+          subjectType: 'task',
+          subjectId: task.id,
+          kind: failed ? 'failed' : 'tool_run',
+          status: failed ? 'failed' : 'done',
+          actorType: 'system',
+          summary: failed ? 'Lượt xử lý AI gặp lỗi' : 'Hoàn tất lượt xử lý',
+          detail: { run_id: input.runId, outcome: input.outcome },
+        });
+      }
+    }
     // A request that came in during the run wakes the agent again, unless its app is off for the org or the deployment (rewakePending).
     if (run.agent_id) await rewakePending(ctx, [run.agent_id]);
     ctx.audit({ run: input.runId, outcome: input.outcome });
@@ -2540,20 +2640,120 @@ async function emittedBy(
   return rows[0]?.bound === true;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isUuidString(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
 // The users who created tasks in the chain up from a task: authors of what the agent proposes (P10: the creator chain
 // of a task counts as authors), and whether the chain started from a human (otherwise P07, an untrusted trigger).
+// For system-created Ludy Flow tasks (where task_before_insert sets created_by_type = 'system' and clears
+// created_by_id), recover every verified human flow author, enabling actor, and triggering user from the trusted
+// automation_flow / automation_flow_run / outbox_event lineage plus system-stamped source_ref fallback.
 async function taskChain(trx: Trx, orgId: string, taskId: string): Promise<{ users: string[]; humanRoot: boolean }> {
-  const { rows } = await sql<{ created_by_type: string; created_by_id: string | null; source: string; parent_task_id: string | null }>`
-    WITH RECURSIVE chain (id, created_by_type, created_by_id, source, parent_task_id, depth) AS (
-      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.parent_task_id, 0
+  const { rows } = await sql<{
+    created_by_type: string;
+    created_by_id: string | null;
+    source: string;
+    source_ref: unknown;
+    parent_task_id: string | null;
+  }>`
+    WITH RECURSIVE chain (id, created_by_type, created_by_id, source, source_ref, parent_task_id, depth) AS (
+      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.source_ref, t.parent_task_id, 0
       FROM ludy_kernel.task t WHERE t.org_id = ${orgId}::uuid AND t.id = ${taskId}::uuid
       UNION ALL
-      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.parent_task_id, c.depth + 1
+      SELECT t.id, t.created_by_type, t.created_by_id, t.source, t.source_ref, t.parent_task_id, c.depth + 1
       FROM chain c JOIN ludy_kernel.task t ON t.org_id = ${orgId}::uuid AND t.id = c.parent_task_id
       WHERE c.depth < 20
     )
-    SELECT created_by_type, created_by_id, source, parent_task_id FROM chain ORDER BY depth`.execute(trx);
-  const users = [...new Set(rows.flatMap((r) => (r.created_by_type === 'user' && r.created_by_id ? [r.created_by_id] : [])))];
+    SELECT created_by_type, created_by_id, source, source_ref, parent_task_id FROM chain ORDER BY depth`.execute(trx);
+
+  const userIds = new Set<string>();
+  const flowIds = new Set<string>();
+  const flowRunIds = new Set<string>();
+
+  for (const r of rows) {
+    if (r.created_by_type === 'user' && r.created_by_id) {
+      userIds.add(r.created_by_id);
+      continue;
+    }
+    if (
+      r.created_by_type === 'system' &&
+      r.source_ref &&
+      typeof r.source_ref === 'object' &&
+      !Array.isArray(r.source_ref)
+    ) {
+      const ref = r.source_ref as Record<string, unknown>;
+      if (ref.type === 'kernel.automation_flow') {
+        if (isUuidString(ref.flowId)) flowIds.add(ref.flowId);
+        if (isUuidString(ref.flowRunId)) flowRunIds.add(ref.flowRunId);
+        if (isUuidString(ref.actingUserId)) userIds.add(ref.actingUserId);
+        if (isUuidString(ref.triggerActorUserId)) userIds.add(ref.triggerActorUserId);
+      }
+    }
+  }
+
+  if (flowRunIds.size > 0) {
+    const runIdList = [...flowRunIds];
+    const { rows: runLineage } = await sql<{
+      flow_id: string;
+      acting_user_id: string;
+      trigger_event_id: string;
+      causation_root_event_id: string;
+    }>`
+      WITH RECURSIVE rchain (id, flow_id, acting_user_id, trigger_event_id, causation_root_event_id, causation_parent_run_id, depth) AS (
+        SELECT r.id, r.flow_id, r.acting_user_id, r.trigger_event_id, r.causation_root_event_id, r.causation_parent_run_id, 0
+        FROM ludy_kernel.automation_flow_run r
+        WHERE r.org_id = ${orgId}::uuid AND r.id = ANY(${runIdList}::uuid[])
+        UNION ALL
+        SELECT p.id, p.flow_id, p.acting_user_id, p.trigger_event_id, p.causation_root_event_id, p.causation_parent_run_id, rc.depth + 1
+        FROM rchain rc
+        JOIN ludy_kernel.automation_flow_run p ON p.org_id = ${orgId}::uuid AND p.id = rc.causation_parent_run_id
+        WHERE rc.depth < 5
+      )
+      SELECT flow_id, acting_user_id, trigger_event_id, causation_root_event_id FROM rchain`.execute(trx);
+
+    const triggerEventIds = new Set<string>();
+    for (const rl of runLineage) {
+      flowIds.add(rl.flow_id);
+      userIds.add(rl.acting_user_id);
+      triggerEventIds.add(rl.trigger_event_id);
+      triggerEventIds.add(rl.causation_root_event_id);
+    }
+
+    if (triggerEventIds.size > 0) {
+      const eventRows = await trx
+        .selectFrom('ludy_kernel.outbox_event')
+        .select('actor_id')
+        .where('org_id', '=', orgId)
+        .where('id', 'in', [...triggerEventIds])
+        .where('actor_type', '=', 'user')
+        .where('actor_id', 'is not', null)
+        .execute();
+      for (const ev of eventRows) {
+        if (ev.actor_id) userIds.add(ev.actor_id);
+      }
+    }
+  }
+
+  if (flowIds.size > 0) {
+    const flows = await trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .select(['created_by', 'updated_by', 'enabled_by', 'logic_author_ids'])
+      .where('org_id', '=', orgId)
+      .where('id', 'in', [...flowIds])
+      .execute();
+    for (const f of flows) {
+      if (f.created_by) userIds.add(f.created_by);
+      if (f.updated_by) userIds.add(f.updated_by);
+      if (f.enabled_by) userIds.add(f.enabled_by);
+      for (const authorId of f.logic_author_ids ?? []) {
+        userIds.add(authorId);
+      }
+    }
+  }
+
+  const users = [...userIds];
   const root = rows.at(-1);
   return { users, humanRoot: root !== undefined && root.parent_task_id === null && root.source === 'human' && root.created_by_type === 'user' };
 }
@@ -2777,7 +2977,87 @@ export const executeAgentApproval = defineCommand({
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Tác tử AI đã duyệt');
     // A proposal that a connected app made and an org-chart agent approved: the app learns the outcome as it does for a person's approval (#6817).
     await emitProposalDecided(ctx, proposal, 'approved');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'approved',
+      actorType: 'system',
+      actorId: null,
+    });
     return { approved: true, reason: null };
+  },
+});
+
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): creates an internal kernel task on behalf
+// of a live verified actingUserId without calling user-only kernel.task.create. Explicitly persists tainted, status,
+// legalEntityId, and sourceRef so downstream agents and RLS honor provenance and entity scope.
+export const flowCreateTask = defineCommand({
+  name: 'kernel.flow.create_task',
+  input: z.strictObject({
+    actingUserId: zId,
+    triggerActorUserId: zId.nullable().optional(),
+    flowId: zId,
+    flowRunId: zId,
+    title: zTaskTitle,
+    description: z.string().max(10000).nullable().optional(),
+    assigneePositionId: zId.nullable().optional(),
+    due: z.iso.datetime({ offset: true }).nullable().optional(),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).optional(),
+    legalEntityId: zId.nullable().optional(),
+    sourceRef: z.record(z.string(), z.unknown()).nullable().optional(),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ taskId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member'], input.legalEntityId ?? null);
+    const assigneePositionId = input.assigneePositionId ?? null;
+    if (assigneePositionId) {
+      const position = await lockPosition(ctx.trx, ctx.orgId, assigneePositionId);
+      if (position.status === 'archived') {
+        throw new DomainError('POSITION_ARCHIVED', 409, 'Vị trí này đã ngừng sử dụng');
+      }
+    }
+    const safeSourceRef: Record<string, unknown> = {
+      type: 'kernel.automation_flow',
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      ...(input.triggerActorUserId ? { triggerActorUserId: input.triggerActorUserId } : {}),
+      ...(input.sourceRef ? { ref: input.sourceRef } : {}),
+    };
+    const task = await ctx.trx
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        description: input.description ?? null,
+        assignee_position_id: assigneePositionId,
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        source: 'human',
+        source_ref: JSON.stringify(safeSourceRef),
+        created_by_type: 'system',
+        created_by_id: null,
+        due: input.due ?? null,
+        legal_entity_id: input.legalEntityId ?? null,
+        checklist: serializeTaskChecklist([]),
+        tainted: input.tainted,
+      })
+      .returning(['id', 'tainted', 'request_depth'])
+      .executeTakeFirstOrThrow();
+    if (input.status !== 'done') {
+      await requestWakeup(ctx, assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+    }
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: assigneePositionId });
+    ctx.audit({
+      taskId: task.id,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      assigneePositionId,
+      tainted: input.tainted,
+    });
+    return { taskId: task.id };
   },
 });
 
@@ -2792,6 +3072,7 @@ export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshot
     engageKillSwitch,
     releaseKillSwitch,
     createTask,
+    flowCreateTask,
     createTaskFromTodo,
     createTaskFromMeeting,
     createTaskFromConversation,

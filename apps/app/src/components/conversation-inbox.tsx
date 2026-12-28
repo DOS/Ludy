@@ -45,7 +45,10 @@ import { addMentionedUserId, filterMentionMembers, findActiveMentionQuery, inser
 import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
+import { ConversationHelpInsert } from './conversation-help-insert.tsx';
+import { DyHelpReplyCard, DyTriageBadge } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
+import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
 import { PaneError, ThreadSkeleton } from './conversation-states.tsx';
 import { REPLY_INSERT_EVENT, type ReplyInsert } from './quote-send.tsx';
@@ -95,9 +98,11 @@ export function UnverifiedMark({ explain = false, kind = 'email', provider }: { 
       ? 'unverifiedHint'
       : provider === 'bio_inquiry'
         ? 'unverifiedBioHint'
-        : provider === 'web_chat'
-          ? 'unverifiedWebChatHint'
-          : 'unverifiedOtherHint';
+        : provider === 'web_inquiry'
+          ? 'unverifiedWebInquiryHint'
+          : provider === 'web_chat'
+            ? 'unverifiedWebChatHint'
+            : 'unverifiedOtherHint';
   return (
     <>
       <span className="shrink-0 rounded border border-border px-1 text-xs leading-4 text-muted-foreground" data-testid="unverified-sender">
@@ -1361,6 +1366,25 @@ export const isThreadContentVisible = ({
   hasData: boolean;
 }): boolean => !paused && !verifyingAccess && !isPending && !error && hasData;
 
+// Keeps already-loaded thread and contact panes visibly rendered while the Settings drawer is open or revalidating in the background (#13420).
+// Masks cached data behind a skeleton only during a deferred initial mount verification (cold ?settings=true return) or when retrying after an error.
+export function shouldMaskLoadedPane({
+  initialVerifyPending,
+  verifyingAccess,
+  error,
+}: {
+  initialVerifyPending: boolean;
+  verifyingAccess: boolean;
+  error: unknown;
+}): { showVerifyMask: boolean; hideContent: boolean } {
+  const hasError = Boolean(error);
+  const showVerifyMask = initialVerifyPending || (verifyingAccess && hasError);
+  return {
+    showVerifyMask,
+    hideContent: showVerifyMask || hasError,
+  };
+}
+
 // Re-verifies access before exposing stale cached data when a pane or list resumes from a paused state or deferred deep link (#3673).
 // Subscribes to QueryCache only while verifying so normal polling never re-renders components on isFetching/dataUpdatedAt changes.
 export function useVerifyUnpauseState(
@@ -1552,7 +1576,8 @@ export function useVerifyUnpauseState(
     };
   }, [verifying, paused, active, hasData, verifyKeyId]);
 
-  return { verifying, offline };
+  const startingVerify = prevPaused !== paused && prevPaused && !paused && active;
+  return { verifying: verifying || startingVerify, offline };
 }
 
 export function useVerifyOnUnpause(
@@ -1859,12 +1884,14 @@ export function useConversationPages(input: ListInput, { enabled = true, paused 
   const pageCount = accessDenied ? 0 : (pages.data?.pages.length ?? 0);
   // A search that read all of its window may have missed an older message (#8202): the first page says so.
   const searchPartial = !accessDenied && pages.data?.pages[0]?.searchPartial === true;
+  const hasData = !accessDenied && enabled && pages.data !== undefined;
   return {
     items,
     searchPartial,
     pageCount,
-    loaded: !accessDenied && enabled && pages.data !== undefined && !verifying,
-    isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending) || verifying),
+    hasData,
+    loaded: hasData && !verifying,
+    isPending: !accessDenied && (!enabled || (pages.data === undefined && pages.isPending)),
     verifying,
     verifyingOffline,
     error: effectiveError,
@@ -2432,8 +2459,8 @@ export function ConversationThread({
       if (timer !== null) clearTimeout(timer);
     };
   }, [active, streamLive, pageVisible, hasDetail, expiryReplyAllowed, expiryReplyWindowUntil, expiryHasComposing]);
-  // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) before showing private messages,
-  // while keeping ReplyBox mounted across verifying/error states so typed text and live send mutations survive.
+  // Re-verify access with a fresh post-unpause request (shared with ContactPanel via verifySharedRefetch) in the background on unpause,
+  // masking cached content only on initial deferred verification (?settings=true cold entry) or errors while keeping ReplyBox mounted so typed text and live send mutations survive (#3673, #13420).
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(
     paused || Boolean(currentDenied),
     (cancelExisting) => verifySharedRefetch(detailOptions.queryKey, () => detail.refetch({ cancelRefetch: false }), cancelExisting),
@@ -2443,6 +2470,19 @@ export function ConversationThread({
     undefined,
     data !== undefined,
   );
+  const [initialVerifyState, setInitialVerifyState] = useState(() => ({
+    id: conversationId,
+    pending: verifyOnMount && data !== undefined,
+  }));
+  if (initialVerifyState.id !== conversationId) {
+    setInitialVerifyState({
+      id: conversationId,
+      pending: verifyOnMount && data !== undefined,
+    });
+  } else if (initialVerifyState.pending && !verifyingAccess && !paused) {
+    setInitialVerifyState({ id: conversationId, pending: false });
+  }
+  const initialVerifyPending = initialVerifyState.id === conversationId ? initialVerifyState.pending : verifyOnMount && data !== undefined;
   // The last message the sender has seen: where the thread stood when it was opened, and what they have since acknowledged.
   const [seen, setSeen] = useState<number | null>(null);
   const [timelineFilter, setTimelineFilter] = useState<'all' | 'notes'>('all');
@@ -2478,6 +2518,46 @@ export function ConversationThread({
     },
     onError: (_err, seq) => {
       if (inFlightReadSeq.current !== null && inFlightReadSeq.current <= seq) inFlightReadSeq.current = null;
+    },
+  });
+  const tFaq = useTranslations('helpCenter.draftFromConversation');
+  const draftFaq = useMutation({
+    mutationFn: (id: string) => client.crm.helpCenter.draftFromConversation({ conversationId: id }),
+    onMutate: () => ({ org: activeOrg(), orgEpoch: activeOrgEpoch() }),
+    onSuccess: (res, _id, context) => {
+      if (context && !isSameOrgEpoch(context.org, context.orgEpoch)) return;
+      if (res.ai === 'used' && res.article) {
+        void queryClient.invalidateQueries({ queryKey: orpc.crm.helpCenter.key() });
+        toast(tFaq('created'), 'success');
+        if (typeof window !== 'undefined') {
+          const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
+          const base = orgMatch ? orgMatch[1] : context?.org ? `/${encodeURIComponent(context.org)}` : null;
+          if (base) {
+            const targetPath = `${base}/help-center?article=${encodeURIComponent(res.article.id)}&source=faq_draft`;
+            window.history.pushState({}, '', targetPath);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }
+        }
+        return;
+      }
+      const key =
+        res.ai === 'budget'
+          ? 'budget'
+          : res.ai === 'words_off'
+            ? 'wordsOff'
+            : res.ai === 'no_text'
+              ? 'noText'
+              : res.ai === 'refused'
+                ? 'refused'
+                : res.ai === 'busy'
+                  ? 'busy'
+                  : res.ai === 'failed'
+                    ? 'failed'
+                    : 'off';
+      toast(tFaq(key), 'error');
+    },
+    onError: (err) => {
+      toast(errorMessage(err), 'error');
     },
   });
   const unread = data?.conversation.unread ?? false;
@@ -2521,10 +2601,15 @@ export function ConversationThread({
       void Promise.resolve().then(() => queryClient.removeQueries({ queryKey: detailOptions.queryKey, exact: true }));
     }
   }, [conversationId, data, currentDenied, detail.error]); // eslint-disable-line react-hooks/exhaustive-deps
-  const hideThreadContent = paused || verifyingAccess || Boolean(effectiveError);
+  const pauseThreadEffects = paused || verifyingAccess || Boolean(effectiveError);
+  const { showVerifyMask, hideContent: hideThreadContent } = shouldMaskLoadedPane({
+    initialVerifyPending,
+    verifyingAccess,
+    error: effectiveError,
+  });
   const timelineScrollRef = useRef<HTMLDivElement>(null);
   usePreserveParentScroll(timelineScrollRef, hideThreadContent, data !== undefined && !accessDenied, true);
-  if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !data))) {
+  if (!accessDenied && (detail.isPending || (((paused && !effectiveError) || verifyingAccess) && !data))) {
     return <div className="p-4">{!paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}</div>;
   }
   if (!data || accessDenied) {
@@ -2550,6 +2635,7 @@ export function ConversationThread({
   const filteredTimeline = timelineFilter === 'notes' ? timeline.filter((item) => item.kind === 'note') : timeline;
   const noteCount = data.notes.length;
   const name = contactName(c.contact);
+  const canDraftFaq = canWriteThread && !aiOff && getConfig().aiEnabled === true && Boolean(installedModules()?.includes('crm'));
   const copyThreadLink = () => {
     if (typeof window === 'undefined' || !navigator.clipboard?.writeText) return;
     const orgMatch = /^((?:\/o)?\/[^/]+)/.exec(window.location.pathname);
@@ -2560,14 +2646,14 @@ export function ConversationThread({
   };
   return (
     <>
-      {(paused || verifyingAccess) && (
+      {showVerifyMask && (
         <div className="p-4">
-          {verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}
+          {!paused && verifyingOffline ? <OfflineVerifyNotice testId="thread-offline" /> : <ThreadSkeleton />}
         </div>
       )}
-      {!paused && !verifyingAccess && detail.error && (
+      {!showVerifyMask && Boolean(effectiveError) && (
         <div className="p-4">
-          <PaneError message={errorMessage(detail.error)} onRetry={() => void detail.refetch()} testId="thread-error" />
+          <PaneError message={errorMessage(effectiveError)} onRetry={() => void detail.refetch()} testId="thread-error" />
         </div>
       )}
       <div className={hideThreadContent ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'} data-testid="conversation-thread">
@@ -2583,6 +2669,13 @@ export function ConversationThread({
                       <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} data-testid="conversation-status">
                         {t(`status.${c.status}`)}
                       </Badge>
+                      {installedModules()?.includes('crm') && (
+                        <DyTriageBadge
+                          conversation={c}
+                          canWrite={canWriteThread}
+                          paused={paused || hideThreadContent || aiState === 'pending'}
+                        />
+                      )}
                       {c.marketplaceOrderNo && (
                         <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
                           {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
@@ -2601,10 +2694,24 @@ export function ConversationThread({
                   </div>
                 </div>
                 <div className="ludy-thread-actions flex flex-wrap items-center gap-1.5">
-                  {canWriteThread ? <IntentBar conversation={c} paused={paused || hideThreadContent || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
+                  {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
                   {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
                   {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
                   {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
+                  {canDraftFaq && c.status === 'resolved' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      loading={draftFaq.isPending}
+                      disabled={draftFaq.isPending}
+                      onClick={() => draftFaq.mutate(c.id)}
+                      data-testid="conversation-faq-draft-button"
+                      className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
+                    >
+                      {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
+                    </Button>
+                  )}
                   {headerActions}
                   <DropdownMenu>
                     <DropdownMenuTrigger
@@ -2626,6 +2733,15 @@ export function ConversationThread({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem onClick={copyThreadLink}>{t('copyThreadLink')}</DropdownMenuItem>
+                      {canDraftFaq && c.status === 'resolved' && (
+                        <DropdownMenuItem
+                          disabled={draftFaq.isPending}
+                          onClick={() => draftFaq.mutate(c.id)}
+                          data-testid="conversation-faq-draft-menu-item"
+                        >
+                          {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
+                        </DropdownMenuItem>
+                      )}
                       {data.parentId && onOpenConversation && (
                         <DropdownMenuItem onClick={() => onOpenConversation(data.parentId as string)}>
                           {t('openParentComment')}
@@ -2693,7 +2809,7 @@ export function ConversationThread({
                   defaultTitle={c.subject ?? name}
                   sourceMessageId={findLatestInboundMessageId(data.messages)}
                   canWrite={canWriteThread}
-                  paused={paused}
+                  paused={pauseThreadEffects}
                 />
               )}
               {!hideThreadContent && data.suppressionProposal && (
@@ -2705,6 +2821,7 @@ export function ConversationThread({
                     conversationId={c.id}
                     canEdit={canWriteThread}
                     compact
+                    paused={pauseThreadEffects}
                     onReplyDraftReady={(draft) => {
                       window.dispatchEvent(
                         new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
@@ -2786,7 +2903,7 @@ export function ConversationThread({
                           canWriteDirect={canWriteDirect}
                           contact={name}
                           aiOff={aiOff}
-                          imageEnabled={!hideThreadContent}
+                          imageEnabled={!pauseThreadEffects}
                           onOpenConversation={onOpenConversation}
                         />
                       ) : (
@@ -2843,6 +2960,7 @@ export function ConversationThread({
               detail={data}
               seen={seen ?? c.lastSeq}
               masked={Boolean(effectiveError)}
+              paused={paused}
               enableNotes
               members={members}
               userId={userId}
@@ -3291,6 +3409,7 @@ export function ReplyBox({
   detail,
   seen,
   masked = false,
+  paused = false,
   enableNotes = false,
   members = [],
   userId = null,
@@ -3300,6 +3419,7 @@ export function ReplyBox({
   detail: ConversationDetail;
   seen: number;
   masked?: boolean;
+  paused?: boolean;
   enableNotes?: boolean;
   members?: readonly Member[];
   userId?: string | null;
@@ -3656,6 +3776,22 @@ export function ReplyBox({
               }}
             />
           )}
+          {installedModules()?.includes('crm') && (
+            <DyHelpReplyCard
+              detail={detail}
+              paused={paused}
+              onInsert={(suggested) => {
+                const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                setInsertTooLong(!next.fits);
+                if (!next.fits) return false;
+                timerRef.current?.markActivity(Date.now());
+                setText(next.text);
+                setFrom({});
+                replyInputRef.current?.focus();
+                return true;
+              }}
+            />
+          )}
         </>
       )}
       {activeMode === 'reply' && !detail.reply.allowed ? (
@@ -3836,6 +3972,18 @@ export function ReplyBox({
           )}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-1 pb-2.5">
             <div className="flex flex-wrap items-center gap-2">
+              {!masked && activeMode === 'reply' && detail.reply.allowed && installedModules()?.includes('crm') && (
+                <ConversationHelpInsert
+                  onInsert={(snippet) => {
+                    const next = appendQuoteMessage(textNow.current, snippet, replyMax);
+                    setInsertTooLong(!next.fits);
+                    if (!next.fits) return false;
+                    setText(next.text);
+                    replyInputRef.current?.focus();
+                    return true;
+                  }}
+                />
+              )}
               {!masked && activeMode === 'reply' && detail.shareInfoAllowed === true && (
                 <Button
                   type="button"

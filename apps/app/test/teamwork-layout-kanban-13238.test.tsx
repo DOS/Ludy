@@ -146,7 +146,7 @@ describe('Teamwork layout & Kanban card fixes (#13238)', () => {
     const meetingsSrc = readFileSync(join(APP_SRC, 'routes/meetings.tsx'), 'utf8');
 
     expect(myWorkSrc).toMatch(/space-y-3 px-4 pt-4 pb-6 md:px-6 md:pt-5[\s\S]*?data-testid="my-work-workspace"/);
-    expect(myWorkSrc).toContain('md:sticky md:top-12');
+    expect(myWorkSrc).toContain('md:sticky md:top-0');
     expect(tasksSrc).toContain('className="px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="tasks-workspace"');
     expect(projectsSrc).toContain('className="space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="projects-workspace"');
     expect(meetingsSrc).toContain(

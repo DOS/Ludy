@@ -21,6 +21,7 @@ export const NEVER_HELD_EVENTS: ReadonlySet<string> = new Set([
   'ads.pause.queued',
   'kernel.member.removed',
   'kernel.member.role_changed',
+  'mail.mailbox.disconnect_requested',
   'sign.envelope.completed',
   'sign.quota.soft_reached',
   'social.variant.remove_requested',
@@ -85,6 +86,10 @@ const HOLDING_PREFIXES: Readonly<Record<string, string>> = {
   'sign.docx_merge.': 'sign',
   'sign.drive_import.': 'sign',
   'sign.vault.': 'sign',
+  // Ludy Chat (Messenger) human mention notifications (#13387): park while Messenger is off.
+  'messenger.message.': 'messenger',
+  // Ludy Mail (#13414, ADR-0071): park Mail domain events while Mail is off (disconnect_requested is in NEVER_HELD_EVENTS).
+  'mail.': 'mail',
 };
 
 /** The app whose events wait while it is off, for this event type, or null when the event is never parked. */

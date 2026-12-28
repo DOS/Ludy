@@ -11,6 +11,7 @@ import {
   NAMED_COWORKER_KEYS,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
@@ -20,6 +21,7 @@ import {
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
   zSupplierPaymentPayload,
+  zVyLyDraftAckPayload,
   zId,
   plainLine,
   INBOX_COST_OBJECTS_MAX,
@@ -42,12 +44,14 @@ import {
   type ExpenseClaimProposalPayload,
   type FileStatus,
   type InboxJournalVoucherProposal,
+  type InboxVyLyDraftPreview,
   type JournalReversal,
   type NamedCoworkerKey,
   type PurchaseProposal,
   type SignatureStatus,
   type StagedStatementsPage,
   type SupplierPaymentPayload,
+  type VyLyDraftAckPayload,
   isEngageCardKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -64,6 +68,7 @@ import { archiveQueries } from './archives.ts';
 import { orgAppsQuery, proposalOfApp, type OrgAppsOptions } from './org-apps.ts';
 import { countStagedStatements, fileStatuses, seesEveryEntity as unscoped, stagedFileStatuses } from './file-status.ts';
 import { buildAgentQueries } from './agents.ts';
+import { buildAgentProfileQueries } from './agent-profile.ts';
 import { channelQueries } from './channels.ts';
 import { extensionQueries } from './extension.ts';
 import { mcpQueries } from './mcp.ts';
@@ -102,6 +107,7 @@ import {
   buildCalendarQueries,
   type CalendarHolidayOverridesProvider,
   type CalendarLayerProvider,
+  type ManagedCalendarEventsResolver,
 } from './calendar.ts';
 import { meetingPlatformQueries } from './meeting-platform.ts';
 import { partyQueries } from './parties.ts';
@@ -114,6 +120,9 @@ import { orgApiKeyQueries } from './api-keys.ts';
 import { buildCoworkerChatQueries } from './coworker-chat.ts';
 import { externalConnectorQueries } from './external-connectors.ts';
 import { externalMcpQueries } from './external-mcp.ts';
+import { automationFlowQueries } from './automation-flows.ts';
+import { vyActivityQueries } from './vy-activity.ts';
+import { vyRoutineQueries } from './vy-routines.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -249,6 +258,12 @@ function parseAdvanceRefund(kind: string, raw: unknown) {
 function parseExpenseClaim(kind: string, raw: unknown): ExpenseClaimProposalPayload | null {
   if (kind !== EXPENSE_CLAIM_KIND) return null;
   const result = zExpenseClaimProposalPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
+function parseVyLyDraft(kind: string, raw: unknown): VyLyDraftAckPayload | null {
+  if (kind !== VY_LY_DRAFT_PROPOSAL_KIND) return null;
+  const result = zVyLyDraftAckPayload.safeParse(raw);
   return result.success ? result.data : null;
 }
 
@@ -412,14 +427,17 @@ function toInboxItem(row: {
   mcp_client_name?: string | null;
   mcp_client_host?: string | null;
   mcp_coworker?: string | null;
+  source_flow_id?: string | null;
+  source_flow_run_id?: string | null;
   legal_entity_id: string;
-}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null) {
+}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null, sourceFlowName?: string | null) {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
   const advanceRefund = parseAdvanceRefund(row.kind, row.payload);
   const expenseClaim = parseExpenseClaim(row.kind, row.payload);
+  const vyLyDraft = parseVyLyDraft(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -434,8 +452,8 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? vyLyDraft?.totalAmount ?? null,
+    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? vyLyDraft?.asOfDate ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -451,6 +469,13 @@ function toInboxItem(row: {
     createdAt: row.created_at.toISOString(),
     expiredAfterDays: expiredAfterDays(row),
     supersededBy: row.superseded_by ?? null,
+    ...(row.source_flow_id
+      ? {
+          sourceFlowId: row.source_flow_id,
+          sourceFlowRunId: row.source_flow_run_id ?? null,
+          sourceFlowName: sourceFlowName ?? null,
+        }
+      : {}),
     ...agentFields(row, agentName),
   };
 }
@@ -621,15 +646,16 @@ function agentFields(
 
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
-  input: z.object({ status: zProposalStatus.optional() }),
+  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }),
   access: ALL,
   handler: async (ctx, input) => {
     const countChecksSql = (status: 'fail' | 'warn') =>
       sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'status' = ${status})`;
     let query = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'superseded_by', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host', 'mcp_coworker'])
+      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'superseded_by', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host', 'mcp_coworker', 'source_flow_id', 'source_flow_run_id'])
       .select([
+        sql<string | null>`(SELECT f.name FROM ludy_kernel.automation_flow f WHERE f.org_id = ludy_kernel.proposal.org_id AND f.id = ludy_kernel.proposal.source_flow_id)`.as('source_flow_name'),
         sql<string | null>`left(payload #>> '{seller,name}', 500)`.as('seller_name'),
         sql<boolean>`coalesce(payload ->> 'direction' = 'sale', false)`.as('is_sale'),
         sql<string | null>`left(payload #>> '{buyer,name}', 500)`.as('buyer_name'),
@@ -681,6 +707,8 @@ export const inboxList = defineQuery({
     const orgBookCurrency = normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
+    if (input.sourceFlowId) query = query.where('source_flow_id', '=', input.sourceFlowId);
+    else if (input.fromFlowOnly) query = query.where('source_flow_id', 'is not', null);
     const rows = await query.execute();
     // The posted ones whose recorded document a reversal voided (#165), asked of the finance module once for the page
     // (#2054), as kernel.inbox.get asks for one: the list must not show them as posted. The page holds at most 200 rows,
@@ -759,6 +787,13 @@ export const inboxList = defineQuery({
         confidenceTier: confidence.tier,
         confidenceScore: confidence.score,
         confidenceReasons: confidence.reasons,
+        ...(row.source_flow_id
+          ? {
+              sourceFlowId: row.source_flow_id,
+              sourceFlowRunId: row.source_flow_run_id ?? null,
+              sourceFlowName: row.source_flow_name ?? null,
+            }
+          : {}),
         ...agentInfo,
       };
     });
@@ -929,7 +964,75 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
-    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher);
+    // Vy -> Ly draft action proposals expose itemized party names and amounts strictly to owner/admin reviewers (#13376).
+    const parsedVyLyDraft = ctx.role === 'owner' || ctx.role === 'admin' ? parseVyLyDraft(row.kind, row.payload) : null;
+    let vyLyDraftPreview: InboxVyLyDraftPreview | null = null;
+    if (parsedVyLyDraft) {
+      const partyIds = [...new Set(parsedVyLyDraft.items.map((item) => item.partyId.toLowerCase()))];
+      const partyRows =
+        partyIds.length > 0
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.party')
+              .select(['id', 'name'])
+              .where('org_id', '=', ctx.orgId)
+              .where(sql<boolean>`id = ANY(${sql.val(partyIds)}::uuid[])`)
+              .execute()
+          : [];
+      const partyNameById = new Map(partyRows.map((p) => [p.id.toLowerCase(), p.name]));
+      if (parsedVyLyDraft.draftType === 'ar_reminder_drafts') {
+        vyLyDraftPreview = {
+          draftType: 'ar_reminder_drafts',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          stage: parsedVyLyDraft.stage,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            partyId: item.partyId.toLowerCase(),
+            partyName: partyNameById.get(item.partyId.toLowerCase()) ?? null,
+            stage: item.stage,
+            level: item.level,
+            invoiceCount: item.invoiceCount,
+            total: item.total,
+            currency: item.currency,
+            note: item.note,
+          })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'ap_payout_batch_draft',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            supplierPaymentId: item.supplierPaymentId.toLowerCase(),
+            purchaseDocumentId: item.purchaseDocumentId.toLowerCase(),
+            partyId: item.partyId.toLowerCase(),
+            partyName: partyNameById.get(item.partyId.toLowerCase()) ?? null,
+            invoiceNumber: item.invoiceNumber,
+            dueDate: item.dueDate,
+            amount: item.amount,
+            currency: item.currency,
+          })),
+        };
+      }
+    }
+    const sourceFlow = row.source_flow_id
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.automation_flow')
+          .select('name')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.source_flow_id)
+          .executeTakeFirst()
+      : undefined;
+    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher, sourceFlow?.name ?? null);
     const parsedPurchasePayload = parsePayload(row.kind, row.payload);
     const detailOverrideStats =
       baseItem.learnedRuleIds.length > 0
@@ -985,6 +1088,7 @@ export const inboxGet = defineQuery({
       advanceRequest: parseAdvanceRequest(row.kind, row.payload),
       advanceRefund: parseAdvanceRefund(row.kind, row.payload),
       expenseClaim: parseExpenseClaim(row.kind, row.payload),
+      vyLyDraft: vyLyDraftPreview,
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,
@@ -1135,6 +1239,70 @@ export function isSignFileSource(source: string): boolean {
   return SIGN_FILE_SOURCES.has(source);
 }
 
+export function isHrEvidenceFileSource(source: string): boolean {
+  return source === 'hr_evidence';
+}
+
+async function canReadHrEvidenceFile(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  file: Pick<AccessibleOrgFile, 'id' | 'created_by' | 'upload_entity_id'>,
+): Promise<boolean> {
+  const { rows: ctxRows } = await sql<{
+    actor_type: string | null;
+    user_id: string | null;
+    le_scope: string[] | null;
+  }>`
+    SELECT ludy_kernel.ctx_actor_type() AS actor_type,
+           ludy_kernel.ctx_user_id()::text AS user_id,
+           ludy_kernel.ctx_le_scope()::text[] AS le_scope
+  `.execute(ctx.trx);
+  const actorType = ctxRows[0]?.actor_type ?? null;
+  const userId = ctxRows[0]?.user_id ?? null;
+  const leScope = ctxRows[0]?.le_scope ?? [];
+  if (actorType === 'system') return true;
+  if (actorType !== 'user' || !userId) return false;
+
+  const member = await ctx.trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select('role')
+    .where('org_id', '=', ctx.orgId)
+    .where('user_id', '=', userId)
+    .executeTakeFirst();
+  if (!member || member.role === 'viewer') return false;
+
+  // Attached evidence: rely on ludy_hr.employee_certificate RLS (owner/admin in le_scope,
+  // or member linked to that exact employee via ludy_hr.is_self_employee), plus an explicit
+  // defense-in-depth le_scope check on legal_entity_id.
+  const attached = await sql<{ ok: number }>`
+    SELECT 1 AS ok
+      FROM ludy_hr.employee_certificate c
+     WHERE c.org_id = ${ctx.orgId}::uuid
+       AND c.file_id = ${file.id}::uuid
+       AND ('*' = ANY (${leScope}::text[]) OR c.legal_entity_id::text = ANY (${leScope}::text[]))
+     LIMIT 1
+  `.execute(ctx.trx);
+  if (attached.rows.length > 0) return true;
+
+  // Unattached upload/detached evidence:
+  // - Whole-org owner/admin ('*' in le_scope) may preview and attach any unattached hr_evidence file so
+  //   deduplicated re-uploads by another HR manager never brick the file (#13235).
+  // - Entity-scoped owner/admin may preview and attach an unattached hr_evidence file they uploaded
+  //   themselves when upload_entity_id is pinned inside their allowed le_scope (#13285). Database trigger
+  //   hr_certificate_file_entity_guard forbids attaching an entity-pinned hr_evidence file to any other
+  //   legal entity, so zero visible rows guarantees it is not hidden in another entity by le_scope RLS.
+  if (member.role === 'owner' || member.role === 'admin') {
+    if (leScope.includes('*')) return true;
+    if (
+      file.created_by === userId &&
+      file.upload_entity_id !== null &&
+      leScope.includes(file.upload_entity_id)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface AccessibleOrgFile {
   id: string;
   filename: string;
@@ -1165,6 +1333,7 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
       'created_by',
       'upload_entity_id',
       'original_deleted_at',
+      'erased_at',
     ])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', fileId)
@@ -1176,9 +1345,17 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
     const { rows } = await sql<{ allowed: boolean }>`SELECT ludy_sign.can_read_sign_file(${file.id}::uuid) AS allowed`.execute(ctx.trx);
     if (!rows[0]?.allowed) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
+  // HR evidence files (#13235, #13285) return 404 permanently once PDPL-erased (even for owner/admin/system),
+  // and are otherwise readable only by HR managers within legal-entity scope, the linked employee via
+  // ludy_hr.employee_certificate RLS, a whole-org owner/admin when unattached, or the uploading entity-scoped
+  // owner/admin when pinned to an allowed legal entity.
+  if (isHrEvidenceFileSource(file.source)) {
+    if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+    if (!(await canReadHrEvidenceFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+  }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
-  const { original_deleted_at: _deleted, ...rest } = file;
+  const { original_deleted_at: _deleted, erased_at: _erased, ...rest } = file;
   return rest;
 }
 
@@ -1299,6 +1476,7 @@ export function kernelQueries(
     overview?: readonly OverviewContribution[];
     calendarLayers?: readonly CalendarLayerProvider[] | undefined;
     calendarHolidayOverrides?: CalendarHolidayOverridesProvider | undefined;
+    calendarManagedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
     apps?: OrgAppsOptions & Pick<HomeLayoutAppsOptions, 'entitlementsReader'>;
     // Optional clock injection for time-sensitive queries such as kernel.conversation.youtube_comments (#3149).
     now?: (() => Date) | undefined;
@@ -1320,14 +1498,19 @@ export function kernelQueries(
   const calQueries = buildCalendarQueries({
     ...(options.calendarLayers !== undefined ? { providers: options.calendarLayers } : {}),
     ...(options.calendarHolidayOverrides !== undefined ? { holidayOverrides: options.calendarHolidayOverrides } : {}),
+    ...(options.calendarManagedEvents !== undefined ? { managedEvents: options.calendarManagedEvents } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),
   });
   const agentQs = buildAgentQueries({ aiPriceCurrency: options.aiPriceCurrency });
+  const agentProfileQs = buildAgentProfileQueries({
+    billingSnapshot: options.billingSnapshot,
+    aiPriceCurrency: options.aiPriceCurrency,
+  });
   const aiQueries = buildAiBudgetQueries({
     billingSnapshot: options.billingSnapshot,
     aiPriceCurrency: options.aiPriceCurrency,
   });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries];
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyRoutineQueries];
 }

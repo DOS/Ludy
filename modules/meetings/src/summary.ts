@@ -6,7 +6,7 @@
 // against the meeting's own date, and a link, email address or phone number in a title is flagged. Nothing is shared by this; the recorder's publish does that.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
-import { CHAPTERS_MAX, RESULT_SUMMARY_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection } from '@ludy/kernel-contract';
+import { CHAPTERS_MAX, RESULT_SUMMARY_MAX, chapterTitleProblem, zChaptersCopied, zChaptersCopy, zChaptersResult, zSummaryCopy, zSummaryCopied, zSummaryResult, zSummaryRef, zNotesPreview, zNotesPreviewInput, zSpeakerSuggestions, zSpeakerSuggestionsInput, zNotesMinutesApplied, zNotesMinutesApply, zNotesMinutesResult, zTranscriptResult, zTranscriptSegmentInput, procedureBody, procedureClean, procedureProblem, zProcedureResult, zProcedureSave, zProcedureSaved, ITEMS_PER_MEETING_MAX, parseStoredSections, sectionsToText, templateSections, type Enhanced, type MeetingSummaryTemplate, type NotesMinutesApplied, type NotesMinutesResult, type NotesPreview, type ProcedureResult, type ProcedureSaved, type SpeakerSuggestions, type SummaryResult, type TemplateSection, type TranscriptSegmentInput } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { itemFlags } from './results.ts';
 import { NOTES_MINUTES_FEATURE, loadNotesMinutesState, notesFingerprint } from './notes-minutes.ts';
@@ -17,7 +17,8 @@ import { dayText, vnDay } from './retention.ts';
 import { parseWhen } from './when.ts';
 import { CHAPTERS_FEATURE } from './chapters-run.ts';
 import { SUMMARY_FEATURE as FEATURE, isSummaryEnabled } from './summary-run.ts';
-import { ROLES, clockNow, currentSourceKey, isValidAnchorSecond, openMeeting, userOf } from './transcript.ts';
+import { TRANSCRIBE_FEATURE } from './transcribe-run.ts';
+import { ROLES, clockNow, currentSourceKey, isValidAnchorSecond, openMeeting, transcriptSourceKey, userOf } from './transcript.ts';
 
 export { clockNow, plainName, parseWhen };
 
@@ -155,12 +156,60 @@ async function readRunResult(ctx: CommandContext | QueryContext, meetingId: stri
   }
 }
 
+const PRIVATE_TRANSCRIPT_BODY_MAX = 100_000;
+
+function decodePrivateTranscript(body: string): TranscriptSegmentInput[] | null {
+  if (typeof body !== 'string' || body.length > PRIVATE_TRANSCRIPT_BODY_MAX) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const parsed = zTranscriptResult.safeParse(raw);
+  if (!parsed.success) return null;
+  const out: TranscriptSegmentInput[] = [];
+  for (const [startSeconds, endSeconds, speaker, text] of parsed.data.s) {
+    const speakerLabel = parsed.data.p[speaker];
+    if (speakerLabel === undefined) return null;
+    const segment = zTranscriptSegmentInput.safeParse({ startSeconds, endSeconds, speakerLabel, text });
+    if (!segment.success) return null;
+    out.push(segment.data);
+  }
+  return out;
+}
+
 // A finished run is copied only while the text it was made from is the text the recorder reads now (#5922): the route stores a key of that text with the result and the key is computed again here, so words an
 // erase, a redaction or a correction has changed since are never copied back into a draft, and a re-transcription is not summarized by the old run. A private result lives 30 days, so a result with no key
 // (stored before the key existed) is stale too: the recorder asks Vy again. The caller holds the meeting row, so no erase lands between this read and the write that follows.
-async function sourceIsStale(ctx: CommandContext | QueryContext, meetingId: string, sourceKey: string | undefined, withNotes: boolean): Promise<boolean> {
+// For a post-call auto-summary (#13450) copied before the recorder copies the transcript into draft segments, accept the sourceKey if and only if no transcript_segment rows exist yet AND it matches the
+// recorder's own latest ready non-expired private transcription result for this meeting (any redaction drop or transcript write returns immediately to strict transcript_segment comparison).
+async function sourceIsStale(ctx: CommandContext | QueryContext, meetingId: string, sourceKey: string | undefined, withNotes: boolean, now: Date): Promise<boolean> {
   if (sourceKey === undefined) return true;
-  return (await currentSourceKey(ctx.trx, ctx.orgId, meetingId, withNotes)) !== sourceKey;
+  if ((await currentSourceKey(ctx.trx, ctx.orgId, meetingId, withNotes)) === sourceKey) return false;
+  if (withNotes) return true;
+  const anySegment = await ctx.trx
+    .selectFrom('ludy_meetings.transcript_segment')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('meeting_id', '=', meetingId)
+    .limit(1)
+    .executeTakeFirst();
+  if (anySegment !== undefined) return true;
+  const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; expiresAt?: unknown } | null>('kernel.member_vy.run.latest', {
+    feature: TRANSCRIBE_FEATURE,
+    subjectType: 'meeting',
+    subjectId: meetingId,
+  });
+  if (latest.status !== 'ok' || latest.value === null || latest.value.state !== 'ready') return true;
+  try {
+    const raw = await readRunBody(ctx, meetingId, latest.value.runId, now, TRANSCRIBE_FEATURE);
+    const segments = decodePrivateTranscript(raw);
+    if (segments === null) return true;
+    return transcriptSourceKey(segments, null) !== sourceKey;
+  } catch {
+    return true;
+  }
 }
 const sourceChanged = (): DomainError => new DomainError('SUMMARY_SOURCE_CHANGED', 409, 'The transcript or notes changed since Vy wrote this; ask Vy again');
 
@@ -197,7 +246,7 @@ export const summaryCopyResult = defineCommand({
       'Only the meeting recorder can copy its summary',
     );
     const body = await readRunResult(ctx, input.meetingId, input.runId, now);
-    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, body.enhanced !== undefined)) throw sourceChanged();
+    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, body.enhanced !== undefined, now)) throw sourceChanged();
     // The meeting's day and who may be named: the recorder and the attendees, by the names the org knows them by (member_profiles answers for members only).
     const startedAt = row.started_at instanceof Date && Number.isFinite(row.started_at.getTime()) ? row.started_at : now;
     const meetingDay = vnDay(startedAt);
@@ -366,7 +415,7 @@ export const notesPreview = defineQuery({
     if (meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase()) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can read this');
     const body = await readRunResult(ctx, input.meetingId, input.runId, now);
     if (!body.enhanced) throw new DomainError('SUMMARY_RESULT_NOT_FOUND', 404, 'No expansion of the notes for this meeting');
-    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, true)) throw sourceChanged();
+    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, true, now)) throw sourceChanged();
     return zNotesPreview.parse({ meetingId: input.meetingId, runId: input.runId, template: body.template, enhanced: body.enhanced, dropped: body.dropped });
   },
 });
@@ -442,7 +491,7 @@ export const chaptersCopyResult = defineCommand({
     } catch {
       throw new DomainError('SUMMARY_RESULT_INVALID', 422, 'The chapters result cannot be read');
     }
-    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, false)) throw new DomainError('CHAPTERS_STALE', 409, 'The transcript changed since Vy wrote these chapters; ask Vy again');
+    if (await sourceIsStale(ctx, input.meetingId, body.sourceKey, false, now)) throw new DomainError('CHAPTERS_STALE', 409, 'The transcript changed since Vy wrote these chapters; ask Vy again');
     const already = await ctx.trx.selectFrom('ludy_meetings.meeting_chapter').select('id').where('org_id', '=', ctx.orgId).where('meeting_id', '=', input.meetingId).where('source_run_id', '=', input.runId).executeTakeFirst();
     if (already) throw new DomainError('CHAPTERS_ALREADY_COPIED', 409, 'These chapters were already copied into the draft');
     // The anchors again, against the transcript as it is at the copy. Short-circuit cleanly before SQL when no valid non-negative int4 start seconds remain.

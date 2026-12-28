@@ -105,6 +105,7 @@ const LOCK = 'for no key update';
 const MEETING = 'from ludy_meetings.meeting where';
 const ITEMS = 'from ludy_meetings.action_item';
 const BLOCKS = 'from ludy_meetings.next_meeting_block';
+const CALENDAR_INSERT = 'insert into ludy_kernel.calendar_event';
 const held: Row[] = [{ id: MEETING_ID }];
 
 afterEach(() => {
@@ -249,6 +250,7 @@ describe('next meeting', () => {
         [BLOCKS, over.blocks ?? []],
         [ITEMS, over.items ?? items],
         [MEETING, over.facts ?? [facts]],
+        [CALENDAR_INSERT, [{ id: EVENT_ID, starts_at: START, ends_at: END }]],
       ],
       { now: over.now ?? AFTER_MIDNIGHT },
     );
@@ -272,7 +274,8 @@ describe('next meeting', () => {
   it('adds one block, and finds it again by its exact start in a bounded read', async () => {
     const first = next();
     await expect(nextMeetingConfirm.handler(first.commandCtx, input)).resolves.toMatchObject({ eventId: EVENT_ID, startsAt: START.toISOString(), endsAt: END.toISOString(), alreadyAdded: false });
-    expect(first.runs.map((r) => r.name)).toEqual(['kernel.calendar.event.add']);
+    expect(first.runs).toEqual([]);
+    expect(first.queries.filter((q) => q.sql.includes(CALENDAR_INSERT))).toHaveLength(1);
     const read = first.queries.find((q) => q.sql.includes(BLOCKS));
     expect(read?.sql).toContain('order by e.starts_at, e.id limit');
     expect(read?.parameters).toContain(NEXT_MEETING_BLOCKS_READ_MAX);
@@ -281,12 +284,14 @@ describe('next meeting', () => {
     const again = next({ blocks: [{ id: EVENT_ID, starts_at: START, ends_at: END }] });
     await expect(nextMeetingConfirm.handler(again.commandCtx, input)).resolves.toMatchObject({ eventId: EVENT_ID, alreadyAdded: true });
     expect(again.runs).toEqual([]);
+    expect(again.queries.filter((q) => q.sql.includes(CALENDAR_INSERT))).toHaveLength(0);
   });
 
   it('refuses a day that is not on the calendar, whether typed or read from an item', async () => {
     const h = next({ items: [{ ...item, when_parsed: '2027-02-31' }] });
     await expect(nextMeetingConfirm.handler(h.commandCtx, { ...input, day: '2027-02-31' })).rejects.toMatchObject({ code: 'NEXT_MEETING_DATE_INVALID', status: 422 });
     expect(h.runs).toEqual([]);
+    expect(h.queries.filter((q) => q.sql.includes(CALENDAR_INSERT))).toHaveLength(0);
   });
 
   it('skips an unreadable block start in status while refusing unreadable instants on start, confirm blocks and chosen end', async () => {
@@ -315,6 +320,7 @@ describe('next meeting', () => {
     ] as const) {
       await expect(nextMeetingConfirm.handler(ctx.commandCtx, asked)).rejects.toMatchObject(invalid);
       expect(ctx.runs).toEqual([]);
+      expect(ctx.queries.filter((q) => q.sql.includes(CALENDAR_INSERT))).toHaveLength(0);
     }
   });
 

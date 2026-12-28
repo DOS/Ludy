@@ -162,8 +162,9 @@ async function assertDesktopTopBarStability(
   page: Page,
   viewportWidth: number,
   label: string,
-): Promise<{ accountRightGap: number; accountY: number }> {
+): Promise<{ quickCreateRightGap: number; bellRightGap: number; accountY: number }> {
   const topBar = page.getByRole('banner');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
   await expect(topBar).toBeVisible();
   await expect(topBar).toHaveAttribute('data-testid', 'global-top-bar');
 
@@ -172,27 +173,48 @@ async function assertDesktopTopBarStability(
   const vyBtn = topBar.getByTestId('topbar-vy-btn');
   const quickCreateBtn = topBar.getByTestId('shell-quick-capture-btn');
   const bellLink = topBar.getByTestId('topbar-notifications-link');
-  const accountBtn = topBar.getByTestId('account-menu-trigger');
-  const railSettingsLink = page.getByTestId('rail-settings-link');
+  const accountBtn = appRail.getByTestId('account-menu-trigger');
+  const railSettingsLink = appRail.getByTestId('rail-settings-link');
 
   await expect(topBar.getByTestId('topbar-settings-link'), `${label} settings gear absent from top bar`).toHaveCount(0);
+  await expect(appRail.getByTestId('rail-notifications-link'), `${label} bell absent from app rail`).toHaveCount(0);
+  await expect(topBar.getByTestId('account-menu-trigger'), `${label} account absent from top bar`).toHaveCount(0);
   for (const control of [homeLogo, searchBtn, vyBtn, quickCreateBtn, bellLink, accountBtn, railSettingsLink]) {
     await expect(control, `${label} shell control`).toBeVisible();
     await expect(control, `${label} shell control in viewport`).toBeInViewport();
   }
 
   const bannerBox = await topBar.boundingBox();
+  const quickCreateBox = await quickCreateBtn.boundingBox();
+  const bellBox = await bellLink.boundingBox();
+  const railBox = await appRail.boundingBox();
   const accountBox = await accountBtn.boundingBox();
   expect(bannerBox, `${label} banner boundingBox`).not.toBeNull();
+  expect(Math.round(bannerBox!.height), `${label} slim 40px desktop top bar height`).toBe(40);
+  expect(quickCreateBox, `${label} quickCreate boundingBox`).not.toBeNull();
+  expect(bellBox, `${label} bell boundingBox`).not.toBeNull();
+  expect(railBox, `${label} rail boundingBox`).not.toBeNull();
   expect(accountBox, `${label} account boundingBox`).not.toBeNull();
-  expect(accountBox!.x, `${label} AccountPopover stays in right utility cluster`).toBeGreaterThan(viewportWidth / 2);
-  expect(accountBox!.y, `${label} AccountPopover stays inside banner top`).toBeGreaterThanOrEqual(bannerBox!.y - 1);
+  expect(quickCreateBox!.x, `${label} QuickCreate stays in right utility cluster`).toBeGreaterThan(viewportWidth / 2);
+  expect(bellBox!.x, `${label} Notifications bell sits at far top-right next to QuickCreate`).toBeGreaterThan(quickCreateBox!.x);
+  expect(quickCreateBox!.y, `${label} QuickCreate stays inside banner top`).toBeGreaterThanOrEqual(bannerBox!.y - 1);
   expect(
-    accountBox!.y + accountBox!.height,
-    `${label} AccountPopover stays inside banner bottom`,
+    quickCreateBox!.y + quickCreateBox!.height,
+    `${label} QuickCreate stays inside banner bottom`,
   ).toBeLessThanOrEqual(bannerBox!.y + bannerBox!.height + 1);
+  expect(bellBox!.y, `${label} Notifications bell stays inside banner top`).toBeGreaterThanOrEqual(bannerBox!.y - 1);
+  expect(
+    bellBox!.y + bellBox!.height,
+    `${label} Notifications bell stays inside banner bottom`,
+  ).toBeLessThanOrEqual(bannerBox!.y + bannerBox!.height + 1);
+  expect(accountBox!.x, `${label} AccountPopover stays inside AppRail left`).toBeGreaterThanOrEqual(railBox!.x - 1);
+  expect(
+    accountBox!.x + accountBox!.width,
+    `${label} AccountPopover stays inside AppRail right`,
+  ).toBeLessThanOrEqual(railBox!.x + railBox!.width + 1);
   return {
-    accountRightGap: Math.round(bannerBox!.x + bannerBox!.width - (accountBox!.x + accountBox!.width)),
+    quickCreateRightGap: Math.round(bannerBox!.x + bannerBox!.width - (quickCreateBox!.x + quickCreateBox!.width)),
+    bellRightGap: Math.round(bannerBox!.x + bannerBox!.width - (bellBox!.x + bellBox!.width)),
     accountY: Math.round(accountBox!.y),
   };
 }
@@ -242,9 +264,9 @@ async function assertAppliedTheme(page: Page, theme: 'light' | 'dark'): Promise<
 }
 
 async function switchThemeViaTopBar(page: Page, theme: 'light' | 'dark'): Promise<void> {
-  const topBar = page.getByRole('banner');
-  await topBar.getByTestId('account-menu-trigger').click();
-  const popover = topBar.getByTestId('account-popover');
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await appRail.getByTestId('account-menu-trigger').click();
+  const popover = appRail.getByTestId('account-popover');
   await expect(popover).toBeVisible();
   const themeGroup = popover.getByRole('radiogroup', { name: 'Giao diện' });
   const radioName = theme === 'dark' ? 'Tối' : 'Sáng';
@@ -310,7 +332,7 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
     for (const viewport of VIEWPORTS) {
       await page.setViewportSize(viewport);
       let baselineChromeY: { switcherY: number; settingsY: number } | null = null;
-      let baselineAccountPos: { accountRightGap: number; accountY: number } | null = null;
+      let baselineShellPos: { quickCreateRightGap: number; bellRightGap: number; accountY: number } | null = null;
 
       for (const route of routes) {
         await gotoChecked(page, route.path, cspViolations, `viewport ${viewport.width}x${viewport.height}`);
@@ -344,16 +366,20 @@ test('shell stability across 4 viewports, light/dark WCAG 2.2 AA parity, 2-colum
             await expect(panel).toHaveCount(0);
           }
         } else {
-          const accountPos = await assertDesktopTopBarStability(page, viewport.width, `${viewport.width}x${viewport.height} ${route.name}`);
-          if (baselineAccountPos === null) {
-            baselineAccountPos = accountPos;
+          const shellPos = await assertDesktopTopBarStability(page, viewport.width, `${viewport.width}x${viewport.height} ${route.name}`);
+          if (baselineShellPos === null) {
+            baselineShellPos = shellPos;
           } else {
             expect(
-              Math.abs(accountPos.accountRightGap - baselineAccountPos.accountRightGap),
-              `${viewport.width}x${viewport.height} ${route.name} AccountPopover right-edge column lock`,
+              Math.abs(shellPos.quickCreateRightGap - baselineShellPos.quickCreateRightGap),
+              `${viewport.width}x${viewport.height} ${route.name} QuickCreate right-edge column lock`,
             ).toBeLessThanOrEqual(1);
             expect(
-              Math.abs(accountPos.accountY - baselineAccountPos.accountY),
+              Math.abs(shellPos.bellRightGap - baselineShellPos.bellRightGap),
+              `${viewport.width}x${viewport.height} ${route.name} Notifications bell right-edge column lock`,
+            ).toBeLessThanOrEqual(1);
+            expect(
+              Math.abs(shellPos.accountY - baselineShellPos.accountY),
               `${viewport.width}x${viewport.height} ${route.name} AccountPopover y position lock`,
             ).toBeLessThanOrEqual(1);
           }

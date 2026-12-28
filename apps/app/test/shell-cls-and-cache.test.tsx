@@ -12,17 +12,31 @@ vi.mock('../src/lib/api-base.ts', () => ({
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { setActiveLocale } from '../src/i18n/runtime.ts';
 import { bootApp } from '../src/lib/app-boot.ts';
-import { APP_RAIL_COLLAPSED_STORAGE_KEY, APP_RAIL_ORDER_STORAGE_PREFIX } from '../src/lib/app-rail-prefs.ts';
+import {
+  APP_RAIL_COLLAPSED_STORAGE_KEY,
+  APP_RAIL_HIDDEN_STORAGE_PREFIX,
+  APP_RAIL_ORDER_STORAGE_PREFIX,
+  APP_RAIL_WIDTH_STORAGE_KEY,
+} from '../src/lib/app-rail-prefs.ts';
 import { SIDEBAR_COLLAPSED_STORAGE_KEY } from '../src/lib/sidebar-rail.ts';
 import { VY_DOCK_MINIMIZED_STORAGE_KEY } from '../src/lib/vy-floating-dock.ts';
 import {
   SHELL_CHROME_STORAGE_KEY,
   SHELL_CHROME_USER_KEY,
+  VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY,
+  VY_PINNED_THREADS_STORAGE_KEY,
+  VY_RIGHT_PANEL_OPEN_STORAGE_KEY,
   classifyShellRouteKind,
   clearShellChromeCache,
   fingerprintUserId,
   readShellChromeCache,
+  readVyLeftSidebarOpen,
+  readVyPinnedThreadIds,
+  readVyRightPanelOpen,
   reconcileShellCacheUser,
+  setVyLeftSidebarOpen,
+  setVyRightPanelOpen,
+  toggleVyPinnedThreadId,
   writeShellChromeCache,
 } from '../src/lib/shell-cache.ts';
 import { PageSkeleton } from '../src/components/ui.tsx';
@@ -123,15 +137,25 @@ describe('non-PII shell chrome cache (#11741)', () => {
 
     // Populate shell chrome keys for user A (explicit non-default vyBriefCollapsed=false).
     writeShellChromeCache({ vyBriefCollapsed: false, lastRouteKind: 'vy' }, store);
+    setVyLeftSidebarOpen(false, store);
+    setVyRightPanelOpen(false, store);
+    toggleVyPinnedThreadId('org-1', 'thread-alpha', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
     store.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
+    store.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '196');
+    store.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'teamwork']));
+    store.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`, JSON.stringify(['hr', 'analytics']));
     store.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
 
-    // Same user reloading keeps preferences intact.
+    // Same user reloading keeps preferences intact, without storing raw org IDs.
     const onSwitchSame = vi.fn();
     expect(reconcileShellCacheUser(userA, { storage: store, onUserSwitch: onSwitchSame })).toBe(false);
     expect(onSwitchSame).not.toHaveBeenCalled();
     expect(readShellChromeCache(store).vyBriefCollapsed).toBe(false);
+    expect(readVyLeftSidebarOpen(store)).toBe(false);
+    expect(readVyRightPanelOpen(store)).toBe(false);
+    expect(readVyPinnedThreadIds('org-1', store)).toEqual(['thread-alpha']);
+    expect(store.getItem(VY_PINNED_THREADS_STORAGE_KEY)).not.toContain('org-1');
 
     // Different user signing in triggers full shell chrome wipe + onUserSwitch callback.
     const onSwitch = vi.fn();
@@ -140,11 +164,19 @@ describe('non-PII shell chrome cache (#11741)', () => {
     expect(store.getItem(SHELL_CHROME_STORAGE_KEY)).toBeNull();
     expect(store.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBeNull();
     expect(store.getItem(APP_RAIL_COLLAPSED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(APP_RAIL_WIDTH_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`)).toBeNull();
+    expect(store.getItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`)).toBeNull();
     expect(store.getItem(VY_DOCK_MINIMIZED_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY)).toBeNull();
+    expect(store.getItem(VY_PINNED_THREADS_STORAGE_KEY)).toBeNull();
     expect(store.getItem(SHELL_CHROME_USER_KEY)).toBe(fingerprintUserId(userB));
 
     // Explicit logout wipe removes every shell chrome key including user fingerprint.
     writeShellChromeCache({ vyBriefCollapsed: true, lastRouteKind: 'settings' }, store);
+    setVyLeftSidebarOpen(false, store);
+    toggleVyPinnedThreadId('org-1', 'thread-beta', store);
     store.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
     clearShellChromeCache(store);
     expect(store.values.size).toBe(0);
@@ -156,8 +188,14 @@ describe('non-PII shell chrome cache (#11741)', () => {
     browserStore.setItem(SHELL_CHROME_USER_KEY, fpA);
     browserStore.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, '1');
     browserStore.setItem(APP_RAIL_COLLAPSED_STORAGE_KEY, '0');
+    browserStore.setItem(APP_RAIL_WIDTH_STORAGE_KEY, '212');
     browserStore.setItem(`${APP_RAIL_ORDER_STORAGE_PREFIX}acme`, JSON.stringify(['finance', 'teamwork']));
+    browserStore.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}acme`, JSON.stringify(['sign', 'analytics']));
+    browserStore.setItem(`${APP_RAIL_HIDDEN_STORAGE_PREFIX}beta`, JSON.stringify(['crm']));
     browserStore.setItem(VY_DOCK_MINIMIZED_STORAGE_KEY, '1');
+    browserStore.setItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY, '0');
+    browserStore.setItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY, '0');
+    browserStore.setItem(VY_PINNED_THREADS_STORAGE_KEY, JSON.stringify({ [fingerprintUserId('org-1')]: ['thread-1'] }));
     clearShellChromeCache();
     expect(browserStore.values.size).toBe(0);
   });
@@ -228,8 +266,6 @@ describe('matched route skeletons & zero-CLS geometry (#11741)', () => {
       <MessengerChannelSidebar
         channels={[]}
         selectedChannelId={null}
-        searchQuery=""
-        onSearchChange={() => {}}
         onSelectChannel={() => {}}
         onOpenCreateChannel={() => {}}
         onOpenStartDm={() => {}}

@@ -28,6 +28,7 @@ import { GLOSSARY_LINE, glossaryData, glossaryTerms, spellGlossary } from './glo
 import { heldDatesOf, swappedDateGuard, swappedDateGuardOver } from '../meeting-translation-dates.ts';
 import { swappedAmountGuard } from './translation-amounts.ts';
 import { negationGuard } from '../translation-negation.ts';
+import { spelledFigureGuard } from './spelled-figures.ts';
 import type { BoundPorts } from './ports.ts';
 import { runFeature } from './run-feature.ts';
 import { safeNormalize, withoutFloodLines } from '../mark-run-cap.ts';
@@ -298,7 +299,9 @@ export function checkSummary(
   const transcriptText = segments.map((s) => s.text).join('\n');
   const known = new Set(segments.flatMap((s) => numbersIn(s.text)));
   const transcriptHasMoneyScaleWords = hasUngroundedMoneyOrScaleWords(transcriptText);
-  const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n));
+  // A figure written in words that the transcript does not hold, in words or in digits (#12272: "bảy tỷ", "hai mươi ba giờ" have no digit run for the test above to read).
+  const foreignSpelled = spelledFigureGuard(transcriptText);
+  const foreign = (text: string): boolean => numbersIn(text).some((n) => !known.has(n)) || foreignSpelled(text);
   // A date with day and month swapped, or a weekday the transcript never says (#7180): the figures above are a set, so "5/3" passes when the transcript says "3/5". An item's "when" that fails it is blanked,
   // so no machine date (and no "clean" item) is made from it; a line that fails it is removed like one with a foreign figure.
   const swappedDate = swappedDateGuard(transcriptText);
@@ -462,8 +465,9 @@ const ORG_DATA_LINE =
 // oxlint-disable-next-line no-control-regex
 const ORG_TEXT_STRIP = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u180b-\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\uffa0\ufeff\ufff9-\ufffb\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}]|\u034f/gu;
 const ORG_LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+// (#11635) NFC last, as the contract's `cleanTemplateText` does: text typed with the marks apart (NFD) reads and counts like the composed text, so the caps are in the same code points as on the server.
 function orgText(raw: string, max: number): string {
-  const cleaned = raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim();
+  const cleaned = safeNormalize(raw.replace(ORG_LONE_SURROGATE, ' ').replace(ORG_TEXT_STRIP, ' ').replace(/\s+/gu, ' ').trim(), 'NFC');
   return JSON.stringify(Array.from(cleaned).slice(0, max).join(''));
 }
 /** The sections as the system instruction lists them: a built-in template's keys with its own titles and hints; an organization's template only the keys, then a line that its labels are data. */

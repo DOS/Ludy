@@ -9,6 +9,7 @@ import { useTranslations } from 'use-intl';
 import {
   COWORKER_ROSTER,
   type MessengerChannelView,
+  type MessengerMentionCandidateHuman,
   type MessengerMessageListResult,
   type MessengerMessageView,
   type MessengerObjectType,
@@ -56,6 +57,7 @@ import {
   isOptimisticMessageId,
   objectRecordPath,
 } from '../lib/messenger.ts';
+import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
@@ -64,6 +66,7 @@ import { toast } from '../lib/toast.ts';
 export interface MessengerSearch {
   channel?: string | undefined;
   thread?: string | undefined;
+  message?: string | undefined;
   objectType?: MessengerObjectType | undefined;
   objectId?: string | undefined;
 }
@@ -77,7 +80,6 @@ export function MessengerPage() {
   const t = useTranslations('messenger');
   const tc = useTranslations('common');
   const f = useFormat();
-  const gmName = COWORKER_ROSTER.gm;
 
   const live = useStreamLive();
   const meQuery = useQuery(orpc.me.get.queryOptions());
@@ -99,14 +101,6 @@ export function MessengerPage() {
     () => orgDetail.data?.members ?? [],
     [orgDetail.data?.members],
   );
-
-  const memberNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const member of members) {
-      map.set(member.userId, member.displayName?.trim() || member.email);
-    }
-    return map;
-  }, [members]);
 
   const channelsQueryOptions = orpc.messenger.channelList.queryOptions({
     input: {
@@ -134,11 +128,20 @@ export function MessengerPage() {
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(search.channel ?? null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(search.thread ?? null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
-  const [composerPrefill, setComposerPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [composerPrefill, setComposerPrefill] = useState<{
+    channelId: string;
+    text: string;
+    seq: number;
+  } | null>(null);
+  const [mentionQueryText, setMentionQueryText] = useState('');
+  const [debouncedMentionQuery, setDebouncedMentionQuery] = useState('');
+  const [discoveredChannelHumans, setDiscoveredChannelHumans] = useState<{
+    channelId: string;
+    humans: readonly MessengerMentionCandidateHuman[];
+  }>({ channelId: '', humans: [] });
   const [taskDialogMessage, setTaskDialogMessage] = useState<MessengerMessageView | null>(null);
   const [saveNoteState, setSaveNoteState] = useState<{ open: boolean; rootMessageId?: string | undefined }>({
     open: false,
@@ -154,7 +157,11 @@ export function MessengerPage() {
     setThreadReplies((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, []);
   const [mobilePane, setMobilePane] = useState<MobilePane>(
-    search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels',
+    search.thread
+      ? 'thread'
+      : search.channel || (search.objectType && search.objectId)
+        ? 'chat'
+        : 'channels',
   );
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
@@ -165,15 +172,34 @@ export function MessengerPage() {
       prevSlugRef.current = slug;
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
-      setSearchQuery('');
+      setComposerPrefill(null);
+      setMentionQueryText('');
+      setDebouncedMentionQuery('');
       setTaskDialogMessage(null);
       setSaveNoteState({ open: false });
       setVyPackagerState({ open: false });
       setThreadReplies([]);
-      setMobilePane(search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels');
+      setMobilePane(
+        search.thread
+          ? 'thread'
+          : search.channel || (search.objectType && search.objectId)
+            ? 'chat'
+            : 'channels',
+      );
       setLiveAnnouncement('');
     }
   }, [slug, search.channel, search.thread, search.objectType, search.objectId]);
+
+  const missingDeepLinkChannelId =
+    search.channel && !channels.some((c) => c.id === search.channel) ? search.channel : null;
+  const fallbackChannelQuery = useQuery({
+    ...orpc.messenger.channelGet.queryOptions({
+      input: { channelId: missingDeepLinkChannelId ?? '' },
+    }),
+    enabled: Boolean(missingDeepLinkChannelId) && !channelsQuery.isPending,
+    retry: false,
+    staleTime: 30_000,
+  });
 
   // Keep channel/thread selection in sync ONLY when the URL search params themselves change
   // (never fighting local selection or stale/missing ?channel= UUIDs).
@@ -181,11 +207,12 @@ export function MessengerPage() {
   useEffect(() => {
     if (search.channel === prevSearchChannelRef.current) return;
     prevSearchChannelRef.current = search.channel;
-    if (search.channel && (channels.length === 0 || channels.some((c) => c.id === search.channel))) {
+    if (search.channel) {
       setSelectedChannelId(search.channel);
-      setMobilePane('chat');
+      setActiveThreadId(search.thread ?? null);
+      setMobilePane(search.thread ? 'thread' : 'chat');
     }
-  }, [search.channel, channels]);
+  }, [search.channel, search.thread]);
 
   const prevSearchThreadRef = useRef(search.thread);
   useEffect(() => {
@@ -195,10 +222,23 @@ export function MessengerPage() {
     if (search.thread) setMobilePane('thread');
   }, [search.thread]);
 
+  // Reopen chat/thread pane on mobile when a Cmd+K message target changes inside the same channel.
+  const prevSearchMessageRef = useRef(search.message);
+  useEffect(() => {
+    if (search.message === prevSearchMessageRef.current) return;
+    prevSearchMessageRef.current = search.message;
+    if (search.message) {
+      setMobilePane(search.thread ? 'thread' : 'chat');
+    }
+  }, [search.message, search.thread]);
+
   // Auto-select default #general (or first available) channel when none is chosen yet.
   useEffect(() => {
     if (channels.length === 0) return;
     if (selectedChannelId && channels.some((c) => c.id === selectedChannelId)) return;
+    if (selectedChannelId && selectedChannelId === missingDeepLinkChannelId) {
+      if (fallbackChannelQuery.isPending || fallbackChannelQuery.data) return;
+    }
     const preferred =
       (search.channel ? channels.find((c) => c.id === search.channel) : undefined) ??
       channels.find((c) => c.isDefault) ??
@@ -206,12 +246,125 @@ export function MessengerPage() {
     if (preferred) {
       setSelectedChannelId(preferred.id);
     }
-  }, [channels, selectedChannelId, search.channel]);
+  }, [
+    channels,
+    selectedChannelId,
+    search.channel,
+    missingDeepLinkChannelId,
+    fallbackChannelQuery.isPending,
+    fallbackChannelQuery.data,
+  ]);
 
   const activeChannel: MessengerChannelView | null = useMemo(
-    () => channels.find((c) => c.id === selectedChannelId) ?? null,
-    [channels, selectedChannelId],
+    () =>
+      channels.find((c) => c.id === selectedChannelId) ??
+      (selectedChannelId && fallbackChannelQuery.data?.id === selectedChannelId
+        ? fallbackChannelQuery.data
+        : null),
+    [channels, selectedChannelId, fallbackChannelQuery.data],
   );
+
+  // Single bounded mentionCandidates query per active channel (channel teammates + 4 AI coworkers with live org names & readiness).
+  const mentionCandidatesQuery = useQuery({
+    ...orpc.messenger.mentionCandidates.queryOptions({
+      input: { channelId: activeChannel?.id ?? '', limit: 50 },
+    }),
+    enabled: Boolean(activeChannel),
+    staleTime: 30_000,
+  });
+
+  const rawBaseCandidates = activeChannel ? mentionCandidatesQuery.data : undefined;
+  const baseMentionCandidates =
+    rawBaseCandidates &&
+    Array.isArray(rawBaseCandidates.humans) &&
+    Array.isArray(rawBaseCandidates.coworkers)
+      ? rawBaseCandidates
+      : undefined;
+
+  // Debounce active `@query` for large channels (>= 50 members) so server-side `q` search finds teammates beyond the first 50.
+  const needsServerMentionSearch = (baseMentionCandidates?.humans.length ?? 0) >= 50;
+  useEffect(() => {
+    const trimmed = mentionQueryText.trim();
+    if (!needsServerMentionSearch || trimmed.length === 0) {
+      setDebouncedMentionQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedMentionQuery(trimmed);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [mentionQueryText, needsServerMentionSearch]);
+
+  const mentionSearchQuery = useQuery({
+    ...orpc.messenger.mentionCandidates.queryOptions({
+      input: { channelId: activeChannel?.id ?? '', q: debouncedMentionQuery, limit: 50 },
+    }),
+    enabled: Boolean(activeChannel && needsServerMentionSearch && debouncedMentionQuery.length > 0),
+    staleTime: 30_000,
+  });
+
+  const rawSearchedCandidates =
+    activeChannel && needsServerMentionSearch && debouncedMentionQuery.length > 0
+      ? mentionSearchQuery.data
+      : undefined;
+  const searchedMentionCandidates =
+    rawSearchedCandidates &&
+    Array.isArray(rawSearchedCandidates.humans) &&
+    Array.isArray(rawSearchedCandidates.coworkers)
+      ? rawSearchedCandidates
+      : undefined;
+
+  // Retain server-searched teammates for the active channel so picking member #51+ and closing
+  // the popover still allows resolveSubmissionMentions to validate their channel membership.
+  const activeChannelId = activeChannel?.id ?? '';
+  useEffect(() => {
+    if (!activeChannelId || !searchedMentionCandidates || searchedMentionCandidates.humans.length === 0) {
+      return;
+    }
+    setDiscoveredChannelHumans((prev) => {
+      const existing = prev.channelId === activeChannelId ? prev.humans : [];
+      const seen = new Set(existing.map((h) => h.userId.toLowerCase()));
+      const additions = searchedMentionCandidates.humans.filter(
+        (h) => !seen.has(h.userId.toLowerCase()),
+      );
+      if (additions.length === 0 && prev.channelId === activeChannelId) return prev;
+      return { channelId: activeChannelId, humans: [...existing, ...additions] };
+    });
+  }, [activeChannelId, searchedMentionCandidates]);
+
+  const mentionCandidates = useMemo(() => {
+    const channelExtras =
+      discoveredChannelHumans.channelId === activeChannelId && discoveredChannelHumans.humans.length > 0
+        ? {
+            humans: [...discoveredChannelHumans.humans],
+            coworkers: searchedMentionCandidates?.coworkers ?? [],
+          }
+        : undefined;
+    return mergeMentionCandidates(
+      mergeMentionCandidates(baseMentionCandidates, channelExtras),
+      searchedMentionCandidates,
+    );
+  }, [activeChannelId, baseMentionCandidates, discoveredChannelHumans, searchedMentionCandidates]);
+  const gmName =
+    mentionCandidates?.coworkers.find((cw) => cw.coworkerKey === 'gm')?.displayName ??
+    COWORKER_ROSTER.gm;
+
+  const memberNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of members) {
+      const label = member.displayName?.trim() || member.email;
+      map.set(member.userId, label);
+      map.set(member.userId.toLowerCase(), label);
+    }
+    for (const human of mentionCandidates?.humans ?? []) {
+      const label = human.displayName?.trim();
+      if (label) {
+        map.set(human.userId, label);
+        map.set(human.userId.toLowerCase(), label);
+      }
+    }
+    return map;
+  }, [members, mentionCandidates?.humans]);
 
   // Query key uses the ['messenger', 'messageList'] prefix so SSE invalidation (apps/app/src/lib/stream.ts)
   // and Approval Card invalidation refresh every loaded page automatically.
@@ -261,10 +414,56 @@ export function MessengerPage() {
   }, [messagesQuery.data?.pages]);
   const groupedMessages = useMemo(() => groupMessagesByDate(messages), [messages]);
 
-  const activeThreadParent: MessengerMessageView | null = useMemo(
+  const activeThreadParentInList: MessengerMessageView | null = useMemo(
     () => (activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null),
     [messages, activeThreadId],
   );
+  const activeThreadParentQuery = useQuery({
+    ...orpc.messenger.messageGet.queryOptions({
+      input: {
+        channelId: activeChannel?.id ?? '',
+        messageId: activeThreadId ?? '',
+      },
+    }),
+    enabled: Boolean(activeChannel && activeThreadId && !activeThreadParentInList),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const activeThreadParent: MessengerMessageView | null =
+    activeThreadParentInList ?? (activeThreadId ? activeThreadParentQuery.data ?? null : null);
+
+  // Auto-load older pages (bounded to 10 pages) when a root ?message=<id> target sits beyond the initial 50 messages.
+  const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
+  useEffect(() => {
+    if (!search.message || search.thread || !activeChannel) return;
+    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage || !messagesQuery.hasNextPage) return;
+    if (messages.some((m) => m.id === search.message)) return;
+    const fetchKey = `${activeChannel.id}:${search.message}`;
+    if (autoFetchTargetRef.current.key !== fetchKey) {
+      autoFetchTargetRef.current = { key: fetchKey, pages: 0 };
+    }
+    if (autoFetchTargetRef.current.pages >= 10) return;
+    autoFetchTargetRef.current.pages += 1;
+    void messagesQuery.fetchNextPage();
+  }, [
+    search.message,
+    search.thread,
+    activeChannel,
+    messages,
+    messagesQuery.isPending,
+    messagesQuery.isFetchingNextPage,
+    messagesQuery.hasNextPage,
+    messagesQuery.fetchNextPage,
+  ]);
+
+  // Scroll deep-linked ?message=<id> (from unified Cmd+K search) into view once rendered.
+  useEffect(() => {
+    if (!search.message || typeof document === 'undefined' || !/^[a-zA-Z0-9_-]+$/.test(search.message)) return;
+    const target = document.querySelector(`[data-testid="messenger-message-${search.message}"]`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [search.message, activeChannel?.id, messages, threadReplies]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -361,14 +560,17 @@ export function MessengerPage() {
         await queryClient.cancelQueries({ queryKey: messagesQueryKey });
         const previous =
           queryClient.getQueryData<InfiniteData<MessengerMessageListResult>>(messagesQueryKey);
-        const optimistic = buildOptimisticMessage({
-          tempId: `optimistic-${Date.now()}`,
-          channelId: variables.channelId,
-          body: variables.body,
-          authorUserId: currentUserId ?? null,
-          objectType: variables.objectType,
-          objectId: variables.objectId,
-        });
+        const optimistic: MessengerMessageView = {
+          ...buildOptimisticMessage({
+            tempId: `optimistic-${Date.now()}`,
+            channelId: variables.channelId,
+            body: variables.body,
+            authorUserId: currentUserId ?? null,
+            objectType: variables.objectType,
+            objectId: variables.objectId,
+          }),
+          mentions: variables.mentions ?? [],
+        };
         queryClient.setQueryData<InfiniteData<MessengerMessageListResult>>(
           messagesQueryKey,
           (old) => {
@@ -395,21 +597,33 @@ export function MessengerPage() {
       },
       onSuccess: (result) => {
         setLiveAnnouncement(t('live.messageSent'));
-        const dispatch = result.vyDispatch.status;
-        if (dispatch === 'queued') {
-          toast(t('composer.vyDispatchQueued', { name: gmName }), 'success');
-        } else if (dispatch === 'replied') {
-          setLiveAnnouncement(t('composer.vyDispatchReplied', { name: gmName }));
-        } else if (dispatch === 'disabled') {
-          toast(t('composer.vyDispatchDisabled', { name: gmName }));
-        } else if (dispatch === 'budget_exhausted') {
-          toast(t('composer.vyDispatchBudget', { name: gmName }));
-        } else if (dispatch === 'kill_switched') {
-          toast(t('composer.vyDispatchKillSwitched'));
-        } else if (dispatch === 'not_allowed') {
-          toast(t('composer.vyDispatchNotAllowed', { name: gmName }), 'error');
-        } else if (dispatch === 'failed') {
-          toast(t('composer.vyDispatchFailed', { name: gmName }), 'error');
+        const dispatches =
+          result.coworkerDispatches && result.coworkerDispatches.length > 0
+            ? result.coworkerDispatches
+            : result.vyDispatch.status !== 'none'
+              ? [{ coworkerKey: 'gm' as const, displayName: gmName, status: result.vyDispatch.status, replyMessageId: result.vyDispatch.replyMessageId, note: result.vyDispatch.note }]
+              : [];
+
+        for (const entry of dispatches) {
+          if (entry.status === 'queued') {
+            toast(t('composer.vyDispatchQueued', { name: entry.displayName }), 'success');
+          } else if (entry.status === 'replied') {
+            setLiveAnnouncement(t('composer.vyDispatchReplied', { name: entry.displayName }));
+          } else if (entry.status === 'proposal_created') {
+            toast(t('composer.coworkerProposalCreated', { name: entry.displayName }), 'success');
+          } else if (entry.status === 'unhired') {
+            toast(t('composer.coworkerUnhiredNotice', { name: entry.displayName }));
+          } else if (entry.status === 'disabled') {
+            toast(t('composer.vyDispatchDisabled', { name: entry.displayName }));
+          } else if (entry.status === 'budget_exhausted') {
+            toast(t('composer.vyDispatchBudget', { name: entry.displayName }));
+          } else if (entry.status === 'kill_switched') {
+            toast(t('composer.vyDispatchKillSwitched'));
+          } else if (entry.status === 'not_allowed') {
+            toast(t('composer.vyDispatchNotAllowed', { name: entry.displayName }), 'error');
+          } else if (entry.status === 'failed') {
+            toast(t('composer.vyDispatchFailed', { name: entry.displayName }), 'error');
+          }
         }
       },
       onSettled: async () => {
@@ -426,11 +640,18 @@ export function MessengerPage() {
       await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
     }
     if (activeChannel && activeThreadId) {
-      await queryClient.invalidateQueries({
-        queryKey: orpc.messenger.messageList.queryOptions({
-          input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
-        }).queryKey,
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: orpc.messenger.messageList.queryOptions({
+            input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
+          }).queryKey,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: orpc.messenger.messageGet.queryOptions({
+            input: { channelId: activeChannel.id, messageId: activeThreadId },
+          }).queryKey,
+        }),
+      ]);
     }
   };
 
@@ -458,6 +679,9 @@ export function MessengerPage() {
   const handleSelectChannel = (channelId: string) => {
     setSelectedChannelId(channelId);
     setActiveThreadId(null);
+    setComposerPrefill(null);
+    setMentionQueryText('');
+    setDebouncedMentionQuery('');
     setMobilePane('chat');
     const chosen = channels.find((c) => c.id === channelId);
     if (chosen) {
@@ -500,6 +724,7 @@ export function MessengerPage() {
   };
 
   const canParticipate = permissionsLoaded && role !== 'viewer';
+  const isOrgAdmin = role === 'owner' || role === 'admin';
   const canCreateChannel = canParticipate;
   const canCreateTask = canParticipate && projectsEnabled;
   const canSaveNote = canParticipate && notesEnabled;
@@ -513,7 +738,7 @@ export function MessengerPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-3.75rem)] min-h-0 flex-col overflow-hidden bg-background md:h-[calc(100dvh-3rem)]"
+      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden bg-background"
       data-testid="messenger-page"
     >
       <ScreenTitle name={t('title')} />
@@ -542,8 +767,6 @@ export function MessengerPage() {
           <MessengerChannelSidebar
             channels={channels}
             selectedChannelId={activeChannel?.id ?? null}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
             onSelectChannel={handleSelectChannel}
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
@@ -744,7 +967,10 @@ export function MessengerPage() {
                             gmName={gmName}
                             currentUserId={currentUserId}
                             memberNames={memberNames}
+                            coworkers={mentionCandidates?.coworkers}
                             canApprove={canApproveFinance}
+                            isOrgAdmin={isOrgAdmin}
+                            canManageCoworkers={isOrgAdmin}
                             canReact={canSend}
                             canModify={canSend}
                             canCreateTask={canCreateTask}
@@ -771,7 +997,11 @@ export function MessengerPage() {
                             onAppCardReplyPrompt={(promptText) => {
                               if (!activeChannel || !canSend) return;
                               // Prefill composer so the member explicitly reviews and sends untrusted card prompt text.
-                              setComposerPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }));
+                              setComposerPrefill((prev) => ({
+                                channelId: activeChannel.id,
+                                text: promptText,
+                                seq: (prev?.seq ?? 0) + 1,
+                              }));
                             }}
                           />
                         ))}
@@ -782,25 +1012,35 @@ export function MessengerPage() {
               </div>
 
               <MessengerComposer
+                key={activeChannel.id}
                 channelName={activeChannel.name}
                 isDm={activeChannel.kind === 'dm'}
                 gmName={gmName}
                 canUseVy={canUseVy}
                 permissionsLoaded={permissionsLoaded}
                 aiStatus={aiAvailability.status}
+                mentionCandidates={mentionCandidates}
+                onMentionQueryChange={setMentionQueryText}
+                currentUserId={currentUserId}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
-                prefillDraft={composerPrefill}
-                onSend={(body) =>
-                  sendMessage.mutateAsync({
+                prefillDraft={
+                  composerPrefill && composerPrefill.channelId === activeChannel.id
+                    ? composerPrefill
+                    : null
+                }
+                onSend={(body, mentions) => {
+                  setComposerPrefill(null);
+                  return sendMessage.mutateAsync({
                     channelId: activeChannel.id,
                     body,
+                    ...(mentions && mentions.length > 0 ? { mentions } : {}),
                     clientIdempotencyKey:
                       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()
                         : `msg-${Date.now()}`,
-                  })
-                }
+                  });
+                }}
               />
             </>
           ) : (
@@ -854,7 +1094,11 @@ export function MessengerPage() {
               gmName={gmName}
               currentUserId={currentUserId}
               memberNames={memberNames}
+              mentionCandidates={mentionCandidates}
+              onMentionQueryChange={setMentionQueryText}
               canApprove={canApproveFinance}
+              isOrgAdmin={isOrgAdmin}
+              canManageCoworkers={isOrgAdmin}
               canSend={canSend}
               canCreateTask={canCreateTask}
               canSaveNote={canSaveNote}

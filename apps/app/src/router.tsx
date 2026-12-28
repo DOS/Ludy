@@ -3,18 +3,20 @@ import './zod-jitless.ts';
 // registration order, so with OrgLayout lazy-loaded this must run before router creation (#2115, #8173).
 import './lib/route-focus.ts';
 import { CAREERS_PAGE_PREFIX, CUSTOMER_PORTAL_PAGE_PATH, FEEDBACK_PAGE_PATH, GIFT_CARD_PAGE_PATH, HR_ATTENDANCE_QR_TOKEN_MAX, HR_INTERVIEW_BOOKING_PAGE_PATH, HR_PREBOARDING_PAGE_PATH, MESSENGER_OBJECT_TYPES, MINUTES_PAGE_PATH, NOTEBOOK_SHARE_PAGE_PREFIX, NOTE_SHARE_PAGE_PREFIX, ORDER_PAGE_PATH, PROJECT_INTAKE_PAGE_PREFIX, PROJECT_PORTAL_PAGE_PREFIX, PROJECT_WORK_ORDER_PAGE_PREFIX, ROADMAP_PAGE_PREFIX, type MessengerObjectType } from '@ludy/kernel-contract';
-import { Suspense, useEffect, useState } from 'react';
-import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type ErrorComponentProps, type RouteComponent } from '@tanstack/react-router';
+import { Suspense, useState } from 'react';
+import { Outlet, createRootRoute, createRoute, createRouter, lazyRouteComponent, notFound, redirect, useParams, useSearch, type RouteComponent } from '@tanstack/react-router';
 import type { FetchQueryOptions, QueryKey } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import { ensureLocaleChunksLoaded, type LocaleChunkId } from './i18n/runtime.ts';
 import { Button } from '@ludy/ui/components/button';
+import { AppErrorPage } from './components/app-error-page.tsx';
 import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
-import { errorMessage, getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
+import { getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
 import { isMfaRequired, isOrgAccessRevoked } from './lib/errors.ts';
 import { accessToken, auth, getConfig, needsSecondFactor, needsSecondFactorNow, passwordResetBlocked, peekCallbackNotice, setCallbackNotice } from './lib/auth.ts';
 import {
+  clearOauthAccountNotAllowed,
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
@@ -25,6 +27,7 @@ import { normalizeCrmViewId } from './lib/crm-view-prefs.ts';
 import { normalizeDealView, type DealView } from './lib/deal-board.ts';
 import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
+import { parseAccountingOverviewSearch } from './lib/finance-overview.ts';
 import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
 import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
@@ -42,7 +45,6 @@ import {
   rememberConnect,
   rememberDesktopSignInOff,
 } from './lib/extension-connect.ts';
-import { signOut } from './lib/session-actions.ts';
 import { pendingInteraction, rememberInteraction, wellFormedUid } from './lib/oauth-consent.ts';
 import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
 import { inboxCountsInput, parseConversationInboxSearch } from './lib/conversation-inbox.ts';
@@ -157,11 +159,15 @@ function withOAuthResult(Page: RouteComponent, surface: OAuthSurface): RouteComp
 
 const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
+const MailPage = lazyPage(['core', 'email-ads'], () => import('./routes/mail.tsx'), 'MailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'), 'AnalyticsPage');
 const AdsCampaignsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
+const AppsPage = lazyPage(['core', 'settings'], () => import('./routes/apps.tsx'), 'AppsPage');
 const AgentsPage = lazyPage(['core', 'settings'], () => import('./routes/agents.tsx'), 'AgentsPage');
+const AgentProfilePage = lazyPage(['core', 'settings'], () => import('./routes/agent-profile.tsx'), 'AgentProfilePage');
 const AiConnectionsPage = lazyPage(['core', 'settings'], () => import('./routes/ai-connections.tsx'), 'AiConnectionsPage');
+const AiFlowsPage = lazyPage(['core', 'settings'], () => import('./routes/ai-flows.tsx'), 'AiFlowsPage');
 const AiUsagePage = lazyPage(['core', 'settings'], () => import('./routes/ai-usage.tsx'), 'AiUsagePage');
 const AuditPage = lazyPage(['core', 'commands', 'settings'], () => import('./routes/audit.tsx'), 'AuditPage');
 const PersonalDataPage = lazyPage(['core', 'crm'], () => import('./routes/personal-data.tsx'), 'PersonalDataPage');
@@ -225,6 +231,7 @@ const SocialChannelsPage = lazyPage(['core', 'crm', 'social'], () => import('./r
 const OAuthCallbackPage = lazyPage(['core', 'email-ads', 'projects', 'social'], () => import('./routes/social-oauth.tsx'), 'OAuthCallbackPage');
 const CalendarOAuthCallbackPage = lazyPage(['core'], () => import('./routes/calendar-oauth.tsx'), 'CalendarOAuthCallbackPage');
 const RepMailboxOAuthCallbackPage = lazyPage(['core', 'crm'], () => import('./routes/rep-mailbox-oauth.tsx'), 'RepMailboxOAuthCallbackPage');
+const MailOAuthCallbackPage = lazyPage(['core', 'email-ads'], () => import('./routes/mail-oauth.tsx'), 'MailOAuthCallbackPage');
 const MarketplaceOAuthCallbackPage = lazyPage(['core', 'finance'], () => import('./routes/marketplace-oauth.tsx'), 'MarketplaceOAuthCallbackPage');
 const SocialComposePage = lazyPage(['core', 'crm', 'email-ads', 'finance', 'projects', 'settings', 'social'], () => import('./routes/social-post.tsx'), 'SocialComposePage');
 const SocialPostPage = lazyPage(['core', 'crm', 'email-ads', 'finance', 'projects', 'settings', 'social'], () => import('./routes/social-post.tsx'), 'SocialPostPage');
@@ -249,6 +256,9 @@ const OrderReturnsPage = lazyPage(['core', 'crm'], () => import('./routes/order-
 const GiftCardsPage = lazyPage(['core', 'crm'], () => import('./routes/gift-cards.tsx'), 'GiftCardsPage');
 const AffiliatesPage = lazyPage(['core', 'crm'], () => import('./routes/affiliates.tsx'), 'AffiliatesPage');
 const FeedbackPage = lazyPage(['core', 'crm'], () => import('./routes/feedback.tsx'), 'FeedbackPage');
+const HelpCenterPage = lazyPage(['core', 'crm'], () => import('./routes/help-center.tsx'), 'HelpCenterPage');
+const PublicHelpCenterPage = lazyPage(['public-core', 'public-misc'], () => import('./routes/public-help-center.tsx'), 'PublicHelpCenterPage');
+const PublicHelpArticlePage = lazyPage(['public-core', 'public-misc'], () => import('./routes/public-help-center.tsx'), 'PublicHelpArticlePage');
 const NotesPage = lazyPage(['core', 'meetings', 'notes', 'projects', 'sign'], () => import('./routes/notes.tsx'), 'NotesPage');
 const MyWorkPage = lazyPage(['core', 'meetings', 'notes', 'projects'], () => import('./routes/my-work.tsx'), 'MyWorkPage');
 const VatPage = lazyPage(['core', 'finance', 'sign'], () => import('./routes/vat.tsx'), 'VatPage');
@@ -330,48 +340,7 @@ async function requireAuth() {
   clearOauthMfaAttempt();
   clearOauthLoginAttempt();
   clearOauthSignedOut();
-}
-
-function ErrorPage({ error }: ErrorComponentProps) {
-  const t = useTranslations('common');
-  useEffect(() => {
-    // Clear persisted IndexedDB cache locally (broadcast: false) on unhandled root errors so a stale
-    // cached payload shape cannot trap the user in a reload crash loop without disrupting other healthy tabs (#13280).
-    void wipeQueryCache({ reason: 'manual', broadcast: false });
-  }, []);
-  return (
-    <main className="flex min-h-full items-center justify-center bg-background px-4">
-      <div className="max-w-md text-center">
-        <ScreenTitle name={t('error')} />
-        <h1 className="text-lg font-semibold text-foreground">{t('error')}</h1>
-        <p className="mt-2 text-sm text-muted-foreground">{error instanceof Error ? errorMessage(error) : t('unknownError')}</p>
-        <div className="mt-6 flex justify-center gap-2">
-          <Button
-            variant="outline"
-            size="lg"
-            onClick={() =>
-              void wipeQueryCache({ reason: 'manual', queryClient, broadcast: false }).finally(() =>
-                window.location.reload(),
-              )
-            }
-          >
-            {t('reload')}
-          </Button>
-          <Button
-            variant="ghost"
-            size="lg"
-            onClick={() =>
-              void signOut().then(() => {
-                if (!isPostLogoutRedirectPending()) window.location.assign('/login');
-              })
-            }
-          >
-            {t('signOut')}
-          </Button>
-        </div>
-      </div>
-    </main>
-  );
+  clearOauthAccountNotAllowed();
 }
 
 // What an address the app has no page for shows, with a way back to the start (#1660).
@@ -431,7 +400,7 @@ const rootRoute = createRootRoute({
       <Toaster />
     </>
   ),
-  errorComponent: ErrorPage,
+  errorComponent: AppErrorPage,
   notFoundComponent: NotFoundPage,
 });
 
@@ -572,6 +541,33 @@ const feedbackPublicRoute = createRoute({
   path: FEEDBACK_PAGE_PATH,
   beforeLoad: ({ matches }) => requireInstalledOutside(matches),
   component: FeedbackPublicPage,
+});
+
+// Public Customer Support Help Center portal (#13306, #13308): /-/help/$orgSlug and /-/help/$orgSlug/$articleSlug, with optional ?embed=1 compact mode.
+const publicHelpCenterRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/help/$orgSlug',
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicHelpCenterRouteView() {
+    const { orgSlug } = publicHelpCenterRoute.useParams();
+    const { embed } = publicHelpCenterRoute.useSearch();
+    return <PublicHelpCenterPage orgSlug={orgSlug} embed={embed === 1} />;
+  },
+});
+
+const publicHelpArticleRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/-/help/$orgSlug/$articleSlug',
+  validateSearch: (search: Record<string, unknown>): { embed?: 1 } =>
+    search.embed === '1' || search.embed === 1 ? { embed: 1 } : {},
+  beforeLoad: ({ matches }) => requireInstalledOutside(matches),
+  component: function PublicHelpArticleRouteView() {
+    const { orgSlug, articleSlug } = publicHelpArticleRoute.useParams();
+    const { embed } = publicHelpArticleRoute.useSearch();
+    return <PublicHelpArticlePage orgSlug={orgSlug} articleSlug={articleSlug} embed={embed === 1} />;
+  },
 });
 
 // The shared minutes page of the meetings module (#4822): /-/minutes#<token>, no account. The API answers 404 without meetings, or when the link is not live.
@@ -923,6 +919,17 @@ const repMailboxOAuthCallbackRoute = createRoute({
   component: RepMailboxOAuthCallbackPage,
 });
 
+// Where a Ludy Mail OAuth provider (Gmail / Outlook, #13558) sends the browser back.
+const mailOAuthCallbackRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/mail/oauth/$provider/callback',
+  beforeLoad: async ({ matches }) => {
+    requireInstalledOutside(matches);
+    await requireAuth();
+  },
+  component: MailOAuthCallbackPage,
+});
+
 // Where an Open Banking OAuth provider (GoCardless, Wave 26-2 #12947) sends the browser back.
 const bankFeedOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -998,7 +1005,7 @@ async function enterOrg(slug: string) {
   }
 }
 
-function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social'): boolean {
+function safeModuleInstalled(mod: 'notes' | 'projects' | 'messenger' | 'social' | 'mail'): boolean {
   try {
     return mod === 'projects' ? projectsInstalled() : installedModules().includes(mod);
   } catch {
@@ -1356,6 +1363,7 @@ const customersRoute = createRoute({
 const accountingOverviewRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'accounting',
+  validateSearch: parseAccountingOverviewSearch,
   loader: ({ params }) => {
     const entityId = cachedChosenEntityId(params.slug);
     if (entityId === undefined) return;
@@ -1814,9 +1822,13 @@ const notificationsRoute = createRoute({
   },
   component: NotificationsPage,
 });
+// Unified Apps & AI Hub (#13388): full-page app catalog, coworkers, AI budgets, and MCP connections.
+const appsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'apps', component: AppsPage });
 // kernel.chart.get reads the full org chart and member profiles, so AgentsPage fetches it on open rather than hover (#7905).
 const agentsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents', component: AgentsPage });
+const agentProfileRoute = createRoute({ getParentRoute: () => orgRoute, path: 'agents/$agentKey', component: AgentProfilePage });
 // The AI use and budgets and the AI apps connected over MCP: screens of the Ludy AI app (#3225), moved off the org chart screen and Settings.
+const aiFlowsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-flows', component: AiFlowsPage });
 const aiUsageRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-usage', component: AiUsagePage });
 const aiConnectionsRoute = createRoute({ getParentRoute: () => orgRoute, path: 'ai-connections', component: AiConnectionsPage });
 // ?filter= keeps the tab of the tasks list (#1513).
@@ -2032,6 +2044,18 @@ const feedbackRoute = createRoute({
   path: 'feedback',
   component: FeedbackPage,
 });
+// CRM Customer Support Help Center admin workspace (#13306, #13307).
+const HELP_ARTICLE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const helpCenterRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'help-center',
+  validateSearch: (search: Record<string, unknown>): { article?: string; source?: 'faq_draft' } => {
+    const raw = typeof search.article === 'string' ? search.article.trim() : '';
+    if (!HELP_ARTICLE_UUID_RE.test(raw)) return {};
+    return search.source === 'faq_draft' ? { article: raw, source: 'faq_draft' } : { article: raw };
+  },
+  component: HelpCenterPage,
+});
 // Members' notes (#1671), with the notes module: ?list= a list, ?q= a search, ?note= the note open.
 const notesRoute = createRoute({
   getParentRoute: () => orgRoute,
@@ -2174,13 +2198,40 @@ const meetingMinutesRoute = createRoute({
 // The ad accounts' spend and results, read only, with the ads module (ADR-0040, #2217): ?account= the account shown and
 // ?range= the period. A group of the Social app on the rail.
 const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', validateSearch: parseEmailSearch, component: EmailPage });
+// Ludy Mail Slice 3b (#13558, Refs #13355): 3-pane AI business webmail in Teamwork.
+const mailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'mail',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { mailbox?: string; folder?: string; thread?: string; view?: 'attachments' } => ({
+    ...(typeof search.mailbox === 'string' && UUID.test(search.mailbox.trim())
+      ? { mailbox: search.mailbox.trim().toLowerCase() }
+      : {}),
+    ...(typeof search.folder === 'string' && search.folder.trim().length > 0 && search.folder.trim().length <= 64
+      ? { folder: search.folder.trim() }
+      : {}),
+    ...(typeof search.thread === 'string' && UUID.test(search.thread.trim())
+      ? { thread: search.thread.trim().toLowerCase() }
+      : {}),
+    ...(search.view === 'attachments' ? { view: 'attachments' as const } : {}),
+  }),
+  loader: ({ params }) => {
+    if (!safeModuleInstalled('mail')) return;
+    prefetchActiveOrg(params.slug, orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }));
+  },
+  component: MailPage,
+});
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const messengerRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'messenger',
-  validateSearch: (search: Record<string, unknown>): { channel?: string; thread?: string; objectType?: MessengerObjectType; objectId?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { channel?: string; thread?: string; message?: string; objectType?: MessengerObjectType; objectId?: string } => ({
     ...(typeof search.channel === 'string' && UUID.test(search.channel.trim()) ? { channel: search.channel.trim().toLowerCase() } : {}),
     ...(typeof search.thread === 'string' && UUID.test(search.thread.trim()) ? { thread: search.thread.trim().toLowerCase() } : {}),
+    ...(typeof search.message === 'string' && UUID.test(search.message.trim()) ? { message: search.message.trim().toLowerCase() } : {}),
     ...(typeof search.objectType === 'string' && (MESSENGER_OBJECT_TYPES as readonly string[]).includes(search.objectType)
       ? { objectType: search.objectType as MessengerObjectType }
       : {}),
@@ -2282,6 +2333,8 @@ const routeTree = rootRoute.addChildren([
   customerPortalRoute,
   giftCardPublicRoute,
   feedbackPublicRoute,
+  publicHelpCenterRoute,
+  publicHelpArticleRoute,
   minutesPageRoute,
   publicDocUploadRoute,
   publicBalanceConfirmRoute,
@@ -2318,12 +2371,13 @@ const routeTree = rootRoute.addChildren([
   oauthCallbackRoute,
   calendarOAuthCallbackRoute,
   repMailboxOAuthCallbackRoute,
+  mailOAuthCallbackRoute,
   bankFeedOAuthCallbackRoute,
   meetingPlatformOAuthCallbackRoute,
   marketplaceOAuthCallbackRoute,
   legacyOrgIndexRoute,
   legacyOrgSplatRoute,
-  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, agentsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
+  orgRoute.addChildren([orgIndexRoute, vyWorkspaceRoute, overviewRoute, accountingOverviewRoute, monthEndHubRoute, financeReportsRoute, riskControlRoute, form01TndnRoute, fctRoute, taxCalendarRoute, accountingAdvancesRoute, voucherRecoveryRoute, financeCostingRoute, inboxRoute, inboxDetailRoute, intakeRoute, documentsRoute, customersRoute, paymentRemindersRoute, salesInvoicesRoute, recurringSalesInvoicesRoute, stockRoute, householdRoute, marketplaceRoute, vendorsRoute, journalRoute, vouchersRoute, voucherPrintRoute, fixedAssetsRoute, financeBudgetsRoute, vatRoute, portalListRoute, ledgerRoute, bankRoute, bankMatchedRoute, openingBalanceRoute, socialRoute.addChildren([socialIndexRoute, socialNewRoute, socialChannelsRoute, socialImportRoute, socialSnippetsRoute, socialLabelsRoute, socialIdeasRoute, socialFeedsRoute, socialListeningRoute, socialBioRoute, socialLandingPagesRoute, socialQrStudioRoute, socialCampaignsRoute, socialNotificationsRoute, socialInboxRoute, socialCommentsRoute, socialPostRoute]), notificationsRoute, appsRoute, agentsRoute, agentProfileRoute, aiFlowsRoute, aiUsageRoute, aiConnectionsRoute, tasksRoute, taskDetailRoute, calendarRoute, projectsRoute, projectDetailRoute, signEnvelopesRoute, signEnvelopeDetailRoute, signTemplatesRoute, signBulkRoute, signBulkDetailRoute, signVerifyRoute, signSettingsRoute, bookingsRoute, dealsRoute, dealDetailRoute, quotesRoute, salesOrdersRoute, orderReturnsRoute, giftCardsRoute, affiliatesRoute, feedbackRoute, helpCenterRoute, contactsRoute, contactImportRoute, contactDetailRoute, companiesRoute, companyImportRoute, companyDetailRoute, crmRoute, crmBookingsRoute, crmDealsRoute, crmContactsRoute, crmContactImportRoute, notesRoute, myWorkRoute, hrEmployeesRoute, hrAttendanceRoute, hrRecruitingRoute, hrPayrollRoute, hrDeclarationsRoute, hrBankTemplatesRoute, hrMyRoute, meetingsRoute, meetingRecordRoute, meetingSampleRoute, meetingReelRoute, meetingKnowledgeRoute, meetingInsightsRoute, meetingDetailRoute, messengerRoute, mailRoute, adsRoute, adsCampaignsRoute, emailRoute, analyticsRoute, reportsRoute, settingsRoute, settingsMembersRoute, settingsAppsRoute, settingsBookingsRoute, settingsSalesRoute, settingsQuotesRoute, settingsAccountingRoute, settingsConnectionsRoute, settingsIntegrationsRoute, settingsNotificationsRoute, settingsSecurityRoute, settingsDataRoute, auditRoute, personalDataRoute, guideRoute]),
 ]);
 
 export const router = createRouter({

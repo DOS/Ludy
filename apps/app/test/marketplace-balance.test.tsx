@@ -69,7 +69,8 @@ describe('the Sàn screen (#2516)', () => {
     // Only the platform whose fees waited longer than a settlement cycle is flagged, with the days.
     expect(html.match(/data-testid="marketplace-balance-fees-overdue"/g)).toHaveLength(1);
     expect(html).toContain('fees have waited 110 days for an invoice');
-    expect(html).not.toContain('<button');
+    const htmlWithoutInfoTriggers = html.replace(/<button[^>]*data-slot="info-popover-trigger"[^>]*>[\s\S]*?<\/button>/g, '');
+    expect(htmlWithoutInfoTriggers).not.toContain('<button');
     expect(cache.calls).toEqual([]);
   });
 
@@ -99,7 +100,8 @@ describe('the Sàn screen (#2516)', () => {
       expect(html).toContain('2 stored settlements are waiting to be posted.');
       // The empty state of the table is still there, and nothing on the screen can be pressed.
       expect(html).toContain('No platform has been posted yet');
-      expect(html).not.toContain('<button');
+      const htmlWithoutInfoTriggers = html.replace(/<button[^>]*data-slot="info-popover-trigger"[^>]*>[\s\S]*?<\/button>/g, '');
+    expect(htmlWithoutInfoTriggers).not.toContain('<button');
       expect(cache.calls).toEqual([]);
     });
 

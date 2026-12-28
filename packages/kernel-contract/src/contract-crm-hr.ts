@@ -758,6 +758,45 @@ import {
   zTestimonialSocialDraftOutput,
 } from './crm-feedback.ts';
 import {
+  zHelpArticleCreateInput,
+  zHelpArticleDeleted,
+  zHelpArticleDeleteInput,
+  zHelpArticleDraftFromConversationInput,
+  zHelpArticleDraftFromConversationResult,
+  zHelpArticleGetInput,
+  zHelpArticleItem,
+  zHelpArticleListInput,
+  zHelpArticleListResult,
+  zHelpArticleUpdateInput,
+  zHelpCenterSettings,
+  zHelpCenterSettingsUpdateInput,
+  zHelpCenterStarterSeedInput,
+  zHelpCenterStarterSeedResult,
+  zHelpCollectionArchiveInput,
+  zHelpCollectionCreateInput,
+  zHelpCollectionItem,
+  zHelpCollectionListInput,
+  zHelpCollectionListResult,
+  zHelpCollectionUpdateInput,
+} from './crm-help-center.ts';
+import {
+  zDyConversationTriageGetInput,
+  zDyConversationTriageGetResult,
+  zDyConversationTriageInput,
+  zDyConversationTriageResult,
+  zDyDealFollowupDraftInput,
+  zDyDealFollowupDraftResult,
+  zDyHelpReplyDraftInput,
+  zDyHelpReplyDraftResult,
+  zDyStaleDealThreshold,
+  zDyStaleDealThresholdGetInput,
+  zDyStaleDealThresholdSetInput,
+  zDyStaleDealsListInput,
+  zDyStaleDealsListResult,
+  zDyStaleDealsTriageInput,
+  zDyStaleDealsTriageResult,
+} from './crm-dy-cskh.ts';
+import {
   zOrderReturnClaimCloseInput,
   zOrderReturnClaimCreateInput,
   zOrderReturnClaimCreateReplacementInput,
@@ -2309,6 +2348,35 @@ export const crmContract = {
     testimonialsList: oc.input(zApprovedTestimonialsListInput).output(zApprovedTestimonialsListResult),
     draftRecovery: oc.input(zFeedbackRecoveryDraftInput).output(zFeedbackRecoveryDraftOutput),
     draftSocialQuote: oc.input(zTestimonialSocialDraftInput).output(zTestimonialSocialDraftOutput),
+  },
+  // Customer Support Help Center Slice 1 (#13306): settings, collections, Markdown articles, and 4 VN starter FAQs.
+  helpCenter: {
+    settingsGet: oc.input(z.strictObject({})).output(zHelpCenterSettings),
+    settingsUpdate: oc.input(zHelpCenterSettingsUpdateInput).output(zHelpCenterSettings),
+    starterSeed: oc.input(zHelpCenterStarterSeedInput).output(zHelpCenterStarterSeedResult),
+    collectionList: oc.input(zHelpCollectionListInput).output(zHelpCollectionListResult),
+    collectionCreate: oc.input(zHelpCollectionCreateInput).output(zHelpCollectionItem),
+    collectionUpdate: oc.input(zHelpCollectionUpdateInput).output(zHelpCollectionItem),
+    collectionArchive: oc.input(zHelpCollectionArchiveInput).output(zHelpCollectionItem),
+    articleList: oc.input(zHelpArticleListInput).output(zHelpArticleListResult),
+    articleGet: oc.input(zHelpArticleGetInput).output(zHelpArticleItem),
+    articleCreate: oc.input(zHelpArticleCreateInput).output(zHelpArticleItem),
+    articleUpdate: oc.input(zHelpArticleUpdateInput).output(zHelpArticleItem),
+    articleDelete: oc.input(zHelpArticleDeleteInput).output(zHelpArticleDeleted),
+    draftFromConversation: oc
+      .input(zHelpArticleDraftFromConversationInput)
+      .output(zHelpArticleDraftFromConversationResult),
+  },
+  // Dy AI CSKH & Sales Slice 1 (#13371) & Slice 2 (#13463): Help Center RAG cited reply drafts, lead triage, stale-deal triage, and 1-tap follow-up drafts.
+  dyCskh: {
+    helpReplyDraft: oc.input(zDyHelpReplyDraftInput).output(zDyHelpReplyDraftResult),
+    triageConversation: oc.input(zDyConversationTriageInput).output(zDyConversationTriageResult),
+    triageGet: oc.input(zDyConversationTriageGetInput).output(zDyConversationTriageGetResult),
+    staleThresholdGet: oc.input(zDyStaleDealThresholdGetInput).output(zDyStaleDealThreshold),
+    staleThresholdSet: oc.input(zDyStaleDealThresholdSetInput).output(zDyStaleDealThreshold),
+    staleDealsList: oc.input(zDyStaleDealsListInput).output(zDyStaleDealsListResult),
+    staleDealsTriage: oc.input(zDyStaleDealsTriageInput).output(zDyStaleDealsTriageResult),
+    dealFollowupDraft: oc.input(zDyDealFollowupDraftInput).output(zDyDealFollowupDraftResult),
   },
   // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
   orderReturns: {

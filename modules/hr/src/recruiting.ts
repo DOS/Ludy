@@ -2734,23 +2734,18 @@ export const interviewBookingLinkCreate = defineCommand({
     }
 
     const exceptEventId = existing.interview_event_id ?? undefined;
-    let overlapQuery = ctx.trx
-      .selectFrom('ludy_kernel.calendar_event')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('user_id', '=', interviewerUserId)
-      .where('status', '=', 'active')
-      .where((eb) =>
-        eb.or(
-          parsedSlots.map((s) =>
-            eb.and([eb('starts_at', '<', new Date(s.endMs)), eb('ends_at', '>', new Date(s.startMs))]),
-          ),
-        ),
-      );
-    if (exceptEventId !== undefined) {
-      overlapQuery = overlapQuery.where('id', '<>', exceptEventId);
-    }
-    const busyHit = await overlapQuery.limit(1).executeTakeFirst();
+    const minStartMs = Math.min(...parsedSlots.map((s) => s.startMs));
+    const maxEndMs = Math.max(...parsedSlots.map((s) => s.endMs));
+    const busyIntervals = await busyOf(
+      ctx,
+      interviewerUserId,
+      new Date(minStartMs),
+      new Date(maxEndMs),
+      exceptEventId,
+    );
+    const busyHit = parsedSlots.some((s) =>
+      busyIntervals.some((b) => b.start < s.endMs && b.end > s.startMs),
+    );
     if (busyHit) {
       throw new DomainError('HR_INTERVIEW_SLOT_TAKEN', 409, 'Khung giờ này đã có lịch bận, hãy chọn giờ khác');
     }

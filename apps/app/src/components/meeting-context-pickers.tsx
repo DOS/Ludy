@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Optional pre-tagging context pickers (Project, Customer, Deal) for /meetings/record and the upload panel (#8913, #11691).
+// Optional pre-tagging context pickers (Project, Customer, Deal) for /meetings/record and the upload panel (#8913, #11691, #10967).
 // Loads readable options under caller RLS with org+epoch query fencing, hides disabled modules cleanly via installedModules()
-// and nested isModuleOffError(), normalizes UUIDs across payloads/queries/selects, sanitizes display labels, surfaces
-// non-MODULE_OFF failures with ref-locked retry recovery, and works 100% with AI off.
+// and nested isModuleOffError() across list and prefill lookups, normalizes UUIDs (stripping invisible format/control marks)
+// across payloads/queries/selects, reconciles incompatible deals when Customer changes, sanitizes display labels, surfaces
+// non-MODULE_OFF failures with ref-locked retry recovery, links hint and error notices via aria-describedby, and works 100% with AI off.
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useTranslations } from 'use-intl';
@@ -18,6 +19,8 @@ import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const READ_ONCE = { staleTime: 5 * 60_000, refetchOnWindowFocus: false } as const;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Format characters (zero-width, BOM, BiDi controls) and control characters never belong in a UUID.
+const ID_NOISE_RE = /[\p{Cf}\p{Cc}]/gu;
 const MAX_ERROR_DEPTH = 6;
 const MAX_ERROR_NODES = 32;
 const ERROR_WRAPPER_KEYS = ['cause', 'data', 'error', 'response'] as const;
@@ -46,6 +49,8 @@ export interface MeetingContextAvailability {
 export interface MeetingContextOption {
   id: string;
   label: string;
+  /** The deal's customer, when known; used to clear an incompatible deal when the customer changes. */
+  partyId?: string;
 }
 
 export interface MeetingContextData extends MeetingContextAvailability {
@@ -127,9 +132,9 @@ export function sanitizeIdPrefix(raw: unknown, fallback: string): string {
 
 export function normalizePrefillId(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const trimmed = raw.trim();
-  if (trimmed === '' || !UUID_RE.test(trimmed)) return '';
-  return trimmed.toLowerCase();
+  const scrubbed = raw.replace(ID_NOISE_RE, '').trim();
+  if (scrubbed === '' || !UUID_RE.test(scrubbed)) return '';
+  return scrubbed.toLowerCase();
 }
 
 export function meetingContextPayload(
@@ -144,6 +149,23 @@ export function meetingContextPayload(
     ...(partyId !== '' ? { partyId } : {}),
     ...(dealId !== '' ? { dealId } : {}),
   };
+}
+
+/**
+ * Computes the next context after Customer changes: clears a selected deal known to belong to another customer.
+ * Keeps the deal when the customer matches, the customer is cleared, or the deal's customer is unknown.
+ */
+export function reconcilePartyChange(
+  prev: MeetingContextValue,
+  nextPartyRaw: string,
+  deals: readonly MeetingContextOption[],
+): MeetingContextValue {
+  const partyId = normalizePrefillId(nextPartyRaw);
+  const dealId = normalizePrefillId(prev?.dealId);
+  if (partyId === '' || dealId === '') return { ...prev, partyId, dealId };
+  const deal = deals.find((d) => normalizePrefillId(d?.id) === dealId);
+  const dealParty = normalizePrefillId(deal?.partyId);
+  return { ...prev, partyId, dealId: dealParty !== '' && dealParty !== partyId ? '' : dealId };
 }
 
 function formatDealLabel(rawTitle: unknown, rawPartyName: unknown, fallbackLabel: string): string {
@@ -166,7 +188,8 @@ function normalizeOptions(
     if (id === '' || seen.has(id)) continue;
     seen.add(id);
     const label = sanitizeContextText((entry as { label?: unknown }).label) || fallbackLabel;
-    out.push({ id, label });
+    const partyId = normalizePrefillId((entry as { partyId?: unknown }).partyId);
+    out.push(partyId !== '' ? { id, label, partyId } : { id, label });
   }
   return out;
 }
@@ -236,9 +259,9 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     retry: (count, error) => !isModuleOffError(error) && count < 1,
   });
 
-  const projectsVisible = hasProjects && !isModuleOffError(projectsQuery.error);
-  const partiesVisible = hasCrm && !isModuleOffError(contactsQuery.error);
-  const dealsVisible = hasCrm && !isModuleOffError(dealsQuery.error);
+  const projectsListVisible = hasProjects && !isModuleOffError(projectsQuery.error);
+  const partiesListVisible = hasCrm && !isModuleOffError(contactsQuery.error);
+  const dealsListVisible = hasCrm && !isModuleOffError(dealsQuery.error);
 
   const rawFallback = sanitizeContextText(t('record.context.selectedFallback'));
   const fallbackLabel = rawFallback !== '' ? rawFallback : '...';
@@ -279,29 +302,34 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     const seen = new Set<string>();
     for (const entry of rawDeals) {
       if (!entry || typeof entry !== 'object') continue;
-      const rec = entry as { id?: unknown; title?: unknown; partyName?: unknown };
+      const rec = entry as { id?: unknown; title?: unknown; partyId?: unknown; partyName?: unknown };
       const id = normalizePrefillId(rec.id);
       if (id === '' || seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, label: formatDealLabel(rec.title, rec.partyName, fallbackLabel) });
+      const partyId = normalizePrefillId(rec.partyId);
+      out.push({
+        id,
+        label: formatDealLabel(rec.title, rec.partyName, fallbackLabel),
+        ...(partyId !== '' ? { partyId } : {}),
+      });
     }
     return out;
   }, [dealsQuery.data?.items, fallbackLabel]);
 
   const missingProject =
-    projectsVisible &&
+    projectsListVisible &&
     normalizedProjectId !== '' &&
     projectsQuery.isSuccess &&
     !baseProjects.some((p) => p.id === normalizedProjectId);
 
   const missingParty =
-    partiesVisible &&
+    partiesListVisible &&
     normalizedPartyId !== '' &&
     contactsQuery.isSuccess &&
     !baseParties.some((p) => p.id === normalizedPartyId);
 
   const missingDeal =
-    dealsVisible &&
+    dealsListVisible &&
     normalizedDealId !== '' &&
     dealsQuery.isSuccess &&
     !baseDeals.some((d) => d.id === normalizedDealId);
@@ -333,6 +361,11 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     retry: false,
   });
 
+  // MODULE_OFF from a prefilled single-item lookup hides its picker just like one from the list query.
+  const projectsVisible = projectsListVisible && !isModuleOffError(prefilledProject.error);
+  const partiesVisible = partiesListVisible && !isModuleOffError(prefilledParty.error);
+  const dealsVisible = dealsListVisible && !isModuleOffError(prefilledDeal.error);
+
   const projects = useMemo<MeetingContextOption[]>(() => {
     if (normalizedProjectId === '' || baseProjects.some((p) => p.id === normalizedProjectId)) {
       return baseProjects;
@@ -349,13 +382,23 @@ export function useMeetingContextData(value: MeetingContextValue, enabled = true
     return [{ id: normalizedPartyId, label: resolvedName !== '' ? resolvedName : fallbackLabel }, ...baseParties];
   }, [baseParties, normalizedPartyId, prefilledParty.data?.name, fallbackLabel]);
 
+  const prefilledDealPartyId = normalizePrefillId(
+    (prefilledDeal.data as { partyId?: unknown } | undefined)?.partyId,
+  );
   const deals = useMemo<MeetingContextOption[]>(() => {
     if (normalizedDealId === '' || baseDeals.some((d) => d.id === normalizedDealId)) {
       return baseDeals;
     }
     const resolvedLabel = formatDealLabel(prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel);
-    return [{ id: normalizedDealId, label: resolvedLabel }, ...baseDeals];
-  }, [baseDeals, normalizedDealId, prefilledDeal.data?.title, prefilledDeal.data?.partyName, fallbackLabel]);
+    return [
+      {
+        id: normalizedDealId,
+        label: resolvedLabel,
+        ...(prefilledDealPartyId !== '' ? { partyId: prefilledDealPartyId } : {}),
+      },
+      ...baseDeals,
+    ];
+  }, [baseDeals, normalizedDealId, prefilledDeal.data?.title, prefilledDeal.data?.partyName, prefilledDealPartyId, fallbackLabel]);
 
   const projectsError =
     projectsVisible && projectsQuery.isError && !isModuleOffError(projectsQuery.error) ? projectsQuery.error : null;
@@ -491,6 +534,7 @@ export function MeetingContextPickers({
   const reactId = useId();
   const safeReactId = reactId.replace(UNSAFE_ID_PREFIX_RE, '_') || 'ctx';
   const safePrefix = sanitizeIdPrefix(idPrefix, `meeting-context-${safeReactId}`);
+  const hintId = `${safePrefix}-hint-${safeReactId}`;
   const errorAlertId = `${safePrefix}-error-${safeReactId}`;
 
   const [localRetrying, setLocalRetrying] = useState(false);
@@ -578,6 +622,7 @@ export function MeetingContextPickers({
   };
 
   const gridClass = columns === 2 ? 'grid min-w-0 gap-3 sm:grid-cols-2' : 'grid min-w-0 gap-3 sm:grid-cols-3';
+  const describedBy = (fieldHasError: boolean) => (fieldHasError ? `${hintId} ${errorAlertId}` : hintId);
 
   return (
     <section
@@ -590,7 +635,9 @@ export function MeetingContextPickers({
         <h2 id={`${safePrefix}-heading`} className="text-sm font-medium text-foreground">
           {t('record.context.title')}
         </h2>
-        <p className="text-xs text-muted-foreground">{hintText}</p>
+        <p id={hintId} className="text-xs text-muted-foreground">
+          {hintText}
+        </p>
       </div>
       {hasLoadError && (
         <div
@@ -627,7 +674,7 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={selectedProjectId}
               disabled={disabled}
-              aria-describedby={projectsHasError ? errorAlertId : undefined}
+              aria-describedby={describedBy(projectsHasError)}
               onChange={(e) => {
                 const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, projectId: next }));
@@ -653,10 +700,10 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={selectedPartyId}
               disabled={disabled}
-              aria-describedby={partiesHasError ? errorAlertId : undefined}
+              aria-describedby={describedBy(partiesHasError)}
               onChange={(e) => {
-                const next = normalizePrefillId(e.target.value);
-                onChange((prev) => ({ ...prev, partyId: next }));
+                const next = e.target.value;
+                onChange((prev) => reconcilePartyChange(prev, next, deals));
               }}
               data-testid={`${safePrefix}-party`}
             >
@@ -679,7 +726,7 @@ export function MeetingContextPickers({
               className="w-full min-w-0 max-md:min-h-11"
               value={selectedDealId}
               disabled={disabled}
-              aria-describedby={dealsHasError ? errorAlertId : undefined}
+              aria-describedby={describedBy(dealsHasError)}
               onChange={(e) => {
                 const next = normalizePrefillId(e.target.value);
                 onChange((prev) => ({ ...prev, dealId: next }));

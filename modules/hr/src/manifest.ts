@@ -347,7 +347,7 @@ export const hrManifest = defineModule({
       ),
       // Employee training courses, skills matrix, and mandatory certificate/license expiry tracking (#6408 Stage 10D, #13210 Stage 47-1): owners/admins manage, linked employee reads own items.
       employee_certificate: columns(
-        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'record_kind', 'proficiency_level', 'training_hours', 'completion_status', 'is_mandatory', 'file_id', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
+        ['org_id', 'id', 'legal_entity_id', 'employee_id', 'category', 'record_kind', 'proficiency_level', 'training_hours', 'completion_status', 'is_mandatory', 'file_id', 'previous_file_ids', 'issued_on', 'expires_on', 'renewal_reminder_days', 'status', 'renewed_from_id', 'revoked_at', 'revoked_by', 'created_by', 'created_at', 'updated_at'],
         { title: 'pii', issuer: 'pii', certificate_no: 'pii', skill_area: 'pii', note: 'pii', revoke_reason: 'pii' },
       ),
       // Employee document vault & onboarding mandatory file checklist (#6670 Stage 12A S12-1): owners/admins manage, linked active employee submits/updates pending uploads.
@@ -360,6 +360,7 @@ export const hrManifest = defineModule({
           'uploaded_by',
           'document_kind',
           'file_id',
+          'previous_file_ids',
           'issued_on',
           'expires_on',
           'status',

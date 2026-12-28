@@ -29,6 +29,7 @@ import type {
   CalendarLayerReadInput,
   CalendarLayerReadResult,
   CoveredAgendaInterval,
+  ManagedCalendarEventsResolver,
 } from '@ludy/kernel';
 import { DomainError, type Actor, type QueryContext, type Runtime } from '@ludy/kernel-runtime';
 
@@ -249,7 +250,7 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
             .select(['connection_id', 'external_id'])
             .where('org_id', '=', ctx.orgId)
             .where('user_id', '=', input.userId)
-            .where('state', 'in', ['written', 'error'])
+            .where('state', 'in', ['pending', 'written', 'error'])
             .where(
               'connection_id',
               'in',
@@ -263,19 +264,23 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
             .execute()
         : [];
 
-    let truncated = agendaRows.length >= input.limit || meetingRows.length >= input.limit;
+    const agendaTruncated = agendaRows.length >= input.limit;
+    let truncated = agendaTruncated || meetingRows.length >= input.limit;
     const writeBackExternalKeys = new Set<string>(
       writeBackLinks.map((l) => `${l.connection_id}:${l.external_id}`),
     );
     const coveredAgendaKeys: string[] = [];
     const coveredAgendaIntervals: CoveredAgendaInterval[] = [];
+    const agendaBusyIntervals: Array<{ id: string; startsAt: number; endsAt: number }> = [];
+    let lastAgendaStartsAt: number | undefined;
 
     // Record every synced agenda row's key & interval (including declined and write-back echoes) so raw
     // external busy blocks covered by synced agenda data are suppressed while uncovered busy blocks remain visible.
     // All-day agenda rows store UTC date-only midnights, whereas provider FreeBusy busy blocks span local midnights
     // in the calendar's own time zone (including genuine 'UTC' calendars, falling back to input.timeZone only if invalid).
     for (const row of agendaRows) {
-      coveredAgendaKeys.push(`${row.connection_id}:${row.external_id}`);
+      const externalKey = `${row.connection_id}:${row.external_id}`;
+      coveredAgendaKeys.push(externalKey);
       let startMs: number;
       let endMs: number;
       if (row.all_day) {
@@ -290,11 +295,19 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
         endMs = new Date(row.ends_at).getTime();
       }
       if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+        lastAgendaStartsAt = lastAgendaStartsAt === undefined ? startMs : Math.max(lastAgendaStartsAt, startMs);
         coveredAgendaIntervals.push({
           connectionId: row.connection_id,
           startsAt: startMs,
           endsAt: endMs,
         });
+        if (row.rsvp_status !== 'declined' && !writeBackExternalKeys.has(externalKey)) {
+          agendaBusyIntervals.push({
+            id: row.id,
+            startsAt: startMs,
+            endsAt: endMs,
+          });
+        }
       }
     }
 
@@ -412,6 +425,9 @@ export const meetingsCalendarLayerProvider: CalendarLayerProvider = {
       truncated,
       coveredAgendaKeys,
       coveredAgendaIntervals,
+      agendaBusyIntervals,
+      agendaTruncated,
+      ...(lastAgendaStartsAt !== undefined ? { lastAgendaStartsAt } : {}),
     };
   },
 };
@@ -825,6 +841,26 @@ export function calendarLayerProviders(enabledModules: readonly ModuleId[]): Cal
 
 export function calendarHolidayOverridesFor(enabledModules: readonly ModuleId[]): CalendarHolidayOverridesProvider | undefined {
   return enabledModules.includes('hr') ? hrHolidayOverridesProvider : undefined;
+}
+
+export const hrManagedCalendarEventsResolver: ManagedCalendarEventsResolver = {
+  module: 'hr',
+  async findManagedIds(ctx, eventIds): Promise<ReadonlySet<string>> {
+    if (eventIds.length === 0) return new Set();
+    const res = await sql<{ event_id: string }>`
+      SELECT event_id
+      FROM ludy_hr.managed_interview_event_ids(${[...eventIds]}::uuid[])
+    `.execute(ctx.trx);
+    const out = new Set<string>();
+    for (const row of res.rows) {
+      if (row.event_id) out.add(row.event_id);
+    }
+    return out;
+  },
+};
+
+export function managedCalendarEventsFor(enabledModules: readonly ModuleId[]): ManagedCalendarEventsResolver[] {
+  return enabledModules.includes('hr') ? [hrManagedCalendarEventsResolver] : [];
 }
 
 /**

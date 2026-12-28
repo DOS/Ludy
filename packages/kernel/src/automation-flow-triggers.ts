@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Outbox payload normalizers and trigger metadata registry for Ludy Flows
+// (#13408, Refs #13365, docs/plan/ludy-flows.md §3).
+import type { FlowTriggerEvent } from '@ludy/kernel-contract';
+import type { FlowFieldAllowlist } from './automation-flow-dsl.ts';
+
+export interface TriggerSpec {
+  readonly module: string;
+  readonly confidential: boolean;
+  readonly fields: FlowFieldAllowlist;
+}
+
+export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>> = {
+  'crm.deal.won': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'deal.id': { kind: 'string' },
+      'deal.amount': { kind: 'decimal' },
+      'deal.currency': { kind: 'string' },
+      'deal.stageId': { kind: 'string' },
+      'deal.ownerUserId': { kind: 'string' },
+      'party.id': { kind: 'string' },
+      'party.kind': { kind: 'string' },
+      'party.hasTaxCode': { kind: 'boolean' },
+    },
+  },
+  'crm.deal.stage_changed': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'deal.id': { kind: 'string' },
+      'deal.amount': { kind: 'decimal' },
+      'deal.currency': { kind: 'string' },
+      'deal.stageKind': { kind: 'string' },
+      'deal.stageId': { kind: 'string' },
+      'deal.fromStageId': { kind: 'string' },
+      'party.id': { kind: 'string' },
+    },
+  },
+  'crm.quote.accepted': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'quote.id': { kind: 'string' },
+      'quote.total': { kind: 'decimal' },
+      'quote.currency': { kind: 'string' },
+      'deal.id': { kind: 'string' },
+      'salesOrder.id': { kind: 'string' },
+      'party.id': { kind: 'string' },
+      'party.kind': { kind: 'string' },
+    },
+  },
+  'crm.booking.scheduled': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'booking.id': { kind: 'string' },
+      'booking.eventTypeId': { kind: 'string' },
+      'booking.hostUserId': { kind: 'string' },
+      'booking.hasDeal': { kind: 'boolean' },
+      'party.id': { kind: 'string' },
+      'party.kind': { kind: 'string' },
+    },
+  },
+  'crm.booking.cancelled': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'booking.id': { kind: 'string' },
+      'booking.eventTypeId': { kind: 'string' },
+      'booking.hostUserId': { kind: 'string' },
+      'party.id': { kind: 'string' },
+      'party.kind': { kind: 'string' },
+    },
+  },
+  'crm.deal.stale': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'deal.id': { kind: 'string' },
+      'deal.staleDays': { kind: 'number' },
+      'deal.amount': { kind: 'decimal' },
+      'deal.stageId': { kind: 'string' },
+      'deal.ownerUserId': { kind: 'string' },
+    },
+  },
+  'sign.envelope.completed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'envelope.id': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.hasDeal': { kind: 'boolean' },
+      'envelope.hasDeposit': { kind: 'boolean' },
+    },
+  },
+  'sign.envelope.expiring_soon': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'envelope.id': { kind: 'string' },
+      'envelope.daysUntilExpiry': { kind: 'number' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+    },
+  },
+  'finance.payment_collection.received': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'collection.intentId': { kind: 'string' },
+      'collection.amount': { kind: 'decimal' },
+      'collection.currency': { kind: 'string' },
+      'collection.provider': { kind: 'string' },
+      'collection.legalEntityId': { kind: 'string' },
+      'collection.hasExistingProposal': { kind: 'boolean' },
+    },
+  },
+  'finance.voucher.recorded': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'voucher.id': { kind: 'string' },
+      'voucher.type': { kind: 'string' },
+      'voucher.amount': { kind: 'decimal' },
+      'voucher.legalEntityId': { kind: 'string' },
+    },
+  },
+  'finance.invoice.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'invoice.id': { kind: 'string' },
+      'invoice.overdueDays': { kind: 'number' },
+      'invoice.amountDue': { kind: 'decimal' },
+      'invoice.currency': { kind: 'string' },
+      'invoice.legalEntityId': { kind: 'string' },
+      'party.hasZaloConsent': { kind: 'boolean' },
+    },
+  },
+  'projects.task.created': {
+    module: 'projects',
+    confidential: false,
+    fields: {
+      'task.id': { kind: 'string' },
+      'task.projectId': { kind: 'string' },
+      'task.priority': { kind: 'string' },
+      'task.issueType': { kind: 'string' },
+      'task.status': { kind: 'string' },
+      'task.assigneeUserId': { kind: 'string' },
+    },
+  },
+  'projects.cycle.completed': {
+    module: 'projects',
+    confidential: false,
+    fields: {
+      'cycle.id': { kind: 'string' },
+      'cycle.projectId': { kind: 'string' },
+      'cycle.completedCount': { kind: 'number' },
+      'cycle.totalCount': { kind: 'number' },
+    },
+  },
+  'projects.budget.threshold_crossed': {
+    module: 'projects',
+    confidential: false,
+    fields: {
+      'budget.projectId': { kind: 'string' },
+      'budget.usedPercent': { kind: 'number' },
+      'budget.costAlertTier': { kind: 'string' },
+      'budget.currency': { kind: 'string' },
+    },
+  },
+  'meetings.minutes.published': {
+    module: 'meetings',
+    confidential: true,
+    fields: {
+      'meeting.id': { kind: 'string' },
+      'meeting.actionItemCount': { kind: 'number' },
+      'meeting.hasDeal': { kind: 'boolean' },
+      'meeting.hasProject': { kind: 'boolean' },
+      'meeting.visibility': { kind: 'string' },
+    },
+  },
+  'hr.leave.approved': {
+    module: 'hr',
+    confidential: false,
+    fields: {
+      'leave.id': { kind: 'string' },
+      'leave.employeeId': { kind: 'string' },
+      'leave.daysCount': { kind: 'number' },
+      'leave.kind': { kind: 'string' },
+      'leave.departmentId': { kind: 'string' },
+      'leave.legalEntityId': { kind: 'string' },
+    },
+  },
+  'hr.payslip.published': {
+    module: 'hr',
+    confidential: false,
+    fields: {
+      'payroll.runId': { kind: 'string' },
+      'payroll.period': { kind: 'string' },
+      'payroll.legalEntityId': { kind: 'string' },
+    },
+  },
+  'kernel.conversation.inbound_recorded': {
+    module: 'crm',
+    confidential: false,
+    fields: {
+      'conversation.id': { kind: 'string' },
+      'conversation.provider': { kind: 'string' },
+      'conversation.kind': { kind: 'string' },
+      'conversation.isUnassigned': { kind: 'boolean' },
+      'conversation.isFirstMessage': { kind: 'boolean' },
+      'party.id': { kind: 'string' },
+      'party.kind': { kind: 'string' },
+    },
+  },
+  'social.variant.outperforming': {
+    module: 'social',
+    confidential: false,
+    fields: {
+      'variant.id': { kind: 'string' },
+      'variant.provider': { kind: 'string' },
+      'variant.postId': { kind: 'string' },
+      'variant.ratio': { kind: 'number' },
+    },
+  },
+  'schedule.cron': {
+    module: 'kernel',
+    confidential: false,
+    fields: {
+      'schedule.weekday': { kind: 'number' },
+      'schedule.dayOfMonth': { kind: 'number' },
+      'schedule.hour': { kind: 'number' },
+    },
+  },
+};
+
+export interface NormalizedTriggerRef {
+  readonly eventType: FlowTriggerEvent;
+  readonly recordId: string | null;
+  readonly ids: Readonly<Record<string, string | null>>;
+  readonly scalars: Readonly<Record<string, string | number | boolean | null>>;
+}
+
+function readUuid(obj: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val)) {
+      return val.toLowerCase();
+    }
+  }
+  return null;
+}
+
+function readStr(obj: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.length > 0 && val.length <= 128) return val;
+  }
+  return null;
+}
+
+function readNum(obj: Record<string, unknown>, ...keys: string[]): number | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim())) {
+      const n = Number(val.trim());
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function readBool(obj: Record<string, unknown>, ...keys: string[]): boolean | null {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'boolean') return val;
+  }
+  return null;
+}
+
+export function normalizeTriggerEvent(
+  eventType: FlowTriggerEvent,
+  rawPayload: Record<string, unknown>,
+): NormalizedTriggerRef {
+  switch (eventType) {
+    case 'crm.deal.won': {
+      const dealId = readUuid(rawPayload, 'dealId', 'deal_id');
+      const partyId = readUuid(rawPayload, 'partyId', 'party_id');
+      return { eventType, recordId: dealId, ids: { dealId, partyId }, scalars: {} };
+    }
+    case 'crm.deal.stage_changed': {
+      const dealId = readUuid(rawPayload, 'dealId', 'deal_id');
+      const partyId = readUuid(rawPayload, 'partyId', 'party_id');
+      const toStageId = readUuid(rawPayload, 'toStageId', 'to_stage_id', 'stageId', 'stage_id');
+      const fromStageId = readUuid(rawPayload, 'fromStageId', 'from_stage_id');
+      const stageKind = readStr(rawPayload, 'stageKind', 'stage_kind');
+      return {
+        eventType,
+        recordId: dealId,
+        ids: { dealId, partyId, stageId: toStageId, toStageId, fromStageId },
+        scalars: { stageKind },
+      };
+    }
+    case 'crm.quote.accepted': {
+      const quoteId = readUuid(rawPayload, 'quoteId', 'quote_id');
+      const dealId = readUuid(rawPayload, 'dealId', 'deal_id');
+      const partyId = readUuid(rawPayload, 'partyId', 'party_id');
+      const salesOrderId = readUuid(rawPayload, 'salesOrderId', 'sales_order_id');
+      return { eventType, recordId: quoteId, ids: { quoteId, dealId, partyId, salesOrderId }, scalars: {} };
+    }
+    case 'crm.booking.scheduled':
+    case 'crm.booking.cancelled': {
+      const bookingId = readUuid(rawPayload, 'bookingId', 'booking_id');
+      const by = readStr(rawPayload, 'by');
+      return { eventType, recordId: bookingId, ids: { bookingId }, scalars: { by } };
+    }
+    case 'crm.deal.stale': {
+      const dealId = readUuid(rawPayload, 'dealId', 'deal_id');
+      const staleDays = readNum(rawPayload, 'staleDays', 'stale_days');
+      return { eventType, recordId: dealId, ids: { dealId }, scalars: { staleDays } };
+    }
+    case 'sign.envelope.completed':
+    case 'sign.envelope.expiring_soon': {
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const sourceId = readUuid(rawPayload, 'sourceId', 'source_id');
+      const sourceKind = readStr(rawPayload, 'sourceKind', 'source_kind');
+      const daysUntilExpiry = readNum(rawPayload, 'daysUntilExpiry', 'days_until_expiry');
+      return {
+        eventType,
+        recordId: envelopeId,
+        ids: { envelopeId, sourceId },
+        scalars: { sourceKind, daysUntilExpiry },
+      };
+    }
+    case 'finance.payment_collection.received': {
+      const eventId = readUuid(rawPayload, 'eventId', 'event_id');
+      const intentId = readUuid(rawPayload, 'intentId', 'intent_id');
+      const proposalId = readUuid(rawPayload, 'proposalId', 'proposal_id');
+      const referenceId = readUuid(rawPayload, 'referenceId', 'reference_id');
+      const provider = readStr(rawPayload, 'provider');
+      const currency = readStr(rawPayload, 'currency');
+      const amount = readStr(rawPayload, 'amount');
+      return {
+        eventType,
+        recordId: eventId ?? intentId,
+        ids: { eventId, intentId, proposalId, referenceId },
+        scalars: { provider, currency, amount },
+      };
+    }
+    case 'finance.voucher.recorded': {
+      const voucherId = readUuid(rawPayload, 'voucherId', 'voucher_id');
+      const journalEntryId = readUuid(rawPayload, 'journalEntryId', 'journal_entry_id');
+      const type = readStr(rawPayload, 'type');
+      return { eventType, recordId: voucherId, ids: { voucherId, journalEntryId }, scalars: { type } };
+    }
+    case 'finance.invoice.overdue': {
+      const invoiceId = readUuid(rawPayload, 'invoiceId', 'invoice_id');
+      const overdueDays = readNum(rawPayload, 'overdueDays', 'overdue_days');
+      return { eventType, recordId: invoiceId, ids: { invoiceId }, scalars: { overdueDays } };
+    }
+    case 'projects.task.created': {
+      const taskId = readUuid(rawPayload, 'taskId', 'task_id');
+      const projectId = readUuid(rawPayload, 'projectId', 'project_id');
+      return { eventType, recordId: taskId, ids: { taskId, projectId }, scalars: {} };
+    }
+    case 'projects.cycle.completed': {
+      const cycleId = readUuid(rawPayload, 'cycleId', 'cycle_id');
+      const projectId = readUuid(rawPayload, 'projectId', 'project_id');
+      return { eventType, recordId: cycleId, ids: { cycleId, projectId }, scalars: {} };
+    }
+    case 'projects.budget.threshold_crossed': {
+      const projectId = readUuid(rawPayload, 'projectId', 'project_id');
+      const costAlertTier = readStr(rawPayload, 'costAlertTier', 'cost_alert_tier');
+      const usedPercent = readNum(rawPayload, 'usedPercent', 'used_percent');
+      return { eventType, recordId: projectId, ids: { projectId }, scalars: { costAlertTier, usedPercent } };
+    }
+    case 'meetings.minutes.published': {
+      const meetingId = readUuid(rawPayload, 'meetingId', 'meeting_id');
+      return { eventType, recordId: meetingId, ids: { meetingId }, scalars: {} };
+    }
+    case 'hr.leave.approved': {
+      const leaveRequestId = readUuid(rawPayload, 'leaveRequestId', 'leave_request_id');
+      const employeeId = readUuid(rawPayload, 'employeeId', 'employee_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const daysCount = readNum(rawPayload, 'daysCount', 'days_count');
+      return {
+        eventType,
+        recordId: leaveRequestId,
+        ids: { leaveRequestId, employeeId, legalEntityId },
+        scalars: { daysCount },
+      };
+    }
+    case 'hr.payslip.published': {
+      const runId = readUuid(rawPayload, 'runId', 'run_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      return { eventType, recordId: runId, ids: { runId, legalEntityId }, scalars: {} };
+    }
+    case 'kernel.conversation.inbound_recorded': {
+      const conversationId = readUuid(rawPayload, 'conversationId', 'conversation_id');
+      const messageId = readUuid(rawPayload, 'messageId', 'message_id');
+      const partyId = readUuid(rawPayload, 'partyId', 'party_id');
+      const provider = readStr(rawPayload, 'provider');
+      const kind = readStr(rawPayload, 'kind');
+      const isAutoReply = readBool(rawPayload, 'isAutoReply', 'is_auto_reply');
+      const fromBot = readBool(rawPayload, 'fromBot', 'from_bot');
+      return {
+        eventType,
+        recordId: conversationId,
+        ids: { conversationId, messageId, partyId },
+        scalars: { provider, kind, isAutoReply, fromBot },
+      };
+    }
+    case 'social.variant.outperforming': {
+      const variantId = readUuid(rawPayload, 'variantId', 'variant_id');
+      const postId = readUuid(rawPayload, 'postId', 'post_id');
+      const connectionId = readUuid(rawPayload, 'connectionId', 'connection_id');
+      const ratio = readNum(rawPayload, 'ratio', 'reach_ratio');
+      return { eventType, recordId: variantId, ids: { variantId, postId, connectionId }, scalars: { ratio } };
+    }
+    case 'schedule.cron': {
+      const weekday = readNum(rawPayload, 'weekday');
+      const dayOfMonth = readNum(rawPayload, 'dayOfMonth', 'day_of_month');
+      const hour = readNum(rawPayload, 'hour');
+      return { eventType, recordId: null, ids: {}, scalars: { weekday, dayOfMonth, hour } };
+    }
+  }
+}

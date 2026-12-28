@@ -1,0 +1,953 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Hardened IMAP (IMAPS 993) and SMTP (SMTPS 465 / STARTTLS 587) connector for Ludy Mail (#13414, ADR-0071).
+//
+// Security invariants:
+// - Every TCP/TLS connection goes strictly through @ludy/kernel-runtime `guardedTlsConnect`:
+//   DNS-pinned public IP check across all resolver answers, TLS 1.2+, rejectUnauthorized: true, SNI servername,
+//   and ports restricted to {993, 465, 587} (cleartext IMAP 143 and unencrypted SMTP 25 are refused).
+// - All protocol inputs (usernames, addresses, folder names) reject CR/LF/NUL control characters.
+// - Every socket read enforces a single bounded deadline and line-buffer byte cap.
+import type tls from 'node:tls';
+import { DomainError, EgressError, guardedTlsConnect, type GuardedTlsOptions } from '@ludy/kernel-runtime';
+import type {
+  WebmailFlagUpdate,
+  WebmailFolderKind,
+  WebmailFolderSummary,
+  WebmailFolderSyncState,
+  WebmailImapSmtpConfig,
+  WebmailImapSmtpSecret,
+  WebmailRawSendInput,
+  WebmailRawSendResult,
+  WebmailSentLookupResult,
+  WebmailSyncedRawMessage,
+} from './webmail-types.ts';
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const MAX_LINE_BYTES = 65_536;
+const MAX_LITERAL_BYTES = 25 * 1024 * 1024;
+const MAX_LIST_FOLDERS = 200;
+// 4,000 max-width 32-bit UIDs (10 digits + space) fit in ~44 KiB, well under MAX_LINE_BYTES (65,536).
+// Cap sequential windowed searches at 16 round-trips (64,000 UIDs) to stay well within DEFAULT_TIMEOUT_MS;
+// larger folders (up to MAX_SEARCH_UIDS) use a single streaming `UID SEARCH ALL` parsed by readSearchTagged.
+const UID_SEARCH_CHUNK_SIZE = 4_000;
+const MAX_WINDOWED_SEARCH_CHUNKS = 16;
+const MAX_SEARCH_UIDS = 512_000;
+const MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024;
+
+export type GuardedTlsConnectFn = typeof guardedTlsConnect;
+
+export interface ImapSmtpConnectorOptions {
+  timeoutMs?: number;
+  connectFn?: GuardedTlsConnectFn;
+  // Tests only: forwarded to guardedTlsConnect (e.g. test resolver, anyPort, test CA).
+  tlsTestOverrides?: Pick<GuardedTlsOptions, 'resolve' | 'allowed' | 'anyPort' | 'tlsOptions'>;
+}
+
+const SMTP_LOCAL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+const SMTP_DOMAIN_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
+function assertNoControlChars(value: string, label: string): void {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      throw new DomainError('MAILBOX_PROTOCOL_INVALID', 400, `${label} contains forbidden control characters`);
+    }
+  }
+}
+
+function assertSmtpEnvelopeAddress(value: string, label: string): string {
+  assertNoControlChars(value, label);
+  const trimmed = value.trim();
+  if (
+    trimmed.length < 3 ||
+    trimmed.length > 254 ||
+    trimmed !== value ||
+    /[<>\s]/.test(trimmed)
+  ) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  const at = trimmed.indexOf('@');
+  if (at <= 0 || at !== trimmed.lastIndexOf('@') || at >= trimmed.length - 1) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  if (!SMTP_LOCAL_RE.test(local) || !SMTP_DOMAIN_RE.test(domain)) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, `${label} must be a valid bare email address`);
+  }
+  return trimmed;
+}
+
+function escapeImapQuoted(value: string): string {
+  assertNoControlChars(value, 'IMAP argument');
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+class LineSocketReader {
+  private readonly socket: tls.TLSSocket;
+  private readonly deadline: number;
+  private buffer: Buffer = Buffer.alloc(0);
+  private closed = false;
+  private error: Error | null = null;
+  private waiter: (() => void) | null = null;
+
+  constructor(socket: tls.TLSSocket, deadline: number) {
+    this.socket = socket;
+    this.deadline = deadline;
+    this.socket.on('data', this.onData);
+    this.socket.on('error', this.onError);
+    this.socket.on('close', this.onClose);
+  }
+
+  private wake() {
+    const fn = this.waiter;
+    this.waiter = null;
+    fn?.();
+  }
+
+  private readonly onData = (chunk: Buffer) => {
+    this.buffer = this.buffer.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.buffer, chunk]);
+    if (this.buffer.length > MAX_LITERAL_BYTES + MAX_LINE_BYTES) {
+      this.error = new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server response exceeded buffer limit');
+      this.socket.destroy();
+    }
+    this.wake();
+  };
+
+  private readonly onError = (err: Error) => {
+    this.error = err;
+    this.wake();
+  };
+
+  private readonly onClose = () => {
+    this.closed = true;
+    this.wake();
+  };
+
+  dispose(): void {
+    this.socket.removeListener('data', this.onData);
+    this.socket.removeListener('error', this.onError);
+    this.socket.removeListener('close', this.onClose);
+  }
+
+  private async waitMore(): Promise<void> {
+    if (this.error) throw this.error;
+    if (this.closed) throw new DomainError('MAILBOX_CONNECTION_CLOSED', 503, 'Mail server closed connection unexpectedly');
+    const left = this.deadline - Date.now();
+    if (left <= 0) {
+      this.socket.destroy();
+      throw new EgressError('timeout', 'mail server timed out');
+    }
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiter = null;
+        this.socket.destroy();
+        reject(new EgressError('timeout', 'mail server timed out'));
+      }, left);
+      this.waiter = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+
+  async nextLine(): Promise<string> {
+    for (;;) {
+      const nl = this.buffer.indexOf(0x0a);
+      if (nl !== -1) {
+        if (nl > MAX_LINE_BYTES) {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server line exceeded size limit');
+        }
+        const end = nl > 0 && this.buffer[nl - 1] === 0x0d ? nl - 1 : nl;
+        const line = this.buffer.subarray(0, end).toString('utf8');
+        this.buffer = this.buffer.subarray(nl + 1);
+        return line;
+      }
+      if (this.buffer.length > MAX_LINE_BYTES) {
+        throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server line exceeded size limit');
+      }
+      await this.waitMore();
+    }
+  }
+
+  async readBytes(byteCount: number): Promise<Uint8Array> {
+    if (!Number.isInteger(byteCount) || byteCount < 0 || byteCount > MAX_LITERAL_BYTES) {
+      throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP literal size exceeded limit');
+    }
+    while (this.buffer.length < byteCount) {
+      await this.waitMore();
+    }
+    const out = Buffer.from(this.buffer.subarray(0, byteCount));
+    this.buffer = this.buffer.subarray(byteCount);
+    return out;
+  }
+
+  /**
+   * Reads a tagged IMAP UID SEARCH response, streaming oversized `* SEARCH ...` lines
+   * incrementally so folders whose servers ignore range bounds still parse safely without
+   * overflowing the 65,536-byte line buffer. Non-SEARCH lines keep the strict MAX_LINE_BYTES cap.
+   */
+  async readSearchTagged(tag: string, targetUids: Set<number>): Promise<{ status: string; sawExpunge: boolean }> {
+    const tagPrefix = `${tag} `;
+    let sawExpunge = false;
+    for (let i = 0; i < 1000; i += 1) {
+      for (;;) {
+        const nl = this.buffer.indexOf(0x0a);
+        if (nl !== -1 && nl <= MAX_LINE_BYTES) {
+          const end = nl > 0 && this.buffer[nl - 1] === 0x0d ? nl - 1 : nl;
+          const line = this.buffer.subarray(0, end).toString('utf8');
+          this.buffer = this.buffer.subarray(nl + 1);
+          if (line.startsWith(tagPrefix)) {
+            const rest = line.slice(tagPrefix.length);
+            const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
+            return { status, sawExpunge };
+          }
+          if (/^\*\s+\d+\s+EXPUNGE\b/i.test(line)) {
+            sawExpunge = true;
+            break;
+          }
+          const match = /^\* SEARCH(?:\s+(.*))?$/i.exec(line);
+          if (match?.[1]) {
+            for (const token of match[1].trim().split(/\s+/)) {
+              if (/^\d+$/.test(token)) {
+                const uid = Number(token);
+                if (uid > 0) {
+                  if (targetUids.size >= MAX_SEARCH_UIDS && !targetUids.has(uid)) {
+                    throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP UID SEARCH exceeded message limit');
+                  }
+                  targetUids.add(uid);
+                }
+              }
+            }
+          }
+          break;
+        }
+        if (nl > MAX_LINE_BYTES || this.buffer.length > MAX_LINE_BYTES) {
+          const prefix = this.buffer.subarray(0, 9).toString('ascii').toUpperCase();
+          if (prefix !== '* SEARCH ') {
+            throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'Mail server line exceeded size limit');
+          }
+          this.buffer = this.buffer.subarray(9);
+          let bytesConsumed = 9;
+          let token = '';
+          const flushToken = () => {
+            if (!token) return;
+            const uid = Number(token);
+            token = '';
+            if (uid > 0) {
+              if (targetUids.size >= MAX_SEARCH_UIDS && !targetUids.has(uid)) {
+                this.socket.destroy();
+                throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP UID SEARCH exceeded message limit');
+              }
+              targetUids.add(uid);
+            }
+          };
+          for (;;) {
+            const lineEnd = this.buffer.indexOf(0x0a);
+            const chunk = lineEnd !== -1 ? this.buffer.subarray(0, lineEnd) : this.buffer;
+            bytesConsumed += chunk.length;
+            if (bytesConsumed > MAX_SEARCH_LINE_BYTES) {
+              this.socket.destroy();
+              throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH response exceeded byte limit');
+            }
+            for (let b = 0; b < chunk.length; b += 1) {
+              const code = chunk[b]!;
+              if (code >= 0x30 && code <= 0x39) {
+                token += String.fromCharCode(code);
+                if (token.length > 10) {
+                  this.socket.destroy();
+                  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH UID token exceeded limit');
+                }
+              } else if (code === 0x20 || code === 0x09 || code === 0x0d) {
+                flushToken();
+              } else {
+                this.socket.destroy();
+                throw new DomainError('MAILBOX_PROTOCOL_INVALID', 503, 'Malformed IMAP SEARCH response');
+              }
+            }
+            if (lineEnd !== -1) {
+              flushToken();
+              this.buffer = this.buffer.subarray(lineEnd + 1);
+              break;
+            }
+            this.buffer = Buffer.alloc(0);
+            await this.waitMore();
+          }
+          break;
+        }
+        await this.waitMore();
+      }
+    }
+    throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
+  }
+}
+
+async function readImapTagged(reader: LineSocketReader, tag: string): Promise<{ status: string; untagged: string[] }> {
+  const untagged: string[] = [];
+  for (let i = 0; i < 1000; i += 1) {
+    const line = await reader.nextLine();
+    if (line.startsWith(`${tag} `)) {
+      const rest = line.slice(tag.length + 1);
+      const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
+      return { status, untagged };
+    }
+    untagged.push(line);
+  }
+  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
+}
+
+async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: number; lines: string[] }> {
+  const lines: string[] = [];
+  for (let i = 0; i < 100; i += 1) {
+    const line = await reader.nextLine();
+    const match = /^(\d{3})([ -])(.*)$/.exec(line);
+    if (!match) {
+      throw new DomainError('MAILBOX_PROTOCOL_INVALID', 503, 'Malformed SMTP server response');
+    }
+    lines.push(line);
+    if (match[2] === ' ') {
+      return { code: Number(match[1]), lines };
+    }
+  }
+  throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'SMTP response exceeded max line count');
+}
+
+function classifyImapFolder(flags: string, name: string): { kind: WebmailFolderKind; sortOrder: number } {
+  const lowerFlags = flags.toLowerCase();
+  const lowerName = name.trim().toLowerCase();
+  if (lowerName === 'inbox') return { kind: 'inbox', sortOrder: 10 };
+  if (lowerFlags.includes('\\sent') || lowerName === 'sent' || lowerName === 'sent items') return { kind: 'sent', sortOrder: 20 };
+  if (lowerFlags.includes('\\drafts') || lowerName === 'drafts') return { kind: 'drafts', sortOrder: 30 };
+  if (lowerFlags.includes('\\archive') || lowerName === 'archive') return { kind: 'archive', sortOrder: 40 };
+  if (lowerFlags.includes('\\junk') || lowerName === 'spam' || lowerName === 'junk') return { kind: 'spam', sortOrder: 50 };
+  if (lowerFlags.includes('\\trash') || lowerName === 'trash' || lowerName === 'deleted items') return { kind: 'trash', sortOrder: 60 };
+  return { kind: 'custom', sortOrder: 100 };
+}
+
+function parseImapListLine(line: string): { flags: string; name: string } | null {
+  const match = /^\* LIST \(([^)]*)\) (?:"(?:\\.|[^"])*"|NIL) (?:"((?:\\.|[^"])*)"|(\S+))$/i.exec(line);
+  if (!match) return null;
+  const flags = match[1] ?? '';
+  const rawName = match[2] !== undefined ? match[2].replace(/\\(["\\])/g, '$1') : (match[3] ?? '');
+  if (!rawName) return null;
+  return { flags, name: rawName };
+}
+
+function dotStuffSmtpBody(rawRfc822: string): string {
+  if (rawRfc822.includes('\0')) {
+    throw new DomainError('MAILBOX_SEND_INVALID', 400, 'SMTP message body contains NUL byte');
+  }
+  // Normalize all CR, LF, and CRLF sequences to canonical CRLF before dot-stuffing to prevent SMTP smuggling.
+  const normalized = rawRfc822.replace(/\r\n|\r|\n/g, '\r\n');
+  return normalized
+    .split('\r\n')
+    .map((line) => (line.startsWith('.') ? `.${line}` : line))
+    .join('\r\n');
+}
+
+function extractHeaderMessageId(rawRfc822: string): string | null {
+  const normalized = rawRfc822.replace(/\r\n|\r|\n/g, '\r\n');
+  const splitIdx = normalized.indexOf('\r\n\r\n');
+  const headerBlock = splitIdx === -1 ? normalized : normalized.slice(0, splitIdx);
+  const match = /(?:^|\r\n)Message-ID:\s*<([^>\r\n]+)>/i.exec(headerBlock);
+  return match?.[1] ?? null;
+}
+
+function buildOversizedMessageStub(headerBytes: Uint8Array | null, reportedSize: number | null): Uint8Array {
+  const safeHeaders: string[] = [];
+  if (headerBytes && headerBytes.byteLength > 0) {
+    const rawHeaderText = Buffer.from(headerBytes.subarray(0, 65_536))
+      .toString('utf8')
+      .replace(/\r\n|\r|\n/g, '\r\n');
+    const lines = rawHeaderText.split('\r\n');
+    const unfolded: string[] = [];
+    for (const line of lines) {
+      if (line === '') break;
+      if ((line.startsWith(' ') || line.startsWith('\t')) && unfolded.length > 0) {
+        unfolded[unfolded.length - 1] = `${unfolded[unfolded.length - 1]} ${line.trim()}`;
+      } else {
+        unfolded.push(line);
+      }
+    }
+    const ALLOWED_HEADERS = /^(from|to|cc|subject|date|message-id|in-reply-to|references):/i;
+    for (const h of unfolded) {
+      if (ALLOWED_HEADERS.test(h) && !h.includes('\0')) {
+        safeHeaders.push(h.slice(0, 2000));
+      }
+    }
+  }
+  if (!safeHeaders.some((h) => /^subject:/i.test(h))) {
+    safeHeaders.push('Subject: [Oversized message]');
+  }
+  safeHeaders.push('MIME-Version: 1.0');
+  safeHeaders.push('Content-Type: text/plain; charset="utf-8"');
+  const sizeLabel = reportedSize !== null ? ` (${reportedSize} bytes)` : '';
+  const body = `[Message body omitted: exceeded 25 MiB IMAP sync size limit${sizeLabel}]`;
+  return Buffer.from(`${safeHeaders.join('\r\n')}\r\n\r\n${body}`, 'utf8');
+}
+
+export class LudyMailImapSmtpConnector {
+  readonly provider = 'imap_smtp' as const;
+  private readonly timeoutMs: number;
+  private readonly connectFn: GuardedTlsConnectFn;
+  private readonly tlsTestOverrides: ImapSmtpConnectorOptions['tlsTestOverrides'];
+
+  constructor(options: ImapSmtpConnectorOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.connectFn = options.connectFn ?? guardedTlsConnect;
+    this.tlsTestOverrides = options.tlsTestOverrides;
+  }
+
+  private assertConfig(config: WebmailImapSmtpConfig): void {
+    assertNoControlChars(config.imapHost, 'imapHost');
+    assertNoControlChars(config.smtpHost, 'smtpHost');
+    if (!this.tlsTestOverrides?.anyPort) {
+      if (config.imapPort !== 993) {
+        throw new DomainError('MAILBOX_PORT_BLOCKED', 400, 'IMAP requires implicit TLS on port 993');
+      }
+      if (config.smtpPort !== 465 && config.smtpPort !== 587) {
+        throw new DomainError('MAILBOX_PORT_BLOCKED', 400, 'SMTP requires port 465 (SMTPS) or 587 (STARTTLS)');
+      }
+    }
+  }
+
+  /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders. */
+  async verifyAndListFolders(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+  ): Promise<WebmailFolderSummary[]> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+
+    const deadline = Date.now() + this.timeoutMs;
+    const socket = await this.connectFn({
+      host: config.imapHost,
+      port: config.imapPort,
+      mode: 'implicit',
+      timeoutMs: this.timeoutMs,
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, deadline);
+    try {
+      const greeting = await reader.nextLine();
+      if (!greeting.toUpperCase().startsWith('* OK')) {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
+      }
+      socket.write(`A001 LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
+      const login = await readImapTagged(reader, 'A001');
+      if (login.status !== 'OK') {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+      }
+      socket.write('A002 LIST "" "*"\r\n');
+      const list = await readImapTagged(reader, 'A002');
+      if (list.status !== 'OK') {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
+      }
+      socket.write('A003 LOGOUT\r\n');
+
+      const folders: WebmailFolderSummary[] = [];
+      let customSort = 100;
+      for (const line of list.untagged) {
+        if (folders.length >= MAX_LIST_FOLDERS) break;
+        const parsed = parseImapListLine(line);
+        if (!parsed || parsed.flags.toLowerCase().includes('\\noselect')) continue;
+        const cls = classifyImapFolder(parsed.flags, parsed.name);
+        folders.push({
+          providerFolderId: parsed.name.slice(0, 256),
+          name: parsed.name.slice(0, 200),
+          kind: cls.kind,
+          sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
+        });
+      }
+      return folders.sort((a, b) => a.sortOrder - b.sortOrder);
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  /** Verifies SMTP credentials over DNS-pinned SMTPS 465 or STARTTLS 587. */
+  async verifySmtp(config: WebmailImapSmtpConfig, secret: WebmailImapSmtpSecret): Promise<void> {
+    this.assertConfig(config);
+    const user = secret.smtpUsername ?? secret.username;
+    const pass = secret.smtpPassword ?? secret.password;
+    assertNoControlChars(user, 'SMTP username');
+    assertNoControlChars(pass, 'SMTP password');
+
+    const deadline = Date.now() + this.timeoutMs;
+    const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
+    const socket = await this.connectFn({
+      host: config.smtpHost,
+      port: config.smtpPort,
+      mode,
+      timeoutMs: this.timeoutMs,
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, deadline);
+    try {
+      if (mode === 'implicit') {
+        const greet = await readSmtpResponse(reader);
+        if (greet.code !== 220) {
+          throw new DomainError('MAILBOX_AUTH_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`);
+        }
+      }
+      socket.write('EHLO ludy.local\r\n');
+      const ehlo = await readSmtpResponse(reader);
+      if (ehlo.code !== 250) {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`);
+      }
+      const authPlain = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
+      socket.write(`AUTH PLAIN ${authPlain}\r\n`);
+      const authRes = await readSmtpResponse(reader);
+      if (authRes.code !== 235) {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'SMTP authentication rejected by server');
+      }
+      socket.write('QUIT\r\n');
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  /** Sends a raw RFC 822 message over DNS-pinned SMTPS 465 or STARTTLS 587. */
+  async sendRaw(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    input: WebmailRawSendInput,
+  ): Promise<WebmailRawSendResult> {
+    this.assertConfig(config);
+    const user = secret.smtpUsername ?? secret.username;
+    const pass = secret.smtpPassword ?? secret.password;
+    assertNoControlChars(user, 'SMTP username');
+    assertNoControlChars(pass, 'SMTP password');
+    const fromAddress = assertSmtpEnvelopeAddress(input.fromAddress, 'fromAddress');
+    if (input.recipients.length === 0) {
+      throw new DomainError('MAILBOX_SEND_INVALID', 400, 'At least one recipient is required');
+    }
+    const recipients = input.recipients.map((rcpt) => assertSmtpEnvelopeAddress(rcpt, 'recipient'));
+    const stuffed = dotStuffSmtpBody(input.rawRfc822);
+
+    const deadline = Date.now() + this.timeoutMs;
+    const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
+    const socket = await this.connectFn({
+      host: config.smtpHost,
+      port: config.smtpPort,
+      mode,
+      timeoutMs: this.timeoutMs,
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, deadline);
+    try {
+      if (mode === 'implicit') {
+        const greet = await readSmtpResponse(reader);
+        if (greet.code !== 220) {
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`, {
+            definite: true,
+            phase: 'pre_data',
+            smtpCode: greet.code,
+          });
+        }
+      }
+      socket.write('EHLO ludy.local\r\n');
+      const ehlo = await readSmtpResponse(reader);
+      if (ehlo.code !== 250) {
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: ehlo.code,
+        });
+      }
+      const authPlain = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
+      socket.write(`AUTH PLAIN ${authPlain}\r\n`);
+      const authRes = await readSmtpResponse(reader);
+      if (authRes.code !== 235) {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'SMTP authentication rejected by server');
+      }
+      socket.write(`MAIL FROM:<${fromAddress}>\r\n`);
+      const mailFrom = await readSmtpResponse(reader);
+      if (mailFrom.code !== 250) {
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP MAIL FROM rejected (${mailFrom.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: mailFrom.code,
+        });
+      }
+      for (const rcpt of recipients) {
+        socket.write(`RCPT TO:<${rcpt}>\r\n`);
+        const rcptRes = await readSmtpResponse(reader);
+        if (rcptRes.code !== 250 && rcptRes.code !== 251) {
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP RCPT TO rejected (${rcptRes.code})`, {
+            definite: true,
+            phase: 'pre_data',
+            smtpCode: rcptRes.code,
+          });
+        }
+      }
+      socket.write('DATA\r\n');
+      const dataStart = await readSmtpResponse(reader);
+      if (dataStart.code !== 354) {
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP DATA rejected (${dataStart.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: dataStart.code,
+        });
+      }
+      socket.write(`${stuffed}\r\n.\r\n`);
+      const dataDone = await readSmtpResponse(reader);
+      if (dataDone.code !== 250) {
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP message delivery failed (${dataDone.code})`, {
+          definite: false,
+          phase: 'post_data',
+          smtpCode: dataDone.code,
+        });
+      }
+      socket.write('QUIT\r\n');
+      return {
+        providerMessageId: extractHeaderMessageId(input.rawRfc822) ?? `smtp-${Date.now()}`,
+        providerThreadId: input.providerThreadId ?? null,
+      };
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  /**
+   * Incremental IMAP folder sync over DNS-pinned IMAPS 993.
+   * Supports CONDSTORE (CHANGEDSINCE) when advertised and falls back to full UID/FLAGS
+   * reconciliation on non-CONDSTORE servers; resets folder cursor automatically on UIDVALIDITY change.
+   */
+  async syncFolder(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    folderName: string,
+    priorState: {
+      uidvalidity: number | null;
+      uidnext: number | null;
+      highestmodseq: string | null;
+      knownUids: readonly number[];
+      flagSweepOffset?: number;
+    },
+    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean },
+  ): Promise<{
+    state: WebmailFolderSyncState;
+    upserts: WebmailSyncedRawMessage[];
+    deletedUids: number[];
+    flagUpdates: WebmailFlagUpdate[];
+    nextFlagSweepOffset: number;
+    hasMore: boolean;
+  }> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+    assertNoControlChars(folderName, 'IMAP folder');
+
+    const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    const deadline = Date.now() + this.timeoutMs;
+    const socket = await this.connectFn({
+      host: config.imapHost,
+      port: config.imapPort,
+      mode: 'implicit',
+      timeoutMs: this.timeoutMs,
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, deadline);
+    let tagSeq = 1;
+    const nextTag = () => `S${String(tagSeq++).padStart(3, '0')}`;
+
+    try {
+      const greeting = await reader.nextLine();
+      if (!greeting.toUpperCase().startsWith('* OK')) {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
+      }
+
+      const capTag = nextTag();
+      socket.write(`${capTag} CAPABILITY\r\n`);
+      const capRes = await readImapTagged(reader, capTag);
+      const supportsCondstore = capRes.untagged.some((line) => /\bCONDSTORE\b/i.test(line));
+
+      const loginTag = nextTag();
+      socket.write(`${loginTag} LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
+      const loginRes = await readImapTagged(reader, loginTag);
+      if (loginRes.status !== 'OK') {
+        throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+      }
+
+      const examineTag = nextTag();
+      const examineSuffix = supportsCondstore ? ' (CONDSTORE)' : '';
+      socket.write(`${examineTag} EXAMINE ${escapeImapQuoted(folderName)}${examineSuffix}\r\n`);
+      const examineRes = await readImapTagged(reader, examineTag);
+      if (examineRes.status !== 'OK') {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`);
+      }
+
+      let existsCount: number | null = null;
+      let uidvalidity: number | null = null;
+      let uidnext: number | null = null;
+      let highestmodseq: string | null = null;
+      for (const line of examineRes.untagged) {
+        const ex = /^\*\s+(\d+)\s+EXISTS\b/i.exec(line);
+        if (ex?.[1]) {
+          const parsed = Number(ex[1]);
+          if (Number.isSafeInteger(parsed) && parsed >= 0) existsCount = parsed;
+        }
+        const uv = /\[UIDVALIDITY\s+(\d+)\]/i.exec(line);
+        if (uv?.[1]) uidvalidity = Number(uv[1]);
+        const un = /\[UIDNEXT\s+(\d+)\]/i.exec(line);
+        if (un?.[1]) uidnext = Number(un[1]);
+        const hm = /\[HIGHESTMODSEQ\s+(\d+)\]/i.exec(line);
+        if (hm?.[1]) highestmodseq = hm[1];
+      }
+
+      const uidvalidityReset =
+        priorState.uidvalidity !== null && uidvalidity !== null && priorState.uidvalidity !== uidvalidity;
+      const knownUidSet = new Set<number>(uidvalidityReset ? [] : priorState.knownUids);
+
+      // Query UIDs in bounded windows so no single `* SEARCH ...` response line exceeds MAX_LINE_BYTES (65,536).
+      // Prefer immutable UID-range chunks (`UID 1:4000`, `UID 4001:8000`, ...) whenever UIDNEXT is bounded and
+      // reasonably dense (immune to concurrent EXPUNGE sequence shifts). For sparse UID spaces, use sequence-number
+      // windows and fall back to a single streaming `UID SEARCH ALL` if any EXPUNGE shifts sequence numbers mid-scan.
+      const serverUidSet = new Set<number>();
+      const runUidSearch = async (criteria: string): Promise<{ sawExpunge: boolean }> => {
+        const searchTag = nextTag();
+        socket.write(`${searchTag} UID SEARCH ${criteria}\r\n`);
+        const searchRes = await reader.readSearchTagged(searchTag, serverUidSet);
+        if (searchRes.status !== 'OK') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
+        }
+        return { sawExpunge: searchRes.sawExpunge };
+      };
+
+      const canUseUidWindows =
+        uidnext !== null &&
+        uidnext > 1 &&
+        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_WINDOWED_SEARCH_CHUNKS &&
+        (existsCount === null || uidnext - 1 <= Math.max(existsCount * 4, UID_SEARCH_CHUNK_SIZE * 4));
+
+      if (existsCount === 0) {
+        // Empty folder: no UID SEARCH needed.
+      } else if (canUseUidWindows && uidnext !== null) {
+        for (let start = 1; start < uidnext; start += UID_SEARCH_CHUNK_SIZE) {
+          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, uidnext - 1);
+          await runUidSearch(`UID ${start}:${end}`);
+        }
+      } else if (existsCount !== null) {
+        if (existsCount > MAX_SEARCH_UIDS) {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP folder message count exceeded sync limit');
+        }
+        if (Math.ceil(existsCount / UID_SEARCH_CHUNK_SIZE) <= MAX_WINDOWED_SEARCH_CHUNKS) {
+          let shifted = false;
+          for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
+            const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
+            const { sawExpunge } = await runUidSearch(`${start}:${end}`);
+            if (sawExpunge) {
+              shifted = true;
+              break;
+            }
+          }
+          if (shifted) {
+            // Concurrent EXPUNGE shifted sequence numbers between pages: re-scan atomically with streaming SEARCH ALL
+            // so no shifted surviving UID is ever misclassified as deleted.
+            serverUidSet.clear();
+            await runUidSearch('ALL');
+          }
+        } else {
+          // Above MAX_WINDOWED_SEARCH_CHUNKS, a single streaming `UID SEARCH ALL` avoids >16 sequential RTTs
+          // under DEFAULT_TIMEOUT_MS while readSearchTagged bounds line memory and total UIDs.
+          await runUidSearch('ALL');
+        }
+      } else {
+        await runUidSearch('ALL');
+      }
+
+      const serverUids = [...serverUidSet].sort((a, b) => a - b);
+
+      const deletedUids: number[] = [];
+      for (const knownUid of knownUidSet) {
+        if (!serverUidSet.has(knownUid)) deletedUids.push(knownUid);
+      }
+
+      const flagUpdates: WebmailFlagUpdate[] = [];
+      const presentKnownUids = serverUids.filter((u) => knownUidSet.has(u));
+      let nextFlagSweepOffset = 0;
+      if (!uidvalidityReset && presentKnownUids.length > 0) {
+        const flagTag = nextTag();
+        if (supportsCondstore && priorState.highestmodseq && /^\d+$/.test(priorState.highestmodseq)) {
+          socket.write(`${flagTag} UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE ${priorState.highestmodseq})\r\n`);
+        } else {
+          // Rotate across all known UIDs in batches of 200 so non-CONDSTORE servers reconcile flags for older messages too.
+          const FLAG_SWEEP_BATCH = 200;
+          const total = presentKnownUids.length;
+          const rawStart = priorState.flagSweepOffset ?? 0;
+          const start = Number.isInteger(rawStart) && rawStart >= 0 && rawStart < total ? rawStart : 0;
+          const slice = presentKnownUids.slice(start, start + FLAG_SWEEP_BATCH);
+          nextFlagSweepOffset = start + FLAG_SWEEP_BATCH < total ? start + FLAG_SWEEP_BATCH : 0;
+          socket.write(`${flagTag} UID FETCH ${slice.join(',')} (UID FLAGS)\r\n`);
+        }
+        const flagRes = await readImapTagged(reader, flagTag);
+        if (flagRes.status === 'OK') {
+          for (const line of flagRes.untagged) {
+            const uidMatch = /\bUID\s+(\d+)\b/i.exec(line);
+            const flagsMatch = /\bFLAGS\s+\(([^)]*)\)/i.exec(line);
+            if (!uidMatch?.[1] || !flagsMatch) continue;
+            const flagsText = flagsMatch[1]!.toLowerCase();
+            flagUpdates.push({
+              providerUid: Number(uidMatch[1]),
+              providerFolderId: folderName,
+              isRead: flagsText.includes('\\seen'),
+              isFlagged: flagsText.includes('\\flagged'),
+            });
+          }
+        }
+      }
+
+      // Fetch missing UIDs in deterministic ascending order so backfills > maxMessages drain completely without starvation.
+      const missingUids = serverUids.filter((u) => !knownUidSet.has(u));
+      const newUids = missingUids.slice(0, maxMessages);
+      const hasMore = missingUids.length > newUids.length;
+
+      // Pre-check RFC822.SIZE so an oversized message (> 25 MiB) never aborts the entire folder sync.
+      const sizeByUid = new Map<number, number>();
+      if (newUids.length > 0) {
+        const sizeTag = nextTag();
+        socket.write(`${sizeTag} UID FETCH ${newUids.join(',')} (UID RFC822.SIZE)\r\n`);
+        const sizeRes = await readImapTagged(reader, sizeTag);
+        if (sizeRes.status === 'OK') {
+          for (const line of sizeRes.untagged) {
+            const uMatch = /\bUID\s+(\d+)\b/i.exec(line);
+            const sMatch = /\bRFC822\.SIZE\s+(\d+)\b/i.exec(line);
+            if (uMatch?.[1] && sMatch?.[1]) {
+              sizeByUid.set(Number(uMatch[1]), Number(sMatch[1]));
+            }
+          }
+        }
+      }
+
+      const maxRawBytes =
+        opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
+          ? Math.floor(opts.maxRawBytes)
+          : null;
+      const upserts: WebmailSyncedRawMessage[] = [];
+      let accumulatedRawBytes = 0;
+      let abortedEarly = false;
+      let stoppedForByteBudget = false;
+      for (const uid of newUids) {
+        const reportedSize = sizeByUid.get(uid) ?? null;
+        const isOversized = reportedSize !== null && reportedSize > MAX_LITERAL_BYTES;
+        if (
+          maxRawBytes !== null &&
+          upserts.length > 0 &&
+          (accumulatedRawBytes >= maxRawBytes ||
+            (!isOversized && reportedSize !== null && accumulatedRawBytes + reportedSize > maxRawBytes))
+        ) {
+          stoppedForByteBudget = true;
+          break;
+        }
+        const fetchTag = nextTag();
+        const fetchItem = isOversized ? 'BODY.PEEK[HEADER]' : 'BODY.PEEK[]';
+        socket.write(`${fetchTag} UID FETCH ${uid} (UID FLAGS INTERNALDATE ${fetchItem})\r\n`);
+        let rawBytes: Uint8Array | null = null;
+        let isRead = false;
+        let isFlagged = false;
+        let internalDate: string | null = null;
+        let overflowedOnWire = false;
+
+        for (let guard = 0; guard < 200; guard += 1) {
+          const line = await reader.nextLine();
+          if (line.startsWith(`${fetchTag} `)) {
+            break;
+          }
+          const flagsMatch = /\bFLAGS\s+\(([^)]*)\)/i.exec(line);
+          if (flagsMatch?.[1] !== undefined) {
+            const flagsText = flagsMatch[1].toLowerCase();
+            isRead = flagsText.includes('\\seen');
+            isFlagged = flagsText.includes('\\flagged');
+          }
+          const dateMatch = /\bINTERNALDATE\s+"([^"]+)"/i.exec(line);
+          if (dateMatch?.[1]) {
+            const parsedDate = Date.parse(dateMatch[1]);
+            if (!Number.isNaN(parsedDate)) internalDate = new Date(parsedDate).toISOString();
+          }
+          const litMatch = /\{(\d+)\}$/.exec(line);
+          if (litMatch?.[1]) {
+            const litSize = Number(litMatch[1]);
+            if (litSize > MAX_LITERAL_BYTES) {
+              // Server sent an unannounced oversized literal: persist stub for this UID and stop reading this socket
+              // so earlier fetched messages and this stub are committed cleanly without looping.
+              overflowedOnWire = true;
+              rawBytes = buildOversizedMessageStub(null, litSize);
+              break;
+            }
+            rawBytes = await reader.readBytes(litSize);
+            // Consume trailing closing parenthesis line of FETCH response.
+            await reader.nextLine();
+          }
+        }
+
+        const providerMessageId = `imap:${folderName}:${uidvalidity ?? 0}:${uid}`;
+        if (isOversized) {
+          const stubBytes = buildOversizedMessageStub(rawBytes, reportedSize);
+          accumulatedRawBytes += stubBytes.byteLength;
+          upserts.push({
+            providerMessageId,
+            providerThreadId: providerMessageId,
+            providerFolderIds: [folderName],
+            providerUid: uid,
+            rawRfc822: stubBytes,
+            isRead,
+            isFlagged,
+            internalDate,
+            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+          });
+        } else if (rawBytes) {
+          accumulatedRawBytes += rawBytes.byteLength;
+          upserts.push({
+            providerMessageId,
+            providerThreadId: providerMessageId,
+            providerFolderIds: [folderName],
+            providerUid: uid,
+            rawRfc822: rawBytes,
+            isRead,
+            isFlagged,
+            internalDate,
+            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+          });
+        }
+
+        if (overflowedOnWire) {
+          abortedEarly = true;
+          break;
+        }
+      }
+
+      if (!abortedEarly) {
+        const logoutTag = nextTag();
+        socket.write(`${logoutTag} LOGOUT\r\n`);
+      }
+
+      return {
+        state: {
+          providerFolderId: folderName,
+          uidvalidity,
+          uidnext,
+          highestmodseq,
+          uidvalidityReset,
+        },
+        upserts,
+        deletedUids,
+        flagUpdates,
+        nextFlagSweepOffset,
+        hasMore: hasMore || abortedEarly || stoppedForByteBudget,
+      };
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  /** SMTP does not guarantee idempotent sent-folder lookup; worker must mark crashed sends ambiguous. */
+  async findSentByRfcMessageId(): Promise<WebmailSentLookupResult> {
+    return { kind: 'unsupported' };
+  }
+}

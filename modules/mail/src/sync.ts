@@ -1,0 +1,702 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
+// On-demand sync trigger (mail.mailbox.sync_now), IMAP state reader, and system sync batch writer (mail.sync.apply).
+import { sql } from 'kysely';
+import type { MemberRole } from '@ludy/db';
+import {
+  zMailMailboxSyncNowInput,
+  zMailSyncApplyInput,
+  zMailSyncImapStateInput,
+  zMailSyncImapStateView,
+  type MailSyncImapStateView,
+} from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import {
+  recomputeThreadMetadata,
+  refreshFolderUnreadCounts,
+  requireMailboxAccess,
+  requireSystemMailActor,
+} from './threads.ts';
+
+const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
+
+export const MAIL_MAILBOX_SYNC_REQUESTED_EVENT = 'mail.mailbox.sync_requested';
+export const MAIL_THREAD_TRIAGE_REQUESTED_EVENT = 'mail.thread.triage_requested';
+const MAX_TRIAGE_EMITS_PER_SYNC = 50;
+
+function assertOrgMailKey(orgId: string, key: string, expectedSha256?: string): void {
+  const prefix = `mail/${orgId.toLowerCase()}/`;
+  const lower = key.toLowerCase();
+  if (!lower.startsWith(prefix)) {
+    throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa lưu trữ mail không thuộc tổ chức hiện tại');
+  }
+  const digest = lower.slice(prefix.length);
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new DomainError('MAIL_STORAGE_KEY_INVALID', 422, 'Khóa lưu trữ mail không hợp lệ');
+  }
+  if (expectedSha256 && digest !== expectedSha256.toLowerCase()) {
+    throw new DomainError('MAIL_STORAGE_KEY_MISMATCH', 422, 'Khóa lưu trữ không khớp mã băm tệp');
+  }
+}
+
+export const mailMailboxSyncNow = defineCommand({
+  name: 'mail.mailbox.sync_now',
+  input: zMailMailboxSyncNowInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<{ mailboxId: string; queued: boolean }> => {
+    const { mailbox } = await requireMailboxAccess(ctx, input.mailboxId, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động để đồng bộ');
+    }
+    await ctx.emit(MAIL_MAILBOX_SYNC_REQUESTED_EVENT, {
+      mailboxId: mailbox.id,
+    });
+    ctx.audit({ mailboxId: mailbox.id, queued: true });
+    return { mailboxId: mailbox.id, queued: true };
+  },
+});
+
+export const mailSyncImapState = defineQuery({
+  name: 'mail.sync.imap_state',
+  input: zMailSyncImapStateInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<MailSyncImapStateView> => {
+    requireSystemMailActor(ctx);
+
+    const folders = await ctx.trx
+      .selectFrom('ludy_mail.folder')
+      .select(['id', 'provider_folder_id', 'kind', 'imap_uidvalidity', 'imap_uidnext', 'imap_highestmodseq'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .orderBy('sort_order', 'asc')
+      .execute();
+
+    const uidRows = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['folder_id', 'provider_uid'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('provider_uid', 'is not', null)
+      .execute();
+
+    const uidsByFolder = new Map<string, number[]>();
+    for (const row of uidRows) {
+      if (row.provider_uid == null) continue;
+      const list = uidsByFolder.get(row.folder_id) ?? [];
+      list.push(Number(row.provider_uid));
+      uidsByFolder.set(row.folder_id, list);
+    }
+
+    return zMailSyncImapStateView.parse({
+      folders: folders.map((f) => ({
+        folderId: f.id,
+        providerFolderId: f.provider_folder_id,
+        kind: f.kind,
+        imapUidvalidity: f.imap_uidvalidity != null ? Number(f.imap_uidvalidity) : null,
+        imapUidnext: f.imap_uidnext != null ? Number(f.imap_uidnext) : null,
+        imapHighestmodseq: f.imap_highestmodseq != null ? String(f.imap_highestmodseq) : null,
+        knownUids: uidsByFolder.get(f.id) ?? [],
+      })),
+    });
+  },
+});
+
+export const mailSyncApply = defineCommand({
+  name: 'mail.sync.apply',
+  input: zMailSyncApplyInput,
+  // Emits mail.thread.triage_requested -> QUEUES.mailAiTriage (['provider:ai']) for newly synced non-spam inbound threads.
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ mailboxId: string; upserted: number; deleted: number; flagUpdated: number }> => {
+    requireSystemMailActor(ctx);
+
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'status', 'auto_ai_triage_enabled'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!mailbox || mailbox.status === 'disconnected' || mailbox.status === 'disconnecting') {
+      return { mailboxId: input.mailboxId, upserted: 0, deleted: 0, flagUpdated: 0 };
+    }
+
+    if (input.refreshedCredential) {
+      const tokenExpiresAt = input.refreshedCredential.tokenExpiresAt
+        ? new Date(input.refreshedCredential.tokenExpiresAt)
+        : null;
+      await sql`
+        SELECT ludy_mail.mailbox_credential_put(
+          ${mailbox.id}::uuid,
+          ${input.refreshedCredential.keyId}::text,
+          pg_catalog.decode(${input.refreshedCredential.envelope}, 'base64'),
+          ${tokenExpiresAt}::timestamptz
+        )`.execute(ctx.trx);
+    }
+
+    const folderIdByProvider = new Map<string, string>();
+    const folderKindById = new Map<string, string>();
+    const existingFolders = await ctx.trx
+      .selectFrom('ludy_mail.folder')
+      .select(['id', 'provider_folder_id', 'kind'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .execute();
+    for (const f of existingFolders) {
+      folderIdByProvider.set(f.provider_folder_id, f.id);
+      folderKindById.set(f.id, f.kind);
+    }
+
+    const affectedThreads = new Set<string>();
+    const newlySyncedInboundThreads = new Set<string>();
+
+    for (const folder of input.folders) {
+      const upsertedFolder = await ctx.trx
+        .insertInto('ludy_mail.folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: mailbox.id,
+          kind: folder.kind,
+          name: folder.name.slice(0, 200),
+          provider_folder_id: folder.providerFolderId.slice(0, 256),
+          imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null,
+          imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null,
+          imap_highestmodseq: folder.imapHighestmodseq ?? null,
+          sort_order: folder.sortOrder,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doUpdateSet({
+            kind: folder.kind,
+            name: folder.name.slice(0, 200),
+            sort_order: folder.sortOrder,
+            ...(folder.imapUidvalidity !== undefined
+              ? { imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null }
+              : {}),
+            ...(folder.imapUidnext !== undefined
+              ? { imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null }
+              : {}),
+            ...(folder.imapHighestmodseq !== undefined ? { imap_highestmodseq: folder.imapHighestmodseq } : {}),
+            updated_at: ctx.now,
+          }),
+        )
+        .returning('id')
+        .executeTakeFirstOrThrow();
+
+      folderIdByProvider.set(folder.providerFolderId, upsertedFolder.id);
+      folderKindById.set(upsertedFolder.id, folder.kind);
+
+      // On IMAP UIDVALIDITY reset, drop previously synced UID messages in this folder so fresh UIDs re-sync cleanly.
+      if (folder.uidvalidityReset) {
+        const dropped = await ctx.trx
+          .deleteFrom('ludy_mail.message')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('folder_id', '=', upsertedFolder.id)
+          .where('provider_uid', 'is not', null)
+          .returning('thread_id')
+          .execute();
+        for (const row of dropped) affectedThreads.add(row.thread_id);
+      }
+    }
+
+    const resolveOrCreateFolderId = async (providerFolderId: string): Promise<string> => {
+      const existing = folderIdByProvider.get(providerFolderId);
+      if (existing) return existing;
+      const inserted = await ctx.trx
+        .insertInto('ludy_mail.folder')
+        .values({
+          org_id: ctx.orgId,
+          mailbox_id: mailbox.id,
+          kind: providerFolderId.toUpperCase() === 'INBOX' ? 'inbox' : 'custom',
+          name: providerFolderId.slice(0, 200),
+          provider_folder_id: providerFolderId.slice(0, 256),
+          sort_order: 100,
+          created_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doUpdateSet({ updated_at: ctx.now }))
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      folderIdByProvider.set(providerFolderId, inserted.id);
+      folderKindById.set(inserted.id, providerFolderId.toUpperCase() === 'INBOX' ? 'inbox' : 'custom');
+      return inserted.id;
+    };
+
+    const candidatePruneFolders = new Map<string, { threadId: string; folderId: string }>();
+    const markPruneCandidate = (threadId: string, folderId: string) => {
+      candidatePruneFolders.set(`${threadId}:${folderId}`, { threadId, folderId });
+    };
+
+    let upserted = 0;
+    for (const msg of input.messages) {
+      if (msg.sanitizedHtmlKey) {
+        assertOrgMailKey(ctx.orgId, msg.sanitizedHtmlKey);
+      }
+      for (const att of msg.attachments) {
+        assertOrgMailKey(ctx.orgId, att.storageKey, att.sha256);
+      }
+
+      const folderIds: string[] = [];
+      for (const pfid of msg.providerFolderIds) {
+        folderIds.push(await resolveOrCreateFolderId(pfid));
+      }
+      const primaryFolderId = folderIds[0]!;
+      const sentAt = msg.sentAt ? new Date(msg.sentAt) : ctx.now;
+
+      // Resolve thread: first by provider_thread_id, then by RFC 5322 In-Reply-To / References match.
+      let threadRow = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_thread_id', '=', msg.providerThreadId)
+        .executeTakeFirst();
+
+      if (!threadRow) {
+        const refCandidates = [
+          ...(msg.inReplyTo ? [msg.inReplyTo] : []),
+          ...msg.referencesIds,
+        ].filter(Boolean);
+        if (refCandidates.length > 0) {
+          const parentMsg = await ctx.trx
+            .selectFrom('ludy_mail.message')
+            .select('thread_id')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('rfc_message_id', 'in', refCandidates)
+            .executeTakeFirst();
+          if (parentMsg) {
+            threadRow = { id: parentMsg.thread_id };
+          }
+        }
+      }
+
+      if (!threadRow) {
+        threadRow = await ctx.trx
+          .insertInto('ludy_mail.thread')
+          .values({
+            org_id: ctx.orgId,
+            mailbox_id: mailbox.id,
+            provider_thread_id: msg.providerThreadId.slice(0, 256),
+            subject: msg.subject.slice(0, 1000),
+            snippet: msg.bodyText.replace(/\s+/g, ' ').trim().slice(0, 600),
+            participants: JSON.stringify([{ email: msg.fromAddress.toLowerCase(), name: msg.fromName ?? null }]),
+            last_message_at: sentAt,
+            message_count: 1,
+            unread_count: msg.isRead ? 0 : 1,
+            is_flagged: msg.isFlagged,
+            is_important: false,
+            has_attachments: msg.attachments.length > 0,
+            has_invoice_candidate: msg.attachments.some((a) => a.invoiceCandidate),
+            labels: msg.labels.slice(0, 50),
+            private_draft_author_user_id: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'provider_thread_id']).doUpdateSet({ updated_at: ctx.now }))
+          .returning('id')
+          .executeTakeFirstOrThrow();
+      } else if (msg.isFlagged || msg.labels.length > 0) {
+        await ctx.trx
+          .updateTable('ludy_mail.thread')
+          .set({
+            ...(msg.isFlagged ? { is_flagged: true } : {}),
+            ...(msg.labels.length > 0 ? { labels: msg.labels.slice(0, 50) } : {}),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', threadRow.id)
+          .execute();
+      }
+
+      let existingMsg = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_message_id', '=', msg.providerMessageId)
+        .executeTakeFirst();
+
+      // Reconcile outbound rows (including in-flight/ambiguous sends after worker crash or lost response)
+      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows and collisions.
+      if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
+        existingMsg = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .executeTakeFirst();
+      }
+
+      let messageId: string;
+      let effectiveThreadId = threadRow.id;
+      if (existingMsg) {
+        messageId = existingMsg.id;
+        if (existingMsg.thread_id !== threadRow.id) {
+          affectedThreads.add(existingMsg.thread_id);
+          markPruneCandidate(existingMsg.thread_id, existingMsg.folder_id);
+        } else if (existingMsg.folder_id !== primaryFolderId && !folderIds.includes(existingMsg.folder_id)) {
+          markPruneCandidate(existingMsg.thread_id, existingMsg.folder_id);
+        }
+        const reconciledPendingSend =
+          existingMsg.status === 'queued' || existingMsg.status === 'sending' || existingMsg.status === 'ambiguous';
+        const wasPiiErased = existingMsg.pii_erased_at != null;
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({
+            thread_id: threadRow.id,
+            folder_id: primaryFolderId,
+            provider_message_id: msg.providerMessageId,
+            is_read: msg.isRead,
+            provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
+            // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
+            ...(wasPiiErased
+              ? {
+                  sanitized_html_key: null,
+                  has_remote_images: false,
+                }
+              : {
+                  sanitized_html_key: msg.sanitizedHtmlKey ?? null,
+                  has_remote_images: msg.hasRemoteImages,
+                }),
+            ...(reconciledPendingSend
+              ? {
+                  status: 'sent' as const,
+                  sent_at: existingMsg.sent_at ?? sentAt,
+                  error_code: null,
+                }
+              : {}),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existingMsg.id)
+          .execute();
+
+        if (reconciledPendingSend && existingMsg.external_call_key) {
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set({
+              state: 'succeeded',
+              external_ref: msg.providerMessageId,
+              error_code: null,
+              finished_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', existingMsg.external_call_key)
+            .where('state', 'in', ['started', 'ambiguous'])
+            .execute();
+        }
+      } else {
+        const insertedMsg = await ctx.trx
+          .insertInto('ludy_mail.message')
+          .values({
+            org_id: ctx.orgId,
+            mailbox_id: mailbox.id,
+            thread_id: threadRow.id,
+            folder_id: primaryFolderId,
+            provider_message_id: msg.providerMessageId,
+            provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
+            rfc_message_id: msg.rfcMessageId ?? null,
+            in_reply_to: msg.inReplyTo ?? null,
+            references_ids: msg.referencesIds,
+            direction: msg.direction,
+            status: msg.direction === 'outbound' ? 'sent' : 'received',
+            draft_author_user_id: null,
+            draft_visibility: 'shared',
+            draft_version: 1,
+            draft_content_hash: null,
+            from_address: msg.fromAddress.toLowerCase(),
+            from_name: msg.fromName ?? null,
+            to_addresses: JSON.stringify(msg.toAddresses),
+            cc_addresses: JSON.stringify(msg.ccAddresses),
+            bcc_addresses: JSON.stringify(msg.bccAddresses),
+            subject: msg.subject.slice(0, 1000),
+            body_text: msg.bodyText.slice(0, 200_000),
+            sanitized_html_key: msg.sanitizedHtmlKey ?? null,
+            has_remote_images: msg.hasRemoteImages,
+            is_read: msg.isRead,
+            send_attempt: 0,
+            sent_at: sentAt,
+            pii_erased_at: null,
+            tainted: true,
+            external_call_key: null,
+            error_code: null,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow();
+        messageId = insertedMsg.id;
+
+        for (const att of msg.attachments) {
+          await ctx.trx
+            .insertInto('ludy_mail.message_attachment')
+            .values({
+              org_id: ctx.orgId,
+              mailbox_id: mailbox.id,
+              message_id: messageId,
+              filename: att.filename.slice(0, 512),
+              content_type: att.contentType.slice(0, 255),
+              size_bytes: String(att.sizeBytes),
+              sha256: att.sha256.toLowerCase(),
+              storage_key: att.storageKey.toLowerCase(),
+              is_inline: att.isInline,
+              content_id: att.contentId ?? null,
+              invoice_candidate: att.invoiceCandidate,
+              created_at: ctx.now,
+            })
+            .execute();
+        }
+        if (
+          mailbox.auto_ai_triage_enabled &&
+          msg.direction === 'inbound' &&
+          !folderIds.some((fid) => {
+            const kind = folderKindById.get(fid);
+            return kind === 'spam' || kind === 'trash';
+          })
+        ) {
+          newlySyncedInboundThreads.add(effectiveThreadId);
+        }
+      }
+
+      for (const fid of folderIds) {
+        await ctx.trx
+          .insertInto('ludy_mail.thread_folder')
+          .values({
+            org_id: ctx.orgId,
+            mailbox_id: mailbox.id,
+            folder_id: fid,
+            thread_id: effectiveThreadId,
+            last_message_at: sentAt,
+          })
+          .onConflict((oc) =>
+            oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+              last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+            }),
+          )
+          .execute();
+      }
+
+      affectedThreads.add(effectiveThreadId);
+      if (effectiveThreadId !== threadRow.id) {
+        affectedThreads.add(threadRow.id);
+      }
+      upserted += 1;
+    }
+
+    let deleted = 0;
+    if (input.deletedProviderMessageIds.length > 0) {
+      const removed = await ctx.trx
+        .deleteFrom('ludy_mail.message')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_message_id', 'in', input.deletedProviderMessageIds)
+        .where('status', '<>', 'draft')
+        .returning(['thread_id', 'folder_id'])
+        .execute();
+      deleted += removed.length;
+      for (const row of removed) {
+        affectedThreads.add(row.thread_id);
+        markPruneCandidate(row.thread_id, row.folder_id);
+      }
+    }
+
+    for (const delUid of input.deletedProviderUids) {
+      const fid = folderIdByProvider.get(delUid.providerFolderId);
+      if (!fid) continue;
+      const removed = await ctx.trx
+        .deleteFrom('ludy_mail.message')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('folder_id', '=', fid)
+        .where('provider_uid', '=', String(delUid.uid))
+        .where('status', '<>', 'draft')
+        .returning(['thread_id', 'folder_id'])
+        .execute();
+      deleted += removed.length;
+      for (const row of removed) {
+        affectedThreads.add(row.thread_id);
+        markPruneCandidate(row.thread_id, row.folder_id);
+      }
+    }
+
+    let flagUpdated = 0;
+    for (const upd of input.flagUpdates) {
+      let target: { id: string; thread_id: string } | undefined;
+      if (upd.providerMessageId) {
+        target = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(['id', 'thread_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('provider_message_id', '=', upd.providerMessageId)
+          .executeTakeFirst();
+      } else if (upd.providerUid !== undefined && upd.providerFolderId) {
+        const fid = folderIdByProvider.get(upd.providerFolderId);
+        if (fid) {
+          target = await ctx.trx
+            .selectFrom('ludy_mail.message')
+            .select(['id', 'thread_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('folder_id', '=', fid)
+            .where('provider_uid', '=', String(upd.providerUid))
+            .executeTakeFirst();
+        }
+      }
+      if (!target) continue;
+
+      if (upd.isRead !== undefined) {
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({ is_read: upd.isRead, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.id)
+          .execute();
+      }
+      if (upd.isFlagged !== undefined || upd.labels !== undefined) {
+        await ctx.trx
+          .updateTable('ludy_mail.thread')
+          .set({
+            ...(upd.isFlagged !== undefined ? { is_flagged: upd.isFlagged } : {}),
+            ...(upd.labels !== undefined ? { labels: upd.labels.slice(0, 50) } : {}),
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.thread_id)
+          .execute();
+      }
+      if (upd.providerFolderIds && upd.providerFolderIds.length > 0) {
+        const newFolderIds: string[] = [];
+        for (const pfid of upd.providerFolderIds) {
+          newFolderIds.push(await resolveOrCreateFolderId(pfid));
+        }
+        // Update this message's primary folder, then compute the thread's folder union across sibling messages
+        // so changing one message's labels never drops another message's folder (e.g. Sent or Drafts).
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({ folder_id: newFolderIds[0]!, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.id)
+          .execute();
+
+        const siblingFolders = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select('folder_id')
+          .distinct()
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', target.thread_id)
+          .where('id', '<>', target.id)
+          .execute();
+
+        const unionFolderIds = [...new Set([...siblingFolders.map((r) => r.folder_id), ...newFolderIds])];
+        const threadRowForTs = await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select('last_message_at')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', target.thread_id)
+          .executeTakeFirst();
+        const threadTs = threadRowForTs?.last_message_at ?? ctx.now;
+
+        await ctx.trx
+          .deleteFrom('ludy_mail.thread_folder')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', target.thread_id)
+          .where('folder_id', 'not in', unionFolderIds)
+          .execute();
+        for (const fid of unionFolderIds) {
+          await ctx.trx
+            .insertInto('ludy_mail.thread_folder')
+            .values({
+              org_id: ctx.orgId,
+              mailbox_id: mailbox.id,
+              folder_id: fid,
+              thread_id: target.thread_id,
+              last_message_at: threadTs,
+            })
+            .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doNothing())
+            .execute();
+        }
+      }
+      affectedThreads.add(target.thread_id);
+      flagUpdated += 1;
+    }
+
+    for (const { threadId, folderId } of candidatePruneFolders.values()) {
+      const stillPresent = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('thread_id', '=', threadId)
+        .where('folder_id', '=', folderId)
+        .limit(1)
+        .executeTakeFirst();
+      if (!stillPresent) {
+        await ctx.trx
+          .deleteFrom('ludy_mail.thread_folder')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', threadId)
+          .where('folder_id', '=', folderId)
+          .execute();
+      }
+    }
+
+    for (const threadId of affectedThreads) {
+      await recomputeThreadMetadata(ctx, mailbox.id, threadId);
+    }
+    if (affectedThreads.size > 0 || input.folders.length > 0) {
+      await refreshFolderUnreadCounts(ctx, mailbox.id);
+    }
+
+    await ctx.trx
+      .updateTable('ludy_mail.mailbox_account')
+      .set({
+        ...(input.nextCursor !== undefined ? { sync_cursor: input.nextCursor } : {}),
+        ...(input.mailboxStatus !== undefined ? { status: input.mailboxStatus } : {}),
+        last_synced_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailbox.id)
+      .execute();
+
+    const effectiveStatus = input.mailboxStatus ?? mailbox.status;
+    if (mailbox.auto_ai_triage_enabled && effectiveStatus === 'active' && newlySyncedInboundThreads.size > 0) {
+      let emitted = 0;
+      for (const threadId of newlySyncedInboundThreads) {
+        if (emitted >= MAX_TRIAGE_EMITS_PER_SYNC) break;
+        await ctx.emit(MAIL_THREAD_TRIAGE_REQUESTED_EVENT, {
+          mailboxId: mailbox.id,
+          threadId,
+        });
+        emitted += 1;
+      }
+    }
+
+    ctx.audit({
+      mailboxId: mailbox.id,
+      upserted,
+      deleted,
+      flagUpdated,
+      status: effectiveStatus,
+    });
+
+    return { mailboxId: mailbox.id, upserted, deleted, flagUpdated };
+  },
+});
+
+export const syncQueries = [mailSyncImapState] as const;
+export const syncCommands = [mailMailboxSyncNow, mailSyncApply] as const;

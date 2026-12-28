@@ -16,7 +16,6 @@ import {
   CUSTOMER_VOICE_FACTS_PER_MEETING_MAX,
   CUSTOMER_VOICE_MEETINGS_MAX,
   ITEMS_PER_MEETING_MAX,
-  customerVoiceFlat,
   holdsContactDetail,
   zAskStarted,
   zBriefEmpty,
@@ -288,11 +287,11 @@ export const customerVoiceFacts = defineQuery({
         // Decisions first (what was agreed), then what the minutes say, then what was asked to be done: the cap keeps the first of them.
         const all = [...decisions, ...summary, ...(itemsOf.get(meeting.id) ?? [])].map((text) => text.trim()).filter((text) => text !== '');
         const facts = all.slice(0, CUSTOMER_VOICE_FACTS_PER_MEETING_MAX);
-        // The cap must not cut a number or an address in the middle: a kept fact that ends in a digit or an "@" may be the first half of one whose second half is the fact cut off, and the neighbour check never sees that
-        // half. The trailing run of such facts is left out too (they still count for the tracked words).
-        if (all.length > facts.length) {
-          while (facts.length > 0 && /[\d@]$/u.test(customerVoiceFlat(facts[facts.length - 1] as string).normalize('NFKC'))) facts.pop();
-        }
+        // The cap may cut a number or an address in the middle: the meeting says so (`cut`), and the contract leaves out the end of what was kept after the guard has read all of it (#9150).
+        const meetingCut =
+          all.length > facts.length ||
+          itemsCut.has(meeting.id) ||
+          (decisionsOverflowed && summary.length === 0 && (itemsOf.get(meeting.id)?.length ?? 0) === 0);
         // The tracked words are counted over everything the meeting's published minutes say, not only the facts Vy may be given (the code-only list is the core, and a cap on facts is no reason to miss a word).
         const hits = hitsOf(all, tracked);
         if (facts.length === 0 && hits.length === 0) {
@@ -311,6 +310,7 @@ export const customerVoiceFacts = defineQuery({
           startedAt: safeCustomerVoiceIsoTimestamp(meeting.held_at),
           facts,
           hits,
+          ...(meetingCut ? { cut: true } : {}),
         });
       }
 

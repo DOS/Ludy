@@ -72,6 +72,7 @@ import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-
 import { ExternalAccountantReviewHub } from '../components/finance/external-accountant-review-hub.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
 import { OwnerTaxBriefCard } from '../components/owner-tax-brief-card.tsx';
+import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
 import { PeriodicOpsPanel } from '../components/periodic-ops-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import {
@@ -262,7 +263,7 @@ function ChecklistItemLink({ item, month, slug, children }: { item: MonthCloseIt
     case 'cash':
       return <Link to="/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'advances':
-      return <Link to="/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/accounting" params={params} search={{ tab: 'books' }} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
     case 'marketplace':
       return <Link to="/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'stock':
@@ -736,6 +737,7 @@ function TaxRiskExplanationDrawer({
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxRiskExplanationHistory.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.tbSupportingRollForward.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeClosingDossier.preview.key() });
     },
   });
 
@@ -1919,6 +1921,7 @@ export function TaxFilingReceiptsPanel({
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxFilingReceipts.list.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.taxAuditDossierPreview.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.summary.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeClosingDossier.preview.key() });
     },
   });
 
@@ -3324,6 +3327,15 @@ export function MonthEndHubView({
         ready={entity.ready}
         isOwner={isOwner}
         isPeriodUnlocked={isPeriodUnlocked}
+      />
+
+      <ClosingDossierPdfCard
+        slug={slug}
+        period={month}
+        legalEntityId={entity.legalEntityId}
+        ready={entity.ready && orgMatchesSlug && Boolean(orgQuery.data)}
+        isOwner={orgQuery.data ? orgMatchesSlug && orgQuery.data.role === 'owner' : true}
+        className="mb-4"
       />
 
       <Tabs

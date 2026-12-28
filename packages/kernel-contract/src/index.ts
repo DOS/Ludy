@@ -1,15 +1,22 @@
 export * from './schemas.ts';
+export * from './automation-flows.ts';
+export * from './agent-profile.ts';
+export * from './vy-activity.ts';
+export * from './vy-routines.ts';
 export * from './ads-creative.ts';
 export * from './viettel-post-provinces.ts';
 export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
 export * from './external-mcp.ts';
 export * from './analytics.ts';
+export * from './mail.ts';
+export * from './mail-hosted.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
 export * from './social-campaign-qr.ts';
 export * from './social-campaigns.ts';
 export * from './social-landing-pages.ts';
+export * from './social-api-keys.ts';
 export * from './web-chat.ts';
 export * from './social-listening.ts';
 export * from './contract.ts';
@@ -23,6 +30,7 @@ export * from './misa-amis-match.ts';
 export * from './misa-amis-preview.ts';
 export * from './misa-amis-push.ts';
 export * from './misa-goods.ts';
+export * from './misa-master-catalog.ts';
 export * from './tax-code.ts';
 export * from './tax-lookup.ts';
 export * from './legal-entity.ts';
@@ -52,6 +60,7 @@ export * from './payment-collection.ts';
 export * from './payment-reminder.ts';
 export * from './period-review.ts';
 export * from './finance-month-close.ts';
+export * from './finance-close-autopilot.ts';
 export * from './finance-month-end.ts';
 export * from './finance-cit-evidence.ts';
 export * from './finance-tax-audit-dossier.ts';
@@ -109,8 +118,10 @@ export * from './crm-customer-portal.ts';
 export * from './crm-deals.ts';
 export * from './crm-dossier.ts';
 export * from './crm-dy-bundles.ts';
+export * from './crm-dy-cskh.ts';
 export * from './crm-enrichment.ts';
 export * from './crm-feedback.ts';
+export * from './crm-help-center.ts';
 export * from './crm-order-returns.ts';
 export * from './crm-followup.ts';
 export * from './crm-lead-scoring.ts';
@@ -189,6 +200,8 @@ export const DIRECT_UPLOAD_MAX_BYTES = 4 * 1024 * 1024;
 export const AGREEMENT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 // A standalone TK 141 expense-claim receipt (#13193): a PDF, or the photo or scan of a receipt.
 export const EXPENSE_RECEIPT_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
+// HR certificate, training, and skill evidence (#13235): a PDF, or the photo or scan of the record.
+export const HR_EVIDENCE_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 export const ACCEPTED_UPLOAD_TYPES = ['application/xml', 'text/xml', 'application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'text/csv'];
 // Bulk intake (#314): a ZIP of documents, up to MAX_UPLOAD_BYTES like any document. It is stored as a file, opened in
 // the parsing sandbox by the worker, and every entry the sandbox returns becomes a document of its own.
@@ -227,7 +240,8 @@ export const MEETING_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'
 // sign_document: a PDF contract uploaded for eSign (#3323), stored with source 'sign_document' and never sent to Finance extraction.
 // agreement: the signed agreement of an e-invoice correction (#2504), a PDF or an image, stored with source 'agreement': never extracted, never in the Inbox. Direct and staged uploads.
 // expense_receipt: a standalone receipt for a TK 141 expense claim (#13193), a PDF or an image, stored with source 'expense_receipt': never extracted, never in the Inbox, reuses existing upload/email files cleanly. Direct and staged uploads.
-export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt'] as const;
+// hr_evidence: HR certificate, training, and skill evidence (#13235), a PDF or an image, stored with source 'hr_evidence': never extracted, never in the Inbox, isolated from agreements and accounting documents, HR/self-scoped on read. Direct and staged uploads.
+export const UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt', 'hr_evidence'] as const;
 // An import spreadsheet is an .xlsx workbook (a ZIP container) of at most this size.
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -355,6 +369,7 @@ export * from './meeting-procedure.ts';
 export * from './meeting-catch-up.ts';
 export * from './meeting-chat-recap.ts';
 export * from './meeting-fact-guard.ts';
+export * from './meeting-sent-guard.ts';
 export * from './meeting-share-check.ts';
 export * from './meeting-notes-minutes.ts';
 export * from './meeting-sales-insight.ts';
@@ -380,6 +395,7 @@ export * from './meeting-hook-body.ts';
 export * from './meeting-portal-update.ts';
 export * from './meeting-zalo-draft.ts';
 export * from './meeting-platform.ts';
+export * from './meeting-hub.ts';
 export * from './projects.ts';
 export * from './projects-automations.ts';
 export * from './projects-calendar-feed.ts';
@@ -389,6 +405,7 @@ export * from './ads.ts';
 export * from './channel-providers.ts';
 export * from './ads-autoboost.ts';
 export * from './ads-autopilot.ts';
+export * from './ads-optimization.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-conversions.ts';
@@ -483,4 +500,8 @@ export * from './accounting-standards.ts';
 export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';
 export * from './finance-books.ts';
+export * from './finance-cfo-dossier.ts';
+export * from './finance-einvoice-pull.ts';
+export * from './finance-vy-ly-dispatch.ts';
+export * from './finance-expense-cat-rules.ts';
 export * from './messenger-webhooks.ts';

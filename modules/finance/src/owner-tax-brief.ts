@@ -7,13 +7,14 @@
 // - finance.tax_brief.confirm (owner-only, user-only, R2 when hardBlockers === 0 / escalates to R3 fresh MFA
 //   when hardBlockers > 0): recomputes brief inside tx, refuses 409 TAX_BRIEF_STALE on fingerprint drift,
 //   inserts append-only confirmation row, and writes metadata-only audit detail.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { CIT_RATE_FIRST_YEAR, zId, zMonth } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { canonical } from './domain/money.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
@@ -43,6 +44,12 @@ import {
   type OwnerTaxBriefVatSummary,
 } from './domain/owner-tax-brief.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import {
+  buildCfoFlashReport,
+  cfoFlashAccountPrefixes,
+  type CfoFlashReportDraft,
+} from './domain/cfo-flash-report.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
@@ -551,5 +558,135 @@ export const taxBriefConfirm = defineCommand({
   },
 });
 
+function anyPrefixSql(column: RawBuilder<unknown>, prefixes: readonly string[]): RawBuilder<boolean> {
+  if (prefixes.length === 0) return sql<boolean>`FALSE`;
+  const combined = prefixes.slice(1).reduce<RawBuilder<boolean>>(
+    (acc, prefix) => sql<boolean>`${acc} OR ${prefixConditionSql(column, prefix)}`,
+    prefixConditionSql(column, prefixes[0]!),
+  );
+  return sql<boolean>`(${combined})`;
+}
+
+async function computeCfoFlashDraft(
+  ctx: QueryContext,
+  period: string,
+  legalEntityId: string,
+): Promise<CfoFlashReportDraft> {
+  const b = monthBounds(period);
+  const [bookCurrency, effBooks] = await Promise.all([
+    orgBookCurrency(ctx),
+    effectiveBooksRegime(ctx, legalEntityId, b.last),
+  ]);
+  const prefixes = cfoFlashAccountPrefixes(effBooks.regime);
+  const accountCol = sql.ref('l.account_code');
+  const revenueCond = anyPrefixSql(accountCol, prefixes.revenue);
+  const deductionsCond = anyPrefixSql(accountCol, prefixes.deductions);
+  const otherIncomeCond = anyPrefixSql(accountCol, prefixes.otherIncome);
+  const expensesCond = anyPrefixSql(accountCol, prefixes.expenses);
+  const cashCond = anyPrefixSql(accountCol, prefixes.cash);
+  const receivablesCond = anyPrefixSql(accountCol, prefixes.receivables);
+  const payablesCond = anyPrefixSql(accountCol, prefixes.payables);
+
+  const { rows: periodRows } = await sql<{
+    entry_count: string;
+    revenue: string;
+    deductions: string;
+    other_income: string;
+    expenses: string;
+  }>`
+    SELECT
+      pg_catalog.count(DISTINCT e.id)::text AS entry_count,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${revenueCond}), 0)::text AS revenue,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${deductionsCond}), 0)::text AS deductions,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${otherIncomeCond}), 0)::text AS other_income,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${expensesCond}), 0)::text AS expenses
+    FROM ludy_finance.journal_entry e
+    LEFT JOIN ludy_finance.journal_line l
+      ON l.org_id = e.org_id AND l.entry_id = e.id
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.entry_date >= ${b.from}::date
+      AND e.entry_date <= ${b.last}::date
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_voucher jv
+        WHERE jv.org_id = e.org_id
+          AND jv.id = e.source_id
+          AND e.source_type = 'finance.journal_voucher'
+          AND jv.closing_year IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_entry orig
+        JOIN ludy_finance.journal_voucher jv
+          ON jv.org_id = orig.org_id
+          AND jv.id = orig.source_id
+          AND orig.source_type = 'finance.journal_voucher'
+          AND jv.closing_year IS NOT NULL
+        WHERE orig.org_id = e.org_id
+          AND orig.id = e.reverses_entry_id
+      )`.execute(ctx.trx);
+
+  const { rows: balanceRows } = await sql<{
+    entry_count: string;
+    cash: string;
+    receivables: string;
+    payables: string;
+  }>`
+    SELECT
+      pg_catalog.count(DISTINCT e.id)::text AS entry_count,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${cashCond}), 0)::text AS cash,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${receivablesCond}), 0)::text AS receivables,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${payablesCond}), 0)::text AS payables
+    FROM ludy_finance.journal_entry e
+    LEFT JOIN ludy_finance.journal_line l
+      ON l.org_id = e.org_id AND l.entry_id = e.id
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
+
+  const periodRow = periodRows[0];
+  const balanceRow = balanceRows[0];
+  const hasPeriodEntries = Number(periodRow?.entry_count ?? '0') > 0;
+  const hasAnyEntries = Number(balanceRow?.entry_count ?? '0') > 0;
+
+  const netRevenueDec = money(periodRow?.revenue ?? '0').minus(money(periodRow?.deductions ?? '0'));
+  const revenue = hasPeriodEntries ? canonical(netRevenueDec) : null;
+  const estimatedProfit = hasPeriodEntries
+    ? canonical(
+        netRevenueDec
+          .plus(money(periodRow?.other_income ?? '0'))
+          .minus(money(periodRow?.expenses ?? '0')),
+      )
+    : null;
+  const cashBalance = hasAnyEntries ? canonical(money(balanceRow?.cash ?? '0')) : null;
+  const receivables = hasAnyEntries ? canonical(money(balanceRow?.receivables ?? '0')) : null;
+  const payables = hasAnyEntries ? canonical(money(balanceRow?.payables ?? '0')) : null;
+
+  const { snapshot } = await computeOwnerTaxBriefSnapshot(ctx, period, legalEntityId);
+  return buildCfoFlashReport({
+    period,
+    legalEntityId,
+    currency: bookCurrency,
+    revenue,
+    estimatedProfit,
+    cashBalance,
+    receivables,
+    payables,
+    taxPayable: hasAnyEntries ? snapshot.totalTaxPayable : null,
+    crossAuditRiskBand: hasAnyEntries ? snapshot.risk.riskBand : null,
+    hardBlockers: hasAnyEntries ? snapshot.risk.hardBlockers : null,
+  });
+}
+
+export const cfoFlashDraft = defineQuery({
+  name: 'finance.cfo_flash.draft',
+  input: zTaxBriefPeriodInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<CfoFlashReportDraft> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    return computeCfoFlashDraft(ctx, input.period, legalEntityId);
+  },
+});
+
 export const ownerTaxBriefCommands = [taxBriefConfirm] as const;
-export const ownerTaxBriefQueries = [taxBriefPeriod] as const;
+export const ownerTaxBriefQueries = [taxBriefPeriod, cfoFlashDraft] as const;

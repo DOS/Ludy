@@ -20,6 +20,8 @@ import {
 const LOST_TITLE_MAX_CODE_POINTS = 200;
 const LOST_TITLE_MAX_RAW_LENGTH = 4096;
 const MAX_HELD_SINCE_LENGTH = 64;
+// Keep the MV3 service worker awake while long-recording uploads flush after tab_closed or manual Stop.
+const UPLOAD_KEEPALIVE_INTERVAL_MS = 15_000;
 // Strips C0/C1 controls (\p{Cc}), format/bidi/zero-width chars (\p{Cf}, including \u200B-\u200D, \uFEFF, \u2060, \u00AD),
 // lone UTF-16 surrogates (\p{Cs}), combining grapheme joiner (\u034F), Hangul/Braille fillers (\u115F, \u1160, \u2800,
 // \u3164, \uFFA0), Mongolian variation selectors & vowel separator (\u180B-\u180E), line/paragraph separators
@@ -57,6 +59,28 @@ function clearTicker(): void {
     clearInterval(ticker);
     ticker = undefined;
   }
+}
+
+function startUploadKeepalive(meetingId: string): () => void {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stopKeepalive = (): void => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+  };
+  timer = setInterval(() => {
+    try {
+      if (stopping === null || !hasRuntimeContext()) {
+        stopKeepalive();
+        return;
+      }
+      void safeSendRuntimeMessage({ type: 'upload-keepalive', meetingId });
+    } catch {
+      // Isolate keepalive timer errors so upload completion is never interrupted.
+    }
+  }, UPLOAD_KEEPALIVE_INTERVAL_MS);
+  return stopKeepalive;
 }
 
 function hasRuntimeContext(): boolean {
@@ -393,6 +417,7 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
           let task: Promise<StopReply> | null = null;
           let settled = false;
           task = (async (): Promise<StopReply> => {
+            const stopKeepalive = startUploadKeepalive(safeReadString(running, 'meetingId', ''));
             try {
               if (pauseChain) {
                 await awaitPendingPauseChain();
@@ -422,6 +447,7 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
                 ...(stopResult.message !== undefined ? { message: stopResult.message } : {}),
               };
             } finally {
+              stopKeepalive();
               settled = true;
               if (stopping === task) stopping = null;
             }
@@ -516,6 +542,7 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
           failedStop = null;
           // Keep ticker cleared even if running.stop() rejects so intervals never leak while awaiting a retry.
           clearTicker();
+          const stopKeepalive = startUploadKeepalive(safeReadString(running, 'meetingId', ''));
           try {
             const done: unknown = await running.stop();
             const fallbackMeetingId = safeReadString(running, 'meetingId', '');
@@ -529,6 +556,8 @@ function handleMessage(raw: unknown, sender: unknown, respond: (response?: unkno
           } catch {
             failedStop = running;
             return { ok: false, reason: 'error' };
+          } finally {
+            stopKeepalive();
           }
         } finally {
           settled = true;

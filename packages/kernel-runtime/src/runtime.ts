@@ -627,6 +627,8 @@ export interface CommandContext extends QueryContext {
   // an approval names the git SHA of its policy).
   build: string;
   emit(type: string, payload: Record<string, unknown>): Promise<string>;
+  // Outbox event IDs emitted in this transaction (outer command plus nested ctx.run() calls, excluding rolled-back ctx.tryRun() calls).
+  emittedEventIds?: () => readonly string[];
   // A timeline row about a record. options.legalEntityId names the legal entity the row belongs to when its record
   // names none (a month's lock, a year archive, a mail; #1725): the row is then read only in contexts whose scope holds
   // that entity. The database refuses an entity outside the writer's scope (le_scope) or other than the entity of a
@@ -3109,9 +3111,12 @@ export class Runtime {
       prefetched?: ReadonlyMap<string, PrefetchedEntry>;
       // Target command when `kernel.mcp.propose` runs on behalf of a `mode: 'proposal' | 'prepared_proposal'` MCP call.
       mcpTarget?: CommandDef<unknown, unknown>;
+      // Shared list of outbox event IDs emitted in this transaction across nested ctx.run() calls (#13408).
+      emittedEvents?: string[];
     },
   ): Promise<O> {
     const commandId = uuidv7();
+    const emittedEvents = base.emittedEvents ?? [];
     const { permissionEntities } = base;
     // The values this command's input seals, and its callers' (SealedInput, #2666): kept out of every record the command writes.
     const sealed = sealedSetOf(input, def.sealedInput, base.sealed);
@@ -3317,8 +3322,11 @@ export class Runtime {
           const problem = eventPayloadProblem(checked, type);
           if (problem) throw new Error(`command ${def.name} cannot emit ${type} with ${problem}`);
           const { rows } = await aside(() => sql<{ id: string }>`SELECT ludy_kernel.emit(${type}, ${JSON.stringify(checked)}::jsonb, ${commandId}::uuid) AS id`.execute(trx));
-          return rows[0]?.id ?? '';
+          const emittedId = rows[0]?.id ?? '';
+          if (emittedId) emittedEvents.push(emittedId);
+          return emittedId;
         }),
+      emittedEventIds: () => emittedEvents.slice(),
       activity: (recordType, recordId, kind, summary, options) =>
         pending(async () => {
           refuseClosed('ctx.activity');
@@ -3464,12 +3472,14 @@ export class Runtime {
       // With a random part: ROLLBACK TO goes to the newest savepoint of that name, so a nested handler that could guess
       // it could set its own, shadow this one, and keep its writes while the caller sees a refusal (#1797).
       const savepoint = sql.raw(`ludy_try_run_${this.#savepointSeq}_${randomUUID().replaceAll('-', '')}`);
+      const emittedBefore = emittedEvents.length;
       await sql`SAVEPOINT ${savepoint}`.execute(trx);
       // Undoes the nested command. Every path that does not return its value takes it, so a handler that catches the
       // error and goes on never keeps a refused or failed command's writes, and an aborted transaction is usable again.
       const discard = async () => {
         await sql`ROLLBACK TO SAVEPOINT ${savepoint}`.execute(trx);
         await sql`RELEASE SAVEPOINT ${savepoint}`.execute(trx);
+        emittedEvents.length = emittedBefore;
       };
       // Before an error propagates: a failed rollback (the connection may be gone) never replaces the original
       // error, which is what the caller needs; it is logged with ids and codes only.
@@ -3574,6 +3584,7 @@ export class Runtime {
       delete nestedBase.mcpTarget;
       return this.runInTx<R>(trx, nested.def, nested.input, {
         ...nestedBase,
+        emittedEvents,
         proposalId,
         parentCommand: def.name,
         // The nested command's own gate, never its caller's.

@@ -29,6 +29,7 @@ import { ExtractServiceError, type ExtractClient } from '@ludy/extract-contract'
 import {
   COWORKER_ATTACHMENT_MAX_PER_TURN,
   COWORKER_EXTERNAL_ID_MAX_LEN,
+  COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT,
   PAID_COWORKER_KEYS,
   assertPaidCoworkerBillingEntitled,
   resolveCoworkerBillingSnapshot,
@@ -42,8 +43,10 @@ import {
   type CoworkerAttachmentForTurn,
   type CoworkerAttachmentView,
   type CoworkerBillingSnapshotPort,
+  type CoworkerCachedEvent,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementView,
+  type CoworkerMcpStatusView,
   type CoworkerThreadView,
 } from '@ludy/kernel';
 import { COWORKER_ROSTER, HR_CV_MAX_BYTES, plainLine, zId, type UploadPurpose } from '@ludy/kernel-contract';
@@ -76,6 +79,12 @@ import {
   withVisionCopy,
 } from './coworker-chat-attachments.ts';
 import {
+  appendFirstPartyOrgContext,
+  buildFirstPartyVyOrgContext,
+  stripAttachmentBodiesForCache,
+  stripFirstPartyOrgContext,
+} from './coworker-chat-org-context.ts';
+import {
   analyzeCompanyDossier,
   getSharedTaxLookupLimiter,
   getSharedWebsiteProbe,
@@ -97,7 +106,46 @@ function hasAsciiControlChars(value: string): boolean {
 const DEFAULT_CONCURRENT_TURNS_TOTAL = 64;
 const DEFAULT_CONCURRENT_TURNS_PER_MEMBER = 2;
 const TURN_BUSY_RETRY_SECONDS = 2;
+const MAX_RETRY_AFTER_SECONDS = 60;
 const DEFINITIVE_PROVISION_REFUSAL_CODES = new Set(['provision_limit_reached', 'app_not_provisionable']);
+const TURN_BUSY_UPSTREAM_CODES = new Set(['session_busy', 'run_not_active']);
+// Allowlist of known machine-readable gateway/stream error codes safe to record in structured server warnings.
+// Upstream gateways may place free-text prose or sensitive identifiers in `error`; anything outside this list is
+// collapsed to `'unrecognized'` so logs never capture tokens, prompts, UUIDs, or PII.
+const KNOWN_UPSTREAM_ERROR_CODES = new Set([
+  'session_busy',
+  'run_not_active',
+  'payment_required',
+  'insufficient_credits',
+  'billing_required',
+  'quota_exceeded',
+  'provision_limit_reached',
+  'app_not_provisionable',
+  'invalid_request',
+  'invalid_grant',
+  'invalid_token',
+  'invalid_client',
+  'unauthorized',
+  'forbidden',
+  'not_found',
+  'session_not_found',
+  'agent_not_found',
+  'rate_limited',
+  'too_many_requests',
+  'timeout',
+  'gateway_timeout',
+  'upstream_error',
+  'upstream_reset',
+  'stream_error',
+  'stream_aborted',
+  'stream_timeout',
+  'internal_error',
+  'service_unavailable',
+  'unprocessable_entity',
+  'unprocessable_payload',
+  'bad_request',
+  'conflict',
+]);
 // Interactive provisioning rate limits (#7289): reserve headroom inside the gateway's 30 calls/min app budget
 // while preventing a single org from starving other tenants or the background sweep.
 // Enable costs 1 token (POST); disable costs 2 tokens (GET + DELETE). With the sweep capped at 20 calls/min,
@@ -107,6 +155,61 @@ const DEFAULT_PROVISION_APP_PER_MINUTE = 5;
 const DEFAULT_ATTACHMENT_UPLOADS_PER_MEMBER_PER_MINUTE = 15;
 const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_TOTAL = 16;
 const DEFAULT_CONCURRENT_ATTACHMENT_EXTRACTIONS_PER_MEMBER = 2;
+const EVENT_CACHE_BG_REFRESH_MIN_AGE_MS = 15_000;
+const EVENT_CACHE_BG_REFRESH_TIMEOUT_MS = 25_000;
+const EVENT_CACHE_BG_REFRESH_MAX_ENTRIES = 2_048;
+const CACHED_EVENT_DELTA_MAX_CHARS = 65_536;
+const CACHED_EVENT_TEXT_MAX_CHARS = 131_072;
+
+function toCacheableEvents(
+  events: readonly ExternalAgentStreamEvent[],
+  expectedSessionId: string,
+): CoworkerCachedEvent[] {
+  const windowed =
+    events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
+      ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
+      : events;
+  const out: CoworkerCachedEvent[] = [];
+  for (let i = 0; i < windowed.length; i += 1) {
+    const sanitized = sanitizeStreamEvent(windowed[i]!, expectedSessionId);
+    switch (sanitized.type) {
+      case 'agent.message_delta':
+        out.push({
+          ...sanitized,
+          delta: sanitized.delta.slice(0, CACHED_EVENT_DELTA_MAX_CHARS),
+        });
+        break;
+      case 'agent.message_snapshot':
+        out.push({
+          ...sanitized,
+          text: sanitized.text.slice(0, CACHED_EVENT_TEXT_MAX_CHARS),
+        });
+        break;
+      case 'agent.message': {
+        const safeMessageId =
+          sanitized.messageId.length > 0
+            ? sanitized.messageId
+            : sanitized.eventId && sanitized.eventId.length > 0
+              ? sanitized.eventId
+              : `cached-${i}`;
+        const safeText =
+          sanitized.role === 'user'
+            ? stripAttachmentBodiesForCache(sanitized.text)
+            : sanitized.text;
+        out.push({
+          ...sanitized,
+          messageId: safeMessageId.slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
+          text: safeText.slice(0, CACHED_EVENT_TEXT_MAX_CHARS),
+        });
+        break;
+      }
+      default:
+        out.push(sanitized);
+        break;
+    }
+  }
+  return out;
+}
 
 const SSE_HEADERS = {
   'content-type': 'text/event-stream; charset=utf-8',
@@ -122,9 +225,32 @@ const zPutEntitlementBody = z.object({
   externalGrantMode: zCoworkerExternalGrantMode.optional(),
 });
 
-const zCreateThreadBody = z.object({
-  title: z.string().max(1000).nullable().optional(),
-});
+const zCreateThreadBody = z
+  .object({
+    title: z.string().max(1000).nullable().optional(),
+    taskId: zId.nullable().optional(),
+    proposalId: zId.nullable().optional(),
+  })
+  .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
+
+const zUpdateThreadBody = z
+  .object({
+    title: z.string().max(1000).nullable().optional(),
+    archived: z.boolean().optional(),
+    pinned: z.boolean().optional(),
+    taskId: zId.nullable().optional(),
+    proposalId: zId.nullable().optional(),
+  })
+  .refine(
+    (val) =>
+      val.title !== undefined ||
+      val.archived !== undefined ||
+      val.pinned !== undefined ||
+      val.taskId !== undefined ||
+      val.proposalId !== undefined,
+    'at least one field is required',
+  )
+  .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
 
 const zSendMessageBody = z
   .object({
@@ -318,7 +444,47 @@ async function readOptionalJsonBody(c: Context): Promise<unknown> {
   }
 }
 
-function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSeconds?: number } {
+function sanitizeUpstreamCode(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const cleaned = trimmed.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64).toLowerCase();
+  if (cleaned.length === 0) return null;
+  return KNOWN_UPSTREAM_ERROR_CODES.has(cleaned) ? cleaned : 'unrecognized';
+}
+
+function logExternalAgentError(
+  meta: {
+    route: string;
+    orgId?: string | undefined;
+    coworkerKey?: string | undefined;
+  },
+  error: unknown,
+): void {
+  if (!(error instanceof ExternalAgentHttpError) && !(error instanceof ExternalAgentStreamError)) {
+    return;
+  }
+  const parsedOrgId = zId.safeParse(meta.orgId);
+  const parsedCoworkerKey = zCoworkerKey.safeParse(meta.coworkerKey);
+  const orgIdPrefix = parsedOrgId.success ? parsedOrgId.data.slice(0, 8) : null;
+  const coworkerKey = parsedCoworkerKey.success ? parsedCoworkerKey.data : null;
+  const upstreamStatus = error instanceof ExternalAgentHttpError ? error.status : 'stream';
+  const upstreamCode =
+    error instanceof ExternalAgentHttpError
+      ? sanitizeUpstreamCode(error.errorCode)
+      : sanitizeUpstreamCode(error.code);
+  console.warn('[coworker-chat] external agent error', {
+    route: meta.route,
+    orgIdPrefix,
+    coworkerKey,
+    upstreamStatus,
+    upstreamCode,
+  });
+}
+
+function coworkerChatError(
+  error: unknown,
+): { domainError: unknown; retryAfterSeconds?: number } {
   if (error instanceof DomainError) return { domainError: error };
   if (error instanceof ExternalAgentNotConfiguredError) {
     return {
@@ -348,11 +514,37 @@ function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSe
     if (error.status === 401 || error.status === 403) {
       return { domainError: new DomainError('EXTERNAL_AGENT_AUTH_FAILED', 503, 'Không thể xác thực với cổng đồng nghiệp AI') };
     }
+    if (error.status === 402) {
+      return {
+        domainError: new DomainError(
+          'EXTERNAL_AGENT_BILLING_REQUIRED',
+          402,
+          'Tài khoản cổng đồng nghiệp AI đã hết hạn mức hoặc chưa sẵn sàng thanh toán',
+        ),
+      };
+    }
     if (error.status === 404) {
       return { domainError: new DomainError('EXTERNAL_AGENT_NOT_FOUND', 404, 'Không tìm thấy phiên hoặc tác tử AI bên ngoài') };
     }
     if (error.status === 408 || error.status === 504) {
       return { domainError: new DomainError('EXTERNAL_AGENT_TIMEOUT', 503, 'Cổng đồng nghiệp AI phản hồi quá thời gian') };
+    }
+    if (error.status === 409) {
+      const normalizedCode = typeof error.errorCode === 'string' ? error.errorCode.trim().toLowerCase() : null;
+      if (normalizedCode !== null && TURN_BUSY_UPSTREAM_CODES.has(normalizedCode)) {
+        const retryAfterSeconds =
+          error.retryAfterMs !== null && Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
+            ? Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(1, Math.ceil(error.retryAfterMs / 1000)))
+            : TURN_BUSY_RETRY_SECONDS;
+        return {
+          domainError: new DomainError(
+            'CHAT_TURN_BUSY',
+            409,
+            'Vy đang xử lý lượt trước trong cuộc trò chuyện này, hãy đợi vài giây rồi thử lại',
+          ),
+          retryAfterSeconds,
+        };
+      }
     }
     if (error.status === 429) {
       const retryAfterSeconds =
@@ -373,6 +565,25 @@ function coworkerChatError(error: unknown): { domainError: unknown; retryAfterSe
     return { domainError: new DomainError('EXTERNAL_AGENT_STREAM_ERROR', 503, 'Luồng phản hồi từ đồng nghiệp AI bị gián đoạn') };
   }
   return { domainError: error };
+}
+
+function sanitizeUsage(
+  usage: { inputTokens?: number | undefined; outputTokens?: number | undefined } | undefined,
+): { inputTokens?: number | undefined; outputTokens?: number | undefined } | undefined {
+  if (!usage) return undefined;
+  const inputTokens =
+    typeof usage.inputTokens === 'number' && Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0
+      ? Math.floor(usage.inputTokens)
+      : undefined;
+  const outputTokens =
+    typeof usage.outputTokens === 'number' && Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0
+      ? Math.floor(usage.outputTokens)
+      : undefined;
+  if (inputTokens === undefined && outputTokens === undefined) return undefined;
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  };
 }
 
 function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId: string): ExternalAgentStreamEvent {
@@ -403,26 +614,31 @@ function sanitizeStreamEvent(event: ExternalAgentStreamEvent, expectedSessionId:
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
       };
-    case 'agent.message':
+    case 'agent.message': {
+      const cleanedText = stripSseStealthControls(event.text);
+      const usage = sanitizeUsage(event.usage);
       return {
         type: 'agent.message',
         sessionId,
         messageId: stripSseStealthControls(event.messageId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
         role: event.role,
-        text: stripSseStealthControls(event.text),
+        text: event.role === 'user' ? stripFirstPartyOrgContext(cleanedText) : cleanedText,
         ...(event.createdAt !== undefined ? { createdAt: stripSseStealthControls(event.createdAt).slice(0, 64) } : {}),
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
-        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       };
-    case 'session.status_idle':
+    }
+    case 'session.status_idle': {
+      const usage = sanitizeUsage(event.usage);
       return {
         type: 'session.status_idle',
         sessionId,
         ...(event.runId !== undefined ? { runId: stripSseStealthControls(event.runId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
         ...(event.eventId !== undefined ? { eventId: stripSseStealthControls(event.eventId).slice(0, COWORKER_EXTERNAL_ID_MAX_LEN) } : {}),
-        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        ...(usage !== undefined ? { usage } : {}),
       };
+    }
     case 'session.error':
       return {
         type: 'session.error',
@@ -441,7 +657,16 @@ function encodeSseFrame(encoder: TextEncoder, event: ExternalAgentStreamEvent): 
   return encoder.encode(`${idLine}event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
 }
 
-function respondError(c: Context, problem: (c: Context, error: unknown) => Response, error: unknown): Response {
+function respondError(
+  c: Context,
+  problem: (c: Context, error: unknown) => Response,
+  error: unknown,
+  route: string,
+): Response {
+  logExternalAgentError(
+    { route, orgId: c.req.param('orgId'), coworkerKey: c.req.param('key') },
+    error,
+  );
   const mapped = coworkerChatError(error);
   if (mapped.retryAfterSeconds !== undefined) {
     c.header('retry-after', String(mapped.retryAfterSeconds));
@@ -512,6 +737,73 @@ export function mountCoworkerChatRoutes(
     }
   };
   const encoder = new TextEncoder();
+  const bgRefreshInFlight = new Map<string, number>();
+
+  const scheduleBackgroundEventCacheRefresh = (params: {
+    orgId: string;
+    userId: string;
+    actor: UserActor;
+    thread: CoworkerThreadView;
+    scope: ExternalAgentScope;
+    cachedEventsAt: string | null;
+  }) => {
+    const now = Date.now();
+    const cachedAtMs = params.cachedEventsAt ? Date.parse(params.cachedEventsAt) : Number.NaN;
+    if (Number.isFinite(cachedAtMs) && now - cachedAtMs < EVENT_CACHE_BG_REFRESH_MIN_AGE_MS) {
+      return;
+    }
+    const refreshKey = `${params.orgId}:${params.userId}:${params.thread.id}`;
+    const existingStartedAt = bgRefreshInFlight.get(refreshKey);
+    if (existingStartedAt !== undefined && now - existingStartedAt < EVENT_CACHE_BG_REFRESH_TIMEOUT_MS) {
+      return;
+    }
+    if (bgRefreshInFlight.size >= EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) {
+      for (const [key, startedAt] of bgRefreshInFlight) {
+        if (now - startedAt >= EVENT_CACHE_BG_REFRESH_TIMEOUT_MS || bgRefreshInFlight.size >= EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) {
+          bgRefreshInFlight.delete(key);
+        }
+        if (bgRefreshInFlight.size < EVENT_CACHE_BG_REFRESH_MAX_ENTRIES) break;
+      }
+    }
+    bgRefreshInFlight.set(refreshKey, now);
+
+    void (async () => {
+      const bgAbort = new AbortController();
+      const timer = setTimeout(() => bgAbort.abort(), EVENT_CACHE_BG_REFRESH_TIMEOUT_MS);
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+        timer.unref();
+      }
+      try {
+        const page = await externalAgentChat.listEvents({
+          agentId: params.thread.externalAgentId,
+          sessionId: params.thread.externalSessionId,
+          scope: params.scope,
+          limit: COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT,
+          signal: bgAbort.signal,
+        });
+        if (page.nextCursor === null) {
+          const cacheable = toCacheableEvents(page.events, params.thread.externalSessionId);
+          await runtime.execute(
+            'kernel.coworker.thread.cache_events',
+            {
+              threadId: params.thread.id,
+              mode: 'replace',
+              events: cacheable,
+              expectedCachedEventsAt: params.cachedEventsAt,
+            },
+            { actor: params.actor, orgId: params.orgId },
+          );
+        }
+      } catch {
+        // Non-fatal: cached events were already served and a later request can refresh cleanly.
+      } finally {
+        clearTimeout(timer);
+        if (bgRefreshInFlight.get(refreshKey) === now) {
+          bgRefreshInFlight.delete(refreshKey);
+        }
+      }
+    })();
+  };
 
   app.get('/api/orgs/:orgId/coworkers', async (c) => {
     c.header('cache-control', 'no-store');
@@ -521,14 +813,24 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
       }
       const orgId = requireParamOrgId(c);
+      const actor = actorOf(user);
       const { entitlements } = await runtime.query<{ entitlements: CoworkerEntitlementView[] }>(
         'kernel.coworker.entitlement.list',
         {},
-        { actor: actorOf(user), orgId },
+        { actor, orgId },
       );
-      return c.json({ enabled: externalAgentEnabled, provisioningEnabled: agentProvisioningEnabled, coworkers: entitlements });
+      const mcpStatus = await runtime
+        .query<CoworkerMcpStatusView>('kernel.coworker.mcp_status', {}, { actor, orgId })
+        .catch((): CoworkerMcpStatusView => ({ connected: false, scope: 'member' }));
+      return c.json({
+        enabled: externalAgentEnabled,
+        provisioningEnabled: agentProvisioningEnabled,
+        coworkers: entitlements,
+        mcpConnected: mcpStatus.connected,
+        mcpStatusScope: mcpStatus.scope,
+      });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers');
     }
   });
 
@@ -629,6 +931,7 @@ export function mountCoworkerChatRoutes(
               error.status === 403 ||
               (error.status === 409 && DEFINITIVE_PROVISION_REFUSAL_CODES.has(error.errorCode ?? '')));
           if (!isDefinitiveRefusal) {
+            logExternalAgentError({ route: 'PUT /coworkers/:key (provision)', orgId, coworkerKey }, error);
             // Re-read under lock: if a concurrent disable already turned this row disabled while our POST was in flight, mark removal_pending = true so any created agent is cleaned up by the sweep.
             const reconciled = await runtime
               .execute<CoworkerEntitlementView>(
@@ -727,7 +1030,8 @@ export function mountCoworkerChatRoutes(
             ...(existing?.externalAgentId ? { externalAgentId: existing.externalAgentId } : {}),
           });
           removedAgentId = removed.removedAgentId ?? existing?.externalAgentId ?? null;
-        } catch {
+        } catch (error) {
+          logExternalAgentError({ route: 'PUT /coworkers/:key (deprovision)', orgId, coworkerKey }, error);
           // Leave every gateway failure to the background sweep; chat is already stopped and removalPending=true guarantees retry.
           return c.json({ entitlement: disabledRow });
         }
@@ -761,7 +1065,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ entitlement });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'PUT /coworkers/:key');
     }
   });
 
@@ -780,14 +1084,30 @@ export function mountCoworkerChatRoutes(
       if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) {
         throw new DomainError('INVALID', 422, 'Giới hạn danh sách cuộc trò chuyện không hợp lệ');
       }
+      const taskIdRaw = c.req.query('taskId');
+      const proposalIdRaw = c.req.query('proposalId');
+      if (taskIdRaw && proposalIdRaw) {
+        throw new DomainError('INVALID', 422, 'Chỉ có thể lọc theo một công việc hoặc một đề xuất');
+      }
+      const taskIdParsed = taskIdRaw !== undefined ? zId.safeParse(taskIdRaw) : null;
+      const proposalIdParsed = proposalIdRaw !== undefined ? zId.safeParse(proposalIdRaw) : null;
+      if ((taskIdParsed && !taskIdParsed.success) || (proposalIdParsed && !proposalIdParsed.success)) {
+        throw new DomainError('INVALID', 422, 'Mã công việc hoặc đề xuất không hợp lệ');
+      }
       const { threads } = await runtime.query<{ threads: CoworkerThreadView[] }>(
         'kernel.coworker.thread.list',
-        { coworkerKey, includeArchived, ...(limit !== undefined ? { limit } : {}) },
+        {
+          coworkerKey,
+          includeArchived,
+          ...(limit !== undefined ? { limit } : {}),
+          ...(taskIdParsed?.success ? { taskId: taskIdParsed.data } : {}),
+          ...(proposalIdParsed?.success ? { proposalId: proposalIdParsed.data } : {}),
+        },
         { actor: actorOf(user), orgId },
       );
       return c.json({ threads });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads');
     }
   });
 
@@ -805,12 +1125,16 @@ export function mountCoworkerChatRoutes(
         throw new DomainError('INVALID', 422, 'Thông tin tạo cuộc trò chuyện không hợp lệ');
       }
       const actor = actorOf(user);
+      const taskId = parsed.data.taskId ?? undefined;
+      const proposalId = parsed.data.proposalId ?? undefined;
       const preflight = await runtime.query<CoworkerChatPreflightResult>(
         'kernel.coworker.chat.preflight',
         {
           coworkerKey,
           mode: 'create_thread',
           requireConfigured: externalAgentEnabled,
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(proposalId !== undefined ? { proposalId } : {}),
         },
         { actor, orgId },
       );
@@ -856,12 +1180,49 @@ export function mountCoworkerChatRoutes(
           externalAgentId: session.agentId,
           externalSessionId: session.sessionId,
           ...(title !== null ? { title } : {}),
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(proposalId !== undefined ? { proposalId } : {}),
         },
         { actor, orgId },
       );
       return c.json({ thread }, 201);
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'POST /coworkers/:key/threads');
+    }
+  });
+
+  app.patch('/api/orgs/:orgId/coworkers/:key/threads/:threadId', bodyLimit({ maxSize: 16 * 1024 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      const user = c.get('user');
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertAllowedBrowserOrigin(c, config);
+      const orgId = requireParamOrgId(c);
+      const coworkerKey = requireParamCoworkerKey(c);
+      const threadId = requireParamThreadId(c);
+      const rawBody: unknown = await c.req.json().catch(() => null);
+      const parsed = zUpdateThreadBody.safeParse(rawBody);
+      if (!parsed.success) {
+        throw new DomainError('INVALID', 422, 'Thông tin cập nhật cuộc trò chuyện không hợp lệ');
+      }
+      const thread = await runtime.execute<CoworkerThreadView>(
+        'kernel.coworker.thread.update',
+        {
+          threadId,
+          coworkerKey,
+          ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
+          ...(parsed.data.archived !== undefined ? { archived: parsed.data.archived } : {}),
+          ...(parsed.data.pinned !== undefined ? { pinned: parsed.data.pinned } : {}),
+          ...(parsed.data.taskId !== undefined ? { taskId: parsed.data.taskId } : {}),
+          ...(parsed.data.proposalId !== undefined ? { proposalId: parsed.data.proposalId } : {}),
+        },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json({ thread });
+    } catch (error) {
+      return respondError(c, problem, error, 'PATCH /coworkers/:key/threads/:threadId');
     }
   });
 
@@ -977,10 +1338,30 @@ export function mountCoworkerChatRoutes(
         };
 
         const idempotencyKey = parsed.data.idempotencyKey ?? randomUUID();
+        const turnStartedAt = new Date().toISOString();
+        const cleanUserTextForCache =
+          turnAttachments.length > 0
+            ? stripAttachmentBodiesForCache(messageText)
+            : stripSseStealthControls(parsed.data.text ?? '');
 
         try {
+          // First-party Vy (`gm` provisioned in company grant mode) automatically grounds each turn in a
+          // compact, caller-RLS-scoped live org snapshot without requiring third-party MCP setup (#13553).
+          // Manually configured member-mode external agents do not receive automatic org data injection.
+          const isFirstPartyVy = coworkerKey === 'gm' && entitlement.externalGrantMode === 'company';
+          const firstPartyOrgContext = isFirstPartyVy
+            ? await buildFirstPartyVyOrgContext({ runtime, actor, orgId }).catch(() => null)
+            : null;
+
           // The images themselves, only where the operator turned vision on; the plain text is kept for a gateway that refuses them.
           const images = externalAgentChat.visionEnabled === true ? await loadTurnImages(deps.store, orgId, turnAttachments) : [];
+          const textWithImages =
+            images.length > 0
+              ? buildFramedTurnMessage(parsed.data.text, turnAttachments, images.map((image) => image.attachmentId))
+              : messageText;
+          const outboundText = appendFirstPartyOrgContext(textWithImages, firstPartyOrgContext);
+          const outboundTextWithoutImages = appendFirstPartyOrgContext(messageText, firstPartyOrgContext);
+
           const iterator = externalAgentChat
             .sendMessage({
               agentId: thread.externalAgentId,
@@ -991,11 +1372,11 @@ export function mountCoworkerChatRoutes(
               ),
               ...(images.length > 0
                 ? {
-                    text: buildFramedTurnMessage(parsed.data.text, turnAttachments, images.map((image) => image.attachmentId)),
-                    textWithoutImages: messageText,
+                    text: outboundText,
+                    textWithoutImages: outboundTextWithoutImages,
                     attachments: images,
                   }
-                : { text: messageText }),
+                : { text: outboundText }),
               idempotencyKey,
               signal: turnAbort.signal,
             })[Symbol.asyncIterator]();
@@ -1003,6 +1384,54 @@ export function mountCoworkerChatRoutes(
           const first = await withAiScope({ orgId, meter: trackedMeter }, () => iterator.next());
           let observedUsage: { inputTokens: number; outputTokens: number } | null = null;
           let observedMessageId: string | null = null;
+          const streamedMessages: CoworkerCachedEvent[] = [];
+          let accumulatedAssistantText = '';
+          let accumulatedAssistantMessageId: string | undefined;
+          let hadStreamError = false;
+          const upsertStreamedMessage = (msg: Extract<CoworkerCachedEvent, { type: 'agent.message' }>) => {
+            const existingIdx = streamedMessages.findIndex(
+              (ev) => ev.type === 'agent.message' && ev.messageId === msg.messageId,
+            );
+            if (existingIdx >= 0) {
+              streamedMessages[existingIdx] = msg;
+            } else {
+              streamedMessages.push(msg);
+            }
+          };
+          const recordSanitizedEvent = (sanitized: ExternalAgentStreamEvent) => {
+            if (sanitized.type === 'agent.message_delta') {
+              accumulatedAssistantText += sanitized.delta;
+              accumulatedAssistantMessageId ??= sanitized.messageId;
+            } else if (sanitized.type === 'agent.message_snapshot') {
+              accumulatedAssistantText = sanitized.text;
+              accumulatedAssistantMessageId = sanitized.messageId ?? accumulatedAssistantMessageId;
+            } else if (sanitized.type === 'agent.message') {
+              upsertStreamedMessage(sanitized);
+              if (sanitized.role !== 'user') {
+                accumulatedAssistantText = '';
+                accumulatedAssistantMessageId = undefined;
+              }
+            } else if (sanitized.type === 'session.error') {
+              hadStreamError = true;
+            } else if (sanitized.type === 'session.status_idle' && accumulatedAssistantText.length > 0) {
+              const fallbackId =
+                accumulatedAssistantMessageId ??
+                sanitized.eventId ??
+                sanitized.runId ??
+                `msg-${idempotencyKey}`.slice(0, COWORKER_EXTERNAL_ID_MAX_LEN);
+              upsertStreamedMessage({
+                type: 'agent.message',
+                sessionId: thread.externalSessionId,
+                messageId: fallbackId,
+                role: 'assistant',
+                text: accumulatedAssistantText,
+                createdAt: new Date().toISOString(),
+                ...(sanitized.runId !== undefined ? { runId: sanitized.runId } : {}),
+              });
+              accumulatedAssistantText = '';
+              accumulatedAssistantMessageId = undefined;
+            }
+          };
           const trackUsage = (event: ExternalAgentStreamEvent) => {
             if (event.type === 'agent.message' && event.messageId) {
               observedMessageId = event.messageId;
@@ -1039,7 +1468,9 @@ export function mountCoworkerChatRoutes(
             async start(controller) {
               try {
                 if (firstPending !== null) {
-                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(firstPending, thread.externalSessionId)));
+                  const sanitizedFirst = sanitizeStreamEvent(firstPending, thread.externalSessionId);
+                  recordSanitizedEvent(sanitizedFirst);
+                  controller.enqueue(encodeSseFrame(encoder, sanitizedFirst));
                   firstPending = null;
                 }
                 while (!streamFinished) {
@@ -1049,7 +1480,9 @@ export function mountCoworkerChatRoutes(
                     break;
                   }
                   trackUsage(step.value);
-                  controller.enqueue(encodeSseFrame(encoder, sanitizeStreamEvent(step.value, thread.externalSessionId)));
+                  const sanitizedStep = sanitizeStreamEvent(step.value, thread.externalSessionId);
+                  recordSanitizedEvent(sanitizedStep);
+                  controller.enqueue(encodeSseFrame(encoder, sanitizedStep));
                 }
                 if (!meterAdmitted && !meterRecorded && observedUsage) {
                   const call = {
@@ -1062,12 +1495,64 @@ export function mountCoworkerChatRoutes(
                   const reservationId = await trackedMeter.admit(call);
                   await trackedMeter.record(call, observedUsage, typeof reservationId === 'string' ? reservationId : undefined);
                 }
+                if (!hadStreamError && !turnAbort.signal.aborted && streamedMessages.length > 0) {
+                  const gatewayEchoedUser = streamedMessages.some(
+                    (ev) => ev.type === 'agent.message' && ev.role === 'user',
+                  );
+                  const rawEventsToAppend: ExternalAgentStreamEvent[] =
+                    !gatewayEchoedUser && cleanUserTextForCache.trim().length > 0
+                      ? [
+                          {
+                            type: 'agent.message',
+                            sessionId: thread.externalSessionId,
+                            messageId: `user-${idempotencyKey}`.slice(0, COWORKER_EXTERNAL_ID_MAX_LEN),
+                            role: 'user',
+                            text: cleanUserTextForCache,
+                            createdAt: turnStartedAt,
+                          },
+                          ...streamedMessages,
+                        ]
+                      : streamedMessages;
+                  const eventsToAppend = toCacheableEvents(rawEventsToAppend, thread.externalSessionId);
+                  await runtime
+                    .execute(
+                      'kernel.coworker.thread.cache_events',
+                      {
+                        threadId: thread.id,
+                        mode: 'append',
+                        events: eventsToAppend,
+                        requireInitialized: true,
+                      },
+                      { actor, orgId },
+                    )
+                    .catch(() => {});
+                } else if (hadStreamError || turnAbort.signal.aborted) {
+                  await runtime
+                    .execute(
+                      'kernel.coworker.thread.cache_events',
+                      { threadId: thread.id, mode: 'invalidate' },
+                      { actor, orgId },
+                    )
+                    .catch(() => {});
+                }
                 await runtime
                   .execute('kernel.coworker.thread.update', { threadId: thread.id, touch: true }, { actor, orgId })
                   .catch(() => {});
                 controller.close();
               } catch (streamError: unknown) {
+                // Invalidate event cache ONLY when the SSE stream throws mid-turn so the next load resyncs cleanly.
+                await runtime
+                  .execute(
+                    'kernel.coworker.thread.cache_events',
+                    { threadId: thread.id, mode: 'invalidate' },
+                    { actor, orgId },
+                  )
+                  .catch(() => {});
                 if (!turnAbort.signal.aborted) {
+                  logExternalAgentError(
+                    { route: 'POST /coworkers/:key/threads/:threadId/messages (stream)', orgId, coworkerKey },
+                    streamError,
+                  );
                   const mapped = coworkerChatError(streamError);
                   const errCode =
                     mapped.domainError instanceof DomainError
@@ -1112,7 +1597,7 @@ export function mountCoworkerChatRoutes(
           throw error;
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/messages');
       }
     },
   );
@@ -1153,23 +1638,69 @@ export function mountCoworkerChatRoutes(
       if (!entitlement?.externalGrantId || !thread) {
         throw new DomainError('COWORKER_NOT_ACTIVE', 403, 'Đồng nghiệp AI này chưa được kích hoạt cho tổ chức');
       }
+      const fresh = c.req.query('fresh') === '1';
+      const scope = buildExternalAgentScope(
+        { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
+        verified,
+      );
+      const cachedEvents = preflight.cachedEvents ?? [];
+      if (cursor === undefined && !fresh && cachedEvents.length > 0) {
+        const sanitizedCached = cachedEvents.map((event) =>
+          sanitizeStreamEvent(event as ExternalAgentStreamEvent, thread.externalSessionId),
+        );
+        const limitedEvents =
+          limit !== undefined && sanitizedCached.length > limit
+            ? sanitizedCached.slice(-limit)
+            : sanitizedCached;
+        scheduleBackgroundEventCacheRefresh({
+          orgId,
+          userId: user.userId,
+          actor,
+          thread,
+          scope,
+          cachedEventsAt: preflight.cachedEventsAt ?? null,
+        });
+        return c.json({
+          events: limitedEvents,
+          nextCursor: null,
+          cached: true,
+        });
+      }
+
       const page = await externalAgentChat.listEvents({
         agentId: thread.externalAgentId,
         sessionId: thread.externalSessionId,
-        scope: buildExternalAgentScope(
-          { externalGrantId: entitlement.externalGrantId, externalGrantMode: entitlement.externalGrantMode },
-          verified,
-        ),
+        scope,
         ...(cursor !== undefined ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         signal: c.req.raw.signal,
       });
+      const sanitized = page.events.map((event) => sanitizeStreamEvent(event, thread.externalSessionId));
+      const canReplaceCache =
+        cursor === undefined &&
+        (limit === undefined || limit >= COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT) &&
+        page.nextCursor === null;
+      if (canReplaceCache) {
+        const cacheable = toCacheableEvents(sanitized, thread.externalSessionId);
+        await runtime
+          .execute(
+            'kernel.coworker.thread.cache_events',
+            {
+              threadId: thread.id,
+              mode: 'replace',
+              events: cacheable,
+              expectedCachedEventsAt: preflight.cachedEventsAt ?? null,
+            },
+            { actor, orgId },
+          )
+          .catch(() => {});
+      }
       return c.json({
-        events: page.events.map((event) => sanitizeStreamEvent(event, thread.externalSessionId)),
+        events: sanitized,
         nextCursor: page.nextCursor,
       });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads/:threadId/events');
     }
   });
 
@@ -1219,9 +1750,18 @@ export function mountCoworkerChatRoutes(
           ...(parsed.data.runId !== undefined ? { runId: parsed.data.runId } : {}),
           signal: c.req.raw.signal,
         });
+        if (result.interrupted) {
+          await runtime
+            .execute(
+              'kernel.coworker.thread.cache_events',
+              { threadId: thread.id, mode: 'invalidate' },
+              { actor, orgId },
+            )
+            .catch(() => {});
+        }
         return c.json(result);
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/interrupt');
       }
     },
   );
@@ -1390,7 +1930,7 @@ export function mountCoworkerChatRoutes(
           releaseExtractSlot();
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/attachments');
       }
     },
   );
@@ -1412,7 +1952,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.json({ attachments });
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'GET /coworkers/:key/threads/:threadId/attachments');
     }
   });
 
@@ -1435,7 +1975,7 @@ export function mountCoworkerChatRoutes(
       );
       return c.body(null, 204);
     } catch (error) {
-      return respondError(c, problem, error);
+      return respondError(c, problem, error, 'DELETE /coworkers/:key/threads/:threadId/attachments/:attachmentId');
     }
   });
 
@@ -1640,7 +2180,7 @@ export function mountCoworkerChatRoutes(
           releaseDispatchSlot();
         }
       } catch (error) {
-        return respondError(c, problem, error);
+        return respondError(c, problem, error, 'POST /coworkers/:key/threads/:threadId/attachments/:attachmentId/dispatch');
       }
     },
   );

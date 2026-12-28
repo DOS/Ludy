@@ -3,8 +3,19 @@
 // Strict Zod schemas and DTO types for channels, DMs, object-linked threads, inline Approval Cards,
 // @Vy mention triggers, reactions, and read cursors.
 import { z } from 'zod';
+import { NAMED_COWORKER_KEYS, type NamedCoworkerKey } from './coworkers.ts';
 import { zMessengerAppCard } from './messenger-webhooks.ts';
 import { zId, zProposalStatus } from './schemas.ts';
+
+export const MESSENGER_MAX_MENTIONS = 25;
+
+export const MESSENGER_COWORKER_KEYS = NAMED_COWORKER_KEYS;
+export type MessengerCoworkerKey = NamedCoworkerKey;
+export const zMessengerCoworkerKey = z.enum(MESSENGER_COWORKER_KEYS);
+
+export const MESSENGER_COWORKER_READINESS_STATES = ['active', 'unhired', 'disabled'] as const;
+export type MessengerCoworkerReadiness = (typeof MESSENGER_COWORKER_READINESS_STATES)[number];
+export const zMessengerCoworkerReadiness = z.enum(MESSENGER_COWORKER_READINESS_STATES);
 
 export const MESSENGER_CHANNEL_KINDS = ['public', 'private', 'dm'] as const;
 export type MessengerChannelKind = (typeof MESSENGER_CHANNEL_KINDS)[number];
@@ -37,6 +48,8 @@ export const MESSENGER_VY_DISPATCH_STATUSES = [
   'none',
   'queued',
   'replied',
+  'unhired',
+  'proposal_created',
   'disabled',
   'budget_exhausted',
   'kill_switched',
@@ -138,7 +151,7 @@ const zMessengerMessageSendBase = z.strictObject({
   channelId: zId,
   parentMessageId: zId.optional(),
   body: zMessageBody,
-  mentions: z.array(zId).max(50).optional(),
+  mentions: z.array(zId).max(MESSENGER_MAX_MENTIONS).optional(),
   objectType: zMessengerObjectType.optional(),
   objectId: zId.optional(),
   approvalId: zId.optional(),
@@ -190,6 +203,13 @@ export const zMessengerMessageListInput = z
   });
 export type MessengerMessageListInput = z.infer<typeof zMessengerMessageListInput>;
 
+export const zMessengerMessageSearchInput = z.strictObject({
+  q: z.string().trim().min(2).max(100),
+  channelId: zId.optional(),
+  limit: z.number().int().min(1).max(20).default(8),
+});
+export type MessengerMessageSearchInput = z.infer<typeof zMessengerMessageSearchInput>;
+
 export const zMessengerReactionToggleInput = z.strictObject({
   messageId: zId,
   emoji: zEmoji,
@@ -205,6 +225,8 @@ export type MessengerReadMarkInput = z.infer<typeof zMessengerReadMarkInput>;
 export const zMessengerVyReplyRecordInput = z.strictObject({
   channelId: zId,
   parentMessageId: zId.optional(),
+  coworkerKey: zMessengerCoworkerKey.optional(),
+  approvalId: zId.optional(),
   body: zMessageBody,
   clientIdempotencyKey: zClientIdempotencyKey.optional(),
 });
@@ -213,8 +235,16 @@ export type MessengerVyReplyRecordInput = z.infer<typeof zMessengerVyReplyRecord
 export const zMessengerVyReplyStatusInput = z.strictObject({
   channelId: zId,
   triggerMessageId: zId,
+  coworkerKey: zMessengerCoworkerKey.optional(),
 });
 export type MessengerVyReplyStatusInput = z.infer<typeof zMessengerVyReplyStatusInput>;
+
+export const zMessengerMentionCandidatesInput = z.strictObject({
+  channelId: zId,
+  q: z.string().trim().max(80).optional(),
+  limit: z.number().int().min(1).max(100).default(50),
+});
+export type MessengerMentionCandidatesInput = z.infer<typeof zMessengerMentionCandidatesInput>;
 
 export const zMessengerMessageSystemPostInput = z
   .strictObject({
@@ -250,6 +280,7 @@ export const zMessengerChannelView = z.object({
   isMember: z.boolean(),
   memberRole: zMessengerChannelMemberRole.nullable(),
   unreadCount: z.number().int().nonnegative(),
+  unreadMentionCount: z.number().int().nonnegative().optional(),
 });
 export type MessengerChannelView = z.infer<typeof zMessengerChannelView>;
 
@@ -286,6 +317,7 @@ export const zMessengerMessageView = z.object({
   parentMessageId: zId.nullable(),
   senderKind: zMessengerMessageSenderKind,
   authorUserId: zId.nullable(),
+  coworkerKey: zMessengerCoworkerKey.nullable().optional(),
   appName: z.string().nullable().optional(),
   appCard: zMessengerAppCard.nullable().optional(),
   body: z.string(),
@@ -311,12 +343,45 @@ export const zMessengerVyDispatchView = z.object({
 });
 export type MessengerVyDispatchView = z.infer<typeof zMessengerVyDispatchView>;
 
+export const zMessengerCoworkerDispatchView = z.object({
+  coworkerKey: zMessengerCoworkerKey,
+  displayName: z.string(),
+  status: zMessengerVyDispatchStatus,
+  replyMessageId: zId.nullable(),
+  proposalId: zId.nullable().optional(),
+  note: z.string().nullable(),
+});
+export type MessengerCoworkerDispatchView = z.infer<typeof zMessengerCoworkerDispatchView>;
+
 export const zMessengerMessageSendResult = z.object({
   message: zMessengerMessageView,
   deduplicated: z.boolean(),
   vyDispatch: zMessengerVyDispatchView,
+  coworkerDispatches: z.array(zMessengerCoworkerDispatchView).optional(),
 });
 export type MessengerMessageSendResult = z.infer<typeof zMessengerMessageSendResult>;
+
+export const zMessengerMentionCandidateHuman = z.object({
+  userId: zId,
+  displayName: z.string().nullable(),
+  role: zMessengerChannelMemberRole.nullable(),
+});
+export type MessengerMentionCandidateHuman = z.infer<typeof zMessengerMentionCandidateHuman>;
+
+export const zMessengerMentionCandidateCoworker = z.object({
+  coworkerKey: zMessengerCoworkerKey,
+  displayName: z.string(),
+  defaultName: z.string(),
+  roleTitle: z.string(),
+  readiness: zMessengerCoworkerReadiness,
+});
+export type MessengerMentionCandidateCoworker = z.infer<typeof zMessengerMentionCandidateCoworker>;
+
+export const zMessengerMentionCandidatesResult = z.object({
+  humans: z.array(zMessengerMentionCandidateHuman),
+  coworkers: z.array(zMessengerMentionCandidateCoworker),
+});
+export type MessengerMentionCandidatesResult = z.infer<typeof zMessengerMentionCandidatesResult>;
 
 export const zMessengerMessageSystemPostResult = z.object({
   message: zMessengerMessageView,
@@ -330,6 +395,24 @@ export const zMessengerMessageListResult = z.object({
   hasMore: z.boolean(),
 });
 export type MessengerMessageListResult = z.infer<typeof zMessengerMessageListResult>;
+
+export const zMessengerMessageSearchHit = z.object({
+  messageId: zId,
+  channelId: zId,
+  channelName: z.string(),
+  channelKind: zMessengerChannelKind,
+  parentMessageId: zId.nullable(),
+  senderKind: zMessengerMessageSenderKind,
+  authorUserId: zId.nullable(),
+  excerpt: z.string(),
+  createdAt: z.string(),
+});
+export type MessengerMessageSearchHit = z.infer<typeof zMessengerMessageSearchHit>;
+
+export const zMessengerMessageSearchResult = z.object({
+  hits: z.array(zMessengerMessageSearchHit),
+});
+export type MessengerMessageSearchResult = z.infer<typeof zMessengerMessageSearchResult>;
 
 export const zMessengerReactionToggleResult = z.object({
   messageId: zId,

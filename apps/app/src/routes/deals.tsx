@@ -25,6 +25,7 @@ import { DealImportDialog } from '../components/deal-import-dialog.tsx';
 import { DealFilterBar } from '../components/deal-filter-bar.tsx';
 import { DealPartyDuplicate, refreshDeals, type Member } from '../components/deal-form.tsx';
 import { DealNextSteps, useNextStepCount } from '../components/deal-next-steps.tsx';
+import { DyStaleDealsBanner } from '../components/deal-dy-stale-followup.tsx';
 import { DealRenewalsTab } from '../components/deal-renewals-tab.tsx';
 import { HotLeadsQueue } from '../components/hot-leads-queue.tsx';
 import { PromoCodesTab } from '../components/promo-codes-tab.tsx';
@@ -525,7 +526,7 @@ export function DealsPage() {
     <div
       className={
         view === 'board'
-          ? 'flex flex-col px-4 py-3 md:h-[calc(100dvh-3.5rem)] md:overflow-hidden md:px-6'
+          ? 'flex flex-col px-4 py-3 md:h-[calc(100dvh-var(--shell-topbar-h))] md:overflow-hidden md:px-6'
           : 'px-4 py-3 md:px-6'
       }
     >
@@ -658,6 +659,11 @@ export function DealsPage() {
         />
       ) : (
         <>
+          <DyStaleDealsBanner
+            canEdit={canEdit}
+            canManage={canManage}
+            onOpenDeal={openDealDetail}
+          />
           {!noDeals && (
             <DealFilterBar
               bar={bar}

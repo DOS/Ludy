@@ -39,7 +39,10 @@ const WITHIN_WINDOW_NOW = new Date(STARTED_AT.getTime() + 60_000);
 
 interface MockMeetingRow {
   recorder_user_id: string;
+  extension_token_id?: string | null;
   started_at: Date | string | null;
+  ended_at?: Date | string | null;
+  recording_stop_reason?: string | null;
   audio_day: Date | string;
   text_day: Date | string | null;
 }
@@ -81,7 +84,10 @@ interface MockState {
 function defaultMeeting(overrides: Partial<MockMeetingRow> = {}): MockMeetingRow {
   return {
     recorder_user_id: RECORDER_LOWER,
+    extension_token_id: null,
     started_at: STARTED_AT,
+    ended_at: null,
+    recording_stop_reason: null,
     audio_day: '2026-12-30',
     text_day: '2027-12-20',
     ...overrides,
@@ -374,18 +380,57 @@ describe('live-assemble hardening (#11692)', () => {
     expect(h.getMaxInFlight()).toBe(1);
   });
 
-  it('rejects extension tokens and non-user actors in liveAssemblePlan before querying the database', async () => {
-    const extActor = {
+  it('enforces extension_token_id isolation and rejects non-user actors in liveAssemblePlan (#13450)', async () => {
+    const ownedTokenId = '00000000-0000-7000-8000-000000000888';
+    const foreignTokenId = '00000000-0000-7000-8000-000000000999';
+    const foreignExtActor = {
       type: 'user',
       userId: RECORDER_LOWER,
       aal: 'aal1',
       mfaAt: null,
       sessionId: 'ext-1',
-      extension: { tokenId: '00000000-0000-7000-8000-000000000999', scopes: ['meetings'] },
+      extension: { tokenId: foreignTokenId, scopes: ['meetings'] },
     } as unknown as UserActor;
-    const hExt = createHarness({}, { actor: extActor });
-    await expectDomainError(() => liveAssemblePlan.handler(hExt.queryCtx, { meetingId: MEETING_ID }), 'FORBIDDEN', 403);
-    expect(hExt.queries).toHaveLength(0);
+    const hForeign = createHarness(
+      { meetingRow: defaultMeeting({ extension_token_id: ownedTokenId }) },
+      { actor: foreignExtActor },
+    );
+    await expectDomainError(() => liveAssemblePlan.handler(hForeign.queryCtx, { meetingId: MEETING_ID, finalize: true }), 'MEETING_NOT_FOUND', 404);
+
+    const hNoToken = createHarness(
+      { meetingRow: defaultMeeting({ extension_token_id: null }) },
+      { actor: foreignExtActor },
+    );
+    await expectDomainError(() => liveAssemblePlan.handler(hNoToken.queryCtx, { meetingId: MEETING_ID, finalize: true }), 'MEETING_NOT_FOUND', 404);
+
+    const ownedExtActor = {
+      type: 'user',
+      userId: RECORDER_LOWER,
+      aal: 'aal1',
+      mfaAt: null,
+      sessionId: 'ext-2',
+      extension: { tokenId: ownedTokenId, scopes: ['meetings'] },
+    } as unknown as UserActor;
+    const hOwned = createHarness(
+      {
+        meetingRow: defaultMeeting({ extension_token_id: ownedTokenId }),
+        liveChunks: [{ seq: 0, length_seconds: 15, file_id: FILE_ID_0_LOWER, size_bytes: 512, created_at: '2026-12-20T09:00:15.000Z' }],
+        fileRows: [
+          {
+            id: FILE_ID_0_LOWER,
+            storage_key: fileKey(ORG_ID, 'b'.repeat(64)),
+            generation: 'g1',
+            sha256: 'b'.repeat(64),
+            content_type: 'audio/webm',
+          },
+        ],
+        keyRows: [{ seq: 0, key_id: 'k1', wrapped_key: Buffer.alloc(60, 1) }],
+      },
+      { actor: ownedExtActor, now: WITHIN_WINDOW_NOW },
+    );
+    const plan = await liveAssemblePlan.handler(hOwned.queryCtx, { meetingId: MEETING_ID, finalize: true });
+    expect(plan.pieces).toHaveLength(1);
+    expect(plan.missing).toEqual([]);
 
     const hSys = createHarness({}, { actor: { type: 'system', component: 'meetings.worker' } });
     await expectDomainError(() => liveAssemblePlan.handler(hSys.queryCtx, { meetingId: MEETING_ID }), 'FORBIDDEN', 403);

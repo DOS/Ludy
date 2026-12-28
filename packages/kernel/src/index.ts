@@ -32,6 +32,7 @@ export * from './offboarding.ts';
 export * from './personal-data.ts';
 export * from './subject-key-reseal.ts';
 export * from './agents.ts';
+export * from './agent-profile.ts';
 export * from './channels.ts';
 export * from './conversations.ts';
 export * from './conversation-faq.ts';
@@ -60,16 +61,63 @@ export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export {
+  actorHasEntityAccess,
+  assertAutomationActor,
+  loadAutomationActorContext,
+  type AutomationActorContext,
+} from './automation-flow-actor.ts';
+export {
+  evaluateFlowConditions,
+  interpolateFlowTemplate,
+  type FlowFieldAllowlist,
+  type FlowFieldKind,
+  type FlowFieldSpec,
+  type FlowSnapshotContext,
+  type InterpolateResult,
+} from './automation-flow-dsl.ts';
+export {
+  FLOW_TRIGGER_SPECS,
+  normalizeTriggerEvent,
+  type NormalizedTriggerRef,
+  type TriggerSpec,
+} from './automation-flow-triggers.ts';
+export {
+  FLOW_ACTION_REGISTRY,
+  FLOW_PROPOSAL_PREPARERS,
+  automationFlowCommands,
+  automationFlowQueries,
+  computeFlowDerivedMeta,
+  flowArchive,
+  flowCreate,
+  flowDispatch,
+  flowDryRun,
+  flowEnable,
+  flowGet,
+  flowList,
+  flowPause,
+  flowProposalRequest,
+  flowRunsList,
+  flowUpdate,
+  type FlowActionMeta,
+  type FlowDispatchResult,
+} from './automation-flows.ts';
+export {
+  buildCalendarCommands,
   buildCalendarQueries,
   buildCalendarUnifiedRangeQuery,
   busyOf,
+  calendarLeaveBlockAdd,
+  insertInternalCalendarEvent,
   workingHoursOf,
+  type CalendarCommandsOptions,
   type CalendarHolidayOverridesProvider,
   type CalendarLayerProvider,
   type CalendarLayerReadInput,
   type CalendarLayerReadResult,
   type CalendarUnifiedOptions,
+  type CalendarVyScheduleGate,
   type CoveredAgendaInterval,
+  type ManagedCalendarEventsResolver,
 } from './calendar.ts';
 export { acquireAdvisoryXactLock, acquireAdvisoryXactLockShared, acquireNoteVyLock, advisoryLockKey, hostCalendarLockKey, hubGrantLockKey, noteVyLockKey } from './advisory-lock.ts';
 export { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, TODO_WRITEBACK_GENERIC_SUMMARY, busyPieces, caldavUrlHashes, cutOut, writeBackBackoffMs, writeBackEventId, writeBackHash, type InboundTodoLink, type SealedCalendarCredential, type WriteBackAction } from './calendar-connections.ts';
@@ -104,11 +152,12 @@ export {
   type McpPartyTimelineItem,
 } from './mcp-party-timeline.ts';
 export { zMcpSeatsInput } from './mcp-seats.ts';
-export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from './mcp-write.ts';
+export { mcpConversationAssign, mcpConversationResolve, mcpConversationReopen, mcpConversationNote, mcpConversationLinkContact, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact, mcpRoutineLinkProposal, mcpRoutineStepRecord } from './mcp-write.ts';
 export { MCP_PROPOSAL_NOTICE_SWEEP_MS, sweepMcpProposalNotices } from './mcp-proposal-notice.ts';
 export { MCP_ENGAGE_READS_NOTICE_SWEEP_MS, sweepMcpEngageReadsNotices } from './mcp-engage-reads-notice.ts';
 export {
   MCP_WAKE_PROVIDER,
+  coworkerProvisionBindWake,
   type McpWakeCredential,
   type McpWakeDeliveryRow,
   type McpWakeLinePlan,
@@ -141,6 +190,8 @@ export {
   COWORKER_ENTITLEMENT_STATUSES,
   COWORKER_EXTERNAL_GRANT_MODES,
   COWORKER_EXTERNAL_ID_MAX_LEN,
+  COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES,
+  COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT,
   COWORKER_THREAD_TITLE_MAX_LEN,
   PAID_COWORKER_KEYS,
   assertPaidCoworkerBillingEntitled,
@@ -161,9 +212,12 @@ export {
   coworkerEntitlementReconcile,
   coworkerEntitlementSet,
   coworkerKillSwitchCheck,
+  coworkerMcpStatus,
   coworkerProvisionNotify,
   coworkerProvisionRecord,
+  coworkerReadinessList,
   coworkerThreadArchive,
+  coworkerThreadCacheEvents,
   coworkerThreadCreate,
   coworkerThreadGet,
   coworkerThreadList,
@@ -172,6 +226,7 @@ export {
   sanitizeCoworkerThreadTitle,
   suggestedWorkflowsForMime,
   zBoundedExternalId,
+  zCoworkerCachedEvent,
   zCoworkerAttachmentExtractionStatus,
   zCoworkerAttachmentWorkflowTarget,
   zCoworkerEntitlementStatus,
@@ -184,10 +239,13 @@ export {
   type CoworkerBillingEntitlementItem,
   type CoworkerBillingSnapshotPort,
   type CoworkerBillingSnapshotResult,
+  type CoworkerCachedEvent,
   type CoworkerChatPreflightResult,
   type CoworkerEntitlementStatus,
   type CoworkerEntitlementView,
   type CoworkerExternalGrantMode,
+  type CoworkerMcpStatusScope,
+  type CoworkerMcpStatusView,
   type CoworkerThreadView,
 } from './coworker-chat.ts';
 export {
@@ -242,6 +300,53 @@ export {
   type PendingAiOverageEvent,
 } from './ai-budget.ts';
 export { buildMemberVyCommands, buildMemberVyQueries } from './member-vy.ts';
+export {
+  VY_ACTIVITY_SUMMARY_MAX,
+  appendVyActivityStep,
+  appendVyActivityStepIfAvailable,
+  lockVyActivityParent,
+  updateVyActivityStep,
+  vyActivityDetail,
+  vyActivityList,
+  vyActivityQueries,
+  type AppendVyActivityStepInput,
+  type UpdateVyActivityStepInput,
+  type VyActivityStepRow,
+} from './vy-activity.ts';
+export {
+  createTaskFromRoutineRun,
+  haltMemberVyRoutines,
+  settleRoutineRunForProposal,
+  vyRoutineArchive,
+  vyRoutineClaimTick,
+  vyRoutineCommands,
+  vyRoutineCreate,
+  vyRoutineDomainRead,
+  vyRoutineDomainReadSystem,
+  vyRoutineDraftParseGate,
+  vyRoutineEnable,
+  vyRoutineFinishRun,
+  vyRoutineGet,
+  vyRoutineHaltForCoworker,
+  vyRoutineHaltSystem,
+  vyRoutineLinkProposalSystem,
+  vyRoutineList,
+  vyRoutineMcpWriteCommands,
+  vyRoutinePause,
+  vyRoutineQueries,
+  vyRoutineReclaimStale,
+  vyRoutineRecordStep,
+  vyRoutineRunDetail,
+  vyRoutineRunNow,
+  vyRoutineRunProposals,
+  vyRoutineRunsList,
+  vyRoutineUpdate,
+  zMcpRoutineLinkProposalInput,
+  zMcpRoutineStepRecordInput,
+  type VyRoutineDomainReadResult,
+  type VyRoutineDraftParseGate,
+  type VyRoutineRunRuntimeContext,
+} from './vy-routines.ts';
 export {
   EXTERNAL_CONNECTOR_ID_RE,
   externalConnectorCommands,

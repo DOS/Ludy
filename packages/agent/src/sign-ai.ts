@@ -4911,7 +4911,11 @@ function isDepositPercentMatchInDepositContext(clause: string, matchStart: numbe
   // while preserving phrases like "30% chưa VAT".
   if (IMMEDIATE_NON_DEPOSIT_AFTER_RE.test(after)) return false;
   if (lastNonDepositBefore > lastDepositBefore) return false;
-  if (lastDepositBefore >= 0) return true;
+  if (lastDepositBefore >= 0) {
+    // Reject when another % token sits between the deposit keyword and this match
+    // (e.g. "Đặt cọc 30% và 70% khi bàn giao" accepts 30 and rejects 70).
+    return !before.slice(lastDepositBefore).includes('%');
+  }
   // Support leading percentage wording like "30% deposit within 5 days".
   let firstDepositAfter = Number.POSITIVE_INFINITY;
   for (const dm of after.matchAll(DEPOSIT_TERM_RE)) {
@@ -4921,7 +4925,7 @@ function isDepositPercentMatchInDepositContext(clause: string, matchStart: numbe
   for (const nm of after.matchAll(NON_DEPOSIT_PERCENT_TERM_RE)) {
     firstNonDepositAfter = Math.min(firstNonDepositAfter, nm.index ?? 0);
   }
-  return firstDepositAfter < firstNonDepositAfter;
+  return firstDepositAfter < firstNonDepositAfter && !after.slice(0, firstDepositAfter).includes('%');
 }
 
 export function isDepositPercentGroundedInQuote(percent: number, rawQuote: string): boolean {

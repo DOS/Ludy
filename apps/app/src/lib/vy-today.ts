@@ -4,21 +4,31 @@
 import {
   sortTodayItems,
   todayCoworkerKey,
+  type CoworkerKey,
   type TodayCoworkers,
   type TodayItem,
   type TodaySeverity,
+  type VyActivityItem,
+  type VyActivityLifecycleStatus,
+  type VyActivitySubjectType,
 } from '@ludy/kernel-contract';
 import type { TaskItem, TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { queueRows, todayPath } from './today.ts';
 import { HR_WATCH_ID_PREFIX, hrTodayWatchHref, safeHrHref } from './vy-hr-watches.ts';
 
-export type VyRailSection = 'important' | 'inProgress' | 'suggested' | 'tracking';
-export const VY_RAIL_SECTION_ORDER: readonly VyRailSection[] = ['important', 'inProgress', 'suggested', 'tracking'];
+export type VyRailSection = 'important' | 'inProgress' | 'suggested' | 'tracking' | 'completed';
+export const VY_RAIL_SECTION_ORDER: readonly VyRailSection[] = [
+  'important',
+  'inProgress',
+  'suggested',
+  'tracking',
+  'completed',
+];
 
-export type VyRailFilter = 'all' | 'important' | 'suggested' | 'inProgress';
-export const VY_RAIL_FILTERS: readonly VyRailFilter[] = ['all', 'important', 'suggested', 'inProgress'];
+export type VyRailFilter = 'all' | 'active' | 'important' | 'suggested' | 'inProgress' | 'completed';
+export const VY_RAIL_FILTERS: readonly VyRailFilter[] = ['all', 'active', 'suggested', 'completed'];
 
-export type VyRailItemSource = 'today' | 'task' | 'hrWatch';
+export type VyRailItemSource = 'today' | 'task' | 'hrWatch' | 'proposal' | 'externalMcp' | 'routineRun';
 
 export interface VyRailItem {
   id: string;
@@ -29,12 +39,22 @@ export interface VyRailItem {
   timestamp: string;
   /** Read-only coworker attribution label (Ly, Dy, Uy, Vy). Never a chat button. */
   owner?: string;
+  coworkerKey?: CoworkerKey | null;
   /** Validated in-app destination path (prefixed with /<slug>/...). */
   href?: string;
   severity?: TodaySeverity;
   count?: number;
   amountLabel?: string;
-  /** Underlying task payload for VyTaskDetailDialog when source === 'task'. */
+  /** Slice 2 lifecycle fields for opening the Right-Side Lifecycle Drawer (Mode B). */
+  subjectType?: VyActivitySubjectType;
+  subjectId?: string;
+  lifecycleStatus?: VyActivityLifecycleStatus;
+  hasProposal?: boolean;
+  proposalId?: string | null;
+  taskId?: string | null;
+  linkedThreadId?: string | null;
+  inspectable?: boolean;
+  /** Underlying task payload for legacy callers when source === 'task'. */
   task?: TaskItem;
 }
 
@@ -113,10 +133,17 @@ export function taskStatusToSection(status: TaskStatus): VyRailSection {
 
 /** Normalizes either a VyRailFilter or legacy TaskStatus into a VyRailFilter. */
 export function normalizeRailFilter(filter: VyRailFilter | TaskStatus): VyRailFilter {
-  if (filter === 'all' || filter === 'important' || filter === 'suggested' || filter === 'inProgress') {
+  if (
+    filter === 'all' ||
+    filter === 'active' ||
+    filter === 'important' ||
+    filter === 'suggested' ||
+    filter === 'inProgress' ||
+    filter === 'completed'
+  ) {
     return filter;
   }
-  if (filter === 'needsInput') return 'important';
+  if (filter === 'needsInput') return 'active';
   if (filter === 'readyForReview') return 'suggested';
   return 'all';
 }
@@ -268,10 +295,122 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
   return result;
 }
 
+export interface MapVyActivityItemsInput {
+  slug: string;
+  items: readonly VyActivityItem[];
+  resolveTodayTitleKey: (key: string, params?: Record<string, string | number>) => string;
+  resolveHrWatchTitleKey: (key: string) => string;
+  formatMoney: (amount: string, currency?: string) => string;
+  formatDate: (iso: string) => string;
+  formatDateTime: (iso: string) => string;
+  todayLabel: string;
+  dueLabel: (formatted: string) => string;
+}
+
+function sectionForActivityItem(item: VyActivityItem): VyRailSection {
+  if (item.group === 'completed') return 'completed';
+  if (item.group === 'suggested') return 'suggested';
+  if (item.lifecycleStatus === 'working' || item.lifecycleStatus === 'started' || item.lifecycleStatus === 'approved') {
+    return 'inProgress';
+  }
+  return 'important';
+}
+
+function legacyTaskStatusForActivity(lifecycleStatus: VyActivityLifecycleStatus): TaskStatus {
+  if (lifecycleStatus === 'ready_for_review') return 'readyForReview';
+  if (lifecycleStatus === 'working' || lifecycleStatus === 'started' || lifecycleStatus === 'approved') return 'inProgress';
+  if (lifecycleStatus === 'suggested') return 'suggested';
+  if (lifecycleStatus === 'needs_attention' || lifecycleStatus === 'failed') return 'needsInput';
+  return 'tracking';
+}
+
+/**
+ * Converts server-returned VyActivityItem rows (orpc.vy.activity.list) into VyRailItem cards
+ * with validated in-app paths, coworker attribution, and Mode B drawer metadata (#13279).
+ */
+export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): VyRailItem[] {
+  const out: VyRailItem[] = [];
+  for (const item of input.items) {
+    let title = item.title;
+    if (item.subjectType === 'today_signal' && item.titleKey) {
+      title = input.resolveTodayTitleKey(item.titleKey, item.titleParams);
+    } else if (item.subjectType === 'hr_watch' && item.titleKey) {
+      title = input.resolveHrWatchTitleKey(item.titleKey);
+    }
+
+    let href: string | undefined;
+    if (item.subjectType === 'hr_watch') {
+      const safe = item.deepLink ? safeHrHref(item.deepLink) : null;
+      if (safe === null) continue;
+      href = todayPath(input.slug, safe);
+    } else if (item.subjectType === 'today_signal' && item.deepLink) {
+      const appMatch = /^today:([^:]+):/.exec(item.id);
+      const app = (appMatch?.[1] ?? 'kernel') as TodayItem['app'];
+      const resolved = safeTodayItemPath(input.slug, { app, id: item.subjectId, href: item.deepLink });
+      if (resolved !== null) {
+        href = resolved;
+      }
+    } else if (item.deepLink) {
+      const safe = safeTodayHref(item.deepLink);
+      if (safe !== null) {
+        href = todayPath(input.slug, safe);
+      }
+    }
+
+    const source: VyRailItemSource =
+      item.subjectType === 'hr_watch'
+        ? 'hrWatch'
+        : item.subjectType === 'today_signal'
+          ? 'today'
+          : item.subjectType === 'proposal'
+            ? 'proposal'
+            : item.subjectType === 'external_mcp_action'
+              ? 'externalMcp'
+              : item.subjectType === 'routine_run'
+                ? 'routineRun'
+                : 'task';
+
+    const timestamp = item.dueAt
+      ? input.dueLabel(input.formatDate(item.dueAt))
+      : item.updatedAt
+        ? input.formatDateTime(item.updatedAt)
+        : input.todayLabel;
+
+    out.push({
+      id: item.id,
+      source,
+      section: sectionForActivityItem(item),
+      title,
+      status: legacyTaskStatusForActivity(item.lifecycleStatus),
+      timestamp,
+      ...(item.coworkerName ? { owner: item.coworkerName } : {}),
+      coworkerKey: item.coworkerKey,
+      ...(href ? { href } : {}),
+      ...(item.severity ? { severity: item.severity } : {}),
+      ...(item.count !== undefined ? { count: item.count } : {}),
+      ...(item.amount ? { amountLabel: input.formatMoney(item.amount, item.currency ?? undefined) } : {}),
+      subjectType: item.subjectType,
+      subjectId: item.subjectId,
+      lifecycleStatus: item.lifecycleStatus,
+      hasProposal: item.hasProposal,
+      proposalId: item.proposalId ?? null,
+      taskId: item.taskId ?? null,
+      linkedThreadId: item.linkedThreadId ?? null,
+      inspectable: item.inspectable || item.subjectType === 'routine_run',
+    });
+  }
+  return out;
+}
+
 /** Filters and groups VyRailItems into non-empty Duet sections in canonical order. */
 export function groupVyRailItems(items: readonly VyRailItem[], filter: VyRailFilter | TaskStatus): VyRailGroup[] {
   const activeFilter = normalizeRailFilter(filter);
-  const filtered = activeFilter === 'all' ? items : items.filter((item) => item.section === activeFilter);
+  const filtered =
+    activeFilter === 'all'
+      ? items
+      : activeFilter === 'active'
+        ? items.filter((item) => item.section === 'important' || item.section === 'inProgress' || item.section === 'tracking')
+        : items.filter((item) => item.section === activeFilter);
   const groups: VyRailGroup[] = [];
   for (const section of VY_RAIL_SECTION_ORDER) {
     const sectionItems = filtered.filter((item) => item.section === section);

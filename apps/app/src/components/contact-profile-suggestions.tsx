@@ -70,11 +70,13 @@ export function ContactProfileSuggestions({
   conversationId,
   hasCompany = false,
   canEdit,
+  paused = false,
 }: {
   partyId: string;
   conversationId?: string | undefined;
   hasCompany?: boolean | undefined;
   canEdit: boolean;
+  paused?: boolean;
 }) {
   const t = useTranslations('contacts.profileSuggestions');
   const headingId = useId();
@@ -97,10 +99,11 @@ export function ContactProfileSuggestions({
     ...orpc.crm.contacts.profileSuggestions.queryOptions({
       input: conversationId ? { partyId, conversationId } : { partyId },
     }),
-    enabled: canEdit,
+    enabled: canEdit && !paused,
     staleTime: SUGGESTIONS_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: !paused,
   });
 
   const askDy = useMutation({

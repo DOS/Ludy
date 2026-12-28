@@ -4,10 +4,10 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, FLOW_EVENT_TRIGGER_EVENTS, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent, type FlowEventTriggerEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -77,6 +77,10 @@ import {
   type ProjectsAutomationWebhookJob,
 } from './projects-automations-worker.ts';
 import {
+  runAutomationFlowJob,
+  type AutomationFlowRunJob,
+} from './automation-flows-worker.ts';
+import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_EXPIRE_SECONDS,
@@ -103,6 +107,18 @@ import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignR
 import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
+import {
+  runMailAiTriageJob,
+  runMailRevokeJob,
+  runMailSendJob,
+  runMailSyncJob,
+  type MailAiTriageFn,
+  type MailAiTriageJob,
+  type MailProvidersBundle,
+  type MailRevokeJob,
+  type MailSendJob,
+  type MailSyncJob,
+} from './mail-worker.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
 import {
@@ -136,6 +152,11 @@ import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
 import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import {
+  VY_ROUTINE_SWEEP_CRON,
+  VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  sweepVyRoutines,
+} from './vy-routines-worker.ts';
+import {
   FINANCE_RECURRING_SALES_CRON,
   FINANCE_RECURRING_SALES_TZ,
   sweepFinanceRecurringSales,
@@ -143,10 +164,10 @@ import {
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
-import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
+import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
-import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
+import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepDyStaleDealTriage, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
 import { runDyBundleEval, runDyBundleGenerate, type DyBundleEvalJob, type DyBundleGenerateJob } from './dy-bundle-worker.ts';
 import { runCrmEnrichmentBatchJob } from './crm-enrichment-batch.ts';
 import { createCompanyWebsiteProbeService } from './crm-enrichment-website.ts';
@@ -184,6 +205,7 @@ import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmen
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
+import { runMisaCatalogSyncJob, type MisaCatalogSyncJob } from './finance-misa-catalog.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -281,6 +303,11 @@ import {
   type PeriodBalanceReconciliationOptions,
   type PeriodBalanceReconciliationResult,
 } from './period-balance.ts';
+import {
+  CLOSING_DOSSIER_RETRY_LIMIT,
+  runClosingDossierPdfJob,
+  type ClosingDossierPdfJob,
+} from './finance-closing-dossier-worker.ts';
 import { runYearArchive } from './year-archive.ts';
 import {
   ARCHIVE_VERIFY_CRON,
@@ -312,6 +339,7 @@ import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from 
 import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } from './ads-autoboost.ts';
 import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
+import { runMailDomainChecks } from './mail-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
@@ -371,6 +399,7 @@ const NOTIFY_RETRY_LIMIT = 3;
 // A booking's confirmation (#1318): a failure retries soon, since the visitor's page is waiting on it.
 const BOOKING_RETRY_LIMIT = 3;
 const HR_NOTIFYING_SET: ReadonlySet<string> = new Set(HR_NOTIFYING_EVENTS);
+const FLOW_EVENT_TRIGGER_SET: ReadonlySet<string> = new Set(FLOW_EVENT_TRIGGER_EVENTS);
 const NOTIFYING: ReadonlySet<string> = new Set(NOTIFYING_EVENTS);
 // Team chat alerts (#863): one job per alerting event, never retried. pg-boss refuses a second job with the same
 // singleton key in the same slot of this many seconds, even once the first is done, so a relay batch sent again after a
@@ -554,6 +583,7 @@ interface PortalListJob {
   listId: string;
 }
 const PORTAL_LIST_RETRY_LIMIT = 3;
+const MISA_CATALOG_SYNC_RETRY_LIMIT = 3;
 
 export interface OutboxRow {
   seq: string;
@@ -561,6 +591,7 @@ export interface OutboxRow {
   event_id: string;
   type: string;
   payload: Record<string, unknown>;
+  actor_id?: string | null;
 }
 
 const EXTRACT_EVENTS: readonly string[] = ['kernel.file.ingested', 'kernel.file.reextract_requested'];
@@ -612,8 +643,8 @@ export interface JobSender {
 export const KEEPING_EVENT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   // A stop of ads, or a revocation, pauses the launches at the platform: spend stops whatever the switch says.
   'ads.pause.queued': ['ads.pause.begin', 'ads.pause.record', 'ads.pause.pending'],
-  // A member who left or changed role: the booking feed, the to-do feed, the review and report links and the private notes of a leaver go.
-  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member'],
+  // A member who left or changed role: the booking feed, the to-do feed, the review and report links, private mail credentials and the private notes of a leaver go.
+  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member', 'mail.mailbox.revoke_for_member'],
   'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.todo_feed.revoke_for_member'],
 };
 
@@ -966,6 +997,7 @@ const ADS_MANAGE_SWEEP_CRON = '*/10 * * * *';
 const ADS_SYNC_RETRY_LIMIT = 3;
 // The sender domain checks (email plan 3.4, #540): a sweep every minute takes the domains that are due (at add time, on a person's request, daily).
 const EMAIL_DOMAIN_CHECK_CRON = '* * * * *';
+const MAIL_DOMAIN_CHECK_CRON = '* * * * *';
 // A booking's event handed to a calendar write-back job: it fails only when the org's connections cannot be listed (a
 // database error), which pg-boss retries a few times, then dead-letters. A failing provider call is left to the 15 minute sweep.
 const CALENDAR_WRITEBACK_RETRY_LIMIT = 3;
@@ -1674,6 +1706,11 @@ export interface WorkerDeps {
   // Daily morning briefing Vy prep lines writer (#5073): wraps writeBrief({ feature: 'meetings.brief_daily' }) behind member-vy-ports.ts;
   // null runs without AI (cron unscheduled, no runs or writes).
   meetingsBriefWriter?: MeetingsBriefWriter | null;
+  // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366) & Ludy Mail Slice 4b AI triage (#13559); null falls back deterministically with zero AI calls.
+  vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
+  // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
+  // null skips automated post-call summary chaining while keeping transcription active.
+  meetingsSummaryWriter?: MeetingsSummaryWriter | null;
   // crove-extract (plan §7.6): every PDF, XML and MIME parse happens there, never in this process.
   extract: ExtractClient;
   inboundDomain: string | null;
@@ -1780,6 +1817,8 @@ export interface WorkerDeps {
     github?: GithubClient;
     gitlab?: GitlabClient;
     bitbucket?: BitbucketClient;
+    // Ludy Mail provider adapters (#13487, Refs #13355, ADR-0071): Gmail, Outlook, DNS-pinned IMAP/SMTP, and local sandbox.
+    mailProviders?: MailProvidersBundle;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -2079,10 +2118,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
-    loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue]),
+    loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue, QUEUES.mailSend]),
   });
   boss.on('error', (error) => console.error('[pg-boss]', error));
   await boss.start();
@@ -2100,6 +2139,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sign = deps.runtime.installed('sign');
   const ads = deps.runtime.installed('ads');
   const email = deps.runtime.installed('email');
+  const ludyMail = deps.runtime.installed('mail');
   const hr = deps.runtime.installed('hr');
   const projects = deps.runtime.installed('projects');
   // A cron job of a module left out (#1471): a schedule a run with the module saved stays in pg-boss, which would queue
@@ -2251,6 +2291,42 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     }
   });
 
+  // Async MISA 5-catalog .xlsx sync (#13538): runs on worker where EXTRACT_URL is configured; dead-letter marks failed.
+  if (finance) await boss.work<MisaCatalogSyncJob>(QUEUES.misaCatalogSync, { batchSize: 1, pollingIntervalSeconds: EXTRACT_POLL_SECONDS }, async ([job]) => {
+    if (!job) return;
+    try {
+      const done = await runMisaCatalogSyncJob({
+        runtime: deps.runtime,
+        store: deps.store,
+        extract: deps.extract,
+        job: job.data,
+        retryCount: job.retryCount,
+        retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
+      });
+      if (done.outcome !== 'skipped') {
+        console.log(`[misa-catalog] slot ${job.data.catalogSlot} org ${job.data.orgId.slice(0, 8)}: ${done.outcome}`);
+      }
+    } catch (error) {
+      if (moduleOffOf(error) !== null) throw error;
+      console.error(`[misa-catalog] slot ${job.data.catalogSlot} attempt ${job.retryCount + 1}`, error);
+      if (job.retryCount < MISA_CATALOG_SYNC_RETRY_LIMIT) throw error;
+      await deps.runtime.execute(
+        'finance.misa_master_catalog.record_sync',
+        {
+          legalEntityId: job.data.legalEntityId,
+          catalogSlot: job.data.catalogSlot,
+          fileId: job.data.fileId,
+          ...(job.data.requestedAt ? { requestedAt: job.data.requestedAt } : {}),
+          outcome: 'failed',
+          errorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
+          errorMessage: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp.',
+        },
+        { actor: { type: 'system', component: 'finance.misa_catalog' }, orgId: job.data.orgId },
+      );
+      throw error;
+    }
+  });
+
   // Fiscal year archive packages (#922). A build that keeps failing is logged after its last attempt, as for the org
   // export; the owner sees the request as still in progress until it is recorded, and may ask again an hour later.
   if (finance) await background.add(QUEUES.yearArchive, () => boss.work<YearArchiveJob>(QUEUES.yearArchive, { batchSize: 1 }, async ([job]) => {
@@ -2264,6 +2340,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       opsAlert(`[year-archive] ALERT archive of org ${orgId} year ${year} failed after ${job.retryCount + 1} attempts`, error);
     }
   }));
+
+  if (finance) {
+    await boss.work<ClosingDossierPdfJob>(
+      QUEUES.closingDossierPdf,
+      { batchSize: 1, localConcurrency: extractWorkers(deps.extract), pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runClosingDossierPdfJob(
+          { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+          job.data,
+          job.retryCount ?? 0,
+        );
+      },
+    );
+  }
 
   // The raw message is deleted once it is filed or dropped; after the last failed attempt it is kept for
   // investigation (each delivery owns its blob, so no other job can still need it), and the daily retention job
@@ -3140,6 +3231,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work(QUEUES.crmDealStale, { batchSize: 1 }, async () => {
       const { orgs, raised } = await raiseCrmNextSteps({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (raised > 0) console.log(`[crm-deal-stale] raised ${raised} next steps in ${orgs} orgs`);
+      const dyTriaged = await sweepDyStaleDealTriage({ runtime: deps.runtime, workerDb: deps.workerDb });
+      if (dyTriaged.triaged > 0) console.log(`[crm-dy-stale-triage] triaged ${dyTriaged.triaged} stale deals in ${dyTriaged.orgs} orgs`);
       const expired = await sweepExpiredDyBundles({ runtime: deps.runtime, workerDb: deps.workerDb });
       if (expired.expired > 0) console.log(`[crm-dy-bundle-expire] expired ${expired.expired} bundles in ${expired.orgs} orgs`);
       const decayed = await sweepCrmLeadScoreDecay({ runtime: deps.runtime, workerDb: deps.workerDb });
@@ -3280,12 +3373,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       broker: deps.channels.broker,
       provider: deps.meetingsTranscribe.provider,
       measurer: deps.meetingsTranscribe.measurer,
+      summaryWriter: deps.meetingsSummaryWriter ?? null,
       price: { inputPerMTok: deps.aiPrice?.inputPerMTok ?? '0', outputPerMTok: deps.aiPrice?.outputPerMTok ?? '0', audioPerMinute: deps.aiPrice?.audioPerMinute ?? '0' },
       billingSnapshot,
     };
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
-      if (job && (await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) await runMeetingsTranscribe(transcribeDeps, job.data);
+      if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
+      await runMeetingsTranscribe(transcribeDeps, job.data);
     });
     // Live notes (#3110, L4a-2): one job per window the recorder's tick started, on the same provider and never retried for the same reason.
     const liveDeps: MeetingsLiveNotesDeps = { ...transcribeDeps };
@@ -3708,7 +3803,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         const { rows: lock } = await sql<{ locked: boolean }>`SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended('ludy.coworker-provision', 0)) AS locked`.execute(db);
         if (!lock[0]?.locked) return;
         try {
-          const pass = await sweepCoworkerProvisioning({ runtime: deps.runtime, workerDb: deps.workerDb, port, backoff: provisionBackoff });
+          const pass = await sweepCoworkerProvisioning({
+            runtime: deps.runtime,
+            workerDb: deps.workerDb,
+            port,
+            broker: deps.channels?.broker ?? null,
+            backoff: provisionBackoff,
+          });
           if (pass.provisioned > 0 || pass.removed > 0 || pass.ended > 0 || pass.failed > 0) {
             console.log(`[coworker-provision] provisioned ${pass.provisioned}, removed ${pass.removed}, ended ${pass.ended}, failed ${pass.failed}${pass.stopped ? ', pass stopped by the gateway' : ''}`);
           }
@@ -3895,6 +3996,29 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   } else {
     await dropCron(QUEUES.meetingsBriefDaily);
   }
+  // Vy Routines 1-minute sweep (#13418, Refs #13366): runs always (100% deterministic Mode A even when AI is off; Mode B wake when wake broker is configured and org has an active gm company wake grant).
+  await boss.work(QUEUES.vyRoutineSweep, { batchSize: 1 }, async () => {
+    const wakeActive = Boolean(wakeBroker && wakeBroker.id !== 'none');
+    const done = await sweepVyRoutines({
+      runtime: deps.runtime,
+      workerDb: deps.workerDb,
+      writer: deps.vyRoutineWriter ?? null,
+      price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+      billingSnapshot,
+      wakeEnabled: wakeActive,
+      ...(wakeActive ? { sendWake } : {}),
+    });
+    if (done.claimed + done.executedModeA + done.dispatchedModeB + done.halted + done.failures + done.deferredByBudget > 0) {
+      console.log(
+        `[vy-routines] claimed ${done.claimed}, modeA ${done.executedModeA}, modeB ${done.dispatchedModeB}, fallback ${done.fallbackFromMcp}, halted ${done.halted}, failures ${done.failures}${done.deferredByBudget > 0 ? `, deferredBudget ${done.deferredByBudget}` : ''}`,
+      );
+    }
+  });
+  await boss.schedule(QUEUES.vyRoutineSweep, VY_ROUTINE_SWEEP_CRON, null, {
+    tz: MEMBER_VY_SWEEP_TZ,
+    missed: 'once',
+    expireInSeconds: VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
+  });
   // A member's minutes webhook (meetings integrations A6, #3164): a sweep every minute hands over the deliveries stored at publish (meeting-hook-sweep.ts), and one job per delivery posts it to the
   // address the member set (meeting-hook.ts, through the signing helper of mcp-wake.ts). The same rule as the wake-up (without a credential key no secret can be opened, so neither runs), and only when the meetings module is installed: its commands are what the sweep and the job run.
   if (deps.runtime.installed('meetings') && wakeBroker && wakeBroker.id !== 'none') {
@@ -4284,6 +4408,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.projectsGithubWebhook);
     await dropCron(QUEUES.projectsGithubSweep);
   }
+
+  // Ludy Flows deterministic event-driven runner (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  await boss.work<AutomationFlowRunJob>(
+    QUEUES.automationFlowRun,
+    { batchSize: 1 },
+    async ([job]) => {
+      if (!job) return;
+      await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+    },
+  );
 
   // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
   // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.
@@ -4863,6 +4997,75 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.emailDomainCheck, EMAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.emailDomainCheck);
+  }
+
+  // Ludy Mail hosted custom domains (Phase 2 Slice 5b, #13551): verifies MX/SPF/DKIM/DMARC records via resolver lookups only.
+  const mailRecordDns = emailDns && 'readMx' in emailDns ? emailDns : null;
+  if (ludyMail && mailRecordDns) {
+    await boss.work(QUEUES.mailDomainCheck, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runMailDomainChecks({ runtime: deps.runtime, workerDb: deps.workerDb, dns: mailRecordDns });
+      if (done.checked > 0 || done.failed > 0) console.log(`[mail] ${done.checked} hosted domain(s) checked, ${done.failed} failed`);
+    });
+    await boss.schedule(QUEUES.mailDomainCheck, MAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
+  } else {
+    await dropCron(QUEUES.mailDomainCheck);
+  }
+
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
+  const mailProviders = deps.channels?.mailProviders;
+  if (ludyMail && mailProviders) {
+    await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailSyncJob(
+        {
+          workerDb: deps.workerDb,
+          runtime: deps.runtime,
+          store: deps.store,
+          extract: deps.extract,
+          broker: deps.channels?.broker ?? null,
+          mailProviders,
+        },
+        job.data,
+      );
+    });
+    await boss.schedule(QUEUES.mailSync, '*/5 * * * *', { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
+    await boss.work<MailSendJob>(QUEUES.mailSend, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runMailSendJob(
+        {
+          runtime: deps.runtime,
+          store: deps.store,
+          broker: deps.channels?.broker ?? null,
+          mailProviders,
+        },
+        job.data,
+      );
+    });
+  } else {
+    await dropCron(QUEUES.mailSync);
+  }
+  if (ludyMail) {
+    await boss.work<MailRevokeJob>(QUEUES.mailRevoke, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailRevokeJob({ runtime: deps.runtime }, job.data);
+    });
+    await boss.work<MailAiTriageJob>(QUEUES.mailAiTriage, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const outcome = await runMailAiTriageJob(
+        {
+          runtime: deps.runtime,
+          triageWriter: deps.vyRoutineWriter?.triageMail ?? null,
+          price: deps.aiPrice ? { inputPerMTok: deps.aiPrice.inputPerMTok, outputPerMTok: deps.aiPrice.outputPerMTok } : undefined,
+          defaultMonthlyBudget: defaultAiBudget,
+          billingSnapshot: deps.aiPrice?.billingSnapshot,
+        },
+        job.data,
+      );
+      if (outcome.status === 'deferred') {
+        throw new Error(`MAIL_AI_TRIAGE_DEFERRED:${outcome.reason ?? 'VY_RUN_BUSY'}`);
+      }
+    });
   }
 
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): a sweep with no data, every minute, whether or not a platform is
@@ -6667,19 +6870,100 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           const rows = plan.rest;
           const priorities = finance ? await extractPriorities(trx, rows) : new Map<OutboxRow, number>();
+          // Ludy Flows (#13408): look up enabled matching flows per unique (org_id, trigger_event) pair per relay batch.
+          const matchingFlowsByEvent = new Map<string, string[]>();
+          const flowLookupCache = new Map<string, string[]>();
+          for (const row of rows) {
+            if (!FLOW_EVENT_TRIGGER_SET.has(row.type)) continue;
+            const cacheKey = `${row.org_id}:${row.type}`;
+            let flowIds = flowLookupCache.get(cacheKey);
+            if (flowIds === undefined) {
+              const { rows: matchedFlows } = await sql<{ flow_id: string }>`
+                SELECT flow_id
+                FROM ludy_kernel.automation_matching_flows(${row.org_id}::uuid, ${row.type}::text)`.execute(trx);
+              flowIds = matchedFlows.map((m) => m.flow_id);
+              flowLookupCache.set(cacheKey, flowIds);
+            }
+            if (flowIds.length > 0) {
+              matchingFlowsByEvent.set(row.event_id, flowIds);
+            }
+          }
           // A failed send rolls back the claim and the batch is relayed again. Each row's step gets `boss` on the claim's
           // transaction (relayBatch, #1705), shadowing the worker's own on purpose, so every job it sends rolls back with
           // the claim and none is queued twice.
           return rows.map(
             (row) => relayStep(row, async (boss: JobSender) => {
+              const matchedFlowIds = matchingFlowsByEvent.get(row.event_id);
+              if (matchedFlowIds && matchedFlowIds.length > 0) {
+                for (const flowId of matchedFlowIds) {
+                  await boss.send(
+                    QUEUES.automationFlowRun,
+                    {
+                      orgId: row.org_id,
+                      flowId,
+                      triggerEventId: row.event_id,
+                      triggerEventType: row.type as FlowEventTriggerEvent,
+                      rawPayload: row.payload,
+                      ...(row.actor_id ? { triggerActorUserId: row.actor_id } : {}),
+                    } satisfies AutomationFlowRunJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),
+                      retryLimit: AGENT_RETRY_LIMIT,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               if (
                 !finance &&
                 (row.type === 'kernel.file.ingested' ||
                   row.type === 'kernel.file.reextract_requested' ||
                   row.type === 'finance.portal_list.import_requested' ||
-                  row.type === 'finance.archive_requested')
+                  row.type === 'finance.misa_master_catalog.sync_requested' ||
+                  row.type === 'finance.archive_requested' ||
+                  row.type === 'finance.closing_dossier.render_queued')
               ) {
                 return null;
+              }
+              if (row.type === 'finance.misa_master_catalog.sync_requested') {
+                const legalEntityId = String(row.payload.legalEntityId);
+                const catalogSlot = String(row.payload.catalogSlot) as MisaCatalogSyncJob['catalogSlot'];
+                const fileId = String(row.payload.fileId);
+                const requestedAt =
+                  typeof row.payload.requestedAt === 'string' ? row.payload.requestedAt : undefined;
+                const keySuffix = requestedAt ? `${legalEntityId}:${catalogSlot}:${fileId}:${requestedAt}` : `${legalEntityId}:${catalogSlot}:${fileId}`;
+                return boss.send(
+                  QUEUES.misaCatalogSync,
+                  {
+                    orgId: row.org_id,
+                    legalEntityId,
+                    catalogSlot,
+                    fileId,
+                    ...(requestedAt ? { requestedAt } : {}),
+                  } satisfies MisaCatalogSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaCatalogSync, keySuffix),
+                    retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (row.type === 'finance.closing_dossier.render_queued') {
+                const jobId = String(row.payload.jobId);
+                const period = String(row.payload.period);
+                const legalEntityId = String(row.payload.legalEntityId);
+                return boss.send(
+                  QUEUES.closingDossierPdf,
+                  { orgId: row.org_id, targetKind: 'closing_dossier_pdf', jobId, period, legalEntityId } satisfies ClosingDossierPdfJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.closingDossierPdf, jobId),
+                    retryLimit: CLOSING_DOSSIER_RETRY_LIMIT,
+                    retryDelay: 10,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (row.type === 'finance.portal_list.import_requested') {
                 const listId = String(row.payload.listId);
@@ -6813,11 +7097,34 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes even while Mail is off.
+              if (ludyMail && row.type === 'kernel.member.removed') {
+                const userId = String(row.payload.userId ?? row.payload.user_id ?? '');
+                if (userId) {
+                  await boss.send(
+                    QUEUES.mailRevoke,
+                    { orgId: row.org_id, userId } satisfies MailRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailRevoke, userId),
+                      retryLimit: 3,
+                      retryDelay: 5,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               // The recorder asked for a meeting to be transcribed (#2578, M4b): ids only in the job. With no provider here the run stays running until it expires
               // (the command refuses to start one when transcription is off, so this only happens when a deployment turned it off after the click).
               if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.transcript.requested') {
                 const transcribeJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId: String(row.payload.meetingId), runId: String(row.payload.runId), agentId: String(row.payload.agentId) };
                 await boss.send(QUEUES.meetingsTranscribe, transcribeJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, transcribeJob.runId), retryLimit: 0, expireInSeconds: 4 * 3600 });
+              }
+              // Post-call verified complete audio arrived (#13450): enqueue idempotent auto-transcribe (+ private auto-summary chain) carrying org/meeting ids only;
+              // recovery joins (complete: false) are skipped so audio_used_at stays unset and a late complete upload can still replace the joined audio (#3187).
+              if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.media.recorded' && shouldAutoTranscribeRecordedMedia(row.payload)) {
+                const meetingId = String(row.payload.meetingId);
+                const autoJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId, autoStart: true };
+                await boss.send(QUEUES.meetingsTranscribe, autoJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, `auto:${meetingId}`), retryLimit: 0, expireInSeconds: 4 * 3600 });
               }
               // A member uploaded a .docx or .pdf transcript (#7688): ids, the kind and the size in the job, never the file or its name. Like every meetings event it is dropped, not parked, while Meetings is off.
               if (deps.runtime.installed('meetings') && row.type === 'meetings.transcript_extract.queued') {
@@ -7799,6 +8106,57 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleGenerate, genParsed.data.bundleKey),
                     retryLimit: 2,
                     retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (
+                ludyMail &&
+                (row.type === 'mail.mailbox.connected' ||
+                  row.type === 'mail.mailbox.sync_requested' ||
+                  row.type === 'mail.mailbox.disconnect_requested')
+              ) {
+                const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
+                if (!mailboxId) return null;
+                return boss.send(
+                  QUEUES.mailSync,
+                  { orgId: row.org_id, mailboxId } satisfies MailSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailSync, mailboxId),
+                    retryLimit: 3,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (ludyMail && row.type === 'mail.message.send_queued') {
+                const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
+                const externalCallKey = typeof row.payload.externalCallKey === 'string' ? row.payload.externalCallKey : messageId;
+                if (!messageId) return null;
+                // retryLimit 2 is strictly reconcile-only after a crash: mail.message.begin_send sees external_call.state = 'started'
+                // and returns action = 'reconcile_only', guaranteeing 0 duplicate provider sends while settling crashed sends (#13487).
+                return boss.send(
+                  QUEUES.mailSend,
+                  { orgId: row.org_id, messageId } satisfies MailSendJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailSend, externalCallKey),
+                    retryLimit: 2,
+                    retryDelay: 30,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (ludyMail && row.type === 'mail.thread.triage_requested') {
+                const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
+                const threadId = typeof row.payload.threadId === 'string' ? row.payload.threadId : '';
+                if (!mailboxId || !threadId) return null;
+                return boss.send(
+                  QUEUES.mailAiTriage,
+                  { orgId: row.org_id, mailboxId, threadId } satisfies MailAiTriageJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailAiTriage, threadId),
+                    retryLimit: 2,
+                    retryDelay: 30,
                     retryBackoff: true,
                   },
                 );

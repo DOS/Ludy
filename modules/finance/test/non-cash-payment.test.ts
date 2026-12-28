@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { NON_CASH_THRESHOLDS, findPaymentChecks, needsPaymentCheck, nonCashThreshold, paymentMethodKind } from '../src/domain/non-cash-payment.ts';
+import {
+  NON_CASH_THRESHOLDS,
+  evaluateNonCashChecksWithDeferred,
+  findPaymentChecks,
+  hasValidDeferredPaymentContract,
+  needsPaymentCheck,
+  nonCashThreshold,
+  paymentMethodKind,
+} from '../src/domain/non-cash-payment.ts';
 
 describe('non-cash payment threshold (#917)', () => {
   it('is 20 million VND up to 2025-06-30 and 5 million from 2025-07-01', () => {
@@ -162,5 +170,86 @@ describe('findPaymentChecks: same-day multi-invoice aggregation (#6646)', () => 
       { id: 'inv-credit', issueDate: '2026-05-10', total: '-1000000', paymentMethod: null, sellerTaxCode: null, partyId: 'party-adj' },
     ]);
     expect(flagged.size).toBe(0);
+  });
+
+  it('suppresses false non-cash flags deterministically for >=5M invoices with valid non-overdue deferred-payment contracts (#13400)', () => {
+    const invValid = {
+      id: 'inv-deferred-valid',
+      issueDate: '2025-07-01',
+      total: '8000000',
+      paymentMethod: null,
+      sellerTaxCode: SELLER_A,
+      deferredContractRef: 'HD-2025-099',
+      deferredDueDate: '2025-09-30',
+    };
+    const invOverdue = {
+      ...invValid,
+      id: 'inv-deferred-overdue',
+      deferredDueDate: '2025-07-15',
+    };
+    const invNoRef = {
+      ...invValid,
+      id: 'inv-deferred-noref',
+      deferredContractRef: '   ',
+    };
+    const invBackdatedDue = {
+      ...invValid,
+      id: 'inv-deferred-backdated',
+      deferredDueDate: '2025-06-30',
+    };
+
+    expect(hasValidDeferredPaymentContract(invValid, '2025-09-30')).toBe(true);
+    expect(hasValidDeferredPaymentContract(invValid, '2025-10-01')).toBe(false);
+    // Missing/blank asOfDate fails closed (never suppresses indefinitely)
+    expect(hasValidDeferredPaymentContract(invValid)).toBe(false);
+    expect(hasValidDeferredPaymentContract(invValid, '   ')).toBe(false);
+    // Cash-paid invoice (TM) is never rescued by a deferred contract
+    expect(hasValidDeferredPaymentContract({ ...invValid, paymentMethod: 'TM' }, '2025-07-10')).toBe(false);
+    expect(hasValidDeferredPaymentContract(invNoRef, '2025-07-10')).toBe(false);
+    expect(hasValidDeferredPaymentContract(invBackdatedDue, '2025-07-01')).toBe(false);
+
+    // Before due date (2025-07-20): valid contract suppressed, overdue/missing-ref/backdated still flagged
+    const evaluated = evaluateNonCashChecksWithDeferred([invValid, invOverdue, invNoRef, invBackdatedDue], {
+      asOfDate: '2025-07-20',
+    });
+    expect(evaluated.flagged.map((f) => f.id).sort()).toEqual([
+      'inv-deferred-backdated',
+      'inv-deferred-noref',
+      'inv-deferred-overdue',
+    ]);
+    expect(evaluated.suppressedByDeferredContract).toEqual([
+      {
+        id: 'inv-deferred-valid',
+        deferredContractRef: 'HD-2025-099',
+        deferredDueDate: '2025-09-30',
+        threshold: '5000000',
+        ruleSource: 'Law on VAT 48/2024/QH15 Art. 14; Decree 181/2025/ND-CP Art. 26',
+      },
+    ]);
+
+    // Same-day aggregation: deferred sibling is suppressed while unlinked sibling still flags same_day_total
+    const sameDay = findPaymentChecks(
+      [
+        {
+          id: 'sd-deferred',
+          issueDate: '2026-03-10',
+          total: '3000000',
+          paymentMethod: null,
+          sellerTaxCode: SELLER_A,
+          deferredContractRef: 'PO-2026-01',
+          deferredDueDate: '2026-04-10',
+        },
+        {
+          id: 'sd-unlinked',
+          issueDate: '2026-03-10',
+          total: '3000000',
+          paymentMethod: 'TM',
+          sellerTaxCode: SELLER_A,
+        },
+      ],
+      undefined,
+      '2026-03-15',
+    );
+    expect(sameDay).toEqual(new Map([['sd-unlinked', 'same_day_total']]));
   });
 });

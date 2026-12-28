@@ -80,6 +80,7 @@ export interface SupplierRiskDocumentInput {
   sellerMstStatusText?: string | null | undefined;
   sellerMstStatus?: MstOperatingStatus | null | undefined;
   sellerMstNotFound?: boolean | undefined;
+  sellerMstMissingSource?: boolean | undefined;
 }
 
 export interface SupplierRiskFinding {
@@ -117,6 +118,7 @@ export interface SupplierRiskScanResult {
   asOfDate: string;
   findings: SupplierRiskFinding[];
   summary: SupplierRiskScanSummary;
+  unverifiedMstWarnings?: UnverifiedSupplierMstWarning[] | undefined;
 }
 
 export interface SupplierRiskScanOptions {
@@ -756,4 +758,34 @@ export function scanSupplierRisk(
       truncated: cappedTruncated,
     },
   };
+}
+
+export interface UnverifiedSupplierMstWarning {
+  readonly code: 'SUPPLIER_MST_STATUS_UNVERIFIED';
+  readonly status: 'missing_source';
+  readonly documentId: string;
+  readonly sellerTaxCode: string | null;
+}
+
+// Emits explicit missing_source warnings for live purchase documents whose seller MST status could not be verified,
+// without fabricating an 'active' status or altering the 4 canonical supplier-risk scan codes.
+export function collectUnverifiedSupplierMstWarnings(
+  documents: readonly SupplierRiskDocumentInput[],
+): UnverifiedSupplierMstWarning[] {
+  const warnings: UnverifiedSupplierMstWarning[] = [];
+  for (const doc of documents) {
+    if (doc.voided === true) continue;
+    const status = doc.sellerMstStatus ?? classifyMstOperatingStatus(doc.sellerMstStatusText);
+    const hasRisk = isMstRiskStatus(status) || doc.sellerMstNotFound === true;
+    if (hasRisk) continue;
+    if (doc.sellerMstMissingSource === true || status === 'unknown') {
+      warnings.push({
+        code: 'SUPPLIER_MST_STATUS_UNVERIFIED',
+        status: 'missing_source',
+        documentId: doc.id,
+        sellerTaxCode: doc.sellerTaxCode,
+      });
+    }
+  }
+  return warnings;
 }

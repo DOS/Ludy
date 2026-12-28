@@ -41,12 +41,13 @@ describe('Wave 0B unified shell components (#7771)', () => {
     expect(full).toContain('h-full w-full');
   });
 
-  it('upgrades PageHeader with items-start, max-w-2xl subtitle, optional InfoPopover, and breadcrumb', () => {
+  it('upgrades PageHeader with items-start, InfoPopover deduplication, optional inlineSubtitle, and breadcrumb (#7771, #13506)', () => {
     const html = renderToStaticMarkup(
       <IntlProvider locale="vi" messages={catalog('vi')}>
         <PageHeader
           title="Hóa đơn bán ra"
           subtitle="Quản lý danh sách hóa đơn phát hành cho khách hàng."
+          inlineSubtitle="Kỳ 12/2026"
           breadcrumb={<span>Tài chính / Bán hàng</span>}
           info="Hướng dẫn ngắn"
           infoLabel="Thông tin hóa đơn"
@@ -57,6 +58,8 @@ describe('Wave 0B unified shell components (#7771)', () => {
     expect(html).toContain('items-start');
     expect(html).not.toContain('items-end');
     expect(html).toContain('max-w-2xl');
+    expect(html).toContain('Kỳ 12/2026');
+    expect(html).not.toContain('Quản lý danh sách hóa đơn phát hành cho khách hàng.');
     expect(html).toContain('Tài chính / Bán hàng');
     expect(html).toContain('data-slot="info-popover-trigger"');
     expect(html).toContain('aria-label="Thông tin hóa đơn"');

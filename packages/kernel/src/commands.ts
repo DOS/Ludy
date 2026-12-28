@@ -12,15 +12,18 @@ import {
   UPLOAD_PURPOSES,
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
+  zApprovedCall,
   zBulkApproveItems,
   zExchangeRate,
   zId,
   zLineAccount,
   zLocalDate,
   zLookupHint,
+  zMessengerCoworkerKey,
   AD_WRITE_PROVIDERS,
   zProposalSignature,
   zPurchaseProposal,
+  zRejectRunBatchItems,
   zRole,
   zSessionRevoke,
 } from '@ludy/kernel-contract';
@@ -37,6 +40,8 @@ import {
 } from '@ludy/kernel-runtime';
 import { acquireChannelLocksForStoredRow } from './advisory-lock.ts';
 import { buildAgentCommands } from './agents.ts';
+import { agentProfileCommands } from './agent-profile.ts';
+import { SINGLE_APPROVAL_COMMANDS } from './single-approval-commands.ts';
 import {
   countActiveOrgStorageBytes,
   quotaWarnCommand,
@@ -50,10 +55,11 @@ import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
 import { partnerConnectCommands } from './partner-connect.ts';
-import { conversationProposalCommands } from './engage-proposals.ts';
+import { conversationProposalCommands, requireApprover } from './engage-proposals.ts';
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
+import { haltMemberVyRoutines, settleRoutineRunForProposal, vyRoutineCommands } from './vy-routines.ts';
 import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
@@ -104,14 +110,14 @@ import { partyCommands } from './parties.ts';
 import { taxLookupCommands } from './tax-lookup.ts';
 import { setTaxCode, setVatFilingPeriod } from './tax-code.ts';
 import { setApprovalPreset } from './approval-preset.ts';
-import { setAppCommand, type AppBusyProbe } from './org-apps.ts';
+import { offAppsOf, setAppCommand, type AppBusyProbe } from './org-apps.ts';
 import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
 import { numberingCommands } from './numbering.ts';
 import { buildMemberVyCommands, cancelMemberVyRuns } from './member-vy.ts';
 import { roleCommands } from './roles.ts';
-import { calendarCommands } from './calendar.ts';
+import { buildCalendarCommands, calendarCommands, type ManagedCalendarEventsResolver } from './calendar.ts';
 import { dropMemberCalendarConnections } from './calendar-connections.ts';
 import { meetingPlatformCommands } from './meeting-platform.ts';
 import { proposalReminderCommands } from './proposal-reminders.ts';
@@ -137,7 +143,9 @@ import {
 } from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
+import { automationFlowCommands } from './automation-flows.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
+import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
 
 const MEMBERS = ['owner', 'admin', 'member'] as const;
 // The command that records an invoice proposal (a purchase or a sale).
@@ -198,6 +206,10 @@ const PROPOSAL_COMMANDS = new Set([
   'email.reply.suppress_approved',
   // Recurring retainer renewal quote + check-in proposed by Dy (#12304, Wave E2): runs crm.quote.save as the approving owner or admin.
   'crm.retainer.renewal_approve',
+  // Messenger @mention R2/R3 coworker action proposal (#13387, Refs #13378): approved by an owner or admin via kernel.proposal.approve.
+  'kernel.coworker.messenger_action_approved',
+  // Wave 31-3 Vy -> Ly draft acknowledgment (#13376): review-only, zero ledger/send/bank side effect.
+  'finance.vy_ly.draft_acknowledge',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -354,6 +366,11 @@ export const changeMemberRole = defineCommand({
     await keepingChiefAccountant(() =>
       ctx.trx.updateTable('ludy_kernel.tenant_member').set({ role: input.role }).where('org_id', '=', ctx.orgId).where('user_id', '=', input.userId).execute(),
     );
+    if (input.role === 'viewer') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_role_downgraded');
+    } else if ((previousRole === 'owner' || previousRole === 'admin') && input.role === 'member') {
+      await haltMemberVyRoutines(ctx, input.userId, 'owner_entity_scope_changed', { onlyIneligible: true });
+    }
     // Pending invites the member could no longer issue are revoked in the same transaction, after the membership locks
     // (the order every invite path uses): an admin or owner who becomes a member or viewer loses every invite, an
     // owner who becomes an admin loses their admin invites (only owners grant admin), their scoped invites (only
@@ -429,6 +446,27 @@ export const removeMember = defineCommand({
     // and credential-less connections directly, and moves credentialed active connections to disconnecting (clearing busy
     // blocks, event links, and agenda cache immediately so the worker revokes the provider grant before deleting).
     const droppedCalendarConnections = await dropMemberCalendarConnections(ctx, input.userId);
+    // Cancel active future internal events hosted by the removed member that still have attendees so remaining
+    // org members do not keep blocked slots or stale invites from a departed organizer.
+    const cancelledHostedEvents = await ctx.trx
+      .updateTable('ludy_kernel.calendar_event')
+      .set({ status: 'cancelled', cancelled_by: actorId, cancelled_at: ctx.now, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', input.userId)
+      .where('status', '=', 'active')
+      .where('kind', 'in', ['manual', 'time_off'])
+      .where('ends_at', '>', ctx.now)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_kernel.calendar_event_attendee as a')
+            .select('a.id')
+            .whereRef('a.org_id', '=', 'ludy_kernel.calendar_event.org_id')
+            .whereRef('a.event_id', '=', 'ludy_kernel.calendar_event.id'),
+        ),
+      )
+      .returning('id')
+      .execute();
     // The removed member's pending invites go with them (they already stop working at acceptance while the inviter is
     // not a member; revoking them keeps them from coming back if the person is invited again later).
     const revokedInvites = await ctx.trx
@@ -447,6 +485,7 @@ export const removeMember = defineCommand({
       revoked_invites_to_member: addressedInvites.map((r) => r.id),
       cancelled_vy_runs: cancelledVyRuns,
       dropped_calendar_connections: droppedCalendarConnections,
+      cancelled_hosted_events: cancelledHostedEvents.map((r) => r.id),
     });
     await rerouteStrandedTasks(ctx, seats);
     await ctx.activity('kernel.member', input.userId, 'member.removed', `Xóa thành viên (${target.role})`);
@@ -519,6 +558,9 @@ export function beginUploadCommand(
       const userId = ctx.actor.userId;
       if (ctx.actor.extension && input.purpose !== 'meeting_audio' && input.purpose !== 'meeting_video') {
         throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy chỉ tải lên được âm thanh và hình của cuộc họp', { rule: 'extension_scope' });
+      }
+      if (input.purpose === 'hr_evidence' && ctx.role !== 'owner' && ctx.role !== 'admin') {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
       }
       // Resolve commercial storage quota before acquiring the per-user upload lock (Section 3.5 / 4.4).
       const storageQuota = await resolveSoftHardQuota(options?.billingSnapshot, ctx.orgId, 'storageBytes');
@@ -761,6 +803,144 @@ export function conversationAddressRotateCommand(limits: InboundRotateLimits = D
     },
   });
 }
+
+const zMessengerCoworkerActionPayload = z.strictObject({
+  source: z.literal('messenger'),
+  coworkerKey: zMessengerCoworkerKey,
+  channelId: zId,
+  triggerMessageId: zId,
+  risk: z.enum(['R2', 'R3']),
+  category: z.enum(['money', 'outbound', 'spend']),
+  summary: z.string().trim().min(1).max(1000),
+});
+
+export const approveMessengerCoworkerAction = defineCommand({
+  name: 'kernel.coworker.messenger_action_approved',
+  input: zApprovedCall(zMessengerCoworkerActionPayload),
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'kernel.messenger_coworker_action',
+  target: (input) => ({ type: 'messenger.message', id: input.payload.triggerMessageId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    if (!ctx.installed('messenger')) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn chưa được kích hoạt');
+    }
+    const messengerEnabled = ctx.appEnabled
+      ? await ctx.appEnabled('messenger')
+      : !(await offAppsOf(ctx.trx, ctx.orgId)).includes('messenger');
+    if (!messengerEnabled) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn đang bị tắt cho tổ chức này');
+    }
+    ctx.audit({
+      approved_command: 'kernel.coworker.messenger_action_approved',
+    });
+    return {
+      approved: true,
+      coworkerKey: input.payload.coworkerKey,
+      channelId: input.payload.channelId,
+      triggerMessageId: input.payload.triggerMessageId,
+      risk: input.payload.risk,
+      category: input.payload.category,
+    };
+  },
+});
+
+export const createMessengerCoworkerProposal = defineCommand({
+  name: 'kernel.coworker.messenger_proposal.create',
+  input: z.strictObject({
+    coworkerKey: zMessengerCoworkerKey,
+    channelId: zId,
+    triggerMessageId: zId,
+    risk: z.enum(['R2', 'R3']),
+    category: z.enum(['money', 'outbound', 'spend']),
+    title: z.string().trim().min(1).max(300),
+    summary: z.string().trim().min(1).max(1000),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất từ Tin nhắn');
+    }
+    if (!ctx.installed('messenger')) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn chưa được kích hoạt');
+    }
+    const messengerEnabled = ctx.appEnabled
+      ? await ctx.appEnabled('messenger')
+      : !(await offAppsOf(ctx.trx, ctx.orgId)).includes('messenger');
+    if (!messengerEnabled) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn đang bị tắt cho tổ chức này');
+    }
+    const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
+    if (vyCheck.rows[0]?.allowed !== true) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với đồng nghiệp AI');
+    }
+    // Fail-closed check under caller RLS that the triggering message exists, is not deleted, and belongs to the named channel.
+    const triggerLookup = await ctx.query<{ id: string; channelId: string; deletedAt?: string | null }>('messenger.message.get', {
+      channelId: input.channelId,
+      messageId: input.triggerMessageId,
+    });
+    if (
+      triggerLookup.status !== 'ok' ||
+      triggerLookup.value.deletedAt != null ||
+      triggerLookup.value.channelId.toLowerCase() !== input.channelId.toLowerCase()
+    ) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tin nhắn gốc trong kênh này');
+    }
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('is_default', 'desc')
+      .orderBy('created_at', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!entity) {
+      throw new DomainError('FORBIDDEN', 403, 'Không tìm thấy pháp nhân hợp lệ để tạo đề xuất');
+    }
+    const proposalCommand = 'kernel.coworker.messenger_action_approved';
+    const proposalKind = 'kernel.messenger_coworker_action';
+    const proposal = await ctx.trx
+      .insertInto('ludy_kernel.proposal')
+      .values({
+        org_id: ctx.orgId,
+        kind: proposalKind,
+        command: proposalCommand,
+        title: input.title,
+        payload: JSON.stringify({
+          source: 'messenger',
+          coworkerKey: input.coworkerKey,
+          channelId: input.channelId.toLowerCase(),
+          triggerMessageId: input.triggerMessageId.toLowerCase(),
+          risk: input.risk,
+          category: input.category,
+          summary: input.summary,
+        }),
+        eligible_approvers: await eligibleApprovers(ctx.trx, ctx.orgId, proposalCommand),
+        authors: JSON.stringify([actorRef(ctx.actor)]),
+        tainted: true,
+        legal_entity_id: entity.id,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      proposal_id: proposal.id,
+      proposal_command: proposalCommand,
+      coworker_key: input.coworkerKey,
+      channel_id: input.channelId,
+      trigger_message_id: input.triggerMessageId,
+      risk: input.risk,
+      category: input.category,
+      tainted: true,
+    });
+    await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Đồng nghiệp AI tạo đề xuất chờ duyệt từ Tin nhắn');
+    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: proposalKind });
+    return { proposalId: proposal.id, status: 'pending' as const, tainted: true as const };
+  },
+});
 
 export const rotateConversationAddress = conversationAddressRotateCommand();
 
@@ -1142,7 +1322,24 @@ export const approveProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.approved', 'Đã duyệt');
+    await appendVyActivityStepIfAvailable(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'proposal',
+      subjectId: proposal.id,
+      kind: 'human_decision',
+      status: 'done',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+      summary: 'Đã duyệt đề xuất',
+      detail: { decision: 'approved', revision: proposal.revision },
+    });
     await emitProposalDecided(ctx, proposal, 'approved');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'approved',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+    });
     return result;
   },
 });
@@ -1221,10 +1418,8 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
   'SOURCE_LEGAL_ENTITY',
 ]);
 
-// The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
-// #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
-// item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+// The proposals approved one at a time, never in a batch: imported from ./single-approval-commands.ts
+// so bulk approval and agent profile share the exact same list without duplication.
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {
@@ -1319,6 +1514,27 @@ export const approveProposals = defineCommand({
               WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.execute(ctx.trx)
       ).rows.map((p) => p.id),
     );
+    // Pre-lock all non-refused proposal rows in canonical id ASC order BEFORE running nested approvals so item 1's
+    // vy_routine_run settlement lock (vy_routine -> vy_routine_run) can never AB-BA deadlock with concurrent single
+    // approvals/rejections locking item 2's proposal row first.
+    const lockableIds = [
+      ...new Set(
+        input.items
+          .map((i) => i.id.toLowerCase())
+          .filter((id) => !singleOnly.has(id) && !flagged.has(id)),
+      ),
+    ].sort();
+    if (lockableIds.length > 0) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', lockableIds)
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    }
+
     const outcomes = new Map<string, BulkApproveResult>();
     for (const item of bulkApproveOrder(input.items, voucherTypes)) {
       // Postgres hands ids back in lower case and zod's uuid accepts upper case: compare in lower case.
@@ -1355,6 +1571,249 @@ export const approveProposals = defineCommand({
   },
 });
 
+export type RejectRunBatchItemResult =
+  | { id: string; outcome: 'rejected' }
+  | { id: string; outcome: 'refused'; code: string; rule: string | null };
+
+// 1-click Routine Batch Approval (#13531, Refs #13366): R3 step-up once, verifies every item belongs to the target
+// routine run under caller RLS (preventing cross-run or unauthorized proposal injection), refuses SINGLE_APPROVAL_COMMANDS
+// and anomaly-flagged proposals (BULK_NOT_ALLOWED), and delegates each remaining item via nested ctx.tryRun to
+// kernel.proposal.approve in deterministic bulkApproveOrder (preserving P10 four-eyes, P12 role/permission, savepoint
+// partial refusal, per-item audit linkage via parentCommandId, and unified run settlement).
+export const approveRunBatch = defineCommand({
+  name: 'kernel.proposal.approve_run_batch',
+  input: z.object({ runId: zId, items: zBulkApproveItems }),
+  risk: 'R3',
+  sideEffect: 'financial',
+  access: APPROVERS,
+  permission: LEDGER_APPROVE_PERMISSION,
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ runId: string; results: BulkApproveResult[] }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới duyệt được');
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+
+    const requestedIds = input.items.map((i) => i.id.toLowerCase());
+    const linked = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal')
+      .select('proposal_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_run_id', '=', input.runId)
+      .where('proposal_id', 'in', requestedIds)
+      .execute();
+    const linkedSet = new Set(linked.map((r) => r.proposal_id.toLowerCase()));
+    if (linkedSet.size !== requestedIds.length) {
+      throw new DomainError(
+        'PROPOSAL_NOT_IN_RUN',
+        404,
+        'Có đề xuất không thuộc lượt chạy định kỳ này hoặc bạn không có quyền xem',
+      );
+    }
+
+    const vouchers = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', sql<string | null>`payload ->> 'type'`.as('voucher_type')])
+      .where('org_id', '=', ctx.orgId)
+      .where('command', 'in', VOUCHER_BULK_COMMANDS)
+      .where('id', 'in', requestedIds)
+      .execute();
+    const voucherTypes = new Map(vouchers.map((v) => [v.id, v.voucher_type ?? '']));
+    const singleOnly = new Set(
+      (
+        await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('command', 'in', SINGLE_APPROVAL_COMMANDS)
+          .where('id', 'in', requestedIds)
+          .execute()
+      ).map((p) => p.id.toLowerCase()),
+    );
+    const flagged = new Set(
+      (
+        await sql<{ id: string }>`
+          SELECT p.id FROM ludy_kernel.proposal p
+          WHERE p.org_id = ${ctx.orgId} AND p.id = ANY(${requestedIds}::uuid[])
+            AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.payload -> 'checks') = 'array' THEN p.payload -> 'checks' ELSE '[]'::jsonb END) c
+              WHERE c ->> 'id' LIKE ${ANOMALY_CHECK_PREFIX + '%'})`.execute(ctx.trx)
+      ).rows.map((p) => p.id.toLowerCase()),
+    );
+
+    // Pre-lock all non-refused proposal rows in canonical id ASC order BEFORE running nested approvals so item 1's
+    // vy_routine_run settlement lock (vy_routine -> vy_routine_run) can never AB-BA deadlock with concurrent single
+    // approvals/rejections locking item 2's proposal row first.
+    const lockableIds = [
+      ...new Set(requestedIds.filter((id) => !singleOnly.has(id) && !flagged.has(id))),
+    ].sort();
+    if (lockableIds.length > 0) {
+      await ctx.trx
+        .selectFrom('ludy_kernel.proposal')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', lockableIds)
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+    }
+
+    const outcomes = new Map<string, BulkApproveResult>();
+    for (const item of bulkApproveOrder(input.items, voucherTypes)) {
+      const key = item.id.toLowerCase();
+      if (singleOnly.has(key) || flagged.has(key)) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'BULK_NOT_ALLOWED', rule: null });
+        continue;
+      }
+      const confirm = item.acceptUnverifiedSignature === true ? { acceptUnverifiedSignature: true } : {};
+      const attempt = await ctx.tryRun<Record<string, unknown>>(
+        'kernel.proposal.approve',
+        { id: item.id, revision: item.revision, ...confirm },
+        { recover: isBulkItemRefusal },
+      );
+      if (attempt.status === 'ok') {
+        outcomes.set(item.id, { id: item.id, outcome: 'approved', result: attempt.value });
+      } else {
+        const { refusal } = attempt;
+        const rule = typeof refusal.details?.rule === 'string' ? refusal.details.rule : null;
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: refusal.code, rule });
+      }
+    }
+
+    const results = input.items.map((item) => outcomes.get(item.id) as BulkApproveResult);
+    ctx.audit({
+      run_id: input.runId,
+      approved: results.filter((r) => r.outcome === 'approved').length,
+      refused: results.filter((r) => r.outcome === 'refused').length,
+      items: results.map((r, i) => {
+        const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true;
+        return r.outcome === 'approved'
+          ? { id: r.id, outcome: r.outcome, accept_unverified_signature }
+          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature };
+      }),
+    });
+    return { runId: input.runId, results };
+  },
+});
+
+// 1-click Routine Batch Rejection (#13531, Refs #13366): verifies every item belongs to the target routine run under
+// caller RLS, locks each pending proposal FOR UPDATE in canonical id order, explicitly verifies proposal.revision === item.revision
+// (refusing concurrent edits with STALE_REVISION without aborting valid siblings), and delegates via ctx.tryRun to
+// kernel.proposal.reject (preserving audit linkage via parentCommandId and unified run settlement).
+export const rejectRunBatch = defineCommand({
+  name: 'kernel.proposal.reject_run_batch',
+  input: z.object({
+    runId: zId,
+    items: zRejectRunBatchItems,
+    reason: z.string().max(500).optional(),
+  }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: APPROVERS,
+  permission: LEDGER_APPROVE_PERMISSION,
+  target: (input) => ({ type: 'kernel.vy_routine_run', id: input.runId }),
+  handler: async (ctx, input): Promise<{ runId: string; results: RejectRunBatchItemResult[] }> => {
+    if (ctx.actor.type !== 'user') throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới từ chối được');
+    const run = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.runId)
+      .executeTakeFirst();
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lượt chạy định kỳ');
+    }
+
+    const requestedIds = input.items.map((i) => i.id.toLowerCase());
+    const linked = await ctx.trx
+      .selectFrom('ludy_kernel.vy_routine_run_proposal')
+      .select('proposal_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('routine_run_id', '=', input.runId)
+      .where('proposal_id', 'in', requestedIds)
+      .execute();
+    const linkedSet = new Set(linked.map((r) => r.proposal_id.toLowerCase()));
+    if (linkedSet.size !== requestedIds.length) {
+      throw new DomainError(
+        'PROPOSAL_NOT_IN_RUN',
+        404,
+        'Có đề xuất không thuộc lượt chạy định kỳ này hoặc bạn không có quyền xem',
+      );
+    }
+
+    const ordered = [...input.items].sort((a, b) => {
+      const la = a.id.toLowerCase();
+      const lb = b.id.toLowerCase();
+      return la < lb ? -1 : la > lb ? 1 : 0;
+    });
+
+    // Pre-lock all target proposals in canonical id ASC order upfront BEFORE running nested rejections so item 1's
+    // vy_routine_run settlement lock cannot AB-BA deadlock with concurrent single operations locking item 2 first.
+    const sortedUniqueIds = [...new Set(ordered.map((item) => item.id.toLowerCase()))];
+    const lockedRows = await ctx.trx
+      .selectFrom('ludy_kernel.proposal')
+      .select(['id', 'status', 'revision'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', sortedUniqueIds)
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+    const lockedById = new Map(lockedRows.map((row) => [row.id.toLowerCase(), row]));
+
+    const outcomes = new Map<string, RejectRunBatchItemResult>();
+    for (const item of ordered) {
+      const locked = lockedById.get(item.id.toLowerCase());
+      if (!locked) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'NOT_FOUND', rule: null });
+        continue;
+      }
+      if (locked.status === 'expired') {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'PROPOSAL_EXPIRED', rule: null });
+        continue;
+      }
+      if (locked.status !== 'pending') {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'PROPOSAL_DECIDED', rule: null });
+        continue;
+      }
+      if (locked.revision !== item.revision) {
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: 'STALE_REVISION', rule: null });
+        continue;
+      }
+
+      const attempt = await ctx.tryRun<{ ok: true }>(
+        'kernel.proposal.reject',
+        { id: item.id, ...(input.reason !== undefined ? { reason: input.reason } : {}) },
+        { recover: isBulkItemRefusal },
+      );
+      if (attempt.status === 'ok') {
+        outcomes.set(item.id, { id: item.id, outcome: 'rejected' });
+      } else {
+        const { refusal } = attempt;
+        const rule = typeof refusal.details?.rule === 'string' ? refusal.details.rule : null;
+        outcomes.set(item.id, { id: item.id, outcome: 'refused', code: refusal.code, rule });
+      }
+    }
+
+    const results = input.items.map((item) => outcomes.get(item.id) as RejectRunBatchItemResult);
+    ctx.audit({
+      run_id: input.runId,
+      rejected: results.filter((r) => r.outcome === 'rejected').length,
+      refused: results.filter((r) => r.outcome === 'refused').length,
+      items: results.map((r) =>
+        r.outcome === 'rejected'
+          ? { id: r.id, outcome: r.outcome }
+          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule }),
+    });
+    return { runId: input.runId, results };
+  },
+});
+
 export const rejectProposal = defineCommand({
   name: 'kernel.proposal.reject',
   input: z.object({ id: zId, reason: z.string().max(500).optional() }),
@@ -1373,7 +1832,24 @@ export const rejectProposal = defineCommand({
       .where('id', '=', proposal.id)
       .execute();
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.rejected', 'Từ chối');
+    await appendVyActivityStepIfAvailable(ctx.trx, {
+      orgId: ctx.orgId,
+      subjectType: 'proposal',
+      subjectId: proposal.id,
+      kind: 'human_decision',
+      status: 'done',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+      summary: 'Đã từ chối đề xuất',
+      detail: { decision: 'rejected' },
+    });
     await emitProposalDecided(ctx, proposal, 'rejected');
+    await settleRoutineRunForProposal(ctx.trx, {
+      proposalId: proposal.id,
+      outcome: 'rejected',
+      actorType: 'user',
+      actorId: ctx.actor.userId,
+    });
     return { ok: true as const };
   },
 });
@@ -1491,10 +1967,14 @@ const otherKernelCommands = [
   ...onboardingWelcomeMailCommands,
   requestProposal,
   requestSystemProposal,
+  createMessengerCoworkerProposal,
+  approveMessengerCoworkerAction,
   editProposal,
   approveProposal,
   approveProposals,
+  approveRunBatch,
   rejectProposal,
+  rejectRunBatch,
   resubmitProposal,
   revokeSession,
   ...offboardingCommands,
@@ -1504,6 +1984,7 @@ const otherKernelCommands = [
   ...conversationProposalCommands,
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
+  ...vyRoutineCommands,
   ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,
@@ -1511,7 +1992,6 @@ const otherKernelCommands = [
   ...legalEntityCommands,
   ...numberingCommands,
   ...roleCommands,
-  ...calendarCommands,
   ...meetingPlatformCommands,
   setAddress,
   setContactEmail,
@@ -1534,6 +2014,7 @@ const otherKernelCommands = [
   ...partnerConnectCommands,
   ...externalConnectorCommands,
   ...externalMcpCommands,
+  ...automationFlowCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,
 ];
@@ -1641,6 +2122,8 @@ export function buildKernelCommands(
     youtubeOrgDailyBudget?: number | undefined;
     // Canonical public origin used to compose optional same-org links in keyword comment-to-DM replies (#12845).
     publicOrigin?: string | null | undefined;
+    // Module-owned calendar_event resolvers (e.g. HR recruiting interviews) so kernel.calendar.event.update refuses direct edits (#13257).
+    calendarManagedEvents?: readonly ManagedCalendarEventsResolver[] | undefined;
   } = {},
 ): CommandDef<any, any>[] {
   const seatBillingSnapshot = toSeatSnapshotReader(options.billingSnapshot);
@@ -1659,12 +2142,16 @@ export function buildKernelCommands(
       : createInvite,
     seatBillingSnapshot ? inviteAcceptCommand({ billingSnapshot: seatBillingSnapshot }) : acceptInvite,
     ...otherKernelCommands,
+    ...(options.calendarManagedEvents !== undefined
+      ? buildCalendarCommands({ managedEvents: options.calendarManagedEvents })
+      : calendarCommands),
     ...buildMailCommands({ billingSnapshot: quotaBillingSnapshot }),
     ...buildCoworkerChatCommands({
       billingSnapshot: coworkerBillingSnapshot,
       billingCommercial: options.billingCommercial,
     }),
     ...buildAgentCommands({ billingSnapshot: aiBillingSnapshot }),
+    ...agentProfileCommands,
     ...buildMemberVyCommands({ billingSnapshot: aiBillingSnapshot }),
     ...buildAiBudgetCommands({ billingSnapshot: aiBillingSnapshot }),
   ...zaloShareInfoCommands,

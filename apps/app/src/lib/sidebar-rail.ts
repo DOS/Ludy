@@ -122,22 +122,37 @@ export function useSidebarCollapsed(): readonly [boolean, (next: boolean | ((pre
   return [collapsed, setSidebarCollapsed] as const;
 }
 
-const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy']);
+const RAIL_ONLY_SCREENS = new Set(['messenger', 'vy', 'analytics']);
 
-/** Whether the current route is the Customer Inbox (`/$slug/social/inbox`), which renders its own Col 1 facet rail. */
+/** Whether the current route is the Customer Inbox (`/$slug/social/inbox`). */
 export function isSocialInboxPath(pathname: string): boolean {
   const parsed = parseOrgPathname(pathname);
   if (!parsed) return false;
   return parsed.screen === 'social/inbox' || parsed.screen.startsWith('social/inbox/');
 }
 
+/** Whether the current route is Ludy Mail (`/$slug/mail`). */
+export function isMailPath(pathname: string): boolean {
+  const parsed = parseOrgPathname(pathname);
+  if (!parsed) return false;
+  return parsed.screen === 'mail' || parsed.screen.startsWith('mail/');
+}
+
 /** Whether the current route owns a secondary sidebar menu (an installed App with sub-navigation, or Settings). */
-export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string, inboxSplitUp = true): boolean {
-  if (app === 'messenger' || isVyWorkspacePath(pathname)) return false;
-  if (inboxSplitUp && isSocialInboxPath(pathname)) return false;
+export function hasSecondaryNav(app: AppId | null, apps: readonly InstalledApp[], pathname: string): boolean {
+  if (app === 'messenger' || app === 'analytics' || isVyWorkspacePath(pathname)) return false;
   const firstSegment = parseOrgPathname(pathname)?.segments[0]?.toLowerCase();
   if (firstSegment && RAIL_ONLY_SCREENS.has(firstSegment)) return false;
-  return (app !== null && apps.some((a) => a.id === app)) || isSettingsPath(pathname);
+  if (isSettingsPath(pathname)) return true;
+  if (app === null) return false;
+  const installed = apps.find((a) => a.id === app);
+  if (!installed) return false;
+  // Non-manager members in HRM only see the single Employee Portal item; suppress the redundant 1-item desktop sidebar (#13301).
+  if (app === 'hr') {
+    const visibleItemCount = installed.groups.reduce((sum, group) => sum + group.items.length, 0);
+    if (visibleItemCount <= 1) return false;
+  }
+  return true;
 }
 
 export interface SidebarToggleKeyLike {

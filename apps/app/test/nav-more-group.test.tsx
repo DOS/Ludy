@@ -72,6 +72,7 @@ function shell(pathname: string, locale: 'vi' | 'en' = 'vi', mode: 'sidebar' | '
             onOpenPalette={() => undefined}
             paletteKeys="Ctrl K"
             mode={mode}
+            manager
           />
         </I18nProvider>
       </QueryClientProvider>,
@@ -94,14 +95,16 @@ describe('the data: a flagged item moves to the foot group, an app with none get
       ['/$slug/journal', 'journal', true],
     ]);
     expect(finance?.groups[0]?.items.map((i) => i.label)).toEqual(['accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax']);
-    expect(APPS.find((a) => a.id === 'hr')?.groups.at(-1)).toMatchObject({ id: 'more', items: [{ label: 'recruiting' }] });
+    expect(APPS.find((a) => a.id === 'hr')?.groups.map((g) => [g.id, g.items.map((i) => i.label)])).toEqual([
+      ['people', ['employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy']],
+    ]);
     expect(APPS.find((a) => a.id === 'sign')?.groups.map((g) => [g.id, g.items.map((i) => i.label)])).toEqual([
       ['sign', ['signEnvelopes', 'signTemplates', 'signVerify', 'signSettings']],
     ]);
   });
 
   it('draws no `more` group in an app with no flagged item', () => {
-    for (const app of APPS.filter((a) => a.id !== 'finance' && a.id !== 'hr')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
+    for (const app of APPS.filter((a) => a.id !== 'finance')) expect(app.groups.map((g) => g.id), app.id).not.toContain('more');
   });
 
   it('keeps the address, the app and the current-item marker of a flagged item', () => {
@@ -129,8 +132,8 @@ describe('the data: a flagged item moves to the foot group, an app with none get
     const member = visibleApps(apps, { manager: false, hrMember: true, showAiConnections: false });
     expect(member.find((a) => a.id === 'hr')?.groups.map((g) => g.id)).toEqual(['people']);
     expect(member.find((a) => a.id === 'hr')?.groups[0]?.items.map((i) => i.label)).toEqual(['hrMy']);
-    // The manager keeps it, last.
-    expect(visibleApps(apps, owner).find((a) => a.id === 'hr')?.groups.at(-1)?.id).toBe('more');
+    // The manager keeps all 5 flat HRM items without a "more" fold (#13301).
+    expect(visibleApps(apps, owner).find((a) => a.id === 'hr')?.groups.map((g) => g.id)).toEqual(['people']);
     // Finance off: no Tài chính, so no flagged Thuế; Nhân sự off: no Tuyển dụng.
     expect(installedApps(['kernel', 'hr']).some((a) => a.id === 'finance')).toBe(false);
     expect(installedApps(['kernel', 'finance']).find((a) => a.id === 'finance')?.groups.at(-1)?.id).toBe('more');
@@ -182,10 +185,10 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
     }
   });
 
-  it('draws one icon for the toggle, none extra on a plain flagged item beyond its own', () => {
-    const html = shell('/acme/hr/recruiting');
+  it('draws one icon for the toggle, none extra on plain flagged items beyond their own', () => {
+    const html = shell('/acme/stock');
     const section = html.slice(html.indexOf('-more"'), html.indexOf('</section>', html.indexOf('-more"')));
-    expect(section.match(/<svg/g)?.length).toBe(2); // the chevron and one icon for the recruiting item
+    expect(section.match(/<svg/g)?.length).toBe(3); // the chevron plus one icon each for stock and journal
   });
 
   it('draws no group in an app with no flagged item, and none on the rail', () => {
@@ -213,19 +216,21 @@ describe('the menu: a collapsed "Thêm" group at the foot, open on one of its sc
   });
 
   it('shows the items of an app whose only group is "Thêm" plain, with no toggle', () => {
-    const onlyMore = [{ id: 'hr' as const, home: '/$slug/hr/recruiting' as const, groups: [{ id: 'more' as const, items: apps.find((a) => a.id === 'hr')!.groups.at(-1)!.items }] }];
-    const html = shell('/acme/hr/recruiting', 'vi', 'sidebar', onlyMore);
-    expect(html).toContain('href="/acme/hr/recruiting"');
+    const onlyMore = [{ id: 'finance' as const, home: '/$slug/stock' as const, groups: [{ id: 'more' as const, items: apps.find((a) => a.id === 'finance')!.groups.at(-1)!.items }] }];
+    const html = shell('/acme/stock', 'vi', 'sidebar', onlyMore);
+    expect(html).toContain('href="/acme/stock"');
     expect(html).not.toContain('-more-list');
     expect(html).not.toContain('hidden=""');
   });
 
-  it('shows all 4 eSign screens directly in the left sidebar with no "Thêm" group (#7216)', () => {
+  it('shows 3 flat eSign screens plus bottom-pinned eSign settings with no "Thêm" group (#7216, #13301)', () => {
     const envelopes = shell('/acme/sign/envelopes');
     expect(envelopes).toContain('href="/acme/sign/envelopes"');
     expect(envelopes).toContain('href="/acme/sign/templates"');
     expect(envelopes).toContain('href="/acme/sign/verify"');
     expect(envelopes).toContain('href="/acme/sign/settings"');
+    expect(envelopes).toContain('data-testid="sidebar-app-settings-link"');
+    expect(envelopes).toContain('data-app-settings="sign"');
     expect(moreButton(envelopes)).toBe('');
     expect(envelopes).toMatch(/<a href="\/acme\/sign\/envelopes"[^>]*aria-current="page"/);
 
@@ -250,15 +255,17 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
       [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
     );
 
-  it('draws one group of the jobs by name with 5 collapsible Finance trees collapsed by default (#7886), then "Thêm" with stock and books, and no group heading', () => {
+  it('draws 6 flat primary jobs, "Thêm" with stock and books, zero nested Finance accordions, and bottom-pinned Finance settings (#13301)', () => {
     const html = shell('/acme/accounting');
     expect(menuNames(html)).toEqual(['Tổng quan tài chính', 'Chứng từ', 'Bán hàng', 'Mua hàng', 'Ngân hàng', 'Thuế', 'Hàng hóa', 'Sổ sách']);
     expect(html).not.toMatch(/<p id="[^"]*-(sell|buy|ledger)"/);
     expect(html).not.toContain('Sổ sách &amp; Thuế');
     for (const group of ['documents', 'sales', 'tax', 'stock', 'books']) {
-      expect(html, group).toContain(`data-testid="sidebar-finance-${group}-toggle"`);
+      expect(html, group).not.toContain(`data-testid="sidebar-finance-${group}-toggle"`);
       expect(html, group).not.toContain(`data-testid="sidebar-finance-${group}-list"`);
     }
+    expect(html).toContain('data-testid="sidebar-app-settings-link"');
+    expect(html).toContain('data-app-settings="finance"');
     for (const gone of ['customers', 'ledger', 'fixed-assets', 'payment-reminders', 'vouchers']) expect(html, gone).not.toContain(`href="/acme/${gone}"`);
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
     expect(Object.keys(enMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
@@ -271,15 +278,18 @@ describe('the Tài chính menu: Tổng quan, Chứng từ, Bán hàng, Mua hàng
   it('opens Bán hàng on the sales invoices and Sổ sách on the journal, and marks them current for every tab and screen under them', () => {
     const menu = (path: string) => currentMenuItem(`/acme/${path}`);
     for (const path of ['sales-invoices', 'sales-invoices/0190-abc', 'customers', 'customers/0190-abc', 'payment-reminders']) expect(menu(path), path).toBe('/$slug/sales-invoices');
-    for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets', 'budgets']) expect(menu(path), path).toBe('/$slug/journal');
-    // Phiếu thu chi is the third tab of Chứng từ (F3, #4793), and Tạm ứng 141 is the fourth (#10103): the item stays current on each, and it keeps its address and its app.
-    for (const path of ['inbox', 'documents', 'vouchers', 'accounting/advances']) expect(menu(path), path).toBe('/$slug/inbox');
-    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers', 'accounting/advances']);
+    for (const path of ['journal', 'journal/opening-balances', 'ledger', 'fixed-assets', 'budgets', 'accounting/month-end', 'accounting/risk-control', 'accounting/reports', 'accounting/costing']) expect(menu(path), path).toBe('/$slug/journal');
+    // Chứng từ tabs (#4793, #10103, #13301): inbox, documents, vouchers, advances, recovery.
+    for (const path of ['inbox', 'documents', 'vouchers', 'accounting/advances', 'accounting/recovery']) expect(menu(path), path).toBe('/$slug/inbox');
+    expect(TAB_GROUPS.find((g) => g.menu === 'inbox')?.tabs.map((tab) => tab.path)).toEqual(['inbox', 'documents', 'vouchers', 'accounting/advances', 'accounting/recovery']);
     expect(appOfPath('/acme/vouchers')).toBe('finance');
     expect(menu('vendors')).toBe('/$slug/vendors');
     expect(menu('bank')).toBe('/$slug/bank');
     expect(menu('bank/matched')).toBe('/$slug/bank');
-    for (const [group, tabs] of [['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders', 'sales-invoices/recurring']], ['journal', ['journal', 'ledger', 'fixed-assets', 'budgets']]] as const) {
+    for (const [group, tabs] of [
+      ['sales-invoices', ['sales-invoices', 'customers', 'payment-reminders', 'sales-invoices/recurring']],
+      ['journal', ['journal', 'ledger', 'fixed-assets', 'budgets', 'accounting/month-end', 'accounting/risk-control', 'accounting/reports', 'accounting/costing']],
+    ] as const) {
       expect(TAB_GROUPS.find((g) => g.menu === group)?.tabs.map((tab) => tab.path)).toEqual(tabs);
       for (const tab of tabs) expect(tabGroupOfPath(`/acme/${tab}`)?.menu, tab).toBe(group);
     }
@@ -363,37 +373,12 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
       query,
     ).map((e) => e.id);
 
-  it('draws CRM (Hộp thư, CRM) and Marketing (Marketing, Báo cáo) grouped sections with headings and no Thêm fold', () => {
-    const crmHtml = shell('/acme/social/inbox');
+  it('draws flat CRM (Hộp thư, CRM) and Marketing (Marketing, Báo cáo) sections with bottom-pinned settings and no Thêm fold (#13301)', () => {
+    const crmHtml = shell('/acme/contacts');
     const mktHtml = shell('/acme/social');
-    expect(menuNames(crmHtml)).toEqual([
-      'Hội thoại',
-      'Mới',
-      'Đang chờ',
-      'Đã xong',
-      'Liên hệ',
-      'Người liên hệ',
-      'Công ty',
-      'Deals',
-      'Lịch hẹn',
-    ]);
-    expect(menuNames(mktHtml)).toEqual([
-      'Bài đăng',
-      'Lịch đăng',
-      'Chiến dịch đa kênh',
-      'Thông báo bài đăng',
-      'Kênh đã kết nối',
-      'Ý tưởng',
-      'Trang bio',
-      'Trang đích',
-      'QR chiến dịch',
-      'Nguồn tin',
-      'Quảng cáo',
-      'Số liệu QC',
-      'Chiến dịch QC',
-      'Báo cáo',
-    ]);
-    expect(menuNames(shell('/acme/social/inbox', 'en'))).not.toContain('Engage');
+    expect(menuNames(crmHtml)).toEqual(['Hội thoại', 'Trợ giúp', 'Liên hệ', 'Deals', 'Lịch hẹn']);
+    expect(menuNames(mktHtml)).toEqual(['Bài đăng', 'Quảng cáo', 'Báo cáo']);
+    expect(menuNames(shell('/acme/contacts', 'en'))).not.toContain('Engage');
     for (const group of ['inbox', 'crm']) {
       expect(crmHtml, group).toMatch(new RegExp(`<p id="[^"]*-${group}"`));
     }
@@ -402,18 +387,31 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
     }
     expect(moreButton(crmHtml)).toBe('');
     expect(moreButton(mktHtml)).toBe('');
-    expect(crmHtml).toContain('href="/acme/companies"');
-    expect(mktHtml).toContain('href="/acme/social/notifications"');
-    expect(mktHtml).toContain('href="/acme/ads/campaigns"');
+    expect(crmHtml).toContain('data-testid="sidebar-app-settings-link"');
+    expect(crmHtml).toContain('data-app-settings="crm"');
+    expect(mktHtml).toContain('data-testid="sidebar-marketing-settings-trigger"');
+    expect(crmHtml).not.toContain('href="/acme/companies"');
+    expect(mktHtml).not.toContain('href="/acme/social/notifications"');
+    expect(mktHtml).not.toContain('href="/acme/ads/campaigns"');
     expect(Object.keys(viMessages.nav.groups).sort()).toEqual(['crm', 'inbox', 'marketing', 'more', 'reports']);
   });
 
   it('marks Liên hệ and Bài đăng current on their tabs and sub-screens, and keeps all four groups visible', () => {
     for (const path of ['contacts', 'contacts/import', 'companies']) expect(currentMenuItem(`/acme/${path}`), path).toBe('/$slug/contacts');
-    for (const path of ['social', 'social/new', 'social/notifications']) expect(currentMenuItem(`/acme/${path}`), path).toBe('/$slug/social');
+    for (const path of ['social', 'social/new', 'social/campaigns', 'social/ideas', 'social/notifications', 'social/bio', 'social/landing-pages', 'social/qr-studio', 'social/feeds', 'social/listening']) expect(currentMenuItem(`/acme/${path}`), path).toBe('/$slug/social');
     expect(currentMenuItem('/acme/social/inbox')).toBe('/$slug/social/inbox');
     expect(TAB_GROUPS.find((g) => g.menu === 'contacts')?.tabs.map((tab) => tab.path)).toEqual(['contacts', 'companies']);
-    expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual(['social', 'social/notifications']);
+    expect(TAB_GROUPS.find((g) => g.menu === 'social')?.tabs.map((tab) => tab.path)).toEqual([
+      'social',
+      'social/campaigns',
+      'social/ideas',
+      'social/notifications',
+      'social/bio',
+      'social/landing-pages',
+      'social/qr-studio',
+      'social/feeds',
+      'social/listening',
+    ]);
     for (const path of ['/acme/bookings', '/acme/ads', '/acme/ads/campaigns', '/acme/reports']) expect(moreButton(shell(path)), path).toBe('');
     expect(appOfPath('/acme/companies')).toBe('crm');
     expect(appOfPath('/acme/social/notifications')).toBe('marketing');
@@ -459,20 +457,26 @@ describe('the Engage menu: Hộp thư, CRM, Marketing, and Báo cáo groups', ()
   });
 });
 
-// Nhân sự (lean nav F6, #4796): Bảng kê khai báo is a tab of Bảng lương, and Tuyển dụng is in "Thêm"; Cổng nhân viên stays the one item a member sees.
-describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng nhân viên, and "Thêm" (Tuyển dụng)', () => {
+// Nhân sự (Nav & Shell v2 Slice 2, #13301): 5 flat items for managers plus bottom-pinned HR settings; Cổng nhân viên alone for a member.
+describe('the Nhân sự menu: 5 flat items for managers and bottom-pinned HR settings (#13301)', () => {
   const menuNames = (html: string) =>
     [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
       [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
     );
   const member = { manager: false, hrMember: true, showAiConnections: false };
 
-  it('draws four items and Tuyển dụng under "Thêm" for a manager, and Cổng nhân viên alone for a member', () => {
-    expect(menuNames(shell('/acme/hr/employees'))).toEqual(['Nhân viên', 'Chấm công', 'Bảng lương', 'Cổng nhân viên', 'Tuyển dụng']);
-    expect(menuNames(shell('/acme/hr/my', 'vi', 'sidebar', visibleApps(apps, member)))).toEqual(['Cổng nhân viên']);
-    expect(shell('/acme/hr/employees')).not.toContain('href="/acme/hr/declarations"');
-    expect(moreButton(shell('/acme/hr/employees'))).toContain('aria-expanded="false"');
-    expect(moreButton(shell('/acme/hr/recruiting'))).toContain('aria-expanded="true"');
+  it('draws 5 flat items and bottom-pinned HR settings for a manager with no "Thêm" fold, and Cổng nhân viên alone for a member', () => {
+    const managerHtml = shell('/acme/hr/employees');
+    expect(menuNames(managerHtml)).toEqual(['Nhân viên', 'Chấm công', 'Bảng lương', 'Tuyển dụng', 'Cổng nhân viên']);
+    expect(managerHtml).toContain('data-testid="sidebar-app-settings-link"');
+    expect(managerHtml).toContain('data-app-settings="hr"');
+    expect(managerHtml).not.toContain('href="/acme/hr/declarations"');
+    expect(moreButton(managerHtml)).toBe('');
+    expect(moreButton(shell('/acme/hr/recruiting'))).toBe('');
+
+    const memberHtml = shell('/acme/hr/my', 'vi', 'sidebar', visibleApps(apps, member));
+    expect(menuNames(memberHtml)).toEqual(['Cổng nhân viên']);
+    expect(memberHtml).not.toContain('data-app-settings="hr"');
   });
 
   it('marks Bảng lương current on its declarations and bank templates, and keeps the role filter on the tabs', () => {
@@ -495,8 +499,8 @@ describe('the Nhân sự menu: Nhân viên, Chấm công, Bảng lương, Cổng
   });
 });
 
-// Ludy AI (#7771): 3 direct sidebar links (Đồng nghiệp AI, Ngân sách for managers, Kết nối AI when MCP is enabled).
-describe('the Ludy AI menu: 3 direct sidebar links (#7771)', () => {
+// Unified Apps & AI Hub (#7771, #13301, #13388): 2 primary sidebar links (Ứng dụng, Đồng nghiệp AI) + bottom-pinned Ngân sách AI (managers) and Kết nối AI & MCP (when enabled).
+describe('the unified Apps & AI menu: 2 primary links plus bottom-pinned AI budget & connections (#7771, #13301, #13388)', () => {
   const menuNames = (html: string) =>
     [...html.matchAll(/<section\b[\s\S]*?<\/section>/g)].flatMap((s) =>
       [...s[0].matchAll(/<span class="min-w-0 flex-1 truncate">([^<]*)<\/span>/g)].map((m) => m[1]),
@@ -505,28 +509,39 @@ describe('the Ludy AI menu: 3 direct sidebar links (#7771)', () => {
   const member = { manager: false, hrMember: true, showAiConnections: false };
   const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);
 
-  it('draws 3 direct sidebar links and maps each route to its own menu item in the ai app', () => {
-    expect(menuNames(shell('/acme/agents'))).toEqual(['Đồng nghiệp AI', 'Ngân sách', 'Kết nối AI']);
-    expect(shell('/acme/agents')).toContain('href="/acme/ai-usage"');
-    expect(shell('/acme/agents')).toContain('href="/acme/ai-connections"');
-    for (const path of ['agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
+  it('draws 3 primary sidebar links (Ứng dụng, Đồng nghiệp AI, Tự động hóa) plus bottom-pinned Ngân sách AI and Kết nối AI & MCP', () => {
+    const html = shell('/acme/apps');
+    expect(menuNames(html)).toEqual(['Ứng dụng', 'Đồng nghiệp AI', 'Tự động hóa']);
+    expect(html).toContain('href="/acme/apps"');
+    expect(html).toContain('href="/acme/agents"');
+    expect(html).toContain('href="/acme/ai-flows"');
+    expect(html).toContain('href="/acme/ai-usage"');
+    expect(html).toContain('href="/acme/ai-connections"');
+    expect(html).toContain('data-testid="sidebar-ai-footer"');
+    expect(html).toContain('data-testid="sidebar-ai-usage-link"');
+    expect(html).toContain('data-testid="sidebar-app-settings-link"');
+    expect(html).toContain('data-app-settings="ai"');
+    for (const path of ['apps', 'agents', 'ai-flows', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
+    expect(currentMenuItem('/acme/apps')).toBe('/$slug/apps');
     expect(currentMenuItem('/acme/agents')).toBe('/$slug/agents');
+    expect(currentMenuItem('/acme/ai-flows')).toBe('/$slug/ai-flows');
     expect(currentMenuItem('/acme/ai-usage')).toBe('/$slug/ai-usage');
     expect(currentMenuItem('/acme/ai-connections')).toBe('/$slug/ai-connections');
     expect(TAB_GROUPS.find((g) => g.menu === 'agents')).toBeUndefined();
   });
 
-  it('keeps the role and deployment rules: the budget tab is for managers, Kết nối AI follows the MCP setting', () => {
-    expect(labelsFor(manager)).toEqual(expect.arrayContaining(['agents', 'aiUsage', 'aiConnections']));
-    expect(labelsFor(member)).toContain('agents');
+  it('keeps the role and deployment rules: Ứng dụng, Đồng nghiệp AI & Tự động hóa for everyone, budget for managers, Kết nối AI follows MCP', () => {
+    expect(labelsFor(manager)).toEqual(expect.arrayContaining(['appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections']));
+    expect(labelsFor(member)).toEqual(expect.arrayContaining(['appsHub', 'agents', 'aiFlows']));
     expect(labelsFor(member)).not.toContain('aiUsage');
     expect(labelsFor(member)).not.toContain('aiConnections');
     expect(labelsFor({ ...manager, showAiConnections: false })).not.toContain('aiConnections');
     expect(labelsFor({ ...manager, showAiConnections: false })).toContain('aiUsage');
   });
 
-  it('finds Ngân sách AI and Kết nối AI in Ctrl K by their names', () => {
+  it('finds Ứng dụng, Ngân sách AI, and Kết nối AI in Ctrl K by their names', () => {
     const entries = ALL_NAV.map((item) => ({ id: `go:${item.to}`, group: 'go' as const, label: (viMessages.nav as unknown as Record<string, string>)[item.label] ?? item.label }));
+    expect(filterPalette(entries, 'ứng dụng').map((e) => e.id)).toContain('go:/$slug/apps');
     expect(filterPalette(entries, 'ngân sách ai').map((e) => e.id)).toContain('go:/$slug/ai-usage');
     expect(filterPalette(entries, 'kết nối ai').map((e) => e.id)).toContain('go:/$slug/ai-connections');
   });

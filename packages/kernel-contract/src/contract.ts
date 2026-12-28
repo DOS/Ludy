@@ -8,7 +8,10 @@ import { adsContract, emailContract, projectsContract } from './contract-ads-pro
 import { signContract } from './contract-sign.ts';
 import { analyticsContract } from './contract-analytics.ts';
 import { messengerContract } from './contract-messenger.ts';
+import { mailContract } from './contract-mail.ts';
 import { inboxContractParts } from './contract-inbox.ts';
+import { automationFlowsContract } from './automation-flows.ts';
+import { mailHostedContract } from './contract-mail-hosted.ts';
 
 export { zProposalPolicy } from './contract-core.ts';
 
@@ -36,6 +39,7 @@ export type ContractRouter = {
   extension: typeof coreContractParts.extension;
   channels: typeof coreContractParts.channels;
   externalMcp: typeof coreContractParts.externalMcp;
+  vy: typeof coreContractParts.vy;
   crm: typeof crmContract;
   hr: typeof hrContract;
   notes: typeof notesContract;
@@ -88,6 +92,10 @@ export type ContractRouter = {
   expenseClaims: typeof financeContractParts.expenseClaims;
   financeHomeMoney: typeof financeContractParts.financeHomeMoney;
   financeMonthClose: typeof financeContractParts.financeMonthClose;
+  financeCloseAutopilot: typeof financeContractParts.financeCloseAutopilot;
+  financeCfoFlash: typeof financeContractParts.financeCfoFlash;
+  financeClosingDossier: typeof financeContractParts.financeClosingDossier;
+  financeExpenseCatRules: typeof financeContractParts.financeExpenseCatRules;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeCosting: typeof financeContractParts.financeCosting;
@@ -121,8 +129,11 @@ export type ContractRouter = {
   bankFeeds: typeof financeContractParts.bankFeeds;
   bankAccountNumbers: typeof financeContractParts.bankAccountNumbers;
   exportTemplates: typeof financeContractParts.exportTemplates;
+  financeMisaCatalog: typeof financeContractParts.financeMisaCatalog;
   integrationProbes: typeof financeContractParts.integrationProbes;
   financePartnerConnect: typeof financeContractParts.financePartnerConnect;
+  financeEinvoicePull: typeof financeContractParts.financeEinvoicePull;
+  financeEinvoiceLifecycle: typeof financeContractParts.financeEinvoiceLifecycle;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -133,6 +144,9 @@ export type ContractRouter = {
   sign: typeof signContract;
   analytics: typeof analyticsContract;
   messenger: typeof messengerContract;
+  mail: typeof mailContract;
+  mailHosted: typeof mailHostedContract;
+  flows: typeof automationFlowsContract;
 };
 
 export const contract: ContractRouter = {
@@ -151,6 +165,7 @@ export const contract: ContractRouter = {
   extension: coreContractParts.extension,
   channels: coreContractParts.channels,
   externalMcp: coreContractParts.externalMcp,
+  vy: coreContractParts.vy,
   crm: crmContract,
   hr: hrContract,
   notes: notesContract,
@@ -206,6 +221,10 @@ export const contract: ContractRouter = {
   expenseClaims: financeContractParts.expenseClaims,
   financeHomeMoney: financeContractParts.financeHomeMoney,
   financeMonthClose: financeContractParts.financeMonthClose,
+  financeCloseAutopilot: financeContractParts.financeCloseAutopilot,
+  financeCfoFlash: financeContractParts.financeCfoFlash,
+  financeClosingDossier: financeContractParts.financeClosingDossier,
+  financeExpenseCatRules: financeContractParts.financeExpenseCatRules,
   financeMonthEnd: financeContractParts.financeMonthEnd,
   financePeriodic: financeContractParts.financePeriodic,
   financeCosting: financeContractParts.financeCosting,
@@ -239,8 +258,11 @@ export const contract: ContractRouter = {
   bankFeeds: financeContractParts.bankFeeds,
   bankAccountNumbers: financeContractParts.bankAccountNumbers,
   exportTemplates: financeContractParts.exportTemplates,
+  financeMisaCatalog: financeContractParts.financeMisaCatalog,
   integrationProbes: financeContractParts.integrationProbes,
   financePartnerConnect: financeContractParts.financePartnerConnect,
+  financeEinvoicePull: financeContractParts.financeEinvoicePull,
+  financeEinvoiceLifecycle: financeContractParts.financeEinvoiceLifecycle,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,
@@ -251,6 +273,9 @@ export const contract: ContractRouter = {
   sign: signContract,
   analytics: analyticsContract,
   messenger: messengerContract,
+  mail: mailContract,
+  mailHosted: mailHostedContract,
+  flows: automationFlowsContract,
 };
 
 export type Contract = typeof contract;

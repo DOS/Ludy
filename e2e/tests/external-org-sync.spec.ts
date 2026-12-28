@@ -47,10 +47,10 @@ test('self-host mode (EXTERNAL_ORG_SYNC_MODE=off) renders org switcher, Settings
   await expect(page.getByTestId('org-slug-readonly')).toHaveCount(0);
 
   // Org Switcher shows no synced badge for local orgs.
-  const topBar = page.getByRole('banner');
-  await accountButton(topBar).click();
-  await expect(topBar.getByTestId('org-menu-synced-badge')).toHaveCount(0);
-  await orgButton(topBar).click();
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await accountButton(appRail).click();
+  await expect(appRail.getByTestId('org-menu-synced-badge')).toHaveCount(0);
+  await orgButton(appRail).click();
   await expect(page.getByTestId('org-menu-item-synced-badge')).toHaveCount(0);
 });
 
@@ -93,13 +93,13 @@ test('externally synced org shows badge, read-only slug lock, activeOrgId routin
   });
 
   await test.step('Org Switcher renders externally synced org cleanly without noisy synced badges (#10996)', async () => {
-    const topBar = page.getByRole('banner');
-    await accountButton(topBar).click();
-    const trigger = orgButton(topBar);
+    const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+    await accountButton(appRail).click();
+    const trigger = orgButton(appRail);
     await expect(trigger).toBeVisible();
     await expect(trigger).toHaveAccessibleName('Tổ chức: Công ty Đồng Bộ OIDC');
     await expect(trigger).not.toContainText('Đồng bộ đăng nhập');
-    await expect(topBar.getByTestId('org-menu-synced-badge')).toHaveCount(0);
+    await expect(appRail.getByTestId('org-menu-synced-badge')).toHaveCount(0);
     await trigger.click();
     const menu = page.getByRole('menu', { name: /^Tổ chức:/ });
     await expect(menu).toBeVisible();

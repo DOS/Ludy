@@ -170,9 +170,10 @@ export interface ProjectStatusMeetingInput {
 
 /**
  * Pure per-meeting assembly for `meetings.project_status.facts`: prioritizes decisions, then summary sentences,
- * then action-item titles up to `PROJECT_STATUS_FACTS_PER_MEETING_MAX`, applies the trailing digit/"@" boundary
- * guard on both in-memory and SQL truncation, filters invisible/control-only titles consistently via `projectStatusFlat`,
- * and accounts for every unshown open item (flagged, blank/invisible, capped, or open-read cut) in `openMore`.
+ * then action-item titles up to `PROJECT_STATUS_FACTS_PER_MEETING_MAX`, records `cut: true` on truncation so the
+ * contract's post-guard `leaveOutCutEdge` trims the cut boundary after `factsHeldBack` reads every kept fact (#9150),
+ * filters invisible/control-only titles consistently via `projectStatusFlat`, and accounts for every unshown open item
+ * (flagged, blank/invisible, capped, or open-read cut) in `openMore`.
  */
 export function buildProjectStatusMeeting(
   input: ProjectStatusMeetingInput,
@@ -217,7 +218,8 @@ export function buildProjectStatusMeeting(
     factsRaw.push({ kind: 'item', text: cleaned });
   }
 
-  const facts = trimTrailingBoundaryFacts(factsRaw, factsTruncated);
+  // The cap may cut a number or an address in the middle: the meeting says so (`cut`), and the contract leaves out the end of what was kept after the guard has read all of it (#9150).
+  const facts = factsRaw;
 
   // An open item flagged contact_in_title or whose title is blank/control/zero-width/bidi-only is never shown in `open`,
   // and every open item not in `shownOpen` (flagged, blank/invisible, capped, or cut by the open-items read) is counted in `openMore`.
@@ -247,6 +249,7 @@ export function buildProjectStatusMeeting(
       facts,
       open: shownOpen,
       openMore,
+      ...(factsTruncated ? { cut: true } : {}),
     },
     cut: factsTruncated,
   };

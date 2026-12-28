@@ -16,6 +16,7 @@ import {
   ClientError,
   apiErrorFromResponse,
   describeError,
+  isAccountNotAllowed,
   isMfaRequired,
   isModuleOff,
   isOrgAccessRevoked,
@@ -144,7 +145,7 @@ export const queryClient = new QueryClient({
       staleTime: 30_000,
       gcTime: 5 * 60_000,
       refetchOnWindowFocus: true,
-      retry: (count, error) => !isUnauthenticated(error) && !isMfaRequired(error) && !isOrgAccessRevoked(error) && count < 1,
+      retry: (count, error) => !isUnauthenticated(error) && !isMfaRequired(error) && !isOrgAccessRevoked(error) && !isAccountNotAllowed(error) && count < 1,
     },
   },
 });
@@ -187,6 +188,19 @@ export function isTrustedEmailPreviewUrl(rawUrl: string): boolean {
     serverOrigin: resolvedServerOrigin,
     pageOrigin,
     extraAllowedOrigins: [canonicalOrigin],
+  });
+}
+
+export function isTrustedMailPreviewUrl(rawUrl: string): boolean {
+  const pageOrigin = typeof window !== 'undefined' ? window.location.origin : 'https://ludy.local';
+  const resolvedServerOrigin = typeof window !== 'undefined' ? serverOrigin(true) : pageOrigin;
+  const canonicalOrigin = typeof window !== 'undefined' ? serverOrigin() : pageOrigin;
+  return isAllowedEmailPreviewOriginUrl(rawUrl, {
+    userContentUrl: getConfig().userContentUrl,
+    serverOrigin: resolvedServerOrigin,
+    pageOrigin,
+    extraAllowedOrigins: [canonicalOrigin],
+    allowedPathname: '/api/mail/message-preview',
   });
 }
 

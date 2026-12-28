@@ -9,7 +9,9 @@ const state = vi.hoisted(() => ({
   canUseVy: true,
   aiOn: true,
   holdMePending: false,
+  mcpEnabled: true,
   todayItems: [] as import('@ludy/kernel-contract').TodayItem[],
+  pendingInbox: [] as Array<{ id: string }>,
   threads: [] as Array<{
     id: string;
     coworkerKey: 'gm';
@@ -20,11 +22,37 @@ const state = vi.hoisted(() => ({
     createdAt: string;
     updatedAt: string;
   }>,
+  eventsByThread: {} as Record<
+    string,
+    Array<{
+      type: 'agent.message';
+      sessionId: string;
+      messageId: string;
+      role: 'user' | 'coworker';
+      text: string;
+    }>
+  >,
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
-  useOrgPermissions: () => ({ orgDetail: { isSuccess: true }, canUseVy: state.canUseVy }),
+  useOrgPermissions: () => ({ orgDetail: { isSuccess: true, data: { baseCurrency: 'VND' } }, canUseVy: state.canUseVy }),
 }));
+
+vi.mock('../src/lib/auth.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/lib/auth.ts')>();
+  return {
+    ...actual,
+    getConfig: () => ({
+      authUrl: 'https://auth.example.test',
+      authAnonKey: null,
+      aiEnabled: true,
+      inboundEnabled: false,
+      mailEnabled: false,
+      modules: [],
+      mcpEnabled: state.mcpEnabled,
+    }),
+  };
+});
 
 vi.mock('@tanstack/react-router', () => ({
   Link: ({
@@ -69,15 +97,35 @@ vi.mock('../src/lib/coworker-chat.ts', async (importOriginal) => {
       ],
     })),
     listThreads: vi.fn(async () => ({ threads: state.threads })),
-    listEvents: vi.fn(async () => ({ events: [] })),
+    listEvents: vi.fn(async (opts: { threadId: string }) => ({
+      events: state.eventsByThread[opts.threadId] ?? [],
+    })),
     listCoworkerAttachments: vi.fn(async () => ({ attachments: [] })),
-    createThread: vi.fn(async () => ({
+    createThread: vi.fn(async (opts?: { title?: string; taskId?: string; proposalId?: string }) => ({
       thread: {
         id: 'thread-new',
         coworkerKey: 'gm' as const,
         externalAgentId: 'ext-gm',
         externalSessionId: 'sess-new',
-        title: 'New thread',
+        title: opts?.title ?? 'New thread',
+        pinnedAt: null,
+        taskId: opts?.taskId ?? null,
+        proposalId: opts?.proposalId ?? null,
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    })),
+    updateThread: vi.fn(async (opts: { threadId: string; pinned?: boolean }) => ({
+      thread: {
+        id: opts.threadId,
+        coworkerKey: 'gm' as const,
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-updated',
+        title: 'Updated thread',
+        pinnedAt: opts.pinned ? '2026-12-27T09:00:00Z' : null,
+        taskId: null,
+        proposalId: null,
         archivedAt: null,
         createdAt: '2026-12-27T00:00:00Z',
         updatedAt: '2026-12-27T00:00:00Z',
@@ -107,8 +155,57 @@ vi.mock('../src/lib/api.ts', async () => {
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
+        if (prop === 'key' || prop === 'queryKey') return () => path;
+        if (prop === 'call') {
+          return (input: unknown) => {
+            if (path[0] === 'tasks' && path[1] === 'create') {
+              return Promise.resolve({ taskId: 'task-created-1', input });
+            }
+            return Promise.resolve({});
+          };
+        }
         if (prop === 'queryOptions') {
           return () => {
+            if (path[0] === 'vy' && path[1] === 'activity' && path[2] === 'detail') {
+              return {
+                queryKey: path,
+                queryFn: () =>
+                  Promise.resolve({
+                    subjectType: 'task',
+                    subjectId: 't1',
+                    title: 'Task 1',
+                    description: 'Chi tiet cong viec 1',
+                    lifecycleStatus: 'working',
+                    coworkerKey: 'gm',
+                    coworkerName: 'Vy',
+                    dueAt: null,
+                    createdAt: '2026-12-17T08:00:00Z',
+                    updatedAt: '2026-12-17T08:00:00Z',
+                    taskId: 't1',
+                    taskStatus: 'in_progress',
+                    proposalId: null,
+                    linkedThreadId: null,
+                    deepLink: '/tasks/t1',
+                    steps: [
+                      {
+                        id: 's1',
+                        stepOrder: 1,
+                        kind: 'started',
+                        status: 'done',
+                        coworkerKey: 'gm',
+                        coworkerName: 'Vy',
+                        actorType: 'user',
+                        summary: 'Task 1',
+                        occurredAt: '2026-12-17T08:00:00Z',
+                        source: 'step',
+                      },
+                    ],
+                    embeddedProposal: null,
+                    externalMcpProposal: null,
+                    sourceRecords: [{ id: 't1', label: 'Task 1', kind: 'task', href: '/tasks/t1' }],
+                  }),
+              };
+            }
             if (path[0] === 'me' && path[1] === 'get') {
               return {
                 queryKey: path,
@@ -163,6 +260,12 @@ vi.mock('../src/lib/api.ts', async () => {
                   ]),
               };
             }
+            if (path[0] === 'inbox' && path[1] === 'list') {
+              return {
+                queryKey: path,
+                queryFn: () => Promise.resolve(state.pendingInbox),
+              };
+            }
             return { queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) };
           };
         }
@@ -174,6 +277,8 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
+    isStepUpRequired: () => false,
+    fetchStreamTicket: vi.fn(async () => 'ticket'),
   };
 });
 
@@ -184,7 +289,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
-const { VyWorkspacePage } = await import('../src/routes/vy-workspace.tsx');
+const { VyWorkspacePage, resolveVyWorkspaceLayout } = await import('../src/routes/vy-workspace.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
 const { clearShellChromeCache, setVyBriefCollapsed } = await import('../src/lib/shell-cache.ts');
@@ -209,8 +314,11 @@ describe('VyWorkspacePage', () => {
     state.canUseVy = true;
     state.aiOn = true;
     state.holdMePending = false;
+    state.mcpEnabled = true;
     state.todayItems = [];
+    state.pendingInbox = [];
     state.threads = [];
+    state.eventsByThread = {};
     clearShellChromeCache();
     setActiveLocale('vi');
   });
@@ -221,8 +329,9 @@ describe('VyWorkspacePage', () => {
     setActiveLocale('vi');
   });
 
-  async function mountPage(locale: 'vi' | 'en' = 'vi'): Promise<FakeDomNode> {
+  async function mountPage(locale: 'vi' | 'en' = 'vi', viewportWidth = 1440): Promise<FakeDomNode> {
     const body = domHarness.installScopedDom();
+    (globalThis.window as unknown as { innerWidth: number }).innerWidth = viewportWidth;
     setActiveLocale(locale);
     const container = new FakeDomNode(1, 'div');
     body.appendChild(container);
@@ -242,7 +351,10 @@ describe('VyWorkspacePage', () => {
       const chatSettled = state.canUseVy
         ? container.querySelector('textarea') !== null
         : container.querySelector('[data-testid="coworker-chat-status"]') !== null;
-      const tasksSettled = (container.textContent || '').includes('Task 1');
+      const tasksSettled =
+        viewportWidth < 1024
+          ? container.querySelector('[data-testid="vy-mobile-rail-trigger"]') !== null
+          : (container.textContent || '').includes('Task 1');
       if (chatSettled && tasksSettled) break;
       await act(async () => {
         await Promise.resolve();
@@ -268,9 +380,9 @@ describe('VyWorkspacePage', () => {
     expect(text).toContain('Công việc & Hoạt động');
     expect(container.querySelector('[data-testid="vy-rail-filter-tabs"]')).not.toBeNull();
     expect(text).toContain('Tất cả');
-    expect(text).toContain('Quan trọng');
+    expect(text).toContain('Cần bạn');
     expect(text).toContain('Gợi ý');
-    expect(text).toContain('Đang làm');
+    expect(text).toContain('Hoàn thành');
 
     expect(text).not.toContain('Ask Ly');
     expect(text).not.toContain('Hỏi Ly');
@@ -296,13 +408,20 @@ describe('VyWorkspacePage', () => {
     expect(textarea?.getAttribute('placeholder')).toContain('Ask Vy anything');
   });
 
-  it('gates AI chat while keeping Today Brief and Tasks rail deterministic when canUseVy is false', async () => {
+  it('gates AI chat while keeping Left Sidebar shortcuts, Today strip, and Tasks rail deterministic when canUseVy is false', async () => {
     state.canUseVy = false;
+    state.pendingInbox = [{ id: 'p1' }, { id: 'p2' }];
     const container = await mountPage('vi');
     const text = container.textContent || '';
 
     expect(text).toContain('Vai trò của bạn chưa được bật quyền làm việc với Vy');
     expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sidebar-new-thread"]')?.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')?.getAttribute('href')).toBe('/test-org/inbox');
+    expect(container.querySelector('[data-testid="vy-sidebar-inbox-badge"]')?.textContent?.trim()).toBe('2');
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')?.getAttribute('href')).toBe('/test-org/agents');
+    expect(container.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')?.getAttribute('href')).toBe('/test-org/ai-connections');
     expect(container.querySelector('[data-testid="vy-today-brief-card"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
     expect(text).toContain('Task 1');
@@ -322,7 +441,7 @@ describe('VyWorkspacePage', () => {
     const container = await mountPage('vi');
     const page = container.querySelector('[data-testid="vy-workspace-page"]');
     expect(page).not.toBeNull();
-    expect(page?.getAttribute('class')).toContain('md:h-[calc(100dvh-3rem)]');
+    expect(page?.getAttribute('class')).toContain('h-[calc(100dvh-var(--shell-topbar-h))]');
 
     const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
     expect(panel?.getAttribute('data-layout')).toBe('workspace');
@@ -374,7 +493,7 @@ describe('VyWorkspacePage', () => {
       expect(tabClass).not.toContain('truncate');
     }
     const labels = Array.from(tabs).map((tab) => tab.textContent?.trim());
-    expect(labels).toEqual(['All', 'Important', 'Suggested', 'In progress']);
+    expect(labels).toEqual(['All', 'Needs you', 'Suggested', 'Completed']);
   });
 
   it('defaults Today Brief to collapsed, supports 1-click expand/collapse with desktop height cap, and auto-collapses unpinned brief on chat engagement (#13266)', async () => {
@@ -430,7 +549,8 @@ describe('VyWorkspacePage', () => {
     expect(briefCard.getAttribute('data-collapsed')).toBe('true');
   });
 
-  it('renders a single-row scrollable thread bar with New conversation on the same row and preserves persisted expanded brief across remounts (#13266)', async () => {
+  it('moves threads into collapsible Left Vy Sidebar with shortcuts, pinning, search, and pure center stream (#13277)', async () => {
+    state.pendingInbox = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }];
     state.threads = [
       {
         id: 'thread-1',
@@ -453,35 +573,121 @@ describe('VyWorkspacePage', () => {
         updatedAt: '2026-12-27T08:05:00Z',
       },
     ];
+    state.eventsByThread = {
+      'thread-1': [
+        {
+          type: 'agent.message',
+          sessionId: 'sess-1',
+          messageId: 'm-t1',
+          role: 'coworker',
+          text: 'Bao cao Q4 san sang',
+        },
+      ],
+      'thread-2': [
+        {
+          type: 'agent.message',
+          sessionId: 'sess-2',
+          messageId: 'm-t2',
+          role: 'coworker',
+          text: 'Chi phi thang 12 da tong hop',
+        },
+      ],
+    };
+
     const container = await mountPage('vi');
     for (let i = 0; i < 30; i += 1) {
-      if (container.querySelector('[data-testid="coworker-chat-threads"]') !== null) break;
+      if (
+        container.querySelector('[data-testid="vy-sidebar-thread-thread-1"]') !== null &&
+        (container.textContent || '').includes('Bao cao Q4 san sang')
+      ) {
+        break;
+      }
       await act(async () => {
         await Promise.resolve();
       });
     }
 
-    // Default state with active threads is collapsed.
+    // Default state with active threads is collapsed slim Today strip.
     const briefCard = container.querySelector('[data-testid="vy-today-brief-card"]')!;
     expect(briefCard.getAttribute('data-collapsed')).toBe('true');
+    expect(briefCard.getAttribute('data-variant')).toBe('strip');
 
-    // Thread strip and "Cuộc trò chuyện mới" live inside one single compact horizontal bar.
-    const bar = container.querySelector('[data-testid="coworker-chat-thread-bar"]')!;
-    expect(bar).not.toBeNull();
-    const strip = bar.querySelector('[data-testid="coworker-chat-threads"]')!;
-    const newThreadBtn = bar.querySelector('[data-testid="coworker-chat-new-thread"]')!;
-    expect(strip).not.toBeNull();
-    expect(newThreadBtn).not.toBeNull();
-    expect(strip.getAttribute('class')).toContain('flex-nowrap');
-    expect(strip.getAttribute('class')).toContain('overflow-x-auto');
-    expect(newThreadBtn.getAttribute('class')).toContain('shrink-0');
-    expect(newThreadBtn.getAttribute('class')).toContain('max-md:min-h-11');
+    // Zero inline thread pills stacked inside center chat header.
+    expect(container.querySelector('[data-testid="coworker-chat-thread-bar"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-threads"]')).toBeNull();
 
-    const pill1 = strip.querySelector('[data-testid="coworker-thread-thread-1"]')!;
-    expect(pill1.getAttribute('class')).toContain('shrink-0');
-    expect(pill1.getAttribute('class')).toContain('max-md:min-h-11');
+    // Pure center stream uses max-w-3xl without boxed outer border on the scroll log.
+    const messagesLog = container.querySelector('[data-testid="coworker-chat-messages"]')!;
+    expect(messagesLog.getAttribute('class')).not.toContain('border-border');
+    const streamCol = container.querySelector('[data-testid="coworker-chat-stream"]')!;
+    expect(streamCol.getAttribute('class')).toContain('max-w-3xl');
 
-    // User's persisted expanded choice survives remount even when active threads exist.
+    // Left Vy Sidebar houses "+ New conversation", real shortcuts with live pending count, and threads.
+    const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
+    expect(sidebar).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-new-thread"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')?.getAttribute('href')).toBe('/test-org/inbox');
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-inbox-badge"]')?.textContent?.trim()).toBe('3');
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')?.getAttribute('href')).toBe('/test-org/agents');
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')?.getAttribute('href')).toBe('/test-org/ai-connections');
+
+    const t1Btn = sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-1"]')!;
+    const t2Btn = sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-2"]')!;
+    expect(t1Btn.getAttribute('aria-current')).toBe('true');
+    expect(t1Btn.getAttribute('class')).toContain('max-md:min-h-11');
+
+    // Selecting thread-2 in Left Sidebar switches the center stream to thread-2 history.
+    await act(async () => {
+      clickNode(t2Btn);
+    });
+    for (let i = 0; i < 30; i += 1) {
+      if ((container.textContent || '').includes('Chi phi thang 12 da tong hop')) break;
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(t2Btn.getAttribute('aria-current')).toBe('true');
+    expect(container.textContent || '').toContain('Chi phi thang 12 da tong hop');
+
+    // Pinning thread-2 moves it into the Pinned section.
+    const pinBtn = sidebar.querySelector('[data-testid="vy-sidebar-pin-thread-2"]')!;
+    await act(async () => {
+      clickNode(pinBtn);
+    });
+    const pinnedSection = sidebar.querySelector('[data-testid="vy-sidebar-pinned"]');
+    expect(pinnedSection).not.toBeNull();
+    expect(pinnedSection?.querySelector('[data-testid="vy-sidebar-thread-thread-2"]')).not.toBeNull();
+
+    // Search filters visible threads in sidebar.
+    const searchInput = sidebar.querySelector('[data-testid="vy-sidebar-search"]')!;
+    await act(async () => {
+      typeInput(searchInput, 'Doanh thu');
+    });
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-1"]')).not.toBeNull();
+    expect(sidebar.querySelector('[data-testid="vy-sidebar-thread-thread-2"]')).toBeNull();
+    await act(async () => {
+      typeInput(searchInput, '');
+    });
+
+    // Clicking "+ New conversation" clears center stream to starter prompt state.
+    await act(async () => {
+      clickNode(sidebar.querySelector('[data-testid="vy-sidebar-new-thread"]')!);
+    });
+    expect(container.querySelector('[data-testid="coworker-chat-empty"]')).not.toBeNull();
+
+    // Collapsing Left Sidebar hides desktop aside and exposes reopen trigger in top strip.
+    await act(async () => {
+      clickNode(sidebar.querySelector('[data-testid="vy-left-sidebar-collapse"]')!);
+    });
+    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
+    const expandLeft = container.querySelector('[data-testid="vy-left-sidebar-expand"]')!;
+    expect(expandLeft).not.toBeNull();
+    await act(async () => {
+      clickNode(expandLeft);
+    });
+    expect(container.querySelector('[data-testid="vy-left-sidebar"]')).not.toBeNull();
+
+    // User's persisted expanded brief choice survives remount even when active threads exist.
     await act(async () => {
       clickNode(container.querySelector('[data-testid="vy-brief-toggle"]')!);
     });
@@ -489,16 +695,132 @@ describe('VyWorkspacePage', () => {
     await domHarness.teardownScopedDom();
     const remounted = await mountPage('vi');
     for (let i = 0; i < 30; i += 1) {
-      if (remounted.querySelector('[data-testid="coworker-chat-threads"]') !== null) break;
+      if (remounted.querySelector('[data-testid="vy-sidebar-thread-thread-1"]') !== null) break;
       await act(async () => {
         await Promise.resolve();
       });
     }
     expect(remounted.querySelector('[data-testid="vy-today-brief-card"]')?.getAttribute('data-collapsed')).toBe('false');
+    expect(
+      remounted
+        .querySelector('[data-testid="vy-sidebar-pinned"]')
+        ?.querySelector('[data-testid="vy-sidebar-thread-thread-2"]'),
+    ).not.toBeNull();
   });
 
-  it('starts workspace composer at 1 compact row, auto-grows with multiline input up to cap, and resets on send (#13266)', async () => {
+  it('resolves responsive 3-column layout at 1440px, 1280px, 1024-1279px auto-collapse, and 375px mobile (#13277)', async () => {
+    // 1440px & 1280px wide desktop: both sidebars stay open together.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1440,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+      }),
+    ).toEqual({ mode: 'wide-desktop', showDesktopLeft: true, showDesktopRight: true });
+
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1280,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+        appRailCollapsed: true,
+      }),
+    ).toEqual({ mode: 'wide-desktop', showDesktopLeft: true, showDesktopRight: true });
+
+    // 1280px with expanded AppRail (200px) leaves only 484px if both rails stay open, so it falls back to compact-desktop.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1280,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+        appRailCollapsed: false,
+      }),
+    ).toEqual({ mode: 'compact-desktop', showDesktopLeft: false, showDesktopRight: true });
+
+    // 1440px with expanded AppRail (200px) still leaves 644px >= 520px for center, so both rails stay open.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1440,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+        appRailCollapsed: false,
+      }),
+    ).toEqual({ mode: 'wide-desktop', showDesktopLeft: true, showDesktopRight: true });
+
+    // 1024-1279px compact desktop: auto-collapses left sidebar when right rail is open so center stays >= 520px.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1150,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+      }),
+    ).toEqual({ mode: 'compact-desktop', showDesktopLeft: false, showDesktopRight: true });
+
+    // Switching preferred side on compact desktop opens left sidebar and auto-collapses right rail.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1150,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'left',
+      }),
+    ).toEqual({ mode: 'compact-desktop', showDesktopLeft: true, showDesktopRight: false });
+
+    // Closing the active panel on compact desktop keeps both panels closed instead of popping open the opposite side.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 1150,
+        leftPrefOpen: true,
+        rightPrefOpen: false,
+        compactPreferredSide: null,
+      }),
+    ).toEqual({ mode: 'compact-desktop', showDesktopLeft: false, showDesktopRight: false });
+
+    // 375px mobile: single-column chat with slide-over sheets and >= 44px touch targets; no desktop expand buttons leak onto mobile.
+    expect(
+      resolveVyWorkspaceLayout({
+        viewportWidth: 375,
+        leftPrefOpen: true,
+        rightPrefOpen: true,
+        compactPreferredSide: 'right',
+      }),
+    ).toEqual({ mode: 'mobile', showDesktopLeft: false, showDesktopRight: false });
+
+    const mobileContainer = await mountPage('vi', 375);
+    const mobileLeftTrigger = mobileContainer.querySelector('[data-testid="vy-mobile-sidebar-trigger"]')!;
+    const mobileRightTrigger = mobileContainer.querySelector('[data-testid="vy-mobile-rail-trigger"]')!;
+    expect(mobileLeftTrigger).not.toBeNull();
+    expect(mobileRightTrigger).not.toBeNull();
+    expect(mobileLeftTrigger.getAttribute('class')).toContain('max-md:min-h-11');
+    expect(mobileRightTrigger.getAttribute('class')).toContain('max-md:min-h-11');
+    expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar"]')).toBeNull();
+    expect(mobileContainer.querySelector('[data-testid="vy-left-sidebar-expand"]')).toBeNull();
+    expect(mobileContainer.querySelector('[data-testid="vy-right-panel-expand"]')).toBeNull();
+  });
+
+  it('hides the AI connections shortcut in VyLeftSidebar when mcpEnabled is false (#13277)', async () => {
+    state.mcpEnabled = false;
+    try {
+      const container = await mountPage('vi');
+      const sidebar = container.querySelector('[data-testid="vy-left-sidebar"]')!;
+      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-inbox"]')).not.toBeNull();
+      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-agents"]')).not.toBeNull();
+      expect(sidebar.querySelector('[data-testid="vy-sidebar-shortcut-connections"]')).toBeNull();
+    } finally {
+      state.mcpEnabled = true;
+    }
+  });
+
+  it('starts workspace composer as a slim 1-row pill, auto-grows with multiline input up to cap, and resets on send (#13266, #13277)', async () => {
     const container = await mountPage('vi');
+
+    const form = container.querySelector('[data-testid="coworker-chat-form"]')!;
+    expect(form.getAttribute('class')).toContain('rounded-3xl');
 
     const composerRow = container.querySelector('[data-testid="coworker-chat-composer-row"]');
     expect(composerRow).not.toBeNull();
@@ -589,5 +911,53 @@ describe('VyWorkspacePage', () => {
     expect(container.querySelector('[data-testid="vy-brief-day1"]')).toBeNull();
     expect(container.querySelector('[data-testid="vy-rail-skeleton"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-workspace-chat-skeleton"]')).not.toBeNull();
+  });
+
+  it('swaps right rail into Mode B VyActivityDrawer on task click and supports inline quick-create (#13279)', async () => {
+    const container = await mountPage('vi');
+
+    // Quick-create button opens inline form and creates a task without leaving workspace.
+    const quickTrigger = container.querySelector('[data-testid="vy-rail-quick-create-trigger"]')!;
+    expect(quickTrigger).not.toBeNull();
+    await act(async () => {
+      clickNode(quickTrigger);
+    });
+    const quickInput = container.querySelector('[data-testid="vy-rail-quick-create-input"]')!;
+    expect(quickInput).not.toBeNull();
+    await act(async () => {
+      typeInput(quickInput, 'Doi chieu cong no nha cung cap');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="vy-rail-quick-create-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+
+    // Clicking Task 1 swaps Mode A (VyTasksRail) -> Mode B (VyActivityDrawer) without blocking center chat.
+    const taskButton = container.querySelector('[data-vy-rail-item-id="t1"]')!;
+    expect(taskButton).not.toBeNull();
+    await act(async () => {
+      clickNode(taskButton);
+    });
+    for (let i = 0; i < 15; i += 1) {
+      if (container.querySelector('[data-testid="vy-activity-drawer"]') !== null && (container.textContent || '').includes('Chi tiet cong viec 1')) {
+        break;
+      }
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(container.querySelector('[data-testid="vy-activity-drawer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
+
+    // Clicking < Back returns cleanly to Mode A (VyTasksRail).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-activity-drawer-back"]')!);
+    });
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-activity-drawer"]')).toBeNull();
   });
 });

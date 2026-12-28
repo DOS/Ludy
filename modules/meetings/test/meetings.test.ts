@@ -113,6 +113,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.transcript.redact',
       'meetings.transcript.start',
       'meetings.transcript.cancel',
+      'meetings.post_call.mark_used',
       'meetings.transcript.copy_result',
       'meetings.minutes.set_template',
       'meetings.summary.save',
@@ -239,6 +240,9 @@ describe('meetings commands and queries construction', () => {
       'meetings.sample.dismiss',
       'meetings.transcript_extract.request',
       'meetings.transcript_extract.complete',
+      'meetings.hub.schedule',
+      'meetings.hub.start_instant',
+      'meetings.hub.join_by_link',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');
@@ -276,6 +280,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.decisions.list',
       'meetings.decisions.ask_lines',
       'meetings.transcript.status',
+      'meetings.post_call.owner',
       'meetings.result.get',
       'meetings.action_item.source',
       'meetings.notes.get',

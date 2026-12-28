@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pane 2 of Ludy Mail: Search bar, quick filters, bulk action bar, and WCAG-valid thread list
+// (uses role="grid"/role="row"/role="gridcell" when row action controls are active, and role="listbox"/role="option"
+// with zero nested interactive descendants when plain selection is rendered).
+import type { RefObject } from 'react';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { Input } from '@ludy/ui/components/input';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { cn } from '@ludy/ui/lib/utils';
+import {
+  MailArchiveIcon,
+  MailComposeIcon,
+  MailPaperclipIcon,
+  MailStarIcon,
+  MailTrashIcon,
+} from './mail-icons.tsx';
+import {
+  MAIL_AI_CATEGORY_LABELS,
+  formatMailTimestamp,
+  formatParticipantLabel,
+} from './mail-utils.ts';
+import type { MailQuickFilter, MailSyncStatus, MailThreadSummaryView } from './types.ts';
+
+export interface MailThreadListProps {
+  folderTitle: string;
+  threads: MailThreadSummaryView[];
+  selectedThreadId: string | null;
+  searchQuery: string;
+  quickFilter: MailQuickFilter;
+  aiEnabled?: boolean | undefined;
+  selectedIds?: string[] | undefined;
+  syncStatus?: MailSyncStatus | undefined;
+  searchInputRef?: RefObject<HTMLInputElement | null> | undefined;
+  canCompose?: boolean | undefined;
+  onSearchChange: (query: string) => void;
+  onQuickFilterChange: (filter: MailQuickFilter) => void;
+  onSelectThread: (threadId: string) => void;
+  onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
+  onToggleBulkSelect?: ((threadId: string, checked: boolean) => void) | undefined;
+  onBulkArchive?: ((threadIds: string[]) => void) | undefined;
+  onBulkTrash?: ((threadIds: string[]) => void) | undefined;
+  onBulkMarkRead?: ((threadIds: string[]) => void) | undefined;
+  onOpenFolders?: (() => void) | undefined;
+  onCompose?: (() => void) | undefined;
+  hasMore?: boolean | undefined;
+  loadingMore?: boolean | undefined;
+  onLoadMore?: (() => void) | undefined;
+  className?: string | undefined;
+}
+
+const QUICK_FILTERS: ReadonlyArray<{ id: MailQuickFilter; label: string }> = [
+  { id: 'all', label: 'Tất cả' },
+  { id: 'unread', label: 'Chưa đọc' },
+  { id: 'flagged', label: 'Gắn sao' },
+  { id: 'attachments', label: 'Có tệp' },
+];
+
+function ThreadRowSummary({
+  thread,
+  aiEnabled,
+}: {
+  thread: MailThreadSummaryView;
+  aiEnabled: boolean;
+}) {
+  const isUnread = thread.unreadCount > 0;
+  const senderText = formatParticipantLabel(thread.participants);
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
+          {isUnread && (
+            <span
+              className="size-2 shrink-0 rounded-full bg-primary"
+              aria-label="Chưa đọc"
+              data-testid={`mail-thread-unread-${thread.id}`}
+            />
+          )}
+          <span
+            className={cn(
+              'truncate text-sm',
+              isUnread ? 'font-semibold text-foreground' : 'font-medium text-foreground/90',
+            )}
+          >
+            {senderText}
+          </span>
+          {thread.messageCount > 1 && (
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">({thread.messageCount})</span>
+          )}
+        </span>
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+          {formatMailTimestamp(thread.lastMessageAt)}
+        </span>
+      </div>
+
+      <div className={cn('truncate text-sm', isUnread ? 'font-semibold text-foreground' : 'text-foreground/90')}>
+        {thread.subject.trim() || '(Không có tiêu đề)'}
+      </div>
+
+      <p className="line-clamp-2 text-xs text-muted-foreground">{thread.snippet}</p>
+
+      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        {thread.hasInvoiceCandidate && (
+          <Badge variant="secondary" data-testid={`mail-thread-invoice-badge-${thread.id}`}>
+            Hóa đơn
+          </Badge>
+        )}
+        {aiEnabled && thread.aiCategory && (
+          <Badge variant="proposal" data-testid={`mail-thread-ai-category-${thread.id}`}>
+            AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
+          </Badge>
+        )}
+        {thread.labels.map((label) => (
+          <Badge key={label} variant="outline">
+            {label}
+          </Badge>
+        ))}
+        {thread.hasAttachments && (
+          <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-label="Có tệp đính kèm">
+            <MailPaperclipIcon className="size-3.5" />
+          </span>
+        )}
+      </div>
+    </>
+  );
+}
+
+export function MailThreadList({
+  folderTitle,
+  threads,
+  selectedThreadId,
+  searchQuery,
+  quickFilter,
+  aiEnabled = false,
+  selectedIds = [],
+  syncStatus,
+  searchInputRef,
+  canCompose = true,
+  onSearchChange,
+  onQuickFilterChange,
+  onSelectThread,
+  onToggleStar,
+  onToggleBulkSelect,
+  onBulkArchive,
+  onBulkTrash,
+  onBulkMarkRead,
+  onOpenFolders,
+  onCompose,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
+  className,
+}: MailThreadListProps) {
+  const selectedSet = new Set(selectedIds);
+  const hasBulkSelection = selectedIds.length > 0;
+  const hasRowControls = Boolean(onToggleBulkSelect || onToggleStar);
+
+  return (
+    <section
+      aria-label="Danh sách email"
+      data-testid="mail-thread-list-pane"
+      className={cn(
+        'flex h-full min-h-0 flex-col border-r border-border bg-card text-card-foreground',
+        className,
+      )}
+    >
+      <header className="flex flex-col gap-2 border-b border-border p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            {onOpenFolders && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="lg:hidden max-md:min-h-11 max-md:min-w-11"
+                aria-label="Mở danh sách hộp thư và thư mục"
+                onClick={onOpenFolders}
+                data-testid="mail-mobile-folders-btn"
+              >
+                <NavIcon name="menu" />
+              </Button>
+            )}
+            <h1 className="truncate text-sm font-semibold text-foreground">{folderTitle}</h1>
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">({threads.length})</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {syncStatus && syncStatus.state === 'syncing' && (
+              <Badge variant="secondary" data-testid="mail-sync-indicator">
+                Đang đồng bộ...
+              </Badge>
+            )}
+            {syncStatus && syncStatus.state === 'error' && (
+              <Badge variant="destructive" data-testid="mail-sync-error-indicator">
+                Lỗi đồng bộ
+              </Badge>
+            )}
+            {onCompose && (
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                className="lg:hidden max-md:min-h-11"
+                disabled={!canCompose}
+                onClick={onCompose}
+                data-testid="mail-mobile-compose-btn"
+              >
+                <MailComposeIcon />
+                <span>Soạn</span>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="relative flex items-center">
+          <NavIcon
+            name="search"
+            className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground"
+          />
+          <Input
+            ref={searchInputRef}
+            type="search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Tìm theo tiêu đề, người gửi..."
+            aria-label="Tìm kiếm email"
+            data-testid="mail-search-input"
+            className="pl-8 pr-8"
+          />
+          {searchQuery.length > 0 && (
+            <button
+              type="button"
+              aria-label="Xóa từ khóa tìm kiếm"
+              onClick={() => onSearchChange('')}
+              data-testid="mail-search-clear-btn"
+              className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground max-md:min-h-11 max-md:min-w-11"
+            >
+              <NavIcon name="close" className="size-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Bộ lọc nhanh">
+          {QUICK_FILTERS.map((filter) => {
+            const active = quickFilter === filter.id;
+            return (
+              <Button
+                key={filter.id}
+                type="button"
+                size="xs"
+                variant={active ? 'secondary' : 'ghost'}
+                aria-pressed={active}
+                data-testid={`mail-filter-${filter.id}`}
+                onClick={() => onQuickFilterChange(filter.id)}
+                className={cn(active && 'border-border font-medium text-foreground')}
+              >
+                {filter.label}
+              </Button>
+            );
+          })}
+        </div>
+
+        {hasBulkSelection && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/60 px-2.5 py-1.5 text-xs"
+            data-testid="mail-bulk-bar"
+          >
+            <span className="font-medium text-foreground">Đã chọn {selectedIds.length} hội thoại</span>
+            <div className="flex items-center gap-1">
+              {onBulkMarkRead && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => onBulkMarkRead(selectedIds)}
+                  data-testid="mail-bulk-read-btn"
+                >
+                  Đánh dấu đã đọc
+                </Button>
+              )}
+              {onBulkArchive && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Lưu trữ các hội thoại đã chọn"
+                  onClick={() => onBulkArchive(selectedIds)}
+                  data-testid="mail-bulk-archive-btn"
+                >
+                  <MailArchiveIcon className="size-3.5" />
+                  <span>Lưu trữ</span>
+                </Button>
+              )}
+              {onBulkTrash && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  aria-label="Chuyển vào thùng rác"
+                  onClick={() => onBulkTrash(selectedIds)}
+                  data-testid="mail-bulk-trash-btn"
+                >
+                  <MailTrashIcon className="size-3.5" />
+                  <span>Xóa</span>
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto">
+        {threads.length === 0 ? (
+          <Empty data-testid="mail-thread-list-empty">
+            <EmptyHeader>
+              <EmptyTitle>Không có hội thoại nào</EmptyTitle>
+              <EmptyDescription>
+                {searchQuery.trim()
+                  ? 'Thử đổi từ khóa tìm kiếm hoặc bỏ bộ lọc nhanh.'
+                  : 'Thư mục này hiện đang trống.'}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : hasRowControls ? (
+          <div
+            role="grid"
+            aria-label="Danh sách hội thoại email"
+            data-testid="mail-thread-grid"
+            className="divide-y divide-border"
+          >
+            {threads.map((thread) => {
+              const isSelected = thread.id === selectedThreadId;
+              const isChecked = selectedSet.has(thread.id);
+
+              return (
+                <div
+                  key={thread.id}
+                  role="row"
+                  aria-selected={isSelected}
+                  data-testid={`mail-thread-item-${thread.id}`}
+                  className={cn(
+                    'flex items-start gap-2 px-3 py-2.5 transition-colors',
+                    isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
+                  )}
+                >
+                  {onToggleBulkSelect && (
+                    <div role="gridcell" className="pt-1">
+                      <Checkbox
+                        checked={isChecked}
+                        aria-label={`Chọn hội thoại ${thread.subject || 'Không có tiêu đề'}`}
+                        data-testid={`mail-thread-check-${thread.id}`}
+                        onCheckedChange={(checked) => onToggleBulkSelect(thread.id, Boolean(checked))}
+                      />
+                    </div>
+                  )}
+
+                  <div role="gridcell" className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectThread(thread.id)}
+                      data-testid={`mail-thread-select-${thread.id}`}
+                      className="flex w-full min-w-0 flex-col gap-1 text-left max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                    >
+                      <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} />
+                    </button>
+                  </div>
+
+                  {onToggleStar && (
+                    <div role="gridcell" className="mt-0.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={thread.isFlagged ? 'Bỏ gắn sao hội thoại' : 'Gắn sao hội thoại'}
+                        aria-pressed={thread.isFlagged}
+                        data-testid={`mail-thread-star-${thread.id}`}
+                        onClick={() => onToggleStar(thread.id, !thread.isFlagged)}
+                        className={thread.isFlagged ? 'text-warning' : 'text-muted-foreground'}
+                      >
+                        <MailStarIcon filled={thread.isFlagged} className="size-4" />
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div
+            role="listbox"
+            aria-label="Danh sách hội thoại email"
+            data-testid="mail-thread-listbox"
+            className="divide-y divide-border"
+          >
+            {threads.map((thread) => {
+              const isSelected = thread.id === selectedThreadId;
+              return (
+                <button
+                  key={thread.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  data-testid={`mail-thread-item-${thread.id}`}
+                  onClick={() => onSelectThread(thread.id)}
+                  className={cn(
+                    'flex w-full min-w-0 flex-col gap-1 px-3 py-2.5 text-left transition-colors max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+                    isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
+                  )}
+                >
+                  <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} />
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {hasMore && onLoadMore && (
+          <div className="border-t border-border p-3 text-center">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={loadingMore}
+              onClick={onLoadMore}
+              data-testid="mail-thread-load-more"
+              className="w-full max-md:min-h-11"
+            >
+              Tải thêm hội thoại
+            </Button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

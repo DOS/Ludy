@@ -67,15 +67,15 @@ const REACHABLE = [
   'kernel.notification.desktop_feed:notifications',
   // Self-revoke on sign-out (#4586): scope is null on the command so even a zero-scope desktop token may revoke strictly itself.
   'kernel.extension.token.revoke_self:null',
+  // Extension Slice 2 fast auto-finalize (#13450, Epic #13392; graduated from Step 0 #13461): server-side only via
+  // POST /api/meetings/:id/live-assemble, never exposed on /api/rpc/*, and strictly bound to meetings created by the calling extension_token_id.
+  'meetings.live.assemble_plan:meetings',
+  'meetings.live.assemble_record:meetings',
 ];
 
 // Commands or queries an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new entry is listed
 // here first in a PR of its own; the PR that adds the command or query moves it into REACHABLE and empties this list.
-const PENDING_REACHABLE: readonly string[] = [
-  // Batch 105 Step 0 (#13450, Epic #13392): chunked streaming finalize plan/record commands for meetings extension scope.
-  'meetings.live.assemble_plan:meetings',
-  'meetings.live.assemble_record:meetings',
-];
+const PENDING_REACHABLE: readonly string[] = [];
 
 const CREATE = { title: 'Họp tuần', consentMethod: 'told_at_start' as const, visibility: 'attendees' as const, language: 'vi' as const, keepVideo: false };
 
@@ -396,6 +396,29 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       );
     expect((await refusal(media(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
     expect((await refusal(media(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+    // Fast auto-finalize (#13450): HTTP route allowlist admits POST /api/meetings/:id/live-assemble (meetings write)
+    // and never exposes /api/rpc/* or malformed/wrong-method paths; runtime enforces strict extension_token_id ownership.
+    const validId = randomUUID();
+    expect(matchExtensionRoute('POST', `/api/meetings/${validId}/live-assemble`)).toMatchObject({ scope: 'meetings', write: true });
+    expect(matchExtensionRoute('GET', `/api/meetings/${validId}/live-assemble`)).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/meetings/not-a-uuid/live-assemble')).toBeNull();
+    expect(matchExtensionRoute('POST', `/api/meetings/${validId}/live-assemble/extra`)).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/meetings/%30/live-assemble')).toBeNull();
+    expect(matchExtensionRoute('POST', '/api/rpc/meetings/liveAssemble')).toBeNull();
+
+    const assemblePlan = (id: string, actor: UserActor) => runtime.query('meetings.live.assemble_plan', { meetingId: id }, { actor, orgId: orgA });
+    const assembleRecord = (id: string, actor: UserActor) =>
+      runtime.execute(
+        'meetings.live.assemble_record',
+        { meetingId: id, keyId: 'k1', wrappedKeyHex: 'a'.repeat(120), storageKey: fileKey(orgA, 'b'.repeat(64)), sizeBytes: 10, sha256: 'b'.repeat(64), contentType: 'audio/webm', lengthSeconds: 5, pieces: 1, lastSeq: 0, leftOut: [] },
+        { actor, orgId: orgA },
+      );
+    expect((await refusal(assemblePlan(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
+    expect((await refusal(assemblePlan(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+    expect((await refusal(assemblePlan(meetingId, ext(users.other, otherToken)))).code).toBe('MEETING_NOT_FOUND');
+    expect((await refusal(assembleRecord(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
+    expect((await refusal(assembleRecord(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+    expect((await refusal(assembleRecord(meetingId, ext(users.other, otherToken)))).code).toBe('MEETING_NOT_FOUND');
     // A non-meeting id is not a meeting either.
     expect((await refusal(status(mine, randomUUID()))).code).toBe('MEETING_NOT_FOUND');
   });

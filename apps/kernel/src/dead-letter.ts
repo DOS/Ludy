@@ -136,6 +136,24 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
           label: 'CV',
           idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
         }
+      : queue === 'finance-closing-dossier-pdf' && deadJobId
+        ? {
+            command: 'finance.closing_dossier.complete',
+            input: {
+              jobId: deadJobId,
+              ok: false,
+              storageKey: null,
+              generation: null,
+              sha256: null,
+              pageCount: null,
+              bytes: null,
+              payloadSha256: null,
+              errorCode: 'CLOSING_DOSSIER_PDF_FAILED',
+            },
+            component: 'finance.closing_dossier',
+            label: 'Closing dossier PDF',
+            idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
+          }
       : queue === 'meetings-transcript-extract' && deadJobId
         ? {
             command: 'meetings.transcript_extract.complete',
@@ -179,7 +197,30 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                   label: 'Sign Template Document Inspect',
                   idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
                 }
-              : null;
+              : queue === 'finance-misa-catalog-sync' &&
+                  deadJobData &&
+                  typeof deadJobData.legalEntityId === 'string' &&
+                  UUID.test(deadJobData.legalEntityId) &&
+                  typeof deadJobData.fileId === 'string' &&
+                  UUID.test(deadJobData.fileId) &&
+                  typeof deadJobData.catalogSlot === 'string' &&
+                  ['partners', 'items', 'units', 'accounts', 'general_ledger'].includes(deadJobData.catalogSlot)
+                ? {
+                    command: 'finance.misa_master_catalog.record_sync',
+                    input: {
+                      legalEntityId: deadJobData.legalEntityId,
+                      catalogSlot: deadJobData.catalogSlot,
+                      fileId: deadJobData.fileId,
+                      ...(typeof deadJobData.requestedAt === 'string' ? { requestedAt: deadJobData.requestedAt } : {}),
+                      outcome: 'failed',
+                      errorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
+                      errorMessage: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp.',
+                    },
+                    component: 'finance.misa_catalog',
+                    label: 'MISA Catalog Sync',
+                    idemKey: `dead-letter-extract:${queue}:${job.sourceId as string}`,
+                  }
+                : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {

@@ -3,7 +3,7 @@
 // Ly Zero-PII Payroll Variance Digest (`hr.payroll.runs.varianceDigest`), VN Bank Presets & Interbank Export:
 // 1. Seed 2 departments, 3 employees (2 with VCB/TCB accounts, 1 missing bank/account), and 3 monthly runs (2026-01, 2026-02, 2026-03).
 // 2. Open /hr/payroll -> 2026-03 run: verify variance KPIs, >20% filter toggle, baseline switch (2026-02 -> 2026-01),
-//    and click "Hỏi Ly tóm tắt biến động" to verify AI-off deterministic digest (D1..Dn, E1..En, zero PII).
+//    and click "Tạo tóm tắt biến động" to verify AI-off deterministic digest (D1..Dn, E1..En, zero PII).
 // 3. Open /hr/bank-templates: test 1-click VCB/TCB/BIDV/MB preset quick-fill & save.
 // 4. Re-open approved 2026-03 run: verify <HrBankExportPanel /> readiness summary counts, missing-bank alert,
 //    VCB preset selection, and same-bank vs interbank (`all_employees`) scope toggle.
@@ -232,7 +232,7 @@ test('Stage 20 Payroll Variance, Ly Zero-PII Digest, Bank Presets & Interbank Ex
     await variancePanel.getByTestId('hr-variance-baseline-select').selectOption(janRunId);
     await expect(variancePanel.getByTestId('hr-variance-baseline-badge')).toContainText('2026-01');
 
-    // Ask Ly to summarize variance (deterministic AI-off fallback, zero PII)
+    // Generate variance digest (deterministic AI-off fallback, zero PII)
     const aiPanel = variancePanel.getByTestId('hr-variance-ai-panel');
     await expect(aiPanel).toBeVisible();
     await aiPanel.getByTestId('hr-variance-ai-btn').click();

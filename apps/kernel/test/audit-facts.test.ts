@@ -168,8 +168,10 @@ const ALLOWED: Record<string, Record<string, string>> = {
     'signature_reason <- signature.reason': "the reason of an inbound mail's signature check, a code of the verifier (a closed set)",
     // Not classified before ludy_crm.dy_action_bundle.items (#9313) made the name `items` one; bulk-approve audit facts carry outcome counts and proposal metadata, never Dy action bundle items.
     "approved <- results.filter((r) => r.outcome === ' ').length": 'count of proposals approved in the bulk batch, never Dy action bundle items',
+    "rejected <- results.filter((r) => r.outcome === ' ').length": 'count of proposals rejected in the routine run batch, never Dy action bundle items',
     "refused <- results.filter((r) => r.outcome === ' ').length": 'count of proposals refused in the bulk batch, never Dy action bundle items',
     "items <- results.map((r, i) => { const accept_unverified_signature = input.items[i]?.acceptUnverifiedSignature === true; return r.outcome === ' ' ? { id: r.id, outcome: r.outcome, accept_unverified_signature } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule, accept_unverified_signature }; })": 'proposal ids, outcome codes, rule codes, and signature flags from bulk approval, never Dy action bundle items',
+    "items <- results.map((r) => r.outcome === ' ' ? { id: r.id, outcome: r.outcome } : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule })": 'proposal ids, outcome codes, and rule codes from routine run batch rejection, never Dy action bundle items',
   },
   'packages/kernel/src/numbering.ts': { 'reason <- input.reason': "the reason a document number was voided, a member's free text, in the audit log as before and not in the personal-data registry: #4109" },
   'modules/ads/src/launch-run.ts': { 'reason <- reason': "why a launch step was dropped, 'stale' or 'settled'" },
@@ -259,6 +261,11 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/hr/src/staff-expenses.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR staff expense receipt OCR audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/stage8c-compensation.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR raise impact audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/team-directory.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR absence coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/ads/src/optimization.ts': {
+    'campaignsEvaluated <- reconciled.summary.campaignsEvaluated': 'count of campaigns evaluated in the ads optimization snapshot (numeric metric, never classified summary text) (#13467)',
+    'proposalCount <- reconciled.summary.proposalCount': 'count of ads optimization proposals in the snapshot (numeric metric, never classified summary text) (#13467)',
+    'projectedSevenDaySavings <- reconciled.summary.projectedSevenDaySavings': 'projected 7-day savings decimal string computed from campaign spend metrics, never classified summary text (#13467)',
+  },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).

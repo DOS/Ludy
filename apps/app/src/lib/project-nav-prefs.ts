@@ -154,8 +154,55 @@ export function useProjectAutomationsTabEnabled(): readonly [boolean, (enabled: 
   return [enabled, update] as const;
 }
 
+export type ShellWidthMode = 'full-bleed' | 'fluid' | 'readable';
+
+const SOCIAL_FLUID_SUBROUTES = new Set([
+  'inbox',
+  'campaigns',
+  'ideas',
+  'notifications',
+  'channels',
+  'feeds',
+  'listening',
+  'landing-pages',
+  'qr-studio',
+  'snippets',
+  'labels',
+]);
+
+// Narrow single-column forms, settings, and single-document editors (docs/plan/navigation-shell-v2.md §4.2, #13300).
+function isReadableWorkspacePath(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '');
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(clean);
+  if (!match) return false;
+  const rel = match[1]!.toLowerCase();
+  if (
+    rel === 'settings' ||
+    rel.startsWith('settings/') ||
+    rel === 'audit' ||
+    rel === 'personal-data' ||
+    rel === 'notifications' ||
+    rel === 'guide' ||
+    rel === 'intake' ||
+    rel === 'contacts/import' ||
+    rel === 'companies/import' ||
+    rel === 'sign/verify' ||
+    rel === 'sign/settings'
+  ) {
+    return true;
+  }
+  if (/^inbox\/[^/]+$/.test(rel)) return true;
+  if (/^sign\/envelopes\/[^/]+$/.test(rel)) return true;
+  if (/^meetings\/[^/]+$/.test(rel)) return true;
+  if (/^tasks\/[^/]+$/.test(rel)) return true;
+  if (rel === 'social/new' || rel === 'social/bio' || rel === 'social/import') return true;
+  const socialSeg = /^social\/([^/]+)$/.exec(rel);
+  if (socialSeg && !SOCIAL_FLUID_SUBROUTES.has(socialSeg[1]!)) return true;
+  return false;
+}
+
 // Opt-in full-bleed workspace routes (DESIGN.md §3.8, Wave 14B #6946, Wave 14C #6950, Wave 14D #6953, #10328, #10565, #10566, #10657, #10658, #10659, #10720, #13238):
-// Teamwork list/workspace routes (Team tasks list, My Work, Projects list + detail, Notes, Meetings list), Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the `max-w-6xl` cap.
+// Teamwork list/workspace routes (Team tasks list, My Work, Projects list + detail, Notes, Meetings list), Social Inbox, Messenger, Vy Workspace, Deals, Quotes, Sales Orders, Contacts (list + detail, excluding /contacts/import), Companies (list + detail, excluding /companies/import), and Bookings drop the shell padding/max-width cap.
 export function isFullBleedWorkspacePath(pathname: string): boolean {
   if (isVyWorkspacePath(pathname)) return true;
   const clean = pathname.replace(/\/+$/, '');
@@ -173,8 +220,19 @@ export function isFullBleedWorkspacePath(pathname: string): boolean {
     /^(?:\/o)?\/[^/]+\/contacts(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/companies(?:\/(?!import(?:\/|$))[^/]+)?$/.test(clean) ||
     /^(?:\/o)?\/[^/]+\/bookings$/.test(clean) ||
-    /^(?:\/o)?\/[^/]+\/calendar$/.test(clean)
+    /^(?:\/o)?\/[^/]+\/calendar$/.test(clean) ||
+    /^(?:\/o)?\/[^/]+\/mail(?:\/.*)?$/.test(clean)
   );
+}
+
+// Three-tier workspace content width matrix (docs/plan/navigation-shell-v2.md §4.2, #13300):
+// - 'full-bleed': edge-to-edge multi-pane canvases and self-padded workspace routes (`max-w-none px-0 py-0`).
+// - 'readable': narrow forms, single-column settings, and single-document editors (`max-w-5xl`, with SettingsFrame `max-w-4xl`).
+// - 'fluid' (default): all tables, lists, grids, boards, dashboards, and reports (`max-w-none px-4 py-4 md:px-6 md:py-4`).
+export function resolveShellWidthMode(pathname: string): ShellWidthMode {
+  if (isFullBleedWorkspacePath(pathname)) return 'full-bleed';
+  if (isReadableWorkspacePath(pathname)) return 'readable';
+  return 'fluid';
 }
 
 export const PROJECT_VIEW_SELECT_EVENT = 'ludy:projects:view-select';

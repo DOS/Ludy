@@ -144,6 +144,8 @@ const REACHABLE = [
   // The free times of the booking event types (#6490), for a company grant's owner or admin only: per active type its id, slug, title, duration, assignment, location kind, the lead host's zone and at most three
   // free slots, the slots the public booking page offers; never a host or co-host id, a location value, a description, a booking, a guest or a busy event. Pinned in engage-mcp-crm.db.test.ts.
   'crm.mcp.booking_slots:ludy.read',
+  // Customer Support Help Center published articles search read for Dy (#13307, Slice 2, graduated from Step 0 #13336): owner/admin company grants holding `ludy.read` only; returns bounded published public FAQ articles (<= 10, excerpt <= 2000 chars, canonical public URL, `tainted: true`) only when Help Center is enabled; zero drafts, archived content, or PII. Pinned in test/invariant/mcp-help-articles.db.test.ts.
+  'crm.mcp.help_articles:ludy.read',
   // Shared Zalo ZNS cap/usage/enabled order notice types for a company grant's owner or admin only (#8178; graduated from CRM_READS in Step 1). Pinned in test/invariant/mcp-zns-status.db.test.ts.
   'crm.mcp.zns_status:ludy.read',
   // Deterministic weekly sales summary (#8181; graduated from CRM_READS in Step 1, step 0 was #8497): Monday..Sunday Vietnam-calendar counts, decimal-string money per currency, open deals by stage, and top 5 largest stale deal IDs (zero PII); member-bound grants read strictly what their member may read under RLS. Pinned in test/invariant/mcp-sales-week-summary.db.test.ts.
@@ -372,8 +374,7 @@ const CRM_READS: readonly string[] = [
   // #12847 (Wave I3, graduated from Step 0 #12853): crm.mcp.affiliates and crm.wake.affiliates moved to REACHABLE.
   // #12846 (Wave I2, graduated from Step 0 #12856): crm.mcp.lifecycle_due and crm.wake.lifecycle_due moved to REACHABLE.
   // #12849 (Wave I5, graduated from Step 0 #12884): crm.mcp.restock_waitlist and crm.wake.restock_waitlist moved to REACHABLE.
-  // #13307 (Help Center Slice 2, Step 0): read-only published Help Center article search for Dy (`ludy_help_articles_search`), strictly gated to owner/admin company grants holding `ludy.read`, `tainted: true`, sanitized (`plainLine`/`plainText`), bounded (`<= 10` rows, excerpt `<= 2000` chars), zero PII, published articles only when Help Center is enabled; Step 1 graduates into REACHABLE and pins projections and isolations under test/invariant/.
-  'crm.mcp.help_articles:ludy.read',
+  // #13307 (Help Center Slice 2, graduated from Step 0 #13336): crm.mcp.help_articles moved to REACHABLE.
 ];
 
 // `kernel.wake.leads:ludy.read` (#8175 PR 2), `kernel.wake.contact_shares:ludy.read` (#8183), and `kernel.wake.comment_leads:ludy.read` (#12845, Step 0 #12857) graduated into REACHABLE in Step 1; the list stays, empty, as the other graduated lists do.
@@ -435,6 +436,9 @@ const ENGAGE_WRITES: readonly string[] = [
   'email.mcp.opt_out:ludy.engage.write',
   // Event-driven Dy pre-staged action bundle write twin (#9313, graduated from ENGAGE_WRITES_PENDING in Step 1): inserts one pending tainted sales bundle under sealed `mcp_engage_write` with idempotency key; never executes or sends.
   'crm.mcp.dy_bundle_stage:ludy.engage.write',
+  // Bounded Mode B Vy Routines MCP commands (#13418, graduated from Step 0 #13385 / #13397, Refs #13366): R1 internal, owner/admin only under ludy.engage.write.
+  'kernel.mcp.routine_link_proposal:ludy.engage.write',
+  'kernel.mcp.routine_step_record:ludy.engage.write',
   // BYO social listening & review MCP ingest (#9894, graduated from Step 0 #10002): INSERT-only staging of open tainted mcp_external listening items into ludy_social.listening_item; never updates, deletes, or forges triage status.
   'social.mcp.listening_ingest:ludy.engage.write',
   'ads.mcp.campaign_draft_save:ludy.ads.draft',
@@ -442,12 +446,8 @@ const ENGAGE_WRITES: readonly string[] = [
 // Step 0 two-step allowance (#6826, owner decision 2026-12-06, cross-line approved by Projects & Notes PO): create-only AI draft note command under the narrow `ludy.notes.draft_write` scope.
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
-// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`), and #9894 Slice 1 (`social.mcp.listening_ingest:ludy.engage.write`).
-// Batch 105 Step 0 (#13385, #13418, Refs #13366): pre-register Vy Routines Mode B MCP engage write commands.
-const ENGAGE_WRITES_PENDING: readonly string[] = [
-  'kernel.mcp.routine_link_proposal:ludy.engage.write',
-  'kernel.mcp.routine_step_record:ludy.engage.write',
-];
+// Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`), #9894 Slice 1 (`social.mcp.listening_ingest:ludy.engage.write`), and #13418 Step 1 (`kernel.mcp.routine_link_proposal:ludy.engage.write`, `kernel.mcp.routine_step_record:ludy.engage.write`).
+const ENGAGE_WRITES_PENDING: readonly string[] = [];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];

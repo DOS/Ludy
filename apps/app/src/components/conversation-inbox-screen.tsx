@@ -8,22 +8,22 @@
 // and the reading pane (thread, then the contact panel, or beside it from 2xl) filling the height. Below xl it is a list and then the conversation full screen with a back control.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from '../lib/toast.ts';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslations } from 'use-intl';
 import { CONVERSATION_BULK_MAX, CONVERSATION_INTENTS, CONVERSATION_SEARCH_DAYS, type ConversationBulkResolveAction, type ConversationBulkResult, type ConversationChannelFacet, type ConversationDetail, type ConversationInboxFacets, type ConversationStatus } from '@ludy/kernel-contract';
 import { Link, useParams } from '@tanstack/react-router';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
-import { ActiveFilterChips, FilterBar, type FilterChip } from '@ludy/ui/components/filter-bar';
+import { ActiveFilterChips, type FilterChip } from '@ludy/ui/components/filter-bar';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Switch } from '@ludy/ui/components/switch';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
-import { Input } from '@ludy/ui/components/input';
 import { NativeSelect } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
@@ -36,11 +36,10 @@ import { sortByIntent } from '../lib/conversation-intent.ts';
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
-import { useScrollRoom } from '../lib/scroll-room.ts';
+import { APP_SHELL_SCROLLER_SELECTOR, useScrollRoom } from '../lib/scroll-room.ts';
 import { useSuppressVyDock } from '../lib/vy-floating-dock.ts';
 import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
-import { useDebounced } from '../lib/use-debounced.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
 import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
@@ -50,11 +49,10 @@ import { ChannelCornerBadge } from './conversation-avatar.tsx';
 import { EmailAddressChip } from './conversation-email-address.tsx';
 import { readCrmDrawerPreference, resolveCrmDrawerOpen, writeCrmDrawerPreference } from '../lib/inbox-crm-drawer.ts';
 
-const SEARCH_PAUSE_MS = 300;
 const INBOX_WIDE_2XL_UP = '(min-width: 96rem)';
 
 // The member's own status: taking new conversations (told about a new one first) or away. It changes nothing about what they can read or answer.
-export function AvailabilityControl({ paused = false }: { paused?: boolean } = {}) {
+export function AvailabilityControl({ paused = false, compact = false }: { paused?: boolean; compact?: boolean } = {}) {
   const t = useTranslations('conversations.inbox.availability');
   const { canWrite } = useMe();
   const [activated, setActivated] = useState(!paused);
@@ -71,7 +69,7 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
   const [failed, setFailed] = useState<unknown>(null);
   const switchId = useId();
   const hintId = useId();
-  if (!canWrite || !current.data) return null;
+  if (!canWrite || !current.data?.me) return null;
   const available = current.data.me.status === 'available';
   const hint = available ? t('availableHint') : t('awayHint');
   const change = async (next: boolean) => {
@@ -91,9 +89,9 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
     }
   };
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="availability">
-      <div className="inline-flex items-center rounded-lg border border-border bg-muted/40">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1">
+    <div className={cn('flex flex-wrap items-center gap-2', compact && 'w-full')} data-testid="availability">
+      <div className={cn('inline-flex items-center rounded-lg border border-border bg-muted/40', compact && 'flex w-full justify-between')}>
+        <div className="inline-flex min-w-0 items-center gap-2 px-2.5 py-1">
           <Tooltip>
             <TooltipTrigger
               render={
@@ -111,14 +109,14 @@ export function AvailabilityControl({ paused = false }: { paused?: boolean } = {
             />
             <TooltipContent>{hint}</TooltipContent>
           </Tooltip>
-          <label htmlFor={switchId} className="cursor-pointer text-xs font-medium whitespace-nowrap text-foreground select-none">
+          <label htmlFor={switchId} className="cursor-pointer truncate text-xs font-medium whitespace-nowrap text-foreground select-none">
             {t('switchLabel')}
           </label>
         </div>
         <span
           data-testid="availability-status"
           role="status"
-          className={available ? 'sr-only' : 'border-l border-border px-2 text-xs whitespace-nowrap text-muted-foreground'}
+          className={available ? 'sr-only' : 'shrink-0 border-l border-border px-2 text-xs whitespace-nowrap text-muted-foreground'}
         >
           {available ? t('available') : t('away')}
         </span>
@@ -555,10 +553,11 @@ function InboxBulkActionBar({
   );
 }
 
-function InboxFacetRail({
+function InboxFilterPopover({
   slug,
   status,
   search,
+  selectedChannelName,
   facets,
   facetsLoaded,
   facetsError,
@@ -570,6 +569,7 @@ function InboxFacetRail({
   slug: string;
   status: ConversationStatus;
   search: InboxSearch;
+  selectedChannelName: string | null;
   facets: ConversationInboxFacets | undefined;
   facetsLoaded: boolean;
   facetsError: boolean;
@@ -579,206 +579,251 @@ function InboxFacetRail({
   onChange: (next: { [K in keyof InboxSearch]?: InboxSearch[K] | undefined }) => void;
 }) {
   const ti = useTranslations('conversations.inbox');
-  const statusListRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
   const byAssignee = facets?.byAssignee;
   const byStatus = facets?.byStatus;
   const viewAllTotal = typeof byStatus?.[status] === 'number' ? byStatus[status] : undefined;
   const channels: readonly ConversationChannelFacet[] = Array.isArray(facets?.byChannel) ? facets.byChannel : [];
 
+  const activeLabel = selectedChannelName
+    ? selectedChannelName
+    : search.assignee === 'me'
+      ? ti('facets.viewMe')
+      : search.assignee === 'none'
+        ? ti('facets.viewUnassigned')
+        : ti('pageTitle');
+
+  const activeChannelFacet = search.channel
+    ? channels.find((ch) => ch.connectionId === search.channel)
+    : undefined;
+  const headerCount = activeChannelFacet
+    ? activeChannelFacet.unreadCount > 0
+      ? activeChannelFacet.unreadCount
+      : activeChannelFacet.openCount
+    : search.assignee === 'me'
+      ? byAssignee?.me
+      : search.assignee === 'none'
+        ? byAssignee?.unassigned
+        : viewAllTotal;
+
   const rowClass = (active: boolean) =>
     cn(
-      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:transition-none',
       TOUCH_BUTTON,
       active
-        ? 'bg-primary/10 font-medium text-foreground'
-        : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+        ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
     );
 
   const countPill = (value: number | undefined, testId?: string) =>
     showCounts && typeof value === 'number' ? (
-      <span
-        data-testid={testId}
-        className="shrink-0 text-xs text-muted-foreground tabular-nums"
-      >
+      <span data-testid={testId} className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {value}
       </span>
     ) : null;
 
+  const apply = (next: { [K in keyof InboxSearch]?: InboxSearch[K] | undefined }) => {
+    onChange(next);
+    setOpen(false);
+  };
+
   return (
-    <aside
-      aria-label={ti('facets.label')}
-      data-testid="inbox-facets"
-      className="ludy-pane flex min-h-0 min-w-0 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs"
-    >
-      <div className="scroll-fade-y flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-2.5">
-        <div className="space-y-1">
-          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
-            {ti('facets.views')}
-          </p>
-          <nav aria-label={ti('facets.views')} className="space-y-0.5">
+    <h1 className="min-w-0 text-sm font-semibold tracking-tight text-foreground" aria-label={ti('pageTitle')}>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          data-testid="inbox-filter-trigger"
+          render={
             <button
               type="button"
-              data-testid="inbox-facet-view-all"
-              aria-pressed={!search.assignee}
-              className={rowClass(!search.assignee)}
-              onClick={() => onChange({ assignee: undefined })}
+              className="inline-flex min-h-11 max-w-full min-w-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm font-semibold text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8"
+            />
+          }
+        >
+          <span className="truncate">{activeLabel}</span>
+          {showCounts && typeof headerCount === 'number' && headerCount > 0 ? (
+            <Badge
+              variant="secondary"
+              aria-hidden="true"
+              className="shrink-0 px-1.5 py-0 text-xs font-medium tabular-nums"
+              data-testid="inbox-filter-header-count"
             >
-              <span className="truncate">{ti('facets.viewAll')}</span>
-              {countPill(viewAllTotal, 'inbox-facet-view-all-count')}
-            </button>
-            <button
-              type="button"
-              data-testid="inbox-facet-view-me"
-              aria-pressed={search.assignee === 'me'}
-              className={rowClass(search.assignee === 'me')}
-              onClick={() => onChange({ assignee: 'me' })}
-            >
-              <span className="truncate">{ti('facets.viewMe')}</span>
-              {countPill(byAssignee?.me, 'inbox-facet-view-me-count')}
-            </button>
-            <button
-              type="button"
-              data-testid="inbox-facet-view-unassigned"
-              aria-pressed={search.assignee === 'none'}
-              className={rowClass(search.assignee === 'none')}
-              onClick={() => onChange({ assignee: 'none' })}
-            >
-              <span className="truncate">{ti('facets.viewUnassigned')}</span>
-              {countPill(byAssignee?.unassigned, 'inbox-facet-view-unassigned-count')}
-            </button>
-          </nav>
-        </div>
-
-        <div className="space-y-1">
-          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
-            {ti('facets.statuses')}
-          </p>
-          <div ref={statusListRef} role="tablist" aria-label={ti('facets.statuses')} aria-orientation="vertical" className="space-y-0.5">
-            {STATUSES.map((s, idx) => {
-              const labelKey =
-                s === 'new' ? 'facets.statusNew' : s === 'pending' ? 'facets.statusPending' : 'facets.statusResolved';
-              const value = byStatus?.[s];
-              return (
+              {headerCount > 99 ? '99+' : headerCount}
+            </Badge>
+          ) : null}
+          <NavIcon name="expand" className="size-3.5 shrink-0 text-muted-foreground" />
+        </PopoverTrigger>
+        <PopoverContent
+          align="start"
+          sideOffset={6}
+          data-testid="inbox-filter-menu"
+          className="w-64 rounded-xl p-2"
+        >
+          <PopoverTitle className="sr-only">{ti('facets.label')}</PopoverTitle>
+          <div className="scroll-fade-y flex max-h-[min(28rem,70dvh)] flex-col gap-3 overflow-y-auto overscroll-contain">
+            <div className="space-y-1">
+              <p className="px-2.5 text-xs font-semibold text-muted-foreground">{ti('facets.views')}</p>
+              <div role="group" aria-label={ti('facets.views')} className="space-y-0.5">
                 <button
-                  key={s}
                   type="button"
-                  role="tab"
-                  aria-selected={status === s}
-                  tabIndex={status === s ? 0 : -1}
-                  data-testid={`conversation-tab-${s}`}
-                  className={rowClass(status === s)}
-                  onClick={() => onChange({ status: s === 'new' ? undefined : s })}
-                  onKeyDown={(e) => {
-                    let nextIdx: number | null = null;
-                    if (e.key === 'ArrowDown') nextIdx = (idx + 1) % STATUSES.length;
-                    else if (e.key === 'ArrowUp') nextIdx = (idx - 1 + STATUSES.length) % STATUSES.length;
-                    else if (e.key === 'Home') nextIdx = 0;
-                    else if (e.key === 'End') nextIdx = STATUSES.length - 1;
-                    if (nextIdx === null) return;
-                    e.preventDefault();
-                    const nextStatus = STATUSES[nextIdx]!;
-                    onChange({ status: nextStatus === 'new' ? undefined : nextStatus });
-                    statusListRef.current?.querySelector<HTMLElement>(`[data-testid="conversation-tab-${nextStatus}"]`)?.focus();
-                  }}
+                  data-testid="inbox-facet-view-all"
+                  aria-pressed={!search.assignee}
+                  className={rowClass(!search.assignee)}
+                  onClick={() => apply({ assignee: undefined })}
                 >
-                  <span className="truncate">{ti(labelKey)}</span>
-                  {countPill(value, `inbox-facet-status-${s}-count`)}
+                  <span className="truncate">{ti('facets.viewAll')}</span>
+                  {countPill(viewAllTotal, 'inbox-facet-view-all-count')}
                 </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <p className="px-2.5 text-xs font-semibold text-muted-foreground">
-            {ti('facets.channels')}
-          </p>
-          <nav aria-label={ti('facets.channels')} className="space-y-0.5">
-            <button
-              type="button"
-              data-testid="inbox-facet-channel-all"
-              aria-pressed={!search.channel}
-              className={rowClass(!search.channel)}
-              onClick={() => onChange({ channel: undefined })}
-            >
-              <span className="truncate">{ti('facets.channelAll')}</span>
-            </button>
-            {channels.map((ch) => {
-              const active = search.channel === ch.connectionId;
-              const unread = typeof ch.unreadCount === 'number' ? ch.unreadCount : 0;
-              const open = typeof ch.openCount === 'number' ? ch.openCount : 0;
-              return (
                 <button
-                  key={ch.connectionId}
                   type="button"
-                  data-testid={`inbox-facet-channel-${ch.connectionId}`}
-                  aria-pressed={active}
-                  className={rowClass(active)}
-                  onClick={() => onChange({ channel: active ? undefined : ch.connectionId })}
+                  data-testid="inbox-facet-view-me"
+                  aria-pressed={search.assignee === 'me'}
+                  className={rowClass(search.assignee === 'me')}
+                  onClick={() => apply({ assignee: 'me' })}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ChannelCornerBadge provider={ch.provider} className="size-4" />
-                    <span className="truncate">{ch.displayName}</span>
-                  </span>
-                  {showCounts && (unread > 0 || open > 0) && (
-                    <span className="flex shrink-0 items-center gap-1 tabular-nums">
-                      {unread > 0 ? (
-                        <span
-                          data-testid={`inbox-facet-channel-${ch.connectionId}-unread`}
-                          aria-label={ti('facets.unreadBadge', { count: String(unread) })}
-                          className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-xs leading-none font-semibold text-primary-foreground"
-                        >
-                          {unread}
-                        </span>
-                      ) : (
-                        <span
-                          data-testid={`inbox-facet-channel-${ch.connectionId}-open`}
-                          aria-label={ti('facets.openBadge', { count: String(open) })}
-                          className="text-xs text-muted-foreground"
-                        >
-                          {open}
+                  <span className="truncate">{ti('facets.viewMe')}</span>
+                  {countPill(byAssignee?.me, 'inbox-facet-view-me-count')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbox-facet-view-unassigned"
+                  aria-pressed={search.assignee === 'none'}
+                  className={rowClass(search.assignee === 'none')}
+                  onClick={() => apply({ assignee: 'none' })}
+                >
+                  <span className="truncate">{ti('facets.viewUnassigned')}</span>
+                  {countPill(byAssignee?.unassigned, 'inbox-facet-view-unassigned-count')}
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-1 border-t border-border/60 pt-2">
+              <p className="px-2.5 text-xs font-semibold text-muted-foreground">{ti('facets.statuses')}</p>
+              <div role="group" aria-label={ti('facets.statuses')} className="space-y-0.5">
+                {STATUSES.map((s) => {
+                  const labelKey =
+                    s === 'new' ? 'facets.statusNew' : s === 'pending' ? 'facets.statusPending' : 'facets.statusResolved';
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      data-testid={`inbox-filter-status-${s}`}
+                      aria-pressed={status === s}
+                      className={rowClass(status === s)}
+                      onClick={() => apply({ status: s === 'new' ? undefined : s })}
+                    >
+                      <span className="truncate">{ti(labelKey)}</span>
+                      {countPill(byStatus?.[s], `inbox-filter-status-${s}-count`)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1 border-t border-border/60 pt-2">
+              <p className="px-2.5 text-xs font-semibold text-muted-foreground">{ti('facets.channels')}</p>
+              <div role="group" aria-label={ti('facets.channels')} className="space-y-0.5">
+                <button
+                  type="button"
+                  data-testid="inbox-facet-channel-all"
+                  aria-pressed={!search.channel}
+                  className={rowClass(!search.channel)}
+                  onClick={() => apply({ channel: undefined })}
+                >
+                  <span className="truncate">{ti('facets.channelAll')}</span>
+                </button>
+                {channels.map((ch) => {
+                  const active = search.channel === ch.connectionId;
+                  const unread = typeof ch.unreadCount === 'number' ? ch.unreadCount : 0;
+                  const openCount = typeof ch.openCount === 'number' ? ch.openCount : 0;
+                  return (
+                    <button
+                      key={ch.connectionId}
+                      type="button"
+                      data-testid={`inbox-facet-channel-${ch.connectionId}`}
+                      aria-pressed={active}
+                      className={rowClass(active)}
+                      onClick={() => apply({ channel: active ? undefined : ch.connectionId })}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <ChannelCornerBadge provider={ch.provider} className="size-4" />
+                        <span className="truncate">{ch.displayName}</span>
+                      </span>
+                      {showCounts && (unread > 0 || openCount > 0) && (
+                        <span className="flex shrink-0 items-center gap-1 tabular-nums">
+                          {unread > 0 ? (
+                            <span
+                              data-testid={`inbox-facet-channel-${ch.connectionId}-unread`}
+                              aria-label={ti('facets.unreadBadge', { count: String(unread) })}
+                              className="inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 py-0.5 text-xs leading-none font-semibold text-primary-foreground"
+                            >
+                              {unread}
+                            </span>
+                          ) : (
+                            <span
+                              data-testid={`inbox-facet-channel-${ch.connectionId}-open`}
+                              aria-label={ti('facets.openBadge', { count: String(openCount) })}
+                              className="text-xs text-muted-foreground"
+                            >
+                              {openCount}
+                            </span>
+                          )}
                         </span>
                       )}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-            {channels.length === 0 && facetsError && (
-              <button
-                type="button"
-                data-testid="inbox-facets-retry"
-                className={cn(
-                  'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                  TOUCH_BUTTON,
+                    </button>
+                  );
+                })}
+                {channels.length === 0 && facetsError && (
+                  <button
+                    type="button"
+                    data-testid="inbox-facets-retry"
+                    className={cn(
+                      'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                      TOUCH_BUTTON,
+                    )}
+                    onClick={onRetryFacets}
+                  >
+                    <span className="truncate">{ti('retry')}</span>
+                  </button>
                 )}
-                onClick={onRetryFacets}
-              >
-                <span className="truncate">{ti('retry')}</span>
-              </button>
-            )}
-            {channels.length === 0 && facetsLoaded && !facetsError && canWrite && (
-              <Link
-                to="/$slug/social/channels"
-                params={{ slug }}
-                data-testid="inbox-facets-connect-channel"
-                className={cn(
-                  'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-muted/70',
-                  TOUCH_BUTTON,
+                {channels.length === 0 && facetsLoaded && !facetsError && canWrite && (
+                  <Link
+                    to="/$slug/social/channels"
+                    params={{ slug }}
+                    data-testid="inbox-facets-connect-channel"
+                    onClick={() => setOpen(false)}
+                    className={cn(
+                      'mt-1 flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary hover:bg-muted/70',
+                      TOUCH_BUTTON,
+                    )}
+                  >
+                    <NavIcon name="add" className="size-3.5" />
+                    <span className="truncate">{ti('connectChannel')}</span>
+                  </Link>
                 )}
-              >
-                <NavIcon name="add" className="size-3.5" />
-                <span className="truncate">{ti('connectChannel')}</span>
-              </Link>
-            )}
-          </nav>
-        </div>
-      </div>
-    </aside>
+              </div>
+            </div>
+          </div>
+        </PopoverContent>
+      </Popover>
+    </h1>
   );
 }
 
-export function InboxScreen({ search, onSearch, covered = false }: { search: InboxSearch; onSearch: (next: InboxSearch) => void; covered?: boolean }) {
+export function InboxScreen({
+  search,
+  onSearch,
+  covered = false,
+  settingsOpen = false,
+  onOpenSettings,
+  settingsTriggerRef,
+}: {
+  search: InboxSearch;
+  onSearch: (next: InboxSearch) => void;
+  covered?: boolean;
+  settingsOpen?: boolean | undefined;
+  onOpenSettings?: (() => void) | undefined;
+  settingsTriggerRef?: RefObject<HTMLButtonElement | null> | undefined;
+}) {
   const t = useTranslations('conversations');
   const ti = useTranslations('conversations.inbox');
   const tn = useTranslations('conversations.intent');
@@ -882,14 +927,32 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     const seen = new Set(list.items.map((c) => c.id));
     return [...list.items, ...older.items.filter((c) => !seen.has(c.id) && seen.add(c.id))];
   }, [list.items, older.items]);
-  const listRefetchFailed = !list.verifying && Boolean(list.error) && !list.loadFailed;
+  const listHasError = Boolean(list.error) && !list.loadFailed;
+  const listRefetchFailed = !list.verifying && listHasError;
   const listReady = activated && list.loaded && !listRefetchFailed;
   const { suggested, ai } = useIntentSuggestions(loaded, canWrite && systemAiOn && status === 'new' && !covered && listReady, canWrite && systemAiOn && activated && !covered);
   const items = search.order === 'intent' && status === 'new' ? sortByIntent(loaded, suggested) : loaded;
-  // Opening ?settings=true (with or without ?c=) defers opening/mounting a thread until settings close; verify that first revealed thread on mount even if its detail was cached earlier.
+  // Opening ?settings=true (with or without ?c=) defers opening/mounting a thread until settings close; verify that first revealed thread and list on mount even if cached earlier.
+  // Once loaded, opening/closing Settings keeps already-loaded panes visible while background revalidation runs silently (#13420).
   const [deferredInitialOpen, setDeferredInitialOpen] = useState(covered);
+  const [initialListVerifyPending, setInitialListVerifyPending] = useState(covered);
+  const [initialCountsVerifyPending, setInitialCountsVerifyPending] = useState(covered);
+  const [initialFacetsVerifyPending, setInitialFacetsVerifyPending] = useState(covered);
+  if (initialListVerifyPending && activated && !covered && !list.isPending && !list.verifying) {
+    setInitialListVerifyPending(false);
+  }
+  if (initialCountsVerifyPending && countsActive && !verifyingCounts && !counts.isPending) {
+    setInitialCountsVerifyPending(false);
+  }
+  if (initialFacetsVerifyPending && facetsActive && !verifyingFacets && !facets.isPending) {
+    setInitialFacetsVerifyPending(false);
+  }
+  const hideList = !activated || (!listRefetchFailed && (initialListVerifyPending || (list.verifying && listHasError)));
+  const showListContent = activated && !hideList && !listRefetchFailed && list.hasData;
+  const showListSkeleton = !listRefetchFailed && (list.isPending || hideList);
+  const listPausedOrHidden = covered || hideList || list.verifying;
   // The thread shown: wait until Inbox activates (drawer closed) even when ?c=...&settings=true is deep-linked directly, so thread detail and tasks do not fetch behind the drawer.
-  const openId = activated ? (search.c ?? (listReady ? items[0]?.id : undefined) ?? null) : null;
+  const openId = activated ? (search.c ?? (showListContent ? items[0]?.id : undefined) ?? null) : null;
   // From xl the list and the conversation sit side by side; below it one shows at a time (the screen renders one layout, not both with one hidden, so
   // the thread behind the list is not mounted and does not mark itself read): the list, or the conversation after a tap or a link that names one.
   const [reading, setReading] = useState(search.c !== undefined);
@@ -911,7 +974,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     }
   }, [covered, activated, deferredInitialOpen, openId, listReady, showReading]);
   const readingVisible = split || reading;
-  const hideList = covered || list.verifying;
   const listRef = useRef<HTMLElement>(null);
   const readingRef = useRef<HTMLElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
@@ -925,30 +987,57 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const restoreTargetRef = useRef<{ anchorId: string | null; anchorOffset: number; minPages: number } | null>(
     initialDeepLinkRestoreTarget(list.pageCount, search.c, list.items),
   );
+  const getShellScroller = (): HTMLElement | null => {
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+    const el = document.querySelector<HTMLElement>(APP_SHELL_SCROLLER_SELECTOR);
+    if (!el) return null;
+    const overflowY =
+      typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(el).overflowY
+        : '';
+    return overflowY === 'auto' || overflowY === 'scroll' ? el : null;
+  };
   const captureAnchorNow = () => {
-    if (hideList) return;
+    if (listPausedOrHidden) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
-    const scrollPos = isContainerScroll ? container.scrollTop : typeof window !== 'undefined' ? (window.scrollY ?? 0) : 0;
+    const pageScroller = isContainerScroll ? null : getShellScroller();
+    const scrollPos = isContainerScroll
+      ? container.scrollTop
+      : pageScroller
+        ? pageScroller.scrollTop
+        : typeof window !== 'undefined'
+          ? (window.scrollY ?? 0)
+          : 0;
     if (isContainerScroll) listScrollTopRef.current = scrollPos;
-    else if (typeof window !== 'undefined') windowScrollYRef.current = scrollPos;
+    else if (pageScroller || typeof window !== 'undefined') windowScrollYRef.current = scrollPos;
     if (scrollPos <= 0) {
       lastVisibleAnchorRef.current = null;
       return;
     }
-    const viewportTop = isContainerScroll && container ? container.getBoundingClientRect().top : 0;
+    const viewportTop =
+      isContainerScroll && container
+        ? container.getBoundingClientRect().top
+        : pageScroller
+          ? pageScroller.getBoundingClientRect().top
+          : 0;
     lastVisibleAnchorRef.current = findScrollAnchor(listUlRef.current, viewportTop);
   };
   const scheduleScrollCapture = (containerTop?: number) => {
-    if (hideList) return;
-    if (shouldCancelRestoreOnUserScroll({ hideList, showList, loaded: list.loaded, programmaticScroll: programmaticScrollRef.current })) {
+    if (listPausedOrHidden) return;
+    if (shouldCancelRestoreOnUserScroll({ hideList: listPausedOrHidden, showList, loaded: list.loaded, programmaticScroll: programmaticScrollRef.current })) {
       restoreTargetRef.current = null;
     }
     // Invalidate any prior row anchor as soon as the user scrolls so opening Settings before the 80ms debounce fires
     // falls back to the latest numeric scroll offset instead of reverting to an older row.
     lastVisibleAnchorRef.current = null;
-    if (containerTop !== undefined) listScrollTopRef.current = containerTop;
-    else if (typeof window !== 'undefined') windowScrollYRef.current = window.scrollY;
+    if (containerTop !== undefined) {
+      listScrollTopRef.current = containerTop;
+    } else {
+      const pageScroller = getShellScroller();
+      if (pageScroller) windowScrollYRef.current = pageScroller.scrollTop;
+      else if (typeof window !== 'undefined') windowScrollYRef.current = window.scrollY;
+    }
     if (anchorTimerRef.current !== null) clearTimeout(anchorTimerRef.current);
     anchorTimerRef.current = setTimeout(() => {
       anchorTimerRef.current = null;
@@ -956,25 +1045,32 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
     }, 80);
   };
   useEffect(() => {
-    if (hideList || !showList || typeof window === 'undefined') return;
-    const onWindowScroll = () => scheduleScrollCapture();
-    window.addEventListener('scroll', onWindowScroll, { passive: true });
+    if (listPausedOrHidden || !showList || typeof window === 'undefined') return;
+    const onPageScroll = () => scheduleScrollCapture();
+    window.addEventListener('scroll', onPageScroll, { passive: true });
+    const shellEl =
+      typeof document !== 'undefined' && typeof document.querySelector === 'function'
+        ? document.querySelector<HTMLElement>(APP_SHELL_SCROLLER_SELECTOR)
+        : null;
+    shellEl?.addEventListener('scroll', onPageScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', onWindowScroll);
+      window.removeEventListener('scroll', onPageScroll);
+      shellEl?.removeEventListener('scroll', onPageScroll);
       if (anchorTimerRef.current !== null) {
         clearTimeout(anchorTimerRef.current);
         anchorTimerRef.current = null;
       }
     };
-  }, [hideList, showList]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (showList && !hideList && !listRefetchFailed && list.loaded) {
+  }, [listPausedOrHidden, showList]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (showList && !listPausedOrHidden && !listRefetchFailed && list.loaded) {
     lastVisiblePageCountRef.current = list.pageCount;
   }
   const wasListHiddenRef = useRef(hideList);
+  const wasListPausedOrHiddenRef = useRef(covered || hideList);
   if (
     shouldCaptureMultiPageRestore({
-      wasHidden: wasListHiddenRef.current,
-      hideList,
+      wasHidden: wasListPausedOrHiddenRef.current,
+      hideList: covered || hideList,
       prevPageCount: lastVisiblePageCountRef.current,
       hasTarget: restoreTargetRef.current !== null,
       hasAnchor: lastVisibleAnchorRef.current !== null,
@@ -990,15 +1086,17 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   }
   useEffect(() => {
     if (hideList) wasListHiddenRef.current = true;
+    if (covered || hideList) wasListPausedOrHiddenRef.current = true;
     // On mobile (< xl) while viewing a conversation (?c=...&settings=true or navigating back from settings), keep restoreTargetRef
     // and wasListHiddenRef intact until the list section mounts visibly (`showList && listUlRef.current`) so room-below-anchor
     // measurements and loadMore / scroll restoration run against the real list DOM rather than firing or clearing against null.
     if (!showList || (items.length > 0 && !listUlRef.current)) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
+    const pageScroller = isContainerScroll ? null : getShellScroller();
     const target = restoreTargetRef.current;
     let hasRoomBelowAnchor = true;
-    if (!hideList && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
+    if (!listPausedOrHidden && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
       const ul = listUlRef.current;
       let anchorEl: HTMLElement | null = null;
       for (const child of ul.children ?? []) {
@@ -1010,14 +1108,21 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       }
       const lastRow = ul.lastElementChild as HTMLElement | null;
       if (anchorEl && lastRow) {
-        const viewportHeight = isContainerScroll && container ? container.clientHeight : typeof window !== 'undefined' ? window.innerHeight : 0;
+        const viewportHeight =
+          isContainerScroll && container
+            ? container.clientHeight
+            : pageScroller
+              ? pageScroller.clientHeight
+              : typeof window !== 'undefined'
+                ? window.innerHeight
+                : 0;
         const availableBelow = lastRow.getBoundingClientRect().bottom - anchorEl.getBoundingClientRect().top + target.anchorOffset;
         hasRoomBelowAnchor = viewportHeight <= 0 || availableBelow >= viewportHeight - 1;
       }
     }
     const step = nextListRestoreStep({
       showList,
-      hideList,
+      hideList: listPausedOrHidden,
       listRefetchFailed,
       loaded: list.loaded,
       itemIds: items.map((c) => c.id),
@@ -1031,6 +1136,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       hasRoomBelowAnchor,
     });
     if (!hideList && list.loaded) wasListHiddenRef.current = false;
+    if (!listPausedOrHidden && list.loaded) wasListPausedOrHiddenRef.current = false;
     if (step === 'load_more') {
       list.loadMore();
       return;
@@ -1057,6 +1163,12 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             const delta = anchorRow.getBoundingClientRect().top - container.getBoundingClientRect().top - target.anchorOffset;
             container.scrollTop = Math.max(0, container.scrollTop + delta);
           }
+        } else if (pageScroller) {
+          if (windowScrollYRef.current > 0) pageScroller.scrollTop = windowScrollYRef.current;
+          if (anchorRow && target) {
+            const delta = anchorRow.getBoundingClientRect().top - pageScroller.getBoundingClientRect().top - target.anchorOffset;
+            if (Math.abs(delta) > 1) pageScroller.scrollTop = Math.max(0, pageScroller.scrollTop + delta);
+          }
         } else if (typeof window !== 'undefined') {
           if (windowScrollYRef.current > 0) window.scrollTo({ top: windowScrollYRef.current, behavior: 'instant' });
           if (anchorRow && target) {
@@ -1074,7 +1186,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
         }
       }
     }
-  }, [showList, hideList, listRefetchFailed, list.loaded, list.pageCount, list.hasMore, list.loadingMore, list.loadFailed, items]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showList, hideList, covered, listPausedOrHidden, listRefetchFailed, list.loaded, list.pageCount, list.hasMore, list.loadingMore, list.loadFailed, items]); // eslint-disable-line react-hooks/exhaustive-deps
   const backRef = useRef<HTMLButtonElement>(null);
   // Switching panes moves the focus with it (WCAG 2.4.3): to the back control when the conversation opens, to the open row when the list returns.
   const openReading = (id: string) => {
@@ -1273,12 +1385,6 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       onSearch({ ...search, c: first });
     }
   }, [covered, listReady, search.c, first]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [text, setText] = useState(search.q ?? '');
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const typed = useDebounced(text.trim(), SEARCH_PAUSE_MS);
-  useEffect(() => {
-    if ((search.q ?? '') !== typed) change({ q: typed === '' ? undefined : typed });
-  }, [typed]); // eslint-disable-line react-hooks/exhaustive-deps
   const channelList = (channels.data ?? []).filter((c) => c.status !== 'revoked');
   // Nothing connected (the channel list has loaded and holds none): the empty New tab says so instead of "no new conversations".
   // "Nothing connected" counts the Inbox's own email connection too (made by the first customer mail): an org that only receives forwarded email is not unconnected.
@@ -1286,7 +1392,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const noChannels = everyChannel.data !== undefined && everyChannel.data.every((c) => c.status === 'revoked');
   // Neither empty text is drawn until that list has answered (or failed, when the ordinary empty text stands): a list that finishes first must not say "all clear" to an org
   // with no channel for a moment.
-  const emptyReady = listReady && (everyChannel.data !== undefined || everyChannel.isError);
+  const emptyReady = showListContent && (everyChannel.data !== undefined || everyChannel.isError);
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: activated });
   const orderHintId = useId();
   const activeFilterCount =
@@ -1307,6 +1413,15 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       ? [...channelList, { id: search.channel, displayName: selectedChannelName ?? search.channel }]
       : channelList;
   const activeChips: FilterChip[] = [];
+  if (search.q) {
+    activeChips.push({
+      id: 'q',
+      label: ti('filters.search'),
+      value: search.q,
+      onRemove: () => change({ q: undefined }),
+      removeLabel: ti('filters.removeChip', { label: search.q }),
+    });
+  }
   if (selectedChannelName) {
     activeChips.push({
       id: 'channel',
@@ -1357,7 +1472,11 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
   const showNoChannels = !hideList && emptyReady && items.length === 0 && noChannels && !search.q && status === 'new';
   const facetsLoaded = facets.isSuccess && !facets.isPlaceholderData;
   const showFacetCounts =
-    activated && !covered && !verifyingFacets && !list.verifying && !facets.isError && !facets.isPlaceholderData && facets.data !== undefined;
+    activated &&
+    !initialFacetsVerifyPending &&
+    !facets.isError &&
+    !facets.isPlaceholderData &&
+    facets.data !== undefined;
   const paneClass = 'min-h-0 min-w-0';
   const crmToggleButton = (
     <Button
@@ -1375,242 +1494,250 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
       <span>{ti('crmDrawer.toggle')}</span>
     </Button>
   );
+  const moreFiltersPopover = (
+    <Popover>
+      <PopoverTrigger
+        data-testid="inbox-more-filters-trigger"
+        aria-label={activeFilterCount > 0 ? ti('filters.moreCount', { count: String(activeFilterCount) }) : ti('filters.more')}
+        render={
+          <Button
+            type="button"
+            variant={activeFilterCount > 0 ? 'secondary' : 'ghost'}
+            size="sm"
+            className={cn(
+              'h-8 shrink-0 gap-1 rounded-lg px-2 text-xs text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+              activeFilterCount > 0 && 'text-foreground',
+              TOUCH_BUTTON,
+            )}
+          />
+        }
+      >
+        <span>{ti('filters.more')}</span>
+        {activeFilterCount > 0 && (
+          <span
+            data-testid="inbox-more-filters-count"
+            className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium text-primary-foreground tabular-nums"
+          >
+            {activeFilterCount}
+          </span>
+        )}
+      </PopoverTrigger>
+      <PopoverContent data-testid="inbox-more-filters-popover" align="end" className="w-80 space-y-3">
+        <PopoverTitle>{ti('filters.moreTitle')}</PopoverTitle>
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">{ti('filters.channel')}</span>
+          <NativeSelect
+            size="sm"
+            className="w-full"
+            aria-label={ti('filters.channel')}
+            value={search.channel ?? ''}
+            onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
+            data-testid="inbox-channel"
+          >
+            <option value="">{ti('filters.channelAll')}</option>
+            {filterChannelOptions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.displayName}
+              </option>
+            ))}
+          </NativeSelect>
+        </label>
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">{ti('filters.kind')}</span>
+          <NativeSelect
+            size="sm"
+            className="w-full"
+            aria-label={ti('filters.kind')}
+            value={search.kind ?? ''}
+            onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
+            data-testid="inbox-kind"
+          >
+            <option value="">{ti('filters.kindAll')}</option>
+            <option value="comment_thread">{t('kind.comment_thread')}</option>
+            <option value="direct">{t('kind.direct')}</option>
+            <option value="email">{t('kind.email')}</option>
+            <option value="lead">{t('kind.lead')}</option>
+          </NativeSelect>
+        </label>
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">{ti('filters.assignee')}</span>
+          <NativeSelect
+            size="sm"
+            className="w-full"
+            value={search.assignee ?? ''}
+            onChange={(e) => change({ assignee: e.target.value === '' ? undefined : (e.target.value as InboxSearch['assignee']) })}
+            data-testid="inbox-assignee"
+          >
+            <option value="">{ti('filters.assigneeAll')}</option>
+            <option value="me">{ti('filters.assigneeMe')}</option>
+            <option value="none">{ti('filters.assigneeNone')}</option>
+          </NativeSelect>
+        </label>
+        <label className="block text-xs font-medium text-muted-foreground">
+          <span className="mb-1 block">{ti('filters.intent')}</span>
+          <NativeSelect
+            size="sm"
+            className="w-full"
+            value={search.intent ?? ''}
+            onChange={(e) => change({ intent: e.target.value === '' ? undefined : (e.target.value as InboxSearch['intent']) })}
+            data-testid="inbox-intent"
+          >
+            <option value="">{ti('filters.intentAll')}</option>
+            {CONVERSATION_INTENTS.map((intent) => (
+              <option key={intent} value={intent}>
+                {tn(`label.${intent}`)}
+              </option>
+            ))}
+            <option value="none">{ti('filters.intentNone')}</option>
+          </NativeSelect>
+        </label>
+        {canWrite && status === 'new' && (
+          <div className="space-y-1 border-t border-border pt-2">
+            <label className={cn('flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground', TOUCH_BUTTON)}>
+              <Checkbox
+                checked={search.order === 'intent'}
+                aria-describedby={orderHintId}
+                data-testid="inbox-order-intent"
+                onCheckedChange={(checked) => change({ order: checked === true ? 'intent' : undefined })}
+              />
+              {tn('order')}
+            </label>
+            <p id={orderHintId} className="text-xs text-subtle-foreground">
+              {tn('orderHint')}
+            </p>
+          </div>
+        )}
+        {activeFilterCount > 0 && (
+          <div className="border-t border-border pt-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn('w-full', TOUCH_BUTTON)}
+              data-testid="inbox-more-filters-clear"
+              onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })}
+            >
+              {ti('filters.clearSecondary')}
+            </Button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
   return (
     <div ref={workspaceRef} className="flex min-h-0 flex-1 flex-col" data-testid="inbox" data-reading={reading}>
-      {/* 3-column Customer Inbox workspace on desktop (Col 1: 210px facets, Col 2: 304px-320px list, Col 3: 1fr thread + toggleable CRM drawer; #12162). */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-x-clip bg-muted/40 xl:grid xl:grid-cols-[210px_304px_minmax(0,1fr)] xl:gap-2.5 xl:overflow-hidden xl:p-2.5 2xl:grid-cols-[210px_320px_minmax(0,1fr)]">
-        {split && (
-          <InboxFacetRail
-            slug={slug}
-            status={status}
-            search={search}
-            facets={facets.data}
-            facetsLoaded={facetsLoaded}
-            facetsError={facets.isError}
-            onRetryFacets={() => void facets.refetch()}
-            showCounts={showFacetCounts}
-            canWrite={canWrite}
-            onChange={change}
-          />
-        )}
+      {/* Unified flat split Customer Inbox workspace inside the standard CRM app shell (Col 1: 304px-320px list, Col 2: 1fr thread + toggleable CRM drawer; #13449). */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-clip bg-background xl:grid xl:grid-cols-[304px_minmax(0,1fr)] xl:overflow-hidden 2xl:grid-cols-[320px_minmax(0,1fr)]">
         {showList && (
         <section
           ref={listRef}
           aria-label={t('listLabel')}
-          className={cn(paneClass, 'ludy-pane flex flex-col overflow-x-clip bg-card xl:overflow-hidden xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs')}
+          className={cn(paneClass, 'ludy-pane flex flex-col overflow-x-clip bg-background xl:overflow-hidden xl:border-r xl:border-border/60')}
           data-testid="inbox-list"
           onBlur={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget)) captureAnchorNow();
           }}
         >
-          <div className="shrink-0 space-y-2 border-b border-border/60 p-3">
-            {!split && (
-              <Tabs value={status} onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}>
-                <TabsList className="w-full">
-                  {STATUSES.map((s) => (
-                    <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
-                      {t(`status.${s}`)}
-                      {activated && !covered && !verifyingCounts && !list.verifying && !counts.isError && counts.data ? (
-                        <span className="ml-1 text-xs text-muted-foreground tabular-nums">{counts.data[s]}</span>
-                      ) : null}
-                    </TabsTrigger>
-                  ))}
-                </TabsList>
-              </Tabs>
-            )}
-            <FilterBar
-              role="search"
-              aria-label={ti('filters.label')}
-              className="gap-1.5 [&>div:first-child]:min-h-0"
-              search={
-                <div className="relative min-w-0 flex-1">
-                  <label htmlFor="inbox-search" className="sr-only">
-                    {ti('searchLabel')}
-                  </label>
-                  <NavIcon
-                    name="search"
-                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <Input
-                    ref={searchInputRef}
-                    id="inbox-search"
-                    type="search"
-                    value={text}
-                    maxLength={100}
-                    placeholder={ti('searchPlaceholder')}
-                    onChange={(e) => setText(e.target.value)}
-                    className={cn(
-                      'h-8.5 rounded-lg border-border/70 bg-muted/40 pl-8 md:text-sm focus-visible:bg-background [&::-webkit-search-cancel-button]:appearance-none',
-                      text && 'pr-12 sm:pr-8 pointer-coarse:pr-12',
-                    )}
-                  />
-                  {text && (
-                    <button
-                      type="button"
-                      aria-label={ti('searchClear')}
-                      onClick={() => {
-                        setText('');
-                        searchInputRef.current?.focus();
-                      }}
-                      className={cn(
-                        'absolute top-1/2 right-1 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none max-sm:min-w-11 pointer-coarse:min-w-11',
-                        TOUCH_BUTTON,
-                      )}
-                    >
-                      <NavIcon name="close" className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-              }
-              actions={
-                <Popover>
-                  <PopoverTrigger
-                    data-testid="inbox-more-filters-trigger"
-                    aria-label={activeFilterCount > 0 ? ti('filters.moreCount', { count: String(activeFilterCount) }) : ti('filters.more')}
-                    render={
-                      <Button
-                        type="button"
-                        variant={activeFilterCount > 0 ? 'secondary' : 'outline'}
-                        size="sm"
-                        className={cn('h-8.5 shrink-0 gap-1.5 rounded-lg px-2.5 text-xs', TOUCH_BUTTON)}
-                      />
-                    }
-                  >
-                    <span>{ti('filters.more')}</span>
-                    {activeFilterCount > 0 && (
-                      <span
-                        data-testid="inbox-more-filters-count"
-                        className="inline-flex min-w-4.5 items-center justify-center rounded-full bg-primary px-1 text-xs font-medium text-primary-foreground tabular-nums"
-                      >
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </PopoverTrigger>
-                  <PopoverContent data-testid="inbox-more-filters-popover" align="end" className="w-80 space-y-3">
-                    <PopoverTitle>{ti('filters.moreTitle')}</PopoverTitle>
-                    <label className="block text-xs font-medium text-muted-foreground">
-                      <span className="mb-1 block">{ti('filters.channel')}</span>
-                      <NativeSelect
-                        size="sm"
-                        className="w-full"
-                        aria-label={ti('filters.channel')}
-                        value={search.channel ?? ''}
-                        onChange={(e) => change({ channel: e.target.value === '' ? undefined : e.target.value })}
-                        data-testid="inbox-channel"
-                      >
-                        <option value="">{ti('filters.channelAll')}</option>
-                        {filterChannelOptions.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.displayName}
-                          </option>
-                        ))}
-                      </NativeSelect>
-                    </label>
-                    <label className="block text-xs font-medium text-muted-foreground">
-                      <span className="mb-1 block">{ti('filters.kind')}</span>
-                      <NativeSelect
-                        size="sm"
-                        className="w-full"
-                        aria-label={ti('filters.kind')}
-                        value={search.kind ?? ''}
-                        onChange={(e) => change({ kind: e.target.value === '' ? undefined : (e.target.value as InboxSearch['kind']) })}
-                        data-testid="inbox-kind"
-                      >
-                        <option value="">{ti('filters.kindAll')}</option>
-                        <option value="comment_thread">{t('kind.comment_thread')}</option>
-                        <option value="direct">{t('kind.direct')}</option>
-                        <option value="email">{t('kind.email')}</option>
-                        <option value="lead">{t('kind.lead')}</option>
-                      </NativeSelect>
-                    </label>
-                    <label className="block text-xs font-medium text-muted-foreground">
-                      <span className="mb-1 block">{ti('filters.assignee')}</span>
-                      <NativeSelect
-                        size="sm"
-                        className="w-full"
-                        value={search.assignee ?? ''}
-                        onChange={(e) => change({ assignee: e.target.value === '' ? undefined : (e.target.value as InboxSearch['assignee']) })}
-                        data-testid="inbox-assignee"
-                      >
-                        <option value="">{ti('filters.assigneeAll')}</option>
-                        <option value="me">{ti('filters.assigneeMe')}</option>
-                        <option value="none">{ti('filters.assigneeNone')}</option>
-                      </NativeSelect>
-                    </label>
-                    <label className="block text-xs font-medium text-muted-foreground">
-                      <span className="mb-1 block">{ti('filters.intent')}</span>
-                      <NativeSelect
-                        size="sm"
-                        className="w-full"
-                        value={search.intent ?? ''}
-                        onChange={(e) => change({ intent: e.target.value === '' ? undefined : (e.target.value as InboxSearch['intent']) })}
-                        data-testid="inbox-intent"
-                      >
-                        <option value="">{ti('filters.intentAll')}</option>
-                        {CONVERSATION_INTENTS.map((intent) => (
-                          <option key={intent} value={intent}>
-                            {tn(`label.${intent}`)}
-                          </option>
-                        ))}
-                        <option value="none">{ti('filters.intentNone')}</option>
-                      </NativeSelect>
-                    </label>
-                    {canWrite && status === 'new' && (
-                      <div className="space-y-1 border-t border-border pt-2">
-                        <label className={cn('flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground', TOUCH_BUTTON)}>
-                          <Checkbox
-                            checked={search.order === 'intent'}
-                            aria-describedby={orderHintId}
-                            data-testid="inbox-order-intent"
-                            onCheckedChange={(checked) => change({ order: checked === true ? 'intent' : undefined })}
-                          />
-                          {tn('order')}
-                        </label>
-                        <p id={orderHintId} className="text-xs text-subtle-foreground">
-                          {tn('orderHint')}
-                        </p>
-                      </div>
-                    )}
-                    {activeFilterCount > 0 && (
-                      <div className="border-t border-border pt-2">
+          {split && (
+            <div
+              className="flex shrink-0 items-center justify-between gap-1.5 border-b border-border/60 px-3 py-2"
+              data-testid="inbox-list-header"
+            >
+              <InboxFilterPopover
+                slug={slug}
+                status={status}
+                search={search}
+                selectedChannelName={selectedChannelName}
+                facets={facets.data}
+                facetsLoaded={facetsLoaded}
+                facetsError={facets.isError}
+                onRetryFacets={() => void facets.refetch()}
+                showCounts={showFacetCounts}
+                canWrite={canWrite}
+                onChange={change}
+              />
+              <div className="flex shrink-0 items-center gap-0.5">
+                {moreFiltersPopover}
+                {onOpenSettings && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
                         <Button
+                          ref={settingsTriggerRef}
                           type="button"
                           variant="ghost"
-                          size="sm"
-                          className={cn('w-full', TOUCH_BUTTON)}
-                          data-testid="inbox-more-filters-clear"
-                          onClick={() => change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined })}
-                        >
-                          {ti('filters.clearSecondary')}
-                        </Button>
-                      </div>
-                    )}
-                  </PopoverContent>
-                </Popover>
-              }
-              activeChips={
-                activeChips.length > 0 ? (
-                  <ActiveFilterChips
-                    chips={activeChips}
-                    data-testid="inbox-active-filters"
-                    className="max-w-full [&_[data-slot=filter-chip]]:max-w-full [&_[data-slot=filter-chip]>span]:min-w-0 [&_[data-slot=filter-chip]>span]:truncate"
-                    {...(activeChips.length > 1
-                      ? {
-                          onClearAll: () =>
-                            change({ channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined }),
-                        }
-                      : {})}
-                    clearAllLabel={ti('filters.clearSecondary')}
-                  />
-                ) : undefined
-              }
-            />
+                          size="icon"
+                          aria-label={ti('settingsTrigger')}
+                          aria-haspopup="dialog"
+                          aria-expanded={settingsOpen}
+                          onClick={onOpenSettings}
+                          className="size-8 shrink-0 rounded-lg text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                          data-testid="inbox-settings-trigger"
+                        />
+                      }
+                    >
+                      <NavIcon name="settings" className="size-4" />
+                    </TooltipTrigger>
+                    <TooltipContent>{ti('settingsTrigger')}</TooltipContent>
+                  </Tooltip>
+                )}
+              </div>
+            </div>
+          )}
+          <div className="shrink-0 space-y-2 border-b border-border/60 px-3 py-2">
+            <div className="flex items-center gap-1.5">
+              <Tabs
+                value={status}
+                className="min-w-0 flex-1"
+                onValueChange={(v) => change({ status: v === 'new' ? undefined : (v as InboxSearch['status']) })}
+              >
+                <TabsList className="w-full">
+                  {STATUSES.map((s) => {
+                    const tabCount = split
+                      ? showFacetCounts && typeof facets.data?.byStatus?.[s] === 'number'
+                        ? facets.data.byStatus[s]
+                        : undefined
+                      : activated && !initialCountsVerifyPending && !counts.isError && counts.data
+                        ? counts.data[s]
+                        : undefined;
+                    return (
+                      <TabsTrigger key={s} value={s} className="text-xs" data-testid={`conversation-tab-${s}`}>
+                        {t(`status.${s}`)}
+                        {tabCount !== undefined ? (
+                          <span
+                            data-testid={`inbox-facet-status-${s}-count`}
+                            className="ml-1 text-xs text-muted-foreground tabular-nums"
+                          >
+                            {tabCount}
+                          </span>
+                        ) : null}
+                      </TabsTrigger>
+                    );
+                  })}
+                </TabsList>
+              </Tabs>
+              {!split && moreFiltersPopover}
+            </div>
+            {activeChips.length > 0 && (
+              <ActiveFilterChips
+                chips={activeChips}
+                data-testid="inbox-active-filters"
+                className="max-w-full [&_[data-slot=filter-chip]]:max-w-full [&_[data-slot=filter-chip]>span]:min-w-0 [&_[data-slot=filter-chip]>span]:truncate"
+                {...(activeChips.length > 1
+                  ? {
+                      onClearAll: () =>
+                        change({ q: undefined, channel: undefined, kind: undefined, assignee: undefined, intent: undefined, order: undefined }),
+                    }
+                  : {})}
+                clearAllLabel={ti('filters.clearSecondary')}
+              />
+            )}
             {!hideList && ai === 'budget' && status === 'new' && (
               <p className="text-xs text-muted-foreground" role="status">
                 {tn('budget')}
               </p>
             )}
-            {canWrite && !hideList && listReady && items.length > 0 && (
+            {canWrite && showListContent && items.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs" data-testid="inbox-selection-bar">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
@@ -1709,7 +1836,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
             onScroll={(e) => scheduleScrollCapture(e.currentTarget.scrollTop)}
             className="scroll-fade-y scroll-fade-6 scroll-py-6 flex min-h-0 flex-1 flex-col overscroll-contain xl:overflow-y-auto"
           >
-            {(list.isPending || hideList) && (
+            {showListSkeleton && (
               <div className={!covered && list.verifyingOffline ? 'p-3' : 'px-3 py-2'}>
                 {!covered && list.verifyingOffline ? <OfflineVerifyNotice testId="inbox-list-offline" /> : <RowsSkeleton rows={6} />}
               </div>
@@ -1801,6 +1928,11 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
               }}
             />
           )}
+          {split && (
+            <div className="shrink-0 border-t border-border/60 px-3 py-2 empty:hidden" data-testid="inbox-list-footer">
+              <AvailabilityControl paused={settingsOpen} compact />
+            </div>
+          )}
         </section>
         )}
         {showReading && (
@@ -1809,19 +1941,19 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
           aria-label={t('threadLabel')}
           className={cn(
             paneClass,
-            'flex flex-1 flex-col',
+            'flex flex-1 flex-col bg-background',
             openId
               ? crmDrawerOpen
-                ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:gap-2.5 xl:overflow-hidden 2xl:grid-cols-[minmax(0,1fr)_19.5rem]'
+                ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_18rem] xl:overflow-hidden 2xl:grid-cols-[minmax(0,1fr)_19.5rem]'
                 : 'xl:overflow-hidden'
-              : 'overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs',
+              : 'overflow-hidden',
             !readingVisible && 'hidden',
           )}
           data-testid="inbox-reading"
         >
           {openId ? (
             <>
-              <div className="ludy-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs">
+              <div className="ludy-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
                 <div className="shrink-0 border-b border-border/60 px-3 py-1.5 xl:hidden">
                   <Button ref={backRef} type="button" variant="ghost" size="sm" className="-ml-1" data-testid="inbox-back" onClick={closeReading}>
                     <NavIcon name="expand" className="rotate-90" />
@@ -1845,7 +1977,7 @@ export function InboxScreen({ search, onSearch, covered = false }: { search: Inb
                   id={crmDrawerId}
                   aria-label={ti('crmDrawer.label')}
                   data-testid="inbox-crm-drawer"
-                  className="min-h-0 min-w-0 border-t border-border/70 bg-card xl:overflow-y-auto xl:overscroll-contain xl:rounded-2xl xl:border xl:border-border/70 xl:shadow-xs"
+                  className="min-h-0 min-w-0 border-t border-border/60 bg-background xl:overflow-y-auto xl:overscroll-contain xl:border-t-0 xl:border-l xl:border-border/60"
                 >
                   <ContactPanel key={openId} conversationId={openId} paused={covered || !readingVisible} verifyOnMount={deferredInitialOpen} onOpen={(id) => onSearch({ ...search, c: id })} onErased={leaveAfterErase} />
                 </aside>

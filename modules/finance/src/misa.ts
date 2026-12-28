@@ -29,6 +29,12 @@ import {
 import { isInflow, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
 import { canonical, roundToCurrency } from './domain/money.ts';
+import {
+  resolveCatalogItemCode,
+  resolveCatalogPartnerCode,
+  resolveCatalogUnitCode,
+  type MisaCatalogCodeIndex,
+} from './domain/misa-catalog.ts';
 import { decimalCell, textCell } from './export.ts';
 import { pace, streamWorkbook, type StreamedWorkbook } from './xlsx-stream.ts';
 
@@ -427,6 +433,8 @@ export interface MisaColumn<Row> {
   header: string;
   /** MISA's length limit from the template's cell note; longer text is cut so the row is not refused. */
   maxLength?: number;
+  /** When true for a row, a synced MISA catalog match may replace a fallback default cell value. */
+  allowCatalogOverride?: (row: Row) => boolean;
   cell: (row: Row) => MisaValue;
 }
 
@@ -526,7 +534,8 @@ export const MISA_SME_PURCHASE_GOODS: MisaTemplate<GoodsPurchaseRow> = {
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.voucher.description) },
     { header: 'NV mua hàng', cell: blank }, // MISA catalog code
     // The org's MISA catalog codes (Settings), at most 25 characters by the database, so never cut.
-    { header: 'Mã hàng (*)', cell: (r) => text(r.goods.itemCode) },
+    // Fallback defaults (NVL/CCDC/HH, where from === null) may be overridden by a matching synced catalog item.
+    { header: 'Mã hàng (*)', allowCatalogOverride: (r) => r.goods.from === null, cell: (r) => text(r.goods.itemCode) },
     { header: 'Tên hàng', maxLength: 255, cell: (r) => text(r.line.description) },
     { header: 'Kho', cell: (r) => text(r.goods.warehouseCode) },
     { header: 'Hàng hóa giữ hộ/bán hộ', cell: blank }, // blank: the firm's own goods
@@ -814,6 +823,66 @@ function excelDate(value: string): Date {
 /** One sheet named as MISA's template, its header row, then one row per voucher line. */
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
 // Written as a stream (#2121), like the journal: a voucher export holds up to 50,000 vouchers.
+export function applyMisaCatalogToTemplate<Row>(
+  template: MisaTemplate<Row>,
+  catalog: MisaCatalogCodeIndex | undefined,
+  resolvers: {
+    party?: (row: Row) => { taxCode?: string | null; name?: string | null } | null | undefined;
+    itemDescription?: (row: Row) => string | null | undefined;
+    itemCodeHint?: (row: Row) => string | null | undefined;
+    unit?: (row: Row) => string | null | undefined;
+  },
+): MisaTemplate<Row> {
+  if (!catalog) return template;
+  const PARTY_HEADERS = new Set(['Mã nhà cung cấp', 'Mã NCC', 'Mã khách hàng', 'Mã đối tượng']);
+  const ITEM_HEADERS = new Set(['Mã hàng (*)', 'Mã dịch vụ (*)']);
+  const UNIT_HEADERS = new Set(['ĐVT']);
+  return {
+    ...template,
+    columns: template.columns.map((col) => {
+      if (PARTY_HEADERS.has(col.header) && resolvers.party) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            if (existing.kind !== 'blank') return existing;
+            const mapped = resolveCatalogPartnerCode(catalog, resolvers.party?.(row));
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      if (ITEM_HEADERS.has(col.header) && (resolvers.itemDescription || resolvers.itemCodeHint)) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            const allowOverride = existing.kind !== 'blank' && col.allowCatalogOverride?.(row) === true;
+            if (existing.kind !== 'blank' && !allowOverride) return existing;
+            const mapped = resolveCatalogItemCode(
+              catalog,
+              resolvers.itemDescription?.(row),
+              allowOverride ? undefined : resolvers.itemCodeHint?.(row),
+            );
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      if (UNIT_HEADERS.has(col.header) && resolvers.unit) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            if (existing.kind !== 'blank') return existing;
+            const mapped = resolveCatalogUnitCode(catalog, resolvers.unit?.(row));
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      return col;
+    }),
+  };
+}
+
 export function buildMisaWorkbook<Row>(template: MisaTemplate<Row>, rows: readonly Row[], brand = 'Ludy'): Promise<Uint8Array> {
   return streamWorkbook((workbook) => writeMisa(workbook, template, rows, brand));
 }

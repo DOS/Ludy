@@ -571,6 +571,32 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_hr_stage47_performance_comp.sql',
       // #13209 (Wave K4 Uy Autopilot): org_purge restates the full table list adding ludy_ads.ad_autopilot_action and ad_autopilot_policy ahead of ad_manage_change/ad_account, preserving the meetings translation policy intact.
       'ludy_ads_autopilot.sql',
+      // #13278 (Vy Workspace v2 Slice 2): org_purge restates the full table list adding ludy_kernel.vy_activity_step ahead of external_mcp_action_proposal, task, and proposal, preserving the meetings translation policy intact.
+      'ludy_kernel_vy_activity_step.sql',
+      // #13257 (Unified Calendar Slice 2): org_purge restates the full table list adding ludy_kernel.calendar_event_attendee ahead of ludy_kernel.calendar_event, preserving the meetings translation policy intact.
+      'ludy_kernel_calendar_event_attendees.sql',
+      // #13306 (Customer Support Help Center Slice 1): org_purge restates the full table list adding ludy_crm.help_article, help_collection, and help_center_settings ahead of ludy_crm.event_type, preserving the meetings translation policy intact.
+      'ludy_crm_help_center.sql',
+      // #13308 (Customer Support Help Center Slice 3): org_purge restates the full table list adding ludy_crm.help_center_inquiry ahead of ludy_crm.help_center_settings, preserving the meetings translation policy intact.
+      'ludy_crm_help_center_web_inquiry.sql',
+      // #13357 (Wave 30-2 costing targets): org_purge restates the full table list adding ludy_finance.cost_object_target beside ludy_finance.expense_budget, preserving the meetings translation policy intact.
+      'ludy_finance_cost_object_targets.sql',
+      // #13375 (Wave 31-2 Ly self-learning expense categorization & costObject rules): org_purge restates the full table list adding ludy_finance.expense_categorization_rule ahead of ludy_finance.categorization_rule, preserving the meetings translation policy intact.
+      'ludy_finance_expense_categorization_rules.sql',
+      // #13414 (Ludy Mail Slice 1, Refs #13355): org_purge restates the full table list adding all 9 ludy_mail.* tables plus mail/<org_id>/ blob key cleanup, preserving the meetings translation policy intact.
+      'ludy_mail_core.sql',
+      // #13453 (Social scoped API keys /api/v1/social/*): org_purge restates the full table list adding ludy_social.api_key in v_social, preserving the meetings translation policy intact.
+      'ludy_social_api_keys.sql',
+      // #13401 (Wave 32-3 MISA 5-catalog master store): org_purge restates the full table list verbatim from 20270612040000_ludy_social_api_keys.sql adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection (keeping ludy_social.api_key, all 9 ludy_mail.* tables, mail/<org_id>/ blob cleanup, cost_object_target, and expense_categorization_rule), preserving the meetings translation policy intact.
+      'ludy_finance_misa_master_catalog.sql',
+      // #13441 (AI Coworker Employee Profile Slice 1b): org_purge restates the full table list adding ludy_kernel.agent_playbook ahead of ludy_kernel.org_coworker_entitlement, preserving the meetings translation policy intact.
+      'ludy_kernel_agent_playbook.sql',
+      // #13418 (Vy Routines Slice 1 Step 1): org_purge restates the full table list adding ludy_kernel.vy_routine_run_proposal, vy_routine_run, and vy_routine in child-to-parent order, preserving the meetings translation policy intact.
+      'ludy_kernel_vy_routines.sql',
+      // #13408 (Ludy Flows Slice 1b, Refs #13365): org_purge restates the full table list adding ludy_kernel.automation_flow_emitted_event, automation_flow_step_run, automation_flow_run, and automation_flow ahead of proposal, preserving the meetings translation policy intact.
+      'ludy_kernel_automation_flows.sql',
+      // #13551 (Ludy Mail Phase 2 Slice 5b, Refs #13355): org_purge restates the full table list adding ludy_mail.hosted_dkim_key and ludy_mail.hosted_domain after ludy_mail.mailbox_account, preserving the meetings translation policy intact.
+      'ludy_mail_hosted_domains.sql',
     ]);
   });
 });

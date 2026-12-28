@@ -145,9 +145,12 @@ await bootstrapDom.teardownScopedDom();
 const {
   AskResult,
   MeetingAsk,
+  citedPlaces,
+  cleanAskQuestion,
   isAiStatusError,
   safeAskClock,
   safeBudgetLeft,
+  safeDroppedCount,
   safeEstimateTokens,
   safeFormatHeldAt,
 } = await import('../src/components/meeting-ask.tsx');
@@ -323,6 +326,36 @@ describe('MeetingAsk pure hardening helpers (#11110)', () => {
     expect(isAiStatusError(cyclic)).toBe(false);
     expect(isAiStatusError(new Error('Network offline'))).toBe(false);
     expect(isAiStatusError(null)).toBe(false);
+  });
+
+  it('cleanAskQuestion strips invisible, bidi, and lone-surrogate characters and composes Vietnamese NFD to NFC (#10820)', () => {
+    expect(cleanAskQuestion('\u200B\u200C\u200D\uFEFF\u202E\u0007')).toBe('');
+    expect(cleanAskQuestion('  \u200Bhello\u0000\nworld\t\uD800  ')).toBe('hello\nworld');
+    const nfd = 'Tie\u0302\u0301ng Vie\u0323\u0302t?';
+    expect(cleanAskQuestion(nfd)).toBe(nfd.normalize('NFC'));
+    expect(cleanAskQuestion(null as unknown as string)).toBe('');
+  });
+
+  it('citedPlaces deduplicates indices and rejects out-of-bounds, negative, non-integer, and prototype values (#10820)', () => {
+    expect(citedPlaces([0, 1, 0, 2, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '0', '__proto__', null, undefined], 2)).toEqual([0, 1]);
+    expect(citedPlaces([0, 0], 0)).toEqual([]);
+    expect(citedPlaces([0], -1)).toEqual([]);
+    expect(citedPlaces([0], 1.5)).toEqual([]);
+    expect(citedPlaces(null, 2)).toEqual([]);
+    expect(citedPlaces(undefined, 2)).toEqual([]);
+  });
+
+  it('safeDroppedCount floors positive finite values and rejects non-finite or negative telemetry (#10820)', () => {
+    expect(safeDroppedCount(3)).toBe(3);
+    expect(safeDroppedCount(2.9)).toBe(2);
+    expect(safeDroppedCount(0.5)).toBe(0);
+    expect(safeDroppedCount(0)).toBe(0);
+    expect(safeDroppedCount(-2)).toBe(0);
+    expect(safeDroppedCount(Number.NaN)).toBe(0);
+    expect(safeDroppedCount(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(safeDroppedCount(Number.NEGATIVE_INFINITY)).toBe(0);
+    expect(safeDroppedCount('2')).toBe(0);
+    expect(safeDroppedCount(undefined)).toBe(0);
   });
 });
 
@@ -880,5 +913,105 @@ describe('MeetingAsk StrictMode DOM hardening (#11110)', () => {
     const failedAlert = firstCard.querySelector('[data-testid="meeting-ask-failed"]')?.querySelector('[role="alert"]');
     expect(failedAlert).not.toBeNull();
     expect(failedAlert?.parentElement?.closest('[aria-live="polite"]')).toBeNull();
+  });
+
+  it('scrubs invisible/NFD questions, guards IME shortcuts, ignores invalid windows, and deduplicates chips / guards non-finite dropped (#10820)', async () => {
+    rpcState.askHandler = async () => sampleAnswer('Đã trả lời.');
+
+    const { container, render } = mountStrict(<MeetingAsk slug="org-a" />, 'en');
+    await render();
+
+    const textarea = container.querySelector('[data-testid="meeting-ask-input"]');
+    const form = container.querySelector('form');
+    const windowSelect = container.querySelector('[data-testid="meeting-ask-window"]');
+
+    // 1. Invisible-only input triggers tooShort and dispatches zero paid Vy RPCs.
+    await act(async () => {
+      typeTextarea(textarea, '\u200B\u200B\u200B\u200B\u202E\uFEFF');
+    });
+    await act(async () => {
+      submitForm(form);
+      await flushMicrotasks();
+    });
+    expect(rpcState.askCalls).toHaveLength(0);
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(textarea?.getAttribute('aria-invalid')).toBe('true');
+
+    // 2. IME composition blocks Ctrl+Enter submit and Escape clear (both isComposing and Safari keyCode 229).
+    const nfdQuestion = 'Gia\u0301 ba\u0301n quy\u0301 4 la\u0300 bao nhie\u0302u?';
+    await act(async () => {
+      typeTextarea(textarea, nfdQuestion);
+    });
+    await act(async () => {
+      keyDown(textarea, { key: 'Enter', ctrlKey: true, isComposing: true });
+      keyDown(textarea, { key: 'Enter', metaKey: true, keyCode: 229 });
+      keyDown(textarea, { key: 'Escape', isComposing: true });
+      keyDown(textarea, { key: 'Escape', keyCode: 229 });
+      await flushMicrotasks();
+    });
+    expect(rpcState.askCalls).toHaveLength(0);
+    expect((textarea as FakeDomNode | null)?.value).toBe(nfdQuestion);
+
+    // 3. Invalid window value outside ASK_WINDOWS is ignored so askWindow stays 'all' (omitted on submit).
+    await act(async () => {
+      if (!windowSelect) throw new Error('missing windowSelect');
+      valueSetter.call(windowSelect, '__proto__');
+      windowSelect.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+      await flushMicrotasks();
+    });
+
+    // 4. Submitting NFD Vietnamese question composes to NFC and omits window (remained 'all').
+    await act(async () => {
+      submitForm(form);
+      await flushMicrotasks();
+    });
+    expect(rpcState.askCalls).toHaveLength(1);
+    expect(rpcState.askCalls[0]?.question).toBe(nfdQuestion.normalize('NFC'));
+    expect(rpcState.askCalls[0]).not.toHaveProperty('window');
+
+    // 5. AI-off mode also rejects invisible-only input without triggering plain transcript search.
+    rpcState.askStatus = { enabled: false, reason: 'off', estimate: null };
+    rpcState.scopedClient.setQueryData(['meetings', 'ask', 'status', {}], rpcState.askStatus);
+    rpcState.searchHandler = async () => ({ hits: [sampleHit()], hasMore: false, capped: false });
+    await render(<MeetingAsk slug="org-a" />);
+    expect(container.querySelector('[data-testid="meeting-ask-blocked"]')).not.toBeNull();
+    await act(async () => {
+      typeTextarea(container.querySelector('[data-testid="meeting-ask-input"]'), '\u200B\u200C\u200D\uFEFF');
+    });
+    await act(async () => {
+      submitForm(container.querySelector('form'));
+      await flushMicrotasks();
+    });
+    expect(rpcState.searchCalls).toHaveLength(0);
+
+    // 6. AskResult deduplicates repeated citation indices, drops out-of-bounds indices, and suppresses non-finite dropped counts.
+    const dupAnswer: AskAnswer = {
+      state: 'answered',
+      errorCode: null,
+      sentences: [
+        {
+          text: 'Chốt giá Q4.',
+          sources: [0, 0, 1, 0, -1, 99, 1.5, Number.NaN] as unknown as number[],
+        },
+      ],
+      sources: [
+        sampleHit({ meetingId: MEETING_A, segmentId: SEG_A, meetingTitle: 'Cuộc họp A' }),
+        sampleHit({ meetingId: MEETING_B, segmentId: SEG_B, meetingTitle: 'Cuộc họp B' }),
+      ],
+      hits: [],
+      dropped: Number.POSITIVE_INFINITY,
+    };
+    await render(<AskResult slug="org-a" answer={dupAnswer} typed="" question="Chốt giá?" />);
+    const chips = container.querySelectorAll('[data-testid="meeting-ask-chip"]');
+    expect(chips).toHaveLength(2);
+    expect(chips[0]?.textContent).toContain('Cuộc họp A');
+    expect(chips[1]?.textContent).toContain('Cuộc họp B');
+    expect(container.textContent).not.toContain('Infinity');
+    expect(container.textContent).not.toContain('Left out');
+
+    // Fractional positive dropped count renders floored integer.
+    await render(<AskResult slug="org-a" answer={{ ...dupAnswer, dropped: 2.9 }} typed="" question="Chốt giá?" />);
+    expect(container.textContent).toContain(en.meetings.ask.dropped.replace('{count}', '2'));
+    expect(container.textContent).not.toContain('2.9');
   });
 });

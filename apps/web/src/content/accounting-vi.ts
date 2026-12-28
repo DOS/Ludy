@@ -143,7 +143,7 @@ export const accountingVi = {
       },
       {
         q: 'Duyệt bút toán có cần xác thực bảo mật không?',
-        a: 'Có. Thao tác duyệt ghi sổ và khóa kỳ hỗ trợ xác thực hai lớp (2FA) để đảm bảo chỉ người có thẩm quyền mới chốt sổ được.',
+        a: 'Có. Xác thực hai lớp (2FA) bảo vệ thao tác duyệt ghi sổ và mở khóa kỳ kế toán đã khóa. Riêng thao tác khóa kỳ do chủ sở hữu hoặc quản trị viên thực hiện, không yêu cầu nhập lại mã 2FA và được lưu trong nhật ký kiểm toán.',
       },
     ],
   },

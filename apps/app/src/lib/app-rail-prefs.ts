@@ -5,7 +5,15 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { APP_ORDER, type AppId } from './apps.ts';
 
 export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
+export const APP_RAIL_WIDTH_STORAGE_KEY = 'ludy-app-rail-width';
 export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
+export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
+
+export const APP_RAIL_COMPACT_WIDTH = 76;
+export const APP_RAIL_SNAP_THRESHOLD = 116;
+export const APP_RAIL_EXPANDED_MIN_WIDTH = 168;
+export const APP_RAIL_EXPANDED_DEFAULT_WIDTH = 200;
+export const APP_RAIL_EXPANDED_MAX_WIDTH = 224;
 
 export type AppRailOrderStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
   Partial<Pick<Storage, 'key'>> & {
@@ -115,6 +123,115 @@ function subscribeAppRailCollapsed(listener: () => void): () => void {
 export function useAppRailCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
   const collapsed = useSyncExternalStore(subscribeAppRailCollapsed, readAppRailCollapsed, () => true);
   return [collapsed, setAppRailCollapsed] as const;
+}
+
+const widthListeners = new Set<() => void>();
+let memoryWidth = APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+let widthStorageWriteFailed = false;
+let stopWidthStorageListener: (() => void) | null = null;
+
+export function clampAppRailExpandedWidth(width: number): number {
+  if (!Number.isFinite(width)) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  return Math.max(APP_RAIL_EXPANDED_MIN_WIDTH, Math.min(APP_RAIL_EXPANDED_MAX_WIDTH, Math.round(width)));
+}
+
+export function resolveAppRailDragSnap(pointerWidth: number): { collapsed: boolean; width: number } {
+  if (!Number.isFinite(pointerWidth) || pointerWidth < APP_RAIL_SNAP_THRESHOLD) {
+    return { collapsed: true, width: APP_RAIL_COMPACT_WIDTH };
+  }
+  return { collapsed: false, width: clampAppRailExpandedWidth(pointerWidth) };
+}
+
+function parseStoredWidth(value: string | null): number {
+  if (value === null) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  return clampAppRailExpandedWidth(parsed);
+}
+
+export function readAppRailWidth(): number {
+  if (widthStorageWriteFailed) return memoryWidth;
+  const store = localStorageOrNull();
+  if (!store) return memoryWidth;
+  try {
+    return parseStoredWidth(store.getItem(APP_RAIL_WIDTH_STORAGE_KEY));
+  } catch {
+    return memoryWidth;
+  }
+}
+
+function notifyWidth(): void {
+  for (const listener of widthListeners) listener();
+}
+
+export function setAppRailWidth(next: number | ((prev: number) => number)): void {
+  const current = readAppRailWidth();
+  const resolved = clampAppRailExpandedWidth(typeof next === 'function' ? next(current) : next);
+  memoryWidth = resolved;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.setItem(APP_RAIL_WIDTH_STORAGE_KEY, String(resolved));
+      widthStorageWriteFailed = false;
+    } catch {
+      widthStorageWriteFailed = true;
+    }
+  }
+  notifyWidth();
+}
+
+export function resetAppRailWidth(): void {
+  const prev = memoryWidth;
+  memoryWidth = APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  widthStorageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(APP_RAIL_WIDTH_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== APP_RAIL_EXPANDED_DEFAULT_WIDTH) notifyWidth();
+}
+
+function attachWidthStorageSync(): void {
+  if (stopWidthStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  memoryWidth = readAppRailWidth();
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== APP_RAIL_WIDTH_STORAGE_KEY && event.key !== null) return;
+    if (event.storageArea && event.storageArea !== localStorageOrNull()) return;
+    widthStorageWriteFailed = false;
+    const prev = memoryWidth;
+    const next = event.key === APP_RAIL_WIDTH_STORAGE_KEY ? parseStoredWidth(event.newValue) : readAppRailWidth();
+    if (next !== prev) {
+      memoryWidth = next;
+      notifyWidth();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  stopWidthStorageListener = () => {
+    window.removeEventListener('storage', onStorage);
+    stopWidthStorageListener = null;
+  };
+}
+
+function subscribeAppRailWidth(listener: () => void): () => void {
+  widthListeners.add(listener);
+  attachWidthStorageSync();
+  return () => {
+    widthListeners.delete(listener);
+    if (widthListeners.size === 0) stopWidthStorageListener?.();
+  };
+}
+
+export function useAppRailWidth(): readonly [number, (next: number | ((prev: number) => number)) => void] {
+  const width = useSyncExternalStore(
+    subscribeAppRailWidth,
+    readAppRailWidth,
+    () => APP_RAIL_EXPANDED_DEFAULT_WIDTH,
+  );
+  return [width, setAppRailWidth] as const;
 }
 
 const memoryOrderByKey = new Map<string, readonly AppId[]>();
@@ -340,9 +457,12 @@ export function resetAppRailOrder(
 ): void {
   const useBrowserStore = storage === undefined;
   const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
-  const key = appRailOrderStorageKey(orgKey);
 
-  if (key) {
+  // Fail closed when callers explicitly pass null or a blank orgKey (e.g. unverified tenancy):
+  // only an omitted (undefined) orgKey clears all orgs during logout/user-switch cleanup.
+  if (orgKey !== undefined) {
+    const key = appRailOrderStorageKey(orgKey);
+    if (!key) return;
     if (useBrowserStore) {
       memoryOrderByKey.delete(key);
       orderWriteFailedKeys.delete(key);
@@ -445,6 +565,7 @@ export interface UseAppRailOrderResult<T extends { id: AppId }> {
 export function useAppRailOrder<T extends { id: AppId }>(
   orgKey: string | null | undefined,
   apps: readonly T[],
+  allApps?: readonly { id: AppId }[],
 ): UseAppRailOrderResult<T> {
   const subscribe = useCallback(
     (listener: () => void) => subscribeAppRailOrder(orgKey, listener),
@@ -458,22 +579,29 @@ export function useAppRailOrder<T extends { id: AppId }>(
   const savedOrder = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APP_ORDER);
   const orderedApps = useMemo(() => applyAppRailOrder(apps, savedOrder), [apps, savedOrder]);
   const defaultIds = useMemo(() => apps.map((app) => app.id), [apps]);
+  const allDefaultIds = useMemo(() => (allApps ?? apps).map((app) => app.id), [allApps, apps]);
   const orderedIds = useMemo(() => orderedApps.map((app) => app.id), [orderedApps]);
   const hasCustomOrder = useMemo(() => !isSameAppIdList(orderedIds, defaultIds), [orderedIds, defaultIds]);
 
   const commitIds = useCallback(
     (nextIds: AppId[]): AppId[] => {
+      if (!appRailOrderStorageKey(orgKey)) return orderedIds;
       if (isSameAppIdList(nextIds, orderedIds)) return orderedIds;
-      const mergedIds = mergeVisibleAppRailOrder(savedOrder, nextIds);
+      // Seed from full default app order on first reorder so unpinned apps keep their relative slot.
+      const baseOrder: readonly AppId[] =
+        savedOrder.length > 0
+          ? [...savedOrder, ...allDefaultIds.filter((id) => !savedOrder.includes(id))]
+          : allDefaultIds;
+      const mergedIds = mergeVisibleAppRailOrder(baseOrder, nextIds);
       const hasHiddenSaved = mergedIds.length > nextIds.length;
-      if (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds)) {
+      if (isSameAppIdList(mergedIds, allDefaultIds) || (!hasHiddenSaved && isSameAppIdList(nextIds, defaultIds))) {
         resetAppRailOrder(orgKey);
         return nextIds;
       }
       setAppRailOrder(orgKey, mergedIds);
       return nextIds;
     },
-    [defaultIds, orderedIds, orgKey, savedOrder],
+    [allDefaultIds, defaultIds, orderedIds, orgKey, savedOrder],
   );
 
   const reorder = useCallback(
@@ -488,8 +616,240 @@ export function useAppRailOrder<T extends { id: AppId }>(
   );
 
   const reset = useCallback(() => {
+    if (!appRailOrderStorageKey(orgKey)) return;
     resetAppRailOrder(orgKey);
   }, [orgKey]);
 
   return { orderedApps, hasCustomOrder, reorder, move, reset };
+}
+
+const memoryHiddenByKey = new Map<string, readonly AppId[]>();
+const hiddenWriteFailedKeys = new Set<string>();
+const hiddenSnapshotCache = new Map<string, { raw: string; ids: readonly AppId[] }>();
+const hiddenListenersByKey = new Map<string, Set<() => void>>();
+let stopHiddenStorageListener: (() => void) | null = null;
+
+export function appRailHiddenStorageKey(orgKey: string | null | undefined): string | null {
+  const trimmed = typeof orgKey === 'string' ? orgKey.trim() : '';
+  if (!trimmed) return null;
+  return `${APP_RAIL_HIDDEN_STORAGE_PREFIX}${encodeURIComponent(trimmed)}`;
+}
+
+function notifyHiddenKeyListeners(key: string): void {
+  const set = hiddenListenersByKey.get(key);
+  if (!set) return;
+  for (const listener of set) listener();
+}
+
+function notifyAllHiddenListeners(): void {
+  for (const set of hiddenListenersByKey.values()) {
+    for (const listener of set) listener();
+  }
+}
+
+export function readAppRailHidden(orgKey: string | null | undefined): readonly AppId[] {
+  const key = appRailHiddenStorageKey(orgKey);
+  if (!key) return EMPTY_APP_ORDER;
+  if (hiddenWriteFailedKeys.has(key)) return memoryHiddenByKey.get(key) ?? EMPTY_APP_ORDER;
+  const store = localStorageOrNull();
+  if (!store) return memoryHiddenByKey.get(key) ?? EMPTY_APP_ORDER;
+  try {
+    const raw = store.getItem(key);
+    if (raw === null) return EMPTY_APP_ORDER;
+    const cached = hiddenSnapshotCache.get(key);
+    if (cached && cached.raw === raw) return cached.ids;
+    const ids = parseStoredOrder(raw);
+    hiddenSnapshotCache.set(key, { raw, ids });
+    return ids;
+  } catch {
+    return memoryHiddenByKey.get(key) ?? EMPTY_APP_ORDER;
+  }
+}
+
+export function setAppRailHidden(
+  orgKey: string | null | undefined,
+  ids: readonly AppId[],
+): readonly AppId[] {
+  const key = appRailHiddenStorageKey(orgKey);
+  if (!key) return EMPTY_APP_ORDER;
+  const normalized = normalizeAppOrder(ids);
+  memoryHiddenByKey.set(key, normalized);
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      if (normalized.length === 0) {
+        store.removeItem(key);
+        hiddenSnapshotCache.delete(key);
+      } else {
+        const serialized = JSON.stringify(normalized);
+        store.setItem(key, serialized);
+        hiddenSnapshotCache.set(key, { raw: serialized, ids: normalized });
+      }
+      hiddenWriteFailedKeys.delete(key);
+    } catch {
+      hiddenWriteFailedKeys.add(key);
+    }
+  }
+  notifyHiddenKeyListeners(key);
+  return normalized;
+}
+
+export function toggleAppRailHidden(
+  orgKey: string | null | undefined,
+  appId: AppId,
+): readonly AppId[] {
+  const key = appRailHiddenStorageKey(orgKey);
+  if (!key || !isKnownAppId(appId)) return readAppRailHidden(orgKey);
+  const current = readAppRailHidden(orgKey);
+  const next = current.includes(appId)
+    ? current.filter((id) => id !== appId)
+    : [...current, appId];
+  return setAppRailHidden(orgKey, next);
+}
+
+/**
+ * Resets personal unpinned AppRail apps for one organization when `orgKey` is passed,
+ * or clears all persisted hidden-app preferences across every organization when omitted
+ * (used during logout and user-switch cache cleanup).
+ */
+export function resetAppRailHidden(
+  orgKey?: string | null,
+  storage?: AppRailOrderStorageLike | null,
+): void {
+  const useBrowserStore = storage === undefined;
+  const store: AppRailOrderStorageLike | null = useBrowserStore ? localStorageOrNull() : storage;
+
+  // Fail closed when callers explicitly pass null or a blank orgKey (e.g. unverified tenancy):
+  // only an omitted (undefined) orgKey clears all orgs during logout/user-switch cleanup.
+  if (orgKey !== undefined) {
+    const key = appRailHiddenStorageKey(orgKey);
+    if (!key) return;
+    if (useBrowserStore) {
+      memoryHiddenByKey.delete(key);
+      hiddenWriteFailedKeys.delete(key);
+      hiddenSnapshotCache.delete(key);
+    }
+    if (store) {
+      try {
+        store.removeItem(key);
+      } catch {
+        // Ignore blocked storage during reset or logout cleanup.
+      }
+    }
+    if (useBrowserStore) notifyHiddenKeyListeners(key);
+    return;
+  }
+
+  const keysToRemove = new Set<string>(useBrowserStore ? memoryHiddenByKey.keys() : []);
+  if (store && typeof store.length === 'number' && typeof store.key === 'function') {
+    try {
+      for (let i = 0; i < store.length; i += 1) {
+        const candidate = store.key(i);
+        if (typeof candidate === 'string' && candidate.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) {
+          keysToRemove.add(candidate);
+        }
+      }
+    } catch {
+      // Ignore storage enumeration failures.
+    }
+  }
+  if (useBrowserStore) {
+    memoryHiddenByKey.clear();
+    hiddenWriteFailedKeys.clear();
+    hiddenSnapshotCache.clear();
+  }
+  if (store) {
+    for (const candidate of keysToRemove) {
+      try {
+        store.removeItem(candidate);
+      } catch {
+        // Ignore individual removal errors during cleanup.
+      }
+    }
+  }
+  if (useBrowserStore) notifyAllHiddenListeners();
+}
+
+function attachHiddenStorageSync(): void {
+  if (stopHiddenStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  const onStorage = (event: StorageEvent) => {
+    if (event.storageArea && event.storageArea !== localStorageOrNull()) return;
+    if (event.key === null) {
+      memoryHiddenByKey.clear();
+      hiddenWriteFailedKeys.clear();
+      hiddenSnapshotCache.clear();
+      notifyAllHiddenListeners();
+      return;
+    }
+    if (!event.key.startsWith(APP_RAIL_HIDDEN_STORAGE_PREFIX)) return;
+    hiddenWriteFailedKeys.delete(event.key);
+    memoryHiddenByKey.delete(event.key);
+    hiddenSnapshotCache.delete(event.key);
+    notifyHiddenKeyListeners(event.key);
+  };
+  window.addEventListener('storage', onStorage);
+  stopHiddenStorageListener = () => {
+    window.removeEventListener('storage', onStorage);
+    stopHiddenStorageListener = null;
+  };
+}
+
+export function subscribeAppRailHidden(
+  orgKey: string | null | undefined,
+  listener: () => void,
+): () => void {
+  const key = appRailHiddenStorageKey(orgKey);
+  if (!key) return () => {};
+  let set = hiddenListenersByKey.get(key);
+  if (!set) {
+    set = new Set();
+    hiddenListenersByKey.set(key, set);
+  }
+  set.add(listener);
+  attachHiddenStorageSync();
+  return () => {
+    const currentSet = hiddenListenersByKey.get(key);
+    currentSet?.delete(listener);
+    if (currentSet && currentSet.size === 0) hiddenListenersByKey.delete(key);
+    if (hiddenListenersByKey.size === 0) stopHiddenStorageListener?.();
+  };
+}
+
+export interface UseAppRailHiddenResult {
+  hiddenIds: readonly AppId[];
+  hiddenSet: ReadonlySet<AppId>;
+  hasHiddenApps: boolean;
+  toggle: (appId: AppId) => readonly AppId[];
+  setHidden: (ids: readonly AppId[]) => readonly AppId[];
+  reset: () => void;
+}
+
+export function useAppRailHidden(orgKey: string | null | undefined): UseAppRailHiddenResult {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeAppRailHidden(orgKey, listener),
+    [orgKey],
+  );
+  const getSnapshot = useCallback(() => {
+    if (typeof window === 'undefined') return EMPTY_APP_ORDER;
+    return readAppRailHidden(orgKey);
+  }, [orgKey]);
+
+  const hiddenIds = useSyncExternalStore(subscribe, getSnapshot, () => EMPTY_APP_ORDER);
+  const hiddenSet = useMemo(() => new Set<AppId>(hiddenIds), [hiddenIds]);
+  const hasHiddenApps = hiddenIds.length > 0;
+
+  const toggle = useCallback(
+    (appId: AppId): readonly AppId[] => toggleAppRailHidden(orgKey, appId),
+    [orgKey],
+  );
+  const setHidden = useCallback(
+    (ids: readonly AppId[]): readonly AppId[] => setAppRailHidden(orgKey, ids),
+    [orgKey],
+  );
+  const reset = useCallback(() => {
+    if (!appRailHiddenStorageKey(orgKey)) return;
+    resetAppRailHidden(orgKey);
+  }, [orgKey]);
+
+  return { hiddenIds, hiddenSet, hasHiddenApps, toggle, setHidden, reset };
 }

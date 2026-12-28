@@ -19,6 +19,7 @@ import { SearchResults } from './meeting-search.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc } from '../lib/api.ts';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
+import { isImeComposing } from '../lib/ime.ts';
 import {
   ASK_BUDGET_LOW_PERCENT,
   ASK_CLOCK_MAX_SECONDS,
@@ -38,6 +39,34 @@ const READ_ONCE = { staleTime: 60_000, refetchOnWindowFocus: false } as const;
 const KNOWN_FAILURES = ['AI_BUDGET_EXHAUSTED', 'AI_STOPPED', 'ASK_TIMEOUT', 'ASK_FAILED', 'ASK_UNPARSABLE', 'ASK_TOO_LONG', 'ASK_NOTHING', 'ASK_BUSY'] as const;
 const AI_STATUS_ERROR_CODES = new Set(['AI_BUDGET_EXHAUSTED', 'AI_STOPPED']);
 const ASK_STARTERS = getAskStarters('all');
+// Control and format characters (zero-width, bidi, BOM) and lone surrogates; tab, line feed and carriage return stay (#10820).
+// ZWJ is a format character too, so an emoji sequence splits into its parts; harmless for a question.
+const INVISIBLE_CHARS = /(?![\t\n\r])[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+/** Strips invisible control/format/bidi chars and lone surrogates, composes Vietnamese NFD to NFC, and trims whitespace (#10820). */
+export function cleanAskQuestion(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(INVISIBLE_CHARS, '').normalize('NFC').trim();
+}
+
+/** Returns distinct valid integer citation indices inside `count` sources so duplicate or out-of-bounds indices never render chips (#10820). */
+export function citedPlaces(places: readonly unknown[] | null | undefined, count: number): number[] {
+  if (!Array.isArray(places) || !Number.isInteger(count) || count <= 0) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const place of places) {
+    if (typeof place !== 'number' || !Number.isInteger(place) || place < 0 || place >= count || seen.has(place)) continue;
+    seen.add(place);
+    out.push(place);
+  }
+  return out;
+}
+
+/** Returns a finite non-negative integer count of dropped sentences, or 0 for malformed/non-finite telemetry (#10820). */
+export function safeDroppedCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return 0;
+  return Math.floor(value);
+}
 
 type AskMutationVars = {
   question: string;
@@ -244,6 +273,7 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
   if (answer.state === 'answered') {
     const sources = Array.isArray(answer.sources) ? answer.sources : [];
     const sentences = Array.isArray(answer.sentences) ? answer.sentences : [];
+    const dropped = safeDroppedCount(answer.dropped);
     return (
       <div className="space-y-3 rounded-lg border border-border bg-card p-3" data-testid="meeting-ask-answer">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -275,17 +305,16 @@ export function AskResult({ slug, answer, typed, question }: { slug: string; ans
               <li key={index} className="space-y-1" data-testid="meeting-ask-sentence">
                 <p className="whitespace-pre-wrap text-sm">{sentence.text}</p>
                 <div className="flex flex-wrap gap-1">
-                  {(Array.isArray(sentence.sources) ? sentence.sources : []).map((place, sourceIndex) => {
-                    if (!Number.isInteger(place) || place < 0 || place >= sources.length) return null;
+                  {citedPlaces(sentence.sources, sources.length).map((place) => {
                     const source = sources[place];
-                    return source ? <Chip key={`${index}-${place}-${sourceIndex}`} slug={slug} source={source} /> : null;
+                    return source ? <Chip key={`${index}-${place}`} slug={slug} source={source} /> : null;
                   })}
                 </div>
               </li>
             );
           })}
         </ol>
-        {answer.dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(answer.dropped) })}</p>}
+        {dropped > 0 && <p className="text-xs text-muted-foreground">{t('dropped', { count: String(dropped) })}</p>}
         <p className="text-xs text-muted-foreground">{t('private')}</p>
       </div>
     );
@@ -449,7 +478,7 @@ export function MeetingAsk({ slug }: { slug: string }) {
 
   const runQuestion = (rawQuestion: string) => {
     if (!status.data || inFlightRef.current || isPendingReq) return;
-    const question = rawQuestion.trim();
+    const question = cleanAskQuestion(rawQuestion);
     if (question.length < ASK_QUESTION_MIN) {
       setTooShort(true);
       return;
@@ -533,6 +562,8 @@ export function MeetingAsk({ slug }: { slug: string }) {
     text.length > 0 || asked !== null || plain !== null || tooShort || visibleAnswer !== null || visibleError !== null || isPendingReq;
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // A Vietnamese (Telex/VNI) or CJK composition owns Enter and Escape until it ends (#10820).
+    if (isImeComposing(e)) return;
     if (recipes.handleTextareaKeyDown(e)) return;
     if (shouldSubmitAskShortcut(e)) {
       e.preventDefault();

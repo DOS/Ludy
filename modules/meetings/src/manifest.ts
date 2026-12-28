@@ -106,6 +106,10 @@ export const meetingsManifest = defineModule({
           'minutes_template_hash',
           // True while the draft is a platform's transcript that was cut (#3922): a flag, never text.
           'platform_transcript_cut',
+          // Meetings Hub operational provider metadata and AI Minutes auto-attach flag (#13369): non-PII codes, opaque id and boolean only.
+          'meeting_provider',
+          'external_meeting_id',
+          'auto_attach_minutes',
           'created_at',
           'updated_at',
         ],

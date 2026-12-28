@@ -757,4 +757,238 @@ suite('recurring fixed-expense templates & draft generator (Wave 65b)', () => {
     const updatedUtilities = listedAfterDraft.varianceSummary?.items.find((i) => i.templateId === tUtilities.id);
     expect(updatedUtilities?.generationStatus).toBe('pending_approval');
   });
+
+  it('stores costObject on templates, propagates it into voucher proposals and posted ledger lines, and keeps untagged templates unchanged (Wave 30-1, #13356)', async () => {
+    const o = await makeOrg();
+    const otherOrg = await makeOrg();
+    const tagged = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: o.entity,
+        label: 'Cloud hosting for Alpha',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 12,
+        costObject: { kind: 'project', code: '  prj-alpha ' },
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const untagged = await rt.execute<FinanceRecurringExpenseTemplateSaved>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: o.entity,
+        label: 'General office water',
+        category: 'utilities',
+        voucherType: 'cash_payment',
+        amount: '300000',
+        expenseAccount: '6422',
+        cashAccount: '1111',
+        dayOfMonth: 15,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Audit records structural cost_object_kind/code without leaking PII label.
+    const auditRows = await admin((c) =>
+      c.query<{ detail: Record<string, unknown> }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+          WHERE org_id = $1 AND command = 'finance.recurring_expense_template.set'
+            AND detail->>'template_id' = $2`,
+        [o.orgId, tagged.id],
+      ),
+    );
+    expect(auditRows.rows[0]?.detail).toMatchObject({
+      cost_object_kind: 'project',
+      cost_object_code: 'PRJ-ALPHA',
+    });
+    expect(JSON.stringify(auditRows.rows[0]?.detail ?? {})).not.toContain('Alpha');
+
+    // List returns normalized uppercase costObject on tagged template and omits it on untagged template.
+    const listed = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-11', legalEntityId: o.entity },
+      { actor: asUser(o.viewer), orgId: o.orgId },
+    );
+    const taggedView = listed.templates.find((t) => t.id === tagged.id);
+    const untaggedView = listed.templates.find((t) => t.id === untagged.id);
+    expect(taggedView?.costObject).toEqual({ kind: 'project', code: 'PRJ-ALPHA' });
+    expect(untaggedView && 'costObject' in untaggedView).toBe(false);
+
+    // Cross-tenant and cross-entity isolation.
+    const secondEntityList = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-11', legalEntityId: o.secondEntity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(secondEntityList.templates).toHaveLength(0);
+    await expect(
+      rt.execute(
+        'finance.recurring_expense_template.set',
+        {
+          id: tagged.id,
+          label: 'Tamper',
+          category: 'saas_software',
+          voucherType: 'bank_debit',
+          amount: '100',
+          expenseAccount: '6422',
+          cashAccount: '1121',
+          dayOfMonth: 12,
+        },
+        { actor: asUser(otherOrg.owner), orgId: otherOrg.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+
+    // Updating without costObject preserves the existing tag.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: tagged.id,
+        legalEntityId: o.entity,
+        label: 'Cloud hosting for Alpha v2',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 12,
+      },
+      { actor: asUser(o.adminUser), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterPreserve = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-11', legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(afterPreserve.templates.find((t) => t.id === tagged.id)?.costObject).toEqual({
+      kind: 'project',
+      code: 'PRJ-ALPHA',
+    });
+
+    // Generate drafts propagates exact costObject to tagged voucher proposal and leaves untagged proposal clean.
+    const generated = await rt.execute<FinanceRecurringExpenseGenerateDraftsResult>(
+      'finance.recurring_expense.generate_drafts',
+      { month: '2026-11', legalEntityId: o.entity },
+      { actor: asUser(o.member), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(generated.created).toHaveLength(2);
+    expect(generated.failed).toHaveLength(0);
+
+    const taggedProposalId = generated.created.find((c) => c.templateId === tagged.id)!.proposalId;
+    const untaggedProposalId = generated.created.find((c) => c.templateId === untagged.id)!.proposalId;
+    const proposals = await admin((c) =>
+      c.query<{ id: string; payload: { costObject?: unknown; lines: Array<{ costObject?: unknown }> } }>(
+        `SELECT id, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [o.orgId, [taggedProposalId, untaggedProposalId]],
+      ),
+    );
+    const taggedPayload = proposals.rows.find((p) => p.id === taggedProposalId)!.payload;
+    const untaggedPayload = proposals.rows.find((p) => p.id === untaggedProposalId)!.payload;
+    expect(taggedPayload.costObject).toEqual({ kind: 'project', code: 'PRJ-ALPHA' });
+    expect(taggedPayload.lines[0]?.costObject).toEqual({ kind: 'project', code: 'PRJ-ALPHA' });
+    expect('costObject' in untaggedPayload).toBe(false);
+    expect('costObject' in (untaggedPayload.lines[0] ?? {})).toBe(false);
+
+    // Approving the tagged proposal persists cost_object_kind/code onto cash_voucher and journal_line.
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: taggedProposalId, revision: 1 },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const posted = await admin(async (c) => {
+      const cv = await c.query<{ id: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+        `SELECT id, cost_object_kind, cost_object_code FROM ludy_finance.cash_voucher WHERE org_id = $1 AND proposal_id = $2`,
+        [o.orgId, taggedProposalId],
+      );
+      const jl = await c.query<{ account_code: string; cost_object_kind: string | null; cost_object_code: string | null }>(
+        `SELECT jl.account_code, jl.cost_object_kind, jl.cost_object_code
+           FROM ludy_finance.journal_line jl
+           JOIN ludy_finance.journal_entry je ON je.org_id = jl.org_id AND je.id = jl.entry_id
+          WHERE je.org_id = $1 AND je.source_type = 'finance.cash_voucher' AND je.source_id = $2
+          ORDER BY jl.line_no`,
+        [o.orgId, cv.rows[0]!.id],
+      );
+      return { cv: cv.rows[0], jl: jl.rows };
+    });
+    expect(posted.cv).toMatchObject({ cost_object_kind: 'project', cost_object_code: 'PRJ-ALPHA' });
+    // buildVoucherJournalEntries tags the expense line (6422) and leaves the cash/bank line (1121) untagged.
+    expect(posted.jl).toHaveLength(2);
+    expect(posted.jl.find((l) => l.account_code === '6422')).toMatchObject({
+      cost_object_kind: 'project',
+      cost_object_code: 'PRJ-ALPHA',
+    });
+    expect(posted.jl.find((l) => l.account_code === '1121')).toMatchObject({
+      cost_object_kind: null,
+      cost_object_code: null,
+    });
+
+    // Explicit null clears costObject on update.
+    await rt.execute(
+      'finance.recurring_expense_template.set',
+      {
+        id: tagged.id,
+        legalEntityId: o.entity,
+        label: 'Cloud hosting general',
+        category: 'saas_software',
+        voucherType: 'bank_debit',
+        amount: '4500000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 12,
+        costObject: null,
+      },
+      { actor: asUser(o.owner), orgId: o.orgId, idempotencyKey: randomUUID() },
+    );
+    const afterClear = await rt.query<FinanceRecurringExpenseTemplatesList>(
+      'finance.recurring_expense_templates.list',
+      { month: '2026-11', legalEntityId: o.entity },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    const clearedView = afterClear.templates.find((t) => t.id === tagged.id);
+    expect(clearedView && 'costObject' in clearedView).toBe(false);
+
+    // DB CHECK constraints enforce pairing, valid kind, normalized uppercase code, and reject reserved sentinels.
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.recurring_expense_template
+             (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, cost_object_kind, cost_object_code)
+           VALUES ($1, $2, 'Bad kind', 'rent', 'bank_debit', 1000, '6422', '1121', 1, 'region', 'NORTH')`,
+          [o.orgId, o.entity],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.recurring_expense_template
+             (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, cost_object_kind, cost_object_code)
+           VALUES ($1, $2, 'Unpaired', 'rent', 'bank_debit', 1000, '6422', '1121', 1, 'project', NULL)`,
+          [o.orgId, o.entity],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.recurring_expense_template
+             (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, cost_object_kind, cost_object_code)
+           VALUES ($1, $2, 'Lowercase', 'rent', 'bank_debit', 1000, '6422', '1121', 1, 'project', 'prj-1')`,
+          [o.orgId, o.entity],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_finance.recurring_expense_template
+             (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, cost_object_kind, cost_object_code)
+           VALUES ($1, $2, 'Reserved', 'rent', 'bank_debit', 1000, '6422', '1121', 1, 'project', 'UNASSIGNED')`,
+          [o.orgId, o.entity],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+  });
 });

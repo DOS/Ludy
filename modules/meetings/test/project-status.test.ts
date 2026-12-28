@@ -27,6 +27,7 @@ import {
   PROJECT_STATUS_FACTS_PER_MEETING_MAX,
   PROJECT_STATUS_FACT_CHARS_MAX,
   PROJECT_STATUS_OPEN_PER_MEETING_MAX,
+  projectStatusLines,
 } from '@ludy/kernel-contract';
 import { DomainError, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
@@ -599,10 +600,22 @@ describe('meetings project-status hardening (#10513)', () => {
       openCut: false,
     });
     expect(builtSqlTruncated.cut).toBe(true);
-    expect(builtSqlTruncated.meeting!.facts).toHaveLength(9);
-    expect(builtSqlTruncated.meeting!.facts[8]!.text).toBe('Việc hợp lệ 9 xong');
+    expect(builtSqlTruncated.meeting!.cut).toBe(true);
+    expect(builtSqlTruncated.meeting!.facts).toHaveLength(11);
+    const sqlLines = projectStatusLines({
+      projectId: PROJECT_ID,
+      meetings: [builtSqlTruncated.meeting!],
+      cut: true,
+      empty: false,
+    }).map((line) => line.text);
+    // factsHeldBack drops 'Liên hệ lan@' and its neighbour 'Gọi 0901' (leaving 9), then leaveOutCutEdge drops the last 2 (leaving 7).
+    expect(sqlLines).toHaveLength(7);
+    expect(sqlLines[6]).toBe('Việc hợp lệ 7 xong');
+    expect(sqlLines.join('|')).not.toContain('lan@');
+    expect(sqlLines.join('|')).not.toContain('0901');
 
-    // In-memory truncation: exactly 12 decisions (last ending in digit) + 1 summary sentence must pop the 12th decision and set cut = true.
+    // In-memory truncation: 12 decisions (last ending in digit) + 1 summary sentence marks meeting.cut = true
+    // so post-guard leaveOutCutEdge drops the cut edge and leaves none of 'Đầu số 090' in projectStatusLines (#9150).
     const builtMemTruncated = buildProjectStatusMeeting({
       meetingId: MEETING_B,
       title: 'Họp tràn bộ nhớ',
@@ -623,8 +636,17 @@ describe('meetings project-status hardening (#10513)', () => {
       openCut: false,
     });
     expect(builtMemTruncated.cut).toBe(true);
-    expect(builtMemTruncated.meeting!.facts).toHaveLength(11);
-    expect(builtMemTruncated.meeting!.facts[10]!.text).toBe('Quyết định ổn định 11 rồi');
+    expect(builtMemTruncated.meeting!.cut).toBe(true);
+    expect(builtMemTruncated.meeting!.facts).toHaveLength(12);
+    const memLines = projectStatusLines({
+      projectId: PROJECT_ID,
+      meetings: [builtMemTruncated.meeting!],
+      cut: true,
+      empty: false,
+    }).map((line) => line.text);
+    expect(memLines).toHaveLength(10);
+    expect(memLines[9]).toBe('Quyết định ổn định 10 rồi');
+    expect(memLines.join('|')).not.toContain('090');
   });
 
   it('projectStatusStart acquires lowercase per-(org, user) pg_advisory_xact_lock, rejects live runs with VY_RUN_BUSY (409), and preserves error codes', async () => {

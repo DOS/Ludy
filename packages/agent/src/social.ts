@@ -26,6 +26,16 @@ import {
   type CampaignQrCopyAiDraftInput,
 } from './social-campaign-qr-copy.ts';
 import {
+  draftAdsAutopilotCampaignWithUy,
+  type AdsAutopilotDraftAgentInput,
+  type AdsAutopilotDraftCheckResult,
+} from './ads-campaign-draft.ts';
+import {
+  analyzeAdsOptimizationWithUy,
+  type AdsOptimizationAgentInput,
+  type AdsOptimizationCheckResult,
+} from './ads-optimization.ts';
+import {
   analyzeAdsConversionHealthWithUy,
   type AdsConversionHealthAdvisorInput,
   type AdsConversionHealthCheckResult,
@@ -644,6 +654,24 @@ export class SocialWriter {
       { config: this.aiConfig, ...(onUsage ? { sink: onUsage } : {}) },
       input,
     );
+  }
+
+  // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine,
+  // metered under ads.autopilot_draft, ADR-0018 fenced, strictly verified, zero DB writes.
+  draftAdsAutopilotCampaign(
+    input: AdsAutopilotDraftAgentInput,
+    onUsage?: AiUsageSink,
+  ): Promise<AdsAutopilotDraftCheckResult> {
+    return draftAdsAutopilotCampaignWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop & creative fatigue rationale
+  // enrichment, metered under ads.optimization_proposals, ADR-0018 fenced, strictly grounded, zero DB writes.
+  analyzeAdsOptimization(
+    input: AdsOptimizationAgentInput,
+    onUsage?: AiUsageSink,
+  ): Promise<AdsOptimizationCheckResult> {
+    return analyzeAdsOptimizationWithUy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1): strictly outside DB transactions, metered

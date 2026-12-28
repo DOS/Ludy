@@ -10,7 +10,7 @@ colors:
   # packages/ui/src/styles/globals.css: light on :root, dark on .dark. Used by apps/app and packages/ui.
   app:
     light:
-      background: "oklch(0.978 0.004 290)"
+      background: "oklch(1 0 0)"
       foreground: "oklch(0.141 0.004 285.8)"
       card: "oklch(1 0 0)"
       card-foreground: "oklch(0.141 0.004 285.8)"
@@ -44,11 +44,11 @@ colors:
       chart-3: "oklch(0.541 0.247 293)"
       chart-4: "oklch(0.491 0.241 292.6)"
       chart-5: "oklch(0.475 0.233 288.7)"
-      sidebar: "oklch(1 0 0)"
+      sidebar: "oklch(0.955 0.004 290)"
       sidebar-foreground: "oklch(0.141 0.004 285.8)"
       sidebar-primary: "oklch(0.49 0.22 290)"
       sidebar-primary-foreground: "oklch(1 0 0)"
-      sidebar-accent: "oklch(0.965 0.005 290)"
+      sidebar-accent: "oklch(0.915 0.006 290)"
       sidebar-accent-foreground: "oklch(0.141 0.004 285.8)"
       sidebar-border: "oklch(0.915 0.007 290)"
       sidebar-ring: "oklch(0.55 0.2 290)"
@@ -64,20 +64,20 @@ colors:
       label-purple: "oklch(0.5 0.18 300)"
       label-pink: "oklch(0.55 0.18 350)"
     dark:
-      background: "oklch(0.155 0.008 285)"
+      background: "oklch(0.175 0.009 285)"
       foreground: "oklch(1 0 0)"
-      card: "oklch(0.19 0.01 285)"
+      card: "oklch(0.205 0.01 285)"
       card-foreground: "oklch(1 0 0)"
-      popover: "oklch(0.228 0.013 285)"
+      popover: "oklch(0.235 0.012 285)"
       popover-foreground: "oklch(1 0 0)"
       primary: "oklch(0.75 0.13 293)"
       primary-foreground: "oklch(0.17 0.03 290)"
       secondary: "oklch(0.225 0.012 285)"
       secondary-foreground: "oklch(1 0 0)"
-      muted: "oklch(0.218 0.011 285)"
+      muted: "oklch(0.228 0.011 285)"
       muted-foreground: "oklch(0.75 0.012 285)"
       subtle-foreground: "oklch(0.66 0.012 285)"
-      accent: "oklch(0.252 0.015 285)"
+      accent: "oklch(0.26 0.014 285)"
       accent-foreground: "oklch(1 0 0)"
       destructive: "oklch(0.73 0.16 20)"
       success: "oklch(0.8 0.1 172)"
@@ -98,11 +98,11 @@ colors:
       chart-3: "oklch(0.541 0.247 293)"
       chart-4: "oklch(0.491 0.241 292.6)"
       chart-5: "oklch(0.475 0.233 288.7)"
-      sidebar: "oklch(0.19 0.01 285)"
+      sidebar: "oklch(0.135 0.007 285)"
       sidebar-foreground: "oklch(1 0 0)"
       sidebar-primary: "oklch(0.75 0.13 293)"
       sidebar-primary-foreground: "oklch(0.17 0.03 290)"
-      sidebar-accent: "oklch(0.225 0.012 285)"
+      sidebar-accent: "oklch(0.205 0.01 285)"
       sidebar-accent-foreground: "oklch(1 0 0)"
       sidebar-border: "oklch(0.285 0.012 285)"
       sidebar-ring: "oklch(0.75 0.13 293)"
@@ -200,8 +200,8 @@ colors:
       scrim: "oklch(0.2 0.02 285 / 0.18)"
       canvas-dot: "oklch(0.85 0.01 290)"
     dark:
-      bg: "oklch(0.155 0.008 285)"
-      surface: "oklch(0.19 0.01 285)"
+      bg: "oklch(0.175 0.009 285)"
+      surface: "oklch(0.205 0.01 285)"
       surface-2: "oklch(0.225 0.012 285)"
       fg: "oklch(0.97 0.003 285)"
       muted: "oklch(0.75 0.012 285)"
@@ -409,6 +409,7 @@ The owner's picks and the product owner's rulings, kept with their dates. A late
 | 2026-12-16 | Wave 22 UI craft ([#9214](https://github.com/DOS/Ludy/issues/9214), Refs [#9213](https://github.com/DOS/Ludy/issues/9213)): adopt 3-tier OKLCH dark surface elevation (`background` 0.155 -> `card` 0.19 -> `popover` 0.228; `muted` 0.218 vs `accent` 0.252) and pure native GPU-composited motion (`--ease-out-expo`, inline `linear()` springs, `--dur-fast/med/spring`, `--specular-top`, `interpolate-size: allow-keywords`, View Transitions CSS, `text-wrap: balance/pretty`, `tabular-nums` in `TableCell`) across `@ludy/ui` with +0 KB external animation dependencies. | 3.1, 3.5, 3.6, 4.1, 4.5, 4.7 |
 | 2026-12-22 | Owner decision ([#11755](https://github.com/DOS/Ludy/issues/11755), CRM PO popup A1+A2): the collapsed app rail widens from `48px` to `72px` and shows each app's short name under its icon; the Collapse button is left-aligned with a visible label. Labels use the 12px type floor. | 3.8 |
 | 2026-12-23 | App names ([#11989](https://github.com/DOS/Ludy/issues/11989)): the app rail shows the same English product names in Vietnamese and English (`Vy`, `Messenger`, `Teamwork`, `Finance`, `CRM`, `Marketing`, `HRM`, `eSign`, `Analytics`, `Ludy AI`). Settings > Ứng dụng and the notification filter use the same names; the copy inside screens stays Vietnamese. | 1.1, 3.8 |
+| 2026-12-28 | Owner decisions ([#13378](https://github.com/DOS/Ludy/issues/13378), [#13379](https://github.com/DOS/Ludy/issues/13379), Platform PO popup A1+A2): refine the 2026-12-12 rule for **Ludy Chat (`Messenger`)** while keeping domain apps clean. Domain apps still NEVER add separate `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"` buttons, separate coworker chat drawers, or coworker chat switchers; Vy (`gm`) remains the single top-level conversational assistant and cross-app coordinator. Inside Ludy Chat (`Messenger`), because hired operational coworkers (`Ly`, `Uy`, `Dy`) are real org-chart team members, users can directly `@mention` any human teammate or any AI coworker (`@Vy`, `@Ly`, `@Uy`, `@Dy`) from a single unified `@mention` picker for fast task dispatch. Strict anti-spam and safety guardrails: AI coworkers NEVER self-interject or broadcast uninvited messages in channels; they ONLY reply when explicitly `@mentioned` by a user, replying cleanly inside the message thread (R0/R1 internal actions auto-run with trace; R2/R3 money, external-send, or spend actions post inline Proposal Approval Cards for 1-click human approval; unhired or disabled add-on coworkers reply cleanly without spending tokens). Also approved building a 6-section AI Coworker Profile and Company Playbooks/SOP ([#13379](https://github.com/DOS/Ludy/issues/13379)) for `Vy`, `Ly`, `Uy`, `Dy`. | 1.1, 10 |
 
 The visual direction in one line: the brand violet is the single, restrained accent, and teal marks done and approved states (`ok` on the marketing site, `success` in `packages/ui`); controls use a 6px radius; the marketing site implements it in `apps/web` (tokens in `apps/web/src/app/globals.css`) and the web app's `packages/ui` tokens use the same values (3.1), with the `proposal` token for AI proposals nobody has approved yet.
 
@@ -448,7 +449,7 @@ The reference study [docs/research/ai-first-reference-study.md](docs/research/ai
 The owner renamed the product on 2026-10-28 ([#1682](https://github.com/DOS/Ludy/issues/1682)); what users see follows it ([#1683](https://github.com/DOS/Ludy/issues/1683)).
 
 - **Ludy** is the suite, the Business OS. It is the default of `BRAND_NAME`; a deployment that sets its own name shows that name everywhere instead, and no screen names both.
-- **The AI is a coworker; Vy is the single Q&A and task-dispatch interface** (owner decisions 2026-11-02 and 2026-11-03, [#2409](https://github.com/DOS/Ludy/issues/2409), [#2440](https://github.com/DOS/Ludy/issues/2440); 2026-11-10: "Vy là đồng nghiệp và trợ lý luôn"; 2026-12-12: [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487), [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010)). Vy (`gm`) alone may be called an assistant ("trợ lý") as well as a coworker, and Vy is the ONLY conversational Q&A and task-dispatch interface users ask or chat with across all Ludy apps: users ask Vy any question and can delegate tasks to Vy to coordinate and dispatch to hired operational coworkers when the org hires them. App coworkers (`Ly`, `Dy`, `Uy`, `My`, `Ty`, and reserved `Hy`) are hired monthly operational workers, never called assistants and never chatbots: no screen may add `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"`, separate coworker chat drawers, or coworker chat switchers. Operational coworkers perform autonomous domain work and surface results and proposals in domain screens and the approval queue. The permission label stays "Làm việc với Vy" / "Work with Vy" (owner, 2026-11-10). The roster has one coworker per area, keyed by what it covers and never written into copy: **gm**, the general manager (tổng quản) across every app and Ludy Notes, Vy; **finance**, Ludy Kế toán, Ly; **sales**, Ludy Engage's Inbox and its customers and sales (the folded-in CRM), Dy; **marketing**, Ludy Engage's marketing (publishing and Ads), Uy; **system**, reserved and shown nowhere, Hy. An org can rename a coworker; these are the defaults. The site reads the names from `apps/web/src/content/roster.ts` and the app from placeholders (`{gm}`, `{finance}`, `{sales}`, `{marketing}`, `{system}`) filled from `packages/kernel-contract/src/coworkers.ts` (`apps/app/src/i18n/brand.ts`, [#2410](https://github.com/DOS/Ludy/issues/2410)), so a rename is one line. Copy names the coworker wherever it is the one acting, in its own area, and names the general manager for work that spans apps. The first mention on a screen says what the coworker is ("the AI CFO", "giám đốc tài chính AI"). A coworker is named for work that ships (6.2): one with no shipped work yet is not listed on the site, and Ludy Notes has no coworker of its own. The app shell regroup of 2026-11-14 ([#3225](https://github.com/DOS/Ludy/issues/3225)) changes none of this: the roster keys stay, each coworker is named in its own app's copy, Nhân sự has no key of its own and its default is written down as Ly, and Ludy AI is the team's settings, not a coworker.
+- **The AI is a coworker; Vy is the single top-level Q&A assistant and cross-app coordinator, with unified `@mention` in Ludy Chat** (owner decisions 2026-11-02 and 2026-11-03, [#2409](https://github.com/DOS/Ludy/issues/2409), [#2440](https://github.com/DOS/Ludy/issues/2440); 2026-11-10: "Vy là đồng nghiệp và trợ lý luôn"; 2026-12-12: [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654122487), [#1210](https://github.com/DOS/Ludy/issues/1210#issuecomment-7654136010); 2026-12-28: [#13378](https://github.com/DOS/Ludy/issues/13378), [#13379](https://github.com/DOS/Ludy/issues/13379)). Vy (`gm`) alone may be called an assistant ("trợ lý") as well as a coworker, and Vy remains the single top-level conversational Q&A and cross-app task-dispatch interface across all domain apps: users ask Vy any question and can delegate tasks to Vy to coordinate and dispatch to hired operational coworkers when the org hires them. App coworkers (`Ly`, `Dy`, `Uy`, `My`, `Ty`, and reserved `Hy`) are hired monthly operational workers, never called assistants and never chatbots: no domain app screen may add `"Hỏi Ly"`, `"Hỏi Uy"`, `"Hỏi Dy"`, separate coworker chat drawers, or coworker chat switchers. Operational coworkers perform autonomous domain work and surface results and proposals in domain screens and the approval queue. Inside **Ludy Chat (`Messenger`)**, because hired operational coworkers (`Ly`, `Uy`, `Dy`) are real org-chart team members, users can directly `@mention` any human teammate or any AI coworker (`@Vy`, `@Ly`, `@Uy`, `@Dy`) from a single unified `@mention` picker for fast task dispatch. Strict anti-spam and safety guardrails apply: AI coworkers NEVER self-interject or broadcast uninvited messages in channels; they ONLY reply when explicitly `@mentioned` by a user, replying cleanly inside the message thread (R0/R1 internal actions auto-run with trace; R2/R3 money, external-send, or spend actions post inline Proposal Approval Cards for 1-click human approval; unhired or disabled add-on coworkers reply cleanly without spending tokens). Each AI coworker (`Vy`, `Ly`, `Uy`, `Dy`) also has a 6-section AI Coworker Profile and Company Playbooks/SOP ([#13379](https://github.com/DOS/Ludy/issues/13379)). The permission label stays "Làm việc với Vy" / "Work with Vy" (owner, 2026-11-10). The roster has one coworker per area, keyed by what it covers and never written into copy: **gm**, the general manager (tổng quản) across every app and Ludy Notes, Vy; **finance**, Ludy Kế toán, Ly; **sales**, Ludy Engage's Inbox and its customers and sales (the folded-in CRM), Dy; **marketing**, Ludy Engage's marketing (publishing and Ads), Uy; **system**, reserved and shown nowhere, Hy. An org can rename a coworker; these are the defaults. The site reads the names from `apps/web/src/content/roster.ts` and the app from placeholders (`{gm}`, `{finance}`, `{sales}`, `{marketing}`, `{system}`) filled from `packages/kernel-contract/src/coworkers.ts` (`apps/app/src/i18n/brand.ts`, [#2410](https://github.com/DOS/Ludy/issues/2410)), so a rename is one line. Copy names the coworker wherever it is the one acting, in its own area, and names the general manager for work that spans apps. The first mention on a screen says what the coworker is ("the AI CFO", "giám đốc tài chính AI"). A coworker is named for work that ships (6.2): one with no shipped work yet is not listed on the site, and Ludy Notes has no coworker of its own. The app shell regroup of 2026-11-14 ([#3225](https://github.com/DOS/Ludy/issues/3225)) changes none of this: the roster keys stay, each coworker is named in its own app's copy, Nhân sự has no key of its own and its default is written down as Ly, and Ludy AI is the team's settings, not a coworker.
 - "AI" stays where it labels the technology rather than the coworker: the badges and marks on AI-written content, the kill switch, AI budgets, a server's AI configuration, the "AI agent" label every agent in the org chart carries, and platform labels such as TikTok's AI-generated content.
 - Products and landing-page Apps are named "Ludy" and the App area: **Ludy Teamwork** / **Ludy Cộng tác**, **Ludy Finance** / **Ludy Tài chính** (also **Ludy Kế toán** / **Ludy Accounting** in accounting copy), **Ludy Engage**, **Ludy HR** / **Ludy Nhân sự**, **Ludy eSign**, and **Ludy AI** (plus **Ludy Notes** when naming the notes capability). App messages write the brand as a placeholder, so a deployment's own name carries over. The short label under an app's icon in the app rail is the English product name alone, in every language: `Messenger`, `Teamwork`, `Finance`, `CRM`, `Marketing`, `HRM`, `eSign`, `Analytics`, `Ludy AI` ([#11989](https://github.com/DOS/Ludy/issues/11989)); the full `Ludy ...` names keep each language's own words.
 - **Ludy Cloud** is the hosted edition, not live yet; copy says "coming soon" and promises nothing more (6.4). DOS-only services belong to the private cloud layer (ADR-0027), never to this repository's copy.
@@ -484,7 +485,7 @@ The mark is interim: the owner is still choosing among the round-2 options of th
 
 ### 3.1 Color
 
-All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app canvas is `oklch(0.978 0.004 290)` for crisp separation behind white cards, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
+All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app workspace sheet is pure white `oklch(1 0 0)` nested inside the calm cool-gray `--sidebar` L-frame `oklch(0.955 0.004 290)`, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
 
 Components use token classes only; `pnpm lint` rejects palette classes and literal colors in `apps/app` and `packages/ui` ([tools/ui-colors.mjs](tools/ui-colors.mjs)). `apps/web` follows the same rule by convention until it moves onto `@ludy/ui`.
 
@@ -566,7 +567,7 @@ Never more than 12px on a container, never pill on a primary action. Radius foll
 ### 3.5 Elevation
 
 - Hairline borders define surfaces. Shadows are reserved for things that float: popovers, menus, dialogs, toasts, the command palette. One shadow style per level, neutral, never colored.
-- Dark mode uses three explicit OKLCH surface tiers (`background` `0.155` -> `card` / `sidebar` `0.19` -> `popover` `0.228`, while `muted` `0.218` stays clearly distinct from hover/selection `accent` `0.252`), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
+- Dark mode uses explicit OKLCH surface tiers (`sidebar` `0.135` outer L-frame -> `background` `0.175` inset workspace sheet -> `card` `0.205` -> `popover` `0.235`, while `muted` `0.228` stays clearly distinct from hover/selection `accent` `0.26`), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
 - Never combine a hairline border or ring with a wide soft shadow on the same element: a floating element takes its hairline and at most `shadow-sm`. In the app, per component, the dialogs, command palette, toasts and pickers take the hairline alone and a deal card takes its border alone. The marketing site's product mockups (the sample command palette and the phone frame) are not covered by the test yet. `packages/ui/test/no-border-with-shadow.test.ts` fails on the combination.
 
 ### 3.6 Motion & Modern Web Guidance
@@ -887,7 +888,7 @@ SEO trade-off: with one URL per page, search engines see one language, Vietnames
 - Stacking operational alert, intake, or reconciliation cards above primary list tabs (`InboxPage`).
 - Multi-word Vietnamese `uppercase` headings (more than two words).
 - Colored rounded icon tiles above headings on `apps/web` (`AppCards`, `Story`).
-- Separate `"Hỏi <coworker>"` buttons, per-coworker chat drawers, or coworker chat switchers for operational app coworkers (`Ly`, `Uy`, `Dy`, `My`, `Ty`); all conversational Q&A and task delegation goes through Vy (`gm`) alone (owner decision 2026-12-12).
+- Separate `"Hỏi <coworker>"` buttons, per-coworker chat drawers, or coworker chat switchers in domain apps for operational app coworkers (`Ly`, `Uy`, `Dy`, `My`, `Ty`), or uninvited AI coworker interjections or broadcasts in Ludy Chat (`Messenger`). Vy (`gm`) remains the single top-level conversational assistant and cross-app coordinator across domain apps; inside Ludy Chat (`Messenger`), operational coworkers reply only in-thread when explicitly `@mentioned` by a user through the unified `@mention` picker (owner decisions 2026-12-12 and 2026-12-28, [#13378](https://github.com/DOS/Ludy/issues/13378)).
 
 ## 11. References
 

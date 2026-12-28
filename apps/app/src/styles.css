@@ -10,6 +10,23 @@ body,
   height: 100%;
 }
 
+/* Shared shell top-bar height token (#13300): 60px mobile PhoneHeader, 40px desktop GlobalTopBar. */
+:root {
+  --shell-topbar-h: 3.75rem;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --shell-topbar-h: 2.5rem;
+  }
+
+  /* Inside the inset rounded workspace sheet (#13348), account for its 1px top hairline border
+     so full-bleed calc(100dvh - var(--shell-topbar-h)) workspaces fit with zero 1px overflow. */
+  .app-shell-workspace-sheet {
+    --shell-topbar-h: calc(2.5rem + 1px);
+  }
+}
+
 /* Reserve vertical scrollbar gutter on internal scroll panes so appearing scrollbars never shift content (#11741). */
 .app-shell-scroll {
   scrollbar-gutter: stable;

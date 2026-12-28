@@ -6,7 +6,7 @@
 // All monetary values are canonical decimal strings; JS numbers are never used for money or threshold checks.
 import { z } from 'zod';
 import { ACCOUNTING_REGIMES, zAccountingRegime } from './accounting-standards.ts';
-import { zId, zLocalDate, zMoney } from './schemas.ts';
+import { zCostObjectSummary, zId, zLocalDate, zMoney } from './schemas.ts';
 
 export const EXPENSE_BUDGET_CATEGORIES = ['rent', 'payroll_bhxh', 'ads', 'saas_software', 'utilities', 'logistics', 'office_other'] as const;
 export const zExpenseBudgetCategory = z.enum(EXPENSE_BUDGET_CATEGORIES);
@@ -314,6 +314,7 @@ export const zRecurringExpenseTemplateView = z.object({
   cashAccount: z.string(),
   dayOfMonth: z.number().int().min(1).max(31),
   active: z.boolean(),
+  costObject: zCostObjectSummary.nullable().optional(),
   generationStatus: zRecurringExpenseGenerationStatus,
   proposalId: zId.nullable(),
   voucherDate: z.string(),
@@ -383,6 +384,7 @@ export const zFinanceRecurringExpenseTemplateSetInput = z.object({
   cashAccount: zRecurringAccountCode,
   dayOfMonth: z.number().int().min(1).max(31),
   active: z.boolean().optional(),
+  costObject: zCostObjectSummary.nullable().optional(),
 });
 export type FinanceRecurringExpenseTemplateSetInput = z.infer<typeof zFinanceRecurringExpenseTemplateSetInput>;
 

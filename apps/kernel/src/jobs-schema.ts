@@ -26,6 +26,8 @@ export const QUEUES = {
   agentProposal: 'kernel-agent-proposal',
   // Created by the portal invoice list migration (20261020060000).
   portalList: 'finance-portal-list',
+  // Created by the MISA catalog async sync migration (20270612230000, #13538).
+  misaCatalogSync: 'finance-misa-catalog-sync',
   // Created by the mail events migration (20261021100000).
   mailEvent: 'kernel-mail-event',
   // Created by the Social link preview migration (20261021150000).
@@ -143,6 +145,8 @@ export const QUEUES = {
   meetingsLiveNotes: 'meetings-live-notes',
   // Created by the transcript extract queue migration (20270514010000): the worker-side crove-extract read of a .docx transcript a member uploaded (#7688, gate T12).
   meetingsTranscriptExtract: 'meetings-transcript-extract',
+  // Created by the closing dossier queue migration (20270613010100): dedicated interactive queue for Closing Dossier PDF rendering (#13539).
+  closingDossierPdf: 'finance-closing-dossier-pdf',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
   // Created by the supplier disbursement migration (20270609100000): isolated Tingee Chi ho dispatch and status reconciliation (Wave 26-1, #12946).
@@ -173,6 +177,8 @@ export const QUEUES = {
   adsAutopilot: 'ads-autopilot',
   // Created by the email core migration (20270412070000): the sweep of the sender domain checks, no data (email plan 3.4, #540).
   emailDomainCheck: 'email-domain-check',
+  // Created by the Ludy Mail hosted domains migration (20270612210000, #13551): periodic MX/SPF/DKIM/DMARC DNS verification sweep.
+  mailDomainCheck: 'mail-domain-check',
   // Created by the campaign replies migration (20270601220000): two-stage Uy opt-out classifier on campaign replies (#9834).
   emailCampaignReplyEval: 'email-campaign-reply-eval',
   emailCampaignReplyAi: 'email-campaign-reply-ai',
@@ -253,6 +259,16 @@ export const QUEUES = {
   projectsAutomationWebhook: 'projects-automation-webhook',
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): mailbox incremental sync, crash-safe outbound send, and member-removal revocation.
+  // Slice 4b (#13559): background Vy AI triage queue (provider:ai, member_vy gated for private mailboxes).
+  mailSync: 'mail-sync',
+  mailSend: 'mail-send',
+  mailRevoke: 'mail-revoke',
+  mailAiTriage: 'mail-ai-triage',
+  // Ludy Flows deterministic event-driven flow dispatch (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  automationFlowRun: 'kernel-automation-flow-run',
+  // Created by the Vy Routines migration (20270612160000, #13418, Refs #13366): 1-minute sweep for scheduled & manual Vy routine runs and stale-lease recovery.
+  vyRoutineSweep: 'vy-routine-sweep',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',
 } as const;
@@ -302,6 +318,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.agentSweep]: 'none',
   [QUEUES.agentProposal]: 'none',
   [QUEUES.portalList]: 'none',
+  [QUEUES.misaCatalogSync]: 'none',
   [QUEUES.mailEvent]: 'none',
   [QUEUES.socialLinkPreview]: ['tenant_url'],
   [QUEUES.socialChannelOption]: CHANNELS,
@@ -402,6 +419,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsLiveNotes]: ['provider:ai'],
   // The transcript file read talks only to the internal crove-extract sandbox and the shared BlobStore (#7688), never to an external origin.
   [QUEUES.meetingsTranscriptExtract]: 'none',
+  // Closing Dossier PDF rendering talks only to the internal crove-extract sandbox and shared BlobStore (#13539).
+  [QUEUES.closingDossierPdf]: 'none',
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],
@@ -437,6 +456,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.adsAutopilot]: ['provider:ai'],
   // The sender domain check reads TXT records through the DNS reader that rides the mail dependency (deps.mail.dns, @ludy/mail): resolver lookups only, no HTTP.
   [QUEUES.emailDomainCheck]: ['provider:mail'],
+  // Hosted custom-domain DNS verification sweep (#13551): MX and TXT resolver lookups only through deps.mail.dns, zero HTTP.
+  [QUEUES.mailDomainCheck]: ['provider:mail'],
   // Campaign reply deterministic opt-out evaluator (#9834): reads inbound reply via runtime and stages a proposal or queues AI classification; never calls a model directly.
   [QUEUES.emailCampaignReplyEval]: 'none',
   // Campaign reply AI opt-out classifier (#9834): calls EmailReplyOptOutWriter (provider:ai) via AI budget meter on non-keyword replies.
@@ -514,6 +535,16 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate.
   [QUEUES.projectsPortalZnsDeliver]: CHANNELS,
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): Gmail/Outlook OAuth APIs and DNS-pinned IMAP/SMTP through channels.mailProviders; mail-revoke touches Postgres only.
+  // Slice 4b (#13559): mail-ai-triage calls @ludy/agent metered mail.triage_and_extract ('provider:ai') via vyRoutineWriter.triageMail with deterministic AI-off fallback.
+  [QUEUES.mailSync]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailSend]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailRevoke]: 'none',
+  [QUEUES.mailAiTriage]: ['provider:ai'],
+  // Ludy Flows deterministic runner (#13408, Refs #13365): runs kernel.flow.dispatch inside Postgres only, zero network egress.
+  [QUEUES.automationFlowRun]: 'none',
+  // Vy Routines 1-minute sweep (#13418, Refs #13366): runs deterministic owner-RLS reads and optional metered AI synthesis via VyRoutineWriter ('provider:ai'); falls back deterministically when AI is off.
+  [QUEUES.vyRoutineSweep]: ['provider:ai'],
   [QUEUES.deadLetter]: 'none',
 };
 
@@ -540,6 +571,7 @@ const QUEUE_POLICIES: Partial<Record<QueueName, 'stately' | 'exclusive'>> = {
   [QUEUES.adsAutopilot]: 'stately',
   [QUEUES.adsConversionDeliver]: 'stately',
   [QUEUES.emailDomainCheck]: 'stately',
+  [QUEUES.mailDomainCheck]: 'stately',
   [QUEUES.emailCampaignReplyAi]: 'stately',
   [QUEUES.emailHookDeliver]: 'stately',
   [QUEUES.messengerHookDeliver]: 'stately',

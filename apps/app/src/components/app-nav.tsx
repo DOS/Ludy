@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@ludy/ui/components/dropdown-menu';
-import { NavIcon, type NavIconName } from '@ludy/ui/components/nav-icon';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Sheet, SheetClose, SheetContent } from '@ludy/ui/components/sheet';
@@ -71,23 +71,6 @@ import {
   useNotesSidebarExpanded,
   type NotesNavSelection,
 } from '../lib/notes-nav-prefs.ts';
-import {
-  activeEngageAdsItem,
-  activeEngageContactsItem,
-  activeEngageEmailItem,
-  activeEngageInboxBucket,
-  activeEngageSocialItem,
-  useEngageSidebarGroupExpanded,
-  type EngageEmailSubItem,
-} from '../lib/engage-nav-prefs.ts';
-import {
-  activeFinanceBooksItem,
-  activeFinanceDocumentsItem,
-  activeFinanceSalesItem,
-  activeFinanceStockItem,
-  activeFinanceTaxItem,
-  useFinanceSidebarGroupExpanded,
-} from '../lib/finance-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import {
   buildSignEnvelopesHref,
@@ -95,7 +78,7 @@ import {
   useActiveSignSidebarState,
   type SignSidebarShortcutSearch,
 } from '../lib/sign-dashboard-layout.ts';
-import { AppSidebarTree, useSidebarTreeExpanded } from './app-sidebar-tree.tsx';
+import { AppSidebarTree } from './app-sidebar-tree.tsx';
 import { ProjectNavCustomizeDialog } from './project-nav-customize-dialog.tsx';
 import { StatusLink } from './status-link.tsx';
 import { SupportLink } from './support-link.tsx';
@@ -106,7 +89,7 @@ import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
 
-const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1';
+const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-2.5 py-1 text-[13px] leading-5 transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1';
 
 
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
@@ -214,6 +197,7 @@ export interface ShellNavProps {
   mode?: 'sidebar' | 'drawer';
   secondaryCollapsed?: boolean;
   secondaryRef?: Ref<HTMLDivElement>;
+  manager?: boolean | undefined;
   isGlobalPack?: boolean | undefined;
   pinnedPaths?: ReadonlySet<string> | undefined;
   onTogglePin?: ((to: NavItem['to']) => void) | undefined;
@@ -249,17 +233,14 @@ export function resolveOptimisticPath(pathname: string, pendingPath: string | nu
   return pendingPath ?? pathname;
 }
 
-type HrPayrollSubItem = 'payroll' | 'declarations' | 'bankTemplates';
+const MAX_SIDEBAR_DYNAMIC_ITEMS = 6;
 
-function activeHrPayrollItem(pathname: string): HrPayrollSubItem | null {
-  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
-  const rel = match?.[1]?.toLowerCase();
-  if (!rel) return null;
-  if (rel === 'hr/declarations' || rel.startsWith('hr/declarations/')) return 'declarations';
-  if (rel === 'hr/bank-templates' || rel.startsWith('hr/bank-templates/')) return 'bankTemplates';
-  if (rel === 'hr/payroll' || rel.startsWith('hr/payroll/')) return 'payroll';
-  return null;
-}
+// Nav items moved from the primary app list into each app's bottom-pinned settings footer (Navigation & Shell v2 Slice 2, #13301; unified Apps & AI Hub, #13388).
+const FOOTER_PINNED_NAV_PATHS: ReadonlySet<string> = new Set([
+  '/$slug/sign/settings',
+  '/$slug/ai-usage',
+  '/$slug/ai-connections',
+]);
 
 function isTasksPath(pathname: string): boolean {
   const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
@@ -267,12 +248,30 @@ function isTasksPath(pathname: string): boolean {
   return rel === 'tasks' || Boolean(rel?.startsWith('tasks/'));
 }
 
+function isProjectsPath(pathname: string): boolean {
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
+  const rel = match?.[1]?.toLowerCase();
+  return rel === 'projects' || Boolean(rel?.startsWith('projects/'));
+}
+
+function isMarketingSettingsRoute(pathname: string, searchStr: string): boolean {
+  const match = /^(?:\/o)?\/[^/]+\/(.+)$/i.exec(pathname.replace(/\/+$/, ''));
+  const rel = match?.[1]?.toLowerCase();
+  if (!rel) return false;
+  if (rel === 'social/channels' || rel === 'social/snippets' || rel === 'social/labels') return true;
+  if (rel === 'email') {
+    const tab = new URLSearchParams(searchStr).get('tab');
+    return tab === 'domains' || tab === 'messages' || tab === 'api';
+  }
+  return false;
+}
+
 const SIDEBAR_ACTIVE_PILL_CLASS =
   'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground';
 
 const sidebarRowClass = (active: boolean) =>
   cn(
-    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
+    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
     active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
   );
 
@@ -309,7 +308,7 @@ function NavItemPinMenu({
           type="button"
           data-testid={`nav-pin-trigger-${labelKey}`}
           aria-label={t('pinMenu.actions', { name: itemLabel })}
-          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:size-6 md:min-h-0 md:min-w-0 md:opacity-0 md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:opacity-100 motion-reduce:transition-none"
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:pointer-events-none md:absolute md:top-1/2 md:right-1 md:z-10 md:size-6 md:min-h-0 md:min-w-0 md:-translate-y-1/2 md:bg-background/95 md:opacity-0 md:group-hover/nav-item:pointer-events-auto md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:pointer-events-auto md:group-focus-within/nav-item:opacity-100 md:data-popup-open:pointer-events-auto md:data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
         >
           <MoreHorizontalIcon className="size-3.5" />
         </DropdownMenuTrigger>
@@ -333,10 +332,9 @@ function NavItemPinMenu({
   );
 }
 
-// What the desktop 240px single-column sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972):
-// Desktop (>= md) renders a unified 240px column with the App Switcher at top, contextual 2-level submenus (or direct
-// App links on Overview/Notifications/Personal Data) in the middle, and bottom-pinned `Cài đặt` at the foot.
-// Mobile drawer (< md) renders the same single-column App Switcher, Search, `+`, 2-level submenu, Bell, Settings, and
+// What the desktop 224px (w-56) contextual sub-sidebar and mobile phone drawer hold (#1245, #1528, #4926, #7958, #7972, #13300):
+// Desktop (>= md) renders a unified 224px contextual submenu beside the AppRail.
+// Mobile drawer (< md) renders the single-column App Switcher, Search, `+`, submenu, Bell, Settings, and
 // AccountPopover with >= 44px touch targets.
 export function ShellNav({
   slug,
@@ -348,7 +346,7 @@ export function ShellNav({
   sidebarProjects,
   sidebarMyWork,
   sidebarNotes,
-  sidebarEngage,
+  sidebarEngage: _sidebarEngage,
   sidebarSign,
   notesEnabled = false,
   orgs,
@@ -361,6 +359,7 @@ export function ShellNav({
   mode = 'sidebar',
   secondaryCollapsed = false,
   secondaryRef,
+  manager = false,
   isGlobalPack: _isGlobalPack = false,
   pinnedPaths,
   onTogglePin,
@@ -418,47 +417,25 @@ export function ShellNav({
   const resolveRoutePath = (to: string) => to.replaceAll('$slug', encodedSlug);
   const [projectNavMode] = useProjectNavMode();
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
-  const [projectsExpanded, setProjectsExpanded] = useProjectsSidebarExpanded();
-  const [myWorkExpanded, setMyWorkExpanded] = useMyWorkSidebarExpanded();
-  const [notesExpanded, setNotesExpanded] = useNotesSidebarExpanded();
-  const [engageInboxExpanded, setEngageInboxExpanded] = useEngageSidebarGroupExpanded('inbox');
-  const [engageContactsExpanded, setEngageContactsExpanded] = useEngageSidebarGroupExpanded('contacts');
-  const [engageSocialExpanded, setEngageSocialExpanded] = useEngageSidebarGroupExpanded('social');
-  const [engageAdsExpanded, setEngageAdsExpanded] = useEngageSidebarGroupExpanded('ads');
-  const [engageEmailExpanded, setEngageEmailExpanded] = useEngageSidebarGroupExpanded('email');
-  const [financeDocumentsExpanded, setFinanceDocumentsExpanded] = useFinanceSidebarGroupExpanded('documents');
-  const [financeSalesExpanded, setFinanceSalesExpanded] = useFinanceSidebarGroupExpanded('sales');
-  const [financeTaxExpanded, setFinanceTaxExpanded] = useFinanceSidebarGroupExpanded('tax');
-  const [financeStockExpanded, setFinanceStockExpanded] = useFinanceSidebarGroupExpanded('stock');
-  const [financeBooksExpanded, setFinanceBooksExpanded] = useFinanceSidebarGroupExpanded('books');
-  const [hrPayrollExpanded, setHrPayrollExpanded] = useSidebarTreeExpanded('hr:payroll', false);
+  const [, setProjectsExpanded] = useProjectsSidebarExpanded();
+  const [, setMyWorkExpanded] = useMyWorkSidebarExpanded();
+  const [, setNotesExpanded] = useNotesSidebarExpanded();
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
+  const [signFoldersOpen, setSignFoldersOpen] = useState(true);
+  const marketingSettingsHostRef = useRef<HTMLDivElement>(null);
   const activeProjectId = activeProjectIdFromPath(effectivePathname);
   const activeProjectView = useActiveProjectView(activeProjectId, searchStr);
+  const onProjectsRoute = isProjectsPath(effectivePathname);
   const onTasksRoute = isTasksPath(effectivePathname);
   const onMyWorkRoute = isMyWorkPath(effectivePathname);
   const activeMyWorkNav = useActiveMyWorkNavSelection(effectivePathname, searchStr);
   const onNotesRoute = isNotesPath(effectivePathname);
   const activeNotesNav = useActiveNotesNavSelection(effectivePathname, searchStr);
-  const activeEngageInbox = activeEngageInboxBucket(effectivePathname, effectiveSearchStr);
-  const activeEngageContacts = activeEngageContactsItem(effectivePathname);
-  const activeEngageSocial = activeEngageSocialItem(effectivePathname);
-  const activeEngageAds = activeEngageAdsItem(effectivePathname);
-  const activeEngageEmail = activeEngageEmailItem(effectivePathname, effectiveSearchStr);
-  const activeFinanceDocuments = activeFinanceDocumentsItem(effectivePathname);
-  const activeFinanceSales = activeFinanceSalesItem(effectivePathname);
-  const activeFinanceTax = activeFinanceTaxItem(effectivePathname);
-  const activeFinanceStock = activeFinanceStockItem(effectivePathname);
-  const activeFinanceBooks = activeFinanceBooksItem(effectivePathname);
-  const activeHrPayroll = activeHrPayrollItem(effectivePathname);
   const signSidebarState = useActiveSignSidebarState(effectivePathname, searchStr);
-  const signScheduledShortcutActive =
-    signSidebarState.isEnvelopesRoute &&
-    signSidebarState.tab === 'actionNeeded' &&
-    signSidebarState.scheduledOnly;
-  const resolveTreeExpanded = (treeId: string, persisted: boolean, hasActiveChild: boolean): boolean => {
+  const marketingSettingsActive = current?.id === 'marketing' && isMarketingSettingsRoute(effectivePathname, effectiveSearchStr);
+  const resolveDynamicTreeExpanded = (treeId: string, activeOnRoute: boolean): boolean => {
     if (Object.hasOwn(treeOverrides, treeId)) return Boolean(treeOverrides[treeId]);
-    return persisted || hasActiveChild;
+    return activeOnRoute;
   };
   const handleTreeExpandedChange = (treeId: string, setter: (next: boolean) => void) => (next: boolean) => {
     setTreeOverrides((prev) => ({ ...prev, [treeId]: next }));
@@ -563,7 +540,8 @@ export function ShellNav({
   const itemRows = (items: readonly (NavItem | SettingsNavItem)[]) =>
     items.map((item) => {
       const badge = badges[item.label];
-      const isCurrent = item.to === currentTo;
+      const isCurrent = item.to === currentTo && !marketingSettingsActive;
+      const isFinanceApp = current?.id === 'finance';
       const isProjectsRoot = item.to === '/$slug/projects' && current?.id === 'teamwork';
       const nestedProjects = isProjectsRoot && sidebarProjects && sidebarProjects.length > 0 ? sidebarProjects : null;
       const nestedListId = `${groupIdBase}-nested-projects`;
@@ -571,134 +549,16 @@ export function ShellNav({
       const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
       const isNotesRoot = item.to === '/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
       const nestedNotesId = `${groupIdBase}-nested-notes`;
-      const isEngageInboxRoot = item.to === '/$slug/social/inbox' && current?.id === 'crm';
-      const nestedEngageInboxId = `${groupIdBase}-nested-engage-inbox`;
-      const isEngageContactsRoot = item.to === '/$slug/contacts' && current?.id === 'crm';
-      const nestedEngageContactsId = `${groupIdBase}-nested-engage-contacts`;
-      const isEngageSocialRoot = item.to === '/$slug/social' && current?.id === 'marketing';
-      const nestedEngageSocialId = `${groupIdBase}-nested-engage-social`;
-      const isEngageAdsRoot = item.to === '/$slug/ads' && current?.id === 'marketing';
-      const nestedEngageAdsId = `${groupIdBase}-nested-engage-ads`;
-      const isEngageEmailRoot = item.to === '/$slug/email' && current?.id === 'marketing';
-      const nestedEngageEmailId = `${groupIdBase}-nested-engage-email`;
-      const isFinanceApp = current?.id === 'finance';
-      const isFinanceDocumentsRoot = item.to === '/$slug/inbox' && isFinanceApp;
-      const isFinanceSalesRoot = item.to === '/$slug/sales-invoices' && isFinanceApp;
-      const isFinanceTaxRoot = item.to === '/$slug/vat' && isFinanceApp;
-      const isFinanceStockRoot = item.to === '/$slug/stock' && isFinanceApp;
-      const isFinanceBooksRoot = item.to === '/$slug/journal' && isFinanceApp;
-      const isHrPayrollRoot = item.to === '/$slug/hr/payroll' && current?.id === 'hr';
-      const nestedHrPayrollId = `${groupIdBase}-nested-hr-payroll`;
-      const tasksTreeExpanded = resolveTreeExpanded('teamwork:my-work', myWorkExpanded, onTasksRoute || onMyWorkRoute);
-      const engageInboxTreeExpanded = resolveTreeExpanded('engage:inbox', engageInboxExpanded, activeEngageInbox !== null);
-      const engageContactsTreeExpanded = resolveTreeExpanded('engage:contacts', engageContactsExpanded, activeEngageContacts !== null);
-      const engageSocialTreeExpanded = resolveTreeExpanded('engage:social', engageSocialExpanded, activeEngageSocial !== null);
-      const engageAdsTreeExpanded = resolveTreeExpanded('engage:ads', engageAdsExpanded, activeEngageAds !== null);
-      const engageEmailTreeExpanded = resolveTreeExpanded('engage:email', engageEmailExpanded, activeEngageEmail !== null);
-      const financeDocumentsTreeExpanded = resolveTreeExpanded('finance:documents', financeDocumentsExpanded, activeFinanceDocuments !== null);
-      const financeSalesTreeExpanded = resolveTreeExpanded('finance:sales', financeSalesExpanded, activeFinanceSales !== null);
-      const financeTaxTreeExpanded = resolveTreeExpanded('finance:tax', financeTaxExpanded, activeFinanceTax !== null);
-      const financeStockTreeExpanded = resolveTreeExpanded('finance:stock', financeStockExpanded, activeFinanceStock !== null);
-      const financeBooksTreeExpanded = resolveTreeExpanded('finance:books', financeBooksExpanded, activeFinanceBooks !== null);
-      const hrPayrollTreeExpanded = resolveTreeExpanded('hr:payroll', hrPayrollExpanded, activeHrPayroll !== null);
+      const tasksTreeExpanded = resolveDynamicTreeExpanded('teamwork:my-work', onTasksRoute || onMyWorkRoute);
+      const notesTreeExpanded = resolveDynamicTreeExpanded('teamwork:notes', onNotesRoute);
+      const projectsTreeExpanded = resolveDynamicTreeExpanded('teamwork:projects', onProjectsRoute || Boolean(activeProjectId));
       const hasActiveMyWorkChild = isMyWorkRoot && tasksTreeExpanded && onMyWorkRoute;
       const hasActiveTasksChild = isMyWorkRoot && tasksTreeExpanded && (onTasksRoute || onMyWorkRoute);
-      const hasActiveNotesChild = isNotesRoot && notesExpanded && onNotesRoute && activeNotesNav !== null;
+      const hasActiveNotesChild = isNotesRoot && notesTreeExpanded && onNotesRoute && activeNotesNav !== null;
       const hasActiveNestedChild =
-        (isProjectsRoot && Boolean(activeProjectId)) ||
+        (isProjectsRoot && projectsTreeExpanded && Boolean(activeProjectId)) ||
         hasActiveTasksChild ||
-        hasActiveNotesChild ||
-        (isEngageInboxRoot && engageInboxTreeExpanded && activeEngageInbox !== null) ||
-        (isEngageContactsRoot && engageContactsTreeExpanded && activeEngageContacts !== null) ||
-        (isEngageSocialRoot && engageSocialTreeExpanded && activeEngageSocial !== null) ||
-        (isEngageAdsRoot && engageAdsTreeExpanded && activeEngageAds !== null) ||
-        (isEngageEmailRoot && engageEmailTreeExpanded && activeEngageEmail !== null) ||
-        (isFinanceDocumentsRoot && financeDocumentsTreeExpanded && activeFinanceDocuments !== null) ||
-        (isFinanceSalesRoot && financeSalesTreeExpanded && activeFinanceSales !== null) ||
-        (isFinanceTaxRoot && financeTaxTreeExpanded && activeFinanceTax !== null) ||
-        (isFinanceStockRoot && financeStockTreeExpanded && activeFinanceStock !== null) ||
-        (isFinanceBooksRoot && financeBooksTreeExpanded && activeFinanceBooks !== null) ||
-        (isHrPayrollRoot && hrPayrollTreeExpanded && activeHrPayroll !== null);
-      const engageInboxItems: ReadonlyArray<{
-        key: 'new' | 'pending' | 'resolved';
-        label: string;
-        search: { status?: 'pending' | 'resolved' };
-        count?: number | undefined;
-      }> = [
-        { key: 'new', label: t('engageSidebar.inboxNew'), search: {}, count: sidebarEngage?.newCount },
-        { key: 'pending', label: t('engageSidebar.inboxPending'), search: { status: 'pending' }, count: sidebarEngage?.pendingCount },
-        { key: 'resolved', label: t('engageSidebar.inboxResolved'), search: { status: 'resolved' } },
-      ];
-      const engageContactItems: ReadonlyArray<{
-        key: 'contacts' | 'companies';
-        to: '/$slug/contacts' | '/$slug/companies';
-        label: string;
-        testId: string;
-      }> = (
-        [
-          { key: 'contacts', to: '/$slug/contacts', label: t('engageSidebar.contactsPeople'), testId: 'sidebar-engage-contacts-people' },
-          { key: 'companies', to: '/$slug/companies', label: t('engageSidebar.contactsCompanies'), testId: 'sidebar-engage-contacts-companies' },
-        ] as const
-      ).filter((entry) => isPathVisible(entry.to));
-      const engageSocialItems: ReadonlyArray<{
-        key: 'calendar' | 'campaigns' | 'notifications' | 'channels' | 'ideas' | 'bio' | 'landingPages' | 'qrStudio' | 'feeds';
-        to: '/$slug/social' | '/$slug/social/campaigns' | '/$slug/social/notifications' | '/$slug/social/channels' | '/$slug/social/ideas' | '/$slug/social/bio' | '/$slug/social/landing-pages' | '/$slug/social/qr-studio' | '/$slug/social/feeds';
-        label: string;
-        icon: 'calendar' | 'alerts' | 'link' | 'sparkles' | 'file' | 'list';
-        badge?: string | number | null | undefined;
-      }> = (
-        [
-          { key: 'calendar', to: '/$slug/social', label: t('engageSidebar.socialCalendar'), icon: 'calendar' },
-          { key: 'campaigns', to: '/$slug/social/campaigns', label: t('engageSidebar.socialCampaigns'), icon: 'sparkles' },
-          { key: 'notifications', to: '/$slug/social/notifications', label: t('engageSidebar.socialNotifications'), icon: 'alerts', badge: badges.socialNotifications },
-          { key: 'channels', to: '/$slug/social/channels', label: t('engageSidebar.socialChannels'), icon: 'link' },
-          { key: 'ideas', to: '/$slug/social/ideas', label: t('engageSidebar.socialIdeas'), icon: 'sparkles' },
-          { key: 'bio', to: '/$slug/social/bio', label: t('engageSidebar.socialBio'), icon: 'file' },
-          { key: 'landingPages', to: '/$slug/social/landing-pages', label: t('engageSidebar.socialLandingPages'), icon: 'file' },
-          { key: 'qrStudio', to: '/$slug/social/qr-studio', label: t('engageSidebar.socialQrStudio'), icon: 'link' },
-          { key: 'feeds', to: '/$slug/social/feeds', label: t('engageSidebar.socialFeeds'), icon: 'list' },
-        ] as const
-      ).filter((entry) => entry.key === 'calendar' || entry.key === 'campaigns' || entry.key === 'channels' || entry.key === 'ideas' || entry.key === 'bio' || entry.key === 'landingPages' || entry.key === 'qrStudio' || entry.key === 'feeds' || isPathVisible(entry.to));
-      const engageAdsItems: ReadonlyArray<{
-        key: 'figures' | 'campaigns';
-        to: '/$slug/ads' | '/$slug/ads/campaigns';
-        label: string;
-        icon: NavIconName;
-        testId: string;
-      }> = (
-        [
-          { key: 'figures', to: '/$slug/ads', label: t('engageSidebar.adsFigures'), icon: 'reports', testId: 'sidebar-engage-ads-figures' },
-          { key: 'campaigns', to: '/$slug/ads/campaigns', label: t('engageSidebar.adsCampaigns'), icon: 'ads', testId: 'sidebar-engage-ads-campaigns' },
-        ] as const
-      ).filter((entry) => isPathVisible(entry.to));
-      const engageEmailItems: ReadonlyArray<{
-        key: EngageEmailSubItem;
-        label: string;
-        icon: NavIconName;
-        search: { tab: EngageEmailSubItem };
-        testId: string;
-      }> = [
-        { key: 'campaigns', label: t('engageSidebar.emailCampaigns'), icon: 'social', search: { tab: 'campaigns' }, testId: 'sidebar-engage-email-campaigns' },
-        { key: 'audiences', label: t('engageSidebar.emailAudiences'), icon: 'customers', search: { tab: 'audiences' }, testId: 'sidebar-engage-email-audiences' },
-        { key: 'templates', label: t('engageSidebar.emailTemplates'), icon: 'signTemplates', search: { tab: 'templates' }, testId: 'sidebar-engage-email-templates' },
-        { key: 'topics', label: t('engageSidebar.emailTopics'), icon: 'declarations', search: { tab: 'topics' }, testId: 'sidebar-engage-email-topics' },
-        { key: 'domains', label: t('engageSidebar.emailDomains'), icon: 'signVerify', search: { tab: 'domains' }, testId: 'sidebar-engage-email-domains' },
-        { key: 'messages', label: t('engageSidebar.emailMessages'), icon: 'documents', search: { tab: 'messages' }, testId: 'sidebar-engage-email-messages' },
-        { key: 'api', label: t('engageSidebar.emailApi'), icon: 'reports', search: { tab: 'api' }, testId: 'sidebar-engage-email-api' },
-      ];
-      const hrPayrollItems: ReadonlyArray<{
-        key: HrPayrollSubItem;
-        to: '/$slug/hr/payroll' | '/$slug/hr/declarations' | '/$slug/hr/bank-templates';
-        label: string;
-        icon: NavIconName;
-        testId: string;
-      }> = (
-        [
-          { key: 'payroll', to: '/$slug/hr/payroll', label: t('hrSidebar.payrollRuns'), icon: 'payroll', testId: 'sidebar-hr-payroll-runs' },
-          { key: 'declarations', to: '/$slug/hr/declarations', label: t('hrSidebar.payrollDeclarations'), icon: 'declarations', testId: 'sidebar-hr-payroll-declarations' },
-          { key: 'bankTemplates', to: '/$slug/hr/bank-templates', label: t('hrSidebar.payrollBankTemplates'), icon: 'bank', testId: 'sidebar-hr-payroll-bank-templates' },
-        ] as const
-      ).filter((entry) => isPathVisible(entry.to));
+        hasActiveNotesChild;
       const notesSmartBuckets: ReadonlyArray<{
         key: 'all' | 'daily' | 'meetings';
         label: string;
@@ -732,7 +592,7 @@ export function ShellNav({
           }}
           onContextMenu={onContextMenu}
           className={cn(
-            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
+            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
             isCurrent && !hasActiveNestedChild
               ? SIDEBAR_ACTIVE_PILL_CLASS
               : isCurrent && hasActiveNestedChild
@@ -763,468 +623,9 @@ export function ShellNav({
           buildRootLink()
         );
 
-      type FinanceChildEntry = {
-        key: string;
-        to:
-          | '/$slug/inbox'
-          | '/$slug/documents'
-          | '/$slug/vouchers'
-          | '/$slug/sales-invoices'
-          | '/$slug/customers'
-          | '/$slug/payment-reminders'
-          | '/$slug/vat'
-          | '/$slug/accounting/fct'
-          | '/$slug/accounting/tax-calendar'
-          | '/$slug/portal-invoices'
-          | '/$slug/household'
-          | '/$slug/stock'
-          | '/$slug/marketplace'
-          | '/$slug/journal'
-          | '/$slug/ledger'
-          | '/$slug/fixed-assets'
-          | '/$slug/budgets'
-          | '/$slug/accounting/month-end'
-          | '/$slug/accounting/risk-control';
-        label: string;
-        icon: NavIconName;
-        testId: string;
-        active: boolean;
-        badge?: string | number | null | undefined;
-      };
-      const renderFinanceTree = (config: {
-        groupKey: string;
-        expanded: boolean;
-        onExpandedChange: (next: boolean) => void;
-        toggleLabel: string;
-        entries: readonly FinanceChildEntry[];
-      }) => {
-        const visibleEntries = config.entries.filter((entry) => isPathVisible(entry.to));
-        if (visibleEntries.length < 2) {
-          return (
-            <li key={item.to}>
-              <div className="flex items-center gap-0.5">{rootLink}</div>
-            </li>
-          );
-        }
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId={`finance:${config.groupKey}`}
-              expanded={config.expanded}
-              onExpandedChange={config.onExpandedChange}
-              toggleLabel={config.toggleLabel}
-              toggleTestId={`sidebar-finance-${config.groupKey}-toggle`}
-              listTestId={`sidebar-finance-${config.groupKey}-list`}
-              listId={`${groupIdBase}-nested-finance-${config.groupKey}`}
-              trigger={rootLink}
-            >
-              {visibleEntries.map((entry) => (
-                <li key={entry.key}>
-                  <Link
-                    to={entry.to}
-                    params={{ slug }}
-                    preload="intent"
-                    onClick={(event) => {
-                      markPendingPath(resolveRoutePath(entry.to), event);
-                      onNavigate?.();
-                    }}
-                    data-testid={entry.testId}
-                    data-active={entry.active ? 'true' : undefined}
-                    className={cn(
-                      SIDEBAR_SUBITEM_CLASS,
-                      entry.active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                    )}
-                    activeOptions={{ exact: true }}
-                    activeProps={{ 'aria-current': 'location' as const }}
-                    {...(entry.active ? { 'aria-current': 'location' as const } : {})}
-                  >
-                    <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', entry.active && 'text-primary')} />
-                    <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    {entry.badge ? (
-                      <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{entry.badge}</span>
-                    ) : null}
-                  </Link>
-                </li>
-              ))}
-            </AppSidebarTree>
-          </li>
-        );
-      };
-
-      if (isFinanceDocumentsRoot) {
-        return renderFinanceTree({
-          groupKey: 'documents',
-          expanded: financeDocumentsTreeExpanded,
-          onExpandedChange: handleTreeExpandedChange('finance:documents', setFinanceDocumentsExpanded),
-          toggleLabel: t('financeSidebar.toggleDocuments'),
-          entries: [
-            { key: 'inbox', to: '/$slug/inbox', label: t('financeSidebar.documentsInbox'), icon: 'inbox', testId: 'sidebar-finance-documents-inbox', active: activeFinanceDocuments === 'inbox', badge: badges.documents },
-            { key: 'documents', to: '/$slug/documents', label: t('financeSidebar.documentsAll'), icon: 'documents', testId: 'sidebar-finance-documents-all', active: activeFinanceDocuments === 'documents' },
-            { key: 'vouchers', to: '/$slug/vouchers', label: t('financeSidebar.documentsVouchers'), icon: 'vouchers', testId: 'sidebar-finance-documents-vouchers', active: activeFinanceDocuments === 'vouchers' },
-          ],
-        });
-      }
-
-      if (isFinanceSalesRoot) {
-        return renderFinanceTree({
-          groupKey: 'sales',
-          expanded: financeSalesTreeExpanded,
-          onExpandedChange: handleTreeExpandedChange('finance:sales', setFinanceSalesExpanded),
-          toggleLabel: t('financeSidebar.toggleSales'),
-          entries: [
-            { key: 'salesInvoices', to: '/$slug/sales-invoices', label: t('financeSidebar.salesInvoices'), icon: 'salesInvoices', testId: 'sidebar-finance-sales-invoices', active: activeFinanceSales === 'salesInvoices' },
-            { key: 'customers', to: '/$slug/customers', label: t('financeSidebar.salesCustomers'), icon: 'customers', testId: 'sidebar-finance-sales-customers', active: activeFinanceSales === 'customers' },
-            { key: 'paymentReminders', to: '/$slug/payment-reminders', label: t('financeSidebar.salesReminders'), icon: 'alerts', testId: 'sidebar-finance-sales-reminders', active: activeFinanceSales === 'paymentReminders' },
-          ],
-        });
-      }
-
-      if (isFinanceTaxRoot) {
-        return renderFinanceTree({
-          groupKey: 'tax',
-          expanded: financeTaxTreeExpanded,
-          onExpandedChange: handleTreeExpandedChange('finance:tax', setFinanceTaxExpanded),
-          toggleLabel: t('financeSidebar.toggleTax'),
-          entries: [
-            { key: 'taxCalendar', to: '/$slug/accounting/tax-calendar', label: t('financeSidebar.taxCalendar'), icon: 'bookings', testId: 'sidebar-finance-tax-calendar', active: activeFinanceTax === 'taxCalendar' },
-            { key: 'vat', to: '/$slug/vat', label: t('financeSidebar.taxVat'), icon: 'vat', testId: 'sidebar-finance-tax-vat', active: activeFinanceTax === 'vat' },
-            { key: 'fct', to: '/$slug/accounting/fct', label: t('financeSidebar.taxFct'), icon: 'vat', testId: 'sidebar-finance-tax-fct', active: activeFinanceTax === 'fct' },
-            { key: 'portalInvoices', to: '/$slug/portal-invoices', label: t('financeSidebar.taxPortal'), icon: 'portalList', testId: 'sidebar-finance-tax-portal', active: activeFinanceTax === 'portalInvoices' },
-            { key: 'household', to: '/$slug/household', label: t('financeSidebar.taxHousehold'), icon: 'appHome', testId: 'sidebar-finance-tax-household', active: activeFinanceTax === 'household' },
-          ],
-        });
-      }
-
-      if (isFinanceStockRoot) {
-        return renderFinanceTree({
-          groupKey: 'stock',
-          expanded: financeStockTreeExpanded,
-          onExpandedChange: handleTreeExpandedChange('finance:stock', setFinanceStockExpanded),
-          toggleLabel: t('financeSidebar.toggleStock'),
-          entries: [
-            { key: 'stock', to: '/$slug/stock', label: t('financeSidebar.stockLevels'), icon: 'stock', testId: 'sidebar-finance-stock-levels', active: activeFinanceStock === 'stock' },
-            { key: 'marketplace', to: '/$slug/marketplace', label: t('financeSidebar.stockMarketplace'), icon: 'settingsSales', testId: 'sidebar-finance-stock-marketplace', active: activeFinanceStock === 'marketplace' },
-          ],
-        });
-      }
-
-      if (isFinanceBooksRoot) {
-        return renderFinanceTree({
-          groupKey: 'books',
-          expanded: financeBooksTreeExpanded,
-          onExpandedChange: handleTreeExpandedChange('finance:books', setFinanceBooksExpanded),
-          toggleLabel: t('financeSidebar.toggleBooks'),
-          entries: [
-            { key: 'journal', to: '/$slug/journal', label: t('financeSidebar.booksJournal'), icon: 'journal', testId: 'sidebar-finance-books-journal', active: activeFinanceBooks === 'journal' },
-            { key: 'ledger', to: '/$slug/ledger', label: t('financeSidebar.booksLedger'), icon: 'ledger', testId: 'sidebar-finance-books-ledger', active: activeFinanceBooks === 'ledger' },
-            { key: 'fixedAssets', to: '/$slug/fixed-assets', label: t('financeSidebar.booksFixedAssets'), icon: 'fixedAssets', testId: 'sidebar-finance-books-fixed-assets', active: activeFinanceBooks === 'fixedAssets' },
-            { key: 'budgets', to: '/$slug/budgets', label: t('financeSidebar.booksBudgets'), icon: 'reports', testId: 'sidebar-finance-books-budgets', active: activeFinanceBooks === 'budgets' },
-            { key: 'monthEnd', to: '/$slug/accounting/month-end', label: t('financeSidebar.booksMonthEnd'), icon: 'monthEndHub', testId: 'sidebar-finance-books-month-end', active: activeFinanceBooks === 'monthEnd' },
-            { key: 'riskControl', to: '/$slug/accounting/risk-control', label: t('financeSidebar.booksRiskControl'), icon: 'monthEndHub', testId: 'sidebar-finance-books-risk-control', active: activeFinanceBooks === 'riskControl' },
-          ],
-        });
-      }
-
-      if (isHrPayrollRoot && hrPayrollItems.length >= 2) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="hr:payroll"
-              expanded={hrPayrollTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('hr:payroll', setHrPayrollExpanded)}
-              toggleLabel={t('hrSidebar.togglePayroll')}
-              toggleTestId="sidebar-hr-payroll-toggle"
-              listTestId="sidebar-hr-payroll-list"
-              listId={nestedHrPayrollId}
-              trigger={rootLink}
-            >
-              {hrPayrollItems.map((entry) => {
-                const isEntryActive = activeHrPayroll === entry.key;
-                return (
-                  <li key={entry.key}>
-                    <Link
-                      to={entry.to}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(entry.to), event);
-                        onNavigate?.();
-                      }}
-                      data-testid={entry.testId}
-                      data-active={isEntryActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      activeOptions={{ exact: true }}
-                      activeProps={{ 'aria-current': 'location' as const }}
-                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
-      if (isEngageInboxRoot) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="engage:inbox"
-              expanded={engageInboxTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('engage:inbox', setEngageInboxExpanded)}
-              toggleLabel={t('engageSidebar.toggleInbox')}
-              toggleTestId="sidebar-engage-inbox-toggle"
-              listTestId="sidebar-engage-inbox-list"
-              listId={nestedEngageInboxId}
-              trigger={rootLink}
-            >
-              {engageInboxItems.map((bucket) => {
-                const isBucketActive = activeEngageInbox === bucket.key;
-                const href = `/${encodeURIComponent(slug)}/social/inbox${bucket.search.status ? `?status=${bucket.search.status}` : ''}`;
-                return (
-                  <li key={bucket.key}>
-                    <a
-                      href={href}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                          return;
-                        }
-                        event.preventDefault();
-                        void navigate({ to: '/$slug/social/inbox', params: { slug }, search: bucket.search });
-                        onNavigate?.();
-                      }}
-                      data-testid={`sidebar-engage-inbox-${bucket.key}`}
-                      data-active={isBucketActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isBucketActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      {...(isBucketActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      {bucket.key === 'new' ? (
-                        <NavIcon name="inbox" className={cn('size-3.5 shrink-0', isBucketActive && 'text-primary')} />
-                      ) : (
-                        <ProjectIcon name={bucket.key === 'pending' ? 'clock' : 'check'} className={cn('size-3.5 shrink-0', isBucketActive && 'text-primary')} />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
-                      {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
-                      )}
-                    </a>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
-      if (isEngageContactsRoot && engageContactItems.length >= 2) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="engage:contacts"
-              expanded={engageContactsTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('engage:contacts', setEngageContactsExpanded)}
-              toggleLabel={t('engageSidebar.toggleContacts')}
-              toggleTestId="sidebar-engage-contacts-toggle"
-              listTestId="sidebar-engage-contacts-list"
-              listId={nestedEngageContactsId}
-              trigger={rootLink}
-            >
-              {engageContactItems.map((entry) => {
-                const isEntryActive = activeEngageContacts === entry.key;
-                const href = entry.to.replace('$slug', encodeURIComponent(slug));
-                return (
-                  <li key={entry.key}>
-                    <a
-                      href={href}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                          return;
-                        }
-                        event.preventDefault();
-                        markPendingPath(resolveRoutePath(entry.to), event);
-                        void navigate({ to: entry.to, params: { slug } });
-                        onNavigate?.();
-                      }}
-                      data-testid={entry.testId}
-                      data-active={isEntryActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      {entry.key === 'contacts' ? (
-                        <ProjectIcon name="user" className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      ) : (
-                        <NavIcon name="companies" className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </a>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
-      if (isEngageSocialRoot) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="engage:social"
-              expanded={engageSocialTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('engage:social', setEngageSocialExpanded)}
-              toggleLabel={t('engageSidebar.toggleSocial')}
-              toggleTestId="sidebar-engage-social-toggle"
-              listTestId="sidebar-engage-social-list"
-              listId={nestedEngageSocialId}
-              trigger={rootLink}
-            >
-              {engageSocialItems.map((entry) => {
-                const isEntryActive = activeEngageSocial === entry.key;
-                const href = entry.to.replace('$slug', encodeURIComponent(slug));
-                return (
-                  <li key={entry.key}>
-                    <a
-                      href={href}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                          return;
-                        }
-                        event.preventDefault();
-                        markPendingPath(resolveRoutePath(entry.to), event);
-                        void navigate({ to: entry.to, params: { slug } });
-                        onNavigate?.();
-                      }}
-                      data-testid={`sidebar-engage-social-${entry.key}`}
-                      data-active={isEntryActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      {entry.icon === 'alerts' ? (
-                        <NavIcon name="alerts" className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      ) : (
-                        <ProjectIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                      {entry.badge ? (
-                        <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">{entry.badge}</span>
-                      ) : null}
-                    </a>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
-      if (isEngageAdsRoot && engageAdsItems.length >= 2) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="engage:ads"
-              expanded={engageAdsTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('engage:ads', setEngageAdsExpanded)}
-              toggleLabel={t('engageSidebar.toggleAds')}
-              toggleTestId="sidebar-engage-ads-toggle"
-              listTestId="sidebar-engage-ads-list"
-              listId={nestedEngageAdsId}
-              trigger={rootLink}
-            >
-              {engageAdsItems.map((entry) => {
-                const isEntryActive = activeEngageAds === entry.key;
-                return (
-                  <li key={entry.key}>
-                    <Link
-                      to={entry.to}
-                      params={{ slug }}
-                      onClick={(event) => {
-                        markPendingPath(resolveRoutePath(entry.to), event);
-                        onNavigate?.();
-                      }}
-                      data-testid={entry.testId}
-                      data-active={isEntryActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      activeOptions={{ exact: true }}
-                      activeProps={{ 'aria-current': 'location' as const }}
-                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
-      if (isEngageEmailRoot) {
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="engage:email"
-              expanded={engageEmailTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('engage:email', setEngageEmailExpanded)}
-              toggleLabel={t('engageSidebar.toggleEmail')}
-              toggleTestId="sidebar-engage-email-toggle"
-              listTestId="sidebar-engage-email-list"
-              listId={nestedEngageEmailId}
-              trigger={rootLink}
-            >
-              {engageEmailItems.map((entry) => {
-                const isEntryActive = activeEngageEmail === entry.key;
-                const href = `/${encodeURIComponent(slug)}/email?tab=${entry.key}`;
-                return (
-                  <li key={entry.key}>
-                    <a
-                      href={href}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                          return;
-                        }
-                        markPendingPath(resolveRoutePath('/$slug/email'), event, `?tab=${entry.key}`);
-                        event.preventDefault();
-                        void navigate({ to: '/$slug/email', params: { slug }, search: entry.search });
-                        onNavigate?.();
-                      }}
-                      data-testid={entry.testId}
-                      data-active={isEntryActive ? 'true' : undefined}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isEntryActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      {...(isEntryActive ? { 'aria-current': 'location' as const } : {})}
-                    >
-                      <NavIcon name={entry.icon} className={cn('size-3.5 shrink-0', isEntryActive && 'text-primary')} />
-                      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                    </a>
-                  </li>
-                );
-              })}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
       if (isMyWorkRoot) {
+        const visibleTodoLists = sidebarMyWork ? sidebarMyWork.lists.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS) : [];
+        const hasMoreTodoLists = Boolean(sidebarMyWork && sidebarMyWork.lists.length > MAX_SIDEBAR_DYNAMIC_ITEMS);
         return (
           <li key={item.to}>
             <AppSidebarTree
@@ -1311,12 +712,12 @@ export function ShellNav({
                   </li>
                 );
               })}
-              {sidebarMyWork && sidebarMyWork.lists.length > 0 && (
+              {visibleTodoLists.length > 0 && (
                 <>
                   <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
                     {t('myWorkSidebar.listsHeading')}
                   </li>
-                  {sidebarMyWork.lists.map((todoList) => {
+                  {visibleTodoLists.map((todoList) => {
                     const isListActive = onMyWorkRoute && activeMyWorkNav?.bucket === 'list' && activeMyWorkNav.listId === todoList.id;
                     const selection: MyWorkNavSelection = { bucket: 'list', listId: todoList.id };
                     const href = buildMyWorkHref(slug, selection);
@@ -1352,6 +753,22 @@ export function ShellNav({
                       </li>
                     );
                   })}
+                  {hasMoreTodoLists && (
+                    <li>
+                      <a
+                        href={buildMyWorkHref(slug, { bucket: 'all' })}
+                        onClick={(event) => {
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          navigateMyWorkBucket({ bucket: 'all' });
+                        }}
+                        data-testid="sidebar-my-work-view-all"
+                        className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
+                      </a>
+                    </li>
+                  )}
                 </>
               )}
             </AppSidebarTree>
@@ -1360,12 +777,14 @@ export function ShellNav({
       }
 
       if (isNotesRoot) {
+        const visibleNotebooks = sidebarNotes ? sidebarNotes.notebooks.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS) : [];
+        const hasMoreNotebooks = Boolean(sidebarNotes && sidebarNotes.notebooks.length > MAX_SIDEBAR_DYNAMIC_ITEMS);
         return (
           <li key={item.to}>
             <AppSidebarTree
               treeId="teamwork:notes"
-              expanded={notesExpanded}
-              onExpandedChange={setNotesExpanded}
+              expanded={notesTreeExpanded}
+              onExpandedChange={handleTreeExpandedChange('teamwork:notes', setNotesExpanded)}
               toggleLabel={t('notesSidebar.toggleList')}
               toggleTestId="sidebar-notes-toggle"
               listTestId="sidebar-notes-list"
@@ -1403,12 +822,12 @@ export function ShellNav({
                   </li>
                 );
               })}
-              {sidebarNotes && sidebarNotes.notebooks.length > 0 && (
+              {visibleNotebooks.length > 0 && (
                 <>
                   <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
                     {t('notesSidebar.notebooksHeading')}
                   </li>
-                  {sidebarNotes.notebooks.map((notebook) => {
+                  {visibleNotebooks.map((notebook) => {
                     const isNotebookActive = onNotesRoute && activeNotesNav?.view === 'notebook' && activeNotesNav.notebookId === notebook.id;
                     const selection: NotesNavSelection = { view: 'notebook', notebookId: notebook.id };
                     const href = buildNotesHref(slug, selection);
@@ -1442,6 +861,22 @@ export function ShellNav({
                       </li>
                     );
                   })}
+                  {hasMoreNotebooks && (
+                    <li>
+                      <a
+                        href={buildNotesHref(slug, { view: 'all' })}
+                        onClick={(event) => {
+                          if (!isPlainLeftClick(event)) return;
+                          event.preventDefault();
+                          navigateNotesView({ view: 'all' });
+                        }}
+                        data-testid="sidebar-notes-view-all"
+                        className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
+                      >
+                        <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
+                      </a>
+                    </li>
+                  )}
                 </>
               )}
             </AppSidebarTree>
@@ -1450,19 +885,21 @@ export function ShellNav({
       }
 
       if (nestedProjects) {
+        const visibleProjects = nestedProjects.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS);
+        const hasMoreProjects = nestedProjects.length > MAX_SIDEBAR_DYNAMIC_ITEMS;
         return (
           <li key={item.to}>
             <AppSidebarTree
               treeId="teamwork:projects"
-              expanded={projectsExpanded}
-              onExpandedChange={setProjectsExpanded}
+              expanded={projectsTreeExpanded}
+              onExpandedChange={handleTreeExpandedChange('teamwork:projects', setProjectsExpanded)}
               toggleLabel={t('projectNavCustomize.toggleProjectsList')}
               toggleTestId="sidebar-projects-toggle"
               listTestId="sidebar-projects-list"
               listId={nestedListId}
               trigger={rootLink}
             >
-              {nestedProjects.map((proj) => {
+              {visibleProjects.map((proj) => {
                 const isProjActive = activeProjectId === proj.id;
                 const projExpanded = projectNavMode === 'accordion' && isProjectAccordionExpanded(proj.id);
                 const projSubListId = `${groupIdBase}-proj-${proj.id}`;
@@ -1567,6 +1004,22 @@ export function ShellNav({
                   </li>
                 );
               })}
+              {hasMoreProjects && (
+                <li>
+                  <Link
+                    to="/$slug/projects"
+                    params={{ slug }}
+                    onClick={(event) => {
+                      markPendingPath(resolveRoutePath('/$slug/projects'), event);
+                      onNavigate?.();
+                    }}
+                    data-testid="sidebar-projects-view-all"
+                    className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
+                  </Link>
+                </li>
+              )}
             </AppSidebarTree>
           </li>
         );
@@ -1581,24 +1034,64 @@ export function ShellNav({
   const resolvedSettingsItems = settingsItems ?? installedItems(installedModules(), SETTINGS_ITEMS);
   const settingsPersonalItems = resolvedSettingsItems.filter((item) => item.group === 'personal');
   const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
+  const currentAppItems = current ? current.groups.flatMap((group) => group.items) : [];
+  const hasSignSettingsItem = current?.id === 'sign' && currentAppItems.some((item) => item.to === '/$slug/sign/settings');
+  const hasAiUsageItem = current?.id === 'ai' && currentAppItems.some((item) => item.to === '/$slug/ai-usage');
+  const hasAiConnectionsItem = current?.id === 'ai' && currentAppItems.some((item) => item.to === '/$slug/ai-connections');
+  const hasMarketingSocial = current?.id === 'marketing' && currentAppItems.some((item) => item.to === '/$slug/social');
+  const hasMarketingEmail = current?.id === 'marketing' && currentAppItems.some((item) => item.to === '/$slug/email');
+  const hasCrmSettings = current?.id === 'crm' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/sales');
+  const hasFinanceSettings = current?.id === 'finance' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/accounting');
+  const hasHrManagerSettings = current?.id === 'hr' && manager && currentAppItems.some((item) => item.to === '/$slug/hr/employees');
+  const hasTeamworkSettingsLink = current?.id === 'teamwork' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/security');
+  const marketingSocialSetupItems: ReadonlyArray<{
+    key: string;
+    to: '/$slug/social/channels' | '/$slug/social/snippets' | '/$slug/social/labels';
+    label: string;
+    testId: string;
+  }> =
+    hasMarketingSocial && manager
+      ? [
+          { key: 'channels', to: '/$slug/social/channels', label: t('socialChannels'), testId: 'sidebar-marketing-settings-channels' },
+          { key: 'snippets', to: '/$slug/social/snippets', label: t('socialSnippets'), testId: 'sidebar-marketing-settings-snippets' },
+          { key: 'labels', to: '/$slug/social/labels', label: t('socialLabels'), testId: 'sidebar-marketing-settings-labels' },
+        ]
+      : [];
+  const marketingEmailSetupItems: ReadonlyArray<{
+    key: 'domains' | 'messages' | 'api';
+    label: string;
+    testId: string;
+  }> =
+    hasMarketingEmail && manager
+      ? [
+          { key: 'domains', label: t('engageSidebar.emailDomains'), testId: 'sidebar-marketing-settings-domains' },
+          { key: 'messages', label: t('engageSidebar.emailMessages'), testId: 'sidebar-marketing-settings-messages' },
+          { key: 'api', label: t('engageSidebar.emailApi'), testId: 'sidebar-marketing-settings-api' },
+        ]
+      : [];
+  const showMarketingSettingsFooter =
+    current?.id === 'marketing' && (marketingSocialSetupItems.length > 0 || marketingEmailSetupItems.length > 0);
   const menuGroups: ReadonlyArray<{ id: string; heading: HeadedGroupId | null; ariaLabel?: string; items: readonly (NavItem | SettingsNavItem)[] }> = current
-    ? current.groups.map((group) => {
-        const heading = isHeadedGroup(group.id) ? group.id : null;
-        return {
-          id: group.id,
-          heading,
-          ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: t(`appNames.${current.id}`) }),
-          items: group.items,
-        };
-      })
+    ? current.groups
+        .map((group) => {
+          const heading = isHeadedGroup(group.id) ? group.id : null;
+          const items = group.items.filter((entry) => !FOOTER_PINNED_NAV_PATHS.has(entry.to));
+          return {
+            id: group.id,
+            heading,
+            ...(heading && group.id !== MORE_GROUP ? {} : { ariaLabel: t(`appNames.${current.id}`) }),
+            items,
+          };
+        })
+        .filter((group) => group.items.length > 0)
     : [];
 
-  if (mode === 'sidebar' && (secondaryCollapsed || app === 'messenger' || isVyWorkspacePath(pathname))) return null;
+  if (mode === 'sidebar' && (secondaryCollapsed || app === 'messenger' || app === 'analytics' || isVyWorkspacePath(pathname))) return null;
 
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
-    // On a phone the whole column scrolls as one (#3588); on desktop the unified 240px column scrolls its middle section
-    // while keeping the App Switcher pinned at top and Settings pinned at bottom-left (#7958, #7972).
+    // On a phone the whole column scrolls as one (#3588); on desktop the unified 224px (w-56) column scrolls its middle section
+    // while AppRail hosts the persistent top-level apps and bottom utility cluster (#7958, #7972, #13300).
     <nav aria-label={t('menu')} className="flex min-h-0 min-w-0 flex-1 max-md:items-start max-md:overflow-y-auto">
       <div ref={secondaryRef} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 px-3 py-0 max-md:min-h-full md:py-3">
         {isDrawer && (
@@ -1705,162 +1198,290 @@ export function ShellNav({
                   </section>
                 );
               })}
-              {current.id === 'sign' && (
-                <>
-                  <section
-                    aria-labelledby={`${groupIdBase}-sign-shortcuts`}
-                    data-testid="sidebar-sign-shortcuts"
-                    className="mt-3 border-t border-sidebar-border/60 pt-2.5"
+              {current.id === 'sign' && sidebarSign && sidebarSign.folders.length > 0 && (
+                <section
+                  aria-labelledby={`${groupIdBase}-sign-folders`}
+                  data-testid="sidebar-sign-folders"
+                  className="mt-3 border-t border-border/60 pt-2.5"
+                >
+                  <button
+                    type="button"
+                    id={`${groupIdBase}-sign-folders`}
+                    data-testid="sidebar-sign-folders-toggle"
+                    aria-expanded={signFoldersOpen}
+                    aria-controls={`${groupIdBase}-sign-folders-list`}
+                    onClick={() => setSignFoldersOpen((prev) => !prev)}
+                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-1 text-left text-xs font-medium text-subtle-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
                   >
-                    <p
-                      id={`${groupIdBase}-sign-shortcuts`}
-                      className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground"
-                    >
-                      {t('signSidebar.shortcutsHeading')}
-                    </p>
-                    <ul className="flex flex-col gap-0.5">
-                      {(
-                        [
-                          {
-                            key: 'actionNeeded',
-                            label: t('signSidebar.actionNeeded'),
-                            search: { tab: 'actionNeeded' as const },
-                            count: sidebarSign?.actionNeededCount,
-                            active:
-                              signSidebarState.isEnvelopesRoute &&
-                              signSidebarState.tab === 'actionNeeded' &&
-                              !signScheduledShortcutActive &&
-                              !signSidebarState.starredOnly &&
-                              !signSidebarState.folderId,
-                          },
-                          {
-                            key: 'waiting',
-                            label: t('signSidebar.waiting'),
-                            search: { tab: 'waiting' as const },
-                            count: sidebarSign?.waitingCount,
-                            active:
-                              signSidebarState.isEnvelopesRoute &&
-                              signSidebarState.tab === 'waiting' &&
-                              !signSidebarState.starredOnly &&
-                              !signSidebarState.folderId,
-                          },
-                          {
-                            key: 'scheduled',
-                            label: t('signSidebar.scheduled'),
-                            search: { tab: 'actionNeeded' as const, scheduled: '1' as const },
-                            count: sidebarSign?.scheduledCount,
-                            active: signScheduledShortcutActive && !signSidebarState.starredOnly && !signSidebarState.folderId,
-                          },
-                          {
-                            key: 'completed',
-                            label: t('signSidebar.completed'),
-                            search: { tab: 'completed' as const },
-                            count: sidebarSign?.completedCount,
-                            active:
-                              signSidebarState.isEnvelopesRoute &&
-                              signSidebarState.tab === 'completed' &&
-                              !signSidebarState.starredOnly &&
-                              !signSidebarState.folderId,
-                          },
-                          {
-                            key: 'drafts',
-                            label: t('signSidebar.drafts'),
-                            search: { tab: 'drafts' as const },
-                            count: sidebarSign?.draftCount,
-                            active:
-                              signSidebarState.isEnvelopesRoute &&
-                              signSidebarState.tab === 'drafts' &&
-                              !signSidebarState.starredOnly &&
-                              !signSidebarState.folderId,
-                          },
-                          {
-                            key: 'starred',
-                            label: t('signSidebar.starred'),
-                            search: { starred: '1' as const },
-                            count: sidebarSign?.starredCount,
-                            active: signSidebarState.isEnvelopesRoute && signSidebarState.starredOnly,
-                          },
-                        ] as const
-                      ).map((entry) => (
-                        <li key={entry.key}>
+                    <span>{t('signSidebar.foldersHeading')}</span>
+                    <NavIcon
+                      name="expand"
+                      className={cn('size-3.5 shrink-0 transition-transform motion-reduce:transition-none', signFoldersOpen && 'rotate-180')}
+                    />
+                  </button>
+                  <ul id={`${groupIdBase}-sign-folders-list`} hidden={!signFoldersOpen} className="mt-0.5 flex flex-col gap-0.5">
+                    {sidebarSign.folders.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS).map((folder) => {
+                      const isFolderActive =
+                        signSidebarState.isEnvelopesRoute && signSidebarState.folderId === folder.id;
+                      return (
+                        <li key={folder.id}>
                           <a
-                            href={buildSignEnvelopesHref(slug, entry.search)}
-                            onClick={(event) => navigateSignShortcut(entry.search, event)}
-                            data-testid={`sidebar-sign-shortcut-${entry.key}`}
-                            {...(entry.active ? { 'aria-current': 'page' as const } : {})}
+                            href={buildSignEnvelopesHref(slug, { folder: folder.id })}
+                            onClick={(event) => navigateSignShortcut({ folder: folder.id }, event)}
+                            data-testid={`sidebar-sign-folder-${folder.id}`}
+                            {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
-                              cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
-                              entry.active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
+                              SIDEBAR_SUBITEM_CLASS,
+                              isFolderActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                             )}
                           >
-                            <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                            {typeof entry.count === 'number' && entry.count > 0 && (
-                              <span className={cn('text-xs tabular-nums', entry.active ? 'text-current' : 'text-subtle-foreground')}>{entry.count}</span>
+                            <ProjectIcon name="folderTree" className="size-3.5 shrink-0" aria-hidden="true" />
+                            <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                            {typeof folder.envelopeCount === 'number' && folder.envelopeCount > 0 && (
+                              <span className={cn('text-xs tabular-nums', isFolderActive ? 'text-current' : 'text-subtle-foreground')}>
+                                {folder.envelopeCount}
+                              </span>
                             )}
                           </a>
                         </li>
-                      ))}
-                    </ul>
-                  </section>
-                  {sidebarSign && sidebarSign.folders.length > 0 && (
-                    <section
-                      aria-labelledby={`${groupIdBase}-sign-folders`}
-                      data-testid="sidebar-sign-folders"
-                      className="mt-3 border-t border-sidebar-border/60 pt-2.5"
-                    >
-                      <p
-                        id={`${groupIdBase}-sign-folders`}
-                        className="px-2.5 pb-1 text-xs font-medium text-subtle-foreground"
-                      >
-                        {t('signSidebar.foldersHeading')}
-                      </p>
-                      <ul className="flex flex-col gap-0.5">
-                        {sidebarSign.folders.map((folder) => {
-                          const isFolderActive =
-                            signSidebarState.isEnvelopesRoute && signSidebarState.folderId === folder.id;
-                          return (
-                            <li key={folder.id}>
-                              <a
-                                href={buildSignEnvelopesHref(slug, { folder: folder.id })}
-                                onClick={(event) => navigateSignShortcut({ folder: folder.id }, event)}
-                                data-testid={`sidebar-sign-folder-${folder.id}`}
-                                {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
-                                className={cn(
-                                  cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
-                                  isFolderActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                                )}
-                              >
-                                <ProjectIcon name="folderTree" className="size-3.5 shrink-0" aria-hidden="true" />
-                                <span className="min-w-0 flex-1 truncate">{folder.name}</span>
-                                {typeof folder.envelopeCount === 'number' && folder.envelopeCount > 0 && (
-                                  <span className={cn('text-xs tabular-nums', isFolderActive ? 'text-current' : 'text-subtle-foreground')}>
-                                    {folder.envelopeCount}
-                                  </span>
-                                )}
-                              </a>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </section>
-                  )}
-                </>
+                      );
+                    })}
+                    {sidebarSign.folders.length > MAX_SIDEBAR_DYNAMIC_ITEMS && (
+                      <li>
+                        <a
+                          href={buildSignEnvelopesHref(slug, {})}
+                          onClick={(event) => navigateSignShortcut({}, event)}
+                          data-testid="sidebar-sign-folders-view-all"
+                          className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
+                        </a>
+                      </li>
+                    )}
+                  </ul>
+                </section>
               )}
             </>
           ) : null}
         </div>
-        {showProjectsCustomize && (
-          <div className="border-t border-sidebar-border pt-2">
-            <button
-              type="button"
-              onClick={() => setCustomizeNavOpen(true)}
-              data-testid="project-nav-customize-trigger"
-              className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1"
+        {showMarketingSettingsFooter && (
+          <div ref={marketingSettingsHostRef} className="shrink-0 border-t border-border/60 pt-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                type="button"
+                data-testid="sidebar-marketing-settings-trigger"
+                data-active={marketingSettingsActive ? 'true' : undefined}
+                {...(marketingSettingsActive ? { 'aria-current': 'page' as const } : {})}
+                className={cn(sidebarRowClass(marketingSettingsActive), 'w-full justify-start text-left')}
+              >
+                <NavIcon name="settings" className={cn('size-4 shrink-0', marketingSettingsActive && 'text-primary')} />
+                <span className="min-w-0 flex-1 truncate">{t('appSettings.marketing')}</span>
+                <NavIcon name="expand" className="size-3.5 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent {...(isDrawer ? { container: marketingSettingsHostRef } : {})} side="top" align="start" className="w-56">
+                {marketingSocialSetupItems.length > 0 && (
+                  <>
+                    <div role="presentation" className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                      {t('appSettings.marketingGroupSocial')}
+                    </div>
+                    {marketingSocialSetupItems.map((entry) => (
+                      <DropdownMenuLinkItem
+                        key={entry.key}
+                        data-testid={entry.testId}
+                        render={
+                          <Link
+                            to={entry.to}
+                            params={{ slug }}
+                            onClick={(event) => {
+                              markPendingPath(resolveRoutePath(entry.to), event);
+                              onNavigate?.();
+                            }}
+                          />
+                        }
+                      >
+                        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                      </DropdownMenuLinkItem>
+                    ))}
+                  </>
+                )}
+                {marketingSocialSetupItems.length > 0 && marketingEmailSetupItems.length > 0 && <DropdownMenuSeparator />}
+                {marketingEmailSetupItems.length > 0 && (
+                  <>
+                    <div role="presentation" className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                      {t('appSettings.marketingGroupEmail')}
+                    </div>
+                    {marketingEmailSetupItems.map((entry) => (
+                      <DropdownMenuLinkItem
+                        key={entry.key}
+                        data-testid={entry.testId}
+                        render={
+                          <Link
+                            to="/$slug/email"
+                            params={{ slug }}
+                            search={{ tab: entry.key }}
+                            onClick={(event) => {
+                              markPendingPath(resolveRoutePath('/$slug/email'), event, `?tab=${entry.key}`);
+                              onNavigate?.();
+                            }}
+                          />
+                        }
+                      >
+                        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                      </DropdownMenuLinkItem>
+                    ))}
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        )}
+        {hasCrmSettings && (
+          <div className="shrink-0 border-t border-border/60 pt-2">
+            <Link
+              to="/$slug/settings/sales"
+              params={{ slug }}
+              onClick={(event) => {
+                markPendingPath(resolveRoutePath('/$slug/settings/sales'), event);
+                onNavigate?.();
+              }}
+              data-testid="sidebar-app-settings-link"
+              data-app-settings="crm"
+              className={sidebarRowClass(false)}
             >
-              <ProjectIcon name="filters" className="size-3.5 shrink-0" />
-              <span className="truncate">{t('projectNavCustomize.trigger')}</span>
-            </button>
-            <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+              <NavIcon name="settings" className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t('appSettings.crm')}</span>
+            </Link>
+          </div>
+        )}
+        {hasFinanceSettings && (
+          <div className="shrink-0 border-t border-border/60 pt-2">
+            <Link
+              to="/$slug/settings/accounting"
+              params={{ slug }}
+              onClick={(event) => {
+                markPendingPath(resolveRoutePath('/$slug/settings/accounting'), event);
+                onNavigate?.();
+              }}
+              data-testid="sidebar-app-settings-link"
+              data-app-settings="finance"
+              className={sidebarRowClass(false)}
+            >
+              <NavIcon name="settings" className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t('appSettings.finance')}</span>
+            </Link>
+          </div>
+        )}
+        {hasHrManagerSettings && (
+          <div className="shrink-0 border-t border-border/60 pt-2">
+            <Link
+              to="/$slug/hr/employees"
+              params={{ slug }}
+              search={{ tab: 'settings' }}
+              onClick={(event) => {
+                markPendingPath(resolveRoutePath('/$slug/hr/employees'), event, '?tab=settings');
+                onNavigate?.();
+              }}
+              data-testid="sidebar-app-settings-link"
+              data-app-settings="hr"
+              className={sidebarRowClass(false)}
+            >
+              <NavIcon name="settings" className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{t('appSettings.hr')}</span>
+            </Link>
+          </div>
+        )}
+        {current?.id === 'teamwork' && (showProjectsCustomize || hasTeamworkSettingsLink) && (
+          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-teamwork-settings-footer">
+            {showProjectsCustomize && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCustomizeNavOpen(true)}
+                  data-testid="project-nav-customize-trigger"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1"
+                >
+                  <ProjectIcon name="filters" className="size-3.5 shrink-0" />
+                  <span className="truncate">{t('projectNavCustomize.trigger')}</span>
+                </button>
+                <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
+              </>
+            )}
+            {hasTeamworkSettingsLink && (
+              <Link
+                to="/$slug/settings/security"
+                params={{ slug }}
+                hash="meeting-platforms"
+                onClick={(event) => {
+                  markPendingPath(resolveRoutePath('/$slug/settings/security'), event);
+                  onNavigate?.();
+                }}
+                data-testid="sidebar-app-settings-link"
+                data-app-settings="teamwork"
+                className={sidebarRowClass(false)}
+              >
+                <NavIcon name="settings" className="size-4 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">{t('appSettings.teamwork')}</span>
+              </Link>
+            )}
+          </div>
+        )}
+        {hasSignSettingsItem && (
+          <div className="shrink-0 border-t border-border/60 pt-2">
+            <Link
+              to="/$slug/sign/settings"
+              params={{ slug }}
+              onClick={(event) => {
+                markPendingPath(resolveRoutePath('/$slug/sign/settings'), event);
+                onNavigate?.();
+              }}
+              data-testid="sidebar-app-settings-link"
+              data-app-settings="sign"
+              activeOptions={{ exact: true }}
+              {...(currentTo === '/$slug/sign/settings' ? { 'aria-current': 'page' as const } : {})}
+              className={sidebarRowClass(currentTo === '/$slug/sign/settings')}
+            >
+              <NavIcon name="settings" className={cn('size-4 shrink-0', currentTo === '/$slug/sign/settings' && 'text-primary')} />
+              <span className="min-w-0 flex-1 truncate">{t('appSettings.sign')}</span>
+            </Link>
+          </div>
+        )}
+        {(hasAiUsageItem || hasAiConnectionsItem) && (
+          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-ai-footer">
+            {hasAiUsageItem && (
+              <Link
+                to="/$slug/ai-usage"
+                params={{ slug }}
+                onClick={(event) => {
+                  markPendingPath(resolveRoutePath('/$slug/ai-usage'), event);
+                  onNavigate?.();
+                }}
+                data-testid="sidebar-ai-usage-link"
+                activeOptions={{ exact: true }}
+                {...(currentTo === '/$slug/ai-usage' ? { 'aria-current': 'page' as const } : {})}
+                className={sidebarRowClass(currentTo === '/$slug/ai-usage')}
+              >
+                <NavIcon name="aiUsage" className={cn('size-4 shrink-0', currentTo === '/$slug/ai-usage' && 'text-primary')} />
+                <span className="min-w-0 flex-1 truncate">{t('aiUsage')}</span>
+              </Link>
+            )}
+            {hasAiConnectionsItem && (
+              <Link
+                to="/$slug/ai-connections"
+                params={{ slug }}
+                onClick={(event) => {
+                  markPendingPath(resolveRoutePath('/$slug/ai-connections'), event);
+                  onNavigate?.();
+                }}
+                data-testid="sidebar-app-settings-link"
+                data-app-settings="ai"
+                activeOptions={{ exact: true }}
+                {...(currentTo === '/$slug/ai-connections' ? { 'aria-current': 'page' as const } : {})}
+                className={sidebarRowClass(currentTo === '/$slug/ai-connections')}
+              >
+                <NavIcon name="aiConnections" className={cn('size-4 shrink-0', currentTo === '/$slug/ai-connections' && 'text-primary')} />
+                <span className="min-w-0 flex-1 truncate">{t('appSettings.ai')}</span>
+              </Link>
+            )}
           </div>
         )}
         {isDrawer && (
@@ -1961,7 +1582,7 @@ function MoreGroup({ id, className, label, containsCurrent, hasBadge, children }
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((value) => !value)}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-subtle-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-0 md:py-1"
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs font-medium text-subtle-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-0 md:py-1"
       >
         <span>{label}</span>
         {/* A count on a folded item would be out of sight: a dot on the closed button says something waits inside, as the rail's dot does. */}
@@ -2096,7 +1717,7 @@ export function AccountPanel({
   );
 }
 
-// The account menu at the foot of the navigation (#4502): keeps subtle active-org context visible on the trigger and
+// The account menu at the foot of the navigation (#4502, #13300): keeps active-org context visible on the trigger and
 // houses OrgMenu, theme/language segmented controls, support/status links, and sign-out inside a clean Popover.
 export function AccountPopover({
   slug,
@@ -2112,7 +1733,7 @@ export function AccountPopover({
   email: string | undefined;
   identityPending?: boolean | undefined;
   compact?: boolean;
-  variant?: 'sidebar' | 'topbar' | 'drawer';
+  variant?: 'sidebar' | 'topbar' | 'drawer' | 'rail';
   onNavigate?: (() => void) | undefined;
 }) {
   const t = useTranslations('nav');
@@ -2123,102 +1744,179 @@ export function AccountPopover({
   const initial = (email?.trim()[0] ?? orgName.trim()[0] ?? 'L').toUpperCase();
   const compactLabel = email ? `${email} · ${orgName}` : orgName;
   const isTopBar = variant === 'topbar';
-  const showTopBarSkeleton = isTopBar && identityPending && !current && !email;
-  const isCompact = !isTopBar && compact;
+  const isRail = variant === 'rail';
+  const showSkeleton = (isTopBar || isRail) && identityPending && !current && !email;
+  const isCompact = !isTopBar && !isRail && compact;
   const closeAndNavigate = () => {
     setOpen(false);
     onNavigate?.();
   };
+
+  const triggerElement = (
+    <PopoverTrigger
+      data-testid="account-menu-trigger"
+      aria-busy={showSkeleton || undefined}
+      title={isTopBar || isRail || isCompact ? (showSkeleton ? t('account') : compactLabel) : undefined}
+      className={
+        isTopBar
+          ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent lg:min-w-28'
+          : isRail
+            ? compact
+              ? 'group/account flex min-h-[42px] w-full shrink-0 items-center justify-center rounded-xl transition-colors outline-none hover:bg-foreground/[0.06] focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset data-popup-open:bg-foreground/[0.08] motion-reduce:transition-none'
+              : 'group/account flex h-10 w-full shrink-0 items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent motion-reduce:transition-none'
+            : isCompact
+              ? 'flex size-9 items-center justify-center rounded-lg outline-none hover:bg-sidebar-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
+              : 'group/account flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent md:min-h-10'
+      }
+    >
+      {isTopBar ? (
+        showSkeleton ? (
+          <>
+            <span className="sr-only">{t('account')}</span>
+            <span
+              aria-hidden="true"
+              data-testid="account-menu-skeleton"
+              className="size-6 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+            />
+            <span
+              aria-hidden="true"
+              className="hidden h-3.5 w-16 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none lg:inline-block"
+            />
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+            />
+          </>
+        ) : (
+          <>
+            <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
+            <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+              {initial}
+            </span>
+            <span className="hidden min-w-0 flex-1 truncate text-xs font-medium text-foreground lg:inline">
+              {orgName}
+            </span>
+            <span className="sr-only lg:hidden">{orgName}</span>
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+            />
+          </>
+        )
+      ) : isRail ? (
+        compact ? (
+          showSkeleton ? (
+            <>
+              <span className="sr-only">{t('account')}</span>
+              <span
+                aria-hidden="true"
+                data-testid="account-menu-skeleton"
+                className="size-8 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+              />
+            </>
+          ) : (
+            <>
+              <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
+              <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+                {initial}
+              </span>
+            </>
+          )
+        ) : showSkeleton ? (
+          <>
+            <span className="sr-only">{t('account')}</span>
+            <span
+              aria-hidden="true"
+              data-testid="account-menu-skeleton"
+              className="size-7 shrink-0 animate-pulse bg-muted/70 rounded-full motion-reduce:animate-none"
+            />
+            <span
+              aria-hidden="true"
+              className="h-3.5 w-20 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none"
+            />
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground"
+            />
+          </>
+        ) : (
+          <>
+            <span className="sr-only">{t('account')}: </span>
+            <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+              {initial}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-xs font-medium text-foreground">
+                {orgName}
+              </span>
+              {email && (
+                <span className="block truncate text-xs text-muted-foreground">
+                  {email}
+                </span>
+              )}
+            </span>
+            <NavIcon
+              name="expand"
+              className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+            />
+          </>
+        )
+      ) : isCompact ? (
+        <>
+          <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
+          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+            {initial}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="sr-only">{t('account')}: </span>
+          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center bg-primary/15 text-xs font-semibold text-primary rounded-full">
+            {initial}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-xs font-medium text-foreground" title={email}>
+              {email ?? t('account')}
+            </span>{' '}
+            <span className="block truncate text-xs text-muted-foreground" title={orgName}>
+              {orgName}
+            </span>
+          </span>
+          <NavIcon
+            name="expand"
+            className="shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
+          />
+        </>
+      )}
+    </PopoverTrigger>
+  );
+
   return (
     <div
       ref={host}
       className={
         isTopBar
           ? 'relative shrink-0'
-          : isCompact
-            ? 'mt-1 flex w-full shrink-0 justify-center border-t pt-1.5'
-            : 'mt-3 shrink-0 border-t pt-2'
+          : isRail
+            ? 'relative w-full shrink-0'
+            : isCompact
+              ? 'mt-1 flex w-full shrink-0 justify-center border-t pt-1.5'
+              : 'mt-3 shrink-0 border-t pt-2'
       }
     >
       <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          data-testid="account-menu-trigger"
-          aria-busy={showTopBarSkeleton || undefined}
-          title={isTopBar || isCompact ? (showTopBarSkeleton ? t('account') : compactLabel) : undefined}
-          className={
-            isTopBar
-              ? 'group/account inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg px-2 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent lg:min-w-28'
-              : isCompact
-                ? 'flex size-9 items-center justify-center rounded-lg outline-none hover:bg-sidebar-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent'
-                : 'group/account flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-sidebar-accent focus-visible:ring-3 focus-visible:ring-ring/50 data-popup-open:bg-sidebar-accent md:min-h-10'
-          }
-        >
-          {isTopBar ? (
-            showTopBarSkeleton ? (
-              <>
-                <span className="sr-only">{t('account')}</span>
-                <span
-                  aria-hidden="true"
-                  data-testid="account-menu-skeleton"
-                  className="size-6 shrink-0 animate-pulse rounded-full bg-muted/70 motion-reduce:animate-none"
-                />
-                <span
-                  aria-hidden="true"
-                  className="hidden h-3.5 w-16 shrink-0 animate-pulse rounded bg-muted/70 motion-reduce:animate-none lg:inline-block"
-                />
-                <NavIcon
-                  name="expand"
-                  className="ml-auto size-3.5 shrink-0 text-muted-foreground"
-                />
-              </>
-            ) : (
-              <>
-                <span className="sr-only">{`${t('account')}: ${email ? `${email} · ` : ''}`}</span>
-                <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                  {initial}
-                </span>
-                <span className="hidden min-w-0 flex-1 truncate text-xs font-medium text-foreground lg:inline">
-                  {orgName}
-                </span>
-                <span className="sr-only lg:hidden">{orgName}</span>
-                <NavIcon
-                  name="expand"
-                  className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
-                />
-              </>
-            )
-          ) : isCompact ? (
-            <>
-              <span className="sr-only">{`${t('account')}: ${compactLabel}`}</span>
-              <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                {initial}
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="sr-only">{t('account')}: </span>
-              <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
-                {initial}
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-xs font-medium text-foreground" title={email}>
-                  {email ?? t('account')}
-                </span>{' '}
-                <span className="block truncate text-xs text-muted-foreground" title={orgName}>
-                  {orgName}
-                </span>
-              </span>
-              <NavIcon
-                name="expand"
-                className="shrink-0 text-muted-foreground transition-transform group-data-popup-open/account:rotate-180 motion-reduce:transition-none"
-              />
-            </>
-          )}
-        </PopoverTrigger>
+        {isRail && compact ? (
+          <Tooltip>
+            <TooltipTrigger render={triggerElement} />
+            <TooltipContent side="right">{showSkeleton ? t('account') : compactLabel}</TooltipContent>
+          </Tooltip>
+        ) : (
+          triggerElement
+        )}
         <PopoverContent
           container={host}
-          side={isTopBar ? 'bottom' : isCompact ? 'right' : 'top'}
-          align={isTopBar || isCompact ? 'end' : 'start'}
+          side={isTopBar ? 'bottom' : isRail || isCompact ? 'right' : 'top'}
+          align={isTopBar || isRail || isCompact ? 'end' : 'start'}
           sideOffset={8}
           aria-label={t('account')}
           className="w-72 p-3"

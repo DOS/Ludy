@@ -40,10 +40,12 @@ describe('module manifests declare their permissions (#1630)', () => {
     // The gates on main: kernel.proposal.approve and its bulk form, finance.period.unlock, finance.vat.return_mark, and
     // the ledger policy.
     expect(uses.map((u) => `${u.by}: ${u.permission}`).sort()).toEqual([
+      'command finance.close.autopilot_prepare: finance.vat.file',
       'command finance.payroll_posting.regime: finance.proposal.approve',
       'command finance.period.unlock: finance.period.unlock',
       'command finance.tax_filing_receipt.record: finance.vat.file',
       'command finance.vat.return_mark: finance.vat.file',
+      'command finance.vy_ly.dispatch: finance.vat.file',
       'command hr.addendum.create: hr.payroll.run',
       'command hr.addendum.esign.link: hr.payroll.run',
       'command hr.addendum.esign.sync: hr.payroll.run',
@@ -224,6 +226,8 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.workLocation.update: hr.payroll.run',
       'command kernel.proposal.approve: finance.proposal.approve',
       'command kernel.proposal.approve_many: finance.proposal.approve',
+      'command kernel.proposal.approve_run_batch: finance.proposal.approve',
+      'command kernel.proposal.reject_run_batch: finance.proposal.approve',
       'the approval policy (LEDGER_APPROVE_PERMISSION): finance.proposal.approve',
     ]);
     expect(permissionProblems(MODULE_MANIFESTS, { uses })).toEqual([]);
@@ -366,7 +370,7 @@ describe("the app's permission checks (#1641)", () => {
     const { uses, problems } = appPermissionUses(appSources(), contract);
     expect(problems).toEqual([]);
     // The unlock is decided per legal entity by the lock state the server answers (unlockable, #1507), not by the org list.
-    expect(uses.map((u) => u.permission).sort()).toEqual(['finance.proposal.approve', 'kernel.conversation.direct.read', 'kernel.conversation.direct.write', 'vy.use']);
+    expect(uses.map((u) => u.permission).sort()).toEqual(['finance.proposal.approve', 'finance.vat.file', 'kernel.conversation.direct.read', 'kernel.conversation.direct.write', 'vy.use']);
     expect(permissionProblems(MODULE_MANIFESTS, { uses: [...staticPermissionUses().uses, ...uses] })).toEqual([]);
   });
 

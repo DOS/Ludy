@@ -11,7 +11,7 @@ export type ExportTemplateVoucherKind = (typeof EXPORT_TEMPLATE_VOUCHER_KINDS)[n
 export const EXPORT_TEMPLATE_DATE_FORMATS = ['DD/MM/YYYY', 'YYYY-MM-DD'] as const;
 export type ExportTemplateDateFormat = (typeof EXPORT_TEMPLATE_DATE_FORMATS)[number];
 
-export const EXPORT_TEMPLATE_BUILTIN_IDS = ['misa_sme', 'fast_accounting', 'bravo'] as const;
+export const EXPORT_TEMPLATE_BUILTIN_IDS = ['misa_sme', 'fast_accounting', 'bravo', 'smart_pro', 'easybooks'] as const;
 export type ExportTemplateBuiltinId = (typeof EXPORT_TEMPLATE_BUILTIN_IDS)[number];
 
 export const EXPORT_TEMPLATE_MAX_COLUMNS = 60;

@@ -346,32 +346,32 @@ const PUBLIC: Record<string, string> = {
     'Client Portal RFI & Submittal sign-off decision endpoint (#13145, Wave 45B Slice 1, graduated from Step 0 #13133): POST JSON with 43-char 256-bit portal capability token in x-portal-token header only, per-IP and per-token-hash rate limits before 16 KB body cap, publicPageAllowed (org_app_on(projects) + billing entitlement) -> opaque 404, OTP check when allowed_emails is configured, and tainted append-only portal_decision entry recorded via ludy_projects.portal_rfi_submittal_decide',
   '/api/channels/oauth/return-origin':
     'dual-domain OAuth callback return-origin lookup (#13286, graduated from Step 0 #13291): POST only, 1 KB body cap, per-IP rate limit (60/min), Cache-Control: no-store, takes only { provider, state } (43-char base64url hashed via SHA-256 against a dedicated ChannelOAuthAttempt record in definer-only ludy_kernel.oauth_record, isolated from MCP records and never consuming ludy_kernel.oauth_state), returns ONLY { returnOrigin: string | null } strictly re-validated against appOrigins(config) (APP_URL + APP_URL_ALIASES, no https->http downgrade), and exposes zero org, user, or tenant PII',
+  '/api/help-center/:orgSlug':
+    'public CRM Help Center FAQ portal list and accent-insensitive search (#13306, Slice 1 graduated from Step 0 #13309): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404 when disabled, unentitled, or missing), invokes ludy_crm.help_center_public_list(text,text) returning only published articles in active collections with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug':
+    'public CRM Help Center single published article view (#13306, Slice 1 graduated from Step 0 #13309): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
+  '/api/help-center/:orgSlug/articles/:articleSlug/vote':
+    'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 graduated from Step 0 #13309): POST only, 1 KB JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
+  '/api/help-center/:orgSlug/inquiry':
+    'public CRM Help Center website escalation inquiry form (#13308, Slice 3 graduated from Step 0 #13342): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated and honeypot field, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL',
+  '/api/v1/social/channels':
+    'external Social REST API v1 connected channel list (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/v1/social/channel-sets':
+    'external Social REST API v1 channel-set list (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/v1/social/media':
+    'external Social REST API v1 media upload (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:media scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, upload concurrency guards, org 24h upload quota, magic-byte sniffing, and SOCIAL_VIDEO_MAX_BYTES ceiling storing source = social files',
+  '/api/v1/social/posts':
+    'external Social REST API v1 post create/schedule/publish (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging',
+  '/api/v1/social/posts/:id':
+    'external Social REST API v1 post status lookup (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/mail/message-preview':
+    'Ludy Mail Slice 2b (#13487, graduated from Step 0 #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default and https: data: only with explicit allowRemoteImages opt-in, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks active session standing and mail.message.preview_source RLS on every GET',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/help-center/:orgSlug':
-    'public CRM Help Center FAQ portal list and accent-insensitive search (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404 when disabled, unentitled, or missing), invokes ludy_crm.help_center_public_list(text,text) returning only published articles in active collections with zero org_id, draft, archived, or updated_by PII exposure',
-  '/api/help-center/:orgSlug/articles/:articleSlug':
-    'public CRM Help Center single published article view (#13306, Slice 1 Step 0): GET only, rate-limited per IP, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_article(text,text) returning only one published article in an active collection with zero org_id, draft, archived, or updated_by PII exposure',
-  '/api/help-center/:orgSlug/articles/:articleSlug/vote':
-    'public CRM Help Center article helpful/unhelpful vote (#13306, Slice 1 Step 0): POST only, small JSON body cap, per-IP and per-target rate limits, drops automated/bot traffic via isAutomated, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_article_public_vote(text,text,boolean) with zero org_id or PII exposure',
-  '/api/help-center/:orgSlug/inquiry':
-    'public CRM Help Center website escalation inquiry form (#13308, Slice 3 Step 0): POST only, strict 4 KB body cap, per-IP/per-org/per-IP-per-org WindowRateLimiter + zero-CAPTCHA HMAC challenge (public-edge.ts), drops automated/bot traffic via isAutomated, requires explicit PDPL consent, strict PUBLIC_PAGE_CSP and Cache-Control: no-store, gated via publicPageAllowed (ludy_crm.public_page_org(help_center) + runtime.appEntitled(orgId, crm) -> uniform opaque 404), invokes ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text) queueing into web_inquiry Inbox channel with sender_unverified = true and party_id = NULL (Step 1 moves to PUBLIC)',
-  '/api/v1/social/channels':
-    'external Social REST API v1 connected channel list (#13453, Batch 105 Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
-  '/api/v1/social/channel-sets':
-    'external Social REST API v1 channel-set list (#13453, Batch 105 Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
-  '/api/v1/social/media':
-    'external Social REST API v1 media upload (#13453, Batch 105 Step 0): Bearer org API key hashed via SHA-256, enforces social:media scope, org_app_on + entitlement opaque 404, per-IP + per-key rate limits, upload concurrency guards, org 24h upload quota, magic-byte sniffing, and SOCIAL_VIDEO_MAX_BYTES ceiling storing source = social files',
-  '/api/v1/social/posts':
-    'external Social REST API v1 post create/schedule/publish (#13453, Batch 105 Step 0): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging',
-  '/api/v1/social/posts/:id':
-    'external Social REST API v1 post status lookup (#13453, Batch 105 Step 0): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
-  '/api/mail/message-preview':
-    'Ludy Mail Slice 2b (#13487, Batch 105 Step 0, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default and https: data: only with explicit allowRemoteImages opt-in, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks active session standing and mail.message.preview_source RLS on every GET',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -506,27 +506,25 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
-  it('pins HTTP methods on /api/help-center/* routes once registered (#13306)', () => {
+  it('pins HTTP methods on /api/help-center/* routes (#13306, #13308)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
     const helpCenterRoutes = registered.filter(
       (r) =>
         r.path === '/api/help-center/:orgSlug' ||
         r.path === '/api/help-center/:orgSlug/articles/:articleSlug' ||
-        r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote',
+        r.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote' ||
+        r.path === '/api/help-center/:orgSlug/inquiry',
     );
+    expect(helpCenterRoutes.length).toBe(4);
     for (const route of helpCenterRoutes) {
       if (route.path === '/api/help-center/:orgSlug' || route.path === '/api/help-center/:orgSlug/articles/:articleSlug') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
-      } else if (route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote') {
+      } else if (
+        route.path === '/api/help-center/:orgSlug/articles/:articleSlug/vote' ||
+        route.path === '/api/help-center/:orgSlug/inquiry'
+      ) {
         expect(route.method, `${route.path} must be POST-only, found ${route.method}`).toBe('POST');
       }
-    }
-  });
-
-  it('keeps /api/help-center/:orgSlug/inquiry POST-only once registered (#13308)', () => {
-    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/help-center/:orgSlug/inquiry');
-    for (const route of registered) {
-      expect(route.method, `/api/help-center/:orgSlug/inquiry must be POST-only, found ${route.method}`).toBe('POST');
     }
   });
 
@@ -534,6 +532,31 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/c/:token');
     for (const route of registered) {
       expect(['GET', 'HEAD'], `/-/c/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /api/mail/message-preview GET-only once registered (#13355, #13404)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/mail/message-preview');
+    for (const route of registered) {
+      expect(['GET', 'HEAD'], `/api/mail/message-preview must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /api/v1/social/* routes restricted to their declared HTTP methods once registered (#13453)', () => {
+    const allowed: Record<string, readonly string[]> = {
+      '/api/v1/social/channels': ['GET', 'HEAD'],
+      '/api/v1/social/channel-sets': ['GET', 'HEAD'],
+      '/api/v1/social/media': ['POST'],
+      '/api/v1/social/posts': ['POST'],
+      '/api/v1/social/posts/:id': ['GET', 'HEAD'],
+    };
+    const routes = routesOf(app(refusingAuthenticate({ count: 0 })));
+    for (const [path, methods] of Object.entries(allowed)) {
+      const registered = routes.filter((r) => r.path === path);
+      expect(registered.length, path).toBeGreaterThanOrEqual(1);
+      for (const route of registered) {
+        expect(methods, `${path} must allow only ${methods.join('/')}, found ${route.method}`).toContain(route.method);
+      }
     }
   });
 

@@ -19,11 +19,12 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AiMeter } from '../components/ai-meter.tsx';
-import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
+import { CoworkerEntitlements, entitlementState } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { listCoworkers, type CoworkerEntitlementView } from '../lib/coworker-chat.ts';
 import {
   EVERY_ENTITY,
   LE_SCOPE_MAX,
@@ -1015,7 +1016,7 @@ export function BudgetDialog({
 
 // The features the app has a name for (aiMeter.features); the keys are the server's with the dot as an underscore.
 // `finance_ly_ops_turn` is retained solely as a retired/legacy meter label for historical usage rows (#1210, #8549).
-const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'finance_ly_ops_turn', 'finance_ly_action_draft', 'finance_export_template_suggest', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'social_landing_page_draft', 'social_landing_catalog_copy_draft', 'social_landing_flash_copy_draft', 'social_campaign_qr_copy_draft', 'social_marketing_campaign_kit_draft', 'social_marketing_campaign_roi_brief', 'social_testimonial_quote', 'social_landing_testimonials', 'social_promo_copy_draft', 'social_workshop_promo_draft', 'social_listening_triage', 'social_label_suggest', 'social_inbox_bottleneck_digest', 'email_draft', 'email_rewrite', 'email_campaign_summary', 'email_sequence_funnel_summary', 'email_journey_recommend', 'email_journey_step_copy', 'email_reply_opt_out', 'email_send_time_explain', 'messenger_vy_mention', 'crm_booking_schedule', 'conversation_draft', 'conversation_faq_mining', 'conversation_comment_rule_suggest', 'conversation_attachment_transcribe', 'conversation_attachment_summary', 'conversation_intent', 'conversation_contact_rank', 'conversations_task_title_suggest', 'crm_company_rank', 'crm_quote_suggest', 'crm_chat_order_suggest', 'crm_order_payment_reminder', 'crm_booking_deposit_reminder', 'crm_loyalty_message_suggest', 'crm_loyalty_campaign_suggest', 'crm_referral_message_suggest', 'crm_referral_campaign_suggest', 'crm_customer_portal_suggest', 'crm_csat_recovery', 'crm_order_return_triage', 'crm_followup_draft', 'crm_retainer_renewal_draft', 'crm_service_pack_renewal', 'crm_group_session_waitlist_offer', 'crm_gift_card_expiry_reminder', 'crm_gift_card_promo_copy', 'crm_affiliate_promo_kit', 'crm_affiliate_settlement_notice', 'crm_lifecycle_message_suggest', 'crm_lifecycle_birthday_campaign_suggest', 'crm_restock_waitlist_notice_draft', 'crm_lead_score_followup', 'crm_rep_mailbox_extract', 'crm_meeting_brief', 'crm_meeting_research', 'crm_contact_profile_extract', 'crm_enrichment_prioritize', 'crm_enrichment_signature', 'crm_pipeline_insights', 'crm_attribution_brief', 'crm_company_dossier', 'crm_dy_bundle', 'crm_custom_fields_fill_suggest', 'crm_shipping_recommendation', 'finance_payment_reminder', 'finance_reminder_draft', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'hr_payslip_delivery_summary', 'hr_salary_advance_summary', 'hr_asset_clearance_summary', 'hr_certificate_compliance_summary', 'hr_document_checklist_summary', 'hr_recognition_discipline_summary', 'hr_approval_triage', 'hr_candidate_email_draft', 'hr_candidate_screen_draft', 'hr_review_draft', 'hr_pit_finalization_summary', 'hr_contractor_payout_check', 'hr_preboarding_readiness', 'hr_shift_schedule_check', 'hr_timesheet_freeze_check', 'hr_payroll_variance_digest', 'hr_payroll_gl_reconcile_explain', 'hr_payroll_pit_annual_explain', 'hr_payroll_bhxh_reconcile_explain', 'hr_offboarding_blocker_explain', 'hr_contract_conversion_audit', 'hr_self_payslip_variance_explain', 'hr_payroll_close_audit', 'hr_team_manager_coverage_advise', 'hr_attendance_pay_brief', 'hr_staff_expense_brief', 'hr_commission_brief', 'hr_budget_brief', 'hr_global_payroll_brief', 'hr_guided_payroll_brief', 'hr_job_pay_change_brief', 'hr_performance_comp_brief', 'hr_leave_calendar_brief', 'hr_attendance_workbench_brief', 'hr_recruiting_pipeline_brief', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'kernel_external_mcp_tool', 'ads_campaign_draft', 'ads_creative_copy', 'ads_creative_image', 'ads_conversion_signal_health', 'ads_autopilot_note', 'finance_overview_explain', 'finance_month_close_explain', 'finance_month_end_summary', 'finance_tax_calendar_brief', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cit_estimate_note', 'finance_fct_classify', 'finance_capitalization_guard_classify', 'finance_tax_risk_explanation_draft', 'finance_owner_tax_brief', 'finance_supplier_risk_summary', 'finance_cit_evidence_summary', 'finance_tax_dossier_readiness', 'finance_working_capital_commentary', 'finance_inventory_health_commentary', 'finance_statement_variance_commentary', 'finance_opening_invoice_draft', 'finance_advance_settle', 'finance_intake_classify', 'finance_cash_forecast_explain', 'finance_budget_alert', 'finance_recurring_sales_brief', 'finance_document_request_assist', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'finance_stock_costing_explain', 'finance_stock_transfer_suggest', 'finance_stock_expiry_alert', 'finance_marketplace_stock_anomaly', 'meetings_transcribe', 'meetings_summary', 'meetings_live_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_open_focus', 'meetings_customer_voice', 'meetings_decision_conflict', 'meetings_pay_promise', 'meetings_procedure', 'meetings_catch_up', 'meetings_chat_recap', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_word_lookalikes', 'meetings_speaker_guess', 'meetings_followup_words', 'meetings_reminder_words', 'meetings_followup_note', 'meetings_followup_reply', 'meetings_quote_check', 'meetings_portal_update_draft', 'projects_weekly_status', 'projects_okr_delivery_brief', 'projects_cash_gap_brief', 'projects_retainer_advisor', 'projects_portfolio_margin_audit', 'projects_retainer_month_end_brief', 'projects_handover_client_summary', 'projects_handover_retro_draft', 'projects_bulk_triage_suggest', 'projects_expense_cost_audit', 'projects_time_billing_audit', 'projects_change_order_draft', 'projects_work_order_audit', 'projects_cost_control_audit', 'projects_boq_advisor', 'projects_warranty_advisor', 'projects_proof_advisor', 'projects_site_log_advisor', 'projects_subcontract_advisor', 'projects_material_receipt_advisor', 'projects_punch_handover_advisor', 'projects_equipment_advisor', 'projects_drawing_advisor', 'projects_import_assist', 'projects_voice_capture', 'projects_mobile_daily_brief', 'projects_sop_advisor', 'projects_crm_kickoff_plan', 'projects_messenger_thread_actions', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_kickoff_from_note', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_issue_triage_suggest', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'projects_delivery_insights', 'projects_automation_rule_draft', 'projects_automation_vy_suggest', 'projects_goal_checkin_draft', 'projects_custom_fields_schema_suggest', 'projects_custom_fields_fill_suggest', 'projects_meta_fields_schema_suggest', 'projects_comms_thread_digest', 'projects_comms_decision_note_draft', 'projects_comms_blocker_summary', 'projects_portal_status_draft', 'projects_portal_feedback_digest', 'projects_portal_reply_draft', 'projects_portal_doc_reminder_draft', 'projects_esign_handoff_draft', 'projects_client_delivery_brief', 'projects_schedule_risk_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'wiki_sop_audit', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'sign_negotiation_assist', 'sign_bulk_list_check', 'sign_approval_brief', 'sign_invite_draft', 'sign_intake_check', 'sign_folder_suggest', 'sign_renewal_brief', 'sign_template_field_suggest', 'sign_attachment_checklist_check', 'sign_signature_kit_check', 'sign_pipeline_pulse_brief', 'sign_installment_extract', 'sign_installment_reminder_draft', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest', 'meetings_share_check', 'meetings_project_status', 'projects_portal_cash_csat_draft', 'projects_portal_notification_draft'] as const;
+const AI_FEATURE_NAMES = ['finance_invoice_extract', 'finance_ask_books', 'finance_ly_ops_turn', 'finance_ly_action_draft', 'finance_export_template_suggest', 'social_draft', 'social_rewrite', 'social_hashtags', 'social_alt_text', 'social_ideas', 'social_summary', 'social_landing_page_draft', 'social_landing_catalog_copy_draft', 'social_landing_flash_copy_draft', 'social_campaign_qr_copy_draft', 'social_marketing_campaign_kit_draft', 'social_marketing_campaign_roi_brief', 'social_testimonial_quote', 'social_landing_testimonials', 'social_promo_copy_draft', 'social_workshop_promo_draft', 'social_listening_triage', 'social_label_suggest', 'social_inbox_bottleneck_digest', 'email_draft', 'email_rewrite', 'email_campaign_summary', 'email_sequence_funnel_summary', 'email_journey_recommend', 'email_journey_step_copy', 'email_reply_opt_out', 'email_send_time_explain', 'messenger_vy_mention', 'mail_triage_and_extract', 'mail_thread_summary', 'mail_reply_draft', 'crm_booking_schedule', 'conversation_draft', 'conversation_faq_mining', 'conversation_comment_rule_suggest', 'conversation_attachment_transcribe', 'conversation_attachment_summary', 'conversation_intent', 'conversation_contact_rank', 'conversations_task_title_suggest', 'crm_company_rank', 'crm_quote_suggest', 'crm_chat_order_suggest', 'crm_help_article_draft', 'crm_lead_triage', 'crm_help_center_reply_draft', 'crm_deal_followup_draft', 'crm_order_payment_reminder', 'crm_booking_deposit_reminder', 'crm_loyalty_message_suggest', 'crm_loyalty_campaign_suggest', 'crm_referral_message_suggest', 'crm_referral_campaign_suggest', 'crm_customer_portal_suggest', 'crm_csat_recovery', 'crm_order_return_triage', 'crm_followup_draft', 'crm_retainer_renewal_draft', 'crm_service_pack_renewal', 'crm_group_session_waitlist_offer', 'crm_gift_card_expiry_reminder', 'crm_gift_card_promo_copy', 'crm_affiliate_promo_kit', 'crm_affiliate_settlement_notice', 'crm_lifecycle_message_suggest', 'crm_lifecycle_birthday_campaign_suggest', 'crm_restock_waitlist_notice_draft', 'crm_lead_score_followup', 'crm_rep_mailbox_extract', 'crm_meeting_brief', 'crm_meeting_research', 'crm_contact_profile_extract', 'crm_enrichment_prioritize', 'crm_enrichment_signature', 'crm_pipeline_insights', 'crm_attribution_brief', 'crm_company_dossier', 'crm_dy_bundle', 'crm_custom_fields_fill_suggest', 'crm_shipping_recommendation', 'finance_payment_reminder', 'finance_reminder_draft', 'finance_stock_match', 'finance_stock_reorder', 'finance_stock_columns', 'finance_einvoice_draft', 'finance_einvoice_rate_explain', 'finance_einvoice_reason_suggest', 'finance_payroll_prepare', 'finance_payroll_flag', 'finance_payroll_explain', 'finance_labor_check', 'hr_recruiting_brief', 'hr_attendance_anomaly', 'hr_cv_extract', 'hr_probation_summary', 'hr_request_draft', 'hr_policy_qa', 'hr_addendum_check', 'hr_okr_checkin_draft', 'hr_shift_coverage_suggest', 'hr_executive_digest', 'hr_raise_impact_summary', 'hr_absence_coverage_summary', 'hr_receipt_ocr', 'hr_job_description_draft', 'hr_scorecard_summary', 'hr_one_on_one_summary', 'hr_pulse_summary', 'hr_payslip_delivery_summary', 'hr_salary_advance_summary', 'hr_asset_clearance_summary', 'hr_certificate_compliance_summary', 'hr_document_checklist_summary', 'hr_recognition_discipline_summary', 'hr_approval_triage', 'hr_candidate_email_draft', 'hr_candidate_screen_draft', 'hr_review_draft', 'hr_pit_finalization_summary', 'hr_contractor_payout_check', 'hr_preboarding_readiness', 'hr_shift_schedule_check', 'hr_timesheet_freeze_check', 'hr_payroll_variance_digest', 'hr_payroll_gl_reconcile_explain', 'hr_payroll_pit_annual_explain', 'hr_payroll_bhxh_reconcile_explain', 'hr_offboarding_blocker_explain', 'hr_contract_conversion_audit', 'hr_self_payslip_variance_explain', 'hr_payroll_close_audit', 'hr_team_manager_coverage_advise', 'hr_attendance_pay_brief', 'hr_staff_expense_brief', 'hr_commission_brief', 'hr_budget_brief', 'hr_global_payroll_brief', 'hr_guided_payroll_brief', 'hr_job_pay_change_brief', 'hr_performance_comp_brief', 'hr_leave_calendar_brief', 'hr_attendance_workbench_brief', 'hr_recruiting_pipeline_brief', 'today_brief', 'today_weekly', 'kernel_coworker_chat', 'kernel_external_mcp_tool', 'ads_campaign_draft', 'ads_autopilot_draft', 'ads_optimization_proposals', 'ads_creative_copy', 'ads_creative_image', 'ads_conversion_signal_health', 'ads_autopilot_note', 'finance_overview_explain', 'finance_month_close_explain', 'finance_month_end_summary', 'finance_close_autopilot_brief', 'finance_cfo_flash_report', 'finance_tax_calendar_brief', 'finance_year_end_explain', 'finance_household_qtt_explain', 'finance_expense_variance_note', 'finance_unusual_entries_note', 'finance_quarter_summary_note', 'finance_cit_estimate_note', 'finance_fct_classify', 'finance_capitalization_guard_classify', 'finance_tax_risk_explanation_draft', 'finance_owner_tax_brief', 'finance_supplier_risk_summary', 'finance_cit_evidence_summary', 'finance_tax_dossier_readiness', 'finance_working_capital_commentary', 'finance_costing_allocation_note', 'finance_inventory_health_commentary', 'finance_statement_variance_commentary', 'finance_opening_invoice_draft', 'finance_advance_settle', 'finance_intake_classify', 'finance_cash_forecast_explain', 'finance_budget_alert', 'finance_recurring_sales_brief', 'finance_document_request_assist', 'finance_vat_late_explain', 'finance_vat_working_explain', 'finance_bank_match_explain', 'finance_bank_line_account', 'finance_marketplace_line', 'finance_marketplace_fee_note', 'finance_marketplace_proposal_note', 'finance_original_difference_note', 'finance_supplier_payable_line', 'finance_misa_check_line', 'finance_misa_amis_blocker_notes', 'finance_stock_surplus_explain', 'finance_stock_costing_explain', 'finance_stock_transfer_suggest', 'finance_stock_expiry_alert', 'finance_marketplace_stock_anomaly', 'meetings_transcribe', 'meetings_summary', 'meetings_live_summary', 'meetings_translate', 'meetings_ask', 'meetings_adherence', 'meetings_assignee', 'meetings_brief', 'meetings_brief_daily', 'meetings_digest', 'meetings_chapters', 'meetings_title', 'meetings_commitments', 'meetings_open_points', 'meetings_open_focus', 'meetings_customer_voice', 'meetings_decision_conflict', 'meetings_pay_promise', 'meetings_procedure', 'meetings_catch_up', 'meetings_chat_recap', 'meetings_notes_minutes', 'meetings_sales_insight', 'meetings_label_suggest', 'meetings_word_lookalikes', 'meetings_speaker_guess', 'meetings_followup_words', 'meetings_reminder_words', 'meetings_followup_note', 'meetings_followup_reply', 'meetings_quote_check', 'meetings_portal_update_draft', 'projects_weekly_status', 'projects_okr_delivery_brief', 'projects_cash_gap_brief', 'projects_retainer_advisor', 'projects_portfolio_margin_audit', 'projects_retainer_month_end_brief', 'projects_handover_client_summary', 'projects_handover_retro_draft', 'projects_bulk_triage_suggest', 'projects_expense_cost_audit', 'projects_time_billing_audit', 'projects_change_order_draft', 'projects_work_order_audit', 'projects_cost_control_audit', 'projects_boq_advisor', 'projects_warranty_advisor', 'projects_proof_advisor', 'projects_site_log_advisor', 'projects_subcontract_advisor', 'projects_material_receipt_advisor', 'projects_punch_handover_advisor', 'projects_equipment_advisor', 'projects_drawing_advisor', 'projects_import_assist', 'projects_voice_capture', 'projects_mobile_daily_brief', 'projects_sop_advisor', 'projects_crm_kickoff_plan', 'projects_messenger_thread_actions', 'projects_cycle_summary', 'projects_tasks_from_note', 'projects_tasks_from_source', 'projects_kickoff_from_note', 'projects_roadmap_dedupe', 'projects_roadmap_changelog_draft', 'projects_roadmap_signal_match', 'projects_triage_assist', 'projects_issue_triage_suggest', 'projects_github_pr_summary', 'projects_github_issue_match', 'projects_workload_rebalance_assist', 'projects_delivery_insights', 'projects_automation_rule_draft', 'projects_automation_vy_suggest', 'projects_goal_checkin_draft', 'projects_custom_fields_schema_suggest', 'projects_custom_fields_fill_suggest', 'projects_meta_fields_schema_suggest', 'projects_comms_thread_digest', 'projects_comms_decision_note_draft', 'projects_comms_blocker_summary', 'projects_portal_status_draft', 'projects_portal_feedback_digest', 'projects_portal_reply_draft', 'projects_portal_doc_reminder_draft', 'projects_esign_handoff_draft', 'projects_client_delivery_brief', 'projects_schedule_risk_assist', 'notes_summary', 'notes_todo_suggest', 'notes_todo_plan', 'notes_organize', 'wiki_sop_audit', 'sign_field_propose', 'sign_clause_summary', 'sign_acceptance_draft', 'sign_version_diff', 'sign_contract_draft', 'sign_obligation_extract', 'sign_vault_qa', 'sign_playbook_check', 'sign_kyc_check', 'sign_packet_consistency', 'sign_template_prefill', 'sign_addendum_draft', 'sign_logic_suggest', 'sign_post_seal_draft', 'sign_audit_readiness', 'sign_negotiation_assist', 'sign_bulk_list_check', 'sign_approval_brief', 'sign_invite_draft', 'sign_intake_check', 'sign_folder_suggest', 'sign_renewal_brief', 'sign_template_field_suggest', 'sign_attachment_checklist_check', 'sign_signature_kit_check', 'sign_pipeline_pulse_brief', 'sign_installment_extract', 'sign_installment_reminder_draft', 'meetings_deal_update', 'kernel_unattributed', 'meetings_template_suggest', 'meetings_share_check', 'meetings_project_status', 'projects_portal_cash_csat_draft', 'projects_portal_notification_draft', 'vy_calendar_schedule', 'finance_expense_keyword_normalize', 'finance_vy_ly_dispatch', 'vy_routine_synthesize', 'vy_routine_draft_parse'] as const;
 
 // This month's AI use by feature and by agent (#2382): the meter's ledger, numbers only. Owners and admins.
 export function AiUse({ agents }: { agents: Agent[] }) {
@@ -1171,22 +1172,70 @@ function coworkerDescKey(key: ActiveCoworkerKey, modules: readonly string[]): Co
   return hasSocial ? 'marketingSocial' : 'marketingAds';
 }
 
+function resolveCoworkerWorkspacePath(
+  key: ActiveCoworkerKey,
+  coveredModules: readonly string[],
+  isManager: boolean,
+  isHrMember: boolean,
+): '/$slug/vy' | '/$slug/accounting' | '/$slug/hr/employees' | '/$slug/hr/my' | '/$slug/social/inbox' | '/$slug/deals' | '/$slug/social' | '/$slug/ads' | null {
+  if (key === 'gm') return '/$slug/vy';
+  if (key === 'finance') {
+    if (coveredModules.includes('finance')) return '/$slug/accounting';
+    if (coveredModules.includes('hr')) {
+      if (isManager) return '/$slug/hr/employees';
+      return isHrMember ? '/$slug/hr/my' : null;
+    }
+    return null;
+  }
+  if (key === 'sales') {
+    if (coveredModules.includes('social')) return '/$slug/social/inbox';
+    if (coveredModules.includes('crm')) return '/$slug/deals';
+    return null;
+  }
+  if (coveredModules.includes('social')) return '/$slug/social';
+  if (coveredModules.includes('ads')) return '/$slug/ads';
+  return null;
+}
+
 function CoworkerTeam({
   agents,
   templateModules,
   killSwitches,
   budgetsEnabled,
+  canConfigure,
+  hrMember,
 }: {
   agents: Agent[];
   templateModules: ReadonlyMap<string, string>;
   killSwitches: KillSwitch[];
   budgetsEnabled: boolean;
+  canConfigure: boolean;
+  hrMember: boolean;
 }) {
   const t = useTranslations('agents');
   const f = useFormat();
+  const moduleName = useModuleName();
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   useModulesVersion();
   const modules = installedModules();
   const budgets = useQuery({ ...orpc.agents.budgets.queryOptions(), enabled: budgetsEnabled });
+  const me = useQuery({ ...orpc.me.get.queryOptions(), enabled: Boolean(slug) });
+  const orgId = slug ? (me.data?.orgs.find((o) => o.slug === slug)?.orgId ?? '') : '';
+  const entitlementsQuery = useQuery({
+    queryKey: ['coworker-chat', 'coworkers', orgId],
+    queryFn: ({ signal }) => listCoworkers({ orgId, orgSlug: slug ?? '', signal }),
+    enabled: orgId !== '',
+    retry: false,
+  });
+  const entitlementsByKey = useMemo(() => {
+    const map = new Map<string, CoworkerEntitlementView>();
+    for (const item of entitlementsQuery.data?.coworkers ?? []) {
+      map.set(item.coworkerKey, item);
+    }
+    return map;
+  }, [entitlementsQuery.data]);
+  const provisioningEnabled = entitlementsQuery.data?.provisioningEnabled === true;
+
   const coworkers = activeCoworkers({
     modules,
     agents,
@@ -1195,36 +1244,184 @@ function CoworkerTeam({
     budgets: budgetsEnabled ? budgets.data : undefined,
   });
 
+  const scrollToEntitlements = () => {
+    if (typeof document === 'undefined') return;
+    const section = document.getElementById('coworker-entitlements');
+    if (section && typeof section.scrollIntoView === 'function') {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      section.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+  };
+
   return (
     <section className="mb-8" data-testid="coworkers-section">
       <h2 className="text-sm font-semibold text-foreground">{t('teamTitle')}</h2>
-      <p className="mt-1 mb-3 text-xs text-muted-foreground">{t('teamHint')}</p>
-      <ul className="grid gap-3 md:grid-cols-2">
+      <p className="mt-1 mb-4 text-xs text-muted-foreground">{t('teamHint')}</p>
+      <ul className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         {coworkers.map((c) => {
           const usage = c.budget ? budgetUsage(c.budget.spent, c.budget.monthlyLimit, c.budget.warnPercent) : null;
+          const gatewayEnabled = entitlementsQuery.data?.enabled === true;
+          const entitlement = gatewayEnabled ? entitlementsByKey.get(c.key) : undefined;
+          const liveEntitlement = gatewayEnabled
+            ? entitlementState(entitlement, provisioningEnabled)
+            : null;
+          const scopeBadges =
+            c.key === 'gm'
+              ? [t('coworkerScopeCore')]
+              : c.coveredModules.filter((m) => m !== 'kernel').map((m) => moduleName(m));
+          const workspacePath = slug ? resolveCoworkerWorkspacePath(c.key, c.coveredModules, canConfigure, hrMember) : null;
+          const monogram = c.name.trim().slice(0, 2).toUpperCase();
+          const barWidth = usage ? Math.min(100, Math.max(0, usage.percent)) : 0;
+
           return (
             <li key={c.key}>
-              <Card className="h-full gap-1.5 p-3" data-testid="coworker-card">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{c.name}</span>
-                    <Badge variant="secondary">{t('aiBadge')}</Badge>
-                    {c.stopState === 'stopped' && <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>}
-                    {c.stopState === 'partial' && <Badge variant="warning">{t('coworkerPartialStopBadge')}</Badge>}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="coworker-card"
+                data-coworker-key={c.key}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className={
+                          c.key === 'gm'
+                            ? 'flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-sm font-semibold text-primary'
+                            : 'flex size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-muted text-sm font-semibold text-foreground'
+                        }
+                      >
+                        {monogram}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {slug ? (
+                            <Link
+                              to="/$slug/agents/$agentKey"
+                              params={{ slug, agentKey: c.key }}
+                              className="font-semibold text-foreground hover:underline"
+                            >
+                              {c.name}
+                            </Link>
+                          ) : (
+                            <span className="font-semibold text-foreground">{c.name}</span>
+                          )}
+                          <Badge variant="secondary">{t('aiBadge')}</Badge>
+                          {c.stopState === 'stopped' ? (
+                            <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>
+                          ) : c.stopState === 'partial' ? (
+                            <Badge variant="warning">{t('coworkerPartialStopBadge')}</Badge>
+                          ) : entitlementsQuery.data !== undefined ? (
+                            liveEntitlement === 'off' ? (
+                              <Badge variant="outline">{t('coworkerStatusOff')}</Badge>
+                            ) : liveEntitlement === 'suspended' ? (
+                              <Badge variant="warning">{t('coworkerStatusPaused')}</Badge>
+                            ) : liveEntitlement === 'preparing' ? (
+                              <Badge variant="warning">{t('entitlements.status.preparing')}</Badge>
+                            ) : (
+                              <Badge variant="success">{t('coworkerStatusActive')}</Badge>
+                            )
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-xs font-medium text-subtle-foreground">
+                          {t(`coworkerRole.${coworkerRoleKey(c.key, c.coveredModules)}`)}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <span className="text-xs text-subtle-foreground">{t(`coworkerRole.${coworkerRoleKey(c.key, c.coveredModules)}`)}</span>
-                </div>
-                <p className="text-xs text-muted-foreground">{t(`coworkerDesc.${coworkerDescKey(c.key, c.coveredModules)}`)}</p>
-                {budgetsEnabled && budgets.data !== undefined && (
-                  <p className={`text-xs ${usage?.state === 'spent' ? 'text-destructive' : usage?.state === 'warn' ? 'text-warning' : 'text-subtle-foreground'}`}>
-                    {c.budget && usage
-                      ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
-                          spent: f.aiAmount(c.budget.spent),
-                          limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
-                          percent: String(usage.percent),
-                        })
-                      : t('coworkerBudgetNone')}
+
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t(`coworkerDesc.${coworkerDescKey(c.key, c.coveredModules)}`)}
                   </p>
+
+                  {scopeBadges.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {scopeBadges.map((label) => (
+                        <Badge key={label} variant="outline" className="text-xs font-normal">
+                          {label}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
+                  {budgetsEnabled && budgets.data !== undefined && (
+                    <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2">
+                      <p
+                        className={`text-xs ${
+                          usage?.state === 'spent'
+                            ? 'text-destructive'
+                            : usage?.state === 'warn'
+                              ? 'text-warning'
+                              : 'text-subtle-foreground'
+                        }`}
+                      >
+                        {c.budget && usage
+                          ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
+                              spent: f.aiAmount(c.budget.spent),
+                              limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
+                              percent: String(usage.percent),
+                            })
+                          : t('coworkerBudgetNone')}
+                      </p>
+                      {c.budget && usage && (
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <div
+                            className={
+                              usage.state === 'spent'
+                                ? 'h-full rounded-full bg-destructive'
+                                : usage.state === 'warn'
+                                  ? 'h-full rounded-full bg-warning'
+                                  : 'h-full rounded-full bg-primary'
+                            }
+                            style={{ width: `${barWidth}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {(workspacePath || slug || canConfigure) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {workspacePath && slug && (
+                        <Link
+                          to={workspacePath}
+                          params={{ slug }}
+                          data-testid={`coworker-open-${c.key}`}
+                          className={`${buttonVariants({ variant: c.key === 'gm' ? 'default' : 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                        >
+                          {c.key === 'gm' ? t('coworkerOpenGm', { name: c.name }) : t('coworkerOpenWorkspace')}
+                        </Link>
+                      )}
+                      {slug && (
+                        <Link
+                          to="/$slug/agents/$agentKey"
+                          params={{ slug, agentKey: c.key }}
+                          data-testid={`coworker-profile-${c.key}`}
+                          className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                        >
+                          {t('coworkerViewProfile')}
+                        </Link>
+                      )}
+                    </div>
+                    {canConfigure && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid={`coworker-configure-${c.key}`}
+                        aria-label={t('coworkerConfigureAria', { name: c.name })}
+                        onClick={scrollToEntitlements}
+                        className="min-h-11 md:min-h-8"
+                      >
+                        {t('coworkerConfigure')}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </Card>
             </li>
@@ -1311,6 +1508,8 @@ export function AgentsPage() {
                 templateModules={templateModules}
                 killSwitches={chart.data.killSwitches}
                 budgetsEnabled={perms.budgets}
+                canConfigure={perms.stop}
+                hrMember={org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member'}
               />
               {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
               {perms.stop && <CoworkerEntitlements />}

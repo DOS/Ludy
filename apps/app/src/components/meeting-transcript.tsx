@@ -1245,6 +1245,8 @@ export function SpeakerMergeBar({ meetingId, segments }: { meetingId: string; se
 
 // The recorder's own Vy transcribing this meeting: start it, see how it goes, copy the result into the draft. Shown to the recorder only, and only when this
 // system transcribes at all (the status says so); nothing is shared with anyone from here.
+const AUTO_TRANSCRIBE_POLL_MS = 120_000;
+
 export function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDraft: boolean }) {
   const t = useTranslations('meetings.transcript');
   const tc = useTranslations('common');
@@ -1260,6 +1262,10 @@ export function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDr
   const stopReqRef = useRef(0);
   const copyLockRef = useRef(false);
   const copyReqRef = useRef(0);
+  const autoPollUntilRef = useRef<number>(Date.now() + AUTO_TRANSCRIBE_POLL_MS);
+  useEffect(() => {
+    autoPollUntilRef.current = Date.now() + AUTO_TRANSCRIBE_POLL_MS;
+  }, [meetingId]);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -1269,7 +1275,12 @@ export function VyTranscribe({ meetingId, hasDraft }: { meetingId: string; hasDr
 
   const status = useQuery({
     ...orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }),
-    refetchInterval: (q) => (q.state.data?.state === 'running' ? 5000 : false),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (data?.state === 'running') return 5000;
+      if (data?.enabled && data.state === 'none' && !hasDraft && Date.now() < autoPollUntilRef.current) return 5000;
+      return false;
+    },
   });
   const refreshStatus = (targetMeetingId: string) => {
     // Only status changes on start/cancel; do not trigger the sensitive redactCandidates scan (#7525).

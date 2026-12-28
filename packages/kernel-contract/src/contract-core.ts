@@ -92,13 +92,20 @@ import {
   zCalendarConnectionView,
   zCalendarEventAdd,
   zCalendarEventCancel,
+  zCalendarEventRsvp,
+  zCalendarEventRsvpResult,
+  zCalendarEventUpdate,
   zCalendarEventView,
+  zCalendarFindOpenSlotsInput,
+  zCalendarFindOpenSlotsResult,
   zCalendarOAuthProvider,
   zCalendarRange,
   zCalendarSlot,
   zCalendarSlotsQuery,
   zCalendarUnifiedRangeInput,
   zCalendarUnifiedRangeResult,
+  zCalendarVyScheduleInput,
+  zCalendarVyScheduleResult,
   zMyCalendar,
   zWorkingHours,
 } from './calendar.ts';
@@ -134,6 +141,34 @@ import {
   zHrMinutesAttachSwitchState,
 } from './hr-minutes-copy.ts';
 import { zPersonalDataErasure, zPersonalDataNotice, zPersonalDataQuery, zPersonalDataResult } from './personal-data.ts';
+import {
+  zVyActivityDetailInput,
+  zVyActivityDetailResult,
+  zVyActivityListInput,
+  zVyActivityListResult,
+} from './vy-activity.ts';
+import {
+  zApproveRunBatchInput,
+  zApproveRunBatchResult,
+  zCoworkerReadinessListResult,
+  zRejectRunBatchInput,
+  zRejectRunBatchResult,
+  zVyRoutineCreateInput,
+  zVyRoutineDraftParseInput,
+  zVyRoutineDraftParseResult,
+  zVyRoutineEnableInput,
+  zVyRoutineIdInput,
+  zVyRoutineListInput,
+  zVyRoutineRunDetailInput,
+  zVyRoutineRunDetailView,
+  zVyRoutineRunNowInput,
+  zVyRoutineRunProposalsInput,
+  zVyRoutineRunProposalsResult,
+  zVyRoutineRunView,
+  zVyRoutineRunsListInput,
+  zVyRoutineUpdateInput,
+  zVyRoutineView,
+} from './vy-routines.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
 // (#876): days after which a proposal still pending expires. Expiry needs the escalation and comes after it.
@@ -316,10 +351,14 @@ export const coreContractParts = {
   calendar: {
     get: oc.input(zCalendarRange).output(zMyCalendar),
     unifiedRange: oc.input(zCalendarUnifiedRangeInput).output(zCalendarUnifiedRangeResult),
+    findOpenSlots: oc.input(zCalendarFindOpenSlotsInput).output(zCalendarFindOpenSlotsResult),
+    vySchedulePropose: oc.input(zCalendarVyScheduleInput).output(zCalendarVyScheduleResult),
     slots: oc.input(zCalendarSlotsQuery).output(z.array(zCalendarSlot)),
     saveHours: oc.input(zWorkingHours).output(z.strictObject({ hours: zWorkingHours, saved: z.boolean() })),
     addEvent: oc.input(zCalendarEventAdd).output(zCalendarEventView),
+    updateEvent: oc.input(zCalendarEventUpdate).output(zCalendarEventView),
     cancelEvent: oc.input(zCalendarEventCancel).output(z.strictObject({ eventId: zId, cancelled: z.literal(true) })),
+    rsvpEvent: oc.input(zCalendarEventRsvp).output(zCalendarEventRsvpResult),
     // Outside calendars (#2123): the OAuth providers this server offers (empty without the app credentials), the
     // member's own connections, and connect and disconnect. Start returns where to send the browser; the provider
     // sends it back to /calendar/oauth/:provider/callback, whose screen finishes the attempt with the code and state.
@@ -369,7 +408,7 @@ export const coreContractParts = {
     // server could not finish. Start returns where to send the browser; the platform sends it back to /meetings/oauth/<platform>/callback, whose screen finishes the attempt with the code and state.
     providers: oc.output(z.array(zMeetingPlatformConnectProvider)),
     connectStart: oc
-      .input(z.strictObject({ provider: zMeetingPlatformConnectProvider }))
+      .input(z.strictObject({ provider: zMeetingPlatformConnectProvider, createMeeting: z.boolean().optional() }))
       .output(z.strictObject({ authorizeUrl: z.url({ protocol: /^https$/ }), state: zOAuthState, expiresAt: z.iso.datetime({ offset: true }) })),
     connectFinish: oc
       .input(z.strictObject({ provider: zMeetingPlatformConnectProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
@@ -522,5 +561,29 @@ export const coreContractParts = {
           z.object({ kind: z.literal('approval_required'), proposal: zExternalMcpProposalView }),
         ]),
       ),
+  },
+  // Vy Workspace v2 unified Activity/Tasks lifecycle feed and progress timeline (#13279, Refs #13271), plus Vy Routines (#13418, Refs #13366).
+  vy: {
+    activity: {
+      list: oc.input(zVyActivityListInput.optional()).output(zVyActivityListResult),
+      detail: oc.input(zVyActivityDetailInput).output(zVyActivityDetailResult),
+    },
+    routines: {
+      list: oc.input(zVyRoutineListInput.optional()).output(z.array(zVyRoutineView)),
+      get: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      create: oc.input(zVyRoutineCreateInput).output(zVyRoutineView),
+      update: oc.input(zVyRoutineUpdateInput).output(zVyRoutineView),
+      enable: oc.input(zVyRoutineEnableInput).output(zVyRoutineView),
+      pause: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      archive: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      runNow: oc.input(zVyRoutineRunNowInput).output(zVyRoutineRunView),
+      runsList: oc.input(zVyRoutineRunsListInput.optional()).output(z.array(zVyRoutineRunView)),
+      runDetail: oc.input(zVyRoutineRunDetailInput).output(zVyRoutineRunDetailView),
+      coworkerReadiness: oc.input(z.object({}).optional()).output(zCoworkerReadinessListResult),
+      runProposals: oc.input(zVyRoutineRunProposalsInput).output(zVyRoutineRunProposalsResult),
+      approveRunBatch: oc.input(zApproveRunBatchInput).output(zApproveRunBatchResult),
+      rejectRunBatch: oc.input(zRejectRunBatchInput).output(zRejectRunBatchResult),
+      draftParse: oc.input(zVyRoutineDraftParseInput).output(zVyRoutineDraftParseResult),
+    },
   },
 };

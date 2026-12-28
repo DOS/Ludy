@@ -1,7 +1,9 @@
 // The command palette's matching, order, shortcut and arrow keys (issue #439), and how the org's search results join
 // the list (#673).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ConversationSummary, MessengerChannelView, MessengerMessageSearchHit } from '@ludy/kernel-contract';
 import {
+  MAX_PALETTE_CONVERSATIONS,
   MAX_PALETTE_RECENTS,
   filterPalette,
   findSubmenuEntry,
@@ -14,6 +16,12 @@ import {
   type PaletteEntry,
   type PaletteItem,
 } from '../src/lib/palette.ts';
+import {
+  MAX_PALETTE_MESSENGER_CHANNELS,
+  buildConversationPaletteEntries,
+  buildMessengerChannelPaletteEntries,
+  buildMessengerMessagePaletteEntries,
+} from '../src/lib/palette-entries.ts';
 
 const items: PaletteItem[] = [
   { id: 'go:inbox', group: 'go', label: 'Chứng từ chờ duyệt' },
@@ -187,5 +195,240 @@ describe('recent group and inline submenus (#4525)', () => {
       ],
     };
     expect(resolvePaletteResults([manyOrgsEntry], '', found, manyOrgsEntry)).toHaveLength(10);
+  });
+});
+
+describe('unified Cmd+K Messenger channels and messages (#13395)', () => {
+  const makeChannel = (overrides: Partial<MessengerChannelView> & { id: string; name: string }): MessengerChannelView => ({
+    kind: 'public',
+    slug: null,
+    description: '',
+    objectType: null,
+    objectId: null,
+    isDefault: false,
+    createdBy: null,
+    lastMessageAt: '2026-12-28T01:00:00.000Z',
+    messageCount: 1,
+    archivedAt: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-28T01:00:00.000Z',
+    isMember: true,
+    memberRole: 'member',
+    unreadCount: 0,
+    ...overrides,
+  });
+
+  it('matches Messenger channels/DMs accent-insensitively, excludes archived, ranks startsWith first, and caps at 6', () => {
+    const selected: string[] = [];
+    const channels: MessengerChannelView[] = [
+      makeChannel({ id: 'c-archived', name: 'Kế toán cũ', archivedAt: '2026-12-20T00:00:00.000Z' }),
+      makeChannel({ id: 'c-contains', name: 'Hỗ trợ kế toán', description: 'Hỏi đáp' }),
+      makeChannel({ id: 'c-starts', name: 'Kế toán', description: 'Chốt sổ tháng', unreadCount: 4 }),
+      makeChannel({ id: 'c-dm', name: 'Đặng Minh', kind: 'dm', unreadCount: 1 }),
+    ];
+
+    expect(
+      buildMessengerChannelPaletteEntries({
+        channels,
+        query: '   ',
+        strings: { channel: 'Kênh chat', dm: 'Tin nhắn trực tiếp', objectThread: 'Luồng theo hồ sơ' },
+        onSelect: () => {},
+      }),
+    ).toEqual([]);
+
+    const hits = buildMessengerChannelPaletteEntries({
+      channels,
+      query: 'ke toan',
+      strings: { channel: 'Kênh chat', dm: 'Tin nhắn trực tiếp', objectThread: 'Luồng theo hồ sơ' },
+      onSelect: (ch) => selected.push(ch.id),
+    });
+    expect(hits.map((h) => h.id)).toEqual(['messenger-channel:c-starts', 'messenger-channel:c-contains']);
+    expect(hits[0]?.label).toBe('#Kế toán');
+    expect(hits[0]?.badge).toBe('4');
+    hits[0]?.run();
+    expect(selected).toEqual(['c-starts']);
+
+    const dmHits = buildMessengerChannelPaletteEntries({
+      channels,
+      query: 'dang minh',
+      strings: { channel: 'Kênh chat', dm: 'Tin nhắn trực tiếp', objectThread: 'Luồng theo hồ sơ' },
+      onSelect: () => {},
+    });
+    expect(dmHits).toHaveLength(1);
+    expect(dmHits[0]?.label).toBe('Đặng Minh');
+    expect(dmHits[0]?.detail).toBe('Tin nhắn trực tiếp');
+
+    const many = Array.from({ length: 10 }, (_, i) => makeChannel({ id: `c-${i}`, name: `Dự án ${i}` }));
+    expect(
+      buildMessengerChannelPaletteEntries({
+        channels: many,
+        query: 'du an',
+        strings: { channel: 'Kênh chat', dm: 'Tin nhắn trực tiếp', objectThread: 'Luồng theo hồ sơ' },
+        onSelect: () => {},
+      }),
+    ).toHaveLength(MAX_PALETTE_MESSENGER_CHANNELS);
+  });
+
+  it('formats server message search hits with channel context and thread reply hint', () => {
+    const onSelect = vi.fn();
+    const hits: MessengerMessageSearchHit[] = [
+      {
+        messageId: 'm1',
+        channelId: 'c1',
+        channelName: 'Kế toán',
+        channelKind: 'public',
+        parentMessageId: null,
+        senderKind: 'user',
+        authorUserId: 'u1',
+        excerpt: 'Chốt hóa đơn điện lực tháng 12',
+        createdAt: '2026-12-28T02:00:00.000Z',
+      },
+      {
+        messageId: 'm2',
+        channelId: 'c2',
+        channelName: 'Lan Nguyễn',
+        channelKind: 'dm',
+        parentMessageId: 'p1',
+        senderKind: 'user',
+        authorUserId: 'u2',
+        excerpt: 'Đã xác nhận chuyển khoản',
+        createdAt: '2026-12-28T03:00:00.000Z',
+      },
+    ];
+    const entries = buildMessengerMessagePaletteEntries({
+      hits,
+      strings: { threadReply: 'Trong luồng trả lời' },
+      formatDate: () => '28/12/2026',
+      onSelect,
+    });
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({
+      id: 'messenger-message:m1',
+      group: 'messengerMessages',
+      label: 'Chốt hóa đơn điện lực tháng 12',
+      detail: '#Kế toán · 28/12/2026',
+    });
+    expect(entries[1]).toMatchObject({
+      id: 'messenger-message:m2',
+      group: 'messengerMessages',
+      label: 'Đã xác nhận chuyển khoản',
+      detail: 'Lan Nguyễn · Trong luồng trả lời · 28/12/2026',
+    });
+    entries[1]?.run();
+    expect(onSelect).toHaveBeenCalledWith(hits[1]);
+  });
+});
+
+describe('unified Cmd+K CRM Inbox conversation hits (#13449)', () => {
+  const makeConversation = (overrides: Partial<ConversationSummary> & { id: string }): ConversationSummary => ({
+    kind: 'direct',
+    status: 'new',
+    channel: { connectionId: 'ch-1', provider: 'facebook_page', displayName: 'Ludy Shop FB' },
+    postId: null,
+    contact: {
+      identityId: 'id-1',
+      displayName: 'Lan Anh',
+      idTail: '0010',
+      partyId: null,
+      partyName: null,
+    },
+    assigneeUserId: null,
+    lastSeq: 1,
+    lastMessageAt: '2026-12-28T03:00:00.000Z',
+    lastInboundAt: '2026-12-28T03:00:00.000Z',
+    replyWindowUntil: null,
+    preview: 'Shop oi bao gia giup minh',
+    unread: true,
+    composing: [],
+    intent: null,
+    ...overrides,
+  });
+
+  it('prefers partyName over displayName and falls back to unknownCustomer, includes channel/status/preview/date, and caps at 8', () => {
+    const onSelect = vi.fn();
+    const list: ConversationSummary[] = [
+      makeConversation({
+        id: 'conv-1',
+        status: 'new',
+        contact: { identityId: 'i1', displayName: 'Lan FB', idTail: '1111', partyId: 'p1', partyName: 'Chị Lan Anh' },
+      }),
+      makeConversation({
+        id: 'conv-2',
+        status: 'pending',
+        channel: { connectionId: 'ch-2', provider: 'zalo_oa', displayName: 'Ludy Zalo OA' },
+        contact: { identityId: 'i2', displayName: 'Minh Khôi', idTail: '2222', partyId: null, partyName: null },
+        preview: 'Khi nào giao hàng vậy shop',
+      }),
+      makeConversation({
+        id: 'conv-3',
+        status: 'resolved',
+        contact: { identityId: null, displayName: null, idTail: '9988', partyId: null, partyName: null },
+        preview: '',
+        lastMessageAt: null,
+      }),
+    ];
+
+    const entries = buildConversationPaletteEntries({
+      conversations: list,
+      strings: {
+        statusNew: 'Mới',
+        statusPending: 'Đang xử lý',
+        statusResolved: 'Đã xong',
+        unknownCustomer: (tail) => `Khách #${tail}`,
+      },
+      formatDate: () => '28/12/2026',
+      onSelect,
+    });
+
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({
+      id: 'conversation:conv-1',
+      group: 'conversations',
+      label: 'Chị Lan Anh',
+      detail: 'Ludy Shop FB · Mới · Shop oi bao gia giup minh · 28/12/2026',
+    });
+    expect(entries[1]).toMatchObject({
+      id: 'conversation:conv-2',
+      group: 'conversations',
+      label: 'Minh Khôi',
+      detail: 'Ludy Zalo OA · Đang xử lý · Khi nào giao hàng vậy shop · 28/12/2026',
+    });
+    expect(entries[2]).toMatchObject({
+      id: 'conversation:conv-3',
+      group: 'conversations',
+      label: 'Khách #9988',
+      detail: 'Ludy Shop FB · Đã xong',
+    });
+
+    entries[1]?.run();
+    expect(onSelect).toHaveBeenCalledWith(list[1]);
+
+    const many = Array.from({ length: 12 }, (_, idx) => makeConversation({ id: `conv-${idx}` }));
+    const onSearchAll = vi.fn();
+    const bounded = buildConversationPaletteEntries({
+      conversations: many,
+      strings: {
+        statusNew: 'Mới',
+        statusPending: 'Đang xử lý',
+        statusResolved: 'Đã xong',
+        unknownCustomer: (tail) => `Khách #${tail}`,
+      },
+      formatDate: () => '28/12/2026',
+      onSelect: () => undefined,
+      searchAll: {
+        query: 'bao gia',
+        label: 'Tìm tất cả "bao gia" trong Hộp thư',
+        detail: 'Mở danh sách lọc đầy đủ và tìm tin nhắn cũ',
+        onSelect: onSearchAll,
+      },
+    });
+    expect(bounded).toHaveLength(MAX_PALETTE_CONVERSATIONS + 1);
+    expect(bounded.at(-1)).toMatchObject({
+      id: 'conversation:search-all',
+      group: 'conversations',
+      label: 'Tìm tất cả "bao gia" trong Hộp thư',
+    });
+    bounded.at(-1)?.run();
+    expect(onSearchAll).toHaveBeenCalledTimes(1);
   });
 });

@@ -540,7 +540,7 @@ export function VyDrawer({
           }
         }}
         className={cn(
-          'sticky top-12 h-[calc(100dvh-3rem)] shrink-0 overflow-hidden bg-card transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none print:hidden',
+          'sticky top-10 h-[calc(100dvh-var(--shell-topbar-h))] shrink-0 overflow-hidden bg-card transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none print:hidden',
           open
             ? 'w-[380px] xl:w-[420px] opacity-100 border-l border-border'
             : 'w-0 opacity-0 border-l-0 pointer-events-none',

@@ -4,7 +4,7 @@
 // meetings.next.status    the recorder of a meeting: the days a published action item of it gives for a meeting (the item's `whenDate` and its words naming a meeting), the default time and length (this meeting's
 //                         own), the title the block would carry and the still-open published items as an agenda. Empty for anyone else, and when nothing qualifies. A read: nothing is stored.
 // meetings.next.confirm   the recorder's click. Holds the meeting, re-reads the published items (an item redacted or unpublished since the card was shown no longer gives a day), allows only a day that is still
-//                         one of them, and runs the existing kernel.calendar.event.add for the recorder: one `manual` block on their own Ludy calendar. No attendee, no invite, no Google or Outlook write, no
+//                         one of them, and inserts a purely local `manual` block on the recorder's own Ludy calendar via insertInternalCalendarEvent. No attendee, no invite, no Google or Outlook write, no
 //                         message. A block of this meeting, for this member, with the same start and length that is already there is returned and nothing is added (a double click is one block).
 // When no item gave a day (#7679) the status offers up to three free days from the recorder's OWN calendar (their saved working hours and the busy time of a connected calendar that was read; nobody else's is read) as suggestions, and the confirm
 // accepts such a day only if it has a free slot of the chosen length and the chosen time is clear of the recorder's busy time. A recorder with no saved working hours, or with no active connected calendar that was read, gets none: the card stays as it was.
@@ -28,7 +28,7 @@ import {
   type NextMeetingItem,
   type NextMeetingStatus,
 } from '@ludy/kernel-contract';
-import { busyOf, workingHoursOf } from '@ludy/kernel';
+import { busyOf, insertInternalCalendarEvent, workingHoursOf } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { dayText, vnDay, vnDayStart } from './retention.ts';
 import { openItemsOf } from './series.ts';
@@ -299,7 +299,7 @@ export const nextMeetingConfirm = defineCommand({
       ctx.audit({ meetingId, day: input.day, lengthMinutes: input.lengthMinutes, eventId: existing.id, alreadyAdded: true, ...source });
       return zNextMeetingConfirmed.parse({ eventId: existing.id, day: input.day, startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), alreadyAdded: true });
     }
-    const added = await ctx.run<{ id: string; startsAt: string; endsAt: string }>('kernel.calendar.event.add', {
+    const added = await insertInternalCalendarEvent(ctx, {
       startsAt: startsAt.toISOString(),
       endsAt: endsAt.toISOString(),
       timeZone: NEXT_MEETING_TIME_ZONE,

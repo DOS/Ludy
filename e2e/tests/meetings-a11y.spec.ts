@@ -106,6 +106,8 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
         await expect(c).toBeVisible();
         await c.getByRole('button', { name: 'Thêm mẫu' }).click();
         await expect(c.getByLabel('Tên mẫu')).toBeVisible();
+        // Reset scroll so no app switch sits half-clipped beneath the sticky GlobalTopBar during the axe target-size audit.
+        await p.evaluate(() => window.scrollTo(0, 0));
       },
     });
   });

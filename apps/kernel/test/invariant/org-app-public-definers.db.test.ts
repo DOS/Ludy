@@ -108,152 +108,9 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
     reason: '#13136 (eSign Wave 55C Step 0: read-only quote-to-sign bridge token wrapper for accepted quotes, ZERO bearer tokens; Step 1 graduates to CHECKED)',
     expires: '2027-07-31',
   },
-  // #13306 (Help Center Slice 1 Step 0): public FAQ portal list/search, article view, and helpfulness vote definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
-  {
-    fn: 'ludy_crm.help_center_public_list(text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ list/search definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_center_public_article(text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: public FAQ published article view definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_article_public_vote(text,text,boolean)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13306 (Help Center Slice 1 Step 0: rate-limited public FAQ helpful/unhelpful vote definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  // #13308 (Help Center Slice 3 Step 0): public embed frame-ancestors origin allowlist and website escalation inquiry submission definers enforcing org_app_on(org_id, 'crm'), active tenant, settings.enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED below.
-  {
-    fn: 'ludy_crm.help_center_public_embed_origins(text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13308 (Help Center Slice 3 Step 0: public embed frame-ancestors origin allowlist definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, settings.embed_enabled = true, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text)',
-    app: 'crm',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'help-center-public.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13308 (Help Center Slice 3 Step 0: rate-limited public Help Center escalation inquiry definer enforcing org_app_on(org_id, crm), active tenant, settings.enabled = true, hourly/backlog caps, PDPL consent proof in ludy_crm.help_center_inquiry, and publicPageAllowed in help-center-public.ts; Step 1 graduates to CHECKED)',
-    expires: '2027-07-31',
-  },
-  // Batch 105 Step 0 (#13453): Social external REST API v1 edge definers (social-api-v1.ts).
-  {
-    fn: 'ludy_social.api_key_authenticate(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: authenticate SHA-256 key hash and enforce org_app_on(social) + entitledTo)',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_channels_list(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: list org channels via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_channel_sets_list(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: list org channel sets via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: admit media upload via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: record media upload via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post preflight via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post create via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
-  {
-    fn: 'ludy_social.api_key_post_get(text,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social external REST API v1 Batch 105 Step 0: post status read via authenticateApiKey + org_app_on(social))',
-    expires: '2027-07-31',
-  },
+  // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
+  // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): all 8 ludy_social.api_key_* edge definers graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -277,6 +134,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
   ],
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): ludy_social.api_key_{list,insert,revoke} graduated to EXEMPT below.
   [
     'ludy_messenger.caller_org_role()',
     'sealed-context RLS helper reading the authenticated caller role from tenant_member using ctx_org_id and ctx_user_id only; never bypasses MODULE_OFF (#9580)',
@@ -337,89 +195,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13111 (Wave J4, graduated from Step 0 #13118 and Step 0b #13158): all 5 ludy_crm.rep_mailbox_* sealed-context definers graduated to EXEMPT below.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_active_storage_bytes() and ludy_sign.org_monthly_sent_envelopes(timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
-  [
-    'ludy_hr.managed_interview_event_ids(uuid[])',
-    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', ludy_kernel.org_app_on(ctx_org_id, 'hr'), and caller-owned calendar_event join e.user_id = ctx_user_id); returns only caller-owned HR-managed interview calendar event IDs for unified-calendar edit gating (#13257)",
-    { reason: '#13257 (Unified Calendar Slice 2 Step 0b: pre-register HR-managed interview event ID helper; Step 1 PR #13283 graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)',
-    "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)",
-    { reason: '#13333 (Unified Calendar Slice 3 Step 0: pre-register privacy-preserving teammate free/busy overlay definer; Step 1 PR graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail sealed-context RLS and credential/DKIM helpers.
-  [
-    'ludy_mail.can_manage_shared_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414)',
-    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.can_read_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414)',
-    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.hosted_dkim_key_drop(uuid)',
-    'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13551)',
-    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)',
-    'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13551)',
-    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.hosted_domain_held_elsewhere(text)',
-    'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13551)',
-    { reason: '#13551 (Ludy Mail Phase 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_drop(uuid)',
-    'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414)',
-    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)',
-    'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414)',
-    { reason: '#13414 (Ludy Mail Slice 1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  // Batch 105 Step 0 (#13453): Social external REST API v1 key management definers.
-  [
-    'ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)',
-    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_social.api_key_list()',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
-    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_social.api_key_revoke(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
-    { reason: '#13453 (Social external REST API v1 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  // Batch 105 Step 0 (#13531, Refs #13366): Vy Routines Slice 2 readiness, RLS, and settlement definers.
-  [
-    'ludy_kernel.coworker_company_grant_readiness()',
-    'sealed-context kernel readiness definer (requires ctx_org_id and ctx_actor_type IN (user, system)); returns only active standing company agent_grant UUIDs and boolean wake_bound status with zero URLs, secrets, or PII; never bypasses MODULE_OFF (#13531)',
-    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.vy_routine_has_ledger_proposal(uuid,uuid)',
-    'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)',
-    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.vy_routine_run_has_ledger_proposal(uuid,uuid)',
-    'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine_run has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)',
-    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)',
-    'sealed-context settlement definer (requires ctx_org_id, ctx_actor_type IN (user, system) bound to p_actor_type/p_actor_id, system-only expiry, and matching terminal proposal status/decided_by); appends human_decision/completed vy_activity_step and settles waiting_approval runs once zero pending proposals remain without widening user write RLS on vy_routine tables (#13531)',
-    { reason: '#13531 (Vy Routines Slice 2 Batch 105 Step 0)', expires: '2027-07-31' },
-  ],
+  // #13257 (Unified Calendar Slice 2, graduated from Step 0b #13288): ludy_hr.managed_interview_event_ids(uuid[]) graduated to EXEMPT below.
+  // #13333 (Unified Calendar Slice 3, graduated from Step 0 #13337): ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
+  // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
+  // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -465,6 +245,11 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_crm.order_return_claim_submit(text,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'order-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.customer_portal_return_claim_submit(text,uuid,smallint,text,numeric,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'customer-portal-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.gift_card_link_view(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'gift-card-link.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_list(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_article(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_article_public_vote(text,text,boolean)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_embed_origins(text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_crm.help_center_public_inquiry_submit(text,text,text,text,text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'help-center-public.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.public_page_org(text,text)', app: 'crm', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'public-page-gate.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_page(text,text,timestamp with time zone,timestamp with time zone)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_crm.booking_request(text,text,timestamp with time zone,text,text,text,text,text,bytea)', app: 'crm', mode: 'delegate', delegate: 'ludy_crm.booking_event_type(text,text)', entitlement: 'public_page_gate', callerFile: 'booking-page.ts', secdef: true, appExecutable: true },
@@ -542,6 +327,14 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.api_key_templates_list(text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamp with time zone,boolean,jsonb,jsonb,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_authenticate(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_channels_list(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_channel_sets_list(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_get(text,uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_embed_frame_ancestors(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_view(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_resolve_board(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
@@ -825,6 +618,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.calendar_google_disconnect_pending(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.calendar_oauth_begin(text,text,text,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.calendar_oauth_consume(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone)', "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', active tenant, active non-disabled caller and requested teammates in tenant_member, <= 5 teammates, <= 42 days, and org_app_on guards on optional HR/Meetings joins); returns only (user_id, starts_at, ends_at, availability) as 'busy' or 'out_of_office' with zero titles, todos, join URLs, attendees, or HR leave details (#13333)"],
   ['ludy_kernel.channel_connector_is_owner(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.command_input_hash(text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.context_token_valid(text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -1026,6 +820,13 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.hook_for_publish(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_get()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_put(text,jsonb,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_mail.can_manage_shared_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.can_read_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.hosted_dkim_key_drop(uuid)', 'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13551, graduated from Step 0b #13495)'],
+  ['ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)', 'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13551, graduated from Step 0b #13495)'],
+  ['ludy_mail.hosted_domain_held_elsewhere(text)', 'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13551, graduated from Step 0b #13495)'],
+  ['ludy_mail.mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)', 'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414, graduated from Step 0 #13404)'],
   ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_test()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hooks_drop_all()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
@@ -1097,6 +898,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.api_key_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)'],
+  ['ludy_social.api_key_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)'],
+  ['ludy_social.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)'],
   ['ludy_sign.ca_connection_disable(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_lookup_id(text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -1180,6 +984,12 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_messenger.outgoing_webhook_ping(uuid)', 'sealed-context owner/admin definer enqueueing a rate-limited ping delivery for an outgoing webhook after Runtime enforces MODULE_OFF and RBAC (#11757)'],
   ['ludy_messenger.outgoing_webhook_deliveries_list(uuid,integer,text)', 'sealed-context owner/admin definer listing outgoing webhook delivery metadata after Runtime enforces MODULE_OFF and RBAC (#11757)'],
   ['ludy_messenger.outgoing_webhook_enqueue_event(text,uuid,uuid,text,text,boolean,timestamp with time zone)', 'sealed-context definer enforcing ctx_org_id, ctx_actor_type, and channel access to enqueue safe metadata-only outgoing webhook deliveries after Runtime enforces MODULE_OFF (#11757)'],
+  ['ludy_hr.managed_interview_event_ids(uuid[])', "sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = 'user', ludy_kernel.org_app_on(ctx_org_id, 'hr'), and caller-owned calendar_event join e.user_id = ctx_user_id); returns only caller-owned HR-managed interview calendar event IDs for unified-calendar edit gating (#13257)"],
+  // Vy Routines Slice 2 (#13531, graduated from Step 0 #13535, Refs #13366): readiness helper, read-only chief_accountant RLS helpers, and unified proposal settlement definer.
+  ['ludy_kernel.coworker_company_grant_readiness()', 'sealed-context kernel readiness definer (requires ctx_org_id and ctx_actor_type IN (user, system)); returns only active standing company agent_grant UUIDs and boolean wake_bound status with zero URLs, secrets, or PII; never bypasses MODULE_OFF (#13531)'],
+  ['ludy_kernel.vy_routine_has_ledger_proposal(uuid,uuid)', 'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)'],
+  ['ludy_kernel.vy_routine_run_has_ledger_proposal(uuid,uuid)', 'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine_run has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)'],
+  ['ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)', 'sealed-context settlement definer (requires ctx_org_id, ctx_actor_type IN (user, system) bound to p_actor_type/p_actor_id, system-only expiry, and matching terminal proposal status/decided_by); appends human_decision/completed vy_activity_step and settles waiting_approval runs once zero pending proposals remain without widening user write RLS on vy_routine tables (#13531)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -87,6 +87,11 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'inbox.list' ||
         path === 'today.list' ||
         path === 'today.contactAttention' ||
+        path === 'vy.activity.list' ||
+        path === 'vy.activity.detail' ||
+        path === 'vy.routines.runProposals' ||
+        path === 'vy.routines.runsList' ||
+        path === 'vy.routines.runDetail' ||
         path === 'files.recent' ||
         path === 'files.batch' ||
         (path === 'inbox.get' && inputId(query) === id) ||
@@ -107,7 +112,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
       // extraction carries the id of the file whose reading changed. files.batch: a re-read of a file the intake list
       // watches (#2032).
       // marketplace.staged, marketplace.incomeStaged: an order or income report read in the sandbox waits as a card until a member decides it (#2515, #2516).
-      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || path === 'financeMonthEnd.citEvidenceChecklist' || path === 'financeMonthEnd.tbSupportingRollForward' || path === 'financeMonthEnd.taxAuditDossierPreview' || (path === 'inbox.get' && (detail(query)?.file?.id === id || detail(query)?.readFromFile?.id === id));
+      return path === 'files.recent' || path === 'files.staged' || path === 'marketplace.staged' || path === 'marketplace.incomeStaged' || path === 'files.batch' || path === 'inbox.list' || path === 'vy.activity.list' || path === 'vy.activity.detail' || path === 'financeMonthEnd.citEvidenceChecklist' || path === 'financeMonthEnd.tbSupportingRollForward' || path === 'financeMonthEnd.taxAuditDossierPreview' || (path === 'inbox.get' && (detail(query)?.file?.id === id || detail(query)?.readFromFile?.id === id));
     case 'journal_entry': {
       // The ledger reports (#321) read every posted entry, so any new one changes them. A voucher (#327) is posted, and
       // shown as reversed, with an entry.
@@ -128,6 +133,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'parties.customers' ||
         // The Kế toán overview (#2631) and the coworker's sentence on it read the same entries.
         path === 'financeOverview.get' ||
+        path === 'financeCfoFlash.draft' ||
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||
@@ -202,17 +208,17 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // A member's note (#1671): the notes lists and panels read again, and that note.
     case 'note':
       return path.startsWith('notes.');
-    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, Global Home layout, and unified calendar layers read again (#4925, #13243).
+    // The org's owner switched an app on or off (ADR-0053): the menus, every screen's app list, Global Home layout, and unified calendar layers read again (#4925, #13243, #13333).
     case 'org_apps':
-      return path === 'org.apps' || path === 'overview.homeLayout.get' || path === 'calendar.unifiedRange';
-    // A member's own to-do (#1673): their to-do lists, calendar overlays (#6751, #13243), and linked record notes panels (#2595) read again.
+      return path === 'org.apps' || path === 'overview.homeLayout.get' || path === 'calendar.unifiedRange' || path === 'calendar.findOpenSlots';
+    // A member's own to-do (#1673): their to-do lists, calendar overlays (#6751, #13243, #13333), and linked record notes panels (#2595) read again.
     case 'todo':
-      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get' || path === 'calendar.unifiedRange';
+      return path.startsWith('notes.todos.') || path === 'notes.panel' || path === 'calendar.get' || path === 'calendar.unifiedRange' || path === 'calendar.findOpenSlots';
     // A deal created, changed, moved or deleted by anyone in the org (#3293): the deal board and list, the deal of that id, a contact's deals and timeline (the hint does not name
     // the party, so every contact's panel reads again), the deals' next steps and the contacts list, which counts each contact's open deals.
     case 'crm_deal': {
       // today.contactAttention: Home's contact attention block (#5264) reads the deals' quotes and next steps, and names no contact in its key.
-      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.forecast' || path === 'crm.deals.analytics' || path === 'crm.deals.byParty' || path === 'crm.pipeline.list' || path === 'crm.targets.progress' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path.startsWith('crm.nextSteps.')) return true;
+      if (path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.forecast' || path === 'crm.deals.analytics' || path === 'crm.deals.byParty' || path === 'crm.pipeline.list' || path === 'crm.targets.progress' || path === 'crm.contacts.list' || path === 'crm.contacts.attention' || path === 'crm.salesOrders.list' || path === 'today.contactAttention' || path === 'parties.timeline' || path === 'crm.dyCskh.staleDealsList' || path.startsWith('crm.nextSteps.')) return true;
       const options = query.queryKey[1] as { input?: { dealId?: unknown } } | undefined;
       return (path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.salesOrders.byDeal') && (id === STREAM_HINT_MANY_ID || options?.input?.dealId === id);
     }
@@ -220,7 +226,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // crm.contacts alone is the key of the people of a company and of a person's company suggestions, which sit under the contacts' own key (company-link.tsx).
     case 'crm_party': {
       // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
-      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'today.contactAttention') return true;
+      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.dyCskh.staleDealsList' || path === 'today.contactAttention') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
       if (path === 'crm.enrichment.externalProposals.list') {
         return id === STREAM_HINT_MANY_ID || !options?.input?.partyId || options?.input?.partyId === id;
@@ -247,7 +253,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'conversations.inboxFacets' ||
         path === 'conversations.postCounts' ||
         path === 'conversations.youtubeComments' ||
-        path === 'conversations.workloadDigest'
+        path === 'conversations.workloadDigest' ||
+        path === 'crm.dyCskh.staleDealsList'
       ) {
         return true;
       }
@@ -273,7 +280,12 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     case 'messenger_channel':
       return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.memberList';
     case 'messenger_message':
-      return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.messageList';
+      return (
+        path === 'messenger.channelList' ||
+        path === 'messenger.channelGet' ||
+        path === 'messenger.messageList' ||
+        path === 'messenger.messageGet'
+      );
   }
 }
 

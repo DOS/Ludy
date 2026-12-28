@@ -55,23 +55,52 @@ export const EXPORT_TABLES = {
   'kernel.contact_point': { from: 'ludy_kernel.contact_point', omit: [] },
   // The file rows of meeting audio and video are left out (ADR-0047 point 7, #2579): no export carries a recording, and the rows name the meeting.
   // Files of attendees-only meeting_minutes eSign envelopes and unattached member sign_document uploads stay out too (#3811).
+  // PDPL-erased hr_evidence rows stay out permanently so filenames, hashes, and storage keys never leak in org exports (#13285).
   'kernel.file': {
-    from: "(SELECT f.* FROM ludy_kernel.file f WHERE f.source NOT IN ('meeting_audio', 'meeting_video') AND ludy_sign.is_exportable_sign_file(f.org_id, f.id, f.source))",
+    from: "(SELECT f.* FROM ludy_kernel.file f WHERE f.source NOT IN ('meeting_audio', 'meeting_video') AND (f.source <> 'hr_evidence' OR f.erased_at IS NULL) AND ludy_sign.is_exportable_sign_file(f.org_id, f.id, f.source))",
     omit: [],
   },
   'kernel.inbound_message': { from: 'ludy_kernel.inbound_message', omit: [] },
   'kernel.extraction': { from: 'ludy_kernel.extraction', omit: [] },
   'kernel.proposal': { from: 'ludy_kernel.proposal', omit: [] },
+  // Ludy Flows (#13408, Refs #13365): declarative automation flows and non-confidential execution traces.
+  // Runs triggered by confidential eSign/meeting events stay out of org exports (docs/plan/ludy-flows.md §2.6).
+  'kernel.automation_flow': { from: 'ludy_kernel.automation_flow', omit: [] },
+  'kernel.automation_flow_run': {
+    from: "(SELECT r.* FROM ludy_kernel.automation_flow_run r WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    omit: [],
+  },
+  'kernel.automation_flow_step_run': {
+    from: "(SELECT s.* FROM ludy_kernel.automation_flow_step_run s JOIN ludy_kernel.automation_flow_run r ON r.org_id = s.org_id AND r.id = s.run_id WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    omit: [],
+  },
   'kernel.activity': { from: 'ludy_kernel.activity', omit: [] },
   'kernel.audit_event': { from: 'ludy_kernel.audit_event', omit: [] },
   // The org chart and its work (ADR-0029). Runs and wake-ups are machinery and stay out; the budgets and kill switches the org's people set are exported further down (#3367).
   'kernel.position': { from: 'ludy_kernel.position', omit: [] },
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
+  'kernel.agent_playbook': { from: 'ludy_kernel.agent_playbook', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
+  // Structured Vy timeline steps for exported tasks, proposals, and non-private routine runs (#13278, #13418); external_mcp_action rows and private_read routine runs stay out.
+  'kernel.vy_activity_step': {
+    from: "(SELECT s.* FROM ludy_kernel.vy_activity_step s WHERE s.subject_type <> 'external_mcp_action' AND (s.subject_type <> 'routine_run' OR EXISTS (SELECT 1 FROM ludy_kernel.vy_routine_run r WHERE r.org_id = s.org_id AND r.id = s.subject_id AND r.private_read = false)))",
+    omit: [],
+  },
+  // Recurring Vy routine definitions and non-private execution history (#13418); private_read runs and their proposal links stay out of org exports.
+  'kernel.vy_routine': { from: 'ludy_kernel.vy_routine', omit: [] },
+  'kernel.vy_routine_run': {
+    from: '(SELECT r.* FROM ludy_kernel.vy_routine_run r WHERE r.private_read = false)',
+    omit: [],
+  },
+  'kernel.vy_routine_run_proposal': {
+    from: '(SELECT p.* FROM ludy_kernel.vy_routine_run_proposal p WHERE EXISTS (SELECT 1 FROM ludy_kernel.vy_routine_run r WHERE r.org_id = p.org_id AND r.id = p.routine_run_id AND r.private_read = false))',
+    omit: [],
+  },
   // Members' calendars (#1313): working hours and events, bookings included. Personal to-do timeblocks (kind = 'todo', ADR-0037 / ADR-0067) stay out of org exports.
   'kernel.availability_rule': { from: 'ludy_kernel.availability_rule', omit: [] },
-  'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: [] },
+  'kernel.calendar_event': { from: "(SELECT e.* FROM ludy_kernel.calendar_event e WHERE e.kind <> 'todo')", omit: ['join_url'] },
+  'kernel.calendar_event_attendee': { from: 'ludy_kernel.calendar_event_attendee', omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
   'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages', 'oauth_hub_slug', 'oauth_hub_connection_id', 'oauth_hub_revoke_pending', 'oauth_hub_revoke_attempts', 'oauth_hub_revoke_next_at'] },
@@ -145,6 +174,8 @@ export const EXPORT_TABLES = {
   'finance.bank_account_rule': { from: 'ludy_finance.bank_account_rule', omit: ['key_hash'] },
   // Learned account rules with their provenance (#1399).
   'finance.categorization_rule': { from: 'ludy_finance.categorization_rule', omit: [] },
+  // Self-learning expense categorization & costObject rules (#13375, Wave 31-2).
+  'finance.expense_categorization_rule': { from: 'ludy_finance.expense_categorization_rule', omit: [] },
   // Universal multi-file intake batches, items, and Tier 1.5 learned classification rules (Wave 66a, #7989).
   'finance.intake_batch': { from: 'ludy_finance.intake_batch', omit: [] },
   'finance.intake_classification_rule': { from: 'ludy_finance.intake_classification_rule', omit: [] },
@@ -153,6 +184,8 @@ export const EXPORT_TABLES = {
   'finance.org_account': { from: 'ludy_finance.org_account', omit: [] },
   // The MISA item and warehouse codes per stock account (#1398), which the goods purchase export writes.
   'finance.misa_goods_code': { from: 'ludy_finance.misa_goods_code', omit: [] },
+  // 1-row-per-slot MISA 5-catalog master store per legal entity (#13401).
+  'finance.misa_master_catalog': { from: 'ludy_finance.misa_master_catalog', omit: [] },
   // Cash and bank vouchers (#327): their journal entries name them.
   'finance.cash_voucher': { from: 'ludy_finance.cash_voucher', omit: [] },
   // General journal vouchers (#888): their journal entries name them.
@@ -248,6 +281,7 @@ export const EXPORT_TABLES = {
   // The items an owner entered into the 90-day cash forecast (#5326): planning input, the label in the owner's own words.
   'finance.cash_forecast_item': { from: 'ludy_finance.cash_forecast_item', omit: [] },
   // Monthly operating expense budgets and recurring fixed-expense voucher templates + generation log (#7929, Wave 65a; Refs #7892).
+  'finance.cost_object_target': { from: 'ludy_finance.cost_object_target', omit: [] },
   'finance.expense_budget': { from: 'ludy_finance.expense_budget', omit: [] },
   'finance.recurring_expense_template': { from: 'ludy_finance.recurring_expense_template', omit: [] },
   'finance.recurring_expense_generation': { from: 'ludy_finance.recurring_expense_generation', omit: [] },
@@ -288,6 +322,11 @@ export const EXPORT_TABLES = {
   // Deterministic CRM lead scoring rules and per-party snapshots (#13109, Wave J2).
   'crm.lead_score_rule': { from: 'ludy_crm.lead_score_rule', omit: [] },
   'crm.lead_score_snapshot': { from: 'ludy_crm.lead_score_snapshot', omit: [] },
+  // Customer Support Help Center settings, collections, consent proofs, and FAQ articles (#13306, #13308).
+  'crm.help_center_settings': { from: 'ludy_crm.help_center_settings', omit: [] },
+  'crm.help_center_inquiry': { from: 'ludy_crm.help_center_inquiry', omit: [] },
+  'crm.help_collection': { from: 'ludy_crm.help_collection', omit: [] },
+  'crm.help_article': { from: 'ludy_crm.help_article', omit: ['search'] },
   // Prepaid service packages and append-only session credit ledger (#12506, Wave G2).
   'crm.service_pack_template': { from: 'ludy_crm.service_pack_template', omit: [] },
   'crm.customer_service_pack': { from: 'ludy_crm.customer_service_pack', omit: [] },
@@ -449,6 +488,20 @@ export const EXPORT_TABLES = {
   'meetings.transcript_segment': { from: 'ludy_kernel.meeting_transcript_export_rows()', omit: ['search'] },
   'meetings.result': { from: 'ludy_kernel.meeting_result_export_rows()', omit: [] },
   'meetings.action_item': { from: 'ludy_kernel.meeting_action_item_export_rows()', omit: [] },
+  // Ludy Mail (#13414, ADR-0071): shared team mailboxes and their members, folders, threads, folder links,
+  // non-private messages (excluding author_only drafts), attachment metadata, and cross-app links export via
+  // filtered worker-only definers; private member mailboxes stay out completely and are counted per owner only
+  // through ludy_kernel.mail_private_counts(). Sealed OAuth/IMAP/SMTP credentials never export.
+  'mail.hosted_domain': { from: 'ludy_mail.hosted_domain', omit: [] },
+  'mail.shared_mailbox': { from: 'ludy_kernel.mail_shared_export_rows()', omit: [] },
+  'mail.shared_member': { from: 'ludy_kernel.mail_shared_member_export_rows()', omit: [] },
+  'mail.shared_folder': { from: 'ludy_kernel.mail_shared_folder_export_rows()', omit: [] },
+  'mail.shared_thread': { from: 'ludy_kernel.mail_shared_thread_export_rows()', omit: [] },
+  'mail.shared_thread_folder': { from: 'ludy_kernel.mail_shared_thread_folder_export_rows()', omit: [] },
+  'mail.shared_message': { from: 'ludy_kernel.mail_shared_message_export_rows()', omit: [] },
+  'mail.shared_attachment': { from: 'ludy_kernel.mail_shared_attachment_export_rows()', omit: [] },
+  'mail.shared_thread_link': { from: 'ludy_kernel.mail_shared_thread_link_export_rows()', omit: [] },
+  'mail.private_count': { from: 'ludy_kernel.mail_private_counts()', omit: [] },
   // The rest of the social module's own data (#3367): its calendar notes, goals, ideas and labels, the brand voice and the channel rules, comments and versions of posts, the review
   // and report links with their feedback (the hash of a link's token is the visitor's credential and stays out), the bio pages and short links with their click counts, the
   // external posts the org imported, and the daily snapshots of its accounts. What only one member reads (notifications, mutes, push subscriptions) and what is a cache or a log
@@ -1036,8 +1089,9 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.global_deduction_rule': { from: 'ludy_hr.global_deduction_rule', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
-  'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
-  'hr.employee_document': { from: 'ludy_hr.employee_document', omit: [] },
+  // Omit trigger-only previous_file_ids history so tombstoned UUIDs never leak in org exports (#13423, #13448).
+  'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: ['previous_file_ids'] },
+  'hr.employee_document': { from: 'ludy_hr.employee_document', omit: ['previous_file_ids'] },
   'hr.employee_lifecycle_change': { from: 'ludy_hr.employee_lifecycle_change', omit: [] },
   'hr.employee_profile_change_request': { from: 'ludy_hr.employee_profile_change_request', omit: ['proposed_bank_account_sealed'] },
   'hr.employee_recognition_discipline': { from: 'ludy_hr.employee_recognition_discipline', omit: [] },

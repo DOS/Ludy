@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure builders for OrgLayout's Cmd+K recent entries, quick actions, and salary-safe employee search (#4525, #9515).
-import type { HrTeamDirectoryMember } from '@ludy/kernel-contract';
+import type {
+  ConversationSummary,
+  HrTeamDirectoryMember,
+  MessengerChannelView,
+  MessengerMessageSearchHit,
+} from '@ludy/kernel-contract';
 import { LOCALE_NAMES, LOCALES, type Locale } from '../i18n/locale.ts';
 import { ALL_NAV, type NavItem, type NavMessage, type ShellVisibility } from './apps.ts';
-import { MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
+import { fold, MAX_PALETTE_CONVERSATIONS, MAX_PALETTE_EMPLOYEES, type PaletteEntry } from './palette.ts';
 import {
   detailSectionKeyForPath,
   filterVisibleRecentItems,
@@ -232,6 +237,169 @@ export function buildEmployeePaletteEntries(
       run: () => onSelect(member),
     };
   });
+}
+
+export const MAX_PALETTE_MESSENGER_CHANNELS = 6;
+
+export interface MessengerPaletteStrings {
+  channel: string;
+  dm: string;
+  objectThread: string;
+  threadReply: string;
+}
+
+function formatMessengerChannelLabel(channel: Pick<MessengerChannelView, 'kind' | 'name'>): string {
+  if (channel.kind === 'dm') return channel.name;
+  return `${channel.kind === 'private' ? '🔒 ' : '#'}${channel.name}`;
+}
+
+/** Builds local Cmd+K Messenger channel/DM entries matching the typed query (Vietnamese accent-insensitive). */
+export function buildMessengerChannelPaletteEntries({
+  channels,
+  query,
+  strings,
+  onSelect,
+}: {
+  channels: readonly MessengerChannelView[];
+  query: string;
+  strings: Pick<MessengerPaletteStrings, 'channel' | 'dm' | 'objectThread'>;
+  onSelect: (channel: MessengerChannelView) => void;
+}): PaletteEntry[] {
+  const foldedQuery = fold(query.trim());
+  const words = foldedQuery.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+
+  const matches: Array<{ channel: MessengerChannelView; score: number; index: number }> = [];
+  for (let index = 0; index < channels.length; index += 1) {
+    const channel = channels[index]!;
+    if (channel.archivedAt !== null) continue;
+    const foldedName = fold(channel.name);
+    const haystack = fold(`${channel.name} ${channel.slug ?? ''} ${channel.description}`);
+    if (!words.every((w) => haystack.includes(w))) continue;
+    const score = foldedName.startsWith(foldedQuery) ? 0 : foldedName.includes(foldedQuery) ? 1 : 2;
+    matches.push({ channel, score, index });
+  }
+
+  matches.sort((a, b) => a.score - b.score || a.index - b.index);
+
+  return matches.slice(0, MAX_PALETTE_MESSENGER_CHANNELS).map(({ channel }) => {
+    const typeLabel =
+      channel.kind === 'dm'
+        ? strings.dm
+        : channel.objectType !== null && channel.objectId !== null
+          ? strings.objectThread
+          : strings.channel;
+    const description = channel.description.trim();
+    const detail = description ? `${typeLabel} · ${description}` : typeLabel;
+    const badge =
+      channel.unreadCount > 0 ? (channel.unreadCount > 99 ? '99+' : String(channel.unreadCount)) : undefined;
+    return {
+      id: `messenger-channel:${channel.id}`,
+      group: 'messengerChannels' as const,
+      label: formatMessengerChannelLabel(channel),
+      detail,
+      ...(badge ? { badge } : {}),
+      run: () => onSelect(channel),
+    };
+  });
+}
+
+/** Builds Cmd+K Messenger message hits returned by server search (`messenger.message.search`). */
+export function buildMessengerMessagePaletteEntries({
+  hits,
+  strings,
+  formatDate,
+  onSelect,
+}: {
+  hits: readonly MessengerMessageSearchHit[];
+  strings: Pick<MessengerPaletteStrings, 'threadReply'>;
+  formatDate: (iso: string) => string;
+  onSelect: (hit: MessengerMessageSearchHit) => void;
+}): PaletteEntry[] {
+  return hits.map((hit) => {
+    const channelLabel =
+      hit.channelKind === 'dm'
+        ? hit.channelName
+        : `${hit.channelKind === 'private' ? '🔒 ' : '#'}${hit.channelName}`;
+    const detailParts = [
+      channelLabel,
+      hit.parentMessageId ? strings.threadReply : null,
+      formatDate(hit.createdAt),
+    ].filter((part): part is string => Boolean(part));
+    return {
+      id: `messenger-message:${hit.messageId}`,
+      group: 'messengerMessages' as const,
+      label: hit.excerpt,
+      detail: detailParts.join(' · '),
+      run: () => onSelect(hit),
+    };
+  });
+}
+
+export interface ConversationPaletteStrings {
+  statusNew: string;
+  statusPending: string;
+  statusResolved: string;
+  unknownCustomer: (tail: string) => string;
+}
+
+/** Builds Cmd+K CRM Inbox conversation hits returned by server search (`conversations.list`). */
+export function buildConversationPaletteEntries({
+  conversations,
+  strings,
+  formatDate,
+  onSelect,
+  searchAll,
+}: {
+  conversations: readonly ConversationSummary[];
+  strings: ConversationPaletteStrings;
+  formatDate: (iso: string) => string;
+  onSelect: (conversation: ConversationSummary) => void;
+  searchAll?:
+    | {
+        query: string;
+        label: string;
+        detail: string;
+        onSelect: () => void;
+      }
+    | undefined;
+}): PaletteEntry[] {
+  const entries: PaletteEntry[] = conversations.slice(0, MAX_PALETTE_CONVERSATIONS).map((conv) => {
+    const label =
+      conv.contact.partyName?.trim() ||
+      conv.contact.displayName?.trim() ||
+      strings.unknownCustomer(conv.contact.idTail);
+    const statusLabel =
+      conv.status === 'new'
+        ? strings.statusNew
+        : conv.status === 'pending'
+          ? strings.statusPending
+          : strings.statusResolved;
+    const preview = conv.preview.trim();
+    const detailParts = [
+      conv.channel.displayName,
+      statusLabel,
+      preview || null,
+      conv.lastMessageAt ? formatDate(conv.lastMessageAt) : null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      id: `conversation:${conv.id}`,
+      group: 'conversations' as const,
+      label,
+      detail: detailParts.join(' · '),
+      run: () => onSelect(conv),
+    };
+  });
+  if (searchAll && searchAll.query.trim().length > 0) {
+    entries.push({
+      id: 'conversation:search-all',
+      group: 'conversations',
+      label: searchAll.label,
+      detail: searchAll.detail,
+      run: () => searchAll.onSelect(),
+    });
+  }
+  return entries;
 }
 
 export interface QuickActionPaletteStrings {

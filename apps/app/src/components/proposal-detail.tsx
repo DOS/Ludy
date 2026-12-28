@@ -18,6 +18,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@ludy/ui/components/textarea';
 import { AdsProposalCard } from './ads-proposal-card.tsx';
 import { AdvanceRefundProposalCard, AdvanceRequestProposalCard, ExpenseClaimProposalCard } from './employee-advance-proposal-cards.tsx';
+import { VyLyDraftProposalCard } from './vy-ly-draft-proposal-card.tsx';
 import { CostObjectTagBadge } from './finance/cost-object-tag-input.tsx';
 import { MarketplaceProposalNote } from './marketplace-proposal-note.tsx';
 import { ENGAGE_ITEM_FLAG_NOTE_ID, ENGAGE_MOVED_NOTE_ID, EngageProposalCard, EngageProposalHiddenCard, engageApproveKey, isEngageItemFlagged } from './engage-proposal-card.tsx';
@@ -906,7 +907,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const engageHidden = item !== undefined && engage === null && isEngageCardKind(item.kind);
   // A partner-originated bank reconciliation proposal (#11953, ADR-0070): approved as shown on its plain card.
   const partnerReconciliation = item?.kind === 'finance.partner_reconciliation';
-  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden || partnerReconciliation;
+  // Vy -> Ly draft-only action proposal (#13376): owner/admin sees itemized preview; approval records acknowledgment only.
+  const vyLyDraft = item?.vyLyDraft ?? null;
+  const vyLyDraftCard = item?.kind === 'finance.vy_ly_action_draft';
+  const plain = reversal !== null || voucher !== null || journalVoucher !== null || advanceRequest !== null || advanceRefund !== null || expenseClaim !== null || ads || issue || engage !== null || engageHidden || partnerReconciliation || vyLyDraftCard;
   const failed = payload?.checks.filter((c) => c.status === 'fail').length ?? 0;
   const blocked = payload?.checks.some((c) => c.status === 'fail' && BLOCKING_CHECK_IDS.includes(c.id)) ?? false;
   // As the kernel decides (kernel.proposal.approve): an XML invoice whose signature is not verified, including one read
@@ -927,7 +931,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
     // A reply on a thread that has moved on or flagged by deterministic item figure/promise check is refused: not offered for one-click approval.
     !engageMoved &&
     !engageItemFlagged &&
-    (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
+    (plain ? (!issue || !!issueView.data) && (!ads || !adsView.isPending) && (!vyLyDraftCard || !!vyLyDraft) : !dirty && !!payload && !blocked && unclassified === 0 && (failed === 0 || acceptFailed) && (!unverified || acceptUnverified) && latePostingValid);
   const submitApproval = () => {
     if (!item) return;
     if (plain) {
@@ -1064,6 +1068,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
   const headerActions = (
     pending ? (
       <>
+        {item.sourceFlowId && (
+          <Badge variant="brand" data-testid="proposal-detail-flow-badge">
+            {item.sourceFlowName ? t('flowProposedNamed', { name: item.sourceFlowName }) : t('flowProposed')}
+          </Badge>
+        )}
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
         {item.requestedByMcp && (
           <Badge variant="proposal">
@@ -1174,6 +1183,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             {t('approvePartnerReconciliation')}
           </Button>
         )}
+        {item.canApprove && vyLyDraft && (
+          <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
+            {t('approveVyLyDraft')}
+          </Button>
+        )}
         {item.canApprove && ads && (
           <Button ref={approveRef} loading={approve.isPending} size="lg" disabled={!approveReady} onClick={submitApproval}>
             {adsLaunch ? t(adsHeldOnly ? 'approveCampaignHeldOnly' : 'approveCampaignLaunch', { amount: f.money(adsLaunch.amount, adsLaunch.currency) }) : adsManage ? t('approveAdsManage', { amount: f.money(adsManage.amount, adsManage.currency) }) : t('approveAds')}
@@ -1197,6 +1211,11 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       </>
     ) : (
       <>
+        {item.sourceFlowId && (
+          <Badge variant="brand" data-testid="proposal-detail-flow-badge">
+            {item.sourceFlowName ? t('flowProposedNamed', { name: item.sourceFlowName }) : t('flowProposed')}
+          </Badge>
+        )}
         {item.requestedByAgent && <Badge variant="proposal">{t('agentProposed', { name: item.requestedByAgent.name })}</Badge>}
         {item.requestedByMcp && (
           <Badge variant="proposal">
@@ -1272,7 +1291,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             ? t('advanceRefundSubtitle', { name: advanceRefund.partyName, date: f.date(advanceRefund.date) })
             : expenseClaim
               ? t('expenseClaimSubtitle', { name: expenseClaim.partyName, date: f.date(expenseClaim.date) })
-              : ads
+              : vyLyDraftCard
+                ? t('vyLyDraftSubtitle')
+                : ads
             ? t(adsLaunch ? (adsHeldOnly ? 'adsLaunchHeldSubtitle' : 'adsLaunchSubtitle') : adsManage ? 'adsManageSubtitle' : 'adsSubtitle')
             : issue
               ? t('issueSubtitle')
@@ -1294,6 +1315,10 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             : t('journalVoucherSubtitleInfo', { date: f.date(journalVoucher.date) })
           : undefined;
 
+  const hasDynamicSubtitle = Boolean(
+    payload || voucher || journalVoucher || advanceRequest || advanceRefund || expenseClaim,
+  );
+  const embeddedInfo = subtitleInfoText ?? (!hasDynamicSubtitle ? subtitleText : undefined);
   const embedded = mode === 'embedded';
 
   return (
@@ -1303,9 +1328,9 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <h2 className="text-lg font-semibold tracking-tight text-foreground">{titleText}</h2>
-              {subtitleInfoText && (
+              {embeddedInfo && (
                 <InfoPopover label={titleText} side="bottom" align="start">
-                  {subtitleInfoText}
+                  {embeddedInfo}
                 </InfoPopover>
               )}
               <Link
@@ -1316,7 +1341,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
                 {ti('preview.openDetail')}
               </Link>
             </div>
-            {subtitleText && <p className="mt-1 text-sm text-muted-foreground">{subtitleText}</p>}
+            {hasDynamicSubtitle && subtitleText && <p className="mt-1 text-sm text-muted-foreground">{subtitleText}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-2">{headerActions}</div>
         </header>
@@ -1328,7 +1353,8 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
           <div className="mt-3">
             <PageHeader
               title={titleText}
-              subtitle={subtitleText}
+              inlineSubtitle={hasDynamicSubtitle ? subtitleText : undefined}
+              subtitle={hasDynamicSubtitle ? undefined : subtitleText}
               info={subtitleInfoText}
               actions={wide || !pending ? headerActions : undefined}
             />
@@ -1337,7 +1363,7 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
       )}
       <StepUpDialog
         open={stepUp}
-        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : advanceRefund ? t('stepUpApproveAdvanceRefund') : expenseClaim ? t('stepUpApproveExpenseClaim') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
+        action={reversal ? t('stepUpApproveReversal') : voucher ? t('stepUpApproveVoucher') : journalVoucher ? t('stepUpApproveJournalVoucher') : advanceRequest ? t('stepUpApproveAdvanceRequest') : advanceRefund ? t('stepUpApproveAdvanceRefund') : expenseClaim ? t('stepUpApproveExpenseClaim') : vyLyDraftCard ? t('stepUpApproveVyLyDraft') : ads ? t('stepUpApproveAds') : issue ? t('stepUpApproveIssue') : engage ? t('stepUpApproveEngage') : t('stepUpApprove')}
         onVerified={retryApproval}
         onCancel={() => approve.reset()}
         returnFocus={() => approveRef.current}
@@ -1475,6 +1501,25 @@ export function ProposalDetail({ slug, id, split = false, mode = 'page', onDone,
             <p className="mb-4 text-sm text-subtle-foreground">{t('voucherNotEligible')}</p>
           )}
           <ExpenseClaimProposalCard claim={expenseClaim} slug={slug} accountName={accountName} pending={pending} />
+        </div>
+      )}
+      {vyLyDraftCard && (
+        <div className="mb-6">
+          {vyLyDraft ? (
+            <>
+              {pending && !item.canApprove && item.approveReason === 'four_eyes' && (
+                <p className="mb-4 text-sm text-muted-foreground">{t('vyLyDraftFourEyes')}</p>
+              )}
+              {pending && !item.canApprove && item.approveReason === 'not_eligible' && (
+                <p className="mb-4 text-sm text-subtle-foreground">{t('vyLyDraftNotEligible')}</p>
+              )}
+              <VyLyDraftProposalCard draft={vyLyDraft} slug={slug} pending={pending} />
+            </>
+          ) : (
+            <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-sm text-muted-foreground" role="note">
+              {t('vyLyDraftRestricted')}
+            </p>
+          )}
         </div>
       )}
       {ads && (

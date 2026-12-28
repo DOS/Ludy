@@ -43,7 +43,7 @@ export function QuickCreateMenu({
       ? 'size-11 shrink-0 bg-background text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
       : variant === 'drawer'
         ? 'min-h-11 min-w-11 shrink-0 md:size-8 md:min-h-0 md:min-w-0'
-        : 'size-8 shrink-0 bg-background text-muted-foreground hover:bg-sidebar-accent hover:text-foreground';
+        : 'size-7 shrink-0 bg-background text-muted-foreground hover:bg-sidebar-accent hover:text-foreground';
 
   return (
     <div ref={host} className="shrink-0">

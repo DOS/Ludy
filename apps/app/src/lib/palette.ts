@@ -2,14 +2,46 @@
 // key that opens it. No browser or React imports, so it is unit tested.
 
 // parties, documents and entries hold what the org's search found (#673); notes what the notes search found (#1675);
-// comms holds matching project discussion messages (#8340); employees holds salary-safe directory hits (#9515);
+// comms holds matching project discussion messages (#8340); messengerChannels and messengerMessages hold matching
+// Ludy Messenger channels and accessible message hits (#13395); conversations holds matching CRM Inbox customer
+// conversations (#13449); employees holds salary-safe directory hits (#9515);
 // recent holds per-org MRU screens/records shown when empty (#4525).
-export type PaletteGroup = 'recent' | 'go' | 'proposals' | 'parties' | 'documents' | 'entries' | 'notes' | 'comms' | 'employees' | 'orgs' | 'actions';
+export type PaletteGroup =
+  | 'recent'
+  | 'go'
+  | 'proposals'
+  | 'parties'
+  | 'documents'
+  | 'entries'
+  | 'notes'
+  | 'comms'
+  | 'messengerChannels'
+  | 'messengerMessages'
+  | 'conversations'
+  | 'employees'
+  | 'orgs'
+  | 'actions';
 
-export const PALETTE_GROUPS: readonly PaletteGroup[] = ['recent', 'go', 'proposals', 'parties', 'documents', 'entries', 'notes', 'comms', 'employees', 'orgs', 'actions'];
+export const PALETTE_GROUPS: readonly PaletteGroup[] = [
+  'recent',
+  'go',
+  'proposals',
+  'parties',
+  'documents',
+  'entries',
+  'notes',
+  'comms',
+  'messengerChannels',
+  'messengerMessages',
+  'conversations',
+  'employees',
+  'orgs',
+  'actions',
+];
 
 export const MAX_PALETTE_RECENTS = 5;
 export const MAX_PALETTE_EMPLOYEES = 8;
+export const MAX_PALETTE_CONVERSATIONS = 8;
 
 export interface PaletteItem {
   id: string;

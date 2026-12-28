@@ -44,9 +44,9 @@ import { vi } from '../src/i18n/messages/vi.ts';
 
 describe('notificationKinds', () => {
   it("lists the kernel's kinds, and finance's where finance runs", () => {
-    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
-    expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention']);
-    expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'notes.todo_due']);
+    expect(notificationKinds(['finance'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention']);
+    expect(notificationKinds(['social'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice']);
+    expect(notificationKinds(['notes'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'notes.todo_due']);
     expect(notificationKinds(['projects'])).toEqual([
       'kernel.approval_waiting',
       'kernel.file_unreadable',
@@ -56,6 +56,7 @@ describe('notificationKinds', () => {
       'kernel.ai_budget',
       'kernel.conversation_new',
       'kernel.conversation_note_mention',
+      'kernel.flow_notice',
       'projects.weekly_status',
       'projects.automation_alert',
       'projects.comms_mention',
@@ -67,7 +68,7 @@ describe('notificationKinds', () => {
     expect(notificationKinds(['meetings']).slice(-4)).toEqual(['meetings.summary_ready', 'meetings.morning', 'meetings.weekly', 'meetings.tracker_alert']);
     expect(notificationKinds(['finance'])).not.toContain('meetings.series_open_items');
     // An ad account's paused connection is a kind of the Ads module (#2219).
-    expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.channel_expired']);
+    expect(notificationKinds(['ads'])).toEqual(['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice', 'kernel.channel_expired']);
     // Pre-send internal approval notices belong to the Sign module (#6347).
     expect(notificationKinds(['sign']).slice(-4)).toEqual([
       'sign.approval_requested',
@@ -84,10 +85,23 @@ describe('notificationKinds', () => {
       'hr.payslip_published',
       'hr.certificate_renewal_due',
     ]);
+    // Unified @mention backend for Ludy Messenger (#13387): content-free teammate @mention notice.
+    expect(notificationKinds(['messenger']).slice(-1)).toEqual(['messenger.mention']);
+    expect(isKnownKind('messenger.mention')).toBe(true);
+    expect(notificationApp('messenger.mention')).toBe('teamwork');
+    expect(kindKey('messenger.mention')).toBe('messenger_mention');
+    expect(vi.notifications.kinds.messenger_mention).toBeTruthy();
+    expect(en.notifications.kinds.messenger_mention).toBeTruthy();
+    expect(vi.notifications.detail.titles.messenger_mention).toBeTruthy();
+    expect(en.notifications.detail.titles.messenger_mention).toBeTruthy();
+    expect(vi.notifications.detail.actions.messenger).toBeTruthy();
+    expect(en.notifications.detail.actions.messenger).toBeTruthy();
+    expect(vi.notifications.text.messenger_mention).toBeTruthy();
+    expect(en.notifications.text.messenger_mention).toBeTruthy();
   });
 
   it('has a label for every kind in both languages', () => {
-    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr'])) {
+    for (const kind of notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings', 'sign', 'hr', 'messenger'])) {
       expect(vi.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
       expect(en.notifications.kinds[kindKey(kind)], kind).toBeTruthy();
     }
@@ -166,6 +180,26 @@ describe('notificationKinds', () => {
       expect(messages.notifications.text.ads_autopilot_escalated_cap).toBeTruthy();
       expect(messages.notifications.text.ads_autopilot_escalated_fatigue).toBeTruthy();
       expect(messages.notifications.text.ads_autopilot_escalated_other).toBeTruthy();
+    }
+
+    // Ludy Flows notifications (#13408, #13542): kernel.flow_notice is toggleable; kernel.flow_paused is required (never muted); both open /$slug/ai-flows under the AI app filter.
+    expect(isKnownKind('kernel.flow_notice')).toBe(true);
+    expect(isKnownKind('kernel.flow_paused')).toBe(true);
+    expect(notificationKinds(['finance'])).toContain('kernel.flow_notice');
+    expect(notificationKinds(['finance', 'notes', 'ads', 'projects', 'meetings'])).not.toContain('kernel.flow_paused');
+    expect(notificationApp('kernel.flow_notice')).toBe('ai');
+    expect(notificationApp('kernel.flow_paused')).toBe('ai');
+    expect(notificationTarget({ kind: 'kernel.flow_notice', subjectId: '00000000-0000-4000-8000-000000000001', detail: {} })).toEqual({ to: 'aiFlows' });
+    expect(notificationTarget({ kind: 'kernel.flow_paused', subjectId: '00000000-0000-4000-8000-000000000001', detail: { reason: 'consecutive_failures' } })).toEqual({ to: 'aiFlows' });
+    for (const messages of [en, vi]) {
+      expect(messages.notifications.kinds.kernel_flow_notice).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_flow_notice).toBeTruthy();
+      expect(messages.notifications.detail.titles.kernel_flow_paused).toBeTruthy();
+      expect(messages.notifications.detail.actions.aiFlows).toBeTruthy();
+      expect(messages.notifications.text.flow_notice).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_permission_lost).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_consecutive_failures).toBeTruthy();
+      expect(messages.notifications.text.flow_paused_other).toBeTruthy();
     }
   });
 });
@@ -248,6 +282,16 @@ describe('notificationTarget', () => {
     expect(notificationTarget({ kind: 'kernel.channel_expired', subjectId: id, detail: { provider: 'meta_ads' } })).toEqual({ to: 'ads' });
     expect(notificationTarget({ kind: 'kernel.telegram_chat_displaced', subjectId: id, detail: {} })).toEqual({ to: 'channels' });
     expect(notificationTarget({ kind: 'sign.approval_requested', subjectId: id, detail: { round: '1' } })).toEqual({ to: 'signEnvelope', id });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: id, detail: { channelId, parentMessageId: threadId } })).toEqual({
+      to: 'messenger',
+      channelId,
+      threadId,
+    });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: id, detail: { channelId } })).toEqual({
+      to: 'messenger',
+      channelId,
+    });
+    expect(notificationTarget({ kind: 'messenger.mention', subjectId: null, detail: {} })).toEqual({ to: 'messenger' });
     expect(notificationTarget({ kind: 'sign.approval_approved', subjectId: id, detail: { round: '2' } })).toEqual({ to: 'signEnvelope', id });
     expect(notificationTarget({ kind: 'sign.approval_changes_requested', subjectId: null, detail: { round: '1' } })).toEqual({ to: 'signEnvelopes' });
     expect(notificationTarget({ kind: 'sign.scheduled_send_failed', subjectId: 'env-1', detail: { code: 'SIGN_SCHEDULE_MISSED' } })).toEqual({

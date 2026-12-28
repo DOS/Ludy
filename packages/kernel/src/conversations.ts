@@ -19,8 +19,10 @@
 // Nothing the customer wrote reaches an audit row, an event or a log: those carry ids, counts and lengths (ADR-0037).
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
   BIO_INQUIRY_PROVIDER,
+  WEB_INQUIRY_PROVIDER,
   LANDING_PAGE_PROVIDER,
   WEB_CHAT_PROVIDER,
   CONVERSATION_CALL_STALE_MS,
@@ -102,6 +104,7 @@ import {
   zConversationHide,
   zConversationId,
   zConversationBioInquiryIngest,
+  zConversationWebInquiryIngest,
   zConversationWebChatIngest,
   zConversationEmailIngest,
   zConversationIngest,
@@ -1588,6 +1591,92 @@ export const conversationBioInquiryIngest = defineCommand({
         .execute();
     }
     ctx.audit({ inquiry_id: input.inquiryId, page_id: input.pageId, consent_version: input.consentVersion, stored: result.stored });
+    return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
+  },
+});
+
+async function webInquiryConnectionId(ctx: CommandContext): Promise<string> {
+  const find = () =>
+    ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', '=', WEB_INQUIRY_PROVIDER)
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at')
+      .limit(1)
+      .executeTakeFirst();
+  const existing = await find();
+  if (existing) return existing.id;
+  const org = await ctx.trx.selectFrom('ludy_kernel.tenant').select('created_by').where('org_id', '=', ctx.orgId).executeTakeFirstOrThrow();
+  await ctx.trx
+    .insertInto('ludy_kernel.channel_connection')
+    .values({
+      org_id: ctx.orgId,
+      provider: WEB_INQUIRY_PROVIDER,
+      external_account_id: 'help_center',
+      display_name: 'Trung tâm trợ giúp',
+      status: 'active',
+      connected_by: org.created_by,
+      connected_at: ctx.now,
+      updated_at: ctx.now,
+    })
+    .onConflict((oc) =>
+      oc.columns(['org_id', 'provider', 'external_account_id']).where('status', '<>', 'revoked').doNothing(),
+    )
+    .execute();
+  const made = await find();
+  if (!made) throw new DomainError('WEB_INQUIRY_CONNECTION', 409, 'Không mở được kênh liên hệ từ Trung tâm trợ giúp');
+  return made.id;
+}
+
+// A public Help Center contact inquiry the worker claimed (#13308): lands in Hop thu as a direct conversation
+// with sender_unverified = true and party_id = NULL so Dy wakes via engage.conversation_new (or staff follow up by hand).
+export const conversationWebInquiryIngest = defineCommand({
+  name: 'kernel.conversation.web_inquiry_ingest',
+  input: zConversationWebInquiryIngest,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ConversationIngested & { conversationId: string | null; partyId: string | null }> => {
+    requireSystem(ctx);
+    const connectionId = await webInquiryConnectionId(ctx);
+    const emailClean = input.email?.trim().toLowerCase() ?? '';
+    const phoneClean = input.phone?.trim() ?? '';
+    const emailIdentityId = emailClean
+      ? emailClean.length <= 200
+        ? emailClean
+        : `email:${createHash('sha256').update(emailClean).digest('hex')}`
+      : null;
+    const contactId =
+      (phoneClean ? phoneKey(phoneClean) ?? phoneClean : null) ??
+      emailIdentityId ??
+      `web_inquiry:${input.inquiryId}`;
+    const threadId = `web_inquiry:${input.inquiryId}`;
+    const messageId = `web-inquiry-msg:${input.inquiryId}`;
+    const contactLines = [`Họ tên: ${input.name}`];
+    if (emailClean) contactLines.push(`Email: ${emailClean}`);
+    if (phoneClean) contactLines.push(`Số điện thoại: ${phoneClean}`);
+    const text = `${contactLines.join('\n')}\n\n${input.message}`;
+    const result = await ingestEvents(ctx, connectionId, [
+      {
+        kind: 'direct',
+        threadId,
+        messageId,
+        direction: 'in',
+        contact: { id: contactId, name: input.name },
+        text,
+        at: input.consentedAt,
+      },
+    ]);
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'party_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where('external_thread_id', '=', threadId)
+      .executeTakeFirst();
+    ctx.audit({ inquiry_id: input.inquiryId, consent_version: input.consentVersion, stored: result.stored });
     return { ...result, conversationId: conv?.id ?? null, partyId: conv?.party_id ?? null };
   },
 });
@@ -3520,7 +3609,11 @@ async function ingestEvent(
 
   // Nobody vouched for who wrote it: an email the receiving server did not vouch for, and every bio page inquiry (#8160), whose phone number and name
   // are whatever the visitor typed. Such a thread takes no party from the identity's other threads and is marked, so a person links it by hand.
-  const unverifiedSender = (event.kind === 'email' && event.verified !== true) || provider === BIO_INQUIRY_PROVIDER || provider === WEB_CHAT_PROVIDER;
+  const unverifiedSender =
+    (event.kind === 'email' && event.verified !== true) ||
+    provider === BIO_INQUIRY_PROVIDER ||
+    provider === WEB_INQUIRY_PROVIDER ||
+    provider === WEB_CHAT_PROVIDER;
   const identity = await ctx.trx
     .insertInto('ludy_kernel.conversation_identity')
     .values({ org_id: ctx.orgId, provider, account_scope: accountScope, external_user_id: event.contact.id, display_name: event.contact.name ?? null, created_at: ctx.now, updated_at: ctx.now })
@@ -4303,7 +4396,7 @@ export const conversationInboxFacets = defineQuery({
           AND ch.status <> 'revoked'
           AND ch.provider = ANY(${conversationProviders}::text[])
           AND CASE
-            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry', 'web_chat')
+            WHEN ch.provider IN ('zalo_oa', 'whatsapp', 'telegram', 'tiktok_shop', 'bio_inquiry', 'web_inquiry', 'web_chat')
               THEN ludy_kernel.conversation_access('direct', ch.id, false)
             WHEN ch.provider = 'email'
               THEN ludy_kernel.conversation_access('email', ch.id, false)
@@ -4759,6 +4852,7 @@ export const conversationGet = defineQuery({
       !rules ||
       !rules.kinds.includes(row.kind as ConversationKind) ||
       connection.provider === BIO_INQUIRY_PROVIDER ||
+      connection.provider === WEB_INQUIRY_PROVIDER ||
       (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) ||
       (parent?.external_thread_id?.startsWith('private:') && row.last_inbound_at === null)
     )
@@ -5198,7 +5292,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       if (conversation.kind === 'comment_thread' && /\/-\/customer#[A-Za-z0-9_-]{16,}/i.test(input.body)) {
         throw new DomainError('VALIDATION', 422, 'Không thể gửi liên kết cổng khách hàng riêng tư vào bình luận công khai');
       }
-      if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+      if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection.provider === BIO_INQUIRY_PROVIDER || connection.provider === WEB_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
         throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
       }
       if (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) {
@@ -10544,7 +10638,7 @@ async function openDraft(
   // A draft nobody can send is not made: the channel does not take replies here, or the platform's reply window has closed.
   const connection = await connectionOf(ctx, conversation.channel_connection_id);
   const rules = connection ? conversationRules(connection.provider) : null;
-  if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
+  if (conversation.kind === 'lead' || !rules || !rules.kinds.includes(conversation.kind) || connection?.provider === BIO_INQUIRY_PROVIDER || connection?.provider === WEB_INQUIRY_PROVIDER || (conversation.external_thread_id.startsWith('private:') && conversation.last_inbound_at === null)) {
     throw new DomainError('REPLY_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ trả lời tại đây');
   }
   if (connection && isReplyWindowClosed(connection.provider, conversation.kind, conversation.external_thread_id, conversation.reply_window_until, conversation.last_inbound_at, ctx.now.getTime())) {
@@ -10840,12 +10934,101 @@ export const conversationDraftDiscard: CommandDef<any, any> = defineCommand({
 });
 
 
+export const flowConversationAssign = defineCommand({
+  name: 'kernel.flow.assign_conversation',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    conversationId: zId,
+    assigneeUserId: zId.nullable(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ conversationId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
+    const conversation = await lockConversation(ctx, input.conversationId);
+    if (!(await mayAssign(ctx, conversation, input.actingUserId))) {
+      throw new DomainError('FORBIDDEN', 403, 'Người kích hoạt quy trình không có quyền thao tác trên hội thoại này');
+    }
+    if (input.assigneeUserId && !(await mayAssign(ctx, conversation, input.assigneeUserId))) {
+      throw new DomainError('ASSIGNEE_NOT_ALLOWED', 422, 'Người này không xử lý được hội thoại này');
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation')
+      .set({
+        assignee_user_id: input.assigneeUserId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', conversation.id)
+      .execute();
+    ctx.audit({
+      conversation_id: conversation.id,
+      assigned: input.assigneeUserId !== null,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    return { conversationId: conversation.id };
+  },
+});
+
+export const flowConversationAddNote = defineCommand({
+  name: 'kernel.flow.add_conversation_note',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    conversationId: zId,
+    body: z.string().trim().min(1).max(2000),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ noteId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member']);
+    const conversation = await lockConversation(ctx, input.conversationId);
+    if (!(await mayAssign(ctx, conversation, input.actingUserId))) {
+      throw new DomainError('FORBIDDEN', 403, 'Người kích hoạt quy trình không có quyền thao tác trên hội thoại này');
+    }
+    const note = await ctx.trx
+      .insertInto('ludy_kernel.conversation_note')
+      .values({
+        org_id: ctx.orgId,
+        conversation_id: conversation.id,
+        author_user_id: input.actingUserId,
+        body: input.body,
+        tainted: input.tainted,
+        mentioned_user_ids: [],
+        created_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      conversation_id: conversation.id,
+      note_id: note.id,
+      length: input.body.length,
+      tainted: input.tainted,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    return { noteId: note.id };
+  },
+});
+
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
 export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
     conversationAddressIssue,
     conversationBioInquiryIngest,
+    conversationWebInquiryIngest,
     conversationWebChatIngest,
     conversationLandingPageLeadIngest,
     conversationEmailIngest,
@@ -10862,11 +11045,13 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationHideRecord,
     conversationHideStale,
     conversationAssign,
+    flowConversationAssign,
     conversationResolve,
     conversationReopen,
     conversationBulkResolve,
     conversationBulkAssign,
     conversationNoteAdd,
+    flowConversationAddNote,
     conversationLinkContact,
     conversationFollowUp,
     conversationTaskTitleAudit,

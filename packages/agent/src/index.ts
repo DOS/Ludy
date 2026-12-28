@@ -13,15 +13,22 @@ const cleanInvoiceText = stripStealthControls;
 const cleanOptionalInvoiceText = (value: string | null): string | null => (value === null ? null : cleanInvoiceText(value));
 
 export * from './ads-campaign.ts';
+export * from './ads-campaign-draft.ts';
+export * from './ads-optimization.ts';
 export * from './ads-creative.ts';
 export * from './ads-conversion-health.ts';
 export * from './ads-autopilot-note.ts';
+export * from './expense-keyword-normalize.ts';
 export * from './conversation.ts';
 export * from './inbox-faq-mining.ts';
 export * from './inbox-comment-mining.ts';
 export * from './crm-custom-fields.ts';
 export * from './crm-csat-recovery.ts';
 export * from './crm-order-return-triage.ts';
+export * from './help-article-draft.ts';
+export * from './help-center-reply-draft.ts';
+export * from './lead-triage.ts';
+export * from './deal-followup-draft.ts';
 export * from './crm-loyalty.ts';
 export * from './crm-lifecycle.ts';
 export * from './crm-lead-scoring.ts';
@@ -32,6 +39,36 @@ export * from './social-testimonials.ts';
 export * from './inbox-routing-digest.ts';
 export * from './email.ts';
 export * from './email-reply-opt-out.ts';
+export {
+  MAIL_AI_FEATURES,
+  MAIL_AI_MAX_ATTACHMENTS,
+  MAIL_AI_MAX_ATTACHMENT_NAME_CHARS,
+  MAIL_AI_MAX_CANDIDATE_LINKS,
+  MAIL_AI_MAX_MESSAGES_DRAFT,
+  MAIL_AI_MAX_MESSAGES_SUMMARY,
+  MAIL_AI_MAX_MESSAGES_TRIAGE,
+  MAIL_AI_MAX_MESSAGE_BODY_CHARS,
+  MAIL_AI_MAX_PARTICIPANT_EMAIL_CHARS,
+  MAIL_AI_MAX_PARTICIPANT_NAME_CHARS,
+  MAIL_AI_MAX_RECIPIENTS,
+  MAIL_AI_MAX_SIGNATURE_CHARS,
+  MAIL_AI_MAX_SUBJECT_CHARS,
+  MAIL_AI_MAX_TOTAL_BODY_CHARS,
+  MAIL_AI_MAX_USER_GUIDANCE_CHARS,
+  MAIL_AI_TIMEOUT_MS,
+  MailAiDisabledError,
+  detectInvoiceAttachmentCandidates,
+  generateMailFenceNonce,
+  type MailAiFeature,
+  type MailAiLanguage,
+  type MailAttachmentInput,
+  type MailMessageInput,
+  type MailParticipantInput,
+  type MailPromptPayload,
+} from './mail-ai-shared.ts';
+export * from './mail-triage.ts';
+export * from './mail-thread-summary.ts';
+export * from './mail-reply-draft.ts';
 export * from './errors.ts';
 export * from './eval.ts';
 export * from './external-agent-connectors.ts';
@@ -41,9 +78,13 @@ export * from './external-mcp-client.ts';
 export { escapePromptFences, stripInvisibleFormat } from './injection-guards.ts';
 export * from './inbox.ts';
 export * from './reminder.ts';
+export * from './calendar-schedule.ts';
+export * from './vy-routine.ts';
 export * from './followup.ts';
 export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';
+export * from './close-autopilot-brief.ts';
+export * from './vy-ly-dispatch.ts';
 export * from './month-end-summary.ts';
 export * from './tax-calendar-brief.ts';
 export * from './year-end.ts';
@@ -79,6 +120,7 @@ export * from './fct-classify.ts';
 export * from './capitalization-guard-classify.ts';
 export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
+export * from './cfo-flash-report.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';
@@ -214,6 +256,7 @@ export * from './einvoice-draft.ts';
 export * from './einvoice-rate.ts';
 export * from './stock-surplus-note.ts';
 export * from './stock-costing-explain.ts';
+export * from './costing-allocation-note.ts';
 export * from './stock-transfer-suggest.ts';
 export * from './stock-expiry-alert.ts';
 export * from './marketplace-stock-anomaly.ts';
@@ -278,6 +321,7 @@ export * from './kickoff-from-note-model.ts';
 export * from './note-ai-model.ts';
 export * from './notes-wiki-sop-audit.ts';
 export * from './messenger-ai-model.ts';
+export * from './org-playbook-context.ts';
 export * from './today.ts';
 export * from './weekly.ts';
 export * from './project-weekly-status.ts';
@@ -362,8 +406,6 @@ const INSTRUCTIONS = [
 
 // An invoice read is structured JSON of every line (up to 60 000 characters of text in): more room than the default output cap chatModel gives a call that names none (#5823).
 const INVOICE_MAX_OUTPUT_TOKENS = 16_384;
-
-export class AiNotConfiguredError extends Error {}
 
 // The chat model for a deployment's endpoint. The extractor and the conformance suite both use it, so the suite
 // checks the exact client configuration production runs. Every call through it carries the bounds of call-bounds.ts: a default output cap

@@ -12,14 +12,14 @@ describe('member-Vy features (kernel side)', () => {
       'notes.todo_suggest': { module: 'notes', expiryMinutes: 30 },
       'notes.todo_plan': { module: 'notes', expiryMinutes: 30 },
       'notes.organize': { module: 'notes', expiryMinutes: 30 },
-      'meetings.transcribe': { module: 'meetings', expiryMinutes: 240 },
-      'meetings.summary': { module: 'meetings', expiryMinutes: 30 },
+      'meetings.transcribe': { module: 'meetings', expiryMinutes: 240, systemStartable: true, allowUserStart: true, countsOnly: false },
+      'meetings.summary': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: true, countsOnly: false },
       'meetings.live_notes': { module: 'meetings', expiryMinutes: 30 },
       'meetings.live_summary': { module: 'meetings', expiryMinutes: 30 },
       'meetings.translate': { module: 'meetings', expiryMinutes: 30 },
       'meetings.ask': { module: 'meetings', expiryMinutes: 30 },
       'meetings.brief': { module: 'meetings', expiryMinutes: 30 },
-      'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true },
+      'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
       'meetings.chapters': { module: 'meetings', expiryMinutes: 30 },
       'meetings.title': { module: 'meetings', expiryMinutes: 30 },
       'meetings.commitments': { module: 'meetings', expiryMinutes: 30 },
@@ -49,6 +49,8 @@ describe('member-Vy features (kernel side)', () => {
       'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
       'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
       'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
+      'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
+      'mail.triage_and_extract': { module: 'mail', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
     });
   });
 });

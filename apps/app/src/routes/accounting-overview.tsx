@@ -5,7 +5,7 @@
 // AI budget is spent or its text was refused, so the cards and charts never wait for it.
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -20,7 +20,7 @@ import {
   type OverviewRange,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { CollapsibleAlertBar } from '@ludy/ui/components/collapsible-alert-bar';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
@@ -42,8 +42,13 @@ import { YearEndCard } from '../components/year-end-card.tsx';
 import { BadDebtProvisionCard } from '../components/bad-debt-provision-card.tsx';
 import { GlobalFinanceSetupCard } from '../components/finance/global-finance-setup-card.tsx';
 import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx';
+import { CfoFlashReportCard } from '../components/finance/cfo-flash-report-card.tsx';
+import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf-card.tsx';
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
+import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
+import { MisaCatalogSyncPanel } from '../components/finance/misa-catalog-sync-panel.tsx';
+import { VnComplianceFluxPanel } from '../components/finance/vn-compliance-flux-panel.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -57,10 +62,8 @@ import { GlobalFinanceInfoNote } from '../components/vn-only-guard.tsx';
 import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
-import { OVERVIEW_CARDS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard } from '../lib/finance-overview.ts';
+import { OVERVIEW_CARDS, OVERVIEW_TABS, chartBars, chartHasData, directionOf, monthNumber, percentSize, toneOf, type Direction, type OverviewCard, type OverviewTab } from '../lib/finance-overview.ts';
 import { useUrlTab } from '../lib/finance-nav-prefs.ts';
-
-const OVERVIEW_TABS = ['overview', 'workingCapital', 'books'] as const;
 
 const TONE_CLASS = { good: 'text-success', bad: 'text-destructive', neutral: 'text-muted-foreground' } as const;
 const ARROW: Record<Direction, string> = { up: '▲', down: '▼', flat: '■' };
@@ -462,7 +465,8 @@ export function AccountingOverviewPage() {
   const chosenKind = (entity.entities.find((e) => e.id === entity.legalEntityId) ?? (entity.entities.length === 1 ? entity.entities[0] : undefined))?.kind;
   const [range, setRange] = useState<OverviewRange>('last_30_days');
   const [basis, setBasis] = useState<AccountingBasis>('accrual');
-  const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview');
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useUrlTab(OVERVIEW_TABS, 'overview', 'tab', location);
   useEffect(() => {
     setBasis('accrual');
   }, [slug, entity.legalEntityId]);
@@ -581,88 +585,122 @@ export function AccountingOverviewPage() {
         <>
           {/* With no ledger data the next steps stand alone: four cards of 0 and "no change" say nothing (#3602). */}
           <OverviewCards data={data} slug={slug} isInternational={isInternational} basis={basis} />
-          {data.empty && activeTab !== 'workingCapital' ? (
-            <div className="mt-8">
-              <FirstSteps slug={slug} />
-            </div>
-          ) : data.empty ? (
-            <div className="mt-6 space-y-4">
-              <div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="min-h-11 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setActiveTab('overview')}
-                  data-testid="working-capital-back-to-overview"
-                >
+          <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as OverviewTab)} className="mt-2">
+            <div className="-mb-1 overflow-x-auto pb-1">
+              <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
+                <TabsTrigger value="overview" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-overview">
                   {t('tabs.overview')}
-                </Button>
-              </div>
-              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
+                </TabsTrigger>
+                <TabsTrigger
+                  value="workingCapital"
+                  className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                  data-testid="overview-tab-workingCapital"
+                >
+                  {t('tabs.workingCapital')}
+                </TabsTrigger>
+                <TabsTrigger value="books" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-books">
+                  {t('tabs.books')}
+                </TabsTrigger>
+                <TabsTrigger value="autopilot" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-autopilot">
+                  {t('tabs.autopilot')}
+                </TabsTrigger>
+              </TabsList>
             </div>
-          ) : (
-            <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as (typeof OVERVIEW_TABS)[number])} className="mt-2">
-              <div className="-mb-1 overflow-x-auto pb-1">
-                <TabsList variant="line" className="w-max min-w-full justify-start border-b border-border">
-                  <TabsTrigger value="overview" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-overview">
-                    {t('tabs.overview')}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value="workingCapital"
-                    className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-                    data-testid="overview-tab-workingCapital"
-                  >
-                    {t('tabs.workingCapital')}
-                  </TabsTrigger>
-                  <TabsTrigger value="books" className="flex-none min-h-11 px-3 pointer-coarse:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="overview-tab-books">
-                    {t('tabs.books')}
-                  </TabsTrigger>
-                </TabsList>
-              </div>
-              <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
-                <ExecutiveKpiStrip
-                  data={data}
-                  slug={slug}
-                  legalEntityId={entity.legalEntityId}
-                  orgMatchesSlug={orgMatchesSlug}
-                  bookCurrency={bookCurrency}
-                  activeRegime={activeIntlRegime}
-                />
-                {orgMatchesSlug && data.cashBridge && (
-                  <CashVsAccrualBridgeCard bridge={data.cashBridge} activeBasis={data.basis ?? basis} />
-                )}
-                <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
-                <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <ResultsChart months={data.months} />
-                <ExpenseMix expenses={data.expenses} />
-                <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-                <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
-              </TabsContent>
-              <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
-                <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
-              </TabsContent>
-              <TabsContent value="books" className="pt-2 accounting-entry-reveal">
-                <MonthCloseCard slug={slug} />
-                <YearEndCard slug={slug} />
-              {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
-              {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. Hidden for Global orgs (#11156). */}
-              {!isGlobalOrg && chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
-              {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              {/* The year-end bad-debt provision worksheet and its draft entry (#8159); a household has no such list. */}
-              {chosenKind !== 'household' && <BadDebtProvisionCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
-              {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
-              {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
-              <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
-              </TabsContent>
-            </Tabs>
-          )}
+            <TabsContent value="overview" className="pt-2 accounting-entry-reveal">
+              {data.empty ? (
+                <div className="mt-6">
+                  <FirstSteps slug={slug} />
+                </div>
+              ) : (
+                <>
+                  <ExecutiveKpiStrip
+                    data={data}
+                    slug={slug}
+                    legalEntityId={entity.legalEntityId}
+                    orgMatchesSlug={orgMatchesSlug}
+                    bookCurrency={bookCurrency}
+                    activeRegime={activeIntlRegime}
+                  />
+                  <CfoFlashReportCard
+                    legalEntityId={entity.legalEntityId}
+                    ready={entity.ready && orgMatchesSlug}
+                    defaultCurrency={bookCurrency}
+                    className="mb-4"
+                  />
+                  {orgMatchesSlug && data.cashBridge && (
+                    <CashVsAccrualBridgeCard bridge={data.cashBridge} activeBasis={data.basis ?? basis} />
+                  )}
+                  <Explanation input={input} ready={entity.ready} version={overview.dataUpdatedAt} />
+                  <AskBooksPanel slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  <CashForecastCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  <ResultsChart months={data.months} />
+                  <ExpenseMix expenses={data.expenses} />
+                  <ExpenseVarianceCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  <UnusualEntriesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  <FrequentReportsCard slug={slug} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
+                </>
+              )}
+            </TabsContent>
+            <TabsContent value="workingCapital" className="pt-4 accounting-entry-reveal">
+              <WorkingCapitalWorkbench slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} isGlobalPack={isGlobalOrg} activeRegime={activeIntlRegime} />
+            </TabsContent>
+            <TabsContent value="books" className="pt-2 accounting-entry-reveal">
+              {data.empty ? (
+                <div className="mt-6 space-y-6">
+                  <FirstSteps slug={slug} />
+                  {!isGlobalOrg && (
+                    <MisaCatalogSyncPanel
+                      key={`misa-catalog:${slug}:${entity.legalEntityId ?? 'default'}`}
+                      slug={slug}
+                      legalEntityId={entity.legalEntityId}
+                      role={orgMatchesSlug ? org.data?.role : undefined}
+                      ready={entity.ready}
+                    />
+                  )}
+                </div>
+              ) : (
+                <>
+                  <MonthCloseCard slug={slug} />
+                  <ClosingDossierPdfCard
+                    slug={slug}
+                    legalEntityId={entity.legalEntityId}
+                    ready={entity.ready && orgMatchesSlug && Boolean(org.data)}
+                    isOwner={org.data ? orgMatchesSlug && org.data.role === 'owner' : true}
+                    showMonthEndLink
+                    className="mb-4"
+                  />
+                  <YearEndCard slug={slug} />
+                  {/* A household keeps no foreign-currency balances to revalue (#6896); a company's worksheet follows the year end. */}
+                  {chosenKind !== 'household' && <FxRevaluationCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+                  <QuarterSummaryCard legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  {/* A household pays no CIT (#6710); a company's estimate worksheet follows the quarter. Hidden for Global orgs (#11156). */}
+                  {!isGlobalOrg && chosenKind !== 'household' && <CitEstimateCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+                  {/* The overdue receivables by invoice for the year-end review of doubtful debts (#6881); a household has no such list. */}
+                  {chosenKind !== 'household' && <ReceivableReviewCard legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+                  {/* The year-end bad-debt provision worksheet and its draft entry (#8159); a household has no such list. */}
+                  {chosenKind !== 'household' && <BadDebtProvisionCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+                  {/* The staff advances (account 141) still open per person (#6916); a household has none. */}
+                  {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
+                  {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
+                  <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  {/* MISA 5-catalog master sync & Smart Pro / EasyBooks quick export presets (#13538). */}
+                  {!isGlobalOrg && (
+                    <MisaCatalogSyncPanel
+                      key={`misa-catalog:${slug}:${entity.legalEntityId ?? 'default'}`}
+                      slug={slug}
+                      legalEntityId={entity.legalEntityId}
+                      role={orgMatchesSlug ? org.data?.role : undefined}
+                      ready={entity.ready}
+                    />
+                  )}
+                </>
+              )}
+            </TabsContent>
+            <TabsContent value="autopilot" className="space-y-8 pt-4 accounting-entry-reveal">
+              <LyAutopilotControlCenter slug={slug} />
+              <VnComplianceFluxPanel slug={slug} isGlobalOrg={isGlobalOrg} />
+            </TabsContent>
+          </Tabs>
         </>
       )}
     </PageCanvas>

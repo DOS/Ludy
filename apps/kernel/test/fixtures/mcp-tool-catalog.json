@@ -704,6 +704,25 @@
       "outputSchemaSha256": "2dd1812b9467a22f2a5c83f9fa09c8668dd401cbc94735c8bd241b57a4523954"
     },
     {
+      "name": "ludy_help_articles_search",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "collectionSlug",
+        "limit",
+        "query"
+      ],
+      "required": [],
+      "inputSchemaSha256": "a9c8a4d1a2e5429ee256e45fe1869ac788069f211b0b3d8ff1cf5d17841a0b39",
+      "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
+    },
+    {
       "name": "ludy_invoices_list",
       "module": "finance",
       "writeScope": null,
@@ -3394,6 +3413,25 @@
       "outputSchemaSha256": "2dd1812b9467a22f2a5c83f9fa09c8668dd401cbc94735c8bd241b57a4523954"
     },
     {
+      "name": "ludy_help_articles_search",
+      "module": "crm",
+      "writeScope": null,
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "collectionSlug",
+        "limit",
+        "query"
+      ],
+      "required": [],
+      "inputSchemaSha256": "a9c8a4d1a2e5429ee256e45fe1869ac788069f211b0b3d8ff1cf5d17841a0b39",
+      "outputSchemaSha256": "fc7e0f18765855929de94e37530568948a64e198faae4f8b4c2018c72341e9e8"
+    },
+    {
       "name": "ludy_invoices_list",
       "module": "finance",
       "writeScope": null,
@@ -4291,6 +4329,61 @@
       "required": [],
       "inputSchemaSha256": "99334726611ccf58a148b0814696bfa6fe08c1b2d027e946beccf5a74331c9aa",
       "outputSchemaSha256": "7ee512f62fbd0d16bf966cc468bbfb9afd9344257ca949c83767ee0d2253921e"
+    },
+    {
+      "name": "ludy_routine_link_proposal",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "coworkerKey",
+        "proposalId",
+        "runId",
+        "stepId"
+      ],
+      "required": [
+        "coworkerKey",
+        "proposalId",
+        "runId"
+      ],
+      "inputSchemaSha256": "40ebd446bd7572a10e06b5e318b52210f892a6f68de2dae93e7fd022d4690989",
+      "outputSchemaSha256": "d306d33c8b90aff1d79dbe810bfc21f9784e9166ece1842d9586becb6f2fd867"
+    },
+    {
+      "name": "ludy_routine_step_record",
+      "module": null,
+      "writeScope": "ludy.engage.write",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputProperties": [
+        "coworkerKey",
+        "delegatedFromCoworker",
+        "delegatedToCoworker",
+        "delegationStatus",
+        "kind",
+        "recordsReadCount",
+        "runId",
+        "status",
+        "summary",
+        "tokenCost"
+      ],
+      "required": [
+        "kind",
+        "runId",
+        "status",
+        "summary"
+      ],
+      "inputSchemaSha256": "511dbe04c7307be13614fe426eda773f2f5b1e3dc7106f83401b78013f7caf21",
+      "outputSchemaSha256": "620dc3056ccc2e6fcb22714694dcbc878db4df4b37157720df799db168c20595"
     },
     {
       "name": "ludy_sales_order",

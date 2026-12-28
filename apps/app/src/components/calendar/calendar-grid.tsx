@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Responsive Day / Week / Month grid and mobile 375px Day/Agenda view for Unified Calendar Slice 1 (#13243).
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   CalendarGridItem,
   CalendarHolidayItem,
+  CalendarTeammateOverlay,
   WorkingHours,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -13,16 +14,28 @@ import { cn } from '@ludy/ui/lib/utils';
 import {
   CALENDAR_LAYER_VISUALS,
   addDaysYmd,
+  formatMinuteClock,
   indexItemsByDay,
   isTentativeOrPending,
   isoWeekdayOfYmd,
+  localWallTimeUtcIso,
   nonWorkingBandsForDay,
   packDayOverlaps,
+  packTeammateBusyForDay,
   parseYmd,
+  resolveDragMinuteRange,
+  snapOffsetToQuarterMinute,
   startOfWeekMonYmd,
+  teammateOverlayVisualAt,
   zonedPartsOf,
   type CalendarViewMode,
 } from './calendar-layout.ts';
+
+export interface CalendarCreateRangeSelection {
+  readonly startsAt: string;
+  readonly endsAt: string;
+  readonly allDay: boolean;
+}
 
 export interface CalendarGridProps {
   readonly view: CalendarViewMode;
@@ -33,6 +46,9 @@ export interface CalendarGridProps {
   readonly workingHours: WorkingHours;
   readonly holidays: readonly CalendarHolidayItem[];
   readonly items: readonly CalendarGridItem[];
+  readonly teammates?: readonly CalendarTeammateOverlay[] | undefined;
+  readonly canCreateEvent?: boolean;
+  readonly onCreateRange?: (selection: CalendarCreateRangeSelection) => void;
   readonly onSelectItem: (item: CalendarGridItem) => void;
   readonly onSelectDay: (ymd: string) => void;
 }
@@ -65,12 +81,111 @@ export function CalendarGrid({
   workingHours,
   holidays,
   items,
+  teammates = [],
+  canCreateEvent = false,
+  onCreateRange,
   onSelectItem,
   onSelectDay,
 }: CalendarGridProps) {
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  // 15-minute click-drag selection state on Day and Week time-grid columns (#13257).
+  const [dragState, setDragState] = useState<{
+    readonly ymd: string;
+    readonly pointerId: number;
+    readonly startClientY: number;
+    readonly moved: boolean;
+    readonly anchorMinute: number;
+    readonly currentMinute: number;
+  } | null>(null);
+  const dragRef = useRef<{
+    ymd: string;
+    pointerId: number;
+    startClientY: number;
+    moved: boolean;
+    anchorMinute: number;
+    currentMinute: number;
+  } | null>(null);
+
+  const offsetYForColumn = (colEl: HTMLDivElement, clientY: number): number => {
+    const rect =
+      typeof colEl.getBoundingClientRect === 'function'
+        ? colEl.getBoundingClientRect()
+        : { top: 0, height: 24 * HOUR_HEIGHT_PX };
+    const top = Number.isFinite(rect.top) ? rect.top : 0;
+    return clientY - top;
+  };
+
+  const handleColumnPointerDown = (ymd: string, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canCreateEvent || !onCreateRange) return;
+    if (typeof event.button === 'number' && event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target && typeof target.closest === 'function' && target.closest('button')) return;
+    const colEl = event.currentTarget;
+    const startClientY = Number.isFinite(event.clientY) ? event.clientY : 0;
+    const anchorMinute = snapOffsetToQuarterMinute(offsetYForColumn(colEl, startClientY), HOUR_HEIGHT_PX, 'floor');
+    const next = {
+      ymd,
+      pointerId: event.pointerId ?? 0,
+      startClientY,
+      moved: false,
+      anchorMinute,
+      currentMinute: anchorMinute,
+    };
+    dragRef.current = next;
+    setDragState(next);
+    colEl.setPointerCapture?.(next.pointerId);
+  };
+
+  const handleColumnPointerMove = (ymd: string, event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.ymd !== ymd) return;
+    const colEl = event.currentTarget;
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
+    const moved = active.moved || Math.abs(clientY - active.startClientY) >= 4;
+    const currentMinute = moved
+      ? snapOffsetToQuarterMinute(offsetYForColumn(colEl, clientY), HOUR_HEIGHT_PX, 'round')
+      : active.anchorMinute;
+    if (moved === active.moved && currentMinute === active.currentMinute) return;
+    const next = { ...active, moved, currentMinute };
+    dragRef.current = next;
+    setDragState(next);
+  };
+
+  const finishColumnDrag = (ymd: string, event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.ymd !== ymd) return;
+    const colEl = event.currentTarget;
+    if (colEl.hasPointerCapture?.(active.pointerId)) {
+      colEl.releasePointerCapture?.(active.pointerId);
+    }
+    const clientY = Number.isFinite(event.clientY) ? event.clientY : active.startClientY;
+    const didMove = active.moved || Math.abs(clientY - active.startClientY) >= 4;
+    const finalMinute = didMove
+      ? snapOffsetToQuarterMinute(offsetYForColumn(colEl, clientY), HOUR_HEIGHT_PX, 'round')
+      : active.anchorMinute;
+    dragRef.current = null;
+    setDragState(null);
+    if (!onCreateRange) return;
+    const { startMinute, endMinute } = resolveDragMinuteRange(active.anchorMinute, finalMinute);
+    onCreateRange({
+      startsAt: localWallTimeUtcIso(ymd, startMinute, timeZone),
+      endsAt: localWallTimeUtcIso(ymd, endMinute, timeZone),
+      allDay: false,
+    });
+  };
+
+  const cancelColumnDrag = (ymd: string, event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || active.ymd !== ymd) return;
+    if (event.currentTarget.hasPointerCapture?.(active.pointerId)) {
+      event.currentTarget.releasePointerCapture?.(active.pointerId);
+    }
+    dragRef.current = null;
+    setDragState(null);
+  };
 
   // Live current-time indicator updated once per minute.
   const [nowDate, setNowDate] = useState<Date>(() => new Date());
@@ -139,6 +254,11 @@ export function CalendarGrid({
     return { allDay, timed };
   }, [itemsByDay, anchorYmd]);
 
+  const mobileTeammateBands = useMemo(
+    () => packTeammateBusyForDay(teammates, anchorYmd, timeZone),
+    [teammates, anchorYmd, timeZone],
+  );
+
   const mobileAgendaView = (
     <div className="flex flex-col md:hidden" data-testid="calendar-mobile-agenda">
       {/* 7-day horizontal strip */}
@@ -200,6 +320,44 @@ export function CalendarGrid({
           );
         })}
 
+        {mobileTeammateBands.length > 0 && (
+          <div
+            className="space-y-1.5 rounded-lg border border-border bg-muted/20 p-2.5"
+            data-testid="calendar-mobile-teammates"
+          >
+            <p className="text-xs font-semibold text-muted-foreground">
+              {t('teammates.mobileSummaryHeading')}
+            </p>
+            <div className="space-y-1">
+              {mobileTeammateBands.map((band) => {
+                const statusLabel =
+                  band.availability === 'out_of_office'
+                    ? t('teammates.outOfOfficeLabel')
+                    : t('teammates.busyLabel');
+                const visual = teammateOverlayVisualAt(band.visualIndex);
+                return (
+                  <div
+                    key={band.key}
+                    data-testid={`calendar-mobile-teammate-block-${band.userId}-${band.availability}`}
+                    data-availability={band.availability}
+                    className={cn(
+                      'flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
+                      band.availability === 'out_of_office' ? visual.oooBg : visual.busyBg,
+                    )}
+                  >
+                    <span className="truncate font-medium">
+                      {`${band.displayName} · ${statusLabel}`}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground tabular-nums">
+                      {`${formatMinuteClock(band.startMinute)} - ${formatMinuteClock(band.endMinute)}`}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {agendaDayItems.allDay.length === 0 && agendaDayItems.timed.length === 0 ? (
           <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
             <p>{t('emptyDay')}</p>
@@ -210,6 +368,7 @@ export function CalendarGrid({
             {agendaDayItems.allDay.map((item) => {
               const visual = CALENDAR_LAYER_VISUALS[item.layer];
               const tentative = isTentativeOrPending(item);
+              const declined = item.rsvpStatus === 'declined';
               return (
                 <button
                   key={item.id}
@@ -222,13 +381,16 @@ export function CalendarGrid({
                     visual.cardBg,
                     visual.accentBorder,
                     tentative && 'border-dashed',
+                    declined && 'border-dashed opacity-60',
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className={cn('truncate font-medium', declined && 'line-through')}>
+                      {displayTitle(item)}
+                    </p>
                     <p className="text-xs text-muted-foreground">
                       {t('allDayLabel')}
-                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                      {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                     </p>
                   </div>
                   <Badge variant="secondary" className="shrink-0 text-xs">
@@ -240,6 +402,7 @@ export function CalendarGrid({
             {agendaDayItems.timed.map((item) => {
               const visual = CALENDAR_LAYER_VISUALS[item.layer];
               const tentative = isTentativeOrPending(item);
+              const declined = item.rsvpStatus === 'declined';
               const startStr = formatShortTime(item.startsAt, locale, timeZone);
               const endStr = formatShortTime(item.endsAt, locale, timeZone);
               return (
@@ -254,13 +417,16 @@ export function CalendarGrid({
                     visual.cardBg,
                     visual.accentBorder,
                     tentative && 'border-dashed',
+                    declined && 'border-dashed opacity-60',
                   )}
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{displayTitle(item)}</p>
+                    <p className={cn('truncate font-medium', declined && 'line-through')}>
+                      {displayTitle(item)}
+                    </p>
                     <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
                       {startStr} - {endStr}
-                      {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                      {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -404,6 +570,7 @@ export function CalendarGrid({
                     {visible.map((item) => {
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       return (
                         <button
                           key={item.id}
@@ -416,6 +583,7 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
                           {!item.allDay && (
@@ -423,7 +591,9 @@ export function CalendarGrid({
                               {formatShortTime(item.startsAt, locale, timeZone)}
                             </span>
                           )}
-                          <span className="truncate font-medium">{displayTitle(item)}</span>
+                          <span className={cn('truncate font-medium', declined && 'line-through')}>
+                            {displayTitle(item)}
+                          </span>
                         </button>
                       );
                     })}
@@ -529,6 +699,7 @@ export function CalendarGrid({
                     {dayAllDay.map((item) => {
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       return (
                         <button
                           key={item.id}
@@ -541,10 +712,13 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
-                          <span className="truncate">{displayTitle(item)}</span>
-                          {tentative && item.rsvpStatus && (
+                          <span className={cn('truncate', declined && 'line-through')}>
+                            {displayTitle(item)}
+                          </span>
+                          {(tentative || declined) && item.rsvpStatus && (
                             <span className="shrink-0 text-xs opacity-80">
                               ({t(`rsvp.${item.rsvpStatus}`)})
                             </span>
@@ -593,13 +767,26 @@ export function CalendarGrid({
                   ? [{ start: 0, end: 1440 }]
                   : nonWorkingBandsForDay(workingHours, ymd, timeZone, isCompensatoryWorkday);
                 const placements = packDayOverlaps(itemsByDay.get(ymd) ?? [], ymd, timeZone);
+                const teammateBands = packTeammateBusyForDay(teammates, ymd, timeZone);
                 const showNowLine = ymd === nowParts.ymd;
+                const activeDrag =
+                  dragState && dragState.ymd === ymd
+                    ? resolveDragMinuteRange(dragState.anchorMinute, dragState.currentMinute)
+                    : null;
 
                 return (
                   <div
                     key={ymd}
                     data-testid={`calendar-day-col-${ymd}`}
-                    className="relative border-r border-border/60 last:border-r-0"
+                    onPointerDown={(e) => handleColumnPointerDown(ymd, e)}
+                    onPointerMove={(e) => handleColumnPointerMove(ymd, e)}
+                    onPointerUp={(e) => finishColumnDrag(ymd, e)}
+                    onPointerCancel={(e) => cancelColumnDrag(ymd, e)}
+                    onLostPointerCapture={(e) => cancelColumnDrag(ymd, e)}
+                    className={cn(
+                      'relative border-r border-border/60 last:border-r-0',
+                      canCreateEvent && onCreateRange && 'select-none cursor-crosshair',
+                    )}
                   >
                     {/* Non-working hours shading (preserves mid-day breaks & workingHours.timeZone conversion) */}
                     {shadedBands.map((band) => (
@@ -624,6 +811,64 @@ export function CalendarGrid({
                       />
                     ))}
 
+                    {/* Teammate privacy-filtered busy / out-of-office overlays (#13333) */}
+                    {teammateBands.map((band) => {
+                      const statusLabel =
+                        band.availability === 'out_of_office'
+                          ? t('teammates.outOfOfficeLabel')
+                          : t('teammates.busyLabel');
+                      const visual = teammateOverlayVisualAt(band.visualIndex);
+                      const topPx = (band.startMinute / 60) * HOUR_HEIGHT_PX;
+                      const heightPx = Math.max(18, ((band.endMinute - band.startMinute) / 60) * HOUR_HEIGHT_PX);
+                      const laneWidthPct = 100 / Math.max(1, band.lanes);
+                      const leftPct = band.lane * laneWidthPct;
+                      const timeLabel = `${formatMinuteClock(band.startMinute)} - ${formatMinuteClock(band.endMinute)}`;
+                      return (
+                        <div
+                          key={band.key}
+                          role="note"
+                          aria-label={t('teammates.blockAria', {
+                            name: band.displayName,
+                            status: statusLabel,
+                            time: timeLabel,
+                          })}
+                          data-testid={`calendar-teammate-block-${band.userId}-${band.availability}`}
+                          data-availability={band.availability}
+                          style={{
+                            top: `${topPx}px`,
+                            height: `${heightPx}px`,
+                            left: `calc(${leftPct}% + 1px)`,
+                            width: `calc(${laneWidthPct}% - 2px)`,
+                          }}
+                          className={cn(
+                            'pointer-events-none absolute z-[5] overflow-hidden rounded border px-1 py-0.5 text-xs leading-tight',
+                            band.availability === 'out_of_office' ? visual.oooBg : visual.busyBg,
+                          )}
+                        >
+                          <span className="block truncate font-medium">
+                            {`${band.displayName} · ${statusLabel}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+
+                    {/* 15-minute click-drag selection preview (#13257) */}
+                    {activeDrag && (
+                      <div
+                        aria-hidden="true"
+                        data-testid="calendar-drag-preview"
+                        data-start-minute={String(activeDrag.startMinute)}
+                        data-end-minute={String(activeDrag.endMinute)}
+                        className="pointer-events-none absolute inset-x-1 z-30 rounded-md border border-primary bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary tabular-nums"
+                        style={{
+                          top: `${(activeDrag.startMinute / 60) * HOUR_HEIGHT_PX}px`,
+                          height: `${Math.max(12, ((activeDrag.endMinute - activeDrag.startMinute) / 60) * HOUR_HEIGHT_PX)}px`,
+                        }}
+                      >
+                        {`${formatMinuteClock(activeDrag.startMinute)} - ${formatMinuteClock(activeDrag.endMinute)}`}
+                      </div>
+                    )}
+
                     {/* Red current-time indicator hairline + dot */}
                     {showNowLine && (
                       <div
@@ -642,6 +887,7 @@ export function CalendarGrid({
                       const { item, startMinute, endMinute, column, columns } = placement;
                       const visual = CALENDAR_LAYER_VISUALS[item.layer];
                       const tentative = isTentativeOrPending(item);
+                      const declined = item.rsvpStatus === 'declined';
                       const topPx = (startMinute / 60) * HOUR_HEIGHT_PX;
                       const heightPx = Math.max(22, ((endMinute - startMinute) / 60) * HOUR_HEIGHT_PX - 2);
                       const widthPct = 100 / columns;
@@ -668,10 +914,13 @@ export function CalendarGrid({
                             visual.cardBg,
                             visual.accentBorder,
                             tentative && 'border-dashed',
+                            declined && 'border-dashed opacity-60',
                           )}
                         >
                           <div className="flex items-center gap-1 leading-tight">
-                            <span className="truncate font-medium">{displayTitle(item)}</span>
+                            <span className={cn('truncate font-medium', declined && 'line-through')}>
+                              {displayTitle(item)}
+                            </span>
                             {item.joinUrl && (
                               <ProjectIcon name="video" className="size-3 shrink-0 text-primary" />
                             )}
@@ -679,7 +928,7 @@ export function CalendarGrid({
                           {heightPx >= 34 && (
                             <span className="truncate text-xs text-muted-foreground tabular-nums">
                               {startStr}
-                              {tentative && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
+                              {(tentative || declined) && item.rsvpStatus ? ` · ${t(`rsvp.${item.rsvpStatus}`)}` : ''}
                             </span>
                           )}
                         </button>

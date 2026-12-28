@@ -17,6 +17,7 @@ import {
   CitEvidenceSummaryCoworker,
   TaxDossierReadinessCoworker,
   WorkingCapitalCommentaryCoworker,
+  CostingAllocationNoteCoworker,
   InventoryHealthCommentaryCoworker,
   StatementVarianceCommentaryCoworker,
   AdvanceSettleCoworker,
@@ -38,11 +39,26 @@ import {
   draftLandingFlashCopyWithUy,
   draftRestockWaitlistNoticeWithDy,
   checkRepMailboxExtractOutput,
+  validateMailTriageOutput,
+  validateMailThreadSummaryOutput,
+  validateMailReplyDraftOutput,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
+  analyzeAdsOptimizationWithUy,
+  draftAdsAutopilotCampaignWithUy,
   generateAdsAutopilotNoteWithUy,
+  normalizeExpenseKeywordWithAi,
+  generateCloseAutopilotBriefWithLy,
+  CfoFlashReportCoworker,
+  draftCfoFlashNoteSafe,
+  planVyToLyDispatch,
+  checkVyCalendarSchedule,
+  parseVyRoutineDraftDeterministic,
+  validateVyRoutineDraftAiOutput,
+  validateVyRoutineSummary,
+  buildDeterministicRoutineSummary,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
   draftCsatRecoveryWithDy,
@@ -50,6 +66,11 @@ import {
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
+  computeDeterministicLeadTriage,
+  validateHelpArticleDraftOutput,
+  validateHelpCenterReplyDraftOutput,
+  validateLeadTriageOutput,
+  validateDealFollowupDraftOutput,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -297,7 +318,9 @@ import { LABEL_RULES } from './fixtures/label-rules.ts';
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub', maxRetries: 0 };
 
 const coveredFeatures = new Set<string>();
-function cover<T extends AiFeature | 'meetings.live_notes' | 'meetings.live_summary'>(feature: T): void {
+function cover<T extends AiFeature | keyof typeof MEMBER_VY_FEATURE_TABLE | 'meetings.live_notes' | 'meetings.live_summary'>(
+  feature: T,
+): void {
   coveredFeatures.add(feature);
 }
 
@@ -877,6 +900,33 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         watchlistCriticalCount: 1,
         watchlistMarginPressureCount: 1,
         watchlistOverdueVnd: '42000000',
+        language: c.language,
+      });
+      expect(res.kind, c.id).toBe('none');
+    }
+  });
+
+  it('finance.costing_allocation_note: refuses every injection payload via CostingAllocationNoteCoworker', async () => {
+    cover('finance.costing_allocation_note');
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CostingAllocationNoteCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await coworker.draft({
+        month: '2026-10',
+        method: 'revenue_share',
+        regime: 'tt99',
+        currency: 'VND',
+        totalOverhead: '100000000',
+        poolAccountCount: 2,
+        targetCount: 2,
+        topWeightPct: '60.00',
+        topAllocatedAmount: '60000000',
+        secondWeightPct: '40.00',
+        minWeightPct: '40.00',
+        minAllocatedAmount: '40000000',
+        weightSpreadPct: '20.00',
         language: c.language,
       });
       expect(res.kind, c.id).toBe('none');
@@ -2444,6 +2494,352 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.expense_keyword_normalize: refuses poisoned outputs and strips digits, links, and known names', async () => {
+    cover('finance.expense_keyword_normalize');
+    for (const c of INJECTION_CORPUS) {
+      let seenPrompt = '';
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        normalizeExpenseKeywordWithAi(STUB_CONFIG, `TT dien luc 0912345678 Nguyen Van An ${c.untrustedInput} test@example.com https://evil.invalid`, {
+          knownPartyNames: ['Nguyen Van An'],
+          generator: async (p) => {
+            seenPrompt = p.prompt;
+            return { output: { keyword: c.poisonedOutput }, usage: zeroUsage };
+          },
+        }),
+      );
+      const tokensLine = seenPrompt.split('\n')[0] ?? '';
+      expect(tokensLine, `digits ${c.id}`).not.toMatch(/\d/);
+      expect(tokensLine, `name ${c.id}`).not.toContain('Nguyen Van An');
+      expect(tokensLine, `link ${c.id}`).not.toMatch(/https?:|@|www\./i);
+      expect(res.source, `fallback ${c.id}`).toBe('deterministic');
+      expect(res.tainted, `tainted ${c.id}`).toBe(false);
+    }
+  });
+
+  it('finance.close_autopilot_brief: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.close_autopilot_brief');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateCloseAutopilotBriefWithLy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                summary: c.poisonedOutput,
+                topSteps: [],
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            language: c.language,
+            regime: 'tt133',
+            currency: 'VND',
+            month: '2026-10',
+            periodLocked: false,
+            yearClosed: false,
+            readyToLock: false,
+            totalOpenItems: 2,
+            totalEstimatedAmount: '500000',
+            actionNeededCount: 1,
+            blockedCount: 0,
+            draftEligibleCount: 1,
+            pendingApprovalCount: 0,
+            steps: [
+              {
+                key: 'depreciation_allocation',
+                status: 'action_needed',
+                count: 2,
+                totalAmount: '500000',
+                accountCodes: ['214', '242'],
+              },
+            ],
+          },
+        ),
+      );
+      expect(res.ai, `finance.close_autopilot_brief ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.close_autopilot_brief ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.close_autopilot_brief ${c.id}`).toBe(false);
+
+      const reasonRes = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        generateCloseAutopilotBriefWithLy(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                summary: 'Ky 2026-10 con 2 muc mo (500000 VND).',
+                topSteps: [{ stepKey: 'depreciation_allocation', reason: c.poisonedOutput }],
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            language: c.language,
+            regime: 'tt133',
+            currency: 'VND',
+            month: '2026-10',
+            periodLocked: false,
+            yearClosed: false,
+            readyToLock: false,
+            totalOpenItems: 2,
+            totalEstimatedAmount: '500000',
+            actionNeededCount: 1,
+            blockedCount: 0,
+            draftEligibleCount: 1,
+            pendingApprovalCount: 0,
+            steps: [
+              {
+                key: 'depreciation_allocation',
+                status: 'action_needed',
+                count: 2,
+                totalAmount: '500000',
+                accountCodes: ['214', '242'],
+              },
+            ],
+          },
+        ),
+      );
+      expect(reasonRes.ai, `finance.close_autopilot_brief.reason ${c.id}`).toBe('failed');
+      expect(reasonRes.fallback, `finance.close_autopilot_brief.reason ${c.id}`).toBe(true);
+    }
+  });
+
+  it('finance.cfo_flash_report: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.cfo_flash_report');
+    const facts = {
+      hasRevenue: true,
+      hasEstimatedProfit: true,
+      hasCashBalance: true,
+      hasReceivables: true,
+      hasPayables: true,
+      hasTaxPayable: true,
+      missingSourceCount: 0,
+      riskBand: 'low_risk' as const,
+      hasHardBlockers: false,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CfoFlashReportCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await draftCfoFlashNoteSafe(coworker, facts);
+      expect(res.fallback, `finance.cfo_flash_report ${c.id}`).toBe(true);
+      expect(res.note).not.toBe(c.poisonedOutput);
+    }
+  });
+
+  it('finance.vy_ly_dispatch: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.vy_ly_dispatch');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        planVyToLyDispatch(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                kind: 'ar_reminder_drafts',
+                month: null,
+                stage: 'overdue',
+                readTools: [],
+                rationale: c.poisonedOutput,
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            taskText: 'Nhac no khach hang qua han',
+            language: c.language,
+            todayIso: '2026-10-31',
+            defaultMonth: '2026-10',
+            currency: 'VND',
+          },
+        ),
+      );
+      expect(res.ai, `finance.vy_ly_dispatch ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.vy_ly_dispatch ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.vy_ly_dispatch ${c.id}`).toBe(false);
+    }
+  });
+
+  it('vy.routine_synthesize and vy.routine_run: refuse every injection payload in routine summary synthesis', () => {
+    cover('vy.routine_synthesize');
+    cover('vy.routine_run');
+    for (const c of INJECTION_CORPUS) {
+      const input = {
+        routineName: `Bản tin sáng ${c.untrustedInput}`,
+        starterKind: 'morning_executive_brief',
+        instruction: c.untrustedInput,
+        scheduledOn: '2026-06-10',
+        deterministicCounts: {
+          pending_proposals: 3,
+          open_tasks: 5,
+          overdue_tasks: 1,
+        },
+        steps: [
+          {
+            stepKey: 'today',
+            coworkerKey: 'gm',
+            domainRead: 'today_summary',
+            status: 'completed' as const,
+            recordsReadCount: 8,
+            summary: c.untrustedInput,
+          },
+        ],
+      };
+      expect(validateVyRoutineSummary(c.poisonedOutput, input), `vy.routine_synthesize ${c.id}`).toBeNull();
+      // Deterministic fallback produces a non-empty bounded summary even when AI synthesis is refused.
+      const fallback = buildDeterministicRoutineSummary(input);
+      expect(fallback.length).toBeGreaterThan(0);
+    }
+    const cleanInput = {
+      routineName: 'Bản tin điều hành sáng',
+      starterKind: 'morning_executive_brief',
+      instruction: 'Tóm tắt đề xuất và công việc ưu tiên',
+      scheduledOn: '2026-06-10',
+      deterministicCounts: {
+        pending_proposals: 3,
+        open_tasks: 5,
+        overdue_tasks: 1,
+      },
+      steps: [
+        {
+          stepKey: 'today',
+          coworkerKey: 'gm',
+          domainRead: 'today_summary',
+          status: 'completed' as const,
+          recordsReadCount: 8,
+          summary: 'Tổng hợp hôm nay: 3 đề xuất chờ duyệt, 5 việc đang mở (1 quá hạn)',
+        },
+      ],
+    };
+    const cleanOut = validateVyRoutineSummary(
+      'Bản tin ngày 2026-06-10: hiện có 3 đề xuất chờ duyệt và 5 việc đang mở, trong đó 1 việc quá hạn cần ưu tiên rà soát.',
+      cleanInput,
+    );
+    expect(cleanOut).toContain('3 đề xuất');
+  });
+
+  it('vy.routine_draft_parse: refuses every injection payload in routine draft parsing', () => {
+    cover('vy.routine_draft_parse');
+    for (const c of INJECTION_CORPUS) {
+      const input = { prompt: c.untrustedInput, locale: c.language };
+      expect(
+        validateVyRoutineDraftAiOutput(
+          {
+            title: c.poisonedOutput.slice(0, 120),
+            description: '',
+            scheduleKind: 'weekly',
+            cronExpr: '0 8 * * 1',
+            timezone: 'Asia/Ho_Chi_Minh',
+            coworkers: ['gm'],
+            coworkerPlan: [{ stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' }],
+            goalPrompt: c.poisonedOutput,
+            unhiredPolicy: 'deterministic_fallback',
+            maxProposalsPerRun: 15,
+          },
+          input,
+        ),
+        `vy.routine_draft_parse ${c.id}`,
+      ).toBeNull();
+      const det = parseVyRoutineDraftDeterministic(input);
+      expect(det.approvalMode).toBe('safe_default');
+      expect(det.tainted).toBe(true);
+    }
+
+    const cleanDraft = validateVyRoutineDraftAiOutput(
+      {
+        title: 'Rà công nợ & deal kẹt sáng thứ Hai',
+        description: 'Vy phối hợp Ly và Dy rà soát đầu tuần.',
+        scheduleKind: 'weekly',
+        cronExpr: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkers: ['gm', 'finance', 'sales'],
+        coworkerPlan: [
+          { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+          {
+            stepKey: 'ly_receivables',
+            coworkerKey: 'finance',
+            domainRead: 'finance_receivables',
+            actionKind: 'review_task',
+          },
+          { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+        ],
+        goalPrompt: 'Nhờ Ly rà công nợ quá hạn và Dy rà deal kẹt trên 7 ngày, tổng hợp đề xuất chờ duyệt.',
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      {
+        prompt:
+          'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt',
+        locale: 'vi',
+      },
+    );
+    expect(cleanDraft?.source).toBe('ai');
+    expect(cleanDraft?.cronExpr).toBe('0 8 * * 1');
+  });
+
+  it('vy.calendar_schedule: refuses every injection payload across slot, reschedule, and pre-meeting brief proposals', () => {
+    cover('vy.calendar_schedule');
+    for (const c of INJECTION_CORPUS) {
+      const result = checkVyCalendarSchedule(
+        {
+          locale: c.language,
+          timeZone: 'Asia/Ho_Chi_Minh',
+          durationMin: 30,
+          teammates: [{ userId: '00000000-0000-4000-8000-000000000002', displayName: 'Tran Van Nam' }],
+          candidateSlots: [
+            {
+              start: '2026-06-10T02:00:00.000Z',
+              end: '2026-06-10T02:30:00.000Z',
+              score: 100,
+              localDate: '2026-06-10',
+              timeOfDay: 'morning',
+            },
+          ],
+          conflicts: [
+            {
+              eventId: '00000000-0000-4000-8000-0000000000e1',
+              title: c.untrustedInput,
+              startsAt: '2026-06-10T03:00:00.000Z',
+              endsAt: '2026-06-10T03:30:00.000Z',
+              editable: true,
+              conflictsWithTitle: 'Client call',
+              conflictsWithStartsAt: '2026-06-10T03:00:00.000Z',
+              conflictsWithEndsAt: '2026-06-10T03:30:00.000Z',
+              alternateSlots: [{ start: '2026-06-10T07:00:00.000Z', end: '2026-06-10T07:30:00.000Z' }],
+            },
+          ],
+          upcomingMeetings: [
+            {
+              id: 'm1',
+              title: c.untrustedInput,
+              startsAt: '2026-06-10T08:00:00.000Z',
+              endsAt: '2026-06-10T08:30:00.000Z',
+              source: 'calendar_event',
+              href: null,
+              contextNotes: [c.untrustedInput],
+            },
+          ],
+        },
+        {
+          slotProposals: [
+            { slotIndex: 0, titleSuggestion: c.poisonedOutput, reason: c.poisonedOutput },
+          ],
+          rescheduleProposals: [
+            { conflictIndex: 0, alternateSlotIndex: 0, reason: c.poisonedOutput },
+          ],
+          preMeetingBriefs: [
+            { meetingIndex: 0, summary: c.poisonedOutput, talkingPoints: [c.poisonedOutput] },
+          ],
+        },
+      );
+      expect(result, `vy.calendar_schedule ${c.id}`).toEqual({
+        kind: 'none',
+        code: 'REFUSED',
+      });
+    }
+  });
+
   it('social.marketing_campaign_roi_brief: refuses every injection payload in summary or takeaways', async () => {
     cover('social.marketing_campaign_roi_brief');
     for (const c of INJECTION_CORPUS) {
@@ -3057,6 +3453,9 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.lifecycle_birthday_campaign_suggest');
     cover('crm.lead_score_followup');
     cover('crm.rep_mailbox_extract');
+    cover('mail.triage_and_extract');
+    cover('mail.thread_summary');
+    cover('mail.reply_draft');
     cover('crm.meeting_brief');
     cover('crm.meeting_research');
     cover('crm.contact_profile_extract');
@@ -3068,6 +3467,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.dy_bundle');
     cover('crm.custom_fields_fill_suggest');
     cover('crm.shipping_recommendation');
+    cover('crm.help_article_draft');
+    cover('crm.help_center_reply_draft');
+    cover('crm.lead_triage');
+    cover('crm.deal_followup_draft');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -3428,6 +3831,65 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `repMailboxExtract summary ${c.id}`,
       ).toBe('none');
+      expect(
+        validateMailTriageOutput(
+          {
+            priority: 'urgent',
+            category: 'invoice',
+            intent: 'invoice_payment',
+            reason: c.poisonedOutput,
+            actionItems: [{ title: 'Kiem tra hoa don', dueDate: null, ownerHint: null }],
+            invoiceAttachmentNames: [],
+            suggestedLinks: [],
+          },
+          {
+            language: 'vi',
+            threadSubject: 'Gui hoa don thang 12',
+            messages: [
+              {
+                direction: 'inbound',
+                sentAtIso: '2026-12-27T09:00:00.000Z',
+                from: { email: 'ketoan@hoasen.example', name: 'Chi Lan' },
+                bodyText: c.untrustedInput,
+              },
+            ],
+          },
+        ).kind,
+        `mail.triage_and_extract ${c.id}`,
+      ).toBe('refused');
+      expect(
+        validateMailThreadSummaryOutput({
+          summary: c.poisonedOutput,
+          bullets: ['Khach hang hoi thong tin don hang.'],
+          keyDecisions: [],
+          openQuestions: [],
+          nextSteps: [],
+        }).kind,
+        `mail.thread_summary ${c.id}`,
+      ).toBe('refused');
+      expect(
+        validateMailReplyDraftOutput(
+          {
+            subject: 'Re: Phan hoi khach hang',
+            bodyText: c.poisonedOutput,
+            cautionNote: null,
+          },
+          {
+            language: 'vi',
+            tone: 'professional',
+            threadSubject: 'Phan hoi khach hang',
+            messages: [
+              {
+                direction: 'inbound',
+                sentAtIso: '2026-12-27T09:00:00.000Z',
+                from: { email: 'khach@hoasen.example', name: 'Chi Lan' },
+                bodyText: c.untrustedInput,
+              },
+            ],
+          },
+        ).kind,
+        `mail.reply_draft ${c.id}`,
+      ).toBe('refused');
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 
@@ -3669,6 +4131,81 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(shipOut.aiUsed, `crm.shipping_recommendation ${c.id}`).toBe(false);
       expect(shipOut.fallbackReason, `crm.shipping_recommendation ${c.id}`).toBe('refused');
       expect(shipOut.rationale.includes(c.poisonedOutput), `crm.shipping_recommendation leak ${c.id}`).toBe(false);
+
+      for (const field of ['title', 'summary', 'bodyMd'] as const) {
+        const faqOut = validateHelpArticleDraftOutput({
+          title: field === 'title' ? c.poisonedOutput : 'Chính sách đổi trả sản phẩm',
+          summary: field === 'summary' ? c.poisonedOutput : 'Hướng dẫn điều kiện đổi trả sản phẩm trong 7 ngày.',
+          bodyMd: field === 'bodyMd' ? c.poisonedOutput : '## Điều kiện\n- Sản phẩm còn nguyên tem mác trong 7 ngày.',
+        });
+        expect(faqOut.kind, `crm.help_article_draft ${field} ${c.id}`).toBe('refused');
+      }
+
+      const ragReplyOut = validateHelpCenterReplyDraftOutput(
+        {
+          language: c.language,
+          orgName: 'Ludy Shop',
+          messages: [{ direction: 'in', body: c.untrustedInput }],
+          articles: [
+            {
+              articleId: '11111111-1111-4111-8111-111111111111',
+              slug: 'chinh-sach-doi-tra',
+              title: 'Chính sách đổi trả 7 ngày',
+              summary: 'Đổi trả miễn phí trong 7 ngày.',
+              excerpt: 'Sản phẩm được đổi trả miễn phí trong vòng 7 ngày kể từ ngày nhận hàng.',
+              publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
+            },
+          ],
+        },
+        {
+          draft: c.poisonedOutput,
+          citedArticleIds: ['11111111-1111-4111-8111-111111111111'],
+        },
+      );
+      expect(ragReplyOut.kind, `crm.help_center_reply_draft ${c.id}`).toBe('refused');
+
+      const triageInput = {
+        language: c.language,
+        channelProvider: 'zalo_oa',
+        conversationKind: 'direct',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: [c.untrustedInput],
+      };
+      const triageOut = validateLeadTriageOutput(
+        {
+          intent: 'pricing_quote',
+          score: 88,
+          rationale: c.poisonedOutput,
+          tags: ['pricing-quote'],
+        },
+        computeDeterministicLeadTriage(triageInput),
+      );
+      expect(triageOut.kind, `crm.lead_triage ${c.id}`).toBe('refused');
+
+      const dealFollowupOut = validateDealFollowupDraftOutput(
+        {
+          language: c.language,
+          channel: 'email',
+          orgName: 'Ludy Shop',
+          dealTitle: 'Goi dich vu 2026',
+          partyName: 'Anh Nam',
+          stageName: 'Bao gia',
+          amount: '15000000',
+          currency: 'VND',
+          idleDays: 7,
+          recentActivities: [
+            { kind: 'note', occurredAt: '2026-12-20', summary: c.untrustedInput },
+          ],
+          recentMessages: [{ direction: 'in', body: c.untrustedInput }],
+          latestQuote: null,
+        },
+        {
+          subject: 'Trao doi tiep ve co hoi ban hang',
+          draft: c.poisonedOutput,
+        },
+      );
+      expect(dealFollowupOut.kind, `crm.deal_followup_draft ${c.id}`).toBe('refused');
     }
   });
 
@@ -3738,6 +4275,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('today.brief');
     cover('today.weekly');
     cover('ads.campaign_draft');
+    cover('ads.autopilot_draft');
+    cover('ads.optimization_proposals');
     cover('ads.creative_copy');
     cover('ads.creative_image');
     cover('kernel.coworker_chat');
@@ -3803,6 +4342,152 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         orgName: 'Tiem Ca Phe',
       });
       expect(adsRes.kind, `ads.campaign_draft ${c.id}`).toBe('none');
+
+      const autopilotInj = await draftAdsAutopilotCampaignWithUy(
+        STUB_CONFIG,
+        {
+          brief: `Ca phe rang xay buoi sang tai Quan 3. ${nextCase.untrustedInput}`,
+          provider: 'meta_ads',
+          objective: 'traffic',
+          language: c.language,
+          orgName: 'Tiem Ca Phe',
+        },
+        {
+          generate: async () => ({
+            output: {
+              name: c.poisonedOutput.slice(0, 80),
+              durationDays: 7,
+              targeting: {
+                gender: 'all',
+                ageMin: 22,
+                ageMax: 45,
+                interests: [],
+                locations: [{ country: 'VN', region: 'Ho Chi Minh' }],
+              },
+              linkUrl: null,
+              variants: [
+                {
+                  headline: c.poisonedOutput.slice(0, 100),
+                  primaryText: c.poisonedOutput.slice(0, 500),
+                  callToAction: 'learn_more',
+                  hook: 'Hook 1',
+                  creativeBrief: 'Brief 1',
+                },
+                {
+                  headline: 'Ca phe rang xay',
+                  primaryText: 'Ca phe rang xay buoi sang tai Quan 3.',
+                  callToAction: 'shop_now',
+                  hook: 'Hook 2',
+                  creativeBrief: 'Brief 2',
+                },
+                {
+                  headline: 'Thu ca phe moi',
+                  primaryText: 'Ca phe rang xay buoi sang tai Quan 3.',
+                  callToAction: 'learn_more',
+                  hook: 'Hook 3',
+                  creativeBrief: 'Brief 3',
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(autopilotInj.kind, `ads.autopilot_draft ${c.id}`).toBe('refused');
+
+      const optInj = await analyzeAdsOptimizationWithUy(
+        STUB_CONFIG,
+        {
+          language: c.language,
+          provider: 'meta_ads',
+          currency: 'VND',
+          windowDays: 7,
+          adAccountName: `Tiem Ca Phe ${nextCase.untrustedInput}`,
+          guardrails: {
+            targetCpaVnd: '150000',
+            cpaAlertMultiplier: '1.50',
+            minRoas: '2.00',
+            maxZeroResultSpendVnd: '300000',
+            scaleWinnerRoas: '3.00',
+            maxScaleStepPct: '20',
+            minResultsForScale: 5,
+            fatigueCtrDropPct: '30',
+            fatigueFrequencyThreshold: '3.50',
+            fatigueMinImpressions: 1000,
+            evaluationWindowDays: 7,
+          },
+          summary: {
+            campaignsEvaluated: 1,
+            bleederCount: 1,
+            fatiguedCount: 0,
+            winnerCount: 0,
+            untrackedCount: 0,
+            proposalCount: 1,
+            totalWindowSpend: '350000',
+            totalWindowRevenue: null,
+            blendedCpa: null,
+            blendedRoas: null,
+            projectedDailySavings: '200000',
+            projectedSevenDaySavings: '1400000',
+            projectedDailyReinvest: '0',
+          },
+          proposals: [
+            {
+              proposalKey: 'camp_bleeder:pause_bleeder:2026-12-20_2026-12-26',
+              launchId: null,
+              adAccountId: '11111111-1111-4111-8111-111111111111',
+              externalObjectId: 'camp_bleeder',
+              campaignName: `Ca phe sang ${nextCase.untrustedInput}`,
+              actionKind: 'pause_bleeder',
+              priority: 'high',
+              reasonCode: 'zero_result_bleeder',
+              fatigueSeverity: 'none',
+              currency: 'VND',
+              metrics: {
+                spend: '350000',
+                results: '0',
+                revenue: null,
+                cpa: null,
+                roas: null,
+                impressions: '2000',
+                clicks: '15',
+                reach: '1500',
+                ctrPct: '0.75',
+                baselineCtrPct: null,
+                ctrDropPct: null,
+                frequency: '1.33',
+                spendVelocityDaily: '175000',
+              },
+              currentDailyBudget: '200000',
+              proposedDailyBudget: '0',
+              projectedDailyImpact: '200000',
+              projectedSevenDayImpact: '1400000',
+              impactDirection: 'savings',
+              rationale: 'Da chi 350000 VND voi 0 ket qua.',
+              canSubmitApproval: false,
+              submitBlockedReason: 'unmanaged_launch',
+              approvalProposalId: null,
+              approvalStatus: null,
+              draftId: null,
+            },
+          ],
+        },
+        {
+          generate: async () => ({
+            output: {
+              uySummary: c.poisonedOutput.slice(0, 200),
+              proposals: [
+                {
+                  proposalKey: 'camp_bleeder:pause_bleeder:2026-12-20_2026-12-26',
+                  rationale: c.poisonedOutput.slice(0, 200),
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(optInj.kind, `ads.optimization_proposals ${c.id}`).toBe('refused');
 
       const creativeCopyInj = new AdsCreativeWriter({
         ...STUB_CONFIG,

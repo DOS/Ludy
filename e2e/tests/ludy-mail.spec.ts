@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 3b (#13558, Refs #13355) Playwright E2E:
+// - Opens /$slug/mail, verifies 1-click AppRail pin
+// - Connects a local Sandbox mailbox with seeded HTML + remote image + XML invoice attachment
+// - Verifies synced thread renders inside <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer">
+//   pointing at /api/mail/message-preview?ticket=..., with remote images blocked by default and explicit per-message opt-in
+// - Checks Attachment Finder view
+// - Composes & sends a reply with AI off through explicit human R2 confirmation dialog
+// - Checks responsive layout (zero horizontal overflow) & axe WCAG AA in Light and Dark modes at 1440px and 375px
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+
+test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
+
+const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+
+async function setTheme(page: Page, theme: 'light' | 'dark'): Promise<void> {
+  await page.evaluate((mode) => {
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    try {
+      window.localStorage.setItem('ludy-theme', mode);
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
+  }, theme);
+}
+
+async function assertNoOverflowAndAxeClean(page: Page, label: string): Promise<void> {
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    return doc.scrollWidth - doc.clientWidth;
+  });
+  expect(overflow, `${label}: horizontal overflow`).toBeLessThanOrEqual(1);
+
+  const scan = await new AxeBuilder({ page })
+    .withTags(WCAG_TAGS)
+    .exclude('iframe[data-testid="mail-message-iframe"]')
+    .analyze();
+  const serious = scan.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.impact} ${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+  expect(serious, `${label}: axe violations`).toEqual([]);
+}
+
+test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-image opt-in, reply (AI off), AppRail pin, and 1440px/375px Light+Dark axe (#13558)', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signInNewUser(page, newEmail('ludy-mail'));
+  const slug = await createOrg(page, 'Công ty Ludy Mail');
+
+  // 1. Open /$slug/mail and verify zero-setup empty state + 1-click AppRail pin.
+  await page.goto(`/${slug}/mail`);
+  await expect(page.getByTestId('mail-empty-onboarding')).toBeVisible({ timeout: 20_000 });
+  const emptyPinBtn = page.getByTestId('mail-empty-pin-rail-btn');
+  await expect(emptyPinBtn).toBeVisible();
+  await emptyPinBtn.click();
+  await expect(emptyPinBtn).toHaveAttribute('aria-pressed', 'true');
+
+  // 2. Connect a Sandbox mailbox via Settings/Connect dialog (seeded with HTML + remote image + XML invoice).
+  await page.getByTestId('mail-empty-connect-btn').click();
+  await expect(page.getByTestId('mail-settings-dialog')).toBeVisible();
+  await page.getByTestId('mail-connect-sandbox-submit').click();
+  await expect(page.getByTestId('mail-settings-dialog')).toBeHidden({ timeout: 15_000 });
+
+  // 3. Wait for Sandbox worker sync to populate the seeded HTML thread in Pane 2.
+  const workspace = page.getByTestId('mail-workspace');
+  await expect(workspace).toBeVisible({ timeout: 20_000 });
+  await expect(workspace).toHaveAttribute('data-ai-enabled', 'false');
+
+  const seededThreadText = page.getByTestId('mail-thread-list-pane').getByText('Báo giá Q1 và hóa đơn điện tử mẫu');
+  await expect(async () => {
+    const syncBtn = page.getByTestId('mail-sync-now-btn');
+    if (await syncBtn.isVisible() && await syncBtn.isEnabled()) {
+      await syncBtn.click();
+    }
+    await expect(seededThreadText).toBeVisible({ timeout: 4_000 });
+  }).toPass({ timeout: 45_000 });
+
+  // Select the thread and verify sandboxed HTML preview iframe + remote-image default block + opt-in toggle.
+  await seededThreadText.click();
+  const iframe = page.getByTestId('mail-message-iframe');
+  await expect(iframe).toBeVisible({ timeout: 20_000 });
+  await expect(iframe).toHaveAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
+  await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer');
+  const initialSrc = (await iframe.getAttribute('src')) ?? '';
+  expect(initialSrc).toContain('/api/mail/message-preview?ticket=');
+
+  // Remote images blocked by default; clicking opt-in switches to allowed note and refreshes ticket.
+  await expect(page.getByTestId('mail-remote-images-banner')).toBeVisible();
+  await page.getByTestId('mail-show-remote-images-btn').click();
+  await expect(page.getByTestId('mail-remote-images-allowed-note')).toBeVisible();
+  await expect(async () => {
+    const nextSrc = (await iframe.getAttribute('src')) ?? '';
+    expect(nextSrc).toContain('/api/mail/message-preview?ticket=');
+    expect(nextSrc).not.toBe(initialSrc);
+  }).toPass({ timeout: 10_000 });
+
+  // 4. Verify Attachment Finder displays the synced XML invoice attachment.
+  await page.getByTestId('mail-attachments-nav-btn').click();
+  await expect(page.getByTestId('mail-attachments-panel')).toBeVisible();
+  await expect(page.getByTestId('mail-attachments-panel').getByText('hoa-don-mau.xml')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId('mail-attachments-back-btn').click();
+  await expect(page.getByTestId('mail-reader-subject')).toBeVisible();
+
+  // 5. Compose & send a reply with AI off via explicit human R2 confirmation dialog.
+  await page.getByTestId('mail-reader-reply-btn').click();
+  await expect(page.getByTestId('mail-composer')).toBeVisible();
+  await expect(page.getByTestId('mail-composer-ai-draft-btn')).toHaveCount(0);
+  await page.getByTestId('mail-composer-body-input').fill('Cảm ơn đối tác, bên mình đã nhận được báo giá và hóa đơn mẫu.');
+  await page.getByTestId('mail-composer-send-btn').click();
+
+  await expect(page.getByTestId('mail-send-confirm-dialog')).toBeVisible();
+  await page.getByTestId('mail-send-confirm-btn').click();
+  await expect(page.getByTestId('mail-send-confirm-dialog')).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByTestId('mail-composer')).toBeHidden({ timeout: 15_000 });
+
+  // 6. Verify 1440px Light & Dark mode responsive + axe checks.
+  await setTheme(page, 'light');
+  await assertNoOverflowAndAxeClean(page, '1440px light');
+
+  await setTheme(page, 'dark');
+  await assertNoOverflowAndAxeClean(page, '1440px dark');
+
+  // 7. Verify 375px mobile responsive drill-down + Light & Dark axe checks.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await setTheme(page, 'light');
+  await assertNoOverflowAndAxeClean(page, '375px light');
+
+  await setTheme(page, 'dark');
+  await assertNoOverflowAndAxeClean(page, '375px dark');
+});

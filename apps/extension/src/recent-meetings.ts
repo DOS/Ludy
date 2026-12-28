@@ -518,22 +518,45 @@ function pruneAccounts(accounts: Record<string, RecentMeetingEntry[]>): Record<s
   return next;
 }
 
-function readEnvelope(raw: unknown, nowMs: number): Record<string, RecentMeetingEntry[]> {
-  if (!isValidNowMs(nowMs)) return emptyRecord();
-  if (!isPlainRecord(raw)) return emptyRecord();
-  if (readProp(raw, 'v') !== VERSION) return emptyRecord();
+interface ReadEnvelopeResult {
+  accounts: Record<string, RecentMeetingEntry[]>;
+  // True when stored data dropped expired, corrupt, invalid-key, empty, or excess entries/accounts.
+  dirty: boolean;
+  // True when raw accounts exceeded MAX_RAW_ACCOUNTS_SCAN so un-scanned keys exist past the bound.
+  scanBounded: boolean;
+}
+
+function listWasPruned(rawItems: unknown, cleaned: readonly RecentMeetingEntry[]): boolean {
+  return !safeIsArray(rawItems) || safeArrayLength(rawItems) !== cleaned.length;
+}
+
+function readEnvelope(raw: unknown, nowMs: number): ReadEnvelopeResult {
+  if (!isValidNowMs(nowMs)) return { accounts: emptyRecord(), dirty: false, scanBounded: false };
+  if (raw === undefined) return { accounts: emptyRecord(), dirty: false, scanBounded: false };
+  if (!isPlainRecord(raw)) return { accounts: emptyRecord(), dirty: true, scanBounded: false };
+  if (readProp(raw, 'v') !== VERSION) return { accounts: emptyRecord(), dirty: true, scanBounded: false };
   const rawAccounts = readProp(raw, 'accounts');
-  if (!isPlainRecord(rawAccounts)) return emptyRecord();
+  if (!isPlainRecord(rawAccounts)) return { accounts: emptyRecord(), dirty: true, scanBounded: false };
   const accounts = emptyRecord();
   const keys = safeObjectKeys(rawAccounts);
+  const scanBounded = keys.length > MAX_RAW_ACCOUNTS_SCAN;
   const limit = Math.min(keys.length, MAX_RAW_ACCOUNTS_SCAN);
+  let dirty = scanBounded;
   for (let i = 0; i < limit; i += 1) {
     const key = keys[i]!;
-    if (!isValidAccountKey(key)) continue;
-    const cleaned = normalizeList(readProp(rawAccounts, key), nowMs);
+    if (!isValidAccountKey(key)) {
+      dirty = true;
+      continue;
+    }
+    const rawItems = readProp(rawAccounts, key);
+    const cleaned = normalizeList(rawItems, nowMs);
+    if (listWasPruned(rawItems, cleaned)) dirty = true;
     if (cleaned.length > 0) accounts[key] = cleaned;
+    else dirty = true;
   }
-  return pruneAccounts(accounts);
+  const pruned = pruneAccounts(accounts);
+  if (pruned !== accounts) dirty = true;
+  return { accounts: pruned, dirty, scanBounded };
 }
 
 async function saveEnvelope(ops: BoundWriteOps, accounts: Record<string, RecentMeetingEntry[]>): Promise<void> {
@@ -562,7 +585,20 @@ export function loadRecentMeetings(
     const ops = snapshotReadOps(area);
     if (!ops) return [];
     const stored = await readStoredEnvelope(ops);
-    const accounts = readEnvelope(stored, nowMs);
+    const { accounts, dirty } = readEnvelope(stored, nowMs);
+    // Persist pruned envelopes (including >200-key corrupted shells) back to <= MAX_RECENT_ACCOUNTS on read;
+    // no-op mutators below check `!scanBounded` so bounded clears past 200 keys never trigger writes (#11742).
+    if (dirty) {
+      const set = snapshotStorageMethod(area, 'set');
+      const remove = snapshotStorageMethod(area, 'remove');
+      if (set && remove) {
+        try {
+          await saveEnvelope({ get: ops.get, set, remove }, accounts);
+        } catch {
+          // A failed write-back must not fail a read; the cleaned list below is still correct.
+        }
+      }
+    }
     return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
   });
 }
@@ -578,9 +614,10 @@ export function recordRecentMeeting(
     const ops = snapshotWriteOps(area);
     if (!ops) return [];
     const stored = await readStoredEnvelope(ops);
-    const accounts = readEnvelope(stored, nowMs);
+    const { accounts, dirty, scanBounded } = readEnvelope(stored, nowMs);
     const sanitized = sanitizeRecentMeetingEntry(item, nowMs);
     if (!sanitized) {
+      if (dirty && !scanBounded) await saveEnvelope(ops, accounts);
       return Object.hasOwn(accounts, accountKey) ? accounts[accountKey]!.map((entry) => ({ ...entry })) : [];
     }
     const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
@@ -616,7 +653,7 @@ export function updateRecentMeetingStatus(
     const ops = snapshotWriteOps(area);
     if (!ops) return { changed: false, items: [] };
     const stored = await readStoredEnvelope(ops);
-    const accounts = readEnvelope(stored, nowMs);
+    const { accounts, dirty, scanBounded } = readEnvelope(stored, nowMs);
     const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
     let changed = false;
     const next = existing.map((entry) => {
@@ -631,6 +668,8 @@ export function updateRecentMeetingStatus(
     });
     if (changed) {
       accounts[accountKey] = next;
+      await saveEnvelope(ops, accounts);
+    } else if (dirty && !scanBounded) {
       await saveEnvelope(ops, accounts);
     }
     return { changed, items: next.map((entry) => ({ ...entry })) };
@@ -653,10 +692,11 @@ export function removeRecentMeeting(
     const ops = snapshotWriteOps(area);
     if (!ops) return { removed: false, items: [] };
     const stored = await readStoredEnvelope(ops);
-    const accounts = readEnvelope(stored, nowMs);
+    const { accounts, dirty, scanBounded } = readEnvelope(stored, nowMs);
     const existing = Object.hasOwn(accounts, accountKey) ? accounts[accountKey]! : [];
     const next = existing.filter((entry) => entry.meetingId !== id);
     if (next.length === existing.length) {
+      if (dirty && !scanBounded) await saveEnvelope(ops, accounts);
       return { removed: false, items: existing.map((entry) => ({ ...entry })) };
     }
     if (next.length > 0) accounts[accountKey] = next;
@@ -770,9 +810,12 @@ export function clearRecentMeetingsForAccount(
     const effectiveNowMs = isValidNowMs(nowMs) ? nowMs : Date.now();
     const stored = await readStoredEnvelope(ops);
     const hadRawEntry = hasRawMatchingAccountKey(stored, (key) => key === accountKey);
-    const accounts = readEnvelope(stored, effectiveNowMs);
+    const { accounts, dirty, scanBounded } = readEnvelope(stored, effectiveNowMs);
     const hadLiveEntry = Object.hasOwn(accounts, accountKey);
-    if (!hadLiveEntry && !hadRawEntry) return;
+    if (!hadLiveEntry && !hadRawEntry) {
+      if (dirty && !scanBounded) await saveEnvelope(ops, accounts);
+      return;
+    }
     delete accounts[accountKey];
     await saveEnvelope(ops, accounts);
   });
@@ -804,13 +847,13 @@ export function clearRecentMeetingsForOrg(
     const effectiveNowMs = isValidNowMs(nowMs) ? nowMs : Date.now();
     const stored = await readStoredEnvelope(ops);
     let removed = hasRawMatchingAccountKey(stored, matchesOrgKey);
-    const accounts = readEnvelope(stored, effectiveNowMs);
+    const { accounts, dirty, scanBounded } = readEnvelope(stored, effectiveNowMs);
     for (const key of Object.keys(accounts)) {
       if (matchesOrgKey(key)) {
         delete accounts[key];
         removed = true;
       }
     }
-    if (removed) await saveEnvelope(ops, accounts);
+    if (removed || (dirty && !scanBounded)) await saveEnvelope(ops, accounts);
   });
 }

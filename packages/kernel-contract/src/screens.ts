@@ -25,8 +25,11 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'calendar' },
+    // Unified Apps & AI Hub (#13388): full-page app catalog, AI coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
+    { path: 'apps' },
     { path: 'agents' },
-    // Ludy AI direct sidebar items (#7771): coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
+    { path: 'agents/$agentKey', app: 'ai' },
+    { path: 'ai-flows' },
     { path: 'ai-usage' },
     { path: 'ai-connections' },
     { path: 'settings' },
@@ -59,7 +62,9 @@ const KERNEL_SCREENS = {
     { app: 'teamwork', group: 'work', path: 'calendar', label: 'calendar' },
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
+    { app: 'ai', group: 'ai', path: 'apps', label: 'appsHub' },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
+    { app: 'ai', group: 'ai', path: 'ai-flows', label: 'aiFlows' },
     { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
     { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
     // The org's own screens, under every app.
@@ -148,14 +153,14 @@ const SOCIAL_SCREENS = {
   routes: [
     { path: 'social' },
     { path: 'social/new' },
-    { path: 'social/channels' },
+    { path: 'social/channels', app: 'marketing', find: 'socialChannels' },
     { path: 'social/import' },
-    { path: 'social/snippets' },
-    { path: 'social/labels' },
-    { path: 'social/ideas' },
-    { path: 'social/feeds' },
-    { path: 'social/listening', app: 'marketing' },
-    { path: 'social/bio' },
+    { path: 'social/snippets', app: 'marketing', find: 'socialSnippets' },
+    { path: 'social/labels', app: 'marketing', find: 'socialLabels' },
+    { path: 'social/ideas', app: 'marketing', find: 'socialIdeas' },
+    { path: 'social/feeds', app: 'marketing', find: 'socialFeeds' },
+    { path: 'social/listening', app: 'marketing', find: 'socialListening' },
+    { path: 'social/bio', app: 'marketing', find: 'socialBio' },
     { path: 'social/landing-pages', app: 'marketing', find: 'socialLandingPages' },
     { path: 'social/qr-studio', app: 'marketing', find: 'socialQrStudio' },
     { path: 'social/campaigns', app: 'marketing', find: 'socialCampaigns' },
@@ -200,6 +205,7 @@ const CRM_SCREENS = {
   // Bookings of the public booking page (#1320).
   routes: [
     { path: 'bookings' },
+    { path: 'help-center' },
     { path: 'deals' },
     { path: 'deals/$dealId', app: 'crm' },
     // Org-wide Quotes, Sales Orders, Returns & Warranty, and CSAT Feedback workspaces (#10657, #12508, #12631): found in Ctrl K.
@@ -222,9 +228,11 @@ const CRM_SCREENS = {
     { path: 'crm/contacts', app: 'crm' },
     { path: 'crm/contacts/import', app: 'crm' },
   ],
-  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), digital gift card balance page (#12629), post-order/post-booking CSAT collector (#12508), and authenticated sales rep mailbox OAuth callback (#13111).
-  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/gift', public: true }, { path: '/-/feedback', public: true }, { path: '/crm/mailbox/oauth/$provider/callback' }],
+  // The public booking page (#1318), sent quote page (#2694), public sales order tracking/payment page (#12303), customer self-service hub (#12389), digital gift card balance page (#12629), post-order/post-booking CSAT collector (#12508), Customer Support Help Center public FAQ portal (#13306), and authenticated sales rep mailbox OAuth callback (#13111).
+  outside: [{ path: '/-/b/$org/$type', public: true }, { path: '/-/quote', public: true }, { path: '/-/order', public: true }, { path: '/-/customer', public: true }, { path: '/-/gift', public: true }, { path: '/-/feedback', public: true }, { path: '/-/help/$orgSlug', public: true }, { path: '/-/help/$orgSlug/$articleSlug', public: true }, { path: '/crm/mailbox/oauth/$provider/callback' }],
   nav: [
+    // Customer Support Help Center (#13306): placed directly under Hộp thư (social/inbox) in the CRM sub-sidebar.
+    { app: 'crm', group: 'inbox', path: 'help-center', label: 'helpCenter' },
     // The contacts: the org's parties with search, filters and saved views (K4, #2228).
     { app: 'crm', group: 'crm', path: 'contacts', label: 'contacts' },
     // The companies the people work at (#2438) are the second tab of Liên hệ, not an item of their own (lean nav F5, #4795).
@@ -275,8 +283,8 @@ const HR_SCREENS = {
   nav: [
     { app: 'hr', group: 'people', path: 'hr/employees', label: 'employees' },
     { app: 'hr', group: 'people', path: 'hr/attendance', label: 'hrAttendance' },
-    // Hiring is occasional, below the monthly bar: in "Thêm" for everyone (lean nav F6, #4796).
-    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting', more: true },
+    // All 5 HRM items sit flat at top level (Navigation & Shell v2 Slice 2, #13301).
+    { app: 'hr', group: 'people', path: 'hr/recruiting', label: 'recruiting' },
     { app: 'hr', group: 'people', path: 'hr/payroll', label: 'payroll' },
     { app: 'hr', group: 'people', path: 'hr/my', label: 'hrMy' },
   ],
@@ -336,6 +344,13 @@ const ANALYTICS_SCREENS = {
   nav: [{ app: 'analytics', group: 'analytics', path: 'analytics', label: 'analytics' }],
 } as const satisfies ModuleScreens;
 
+// Ludy Mail Slice 3b (#13558, Refs #13355): 3-pane business webmail in Teamwork + OAuth callback.
+const MAIL_SCREENS = {
+  routes: [{ path: 'mail' }],
+  outside: [{ path: '/mail/oauth/$provider/callback' }],
+  nav: [{ app: 'teamwork', group: 'work', path: 'mail', label: 'mail' }],
+} as const satisfies ModuleScreens;
+
 // Ludy Messenger Phase 2B (#9639, Refs #9274): channels, DMs, object-linked threads, inline Approval Cards, and @Vy.
 const MESSENGER_SCREENS = {
   routes: [{ path: 'messenger' }],
@@ -356,4 +371,5 @@ export const MODULE_SCREENS = {
   sign: SIGN_SCREENS,
   analytics: ANALYTICS_SCREENS,
   messenger: MESSENGER_SCREENS,
+  mail: MAIL_SCREENS,
 } as const satisfies Record<ModuleId, ModuleScreens>;

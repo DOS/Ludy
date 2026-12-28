@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import {
+  detectCoworkerMentions,
+  detectR2R3ActionIntent,
+  extractCoworkerPrompt,
+  extractCoworkerSegment,
+} from '../src/coworker-mention.ts';
 import { detectVyMention, extractVyPrompt } from '../src/vy-mention.ts';
 
 describe('Messenger @Vy mention detection (DESIGN.md 1.1)', () => {
@@ -24,5 +30,165 @@ describe('Messenger @Vy mention detection (DESIGN.md 1.1)', () => {
     expect(extractVyPrompt('@Vy summarize the overdue invoices')).toBe('summarize the overdue invoices');
     expect(extractVyPrompt('Hey @vy check this')).toBe('Hey check this');
     expect(extractVyPrompt('@Vy')).toBe('@Vy');
+  });
+});
+
+describe('Unified AI coworker @mention detection (#13387)', () => {
+  it('detects explicit mentions for all 4 org-chart coworkers in order without duplicates', () => {
+    expect(detectCoworkerMentions('@Ly kiểm tra công nợ tháng này')).toEqual(['finance']);
+    expect(detectCoworkerMentions('@Uy xem hiệu suất quảng cáo tuần qua')).toEqual(['marketing']);
+    expect(detectCoworkerMentions('@Dy tóm tắt deal đang mở')).toEqual(['sales']);
+    expect(detectCoworkerMentions('Nhờ @Ly và @Dy kiểm tra cùng @Vy và @Uy, @ly nhé!')).toEqual([
+      'finance',
+      'sales',
+      'gm',
+      'marketing',
+    ]);
+  });
+
+  it('supports org-customized coworker display names including Vietnamese diacritics and multi-word names', () => {
+    const customNames = {
+      finance: 'Minh Anh',
+      marketing: 'Hạnh',
+      sales: 'Tuấn',
+    };
+    expect(detectCoworkerMentions('@Minh Anh kiểm tra báo cáo quý 4', customNames)).toEqual(['finance']);
+    expect(detectCoworkerMentions('Nhờ @hạnh và @TUẤN xem giúp', customNames)).toEqual(['marketing', 'sales']);
+    // Default roster names still match when not colliding with custom names.
+    expect(detectCoworkerMentions('@Ly tóm tắt tồn quỹ', customNames)).toEqual(['finance']);
+    expect(extractCoworkerPrompt('@Minh Anh kiểm tra báo cáo quý 4', 'finance', customNames)).toBe(
+      'kiểm tra báo cáo quý 4',
+    );
+  });
+
+  it('ignores emails, fenced code blocks, inline code spans, substrings, and uninvited messages', () => {
+    expect(detectCoworkerMentions('Contact ke-toan@ly.example.com and sales@dy.example.com')).toEqual([]);
+    expect(detectCoworkerMentions('Check @ly_test, @uy2, @dynamic, @vy.example.com')).toEqual([]);
+    expect(detectCoworkerMentions('Use `@Vy` or `@Ly` inside inline code')).toEqual([]);
+    expect(
+      detectCoworkerMentions('Ví dụ:\n```ts\n// @Vy @Ly @Uy @Dy\nconst x = "@Ly";\n```\nXong rồi.'),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('~~~\n@Dy check this\n~~~\nCòn ngoài code thì gọi @Uy xem giúp.'),
+    ).toEqual(['marketing']);
+    expect(detectCoworkerMentions('Hôm nay doanh thu rất tốt, không nhắc ai cả.')).toEqual([]);
+    // Preserves inline and fenced code verbatim when stripping outside-code @mentions.
+    expect(extractCoworkerPrompt('@Vy giải thích lỗi `E42` giúp tôi', 'gm')).toBe(
+      'giải thích lỗi `E42` giúp tôi',
+    );
+    expect(extractCoworkerPrompt('@Vy xem đoạn `const x = "@Vy";` này', 'gm')).toBe(
+      'xem đoạn `const x = "@Vy";` này',
+    );
+
+    // Excludes aliases claimed by explicitly mentioned human teammates (collision safety).
+    expect(detectCoworkerMentions('@Ly kiểm tra giúp', undefined, undefined, new Set(['ly']))).toEqual([]);
+    expect(
+      detectCoworkerMentions('@An Nguyễn và @Ly kiểm tra giúp', undefined, undefined, new Set(['an nguyễn'])),
+    ).toEqual(['finance']);
+
+    // Multi-coworker segment isolation prevents cross-coworker R2/R3 bleed while keeping shared prompts intact.
+    expect(extractCoworkerSegment('@Ly chuyển khoản 5 triệu; @Dy gửi báo giá', 'finance')).toBe(
+      'chuyển khoản 5 triệu',
+    );
+    expect(extractCoworkerSegment('@Ly chuyển khoản 5 triệu; @Dy gửi báo giá', 'sales')).toBe('gửi báo giá');
+    expect(extractCoworkerSegment('@Vy @Ly tóm tắt doanh thu tuần này', 'gm')).toBe('tóm tắt doanh thu tuần này');
+    expect(extractCoworkerSegment('@Vy @Ly tóm tắt doanh thu tuần này', 'finance')).toBe(
+      'tóm tắt doanh thu tuần này',
+    );
+  });
+
+  it('classifies R2/R3 money, ad spend, and outbound imperatives while leaving R0/R1 queries unaffected', () => {
+    expect(detectR2R3ActionIntent('Chuyển khoản 25 triệu trả nhà cung cấp ABC')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Hạch toán phiếu chi này ngay')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Tăng ngân sách quảng cáo thêm 5 triệu')).toMatchObject({
+      risk: 'R3',
+      category: 'spend',
+    });
+    expect(detectR2R3ActionIntent('Gửi báo giá này cho khách hàng Minh')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent('Publish post to Facebook page now')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Compound and multiline prompts starting with a read/check verb MUST NOT bypass R2/R3 gating.
+    expect(detectR2R3ActionIntent('Kiểm tra số dư\nChuyển khoản 25 triệu cho nhà cung cấp')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Kiểm tra giúp rồi chuyển khoản 25 triệu cho NCC')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Xem lại và xuất hóa đơn ngay')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Tóm tắt xong gửi email cho khách hàng')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent('Check invoice status and wire funds immediately')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    // Highest risk wins when a prompt combines R2 and R3 clauses.
+    expect(detectR2R3ActionIntent('Gửi email thông báo rồi chuyển khoản 10 triệu')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // R0/R1 read-only summaries, checks, and drafting requests stay non-R2/R3.
+    expect(detectR2R3ActionIntent('Tóm tắt các hóa đơn quá hạn tháng này')).toBeNull();
+    expect(detectR2R3ActionIntent('Kiểm tra dòng tiền tuần này')).toBeNull();
+    expect(detectR2R3ActionIntent('Soạn nháp email gửi báo giá cho khách')).toBeNull();
+    expect(detectR2R3ActionIntent('Summarize overdue invoices and check payment status')).toBeNull();
+  });
+
+  it('suppresses multi-word human teammate @mentions sharing a coworker alias while keeping separate coworker mentions active (#13571)', () => {
+    // Human teammates whose first name matches a coworker alias MUST NOT trigger the AI coworker.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn gửi lại file đối chiếu giúp anh', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('@Vy Lê kiểm tra hợp đồng này nhé', undefined, undefined, new Set(['vy lê'])),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('@Uy Trần, @Dy Phạm! (@Vy Lê) xem giúp?', undefined, undefined, new Set(['uy trần', 'dy phạm', 'vy lê'])),
+    ).toEqual([]);
+
+    // Mixed human teammate + another AI coworker dispatches ONLY the AI coworker.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn và @Vy tóm tắt doanh thu tuần này', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual(['gm']);
+
+    // Mixed human teammate + explicit separate same-first-name AI coworker still dispatches the standalone @Ly.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn và @Ly kiểm tra công nợ tháng này', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual(['finance']);
+
+    // Punctuation, NFD decomposed Vietnamese diacritics, mixed-case excludeNames, and extra spaces.
+    const nfdBody = '@Ly Nguye\u0302\u0303n, nhớ gửi cho @Vy  Le\u0302! Còn @Uy xem quảng cáo.';
+    expect(
+      detectCoworkerMentions(nfdBody, undefined, undefined, new Set(['Ly Nguyễn', 'Vy Lê'])),
+    ).toEqual(['marketing']);
+
+    // Segment extraction with human exclusions preserves human mentions instead of truncating the coworker prompt.
+    expect(
+      extractCoworkerSegment(
+        '@Vy tóm tắt doanh thu rồi gửi cho @Ly Nguyễn xem nhé',
+        'gm',
+        undefined,
+        new Set(['ly nguyễn']),
+      ),
+    ).toBe('tóm tắt doanh thu rồi gửi cho @Ly Nguyễn xem nhé');
   });
 });

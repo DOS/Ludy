@@ -22,6 +22,7 @@ import { useScreenTitle } from '../lib/screen-title.ts';
 const PAGE_CANVAS_VARIANTS = {
   default: 'w-full space-y-6',
   narrow: 'w-full max-w-3xl space-y-6',
+  readable: 'w-full max-w-5xl space-y-6',
   wide: 'w-full max-w-7xl space-y-6',
   full: 'h-full w-full',
 } as const;
@@ -47,9 +48,13 @@ export function PageCanvas({
 
 // titleId: the title can take the focus by this id (a page that moves the focus there when it opens, #1230).
 // The title is also the screen's name: the tab's title and what the shell announces on a navigation (#2115).
+// Static explanatory `subtitle` collapses into the `(i)` InfoPopover (preferring explicit `info` when both are
+// passed) so page headers stay a single clean row; only dynamic per-record / live status metadata opts into
+// `inlineSubtitle` (#13506).
 export function PageHeader({
   title,
   subtitle,
+  inlineSubtitle,
   actions,
   titleId,
   info,
@@ -58,6 +63,7 @@ export function PageHeader({
 }: {
   title: string;
   subtitle?: string | undefined;
+  inlineSubtitle?: string | undefined;
   actions?: ReactNode;
   titleId?: string;
   info?: ReactNode;
@@ -65,6 +71,10 @@ export function PageHeader({
   breadcrumb?: ReactNode;
 }) {
   useScreenTitle(title);
+  const tCommon = useTranslations('common');
+  const hasInfo = info !== undefined && info !== null && info !== false && (typeof info !== 'string' || info.trim() !== '');
+  const popoverContent = hasInfo ? info : subtitle?.trim() ? subtitle : undefined;
+  const trimmedInlineSubtitle = typeof inlineSubtitle === 'string' && inlineSubtitle.trim() ? inlineSubtitle : undefined;
   return (
     <div className="mb-6">
       {breadcrumb && <div className="mb-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
@@ -74,13 +84,13 @@ export function PageHeader({
             <h1 id={titleId} tabIndex={titleId ? -1 : undefined} className="text-xl font-semibold tracking-tight text-foreground outline-none">
               {title}
             </h1>
-            {info && (
-              <InfoPopover label={infoLabel ?? title} side="bottom" align="start">
-                {info}
+            {popoverContent && (
+              <InfoPopover label={infoLabel ?? tCommon('infoAbout', { title })} side="bottom" align="start">
+                {popoverContent}
               </InfoPopover>
             )}
           </div>
-          {subtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{subtitle}</p>}
+          {trimmedInlineSubtitle && <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{trimmedInlineSubtitle}</p>}
         </div>
         {actions && <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div>}
       </div>
@@ -616,7 +626,7 @@ export function PhoneActionBar({
       aria-label={ariaLabel ?? t('phoneActions')}
       className={cn(
         placement === 'sticky' ? 'sticky bottom-0 z-20 mt-auto shrink-0' : 'fixed inset-x-0 bottom-0 z-20',
-        'flex flex-wrap items-center justify-end gap-2 border-t border-border bg-sidebar px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:hidden',
+        'flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:hidden',
         '[&_button]:max-md:min-h-11 [&_a]:max-md:inline-flex [&_a]:max-md:min-h-11 [&_a]:max-md:items-center',
         className,
       )}

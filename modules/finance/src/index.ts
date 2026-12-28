@@ -19,6 +19,9 @@ export { evaluateDepreciationPreflight } from './depreciation-live.ts';
 import { financeFixedAssetCapitalizationGuardQuery } from './capitalization-guard-query.ts';
 import { createAccount, setVendorDefaultAccount, updateAccount } from './accounts.ts';
 import { categorizationCommands, categorizationQueries } from './categorization.ts';
+import { applyActiveExpenseRulesToProposalLines, expenseCatRuleCommands, expenseCatRuleQueries } from './expense-categorization-rules.ts';
+export { applyActiveExpenseRulesToProposalLines };
+export * from './domain/expense-categorization-rules.ts';
 import { intakeCommands, intakeQueries, withIntakeAiApplyAuth, type FinanceCommandList, type FinanceQueryList, type IntakeAiApplyGrant } from './intake.ts';
 export { withIntakeAiApplyAuth, type IntakeAiApplyGrant };
 import { financeInvoiceAdjustmentMatchQuery } from './invoice-adjustment.ts';
@@ -28,7 +31,7 @@ import { financeRiskControlSummaryQuery } from './risk-control.ts';
 import { financeRecoveryVoidedListQuery } from './voucher-recovery.ts';
 import { financeDebtOffsetCandidatesQuery, financeDebtOffsetProposeQuery } from './debt-offset.ts';
 import { recordPurchase, revisePurchase } from './record.ts';
-import { cashVouchers, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
+import { cashVouchers, flowPrepareVoucher, openForeignInvoices, prepareVoucher, recordVoucher, voucherGet, vouchersList } from './cash-voucher.ts';
 import { prepareJournalVoucher, recordJournalVoucher } from './journal-voucher.ts';
 import { prepareYearClosing, recordYearClosing } from './year-closing.ts';
 import { prepareReversal, reverseEntry } from './reversal.ts';
@@ -87,6 +90,7 @@ import { missingInvoicesReminderSet, missingInvoicesRemind, missingInvoicesReque
 import { searchQuery } from './search.ts';
 import { documentExports } from './document-exports.ts';
 import { misaGoodsCodeCommands, misaGoodsCodeQueries } from './misa-goods-codes.ts';
+import { misaMasterCatalogCommands, misaMasterCatalogQueries } from './misa-master-catalog.ts';
 import { customersList } from './parties.ts';
 import { partyBalanceConfirmation } from './party-balance-confirmation.ts';
 import { financeNotificationCommands } from './notifications.ts';
@@ -132,9 +136,12 @@ import { financeOverviewQuery } from './overview.ts';
 import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
+import { closeAutopilotCommands } from './close-autopilot.ts';
+import { vyLyDispatchCommands, vyLyDispatchQueries } from './vy-ly-dispatch.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
-import { financeCostingProjectPnlQuery } from './costing-projects.ts';
+import { costingTargetCommands, costingTargetQueries, financeCostingProjectPnlQuery } from './costing-projects.ts';
+import { costingOverheadCommands, costingOverheadQueries, refuseSecondOverheadAllocation } from './costing-overhead.ts';
 import { financeWorkingCapitalWorkbenchQuery } from './working-capital.ts';
 import { financeInventoryHealthWorkbenchQuery } from './inventory-health.ts';
 import {
@@ -830,9 +837,15 @@ export { FINANCE_NOTIFYING_EVENTS, PERIOD_CLOSING_SWEEP_MS, sweepPeriodClosing }
 export { SEARCH_LIMIT, searchAmount, type SearchResult } from './search.ts';
 export { ARCHIVE_FORMAT, type ArchiveSource, type ArchiveSourceFile, type ArchiveSourceTaxFilingReceipt, type RecordedArchive } from './year-archive.ts';
 export {
+  closingDossierComplete,
+  closingDossierRequest,
+  closingDossierSource,
+  closingDossierSourceSystem,
+  closingDossierStatus,
   periodArchiveBuild,
   periodArchiveGet,
   periodArchiveSource,
+  type ClosingDossierJobStatus,
   type PeriodArchiveBuildInput,
   type PeriodArchiveSource,
   type RecordedPeriodArchive,
@@ -847,7 +860,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, flowPrepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...misaMasterCatalogCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...costingTargetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, ...costingOverheadCommands, ...closeAutopilotCommands, ...expenseCatRuleCommands, ...vyLyDispatchCommands, unusualEntriesReview];
 
 export const financeQueries: FinanceQueryList = [
   ...booksHealthQueries,
@@ -996,6 +1009,7 @@ export const financeQueries: FinanceQueryList = [
   financeBookingDepositVietQrInfo,
   ...paymentReminderQueries,
   ...einvoiceQueries,
+  einvoiceLifecycleExportCheckQuery,
   ...einvoiceCorrectionQueries,
   ...einvoiceNoticeQueries,
   ...supplierBankAccountQueries,
@@ -1040,7 +1054,9 @@ export const financeQueries: FinanceQueryList = [
   ...yearArchiveQueries,
   ...periodArchiveQueries,
   ...misaGoodsCodeQueries,
+  ...misaMasterCatalogQueries,
   ...categorizationQueries,
+  ...expenseCatRuleQueries,
   ...intakeQueries(),
   financeInvoiceAdjustmentMatchQuery,
   financeDebtOffsetCandidatesQuery,
@@ -1050,9 +1066,12 @@ export const financeQueries: FinanceQueryList = [
   financeRiskControlSummaryQuery,
   financeRecoveryVoidedListQuery,
   financeLyOpsKillSwitchQuery,
+  ...vyLyDispatchQueries,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeCostingProjectPnlQuery,
+  ...costingOverheadQueries,
+  ...costingTargetQueries,
   financeWorkingCapitalWorkbenchQuery,
   financeInventoryHealthWorkbenchQuery,
   financeTaxCalendarHubQuery,
@@ -1108,8 +1127,21 @@ export * from './domain/workbench.ts';
 export * from './domain/risk-control.ts';
 export * from './domain/voucher-recovery.ts';
 export * from './domain/periodic-ops.ts';
+export * from './domain/close-autopilot.ts';
+export {
+  closeAutopilotCommands,
+  defaultOverheadAllocationHook,
+  financeCloseAutopilotPrepareCommand,
+  financeCloseAutopilotPreviewCommand,
+  runCloseAutopilotPrepare,
+  runCloseAutopilotPreview,
+  type OverheadAllocationHook,
+  type OverheadAllocationSnapshot,
+} from './close-autopilot.ts';
 export * from './domain/costing.ts';
 export * from './domain/costing-projects.ts';
+export * from './domain/costing-overhead.ts';
+export { refuseSecondOverheadAllocation };
 export * from './domain/fixed-assets-summary.ts';
 export * from './domain/capitalization-guard.ts';
 export * from './domain/form-01-tndn.ts';
@@ -1142,3 +1174,36 @@ export {
   type VatNonCashCheckItem,
 } from './domain/non-cash-payment.ts';
 export * from './domain/cit-non-cash-decree-441.ts';
+import { einvoiceLifecycleExportCheckQuery } from './einvoice-lifecycle.ts';
+export * from './domain/misa-catalog.ts';
+export * from './domain/closing-dossier.ts';
+export * from './domain/cfo-flash-report.ts';
+export { applyMisaCatalogToTemplate } from './misa.ts';
+export { loadMisaCatalogCodeIndex } from './misa-master-catalog.ts';
+export * from './domain/einvoice-lifecycle.ts';
+export {
+  LIFECYCLE_EXPORT_GUARD_QUERY,
+  assertLifecycleExportAllowed,
+  checkLifecycleExportGate,
+  einvoiceLifecycleExportCheckQuery,
+  loadLifecycleStatusesForEntity,
+  mergeLifecycleSnapshotBatch,
+  type CheckLifecycleExportGateInput,
+  type LoadLifecycleStatusesInput,
+} from './einvoice-lifecycle.ts';
+export type { SupplierRiskScanDeps } from './tax-risk-audit.ts';
+export * from './domain/supplier-mst-status.ts';
+export {
+  assertLyHiredForDispatch,
+  checkLyHiredReadiness,
+  computeVyLyDispatchRequestHash,
+  executeVyLyReadTool,
+  sanitizeDraftNote,
+  vyLyDispatchCommand,
+  vyLyDispatchCommands,
+  vyLyDispatchQueries,
+  vyLyDraftAcknowledgeCommand,
+  vyLyReadinessQuery,
+  type VyLyReadToolActorContext,
+} from './vy-ly-dispatch.ts';
+export * from './domain/bank-match-mst.ts';

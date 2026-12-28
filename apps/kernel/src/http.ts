@@ -11,6 +11,8 @@ import type { ExtractClient } from '@ludy/extract-contract';
 import type { Db } from '@ludy/db';
 import { schemaMissing } from '@ludy/db/migrate';
 import {
+  HELP_CENTER_ARTICLE_SLUG_MAX,
+  HELP_CENTER_ORG_SLUG_MAX,
   HR_KIOSK_TOKEN_HEADER,
   brandSlug,
   ACCEPTED_ARCHIVE_TYPES,
@@ -19,6 +21,7 @@ import {
   CAREERS_PAGE_PREFIX,
   DIRECT_UPLOAD_MAX_BYTES,
   EXPENSE_RECEIPT_TYPES,
+  HR_EVIDENCE_TYPES,
   HR_BANK_FILE_COLUMNS,
   HR_DECLARATION_KINDS,
   HR_INTERVIEW_BOOKING_PAGE_PATH,
@@ -56,6 +59,7 @@ import {
   DEFAULT_EXTENSION_IDS,
   DESKTOP_CLIENT_ID,
   LIVE_CHUNK_MAX_BYTES,
+  LIVE_CHUNK_WINDOW_SECONDS,
   LIVE_CHUNK_MAX_COUNT,
   LIVE_CHUNK_MAX_SECONDS,
   MEETING_PLATFORM_TRANSCRIPT_MAX_BYTES,
@@ -88,6 +92,8 @@ import {
   VOUCHER_TYPES,
   type VoucherType,
   zEmailPreviewTicketInput,
+  zMailMessagePreviewTicketInput,
+  type MailMessagePreviewSourceView,
   zMeetingTranscriptImport,
   BALANCE_CONFIRMATION_TOKEN_PATTERN,
   DOCUMENT_REQUEST_TOKEN_PATTERN,
@@ -96,7 +102,10 @@ import {
   WORK_ORDER_TOKEN_HEADER,
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
+  zRecordingStopReason,
   type ConversationAttachmentType,
+  type ExportTemplateBuiltinId,
+  HELP_CENTER_PUBLIC_PREFIX,
   WEB_CHAT_TOKEN_HEADER,
   WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
@@ -155,9 +164,16 @@ import {
   buildS2dWorkbook,
   buildS2eWorkbook,
   buildMisaWorkbook,
+  applyMisaCatalogToTemplate,
+  buildMisaCatalogCodeIndex,
+  EMPTY_MISA_CATALOG_STORE,
+  type MisaCatalogCodeIndex,
+  type MisaCatalogEntry,
+  type MisaCatalogSlot,
   buildCustomExportWorkbook,
   buildPresetExportWorkbook,
   isBuiltinExportPresetId,
+  purchaseRows,
   resolveCashField,
   resolvePurchaseField,
   resolveSalesField,
@@ -230,6 +246,16 @@ import {
   verifyEmailPreviewTicket,
   wellFormedEmailPreviewTicket,
 } from './email-preview-ticket.ts';
+import {
+  MAIL_PREVIEW_TICKET_KEY_LABEL,
+  MAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
+  MAIL_PREVIEW_TICKET_PURPOSE,
+  mailPreviewCsp,
+  mailPreviewTicketKey,
+  signMailPreviewTicket,
+  verifyMailPreviewTicket,
+  wellFormedMailPreviewTicket,
+} from './mail-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
 import { apiOrigins, appOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
@@ -428,6 +454,23 @@ import {
   FEEDBACK_SUBMITS_PER_MINUTE,
   FEEDBACK_VIEWS_PER_MINUTE,
 } from './feedback-link.ts';
+import {
+  HELP_CENTER_ARTICLE_PER_MINUTE,
+  HELP_CENTER_INQUIRY_BODY_MAX,
+  HELP_CENTER_INQUIRY_PER_IP_PER_ORG_PER_HOUR,
+  HELP_CENTER_INQUIRY_PER_ORG_PER_MINUTE,
+  HELP_CENTER_INQUIRY_REQUESTS_PER_MINUTE,
+  HELP_CENTER_LIST_PER_MINUTE,
+  HELP_CENTER_VOTE_PER_MINUTE,
+  HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE,
+  helpCenterPublicArticle,
+  helpCenterPublicInquirySubmit,
+  helpCenterPublicList,
+  helpCenterPublicVote,
+  matchPublicHelpCenterPagePath,
+  normalizeHelpCenterSlug,
+  resolveHelpCenterEmbedFrameAncestors,
+} from './help-center-public.ts';
 import { reportView, REPORT_VIEWS_PER_MINUTE } from './report-link.ts';
 import { registerSignDossierRoutes } from './sign-dossier-http.ts';
 import {
@@ -491,6 +534,21 @@ import {
   runSignApiV1TemplatesList,
   type SignApiV1Outcome,
 } from './sign-api-v1.ts';
+import {
+  SOCIAL_API_V1_IP_PER_MINUTE,
+  SOCIAL_API_V1_KEY_MEDIA_PER_MINUTE,
+  SOCIAL_API_V1_KEY_READ_PER_MINUTE,
+  SOCIAL_API_V1_KEY_WRITE_PER_MINUTE,
+  authenticateSocialApiV1Media,
+  runSocialApiV1ChannelSetsList,
+  runSocialApiV1ChannelsList,
+  runSocialApiV1MediaUpload,
+  runSocialApiV1PostCreate,
+  runSocialApiV1PostGet,
+  type SocialApiV1AuthContext,
+  type SocialApiV1MediaBodySource,
+  type SocialApiV1Outcome,
+} from './social-api-v1.ts';
 import {
   ROADMAP_PUBLIC_IDEAS_PER_MINUTE,
   ROADMAP_PUBLIC_OTP_EMAIL_REQUESTS_PER_MINUTE,
@@ -745,6 +803,7 @@ import {
 import {
   ChallengeStore,
   ConcurrencySemaphore,
+  PUBLIC_PAGE_CSP,
   WindowRateLimiter,
   deriveEdgeChallengeSecret,
   formError,
@@ -842,7 +901,46 @@ import { mountMeetingTranscriptExtractRoutes } from './meeting-transcript-extrac
 import { handleSignDocxConvertPoll, handleSignDocxConvertUpload } from './sign-docx-http.ts';
 import type { ModelPort } from './member-vy-ports.ts';
 import type { SignAi } from './sign-ai.ts';
-import type { CoworkerBillingSnapshotPort } from '@ludy/kernel';
+import type {
+  CoworkerBillingEntitlementItem,
+  CoworkerBillingSnapshotPort,
+  CoworkerBillingSnapshotResult,
+  ResourceQuotasSnapshot,
+} from '@ludy/kernel';
+
+type HttpBillingSnapshotPort = (
+  orgId: string,
+) => Promise<
+  | { readonly kind: 'self_host' }
+  | { readonly kind: 'unavailable'; readonly reason?: string | undefined }
+  | {
+      readonly kind: 'fresh';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+  | {
+      readonly kind: 'stale';
+      readonly snapshot: {
+        readonly coworkers?: readonly CoworkerBillingEntitlementItem[] | undefined;
+        readonly quotas?: ResourceQuotasSnapshot['quotas'] | undefined;
+      };
+    }
+>;
+
+function toCoworkerBillingSnapshotPort(port: HttpBillingSnapshotPort | undefined): CoworkerBillingSnapshotPort | undefined {
+  if (!port) return undefined;
+  return async (orgId: string): Promise<CoworkerBillingSnapshotResult> => {
+    const res = await port(orgId);
+    if (res.kind === 'self_host') return { kind: 'self_host' };
+    if (res.kind === 'unavailable') return res.reason !== undefined ? { kind: 'unavailable', reason: res.reason } : { kind: 'unavailable' };
+    if (!res.snapshot.coworkers) return { kind: 'unavailable' };
+    return res.kind === 'fresh'
+      ? { kind: 'fresh', snapshot: { coworkers: res.snapshot.coworkers } }
+      : { kind: 'stale', snapshot: { coworkers: res.snapshot.coworkers } };
+  };
+}
 import {
   BILLING_INVALIDATE_CHANNEL,
   BILLING_INVALIDATE_MAX_BYTES,
@@ -1018,8 +1116,8 @@ export interface HttpDeps {
     limit?: RateLimiter | undefined;
     now?: (() => number) | undefined;
   };
-  // Server-side billing snapshot reader for Cloud paid coworker manual-enable gating (#12738 Slice 1D).
-  billingSnapshot?: CoworkerBillingSnapshotPort | undefined;
+  // Server-side billing snapshot reader for Cloud paid coworker gating (#12738 Slice 1D) and resource quotas (#13453).
+  billingSnapshot?: HttpBillingSnapshotPort | undefined;
   // Vendor-neutral optional signed webhook port for external OIDC org lifecycle events (ADR-0068 Step 2, #8037).
   // Unset (default self-host) or EXTERNAL_ORG_SYNC_MODE=off: POST /api/internal/external-org/webhook returns 404.
   externalOrgWebhook?: {
@@ -1124,6 +1222,19 @@ export interface HttpDeps {
   // The public Digital Gift Card / Store Credit balance viewer's budgets per client and per token hash (#12629, Wave H3).
   giftCardLimit?: RateLimiter;
   giftCardTokenLimit?: RateLimiter;
+  // The public Customer Support Help Center portal's budgets per client and per article target (#13306, Slice 1).
+  helpCenterListLimit?: RateLimiter;
+  helpCenterArticleLimit?: RateLimiter;
+  helpCenterVoteLimit?: RateLimiter;
+  helpCenterVoteTargetLimit?: RateLimiter;
+  helpCenterInquiryLimits?: {
+    requests?: RateLimiter;
+    perOrg?: RateLimiter;
+    perIpPerOrgHour?: WindowRateLimiter;
+    challengeSecret?: string | Buffer;
+    challengeDifficulty?: number;
+    now?: () => number;
+  };
   // Plan entitlements lookup used to fail closed on disabled or un-entitled modules on public edge routes (#3324).
   billing?: SignBilling;
   // Per-client, per-token-hash, and bounded PDF read concurrency limiters for public eSign routes (#3324).
@@ -1190,6 +1301,13 @@ export interface HttpDeps {
   emailApiV1Limits?: Partial<{
     ip: RateLimiter;
     key: RateLimiter;
+  }>;
+  // Per-client and per-key-hash rate limiters for external /api/v1/social/* API routes (#13453).
+  socialApiV1Limits?: Partial<{
+    ip: RateLimiter;
+    keyRead: RateLimiter;
+    keyMedia: RateLimiter;
+    keyWrite: RateLimiter;
   }>;
   // Per-client and per-email rate limiters for Projects Public Roadmap public routes (#4399).
   roadmapLimits?: Partial<{
@@ -2019,6 +2137,61 @@ export function createHttpApp(deps: HttpDeps) {
   const canonicalAppOrigin = URL.canParse(appUrl(config)) ? new URL(appUrl(config)).origin : null;
   const oauthPendingSelections = deps.channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(deps.channels?.connectClock ? { now: deps.channels.connectClock } : {});
   const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections, allowedAppOrigins: configuredAppOrigins } : undefined;
+  const deriveMailPreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(MAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.trim().length > 0) {
+      return mailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
+  const mintMailPreviewTicket = (args: {
+    orgId: string;
+    user: AuthUser;
+    messageId: string;
+    allowRemoteImages: boolean;
+  }): { previewUrl: string; expiresInSeconds: number } => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const tokenExp = args.user.tokenExp;
+    if (tokenExp === undefined) {
+      throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+    }
+    if (tokenExp <= nowSeconds) {
+      throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
+    }
+    const exp = Math.min(nowSeconds + MAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
+    const key = deriveMailPreviewTicketKey();
+    if (!key) {
+      throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+    }
+    try {
+      const ticket = signMailPreviewTicket(key, {
+        orgId: args.orgId,
+        userId: args.user.userId,
+        sessionId: args.user.sessionId,
+        aal: args.user.aal,
+        mfaAt: args.user.mfaAt,
+        messageId: args.messageId,
+        allowRemoteImages: args.allowRemoteImages,
+        purpose: MAIL_PREVIEW_TICKET_PURPOSE,
+        iat: nowSeconds,
+        exp,
+      });
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
+      return {
+        previewUrl: `${previewOrigin}/api/mail/message-preview?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: exp - nowSeconds,
+      };
+    } finally {
+      key.fill(0);
+    }
+  };
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
@@ -2064,6 +2237,7 @@ export function createHttpApp(deps: HttpDeps) {
           return res;
         }
       : undefined,
+    mintMailPreviewTicket,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -2119,16 +2293,22 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
   // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
-  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
-  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
+  // cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307),
+  // and iframe embedding for GET/HEAD /api/mail/message-preview using its strict CSP frame-ancestors (#13487).
+  // Runs outside secureHeaders so the outer pass preserves headers after secureHeaders runs without registering an ALL route on GET-only endpoints.
   app.use('*', async (c, next) => {
     await next();
-    if (c.req.path === SIGN_PAGE_PATH) {
+    if (c.req.path === SIGN_PAGE_PATH || c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`)) {
       const csp = c.res.headers.get('content-security-policy') ?? '';
       if (csp.includes('frame-ancestors https://')) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    } else if (
+      c.req.path === '/api/mail/message-preview' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD')
+    ) {
+      c.res.headers.delete('x-frame-options');
     } else if (
       c.req.path === '/api/web-chat/widget.js' &&
       (c.req.method === 'GET' || c.req.method === 'HEAD') &&
@@ -4482,6 +4662,198 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+    // Public Customer Support Help Center portal (/-/help/:orgSlug, /-/help/:orgSlug/:articleSlug, #13306 Slice 1):
+    // strict per-IP and per-target rate limits, PUBLIC_PAGE_CSP + no-store/no-referrer/nosniff/noindex headers,
+    // 1 KB JSON body cap on vote, bot drop via isAutomated, and uniform opaque 404 when disabled/unentitled/missing.
+    const helpCenterListLimit = deps.helpCenterListLimit ?? new RateLimiter({ perMinute: HELP_CENTER_LIST_PER_MINUTE });
+    const helpCenterArticleLimit = deps.helpCenterArticleLimit ?? new RateLimiter({ perMinute: HELP_CENTER_ARTICLE_PER_MINUTE });
+    const helpCenterVoteLimit = deps.helpCenterVoteLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_MINUTE });
+    const helpCenterVoteTargetLimit = deps.helpCenterVoteTargetLimit ?? new RateLimiter({ perMinute: HELP_CENTER_VOTE_PER_TARGET_PER_MINUTE });
+    const helpCenterInquiryLimit =
+      deps.helpCenterInquiryLimits?.requests ?? new RateLimiter({ perMinute: HELP_CENTER_INQUIRY_REQUESTS_PER_MINUTE });
+    const helpCenterInquiryPerOrg =
+      deps.helpCenterInquiryLimits?.perOrg ?? new RateLimiter({ perMinute: HELP_CENTER_INQUIRY_PER_ORG_PER_MINUTE });
+    const helpCenterInquiryPerIpPerOrgHour =
+      deps.helpCenterInquiryLimits?.perIpPerOrgHour ??
+      new WindowRateLimiter({
+        limit: HELP_CENTER_INQUIRY_PER_IP_PER_ORG_PER_HOUR,
+        windowMs: 3_600_000,
+        now: deps.helpCenterInquiryLimits?.now,
+      });
+    const helpCenterInquiryChallengeSecret = deriveEdgeChallengeSecret(deps.helpCenterInquiryLimits?.challengeSecret);
+    const helpCenterInquiryChallengeStore = new ChallengeStore();
+    const setHelpCenterPublicHeaders = (c: Context) => {
+      c.header('content-security-policy', PUBLIC_PAGE_CSP);
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+      c.header('x-robots-tag', 'noindex');
+    };
+    const helpCenterNotFound = (c: Context) =>
+      c.json({ code: 'NOT_FOUND', message: 'Không tìm thấy trung tâm trợ giúp hoặc bài viết này' }, 404);
+    app.get('/api/help-center/:orgSlug', async (c) => {
+      setHelpCenterPublicHeaders(c);
+      const decision = helpCenterListLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const result = await helpCenterPublicList(runtime, c.req.param('orgSlug'), c.req.query('q'));
+        return result ? c.json(result) : helpCenterNotFound(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.get('/api/help-center/:orgSlug/articles/:articleSlug', async (c) => {
+      setHelpCenterPublicHeaders(c);
+      const decision = helpCenterArticleLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      try {
+        const result = await helpCenterPublicArticle(runtime, c.req.param('orgSlug'), c.req.param('articleSlug'));
+        return result ? c.json(result) : helpCenterNotFound(c);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+    app.post(
+      '/api/help-center/:orgSlug/articles/:articleSlug/vote',
+      async (c, next) => {
+        setHelpCenterPublicHeaders(c);
+        const decision = helpCenterVoteLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+        if (!decision.allowed) {
+          warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+          c.header('retry-after', String(decision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+        }
+        const normOrg = normalizeHelpCenterSlug(c.req.param('orgSlug'), HELP_CENTER_ORG_SLUG_MAX);
+        const normArticle = normalizeHelpCenterSlug(c.req.param('articleSlug'), HELP_CENTER_ARTICLE_SLUG_MAX);
+        if (!normOrg || !normArticle) {
+          return helpCenterNotFound(c);
+        }
+        const targetKey = `${normOrg}/${normArticle}`;
+        const targetDecision = helpCenterVoteTargetLimit.take(targetKey);
+        if (!targetDecision.allowed) {
+          c.header('retry-after', String(targetDecision.retryAfterSeconds));
+          return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: targetDecision.retryAfterSeconds }, 429);
+        }
+        return next();
+      },
+      bodyLimit({
+        maxSize: 1024,
+        onError: (c) => c.json({ code: 'PAYLOAD_TOO_LARGE', message: 'Nội dung yêu cầu vượt quá giới hạn cho phép' }, 413),
+      }),
+      async (c) => {
+        try {
+          const rawBody = await c.req.json().catch(() => null);
+          const result = await helpCenterPublicVote(
+            runtime,
+            c.req.param('orgSlug'),
+            c.req.param('articleSlug'),
+            rawBody,
+            c.req.header('user-agent'),
+          );
+          return result ? c.json(result) : helpCenterNotFound(c);
+        } catch (error) {
+          return problem(c, error);
+        }
+      },
+    );
+    app.post(
+      '/api/help-center/:orgSlug/inquiry',
+      async (c, next) => {
+        setHelpCenterPublicHeaders(c);
+        return next();
+      },
+      bodyLimit({
+        maxSize: HELP_CENTER_INQUIRY_BODY_MAX,
+        onError: (c) =>
+          c.json(
+            { code: 'TOO_LARGE', message: 'Nội dung gửi lên quá dài, vui lòng rút ngắn và thử lại' },
+            413,
+          ),
+      }),
+      async (c) => {
+        const rawSlug = c.req.param('orgSlug');
+        const normOrg = normalizeHelpCenterSlug(rawSlug, HELP_CENTER_ORG_SLUG_MAX);
+        const parsedJson = await c.req.json().catch(() => null);
+        const rawPayload =
+          parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
+            ? (parsedJson as Record<string, unknown>)
+            : null;
+        const challengeToken = typeof rawPayload?.challengeToken === 'string' ? rawPayload.challengeToken : undefined;
+        const challengeNonce = typeof rawPayload?.challengeNonce === 'string' ? rawPayload.challengeNonce : undefined;
+        let inquiryPayload: unknown = rawPayload;
+        if (rawPayload && ('challengeToken' in rawPayload || 'challengeNonce' in rawPayload)) {
+          const stripped: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(rawPayload)) {
+            if (k !== 'challengeToken' && k !== 'challengeNonce') stripped[k] = v;
+          }
+          inquiryPayload = stripped;
+        }
+        const ipKey = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+        const rl = rateLimit(c, {
+          ipKey,
+          target: normOrg ?? '__invalid__',
+          perIp: helpCenterInquiryLimit,
+          perTarget: helpCenterInquiryPerOrg,
+          perIpPerTarget: helpCenterInquiryPerIpPerOrgHour,
+          challenge: {
+            secret: helpCenterInquiryChallengeSecret,
+            store: helpCenterInquiryChallengeStore,
+            kind: 'pow',
+            token: challengeToken,
+            nonce: challengeNonce,
+            difficulty: deps.helpCenterInquiryLimits?.challengeDifficulty,
+            nowMs: deps.helpCenterInquiryLimits?.now?.(),
+          },
+          onUntrustedProxy: () => warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS),
+        });
+        if (!rl.allowed) {
+          const message = rl.challenge
+            ? 'Bạn gửi nhiều yêu cầu liên tiếp. Đang xác minh trình duyệt để tiếp tục.'
+            : rl.scope === 'per_ip_target_hour'
+              ? 'Bạn đã đạt giới hạn gửi yêu cầu hỗ trợ trong giờ này, vui lòng thử lại sau.'
+              : 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau';
+          c.header('retry-after', String(rl.retryAfterSeconds));
+          return c.json(
+            {
+              code: rl.challenge ? 'CHALLENGE_REQUIRED' : 'RATE_LIMITED',
+              message,
+              retryAfterSeconds: rl.retryAfterSeconds,
+              ...(rl.challenge ? { challenge: rl.challenge } : {}),
+            },
+            429,
+          );
+        }
+        try {
+          const result = await helpCenterPublicInquirySubmit(
+            runtime,
+            rawSlug,
+            inquiryPayload,
+            c.req.header('user-agent'),
+          );
+          if (!result) {
+            rl.refundNotStored();
+            return helpCenterNotFound(c);
+          }
+          if (result.droppedBot) {
+            rl.refundNotStored();
+          }
+          return c.json({ accepted: true }, 202);
+        } catch (error) {
+          if (error instanceof DomainError && (error.status === 422 || error.status === 429)) {
+            rl.refundNotStored();
+          }
+          return problem(c, error);
+        }
+      },
+    );
     // Public quote direct customer self-accept (#9750): fragment token in POST JSON body (never URL), strict per-IP and
     // per-token-hash rate limits, 4 KB body cap, no-store/no-referrer headers, atomic quote_link_accept(...) recalculation,
     // and worker sales-order finalization inside Runtime.execute().
@@ -5869,6 +6241,283 @@ export function createHttpApp(deps: HttpDeps) {
         );
         if (res.status !== 'ok') return replySignApiV1NonOk(c, res);
         return c.json(res.data, 200);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+  }
+
+  // Shared upload caps and concurrency limiters reused by both /api/files and /api/v1/social/media (#409, #432, #13453).
+  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
+  const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
+  const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
+  const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
+
+  // Scoped external Social REST API (/api/v1/social/*, #13453):
+  // Mirrors /api/v1/sign/* (#4441): Bearer ludy_sk_... key hashed via SHA-256 against the social API key SQL helpers,
+  // org_app_on('social') + billing entitlement opaque 404, scope separation (social:read / social:media /
+  // social:draft / social:publish), optional allowed_channel_set_ids scoping, strict 403 refusal on
+  // four-eyes/client-approval channels for direct schedule/immediate, per-IP + per-key rate limits,
+  // Cache-Control: no-store, idempotent post creation, and streaming video uploads up to SOCIAL_VIDEO_MAX_BYTES.
+  const socialApiV1Billing: SignBilling = deps.billing ?? { entitlements: async () => ['full'] };
+  if (runtime.installed('social')) {
+    const socialApiV1IpLimit = deps.socialApiV1Limits?.ip ?? new RateLimiter({ perMinute: SOCIAL_API_V1_IP_PER_MINUTE });
+    const socialApiV1KeyReadLimit = deps.socialApiV1Limits?.keyRead ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_READ_PER_MINUTE });
+    const socialApiV1KeyMediaLimit = deps.socialApiV1Limits?.keyMedia ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_MEDIA_PER_MINUTE });
+    const socialApiV1KeyWriteLimit = deps.socialApiV1Limits?.keyWrite ?? new RateLimiter({ perMinute: SOCIAL_API_V1_KEY_WRITE_PER_MINUTE });
+    const socialApiV1UploadLimitBytes = String(config.ORG_LIMIT_UPLOAD_MB_PER_DAY * 1024 * 1024);
+    const socialApiV1MultipartCap = Math.min(socialVideoMaxBytes, MULTIPART_SOCIAL_VIDEO_MAX_BYTES);
+    const socialApiV1BufferedMediaBodyLimit = bodyLimit({ maxSize: UPLOAD_BODY_LIMIT });
+    const socialApiV1PostBodyLimit = bodyLimit({ maxSize: 256 * 1024 });
+    const RAW_SOCIAL_API_VIDEO_CT = /^video\/(?:mp4|quicktime)(?:;|$)/i;
+    const RAW_SOCIAL_API_IMAGE_CT = /^image\/(?:jpeg|png)(?:;|$)/i;
+    const RAW_SOCIAL_API_OCTET_CT = /^application\/octet-stream(?:;|$)/i;
+    const MULTIPART_CT = /^multipart\/form-data(?:;|$)/i;
+
+    const setSocialApiV1SecurityHeaders = (c: Context) => {
+      c.header('cache-control', 'no-store');
+      c.header('referrer-policy', 'no-referrer');
+      c.header('x-content-type-options', 'nosniff');
+    };
+
+    const socialApiV1Guard: MiddlewareHandler = async (c, next) => {
+      setSocialApiV1SecurityHeaders(c);
+      if (
+        c.req.query('token') !== undefined ||
+        c.req.query('api_key') !== undefined ||
+        c.req.query('apiKey') !== undefined ||
+        c.req.query('access_token') !== undefined ||
+        c.req.query('key') !== undefined
+      ) {
+        return c.json(
+          { code: 'SOCIAL_QUERY_TOKEN_FORBIDDEN', message: 'API keys must be sent in the Authorization: Bearer header' },
+          400,
+        );
+      }
+      const decision = socialApiV1IpLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!decision.allowed) {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json(
+          { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: decision.retryAfterSeconds },
+          429,
+        );
+      }
+      await next();
+    };
+
+    const replySocialApiV1NonOk = (c: Context, res: Exclude<SocialApiV1Outcome<unknown>, { status: 'ok' }>) => {
+      if (res.status === 'unauthorized') {
+        c.header('www-authenticate', 'Bearer');
+        return c.json({ code: 'UNAUTHENTICATED', message: 'Invalid or expired API key' }, 401);
+      }
+      if (res.status === 'not_found') {
+        return c.json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
+      }
+      if (res.status === 'forbidden') {
+        return c.json(
+          {
+            code: res.code ?? 'FORBIDDEN',
+            message: res.message ?? `API key requires scope ${res.requiredScope ?? 'social:read'}`,
+          },
+          403,
+        );
+      }
+      c.header('retry-after', String(res.retryAfterSeconds));
+      return c.json(
+        { code: 'RATE_LIMITED', message: 'Too many requests, please retry later', retryAfterSeconds: res.retryAfterSeconds },
+        429,
+      );
+    };
+
+    const isSocialApiV1VideoStream = (c: Context): boolean => {
+      const ct = c.req.header('content-type') ?? '';
+      if (RAW_SOCIAL_API_VIDEO_CT.test(ct)) return true;
+      if (!RAW_SOCIAL_API_OCTET_CT.test(ct)) return false;
+      const len = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
+      return !Number.isFinite(len) || len > MAX_UPLOAD_BYTES;
+    };
+
+    const socialApiV1MediaPreAuth = new WeakMap<Context, SocialApiV1AuthContext>();
+
+    // Mirror /api/files (#432): authenticate the Bearer key, check social:media scope + per-key rate limit,
+    // and acquire the concurrency slot BEFORE Hono's bodyLimit reads any chunked request body into RAM.
+    const socialApiV1MediaPreAuthSlot: MiddlewareHandler = async (c, next) => {
+      try {
+        const authRes = await authenticateSocialApiV1Media(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyMediaLimit.take(hash),
+          (hash) => socialApiV1KeyMediaLimit.peek(hash),
+        );
+        if (authRes.status !== 'ok') return replySocialApiV1NonOk(c, authRes);
+
+        const videoStream = isSocialApiV1VideoStream(c);
+        const contentLen = c.req.header('transfer-encoding') === undefined ? Number(c.req.header('content-length')) : Number.NaN;
+        const slotPool = videoStream || !Number.isFinite(contentLen) || contentLen > MAX_UPLOAD_BYTES + 1024 * 1024 ? large : directUploads;
+        const release = slotPool.tryAcquire(`social-api:${authRes.data.keyId}`);
+        if (!release) {
+          c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
+          return problem(c, new DomainError('UPLOAD_BUSY', 503, 'Server is busy processing uploads; please retry shortly'));
+        }
+        socialApiV1MediaPreAuth.set(c, authRes.data);
+        try {
+          await next();
+        } finally {
+          release();
+        }
+      } catch (error) {
+        return problem(c, error);
+      }
+    };
+
+    const socialApiV1MediaBodyLimit: MiddlewareHandler = (c, next) =>
+      isSocialApiV1VideoStream(c) ? next() : socialApiV1BufferedMediaBodyLimit(c, next);
+
+    app.get('/api/v1/social/channels', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1ChannelsList(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/social/channel-sets', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1ChannelSetsList(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/social/media', socialApiV1Guard, socialApiV1MediaPreAuthSlot, socialApiV1MediaBodyLimit, async (c) => {
+      try {
+        const preAuth = socialApiV1MediaPreAuth.get(c);
+        const ct = c.req.header('content-type') ?? '';
+        const rawFilename = c.req.query('filename');
+        const fallbackFilename =
+          typeof rawFilename === 'string' && rawFilename.trim()
+            ? rawFilename.trim().slice(0, 255)
+            : RAW_SOCIAL_API_VIDEO_CT.test(ct)
+              ? 'video.mp4'
+              : 'media';
+
+        const videoStream = isSocialApiV1VideoStream(c);
+        let bodySource: SocialApiV1MediaBodySource;
+        if (videoStream) {
+          const hasTransferEncoding = c.req.header('transfer-encoding') !== undefined;
+          const rawLength = c.req.header('content-length');
+          const declaredLength = !hasTransferEncoding && rawLength && /^\d+$/.test(rawLength.trim()) ? Number(rawLength.trim()) : null;
+          const rawBody = c.req.raw.body;
+          bodySource = {
+            kind: 'video_stream',
+            filename: fallbackFilename,
+            declaredLength,
+            hasTransferEncoding,
+            source: rawBody ? streamPieces(rawBody as ReadableStream<Uint8Array>, mediaStallMs) : null,
+          };
+        } else if (MULTIPART_CT.test(ct)) {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => {
+              const body = await c.req.parseBody();
+              const file = body.file;
+              if (!(file instanceof File)) {
+                throw new DomainError('NO_FILE', 400, 'Multipart request must include a file field');
+              }
+              if (file.size > socialApiV1MultipartCap) {
+                throw new DomainError('TOO_LARGE', 413, `${file.name} exceeds ${sizeText(socialApiV1MultipartCap)}`);
+              }
+              return { filename: file.name || fallbackFilename, bytes: new Uint8Array(await file.arrayBuffer()) };
+            },
+          };
+        } else if (RAW_SOCIAL_API_IMAGE_CT.test(ct) || RAW_SOCIAL_API_OCTET_CT.test(ct)) {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => ({
+              filename: fallbackFilename,
+              bytes: new Uint8Array(await c.req.arrayBuffer()),
+            }),
+          };
+        } else {
+          bodySource = {
+            kind: 'buffer',
+            readBuffer: async () => {
+              throw new DomainError(
+                'UNSUPPORTED_TYPE',
+                415,
+                'Upload using multipart/form-data or raw video/mp4, video/quicktime, image/jpeg, or image/png',
+              );
+            },
+          };
+        }
+
+        const res = await runSocialApiV1MediaUpload(runtime, socialApiV1Billing, store, c.req.header('authorization'), bodySource, {
+          socialVideoMaxBytes,
+          uploadLimitBytes: socialApiV1UploadLimitBytes,
+          billingSnapshot: deps.billingSnapshot,
+          preAuth,
+          limitKey: (hash) => socialApiV1KeyMediaLimit.take(hash),
+          peekLimitKey: (hash) => socialApiV1KeyMediaLimit.peek(hash),
+        });
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data, res.data.duplicate ? 200 : 201);
+      } catch (error) {
+        if (error instanceof DomainError && error.code === 'UPLOAD_BUSY') {
+          c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
+        }
+        return problem(c, error);
+      }
+    });
+
+    app.post('/api/v1/social/posts', socialApiV1Guard, socialApiV1PostBodyLimit, async (c) => {
+      try {
+        const rawBody = await c.req.json().catch(() => null);
+        const res = await runSocialApiV1PostCreate(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          c.req.header('idempotency-key'),
+          rawBody,
+          (hash) => socialApiV1KeyWriteLimit.take(hash),
+          (hash) => socialApiV1KeyWriteLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data, res.replayed ? 200 : 201);
+      } catch (error) {
+        return problem(c, error);
+      }
+    });
+
+    app.get('/api/v1/social/posts/:id', socialApiV1Guard, async (c) => {
+      try {
+        const res = await runSocialApiV1PostGet(
+          runtime,
+          socialApiV1Billing,
+          c.req.header('authorization'),
+          c.req.param('id'),
+          (hash) => socialApiV1KeyReadLimit.take(hash),
+          (hash) => socialApiV1KeyReadLimit.peek(hash),
+        );
+        if (res.status !== 'ok') return replySocialApiV1NonOk(c, res);
+        return c.json(res.data);
       } catch (error) {
         return problem(c, error);
       }
@@ -10791,6 +11440,110 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // Sandboxed HTML message preview for Ludy Mail (#13487, Refs #13355, ADR-0071).
+  // Ticket-authenticated, bound to active session/user/org/mailbox RLS, with strict sandbox CSP.
+  const mailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const escapePlainTextHtml = (text: string): string =>
+    text
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  app.get('/api/mail/message-preview', async (c) => {
+    if (!runtime.installed('mail')) return c.notFound();
+    const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+    const budget = mailPreviewFailures.take(client);
+    if (!budget.allowed) {
+      c.header('retry-after', String(budget.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: budget.retryAfterSeconds }, 429);
+    }
+    const outcome = { refused: false };
+    try {
+      const refused = () => {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        outcome.refused = true;
+        return c.json({ code: 'MAIL_PREVIEW_TICKET_INVALID' }, 401);
+      };
+      const ticket = c.req.query('ticket');
+      if (!wellFormedMailPreviewTicket(ticket)) return refused();
+      const key = deriveMailPreviewTicketKey();
+      if (!key) return refused();
+      let payload;
+      try {
+        payload = verifyMailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
+      } finally {
+        key.fill(0);
+      }
+      if (!payload || payload.purpose !== MAIL_PREVIEW_TICKET_PURPOSE) return refused();
+      const decision = limiter?.take(payload.userId);
+      if (decision && !decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      setLogContext({ orgId: payload.orgId });
+      const actor: UserActor = {
+        type: 'user',
+        userId: payload.userId,
+        aal: payload.aal,
+        sessionId: payload.sessionId,
+        mfaAt: payload.mfaAt,
+      };
+      let source: MailMessagePreviewSourceView;
+      try {
+        await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
+        source = await runtime.query<MailMessagePreviewSourceView>(
+          'mail.message.preview_source',
+          { messageId: payload.messageId },
+          { actor, orgId: payload.orgId },
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
+        return problem(c, error);
+      }
+
+      let htmlBody: string;
+      if (source.sanitizedHtmlKey) {
+        const keyLower = source.sanitizedHtmlKey.toLowerCase();
+        const expectedPrefix = `mail/${payload.orgId.toLowerCase()}/`;
+        const expectedSha = keyLower.startsWith(expectedPrefix) ? keyLower.slice(expectedPrefix.length) : '';
+        if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+          return refused();
+        }
+        try {
+          const bytes = await store.get(source.sanitizedHtmlKey, null, 2 * 1024 * 1024);
+          if (sha256Hex(bytes) !== expectedSha) {
+            return refused();
+          }
+          htmlBody = Buffer.from(bytes).toString('utf8');
+        } catch (error) {
+          if (error instanceof BlobNotFoundError) {
+            htmlBody = `<!doctype html><html><head><meta charset="utf-8"></head><body><pre style="white-space:pre-wrap;font-family:system-ui,-apple-system,sans-serif;margin:0">${escapePlainTextHtml(source.bodyText)}</pre></body></html>`;
+          } else {
+            return problem(c, error);
+          }
+        }
+      } else {
+        htmlBody = `<!doctype html><html><head><meta charset="utf-8"></head><body><pre style="white-space:pre-wrap;font-family:system-ui,-apple-system,sans-serif;margin:0">${escapePlainTextHtml(source.bodyText)}</pre></body></html>`;
+      }
+
+      return new Response(htmlBody, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': mailPreviewCsp(previewFrameAncestors, payload.allowRemoteImages),
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'same-site',
+          'content-disposition': 'inline',
+        },
+      });
+    } finally {
+      if (!outcome.refused) mailPreviewFailures.refund(client);
+    }
+  });
+
   const rateLimited = (c: Context, retryAfterSeconds: number) => {
     c.header('retry-after', String(retryAfterSeconds));
     return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
@@ -11119,6 +11872,34 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // Short-lived ticket for GET /api/mail/message-preview (#13487, Refs #13355), behind bearer check.
+  app.post('/api/mail/message-preview/ticket', bodyLimit({ maxSize: 2048 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      if (!runtime.installed('mail')) return c.notFound();
+      const user = c.get('user');
+      const body = await c.req.json().catch(() => null);
+      const parsed = zMailMessagePreviewTicketInput.safeParse(body);
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước thư không hợp lệ');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      await runtime.query<MailMessagePreviewSourceView>(
+        'mail.message.preview_source',
+        { messageId: parsed.data.messageId },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json(
+        mintMailPreviewTicket({
+          orgId,
+          user,
+          messageId: parsed.data.messageId,
+          allowRemoteImages: parsed.data.allowRemoteImages,
+        }),
+      );
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
   // Host-aware External Email API v1.2 OpenAPI 3.1.0 specification (#11196), behind session bearer auth.
   // Resolves `servers` strictly against the configured API origin allowlist (never trusting arbitrary Host headers).
   // Intentionally skips `resolveOrg` / org membership checks (and ignores `x-ludy-org`) because the OpenAPI document
@@ -11275,7 +12056,7 @@ export function createHttpApp(deps: HttpDeps) {
     runtime,
     externalAgentChat,
     agentProvisioning,
-    billingSnapshot: deps.billingSnapshot,
+    billingSnapshot: toCoworkerBillingSnapshotPort(deps.billingSnapshot),
     aiMeter: deps.aiMeter,
     turnSlots: deps.coworkerChatConcurrency,
     store,
@@ -11311,8 +12092,6 @@ export function createHttpApp(deps: HttpDeps) {
     return runtime.execute<{ counted: boolean }>('kernel.file.upload.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
   }
 
-  const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
-
   async function ingest(
     user: AuthUser,
     orgId: string,
@@ -11339,6 +12118,12 @@ export function createHttpApp(deps: HttpDeps) {
       // A standalone TK 141 expense-claim receipt (#13193): a PDF, or the photo or scan of a receipt, never sent to Finance extraction.
       if (!type || !EXPENSE_RECEIPT_TYPES.includes(type)) {
         throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: chứng từ chi phí chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
+      }
+      if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
+    } else if (purpose === 'hr_evidence') {
+      // HR certificate, training, and skill evidence (#13235): a PDF or image, isolated and never sent to Finance extraction.
+      if (!type || !HR_EVIDENCE_TYPES.includes(type)) {
+        throw new DomainError('UNSUPPORTED_TYPE', 415, `${name}: minh chứng nhân sự chỉ nhận tệp PDF, JPG, PNG hoặc WEBP`);
       }
       if (bytes.byteLength > MAX_UPLOAD_BYTES) throw new DomainError('TOO_LARGE', 413, `${name} vượt quá 25 MB`);
     } else if (purpose === 'sign_document') {
@@ -11391,11 +12176,13 @@ export function createHttpApp(deps: HttpDeps) {
                   ? 'agreement'
                   : purpose === 'expense_receipt'
                     ? 'expense_receipt'
-                    : 'upload',
+                    : purpose === 'hr_evidence'
+                      ? 'hr_evidence'
+                      : 'upload',
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(size ? { imageWidth: size.width, imageHeight: size.height } : {}),
-        // A document only: the entity it is booked in (#1764), which the command checks the uploader sees.
-        ...(purpose === 'document' && legalEntityId !== undefined ? { legalEntityId } : {}),
+        // A document or HR evidence (#1764, #13285): the entity it belongs to, which the command checks the uploader sees.
+        ...((purpose === 'document' || purpose === 'hr_evidence') && legalEntityId !== undefined ? { legalEntityId } : {}),
       },
       { actor: actorOf(user), orgId },
     );
@@ -11534,12 +12321,8 @@ export function createHttpApp(deps: HttpDeps) {
     }
   }
 
-  // A body larger than a document may be (a Social video) is held whole in memory while it is hashed and stored, so
-  // this process takes at most two of them at once, one per user (#409).
-  const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
   // A meeting video upload is held whole in memory several times over (body, copy, ciphertext), so the process takes one at a time.
   const videoTransfers = deps.videoUploads ?? new ConcurrencyLimiter({ total: 1, perKey: 1 });
-  const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
   const busy = (c: Context) => {
     c.header('retry-after', String(UPLOAD_BUSY_RETRY_SECONDS));
     return new DomainError('UPLOAD_BUSY', 503, 'Máy chủ đang xử lý nhiều tệp; hãy thử lại sau vài giây');
@@ -11560,6 +12343,10 @@ export function createHttpApp(deps: HttpDeps) {
     if (value === 'import') return 'import';
     if (value === 'agreement') return 'agreement';
     if (value === 'expense_receipt') return 'expense_receipt';
+    if (value === 'hr_evidence') {
+      if (!runtime.installed('hr')) throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
+      return value;
+    }
     if (value === 'meeting_audio' || value === 'meeting_video') {
       if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
       return value;
@@ -11581,20 +12368,29 @@ export function createHttpApp(deps: HttpDeps) {
     if (purpose === 'sign_document' && !(await requireAppOn(orgId, 'sign'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
+    if (purpose === 'hr_evidence' && !(await requireAppOn(orgId, 'hr'))) {
+      throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
+    }
     if (purpose === 'social' && runtime.installed('social') && !(await requireAppOn(orgId, 'social'))) {
       throw new DomainError('NOT_FOUND', 404, 'Mục đích tải lên không hợp lệ');
     }
     return purpose;
   }
 
+  function assertUploadPurposeRole(purpose: UploadPurpose, role: string, user: AuthUser): void {
+    if (purpose === 'hr_evidence' && (user.extension || (role !== 'owner' && role !== 'admin'))) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới tải lên minh chứng nhân sự');
+    }
+  }
+
   async function uploader(c: Context<{ Variables: { user: AuthUser } }>) {
     const user = c.get('user');
     // An extension token's one org is its own; its member's role is checked by the command that records the file, and by
     // the token's standing, which the database reads on every request (a viewer's token is void).
-    if (user.extension) return { user, orgId: await resolveOrg(runtime, user, null) };
+    if (user.extension) return { user, orgId: await resolveOrg(runtime, user, null), role: 'member' };
     const membership = await resolveMembership(runtime, user, readOrgHeader(c));
     if (membership.role === 'viewer') throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không tải được chứng từ');
-    return { user, orgId: membership.orgId };
+    return { user, orgId: membership.orgId, role: membership.role };
   }
 
   const assertUploadOrigin = (c: Context) => {
@@ -11613,10 +12409,9 @@ export function createHttpApp(deps: HttpDeps) {
   // may be larger than a batch of documents (no length, raw social video stream, or more than 25 MB), otherwise a
   // direct-upload slot. The slot is taken in front of bodyLimit, which reads a body without a length whole before the
   // handler runs, and after the membership check, so only a member who may upload can hold one.
-  const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
-  const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string }>();
+  const uploaders = new WeakMap<Context, { user: AuthUser; orgId: string; role: string }>();
   const uploadSlot: MiddlewareHandler<{ Variables: { user: AuthUser } }> = async (c, next) => {
-    let who: { user: AuthUser; orgId: string };
+    let who: { user: AuthUser; orgId: string; role: string };
     try {
       who = await uploader(c);
     } catch (error) {
@@ -11644,7 +12439,7 @@ export function createHttpApp(deps: HttpDeps) {
     try {
       const who = uploaders.get(c);
       if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
-      const { user, orgId } = who;
+      const { user, orgId, role } = who;
       if (isRawSocialVideoUpload(c)) {
         if (user.extension) {
           throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
@@ -11682,6 +12477,7 @@ export function createHttpApp(deps: HttpDeps) {
       const body = await c.req.parseBody({ all: true });
       const files = ([] as unknown[]).concat(body.file ?? []).filter((f): f is File => f instanceof File);
       const purpose = await uploadPurposeFor(body.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       if (purpose === 'meeting_audio' || purpose === 'meeting_video') {
         throw new DomainError('STAGED_UPLOAD_REQUIRED', 400, 'Tệp phương tiện cuộc họp phải tải lên qua cơ chế phân đoạn (POST /api/files/uploads)');
       }
@@ -11720,9 +12516,10 @@ export function createHttpApp(deps: HttpDeps) {
   app.post('/api/files/uploads', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
-      const { user, orgId } = await uploader(c);
+      const { user, orgId, role } = await uploader(c);
       const input = (await c.req.json().catch(() => null)) as { purpose?: unknown } | null;
       const purpose = await uploadPurposeFor(input?.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       const grant = await runtime.execute<{ uploadId: string; stagingKey: string; maxBytes: number }>('kernel.file.upload.begin', { purpose }, {
         actor: actorOf(user),
         orgId,
@@ -11751,9 +12548,10 @@ export function createHttpApp(deps: HttpDeps) {
   app.post('/api/files/uploads/:id/complete', bodyLimit({ maxSize: 4 * 1024 }), async (c) => {
     try {
       if (!direct) throw noDirect();
-      const { user, orgId } = await uploader(c);
+      const { user, orgId, role } = await uploader(c);
       const input = (await c.req.json().catch(() => null)) as { filename?: unknown; purpose?: unknown; legalEntityId?: unknown } | null;
       const purpose = await uploadPurposeFor(input?.purpose, orgId);
+      assertUploadPurposeRole(purpose, role, user);
       const legalEntityId = uploadEntity(input?.legalEntityId);
       const filename = typeof input?.filename === 'string' && input.filename.trim() ? input.filename.slice(0, 255) : 'chung-tu';
       const release = completes.tryAcquire(user.userId);
@@ -11781,7 +12579,11 @@ export function createHttpApp(deps: HttpDeps) {
           // Staged meeting media is sealed only by POST /api/meetings/:id/media: completing it here would store plaintext.
           // (Other purposes keep their old, lenient pairing of begin and complete.) The grant is used up by the claim, so
           // the refusal drops the staged object with the other refusals below (#2780).
-          if (claim.purpose === 'meeting_audio' || claim.purpose === 'meeting_video') {
+          if (
+            claim.purpose === 'meeting_audio' ||
+            claim.purpose === 'meeting_video' ||
+            ((claim.purpose === 'hr_evidence' || purpose === 'hr_evidence') && claim.purpose !== purpose)
+          ) {
             throw new DomainError('INVALID_PURPOSE', 400, 'Mục đích tệp không khớp với lượt đăng ký tải lên');
           }
           // Streamed Social completion (#414): inspect leading bytes via openStaged so MP4/MOV videos up to 500 MB
@@ -13634,7 +14436,10 @@ export function createHttpApp(deps: HttpDeps) {
       const meetingId = c.req.param('id') ?? '';
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
-      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      // Extension audio-only captures stream chunks by default for fast finalize even when live notes are unchecked (#13450).
+      if (!meeting.liveNotes && !(user.extension && !meeting.keepVideo)) {
+        throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      }
       return await takeLivePiece(c, {
         actor: actorOf(user),
         orgId,
@@ -13649,24 +14454,77 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // Join the live pieces of a recording that never finished into its audio (ADR-0052 L4a, #3126): the recorder's own click, after the window of the pieces has passed with no
-  // final upload. The pieces are the recorder's own and are read in their own session (the plan is a query as the recorder; the route decrypts one piece at a time, seals the
-  // join under a fresh audio key, has crove-media measure it, and meetings.live.assemble_record records it and discards the pieces). Not in the extension's routes: the click is the app's.
+  // Join the live pieces of a recording into its audio (ADR-0052 L4a, #3126, #13450): either the app's recovery click after the piece window passes,
+  // or the extension's fast post-call finalize (`{ finalize: true, stopReason? }`) on stop/tab_closed for a meeting its own token created. Wrapped piece
+  // keys stay strictly inside this server handler; only MeetingLiveAssembled (meetingId, fileId, pieces, missing, lengthSeconds) is returned.
+  const LIVE_ASSEMBLE_BODY_MAX_BYTES = 4096;
   const liveAssembles = new ConcurrencyLimiter({ total: 2, perKey: 1 });
-  app.post('/api/meetings/:id/live-assemble', async (c) => {
+  app.post('/api/meetings/:id/live-assemble', bodyLimit({ maxSize: LIVE_ASSEMBLE_BODY_MAX_BYTES }), async (c) => {
     let release: (() => void) | null = null;
     try {
       if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
       const user = c.get('user');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
       const meetingId = c.req.param('id') ?? '';
+      const rawText = (await c.req.text()).trim();
+      let finalize: boolean | undefined;
+      let stopReason: RecordingStopReason | undefined;
+      let expectedLengthSeconds: number | undefined;
+      if (rawText.length > 0) {
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawText);
+        } catch {
+          throw new DomainError('BAD_REQUEST', 400, 'Invalid JSON body');
+        }
+        if (parsedBody === null || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+          throw new DomainError('BAD_REQUEST', 400, 'Live assemble options must be a JSON object');
+        }
+        const obj = parsedBody as Record<string, unknown>;
+        for (const key of Object.keys(obj)) {
+          if (key !== 'finalize' && key !== 'stopReason' && key !== 'expectedLengthSeconds') {
+            throw new DomainError('BAD_REQUEST', 400, 'Unexpected field in live assemble options');
+          }
+        }
+        if (obj.finalize !== undefined) {
+          if (typeof obj.finalize !== 'boolean') {
+            throw new DomainError('BAD_REQUEST', 400, 'finalize must be a boolean');
+          }
+          finalize = obj.finalize;
+        }
+        if (obj.stopReason !== undefined) {
+          const checked = zRecordingStopReason.safeParse(obj.stopReason);
+          if (!checked.success) {
+            throw new DomainError('BAD_REQUEST', 400, 'Invalid stopReason');
+          }
+          stopReason = checked.data;
+        }
+        if (obj.expectedLengthSeconds !== undefined) {
+          if (
+            typeof obj.expectedLengthSeconds !== 'number' ||
+            !Number.isInteger(obj.expectedLengthSeconds) ||
+            obj.expectedLengthSeconds < 0 ||
+            obj.expectedLengthSeconds > LIVE_CHUNK_WINDOW_SECONDS
+          ) {
+            throw new DomainError('BAD_REQUEST', 400, 'expectedLengthSeconds must be a valid non-negative integer');
+          }
+          expectedLengthSeconds = obj.expectedLengthSeconds;
+        }
+      }
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
       release = liveAssembles.tryAcquire(user.userId);
       if (!release) throw busy(c);
       const result = await assembleLivePieces(
         { runtime, store, broker: deps.broker ?? createCredentialBroker(config), measurer: mediaMeasurer, maxBytes: meetingMediaCap('audio') },
-        { actor: actorOf(user), orgId, meetingId },
+        {
+          actor: actorOf(user),
+          orgId,
+          meetingId,
+          ...(finalize !== undefined ? { finalize } : {}),
+          ...(stopReason !== undefined ? { stopReason } : {}),
+          ...(expectedLengthSeconds !== undefined ? { expectedLengthSeconds } : {}),
+        },
       );
       return c.json(result);
     } catch (error) {
@@ -14033,6 +14891,20 @@ export function createHttpApp(deps: HttpDeps) {
       const id = c.req.query('legalEntityId');
       return id ? { legalEntityId: id } : {};
     };
+    const assertExportLifecycleAllowed = async (
+      direction: 'purchase' | 'sale',
+      vouchers: ReadonlyArray<{ sourceId: string }>,
+      entity: { legalEntityId?: string },
+      actor: ReturnType<typeof actorOf>,
+      orgId: string,
+    ): Promise<void> => {
+      if (vouchers.length === 0) return;
+      await runtime.query(
+        'finance.einvoice_lifecycle.assert_export_allowed',
+        { ...entity, direction, documentIds: vouchers.map((v) => v.sourceId) },
+        { actor, orgId },
+      );
+    };
     app.use('/api/export/*', async (c, next) => {
       const release = exportSlots.tryAcquire(c.get('user').userId);
       if (!release) {
@@ -14073,6 +14945,24 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    const loadCatalogIndexForExport = async (actor: ReturnType<typeof actorOf>, orgId: string, entity: { legalEntityId?: string }): Promise<MisaCatalogCodeIndex | undefined> => {
+      const slots = await runtime.query<Array<{ catalogSlot: MisaCatalogSlot; entries: MisaCatalogEntry[] }>>(
+        'finance.misa_master_catalog.list',
+        { ...entity, slots: ['partners', 'items', 'units', 'accounts'] },
+        { actor, orgId },
+      );
+      if (slots.length === 0) return undefined;
+      const store = {
+        partners: [...EMPTY_MISA_CATALOG_STORE.partners],
+        items: [...EMPTY_MISA_CATALOG_STORE.items],
+        units: [...EMPTY_MISA_CATALOG_STORE.units],
+        accounts: [...EMPTY_MISA_CATALOG_STORE.accounts],
+        general_ledger: [...EMPTY_MISA_CATALOG_STORE.general_ledger],
+      };
+      for (const s of slots) store[s.catalogSlot] = s.entries;
+      return buildMisaCatalogCodeIndex(store);
+    };
+
     // Purchase vouchers in the MISA SME import template (issue #317), same roles, range and audit as the journal
     // export above. Lines on a stock account (152, 153, 156) are left out: they go to the goods purchase file below
     // (#1398), and the audit row says so. `entries` counts the vouchers with a line in the file.
@@ -14081,13 +14971,24 @@ export function createHttpApp(deps: HttpDeps) {
         const user = c.get('user');
         const orgSlug = readOrgHeader(c);
         const orgId = await resolveOrg(runtime, user, orgSlug);
-        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entityQuery(c) };
+        const entity = entityQuery(c);
+        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entity };
         const vouchers = await runtime.query<PurchaseVoucher[]>('finance.vouchers.purchases', range, { actor: actorOf(user), orgId });
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
-        const perVoucher = vouchers.map(servicePurchaseRows).filter((rows) => rows.length > 0);
-        const bytes = await buildMisaWorkbook(MISA_SME_PURCHASE_SERVICE, perVoucher.flat(), config.BRAND_NAME);
+        const servicePairs = vouchers
+          .map((voucher) => ({ voucher, rows: servicePurchaseRows(voucher) }))
+          .filter((pair) => pair.rows.length > 0);
+        await assertExportLifecycleAllowed('purchase', servicePairs.map((pair) => pair.voucher), entity, actorOf(user), orgId);
+        const perVoucher = servicePairs.map((pair) => pair.rows);
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entity);
+        const template = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_SERVICE, catalogIndex, {
+          party: (r) => r.voucher.vendor,
+          itemDescription: (r) => r.line.description,
+          unit: (r) => r.line.unit,
+        });
+        const bytes = await buildMisaWorkbook(template, perVoucher.flat(), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: perVoucher.length, format: 'misa_sme_purchases', stockLines: 'excluded' },
@@ -14122,8 +15023,19 @@ export function createHttpApp(deps: HttpDeps) {
         // The chart's parent chain, along which a sub-account without codes takes its parent's.
         const chart = await runtime.query<Array<{ code: string; parentCode: string | null }>>('finance.accounts.list', {}, { actor: actorOf(user), orgId });
         const parents = accountParents(chart);
-        const perVoucher = vouchers.map((v) => goodsPurchaseRows(v, codes, parents)).filter((rows) => rows.length > 0);
-        const bytes = await buildMisaWorkbook(MISA_SME_PURCHASE_GOODS, perVoucher.flat(), config.BRAND_NAME);
+        const goodsPairs = vouchers
+          .map((voucher) => ({ voucher, rows: goodsPurchaseRows(voucher, codes, parents) }))
+          .filter((pair) => pair.rows.length > 0);
+        await assertExportLifecycleAllowed('purchase', goodsPairs.map((pair) => pair.voucher), entityQuery(c), actorOf(user), orgId);
+        const perVoucher = goodsPairs.map((pair) => pair.rows);
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+        const goodsTemplate = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_GOODS, catalogIndex, {
+          party: (r) => r.voucher.vendor,
+          itemDescription: (r) => r.line.description,
+          itemCodeHint: (r) => r.goods.itemCode,
+          unit: (r) => r.line.unit,
+        });
+        const bytes = await buildMisaWorkbook(goodsTemplate, perVoucher.flat(), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: perVoucher.length, format: 'misa_sme_goods_purchases' },
@@ -14152,7 +15064,14 @@ export function createHttpApp(deps: HttpDeps) {
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
-        const bytes = await buildMisaWorkbook(MISA_SME_SALES, vouchers.flatMap(salesRows), config.BRAND_NAME);
+        await assertExportLifecycleAllowed('sale', vouchers, entityQuery(c), actorOf(user), orgId);
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+        const salesTemplate = applyMisaCatalogToTemplate(MISA_SME_SALES, catalogIndex, {
+          party: (r) => r.voucher.customer,
+          itemDescription: (r) => r.line.description,
+          unit: (r) => r.line.unit,
+        });
+        const bytes = await buildMisaWorkbook(salesTemplate, vouchers.flatMap(salesRows), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: vouchers.length, format: 'misa_sme_sales' },
@@ -14190,7 +15109,11 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
-          const bytes = await buildMisaWorkbook(cash.template, vouchers.flatMap(cashRows), config.BRAND_NAME);
+          const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+          const cashTemplate = applyMisaCatalogToTemplate(cash.template, catalogIndex, {
+            party: (r) => r.voucher.party,
+          });
+          const bytes = await buildMisaWorkbook(cashTemplate, vouchers.flatMap(cashRows), config.BRAND_NAME);
           await runtime.execute(
             'finance.journal.export',
             { from: range.from, to: range.to, ...entityQuery(c), entries: vouchers.length, format: cash.format },
@@ -14227,7 +15150,7 @@ export function createHttpApp(deps: HttpDeps) {
         let fileTag: string;
         let effectiveEntity: { legalEntityId?: string } = requestedEntity;
         let customTemplate: { sheetName: string; dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD'; columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }> } | null = null;
-        let presetId: 'misa_sme' | 'fast_accounting' | 'bravo' | null = null;
+        let presetId: ExportTemplateBuiltinId | null = null;
 
         if (templateId) {
           const loaded = await runtime.query<{
@@ -14263,7 +15186,13 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
-          const rows = vouchers.flatMap(servicePurchaseRows);
+          const toPurchaseRows =
+            presetId === 'smart_pro' || presetId === 'easybooks' ? purchaseRows : servicePurchaseRows;
+          const purchasePairs = vouchers
+            .map((voucher) => ({ voucher, rows: toPurchaseRows(voucher) }))
+            .filter((pair) => pair.rows.length > 0);
+          await assertExportLifecycleAllowed('purchase', purchasePairs.map((pair) => pair.voucher), effectiveEntity, actor, orgId);
+          const rows = purchasePairs.flatMap((pair) => pair.rows);
           entryCount = vouchers.length;
           bytes = presetId
             ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME)
@@ -14273,6 +15202,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
+          await assertExportLifecycleAllowed('sale', vouchers, effectiveEntity, actor, orgId);
           const rows = vouchers.flatMap(salesRows);
           entryCount = vouchers.length;
           bytes = presetId
@@ -15303,6 +16233,7 @@ export function createHttpApp(deps: HttpDeps) {
         c.req.path === '/-/review' ||
         c.req.path.startsWith('/-/review/');
       const roadmapRoute = matchPublicRoadmapPagePath(c.req.path);
+      const helpCenterRoute = matchPublicHelpCenterPagePath(c.req.path);
       let pageCsp = isSignPage || isCareersPage || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage ? signCsp : csp;
       if (c.req.path === SIGN_PAGE_PATH && c.req.query('embed') === '1') {
         const frameAncestors = await resolveSignEmbedFrameAncestors(runtime, roadmapBilling, c.req.query('org'));
@@ -15315,14 +16246,17 @@ export function createHttpApp(deps: HttpDeps) {
             ? await resolveRoadmapEmbedFrameAncestors(runtime, roadmapBilling, roadmapRoute.orgSlug, roadmapRoute.boardSlug)
             : null;
         pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
+      } else if (helpCenterRoute && c.req.query('embed') === '1') {
+        const frameAncestors = await resolveHelpCenterEmbedFrameAncestors(runtime, helpCenterRoute.orgSlug);
+        pageCsp = contentSecurityPolicy(authOriginUrl, directOrigin, false, null, hostedOrigin, frameAncestors);
       }
       c.header('content-security-policy', pageCsp);
-      if (isSignPage || isCareersPage || roadmapRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
+      if (isSignPage || isCareersPage || roadmapRoute || helpCenterRoute || isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isPublicReviewPage) {
         c.header('referrer-policy', 'no-referrer');
         c.header('cache-control', 'no-store');
         c.header('x-content-type-options', 'nosniff');
       }
-      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage) {
+      if (isPortalPage || isPublicIntakePage || isPublicNotePage || isPublicWikiPage || isInterviewBookingPage || isPublicReviewPage || (helpCenterRoute && c.req.query('embed') === '1')) {
         c.header('x-robots-tag', 'noindex, nofollow');
       }
       indexHtml ??= await readFile(indexPath, 'utf8');

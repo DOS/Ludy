@@ -156,13 +156,21 @@ export type NumberSeriesPolicyTable = Refine<G.KernelNumberSeriesPolicyTable, { 
 export const CALENDAR_EVENT_KINDS = ['manual', 'time_off', 'booking', 'google', 'microsoft', 'caldav', 'todo'] as const;
 export const CALENDAR_CONNECTION_STATUSES = ['active', 'expired', 'disconnecting'] as const;
 export const CALENDAR_PROVIDERS = ['google', 'microsoft', 'caldav'] as const;
-export const CALENDAR_LINK_STATES = ['written', 'removed', 'error'] as const;
+export const CALENDAR_LINK_STATES = ['pending', 'written', 'removed', 'error'] as const;
 export const CALENDAR_EVENT_STATUSES = ['active', 'cancelled'] as const;
+export const CALENDAR_ATTENDEE_RSVP_STATUSES = ['pending', 'accepted', 'tentative', 'declined'] as const;
 export type CalendarEventTable = Refine<
   G.KernelCalendarEventTable,
   {
     kind: Generated<(typeof CALENDAR_EVENT_KINDS)[number]>;
     status: Generated<(typeof CALENDAR_EVENT_STATUSES)[number]>;
+  }
+>;
+
+export type CalendarEventAttendeeTable = Refine<
+  G.KernelCalendarEventAttendeeTable,
+  {
+    rsvp_status: Generated<(typeof CALENDAR_ATTENDEE_RSVP_STATUSES)[number]>;
   }
 >;
 
@@ -258,14 +266,14 @@ export type ContactPointTable = Refine<
 // keeps UPDATE only to lock the row (SELECT ... FOR UPDATE), so no column has an update type here.
 // social: an image uploaded for a Social post (#372); import: a spreadsheet for a module's import (#465). Neither is
 // extracted or shown in the Inbox. meeting_audio and meeting_video: encrypted meeting recordings (#2576).
-export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt'] as const;
+export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence'] as const;
 type Frozen<T> = ColumnType<SelectType<T>, InsertType<T>, G.NotGranted>;
 export type FileTable = Refine<
   G.KernelFileTable,
   { [K in Exclude<keyof G.KernelFileTable, 'source'>]: Frozen<G.KernelFileTable[K]> } & { source: Frozen<(typeof FILE_SOURCES)[number]> }
 >;
 
-export const FILE_UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt'] as const;
+export const FILE_UPLOAD_PURPOSES = ['document', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'agreement', 'expense_receipt', 'hr_evidence'] as const;
 export type FileUploadPurpose = (typeof FILE_UPLOAD_PURPOSES)[number];
 export type FileUploadTable = Refine<G.KernelFileUploadTable, { purpose: Generated<FileUploadPurpose> }>;
 
@@ -313,6 +321,69 @@ export type ProposalTable = Refine<
 >;
 export type NotificationTable = Refine<G.KernelNotificationTable, { legal_entity_id: LegalEntityColumn }, 'legal_entity_id'>;
 
+// Ludy Flows (#13408, Refs #13365): declarative automation flows and execution traces.
+export const AUTOMATION_FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
+export type AutomationFlowStatus = (typeof AUTOMATION_FLOW_STATUSES)[number];
+export const AUTOMATION_FLOW_TRIGGER_TYPES = ['event', 'schedule'] as const;
+export type AutomationFlowTriggerType = (typeof AUTOMATION_FLOW_TRIGGER_TYPES)[number];
+export const AUTOMATION_FLOW_RISKS = ['R0', 'R1', 'R2', 'R3'] as const;
+export type AutomationFlowRisk = (typeof AUTOMATION_FLOW_RISKS)[number];
+export const AUTOMATION_FLOW_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_ai',
+  'succeeded',
+  'partial',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'blocked',
+] as const;
+export type AutomationFlowRunStatus = (typeof AUTOMATION_FLOW_RUN_STATUSES)[number];
+export const AUTOMATION_FLOW_STEP_KINDS = ['action', 'ai'] as const;
+export type AutomationFlowStepKind = (typeof AUTOMATION_FLOW_STEP_KINDS)[number];
+export const AUTOMATION_FLOW_STEP_EXECUTION_MODES = [
+  'auto_executed',
+  'proposal_enqueued',
+  'ai_executed',
+  'ai_fallback',
+  'skipped',
+] as const;
+export type AutomationFlowStepExecutionMode = (typeof AUTOMATION_FLOW_STEP_EXECUTION_MODES)[number];
+export const AUTOMATION_FLOW_STEP_STATUSES = [
+  'running',
+  'succeeded',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'refused',
+] as const;
+export type AutomationFlowStepStatus = (typeof AUTOMATION_FLOW_STEP_STATUSES)[number];
+
+export type AutomationFlowTable = Refine<
+  G.KernelAutomationFlowTable,
+  {
+    status: Generated<AutomationFlowStatus>;
+    trigger_type: AutomationFlowTriggerType;
+    max_risk: AutomationFlowRisk;
+  }
+>;
+export type AutomationFlowRunTable = Refine<
+  G.KernelAutomationFlowRunTable,
+  {
+    status: AutomationFlowRunStatus;
+  }
+>;
+export type AutomationFlowStepRunTable = Refine<
+  G.KernelAutomationFlowStepRunTable,
+  {
+    step_kind: AutomationFlowStepKind;
+    risk_tier: AutomationFlowRisk;
+    execution_mode: AutomationFlowStepExecutionMode;
+    status: AutomationFlowStepStatus;
+  }
+>;
+
 // ADR-0029 Phase 1 (issue #79): agents in an org chart shared with humans. See the migration
 // 20261018050000_crove_kernel_agents_org_chart.sql for the rules the database enforces.
 export const AGENT_RISKS = ['R0', 'R1', 'R2'] as const;
@@ -351,6 +422,16 @@ export type AgentTable = Refine<
   }
 >;
 
+// Per-org per-coworker Company Playbook / SOP (#13441, Refs #13379).
+export const AGENT_PLAYBOOK_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type AgentPlaybookCoworkerKey = (typeof AGENT_PLAYBOOK_COWORKER_KEYS)[number];
+export type AgentPlaybookTable = Refine<
+  G.KernelAgentPlaybookTable,
+  {
+    coworker_key: AgentPlaybookCoworkerKey;
+  }
+>;
+
 // External coworker entitlements and per-member coworker chat threads (#5681, #5673).
 export const ORG_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'system'] as const;
 export type OrgCoworkerKey = (typeof ORG_COWORKER_KEYS)[number];
@@ -381,6 +462,148 @@ export type MemberCoworkerThreadTable = Refine<
   G.KernelMemberCoworkerThreadTable,
   {
     coworker_key: OrgCoworkerKey;
+  }
+>;
+
+export const VY_ACTIVITY_SUBJECT_TYPES = ['task', 'proposal', 'external_mcp_action', 'routine_run'] as const;
+export type VyActivitySubjectType = (typeof VY_ACTIVITY_SUBJECT_TYPES)[number];
+
+export const VY_ACTIVITY_STEP_KINDS = [
+  'started',
+  'tool_run',
+  'coworker_handoff',
+  'checkpoint',
+  'proposal_created',
+  'human_decision',
+  'completed',
+  'failed',
+] as const;
+export type VyActivityStepKind = (typeof VY_ACTIVITY_STEP_KINDS)[number];
+
+export const VY_ACTIVITY_STEP_STATUSES = ['done', 'active', 'needs_attention', 'upcoming', 'failed'] as const;
+export type VyActivityStepStatus = (typeof VY_ACTIVITY_STEP_STATUSES)[number];
+
+export const VY_ACTIVITY_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type VyActivityCoworkerKey = (typeof VY_ACTIVITY_COWORKER_KEYS)[number];
+
+export const VY_ACTIVITY_ACTOR_TYPES = ['user', 'system', 'agent'] as const;
+export type VyActivityActorType = (typeof VY_ACTIVITY_ACTOR_TYPES)[number];
+
+export const VY_ACTIVITY_DELEGATION_STATUSES = [
+  'running',
+  'waiting_approval',
+  'completed',
+  'skipped_unhired',
+  'failed',
+] as const;
+export type VyActivityDelegationStatus = (typeof VY_ACTIVITY_DELEGATION_STATUSES)[number];
+
+export type VyActivityStepTable = Refine<
+  G.KernelVyActivityStepTable,
+  {
+    subject_type: VyActivitySubjectType;
+    kind: VyActivityStepKind;
+    status: VyActivityStepStatus;
+    coworker_key: VyActivityCoworkerKey | null;
+    actor_type: VyActivityActorType;
+    delegated_from_coworker: VyActivityCoworkerKey | null;
+    delegated_to_coworker: VyActivityCoworkerKey | null;
+    delegation_status: VyActivityDelegationStatus | null;
+  }
+>;
+
+export const VY_ROUTINE_STARTER_KINDS = [
+  'morning_executive_brief',
+  'weekly_pipeline_stale_deals',
+  'weekly_receivables_cash_risk',
+  'weekly_content_campaign_pace',
+  'weekly_teamwork_blockers',
+  'custom',
+] as const;
+export type VyRoutineStarterKind = (typeof VY_ROUTINE_STARTER_KINDS)[number];
+
+export const VY_ROUTINE_SCHEDULE_KINDS = [
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom_cron',
+  'manual',
+] as const;
+export type VyRoutineScheduleKind = (typeof VY_ROUTINE_SCHEDULE_KINDS)[number];
+
+export const VY_ROUTINE_UNHIRED_POLICIES = ['deterministic_fallback', 'skip_step', 'pause_routine'] as const;
+export type VyRoutineUnhiredPolicy = (typeof VY_ROUTINE_UNHIRED_POLICIES)[number];
+
+export const VY_ROUTINE_STATUSES = ['active', 'paused', 'halted_permission', 'halted_kill_switch', 'archived'] as const;
+export type VyRoutineStatus = (typeof VY_ROUTINE_STATUSES)[number];
+
+export const VY_ROUTINE_HALT_REASONS = [
+  'owner_removed',
+  'owner_lost_vy_use',
+  'owner_role_downgraded',
+  'owner_entity_scope_changed',
+  'pdpl_erased',
+  'kill_switch',
+  'coworker_disabled',
+  'system_paused',
+] as const;
+export type VyRoutineHaltReason = (typeof VY_ROUTINE_HALT_REASONS)[number];
+
+export const VY_ROUTINE_RUN_TRIGGER_KINDS = ['scheduled', 'manual_run', 'manual_test'] as const;
+export type VyRoutineRunTriggerKind = (typeof VY_ROUTINE_RUN_TRIGGER_KINDS)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_MODES = ['open_core_deterministic', 'open_core_metered_ai', 'dos_claw_wake'] as const;
+export type VyRoutineRunExecutionMode = (typeof VY_ROUTINE_RUN_EXECUTION_MODES)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_OWNERS = ['worker', 'external_mcp'] as const;
+export type VyRoutineRunExecutionOwner = (typeof VY_ROUTINE_RUN_EXECUTION_OWNERS)[number];
+
+export const VY_ROUTINE_RUN_SOURCE_SCOPES = ['org', 'member_private'] as const;
+export type VyRoutineRunSourceScope = (typeof VY_ROUTINE_RUN_SOURCE_SCOPES)[number];
+
+export const VY_ROUTINE_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'completed',
+  'partial',
+  'failed',
+  'halted',
+  'skipped',
+] as const;
+export type VyRoutineRunStatus = (typeof VY_ROUTINE_RUN_STATUSES)[number];
+
+export const VY_ROUTINE_PROPOSAL_COWORKER_KEYS = ['gm', 'finance', 'sales', 'marketing', 'analytics', 'system'] as const;
+export type VyRoutineProposalCoworkerKey = (typeof VY_ROUTINE_PROPOSAL_COWORKER_KEYS)[number];
+
+export type VyRoutineTable = Refine<
+  G.KernelVyRoutineTable,
+  {
+    starter_kind: VyRoutineStarterKind | null;
+    schedule_kind: VyRoutineScheduleKind;
+    unhired_policy: Generated<VyRoutineUnhiredPolicy>;
+    status: Generated<VyRoutineStatus>;
+    halt_reason: VyRoutineHaltReason | null;
+    last_run_status: VyRoutineRunStatus | null;
+  }
+>;
+
+export type VyRoutineRunTable = Refine<
+  G.KernelVyRoutineRunTable,
+  {
+    trigger_kind: VyRoutineRunTriggerKind;
+    execution_mode: VyRoutineRunExecutionMode;
+    execution_owner: Generated<VyRoutineRunExecutionOwner>;
+    source_scope: Generated<VyRoutineRunSourceScope>;
+    status: Generated<VyRoutineRunStatus>;
+  }
+>;
+
+export type VyRoutineRunProposalTable = Refine<
+  G.KernelVyRoutineRunProposalTable,
+  {
+    coworker_key: VyRoutineProposalCoworkerKey;
   }
 >;
 
@@ -750,6 +973,28 @@ export const BUDGET_LINE_CATEGORIES = ['revenue_target', 'cogs_target', 'rent', 
 export type BudgetLineCategory = (typeof BUDGET_LINE_CATEGORIES)[number];
 export const RECURRING_EXPENSE_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
 export type RecurringExpenseVoucherType = (typeof RECURRING_EXPENSE_VOUCHER_TYPES)[number];
+export const EXPENSE_CAT_RULE_STATUSES = ['pending_approval', 'active', 'disabled', 'rejected'] as const;
+export type ExpenseCatRuleStatus = (typeof EXPENSE_CAT_RULE_STATUSES)[number];
+export const EXPENSE_CAT_RULE_SOURCE_KINDS = ['correction_detected', 'manual'] as const;
+export type ExpenseCatRuleSourceKind = (typeof EXPENSE_CAT_RULE_SOURCE_KINDS)[number];
+export const EXPENSE_CAT_RULE_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
+export const EXPENSE_CAT_RULE_VAT_RATES = ['0', '5', '8', '10', 'KCT', 'KKKNT', 'other'] as const;
+export type ExpenseCategorizationRuleTable = Refine<
+  G.FinanceExpenseCategorizationRuleTable,
+  {
+    regime: ColumnType<(typeof EXPENSE_CAT_RULE_REGIMES)[number], (typeof EXPENSE_CAT_RULE_REGIMES)[number], never>;
+    vat_rate_code: (typeof EXPENSE_CAT_RULE_VAT_RATES)[number] | null;
+    cost_object_kind: (typeof COST_OBJECT_KINDS)[number] | null;
+    status: ColumnType<ExpenseCatRuleStatus, ExpenseCatRuleStatus | undefined, ExpenseCatRuleStatus>;
+    source_kind: ColumnType<ExpenseCatRuleSourceKind, ExpenseCatRuleSourceKind | undefined, never>;
+  }
+>;
+export type CostObjectTargetTable = Refine<
+  G.FinanceCostObjectTargetTable,
+  {
+    cost_object_kind: ColumnType<CostObjectKind, CostObjectKind, never>;
+  }
+>;
 export type ExpenseBudgetTable = Refine<
   G.FinanceExpenseBudgetTable,
   {
@@ -761,6 +1006,7 @@ export type RecurringExpenseTemplateTable = Refine<
   {
     category: ColumnType<ExpenseBudgetCategory, ExpenseBudgetCategory, ExpenseBudgetCategory>;
     voucher_type: ColumnType<RecurringExpenseVoucherType, RecurringExpenseVoucherType, RecurringExpenseVoucherType>;
+    cost_object_kind: ColumnType<CostObjectKind | null, CostObjectKind | null | undefined, CostObjectKind | null>;
   }
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
@@ -1466,6 +1712,25 @@ export type ExportTemplateTable = Refine<
   'legal_entity_id'
 >;
 
+// 1-row-per-slot MISA 5-catalog master store per legal entity (Wave 32-3, #13401).
+export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'general_ledger'] as const;
+export type MisaCatalogSlotDb = (typeof MISA_CATALOG_SLOTS)[number];
+export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
+export type MisaCatalogSyncModeDb = (typeof MISA_CATALOG_SYNC_MODES)[number];
+export const MISA_CATALOG_SYNC_STATUSES = ['idle', 'pending', 'failed'] as const;
+export type MisaCatalogSyncStatusDb = (typeof MISA_CATALOG_SYNC_STATUSES)[number];
+export type MisaMasterCatalogTable = Refine<
+  G.FinanceMisaMasterCatalogTable,
+  {
+    catalog_slot: ColumnType<MisaCatalogSlotDb, MisaCatalogSlotDb, G.NotGranted>;
+    sync_mode: ColumnType<MisaCatalogSyncModeDb, MisaCatalogSyncModeDb | undefined, MisaCatalogSyncModeDb>;
+    sync_status: ColumnType<MisaCatalogSyncStatusDb, MisaCatalogSyncStatusDb | undefined, MisaCatalogSyncStatusDb>;
+    pending_mode: ColumnType<MisaCatalogSyncModeDb | null, MisaCatalogSyncModeDb | null | undefined, MisaCatalogSyncModeDb | null>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 // The register of fixed assets and prepaid costs (#919). Tenant roles update only the end of a schedule, once.
 export const FIXED_ASSET_KINDS = ['fixed_asset', 'prepaid_cost'] as const;
 export type FixedAssetKind = (typeof FIXED_ASSET_KINDS)[number];
@@ -2004,6 +2269,7 @@ export const SALES_ORDER_SOURCE_CHANNELS = [
   'bio_inquiry',
   'web_chat',
   'landing_page',
+  'web_inquiry',
   'sandbox',
 ] as const;
 export type CrmSalesOrderTable = Refine<
@@ -2357,6 +2623,14 @@ export type CrmLeadScoreSnapshotTable = Refine<
     tier: CrmLeadScoreTier;
   }
 >;
+export const CRM_HELP_ARTICLE_STATUSES = ['draft', 'published', 'archived'] as const;
+export type CrmHelpArticleStatus = (typeof CRM_HELP_ARTICLE_STATUSES)[number];
+export type CrmHelpArticleTable = Refine<
+  G.CrmHelpArticleTable,
+  {
+    status: CrmHelpArticleStatus;
+  }
+>;
 export const LIFECYCLE_REMINDER_KINDS = ['birthday', 'reorder'] as const;
 export const LIFECYCLE_ACTION_KINDS = [
   'voucher_issued',
@@ -2538,6 +2812,7 @@ export const CONVERSATION_ROUTING_PROVIDERS = [
   'bio_inquiry',
   'landing_page',
   'web_chat',
+  'web_inquiry',
 ] as const;
 export type ConversationSettingTable = Refine<
   G.KernelConversationSettingTable,
@@ -4525,6 +4800,9 @@ export type MeetingRecordingStopReason = (typeof MEETING_RECORDING_STOP_REASONS)
 // wrote, whose sections are the meeting's own copy (minutes_template_sections).
 export const MEETING_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one', 'custom'] as const;
 export type MeetingSummaryTemplate = (typeof MEETING_SUMMARY_TEMPLATES)[number];
+// Video meeting provider stored on a Meetings Hub row (#13369).
+export const MEETING_HUB_PROVIDERS = ['google_meet', 'zoom', 'microsoft_teams', 'sandbox', 'manual'] as const;
+export type MeetingHubProviderColumn = (typeof MEETING_HUB_PROVIDERS)[number];
 
 export type MeetingsMeetingTable = Refine<
   G.MeetingsMeetingTable,
@@ -4535,6 +4813,7 @@ export type MeetingsMeetingTable = Refine<
     consent_method: MeetingConsentMethod;
     summary_template: Generated<MeetingSummaryTemplate>;
     recording_stop_reason: ColumnType<MeetingRecordingStopReason | null, MeetingRecordingStopReason | null | undefined, MeetingRecordingStopReason | null>;
+    meeting_provider: ColumnType<MeetingHubProviderColumn | null, MeetingHubProviderColumn | null | undefined, MeetingHubProviderColumn | null>;
   }
 >;
 
@@ -6315,10 +6594,86 @@ export type MessengerMessageTable = Refine<
   }
 >;
 
+// Ludy Mail Slice 1 (#13414, Refs #13355, ADR-0071): CHECK-constraint unions for ludy_mail.
+export const MAIL_MAILBOX_SCOPES = ['private', 'shared'] as const;
+export type MailMailboxScope = (typeof MAIL_MAILBOX_SCOPES)[number];
+export const MAIL_MAILBOX_PROVIDERS = ['gmail', 'outlook', 'imap_smtp', 'hosted_jmap', 'sandbox'] as const;
+export type MailMailboxProvider = (typeof MAIL_MAILBOX_PROVIDERS)[number];
+export const MAIL_MAILBOX_STATUSES = ['active', 'paused', 'needs_reauth', 'disconnecting', 'disconnected', 'suspended'] as const;
+export type MailMailboxStatus = (typeof MAIL_MAILBOX_STATUSES)[number];
+export const MAIL_MEMBER_ROLES = ['manager', 'sender', 'viewer'] as const;
+export type MailMemberRole = (typeof MAIL_MEMBER_ROLES)[number];
+export const MAIL_FOLDER_KINDS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'custom'] as const;
+export type MailFolderKind = (typeof MAIL_FOLDER_KINDS)[number];
+export const MAIL_MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
+export type MailMessageDirection = (typeof MAIL_MESSAGE_DIRECTIONS)[number];
+export const MAIL_MESSAGE_STATUSES = ['received', 'draft', 'queued', 'sending', 'sent', 'ambiguous', 'failed'] as const;
+export type MailMessageStatus = (typeof MAIL_MESSAGE_STATUSES)[number];
+export const MAIL_DRAFT_VISIBILITIES = ['author_only', 'shared'] as const;
+export type MailDraftVisibility = (typeof MAIL_DRAFT_VISIBILITIES)[number];
+export const MAIL_THREAD_LINK_TARGET_KINDS = ['messenger_message', 'task', 'crm_party', 'crm_deal', 'finance_document'] as const;
+export type MailThreadLinkTargetKind = (typeof MAIL_THREAD_LINK_TARGET_KINDS)[number];
+export const MAIL_HOSTED_DOMAIN_STATUSES = ['pending', 'verified', 'failing'] as const;
+export type MailHostedDomainStatus = (typeof MAIL_HOSTED_DOMAIN_STATUSES)[number];
+export const MAIL_HOSTED_PROVISIONING_PROVIDERS = ['sandbox', 'stalwart', 'external_imap'] as const;
+export type MailHostedProvisioningProvider = (typeof MAIL_HOSTED_PROVISIONING_PROVIDERS)[number];
+export const MAIL_HOSTED_DMARC_POLICIES = ['none', 'quarantine', 'reject'] as const;
+export type MailHostedDmarcPolicy = (typeof MAIL_HOSTED_DMARC_POLICIES)[number];
+
+export type MailHostedDomainTable = Refine<
+  G.MailHostedDomainTable,
+  {
+    provisioning_provider: Generated<MailHostedProvisioningProvider>;
+    status: Generated<MailHostedDomainStatus>;
+    dmarc_policy: MailHostedDmarcPolicy | null;
+  }
+>;
+
+export type MailMailboxAccountTable = Refine<
+  G.MailMailboxAccountTable,
+  {
+    scope: MailMailboxScope;
+    provider: MailMailboxProvider;
+    status: Generated<MailMailboxStatus>;
+  }
+>;
+export type MailMailboxMemberTable = Refine<
+  G.MailMailboxMemberTable,
+  {
+    role: MailMemberRole;
+  }
+>;
+export type MailFolderTable = Refine<
+  G.MailFolderTable,
+  {
+    kind: MailFolderKind;
+  }
+>;
+export type LudyMailMessageTable = Refine<
+  G.MailMessageTable,
+  {
+    direction: MailMessageDirection;
+    status: MailMessageStatus;
+    draft_visibility: Generated<MailDraftVisibility>;
+  }
+>;
+export type MailThreadLinkTable = Refine<
+  G.MailThreadLinkTable,
+  {
+    target_kind: MailThreadLinkTargetKind;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_mail.folder': MailFolderTable;
+  'ludy_mail.hosted_domain': MailHostedDomainTable;
+  'ludy_mail.mailbox_account': MailMailboxAccountTable;
+  'ludy_mail.mailbox_member': MailMailboxMemberTable;
+  'ludy_mail.message': LudyMailMessageTable;
+  'ludy_mail.thread_link': MailThreadLinkTable;
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
@@ -6388,6 +6743,7 @@ type Refined = Tables<{
   'ludy_crm.group_session_registration': CrmGroupSessionRegistrationTable;
   'ludy_crm.gift_card': CrmGiftCardTable;
   'ludy_crm.gift_card_ledger': CrmGiftCardLedgerTable;
+  'ludy_crm.help_article': CrmHelpArticleTable;
   'ludy_crm.import_batch': CrmImportBatchTable;
   'ludy_crm.import_row': CrmImportRowTable;
   'ludy_crm.item_bundle': CrmItemBundleTable;
@@ -6657,6 +7013,7 @@ type Refined = Tables<{
   'ludy_sign.template_role': SignTemplateRoleTable;
   'ludy_kernel.calendar_connection': CalendarConnectionTable;
   'ludy_kernel.calendar_event': CalendarEventTable;
+  'ludy_kernel.calendar_event_attendee': CalendarEventAttendeeTable;
   'ludy_kernel.calendar_event_link': CalendarEventLinkTable;
   'ludy_kernel.meeting_platform_connection': MeetingPlatformConnectionTable;
   'ludy_kernel.meeting_platform_recording': MeetingPlatformRecordingTable;
@@ -6670,6 +7027,9 @@ type Refined = Tables<{
   'ludy_kernel.tenant_member': TenantMemberTable;
   'ludy_kernel.member_invite': MemberInviteTable;
   'ludy_kernel.audit_event': AuditEventTable;
+  'ludy_kernel.automation_flow': AutomationFlowTable;
+  'ludy_kernel.automation_flow_run': AutomationFlowRunTable;
+  'ludy_kernel.automation_flow_step_run': AutomationFlowStepRunTable;
   'ludy_kernel.party': PartyTable;
   'ludy_kernel.contact_point': ContactPointTable;
   'ludy_kernel.contact_share_consent': ContactShareConsentTable;
@@ -6689,6 +7049,7 @@ type Refined = Tables<{
   'ludy_kernel.task': TaskTable;
   'ludy_kernel.task_comment': TaskCommentTable;
   'ludy_kernel.agent_wakeup': AgentWakeupTable;
+  'ludy_kernel.agent_playbook': AgentPlaybookTable;
   'ludy_kernel.kill_switch': KillSwitchTable;
   'ludy_kernel.budget_policy': BudgetPolicyTable;
   'ludy_kernel.channel_connection': ChannelConnectionTable;
@@ -6733,6 +7094,10 @@ type Refined = Tables<{
   'ludy_kernel.org_usage': OrgUsageTable;
   'ludy_kernel.today_mail': TodayMailTable;
   'ludy_kernel.usage_deferral': UsageDeferralTable;
+  'ludy_kernel.vy_activity_step': VyActivityStepTable;
+  'ludy_kernel.vy_routine': VyRoutineTable;
+  'ludy_kernel.vy_routine_run': VyRoutineRunTable;
+  'ludy_kernel.vy_routine_run_proposal': VyRoutineRunProposalTable;
   'ludy_kernel.web_chat_widget': WebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': ZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': ZaloBroadcastConfigTable;
@@ -6768,7 +7133,9 @@ type Refined = Tables<{
   'ludy_finance.stock_alias': StockAliasTable;
   'ludy_finance.cash_forecast_item': CashForecastItemTable;
   'ludy_finance.employee_advance': EmployeeAdvanceTable;
+  'ludy_finance.cost_object_target': CostObjectTargetTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.expense_categorization_rule': ExpenseCategorizationRuleTable;
   'ludy_finance.expense_claim': ExpenseClaimTable;
   'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;
@@ -6821,6 +7188,7 @@ type Refined = Tables<{
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
   'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
+  'ludy_finance.misa_master_catalog': MisaMasterCatalogTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;

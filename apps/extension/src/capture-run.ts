@@ -22,7 +22,15 @@ import {
   type RecordingWriter,
 } from '@ludy/meeting-recorder';
 import { capturePlan, recorderMimeCandidates } from './capture-plan.ts';
-import { createClient, LudyError, type Client } from './api.ts';
+import {
+  createClient,
+  isAbortError,
+  isAuthUploadError,
+  isTransientUploadError,
+  LudyError,
+  retryAfterMsFromError,
+  type Client,
+} from './api.ts';
 import { consentBlocker, type BuiltInSummaryTemplate, type ConsentMethod, type MeetingLanguage, type MeetingVisibility } from './consent.ts';
 import type { CaptureHeld } from './messages.ts';
 
@@ -660,6 +668,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   if (!isRecordObject(client)) {
     return { ok: false, reason: 'setup' };
   }
+  const assembleLiveProp = readOwnProp(client as unknown as Record<string, unknown>, 'assembleLive');
+  const assembleLiveFn =
+    assembleLiveProp.ok && typeof assembleLiveProp.value === 'function'
+      ? (assembleLiveProp.value as NonNullable<Client['assembleLive']>)
+      : null;
   const clock = createClock();
   const stopTimeoutMs =
     typeof rawDeps.stopTimeoutMs === 'number' && Number.isFinite(rawDeps.stopTimeoutMs)
@@ -688,6 +701,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     micTracks = [];
   };
   let effectiveKind: RecordingKind = plan.kind;
+  // Default-on chunked streaming for audio-only captures when the client supports fast server-side assembly (#13450).
+  const shouldStreamAudio = (): boolean => liveNotes || (effectiveKind === 'audio' && assembleLiveFn !== null);
   let attempts: RecorderAttempt[] = buildRecorderAttempts(plan.mimeCandidates, effectiveKind);
   let selectedAttemptIndex = 0;
   let micMissing = false;
@@ -855,7 +870,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           keepVideo: effectiveKind === 'video',
           consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
-          liveNotes,
+          liveNotes: Boolean(liveNotes),
           ...(summaryTemplate ? { summaryTemplate } : {}),
           ...(language ? { language } : {}),
           ...(visibility ? { visibility } : {}),
@@ -1255,11 +1270,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       // Ignore best-effort heartbeat errors so a missed beat never crashes the recording.
     }
   }, HEARTBEAT_MS);
-  // Live notes: never fails the recording; null when not ticked or when the live recorder cannot start.
+  // Live chunk streaming: enabled by default for audio-only captures (or when liveNotes is ticked); never fails the recording.
   let live: ReturnType<typeof startLiveCapture> = null;
   try {
     live = startLiveCapture({
-      enabled: liveNotes,
+      enabled: shouldStreamAudio(),
       makeRecorder: () => createBrowserLiveRecorder(stream),
       send: (piece) => client.sendLiveChunk({ meetingId, ...piece }),
       now: () => readNow(),
@@ -1468,10 +1483,72 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             await pendingWrites.catch(() => undefined);
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
-            // The live pieces are refused once the final recording is stored, so they finish (or give up) first.
-            const uploaded = await uploadAfterLive(live, () => uploadSaved({ store }, client, uploads, activeWriter.meta())).catch(
-              (err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }),
-            );
+            // Drain streamed pieces first, then fast-finalize on the server when every piece (including piece 0) landed cleanly.
+            // Any drop, recorder error, timeout, video recording, truncated server measurement, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
+            const uploaded = await uploadAfterLive(
+              live,
+              async () => {
+                const meta = activeWriter.meta();
+                const recordedSeconds = Math.floor(Math.max(0, meta.elapsedMs) / 1000);
+                const durationComplete = (measuredSeconds: number | null): boolean => {
+                  if (measuredSeconds === null || !Number.isFinite(measuredSeconds) || measuredSeconds < 0) return false;
+                  const allowedShortfall = Math.max(5, Math.ceil(recordedSeconds * 0.02));
+                  return measuredSeconds >= Math.max(0, recordedSeconds - allowedShortfall);
+                };
+                const confirmCompleteOnServer = async (): Promise<boolean> => {
+                  if (typeof client.extensionMeetingStatus !== 'function') return false;
+                  const serverStatus = await client.extensionMeetingStatus(meetingId).catch(() => null);
+                  return Boolean(
+                    serverStatus &&
+                      serverStatus.state === 'found' &&
+                      serverStatus.hasAudio &&
+                      durationComplete(serverStatus.lengthSeconds),
+                  );
+                };
+                let attemptedAssemble = false;
+                if (effectiveKind === 'audio' && live !== null && assembleLiveFn !== null) {
+                  const delivery = live.deliveryStatus();
+                  if (delivery.allDelivered && delivery.hasPieceZero && delivery.sent > 0) {
+                    attemptedAssemble = true;
+                    try {
+                      const assembled = await assembleLiveFn.call(client, {
+                        meetingId,
+                        finalize: true,
+                        expectedLengthSeconds: recordedSeconds,
+                        ...stopReasonOf(meta),
+                      });
+                      if (
+                        assembled.missing.length === 0 &&
+                        assembled.pieces >= delivery.sent &&
+                        durationComplete(assembled.lengthSeconds)
+                      ) {
+                        await store.remove(meta.id).catch(() => undefined);
+                        return { ok: true as const };
+                      }
+                    } catch (assembleErr: unknown) {
+                      // If finalize committed on server before its response dropped (MEDIA_ALREADY_RECORDED, client timeout,
+                      // or transient network drop), confirm full duration via extensionMeetingStatus before deleting local copy.
+                      const ambiguousCommit =
+                        (assembleErr instanceof LudyError && assembleErr.code === 'MEDIA_ALREADY_RECORDED') ||
+                        isTransientUploadError(assembleErr);
+                      if (ambiguousCommit && (await confirmCompleteOnServer())) {
+                        await store.remove(meta.id).catch(() => undefined);
+                        return { ok: true as const };
+                      }
+                      // Fall through to full locally buffered upload so zero audio is lost.
+                    }
+                  }
+                }
+                const fallbackResult = await uploadSaved({ store }, client, uploads, meta);
+                if (!fallbackResult.ok && attemptedAssemble && (await confirmCompleteOnServer())) {
+                  // A timed-out assemble committed and auto-transcribe stamped audio_used_at (MEDIA_JOINED_IN_USE) before fallback landed.
+                  await store.remove(meta.id).catch(() => undefined);
+                  return { ok: true as const };
+                }
+                return fallbackResult;
+              },
+              { timeoutMs: 15_000 },
+            ).catch((err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }));
             return {
               uploaded: uploaded.ok,
               meetingId,
@@ -1587,17 +1664,88 @@ export async function reportEnded(client: Client, meta: RecordingMeta): Promise<
   }
 }
 
-// The saved recording to the meeting; the device copy goes only after the server has it.
-export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Client, uploads: 'presigned' | 'direct', meta: RecordingMeta): Promise<{ ok: true } | { ok: false; message: string }> {
+export interface UploadSavedOptions {
+  signal?: AbortSignal;
+  // Bounded retries on transient failures (network drop, timeout, 408/429/5xx, STORAGE_UPLOAD_FAILED).
+  // Retrying at this layer obtains a fresh presigned grant if storage timed out or expired on long recordings.
+  maxRetries?: number;
+  baseDelayMs?: number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export type UploadSavedDetailedResult =
+  | { ok: true }
+  | {
+      ok: false;
+      message: string;
+      retryable: boolean;
+      authError: boolean;
+      aborted?: boolean;
+      empty?: boolean;
+      retryAfterMs?: number;
+      status?: number;
+    };
+
+const DEFAULT_UPLOAD_SAVED_RETRIES = 0;
+const DEFAULT_UPLOAD_SAVED_BASE_DELAY_MS = 1_000;
+const MAX_UPLOAD_SAVED_BACKOFF_MS = 15_000;
+
+function sleepUploadRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  const clamped = Number.isFinite(ms) && ms > 0 ? Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, Math.round(ms)) : 0;
+  if (clamped <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, clamped);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function safeErrorStatus(error: unknown): number | undefined {
+  try {
+    return error instanceof LudyError && Number.isFinite(error.status) ? error.status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Detailed saved-recording upload with bounded exponential-backoff retry for transient errors.
+// The device copy is deleted only after the server confirms receipt.
+export async function uploadSavedDetailed(
+  deps: Pick<CaptureDeps, 'store'>,
+  client: Client,
+  uploads: 'presigned' | 'direct',
+  meta: RecordingMeta,
+  options?: UploadSavedOptions,
+): Promise<UploadSavedDetailedResult> {
   const snapMeta = snapshotUploadMeta(meta);
   if (snapMeta === null || (uploads !== 'presigned' && uploads !== 'direct')) {
-    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: false, authError: false };
   }
   const store = snapshotUploadStore(deps);
   if (store === null) {
-    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: false, authError: false };
   }
+  const signal = options?.signal;
+  const maxRetries =
+    typeof options?.maxRetries === 'number' && Number.isFinite(options.maxRetries) && options.maxRetries >= 0
+      ? Math.min(6, Math.floor(options.maxRetries))
+      : DEFAULT_UPLOAD_SAVED_RETRIES;
+  const baseDelayMs =
+    typeof options?.baseDelayMs === 'number' && Number.isFinite(options.baseDelayMs) && options.baseDelayMs >= 0
+      ? options.baseDelayMs
+      : DEFAULT_UPLOAD_SAVED_BASE_DELAY_MS;
+  const sleep = typeof options?.sleep === 'function' ? options.sleep : sleepUploadRetry;
   try {
+    if (signal?.aborted) {
+      return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+    }
     const recording = await assembleRecording(store, snapMeta);
     if (!recording) {
       try {
@@ -1605,17 +1753,42 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
       } catch {
         // Ignore best-effort cleanup failure for an empty recording.
       }
-      await reportEnded(client, snapMeta);
-      return { ok: false, message: 'Không có âm thanh nào được lưu' };
+      if (!signal?.aborted) {
+        await reportEnded(client, snapMeta);
+      }
+      return { ok: false, message: 'Không có âm thanh nào được lưu', retryable: false, authError: false, empty: true };
     }
-    await client.uploadMedia({
-      meetingId: snapMeta.meetingId,
-      kind: snapMeta.kind,
-      file: recording.file,
-      lengthSeconds: recording.lengthSeconds,
-      uploads,
-      ...stopReasonOf(snapMeta),
-    });
+    let lastError: unknown;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) {
+        return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+      }
+      try {
+        await client.uploadMedia({
+          meetingId: snapMeta.meetingId,
+          kind: snapMeta.kind,
+          file: recording.file,
+          lengthSeconds: recording.lengthSeconds,
+          uploads,
+          ...stopReasonOf(snapMeta),
+          ...(signal ? { signal } : {}),
+        });
+        break;
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted) {
+          return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+        }
+        const retryable = isTransientUploadError(error) || isAbortError(error);
+        if (!retryable || attempt >= maxRetries) {
+          throw lastError;
+        }
+        const backoffMs = Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, baseDelayMs * 2 ** attempt);
+        const retryAfterMs = retryAfterMsFromError(error);
+        const waitMs = Math.max(backoffMs, Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, retryAfterMs));
+        await sleep(waitMs, signal);
+      }
+    }
     try {
       await store.remove(snapMeta.id);
     } catch (error) {
@@ -1625,8 +1798,32 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
     }
     return { ok: true };
   } catch (error) {
-    // The copy stays on the device for a retry, but the recording itself is over.
+    if (signal?.aborted) {
+      return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+    }
+    // The copy stays on the device for automatic/manual retry, but the recording itself is over.
     await reportEnded(client, snapMeta);
-    return { ok: false, message: formatUploadErrorMessage(error) };
+    const retryAfterMs = retryAfterMsFromError(error);
+    const status = safeErrorStatus(error);
+    return {
+      ok: false,
+      message: formatUploadErrorMessage(error),
+      retryable: isTransientUploadError(error) || isAbortError(error),
+      authError: isAuthUploadError(error),
+      ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+      ...(status !== undefined ? { status } : {}),
+    };
   }
+}
+
+// The saved recording to the meeting; the device copy goes only after the server has it.
+export async function uploadSaved(
+  deps: Pick<CaptureDeps, 'store'>,
+  client: Client,
+  uploads: 'presigned' | 'direct',
+  meta: RecordingMeta,
+  options?: UploadSavedOptions,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const result = await uploadSavedDetailed(deps, client, uploads, meta, options);
+  return result.ok ? { ok: true } : { ok: false, message: result.message };
 }

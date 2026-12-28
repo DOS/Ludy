@@ -1,8 +1,8 @@
 # Ludy Messenger and App Rail: Master Specification
 
-> **Status: Accepted (Owner Decision 2026-12-16).** Date: 2026-12-16. Issue: #9274. Line: `line:platform`, `priority:P1`.
+> **Status: Accepted (Owner Decision 2026-12-16; amended 2026-12-28 for unified `@mention` in Messenger, #13378).** Date: 2026-12-16. Issue: #9274. Line: `line:platform`, `priority:P1`.
 >
-> Builds on [DESIGN.md](../../DESIGN.md) (Section 1.1 Vy-only policy & navigation architecture), [scope.md](../product/scope.md) (OPC/SME AI-first gate), and ADR-0055 (Desktop Client). Vietnamese version: [ludy-messenger-and-rail.vi.md](ludy-messenger-and-rail.vi.md).
+> Builds on [DESIGN.md](../../DESIGN.md) (Section 1.1 AI coworker & unified Chat `@mention` policy & navigation architecture), [scope.md](../product/scope.md) (OPC/SME AI-first gate), and ADR-0055 (Desktop Client). Vietnamese version: [ludy-messenger-and-rail.vi.md](ludy-messenger-and-rail.vi.md).
 
 ---
 
@@ -17,7 +17,7 @@ To unify the fragmented Ludy experience into a cohesive, Lark-style daily worksp
 | --- | --- | --- |
 | **1. Fit** | Serves a task an OPC or SME does at least monthly | Unifies daily communication, approvals, and context switching for small teams. |
 | **2. Smallest useful slice** | One person can use it with defaults | A 1-person org sees Vy and the coworker approval feed with zero clutter; Messenger scales as the team grows. |
-| **3. AI part named** | AI coworker action per screen | Vy is the single persistent AI coworker channel. |
+| **3. AI part named** | AI coworker action per screen | Vy is the single persistent top-level AI coworker channel; inside Messenger, users can also explicitly `@mention` hired operational coworkers (`@Ly`, `@Uy`, `@Dy`) in-thread. |
 | **4. Human approval** | Person approves money, messages, spend | 1-click approval cards preserve human approval and the `Runtime.execute()` single write path. |
 | **5. Proportionate security** | Tenancy, RLS, AGPL `docker compose up` | Native desktop client loads the Web SPA; realtime transport via SSE/WebSocket/Postgres LISTEN with strict `org_id` + RLS tenancy. |
 
@@ -44,7 +44,7 @@ The legacy app switcher dropdown is replaced by a persistent vertical App Rail.
 
 ## 3. Always-on Vy Workspace & Unified Right-Hand Rail
 
-Following `DESIGN.md` Section 1.1, Vy is the ONLY user-facing conversational Q&A and task-dispatch interface.
+Following `DESIGN.md` Section 1.1 (updated 2026-12-28, #13378), Vy remains the single top-level conversational Q&A assistant and cross-app coordinator across domain apps (while Ludy Messenger also supports explicit in-thread `@mention` dispatch to hired operational coworkers).
 
 - **Unified Right-Hand "Tasks & Activity" Rail:** Merges tasks and activity streams.
   - **Statuses & Filters:** "All", "Needs input" (red), "Ready for review" (green for autonomous drafts already prepared by Ly, Dy, Uy, Ky), "Suggested" (with 1-click "Start"), and "Tracking" (scheduled background watches).
@@ -55,11 +55,11 @@ Following `DESIGN.md` Section 1.1, Vy is the ONLY user-facing conversational Q&A
 
 ## 4. Ludy Messenger Module (Deep Business Integration)
 
-Messenger is natively AI-woven, strictly following the Vy-only invariant.
+Messenger is natively AI-woven, following `DESIGN.md` Section 1.1 (updated 2026-12-28, #13378): domain apps stay uncluttered without per-coworker chat drawers, while inside Messenger users can `@mention` any human teammate or AI coworker (`@Vy`, `@Ly`, `@Uy`, `@Dy`) from one unified picker.
 
 - **Structure:** Org-wide, department, and project channels, plus Direct Messages (DMs).
 - **Deep Linking:** Object-linked threads attach live Finance vouchers, CRM deals, eSign envelopes, and Tasks as interactive cards instead of static screenshots.
-- **AI Integration:** Team channels, DMs, object-linked threads, 1-click approval cards, and `@Vy` share the exact same kernel records and "Tasks & Activity" rail. Zero screenshot copy-pasting, zero fragmented 5-bot lists. Vy remains the ONLY conversational and dispatch interface; operational coworkers (Ly, Dy, Uy, Ky) surface autonomous domain drafts and watches.
+- **AI Integration:** Team channels, DMs, object-linked threads, 1-click approval cards, and unified `@mention` dispatch (`@Vy`, `@Ly`, `@Uy`, `@Dy`, plus human teammates) share the exact same kernel records and "Tasks & Activity" rail. Zero screenshot copy-pasting, zero fragmented 5-bot lists, and zero uninvited bot spam: AI coworkers NEVER self-interject or broadcast uninvited messages in channels and ONLY reply cleanly inside the message thread when explicitly `@mentioned` (R0/R1 internal actions auto-run with trace; R2/R3 money/external-send/spend actions post inline Proposal Approval Cards for 1-click human approval; unhired/disabled coworkers reply cleanly without spending tokens). Vy remains the single top-level conversational assistant and cross-app coordinator across domain apps.
 - **Tenancy & Transport:** Strict `org_id` and RLS isolation. Realtime transport uses SSE/WebSocket over Postgres LISTEN or outbox pattern.
 - **Defaults:** 1-person orgs default to a streamlined view (Vy + feed).
 - **Mobile:** Mobile push notification plan via `apps/mobile`.
@@ -94,7 +94,7 @@ flowchart TD
     subgraph Phase2
         D["Channels & DMs"]
         E["Object-linked Threads"]
-        F["Approval Cards & `@Vy`"]
+        F["Approval Cards & Unified `@mention` (`@Vy`, `@Ly`, `@Uy`, `@Dy`)"]
     end
 
     subgraph Phase3

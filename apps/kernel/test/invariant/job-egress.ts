@@ -30,7 +30,7 @@ type N = { type: string; start: number; end: number; [key: string]: any };
 export type Reach = 'tenant_url' | `provider:${string}` | 'publishers' | 'raw_network';
 
 // The egress guard (packages/kernel-runtime/src/egress.ts). guardedStream (#3173) and guardedTlsConnect (Ludy Mail Step 0 #13355 / #13404, ADR-0071, DNS-pinned public-IP TLS guard for IMAP/SMTP) are named
-// here before they exist on main, so a job that imports them counts as reaching tenant_url from the day it lands.
+// here before they exist on main/dev, so a job that imports them counts as reaching tenant_url from the day it lands.
 const GUARDS: ReadonlySet<string> = new Set(['guardedFetch', 'guardedRequest', 'guardedStream', 'guardedTlsConnect', 'egressFetch']);
 // What @ludy/channel exports that reaches no platform: its constants, its errors and these helpers. Anything else
 // (publishers, connectors, refreshers, logins, checks, send helpers) reaches one: Telegram or Discord when it names
@@ -59,13 +59,13 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
-  // Post-call private Vy meeting summary writer (ADR-0049 2026-12-28 amendment, #13450, Epic #13392; Batch 105 Step 0):
+  // Post-call private Vy meeting summary writer (ADR-0049 2026-12-28 amendment, #13450, Epic #13392; graduated from Step 0 #13461):
   // chains meetings.summary after meetings.transcribe inside member_vy context via member-vy-ports.ts, metered by
   // RunMeter.admit and writing exclusively to the recorder's private member_vy_result row.
   meetingsSummaryWriter: ['provider:ai'],
-  // Vy Routines Mode A metered Vietnamese synthesis writer (packages/agent/src/vy-routine.ts, #13366, Batch 105 Step 0):
+  // Vy Routines Mode A metered Vietnamese synthesis writer (packages/agent/src/vy-routine.ts, #13366, Step 0 #13385):
   // calls the deployment's AI endpoint under vy.routine_synthesize after deterministic member-scoped domain reads, with
-  // deterministic template fallback when AI is off or budget is exhausted.
+  // deterministic template fallback when AI is off or budget is exhausted. Classified before the field exists (PENDING_DEPS).
   vyRoutineWriter: ['provider:ai'],
   // Dy's words before a customer booking (#6512): the sweep of crm-booking-prep asks the deployment's AI endpoint (InboxReader.meetingBrief) for a short summary written from a contact's deal facts; no customer message, email or phone is in the request. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   bookingBriefReader: ['provider:ai'],
@@ -89,7 +89,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   adsCreativeWriter: ['provider:ai'],
   // Uy Autopilot metered Vietnamese commentary writer of packages/agent (Wave K4, #13209, graduated from Step 0 #13223): optional numeric-only action explanation through the AI budget meter with deterministic AI-off fallback.
   adsAutopilotNoteWriter: ['provider:ai'],
-  // Ludy Flows zero-tool structured AI step runner of packages/agent (#13365, Batch 105 Step 0): executes ai.classify, ai.extract, ai.summarize, and ai.draft steps through the AI budget meter under 4-level kill switches with deterministic AI-off fallback; nothing is sent externally without human approval.
+  // Ludy Flows zero-tool structured AI step runner of packages/agent (#13365, Slice 1a Step 0 #13386): executes ai.classify, ai.extract, ai.summarize, and ai.draft steps through the AI budget meter under 4-level kill switches with deterministic AI-off fallback; nothing is sent externally without human approval.
   flowAiRunner: ['provider:ai'],
   // The provisioning port of packages/agent (#7278, #5673): the sweep that creates an org's default Vy and ends a disabled one calls the agent gateway the operator names in AGENT_GATEWAY_URL
   // (an endpoint outside the deployment, through the adapter's own client, which keeps to that one host); unset, the port is the no-op one and reaches nothing. Classified before the field exists
@@ -192,17 +192,20 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The shipping carrier adapters for modules/crm (#6823, GHN first carrier): bound strictly to the carrier's official API hosts (online-gateway.ghn.vn / dev-online-gateway.ghn.vn) via guardedRequest/egressFetch (maxRedirects: 0).
   // Reached only by the CRM shipping worker job(s). Classified before the field exists (step 0, as for channels.misaAmis and channels.github: the base copy of this suite must know it when the field lands).
   'channels.shippingCarriers': ['provider:shipping'],
-  // The Ludy Mail provider adapters (@ludy/mail, #13355, Batch 105 Step 0, ADR-0071): Gmail OAuth/API hosts (provider:gmail), Microsoft Graph OAuth/API hosts (provider:outlook), and tenant-supplied IMAP/SMTP hosts over guardedTlsConnect (tenant_url).
+  // The Ludy Mail provider adapters (@ludy/mail, #13355, Step 0 #13404, ADR-0071): Gmail OAuth/API hosts (provider:gmail), Microsoft Graph OAuth/API hosts (provider:outlook), and tenant-supplied IMAP/SMTP hosts over guardedTlsConnect (tenant_url).
+  // Reached only by mail-sync and mail-send worker jobs. Classified before the field exists (step 0, as for channels.calendars and channels.shippingCarriers).
   'channels.mailProviders': ['provider:gmail', 'provider:outlook', 'tenant_url'],
-  // The Ludy Mail Phase 2 hosted mailbox provisioning adapter (@ludy/mail MailboxProvisioningAdapter, #13355, Batch 105 Step 0, ADR-0071):
-  // sandbox and external_imap make zero network calls; stalwart calls the operator-configured MAIL_PROVISION_ADMIN_URL with SSRF/HTTPS validation and redirect: 'manual'.
+  // The Ludy Mail Phase 2 hosted mailbox provisioning adapter (@ludy/mail MailboxProvisioningAdapter, #13355, Step 0b #13495, ADR-0071):
+  // sandbox and external_imap make zero network calls; stalwart calls the operator-configured MAIL_PROVISION_ADMIN_URL with SSRF/HTTPS validation and redirect: 'manual' (mirroring agentProvisioning: ['provider:agent_gateway']).
+  // Classified before the field exists (Step 0b, as for channels.mailProviders and channels.shippingCarriers).
   'channels.mailProvisioning': ['provider:mail_provisioning'],
   publicUrl: [],
   // Where the links in mail and chat alerts open the web app (APP_URL, #2261): a string, no egress.
   appUrl: [],
   brand: [],
   mail: ['provider:mail'],
-  // Sender domain DNS TXT lookups (#540, Step 1 of 2): rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); Step 2 adds emailDomainCheck in worker.ts.
+  // Sender domain DNS TXT lookups (#540, Step 1 of 2) and Ludy Mail Phase 2 hosted custom-domain MX/SPF/DKIM/DMARC DNS lookups (#13355, Step 0b #13495):
+  // rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); used by emailDomainCheck and mailDomainCheck in worker.ts.
   'mail.dns': ['provider:mail'],
   push: ['tenant_url'],
   'push.brand': [],
@@ -224,8 +227,6 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
-  meetingsSummaryWriter: '#13450',
-  vyRoutineWriter: '#13385',
   flowAiRunner: '#13365',
 };
 

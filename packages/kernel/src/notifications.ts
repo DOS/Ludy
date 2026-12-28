@@ -40,6 +40,7 @@ export const FILE_UNREADABLE = 'kernel.file_unreadable';
 export const TASK_ASSIGNED = 'kernel.task_assigned';
 export const TASK_REROUTED = 'kernel.task_rerouted';
 export const CONVERSATION_NOTE_MENTION = 'kernel.conversation_note_mention';
+export const MESSENGER_MENTION = 'messenger.mention';
 // An owner's notice before a personal-data erasure (#1678, ADR-0037 section 5): how many of my private notes and
 // to-dos mention a person who asked to be erased. Not one a member can turn off: the erasure waits on it.
 export const PERSONAL_DATA_NOTICE = 'kernel.personal_data_notice';
@@ -204,6 +205,7 @@ export const KERNEL_NOTIFYING_EVENTS = [
   'projects.comms.message.posted',
   'projects.work_order.submitted',
   'ads.autopilot.notified',
+  'messenger.message.mentioned',
 ] as const;
 
 export const notificationDispatch = defineCommand({
@@ -765,6 +767,93 @@ export const notificationDispatch = defineCommand({
           eventId: event.id,
           required: true,
         });
+        return { sent };
+      }
+      case 'messenger.message.mentioned': {
+        if (!ctx.installed('messenger') || (await offAppsOf(ctx.trx, ctx.orgId)).includes('messenger')) {
+          return { sent: 0 };
+        }
+        const e = z
+          .object({
+            channelId: zId,
+            messageId: zId,
+            parentMessageId: zId.nullable().optional(),
+            mentionedUserIds: z.array(zId).min(1).max(25),
+          })
+          .safeParse(event.payload);
+        if (!e.success) return { sent: 0 };
+
+        const channel = await ctx.trx
+          .selectFrom('ludy_messenger.channel')
+          .select(['id', 'kind', 'archived_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.channelId)
+          .executeTakeFirst();
+        if (!channel || channel.archived_at !== null) return { sent: 0 };
+
+        const message = await ctx.trx
+          .selectFrom('ludy_messenger.message')
+          .select(['id', 'channel_id', 'deleted_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', e.data.messageId)
+          .executeTakeFirst();
+        if (!message || message.channel_id !== channel.id || message.deleted_at !== null) return { sent: 0 };
+
+        const candidateIds = [...new Set(e.data.mentionedUserIds)];
+        const { rows: eligibleRows } = await sql<{ user_id: string }>`
+          SELECT tm.user_id
+          FROM ludy_kernel.tenant_member tm
+          WHERE tm.org_id = ${ctx.orgId}::uuid
+            AND tm.user_id = ANY(${candidateIds}::uuid[])
+            AND (
+              ${channel.kind === 'public'}
+              OR EXISTS (
+                SELECT 1
+                FROM ludy_messenger.channel_member cm
+                WHERE cm.org_id = tm.org_id
+                  AND cm.channel_id = ${channel.id}::uuid
+                  AND cm.user_id = tm.user_id
+              )
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_messenger.channel_member cm
+              WHERE cm.org_id = tm.org_id
+                AND cm.channel_id = ${channel.id}::uuid
+                AND cm.user_id = tm.user_id
+                AND cm.muted = true
+            )`.execute(ctx.trx);
+
+        if (eligibleRows.length === 0) return { sent: 0 };
+
+        const detail: Record<string, string> = {
+          channelId: channel.id,
+          messageId: message.id,
+          ...(e.data.parentMessageId ? { parentMessageId: e.data.parentMessageId } : {}),
+        };
+
+        const byEntity = new Map<string | null, string[]>();
+        for (const row of eligibleRows) {
+          const entityId = await uploaderEntity(ctx, row.user_id);
+          const group = byEntity.get(entityId) ?? [];
+          group.push(row.user_id);
+          byEntity.set(entityId, group);
+        }
+
+        let sent = 0;
+        for (const [legalEntityId, users] of byEntity) {
+          sent += await notifyMembers(ctx, {
+            kind: MESSENGER_MENTION,
+            users,
+            key: `messenger_mention:${message.id}`,
+            subject: { type: 'messenger.message', id: message.id },
+            legalEntityId,
+            detail,
+            eventId: event.id,
+            actor: event.actor,
+            databaseClock: true,
+          });
+        }
         return { sent };
       }
       default:

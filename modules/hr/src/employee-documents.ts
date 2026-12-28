@@ -2,7 +2,7 @@
 // HR Stage 12A (#6670, S12-1): Employee document vault & onboarding mandatory file checklist.
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
-import { memberProfiles } from '@ludy/kernel';
+import { memberProfiles, readAccessibleOrgFile } from '@ludy/kernel';
 import {
   HR_EMPLOYEE_DOCUMENT_KINDS,
   HR_EMPLOYEE_DOCUMENT_LIST_LIMIT_MAX,
@@ -63,6 +63,17 @@ const documentNotFound = () =>
 
 const documentFileNotFound = () =>
   new DomainError('HR_DOCUMENT_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm trong kho lưu trữ của tổ chức');
+
+const rethrowDocumentFileHistoryLimit = (error: unknown): void => {
+  const pg = error as { code?: string; message?: string };
+  if (pg.code === '23514' && pg.message?.includes('HR_DOCUMENT_FILE_HISTORY_LIMIT')) {
+    throw new DomainError(
+      'HR_DOCUMENT_FILE_HISTORY_LIMIT',
+      409,
+      'Tài liệu này đã đạt giới hạn 500 lần thay tệp đính kèm; hãy thu hồi và tạo tài liệu mới',
+    );
+  }
+};
 
 export interface HrEmployeeDocumentChecklistAiSource {
   todayVn: string;
@@ -141,15 +152,28 @@ function assertValidDocumentDates(issuedOn: string | null, expiresOn: string | n
   }
 }
 
-async function assertFileExistsInOrg(ctx: QueryContext, fileId: string | null): Promise<void> {
+async function assertFileExistsInOrg(
+  ctx: QueryContext,
+  fileId: string | null,
+  employeeLegalEntityId: string,
+): Promise<void> {
   if (fileId === null) return;
-  const row = await ctx.trx
-    .selectFrom('ludy_kernel.file')
-    .select('id')
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', fileId)
-    .executeTakeFirst();
-  if (!row) throw documentFileNotFound();
+  let row: { source: string; upload_entity_id: string | null };
+  try {
+    row = await readAccessibleOrgFile(ctx, fileId);
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'NOT_FOUND') {
+      throw documentFileNotFound();
+    }
+    throw err;
+  }
+  if (
+    row.source === 'hr_evidence' &&
+    row.upload_entity_id !== null &&
+    row.upload_entity_id !== employeeLegalEntityId
+  ) {
+    throw documentFileNotFound();
+  }
 }
 
 async function preReadAndLockDocument(ctx: CommandContext, documentId: string) {
@@ -489,7 +513,9 @@ export const employeeDocumentUpsert = defineCommand({
       assertValidDocumentDates(nextIssuedOn, nextExpiresOn);
 
       const nextFileId = input.fileId !== undefined ? input.fileId : existing.file_id;
-      await assertFileExistsInOrg(ctx, nextFileId);
+      if (input.fileId !== undefined && input.fileId !== existing.file_id) {
+        await assertFileExistsInOrg(ctx, nextFileId, employee.legal_entity_id);
+      }
 
       const nextStatus: HrEmployeeDocumentStatus = input.status ?? existing.status;
       const nextTitle = sanitizeNoEmDash(input.title);
@@ -500,24 +526,29 @@ export const employeeDocumentUpsert = defineCommand({
       const reviewedBy = nextStatus === 'valid' ? (existing.reviewed_by ?? actorUserId) : existing.reviewed_by;
       const reviewedAt = nextStatus === 'valid' ? (existing.reviewed_at ?? ctx.now) : existing.reviewed_at;
 
-      await ctx.trx
-        .updateTable('ludy_hr.employee_document')
-        .set({
-          document_kind: input.documentKind,
-          title: nextTitle,
-          file_id: nextFileId,
-          issuer: nextIssuer,
-          issued_on: nextIssuedOn,
-          expires_on: nextExpiresOn,
-          status: nextStatus,
-          notes: nextNotes,
-          reviewed_by: reviewedBy,
-          reviewed_at: reviewedAt,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .executeTakeFirst();
+      try {
+        await ctx.trx
+          .updateTable('ludy_hr.employee_document')
+          .set({
+            document_kind: input.documentKind,
+            title: nextTitle,
+            file_id: nextFileId,
+            issuer: nextIssuer,
+            issued_on: nextIssuedOn,
+            expires_on: nextExpiresOn,
+            status: nextStatus,
+            notes: nextNotes,
+            reviewed_by: reviewedBy,
+            reviewed_at: reviewedAt,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .executeTakeFirst();
+      } catch (error) {
+        rethrowDocumentFileHistoryLimit(error);
+        throw error;
+      }
 
       const hasFile = nextFileId !== null;
       ctx.audit({
@@ -546,7 +577,7 @@ export const employeeDocumentUpsert = defineCommand({
     assertValidDocumentDates(issuedOn, expiresOn);
 
     const fileId = input.fileId ?? null;
-    await assertFileExistsInOrg(ctx, fileId);
+    await assertFileExistsInOrg(ctx, fileId, employee.legal_entity_id);
 
     const id = randomUUID();
     const status: HrEmployeeDocumentStatus = input.status ?? 'valid';
@@ -1042,7 +1073,7 @@ export const selfEmployeeDocumentSubmit = defineCommand({
     assertValidDocumentDates(issuedOn, expiresOn);
 
     if (input.fileId !== undefined) {
-      await assertFileExistsInOrg(ctx, input.fileId);
+      await assertFileExistsInOrg(ctx, input.fileId, employee.legal_entity_id);
     }
 
     const cleanTitle = sanitizeNoEmDash(input.title);
@@ -1070,25 +1101,31 @@ export const selfEmployeeDocumentSubmit = defineCommand({
 
       const nextFileId = input.fileId === undefined ? existing.file_id : input.fileId;
 
-      const updated = await ctx.trx
-        .updateTable('ludy_hr.employee_document')
-        .set({
-          document_kind: input.documentKind,
-          title: cleanTitle,
-          file_id: nextFileId,
-          issuer: cleanIssuer,
-          issued_on: issuedOn,
-          expires_on: expiresOn,
-          notes: cleanNotes,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .where('employee_id', '=', selfEmp.id)
-        .where('status', '=', 'pending_review')
-        .where('erased_at', 'is', null)
-        .returning('id')
-        .executeTakeFirst();
+      let updated: { id: string } | undefined;
+      try {
+        updated = await ctx.trx
+          .updateTable('ludy_hr.employee_document')
+          .set({
+            document_kind: input.documentKind,
+            title: cleanTitle,
+            file_id: nextFileId,
+            issuer: cleanIssuer,
+            issued_on: issuedOn,
+            expires_on: expiresOn,
+            notes: cleanNotes,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .where('employee_id', '=', selfEmp.id)
+          .where('status', '=', 'pending_review')
+          .where('erased_at', 'is', null)
+          .returning('id')
+          .executeTakeFirst();
+      } catch (error) {
+        rethrowDocumentFileHistoryLimit(error);
+        throw error;
+      }
       if (!updated) {
         throw new DomainError(
           'HR_DOCUMENT_SELF_UPDATE_FORBIDDEN',

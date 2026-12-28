@@ -31,10 +31,10 @@ export const crmManifest = defineModule({
       customer_referral_code: columns(['org_id', 'id', 'party_id', 'code', 'status', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       // Customer prepaid service packages (#12506, Wave G2): custom name and staff notes are classified pii for PDPL find/erase coverage; session counts, money, and status are internal.
       customer_service_pack: columns(['org_id', 'id', 'party_id', 'template_id', 'sales_order_id', 'quote_id', 'total_sessions', 'remaining_sessions', 'price', 'currency', 'eligible_event_type_ids', 'granted_at', 'expires_at', 'status', 'renewal_reminded_at', 'renewal_reminded_by', 'created_by', 'created_at', 'updated_by', 'updated_at'], { name: 'pii', notes: 'pii' }),
-      deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at'], { title: 'pii', lost_reason: 'pii' }),
+      deal: columns(['org_id', 'id', 'party_id', 'amount', 'currency', 'stage_id', 'sort_key', 'expected_close', 'owner_user_id', 'closed_at', 'version', 'created_by', 'created_at', 'updated_by', 'updated_at', 'actor_origin', 'tainted', 'ai_grant_id', 'source_conversation_id', 'referred_by_party_id', 'referred_by_origin', 'referral_won_at', 'dy_stale_triage'], { title: 'pii', lost_reason: 'pii' }),
       // A reason code, a state and dates: no text, so every column is internal (the deal's own title stays in ludy_crm.deal).
       deal_next_step: columns(['org_id', 'id', 'deal_id', 'reason', 'assignee_user_id', 'since_on', 'raised_at', 'status', 'snoozed_until', 'resolved_at', 'resolved_by', 'closed_reason']),
-      deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on', 'quiet_customer_days']),
+      deal_setting: columns(['org_id', 'id', 'stale_days', 'set_by', 'created_at', 'updated_at', 'booking_prep_on', 'quiet_customer_days', 'dy_stale_followup_days']),
       // Append-only stage transition log for pipeline conversion analytics (#9188): IDs and timestamp only, no free text.
       deal_stage_history: columns(['org_id', 'id', 'deal_id', 'from_stage_id', 'to_stage_id', 'changed_by', 'changed_at']),
       dy_action_bundle: columns(['org_id', 'id', 'deal_id', 'party_id', 'conversation_id', 'source_kind', 'source_id', 'source_occurred_at', 'source_version', 'context_message_ids', 'idempotency_key', 'origin', 'coworker', 'tainted', 'ai_grant_id', 'agent_run_ref', 'wake_event_id', 'status', 'applied_items', 'edited_before_approve', 'decided_by', 'decided_at', 'expires_at', 'created_at', 'updated_at'], { items: 'pii' }),
@@ -53,6 +53,11 @@ export const crmManifest = defineModule({
       // Group classes, workshops, and capacity-capped event sessions with waitlist (#12628, Wave H2).
       group_session: columns(['org_id', 'id', 'event_type_id', 'host_user_id', 'calendar_event_id', 'title', 'description', 'starts_at', 'ends_at', 'max_attendees', 'waitlist_enabled', 'location_kind', 'location_text', 'status', 'cancelled_at', 'cancelled_by', 'created_by', 'created_at', 'updated_by', 'updated_at']),
       group_session_registration: columns(['org_id', 'id', 'session_id', 'party_id', 'status', 'source', 'waitlist_position', 'service_pack_id', 'credit_ledger_id', 'deposit_status', 'deposit_amount', 'deposit_currency', 'deposit_payment_code', 'deposit_expires_at', 'deposit_paid_at', 'request_token_sha256', 'checked_in_at', 'checked_in_by', 'promoted_at', 'promoted_by', 'waitlist_offered_at', 'waitlist_offered_by', 'cancelled_at', 'cancelled_by', 'cancel_reason', 'created_by', 'created_at', 'updated_by', 'updated_at'], { visitor_name: 'pii', email: 'contact', phone: 'contact', note: 'pii' }),
+      // Customer Support Help Center Slice 1 (#13306): org-authored public FAQ portal settings, collections, and Markdown articles; support_email is the org's own public support address ('contact').
+      help_article: columns(['org_id', 'id', 'collection_id', 'slug', 'title', 'summary', 'body_md', 'status', 'position', 'helpful_yes', 'helpful_no', 'published_at', 'updated_by', 'search', 'created_at', 'updated_at']),
+      help_center_inquiry: columns(['org_id', 'id', 'conversation_id', 'consent_version', 'consented_at', 'created_at']),
+      help_center_settings: columns(['org_id', 'id', 'enabled', 'title', 'subtitle', 'booking_event_type_id', 'embed_enabled', 'embed_allowed_origins', 'created_at', 'updated_at'], { support_email: 'contact' }),
+      help_collection: columns(['org_id', 'id', 'slug', 'title', 'description', 'position', 'archived_at', 'created_at', 'updated_at']),
       import_batch: columns(['org_id', 'id', 'status', 'on_duplicate', 'total_rows', 'new_rows', 'duplicate_rows', 'conflict_rows', 'invalid_rows', 'created_rows', 'updated_rows', 'new_companies', 'created_companies', 'linked_rows', 'created_by', 'created_at', 'decided_at'], { filename: 'pii' }),
       import_row: columns(['org_id', 'id', 'batch_id', 'row_no', 'kind', 'outcome', 'reason', 'match_party_id', 'company_state', 'company_party_id'], { name: 'pii', company_name: 'pii', tax_code: 'national_id_if_individual', address: 'contact', email: 'contact', phone: 'contact', custom_fields: 'pii' }),
       // Multi-line combo bundles and component lines (#12509, Wave G5): org-configured catalog templates, no personal data.
@@ -154,6 +159,10 @@ export const crmManifest = defineModule({
     { type: 'crm.gift_card', table: 'gift_card', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.group_session', table: 'group_session', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.group_session_registration', table: 'group_session_registration', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.help_article', table: 'help_article', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.help_center_inquiry', table: 'help_center_inquiry', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.help_center_settings', table: 'help_center_settings', legalEntityScoped: false, audit: 'command' },
+    { type: 'crm.help_collection', table: 'help_collection', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.import', table: 'import_batch', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.item_bundle', table: 'item_bundle', legalEntityScoped: false, audit: 'command' },
     { type: 'crm.lead_score_rule', table: 'lead_score_rule', legalEntityScoped: false, audit: 'command' },

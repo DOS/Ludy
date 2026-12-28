@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import { zAgentPlaybookUpsertInput, zAgentPlaybookView, zAgentProfile, zAgentProfileInput } from './agent-profile.ts';
 import { zPartyBalanceConfirmation, zPartyBalanceConfirmationInput } from './party-balance-confirmation.ts';
 import { zAdvanceRefundPrepareInput, zAdvanceRequestPrepareInput, zExpenseClaimPrepareInput } from './finance-employee-advances.ts';
 import {
@@ -238,7 +239,9 @@ import { zPersonalDataQuery } from './personal-data.ts';
 
 export const inboxContractParts = {
   inbox: {
-    list: oc.input(z.object({ status: zProposalStatus.optional() })).output(z.array(zInboxItem)),
+    list: oc
+      .input(z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }))
+      .output(z.array(zInboxItem)),
     // How many waiting things the list leaves out because their app is switched off for the org (ADR-0053, slice e).
     hidden: oc.input(z.object({})).output(z.object({ count: z.number().int().nonnegative() })),
     get: oc.input(z.object({ id: zId })).output(zInboxDetail),
@@ -424,10 +427,10 @@ export const inboxContractParts = {
     pick: oc
       .input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), include: z.array(zId).max(5).optional() }))
       .output(z.object({ items: z.array(zParty), truncated: z.boolean() })),
-    // Owners and admins (R1, #319): the debit account proposed first for a vendor's invoices, a TT133 account or an
-    // active sub-account; null clears it (the keyword rules apply again).
+    // Owners and admins (R1, #319, #12850): the debit account proposed first for a vendor's invoices, validated
+    // against the legal entity's active books regime (TT133 + active sub-account, TT99, or Global); null clears it.
     setDefaultAccount: oc
-      .input(z.object({ partyId: zId, accountCode: zAccountCode.nullable() }))
+      .input(z.object({ partyId: zId, accountCode: zAccountCode.nullable(), legalEntityId: zId.optional() }))
       .output(z.object({ partyId: zId, accountCode: zAccountCode.nullable() })),
     // Every role (#670): the customers, by name, a page at a time (after: the last customer shown; more: others
     // follow), each with its receivable on 131 and its last invoice date. q searches the name and the tax code.
@@ -730,6 +733,10 @@ export const inboxContractParts = {
       .output(z.object({ agentId: zId, positionId: zId })),
   },
   agents: {
+    // 6-Section AI Coworker Employee Profile (#13441): every member reads; budget amounts are owner/admin only.
+    profile: oc.input(zAgentProfileInput).output(zAgentProfile),
+    // Owners and admins: save per-org Company Playbook / SOP for a coworker (subordinate to R2/R3 guardrails).
+    upsertPlaybook: oc.input(zAgentPlaybookUpsertInput).output(zAgentPlaybookView),
     // Owner (R3): status (pausing or retiring stops its runs at once), max_risk, name and daily run cap.
     update: oc
       .input(
@@ -796,6 +803,9 @@ export const inboxContractParts = {
           assigneePositionId: zId.nullable(),
           due: z.iso.datetime().optional(),
           checklist: zTaskChecklist.optional(),
+          // Optional proposal link verified server-side under RLS so Reply-to-task on a standalone proposal
+          // creates a deterministic review task when AI is off (#13279).
+          proposalId: zId.optional(),
           idempotencyKey: zId,
         }),
       )
