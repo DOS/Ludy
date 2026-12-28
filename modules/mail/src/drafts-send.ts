@@ -171,31 +171,6 @@ function assertOrgMailStorageKey(orgId: string, storageKey: string, expectedSha2
   }
 }
 
-function assertOrgAttachmentStorageKey(orgId: string, storageKey: string, expectedSha256: string): 'mail' | 'org' {
-  const orgLower = orgId.toLowerCase();
-  const normalized = storageKey.toLowerCase();
-  const mailPrefix = `mail/${orgLower}/`;
-  const orgPrefix = `org/${orgLower}/`;
-  let kind: 'mail' | 'org';
-  let digest: string;
-  if (normalized.startsWith(mailPrefix)) {
-    kind = 'mail';
-    digest = normalized.slice(mailPrefix.length);
-  } else if (normalized.startsWith(orgPrefix)) {
-    kind = 'org';
-    digest = normalized.slice(orgPrefix.length);
-  } else {
-    throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa lưu trữ không thuộc tổ chức hiện tại');
-  }
-  if (!/^[0-9a-f]{64}$/.test(digest)) {
-    throw new DomainError('MAIL_STORAGE_KEY_INVALID', 422, 'Khóa lưu trữ mail không hợp lệ');
-  }
-  if (digest !== expectedSha256.toLowerCase()) {
-    throw new DomainError('MAIL_STORAGE_KEY_MISMATCH', 422, 'Khóa lưu trữ không khớp mã băm tệp');
-  }
-  return kind;
-}
-
 export function computeDraftContentHash(payload: {
   mailboxId: string;
   threadId: string;
@@ -333,43 +308,24 @@ export const mailDraftSave = defineCommand({
       }
       let totalBytes = 0;
       for (const att of input.attachments) {
-        const keyKind = assertOrgAttachmentStorageKey(ctx.orgId, att.storageKey, att.sha256);
+        assertOrgMailStorageKey(ctx.orgId, att.storageKey, att.sha256);
         const keyLower = att.storageKey.toLowerCase();
         const shaLower = att.sha256.toLowerCase();
-        if (keyKind === 'mail') {
-          const inMailbox = await ctx.trx
-            .selectFrom('ludy_mail.message_attachment')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('mailbox_id', '=', mailbox.id)
-            .where('storage_key', '=', keyLower)
-            .where('sha256', '=', shaLower)
-            .limit(1)
-            .executeTakeFirst();
-          if (!inMailbox) {
-            throw new DomainError(
-              'MAIL_STORAGE_KEY_FORBIDDEN',
-              403,
-              'Tệp đính kèm không thuộc hộp thư hiện tại',
-            );
-          }
-        } else {
-          const inOrgFiles = await ctx.trx
-            .selectFrom('ludy_kernel.file')
-            .select('id')
-            .where('org_id', '=', ctx.orgId)
-            .where('storage_key', '=', keyLower)
-            .where('sha256', '=', shaLower)
-            .where('erased_at', 'is', null)
-            .limit(1)
-            .executeTakeFirst();
-          if (!inOrgFiles) {
-            throw new DomainError(
-              'MAIL_STORAGE_KEY_FORBIDDEN',
-              403,
-              'Tệp đính kèm không thuộc tệp đã tải lên của tổ chức',
-            );
-          }
+        const inMailbox = await ctx.trx
+          .selectFrom('ludy_mail.message_attachment')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('storage_key', '=', keyLower)
+          .where('sha256', '=', shaLower)
+          .limit(1)
+          .executeTakeFirst();
+        if (!inMailbox) {
+          throw new DomainError(
+            'MAIL_STORAGE_KEY_FORBIDDEN',
+            403,
+            'Tệp đính kèm không thuộc hộp thư hiện tại',
+          );
         }
         totalBytes += att.sizeBytes;
         if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {

@@ -792,7 +792,6 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
 
   // Normal send path: load optional sanitized HTML + verified attachments, build RFC 5322, transmit once.
   const orgMailPrefix = `mail/${orgId.toLowerCase()}/`;
-  const orgFilePrefix = `org/${orgId.toLowerCase()}/`;
   let bodyHtml: string | null = null;
   const loadedAttachments: OutboundRfc822Attachment[] = [];
 
@@ -812,7 +811,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
 
     for (const att of plan.attachments) {
       const attKeyLower = att.storageKey.toLowerCase();
-      if (!attKeyLower.startsWith(orgMailPrefix) && !attKeyLower.startsWith(orgFilePrefix)) {
+      if (!attKeyLower.startsWith(orgMailPrefix)) {
         throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa tệp đính kèm không hợp lệ');
       }
       const bytes = await deps.store.get(att.storageKey, null, MAX_ATTACHMENT_READ_BYTES);

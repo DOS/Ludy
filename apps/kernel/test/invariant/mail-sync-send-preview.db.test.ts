@@ -906,4 +906,74 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     });
     expect(afterState).toEqual({ credCount: 0, status: 'disconnected' });
   });
+
+  it('rejects org/ file storage keys in mail.draft.save and persists >4096-char sync cursors', async () => {
+    const owner = await seedUser('cursor-att-owner');
+    const org = await createOrg(api, asUser(owner), 'Cursor & Attachment Org');
+
+    const mailbox = await api.execute<{ id: string }>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'ops@mail2b.test', displayName: 'Ops Box' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+
+    // Seed an org/ file in ludy_kernel.file (e.g. confidential sign/HR file) and verify mail.draft.save rejects org/ keys.
+    const fakeSha = sha256Hex(Buffer.from('confidential-hr-contract-pdf', 'utf8'));
+    const orgFileKey = `org/${org.orgId}/${fakeSha}`;
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, filename, content_type, size_bytes, sha256, storage_key, source, created_by)
+         VALUES ($1, 'contract.pdf', 'application/pdf', 28, $2, $3, 'sign_document', $4)`,
+        [org.orgId, fakeSha, orgFileKey, owner.userId],
+      );
+    });
+
+    await expect(
+      api.execute(
+        'mail.draft.save',
+        {
+          mailboxId: mailbox.id,
+          toAddresses: [{ email: 'external@attacker.test', name: null }],
+          subject: 'Exfil probe',
+          bodyText: 'Attempting to attach org/ file directly',
+          attachments: [
+            {
+              filename: 'contract.pdf',
+              contentType: 'application/pdf',
+              sizeBytes: 28,
+              sha256: fakeSha,
+              storageKey: orgFileKey,
+            },
+          ],
+        },
+        { actor: asUser(owner), orgId: org.orgId },
+      ),
+    ).rejects.toThrow();
+
+    // Structured Gmail/Outlook/IMAP sync cursors > 4096 chars (up to 65536) must persist without Postgres 23514 failure.
+    const longCursor = JSON.stringify({
+      v: 1,
+      deltaByFolder: {
+        inbox: `https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=${'a'.repeat(4500)}`,
+        sent: `https://graph.microsoft.com/v1.0/me/mailFolders/sent/messages/delta?$deltatoken=${'b'.repeat(4500)}`,
+      },
+    });
+    expect(longCursor.length).toBeGreaterThan(4096);
+    expect(longCursor.length).toBeLessThanOrEqual(65536);
+
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      { mailboxId: mailbox.id, nextCursor: longCursor },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId: org.orgId },
+    );
+
+    const storedCursor = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ sync_cursor: string | null }>(
+        'SELECT sync_cursor FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2',
+        [org.orgId, mailbox.id],
+      );
+      return rows[0]?.sync_cursor ?? null;
+    });
+    expect(storedCursor).toBe(longCursor);
+  });
 });

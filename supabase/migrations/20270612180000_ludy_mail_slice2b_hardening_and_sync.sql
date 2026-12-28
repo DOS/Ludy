@@ -17,6 +17,34 @@ SET LOCAL lock_timeout = '2s';
 -- 1. Schema additions on ludy_mail.thread and ludy_mail.message
 -- ============================================================================
 
+-- Widen sync_cursor length cap from 4096 to 65536 for structured Gmail/Outlook/IMAP sync cursors (#13487).
+DO $$
+DECLARE
+  v_con text;
+BEGIN
+  FOR v_con IN
+    SELECT c.conname
+    FROM pg_catalog.pg_constraint c
+    WHERE c.conrelid = 'ludy_mail.mailbox_account'::regclass
+      AND c.contype = 'c'
+      AND c.conname <> 'mailbox_account_sync_cursor_ck'
+      AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%sync_cursor%'
+  LOOP
+    EXECUTE pg_catalog.format('ALTER TABLE ludy_mail.mailbox_account DROP CONSTRAINT IF EXISTS %I', v_con);
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_constraint
+    WHERE conname = 'mailbox_account_sync_cursor_ck'
+      AND conrelid = 'ludy_mail.mailbox_account'::regclass
+  ) THEN
+    ALTER TABLE ludy_mail.mailbox_account
+      ADD CONSTRAINT mailbox_account_sync_cursor_ck
+      CHECK (sync_cursor IS NULL OR pg_catalog.length(sync_cursor) <= 65536);
+  END IF;
+END $$;
+
 ALTER TABLE ludy_mail.thread
   ADD COLUMN IF NOT EXISTS private_draft_author_user_id uuid;
 
