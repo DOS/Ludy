@@ -62558,6 +62558,7 @@ export const en = {
         register: 'Register a hosted custom mail domain',
         verify: 'Request DNS verification for a hosted custom mail domain',
         record_check: 'Record DNS verification results for a hosted custom mail domain',
+        complete_claim_release: 'Complete hosted domain revocation and release domain claim',
         remove: 'Remove a hosted custom mail domain',
         list: 'List hosted custom mail domains',
       },

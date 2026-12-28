@@ -155,6 +155,7 @@ interface HostedDomainRow {
   verified_at: Date | string | null;
   failing_since: Date | string | null;
   unavailable_since: Date | string | null;
+  claim_release_started_at: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -475,6 +476,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
       'verified_at',
       'failing_since',
       'unavailable_since',
+      'claim_release_started_at',
       'next_check_at',
       'updated_at',
     ]),
@@ -523,9 +525,10 @@ export const mailHostedDomainRecordCheck = defineCommand({
       },
     );
 
-    const wantsReleaseHold = previous === 'failing' && step.status === 'pending';
-    let releaseQueued = false;
-    if (wantsReleaseHold) {
+    const releaseAlreadyStarted = row.claim_release_started_at !== null;
+    const wantsReleaseHold = releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending');
+    let releaseQueued = releaseAlreadyStarted;
+    if (wantsReleaseHold && !releaseQueued) {
       // Hold the global domain claim until durable worker-side Stalwart revocation removes all principals
       // and cross-domain aliases under this domain (#13566).
       const liveDomainMailbox = await ctx.trx
@@ -563,6 +566,11 @@ export const mailHostedDomainRecordCheck = defineCommand({
 
     const effectiveStatus: MailHostedDomainStatus = releaseQueued ? 'failing' : step.status;
     const releasedHold = previous === 'failing' && effectiveStatus === 'pending';
+    const nextClaimReleaseStartedAt = releaseQueued
+      ? row.claim_release_started_at
+        ? new Date(row.claim_release_started_at)
+        : ctx.now
+      : null;
     const nextCheckAt = new Date(ctx.now.getTime() + step.nextCheckSeconds * 1000);
 
     const nextMx = input.mxChecked === false ? row.mx_verified : input.mxVerified;
@@ -613,6 +621,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
               ? new Date(row.unavailable_since)
               : ctx.now
           : null,
+        claim_release_started_at: nextClaimReleaseStartedAt,
         checked_at: ctx.now,
         next_check_at: nextCheckAt,
         updated_at: ctx.now,
@@ -655,12 +664,14 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       'verified_at',
       'failing_since',
       'unavailable_since',
+      'claim_release_started_at',
       'next_check_at',
       'updated_at',
     ]),
     tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', [
       'status',
       'hosted_aliases',
+      'hosted_revoke_requested_at',
       'sync_cursor',
       'updated_at',
     ]),
@@ -686,7 +697,11 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
     );
 
     const failingElapsedMs = row.failing_since ? Math.max(0, ctx.now.getTime() - new Date(row.failing_since).getTime()) : 0;
-    if (row.status !== 'failing' || failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
+    if (
+      row.status !== 'failing' ||
+      row.claim_release_started_at === null ||
+      failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+    ) {
       ctx.audit({
         hostedDomainId: row.id,
         domain: row.domain,
@@ -723,21 +738,6 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       );
     }
 
-    for (const box of liveMailboxes) {
-      await sql`SELECT ludy_mail.mailbox_credential_drop(${box.id}::uuid)`.execute(ctx.trx).catch(mapHostedDbError);
-      await ctx.trx
-        .updateTable('ludy_mail.mailbox_account')
-        .set({
-          status: 'disconnected',
-          hosted_aliases: [],
-          sync_cursor: null,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', box.id)
-        .execute();
-    }
-
     const domainSuffix = `@${row.domain.toLowerCase()}`;
     const externalHolders = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
@@ -757,6 +757,38 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       .orderBy('id', 'asc')
       .forUpdate()
       .execute();
+
+    const detachedSet = new Set(
+      input.detachedExternalAliases.map((a) => `${a.mailboxId}:${a.aliasAddress.toLowerCase()}`),
+    );
+    for (const holder of externalHolders) {
+      const currentAliases = Array.isArray(holder.hosted_aliases) ? holder.hosted_aliases : [];
+      for (const alias of currentAliases) {
+        if (alias.toLowerCase().endsWith(domainSuffix) && !detachedSet.has(`${holder.id}:${alias.toLowerCase()}`)) {
+          throw new DomainError(
+            'HOSTED_MAILBOX_REVOKE_INCOMPLETE',
+            409,
+            'Vẫn còn bí danh tên miền chưa được gỡ trên máy chủ thư trước khi giải phóng tên miền',
+          );
+        }
+      }
+    }
+
+    for (const box of liveMailboxes) {
+      await sql`SELECT ludy_mail.mailbox_credential_drop(${box.id}::uuid)`.execute(ctx.trx).catch(mapHostedDbError);
+      await ctx.trx
+        .updateTable('ludy_mail.mailbox_account')
+        .set({
+          status: 'disconnected',
+          hosted_aliases: [],
+          hosted_revoke_requested_at: null,
+          sync_cursor: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', box.id)
+        .execute();
+    }
 
     let detachedAliasCount = 0;
     for (const holder of externalHolders) {
@@ -786,6 +818,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
         verified_at: null,
         failing_since: null,
         unavailable_since: null,
+        claim_release_started_at: null,
         next_check_at: nextCheckAt,
         updated_at: ctx.now,
       })
@@ -1054,7 +1087,7 @@ export const mailHostedMailboxCreate = defineCommand({
 
     const domainRow = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider', 'status'])
+      .select(['id', 'domain', 'provisioning_provider', 'status', 'claim_release_started_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.hostedDomainId)
       .forKeyShare()
@@ -1062,6 +1095,9 @@ export const mailHostedMailboxCreate = defineCommand({
 
     if (!domainRow) {
       throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền hộp thư công ty');
+    }
+    if (domainRow.claim_release_started_at !== null) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
     }
     if (domainRow.status === 'failing') {
       throw new DomainError('HOSTED_DOMAIN_FAILING', 409, 'Bản ghi DNS của tên miền đang lỗi; hãy khắc phục và kiểm tra lại trước khi tạo hộp thư');
@@ -1211,12 +1247,15 @@ export const mailHostedMailboxAliasSet = defineCommand({
 
     const domainRow = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider', 'status'])
+      .select(['id', 'domain', 'provisioning_provider', 'status', 'claim_release_started_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', row.hosted_domain_id)
       .executeTakeFirst();
     if (!domainRow) {
       throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (domainRow.claim_release_started_at !== null) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
     }
     if (domainRow.status === 'pending') {
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền này');
@@ -1459,10 +1498,13 @@ export const mailHostedMailboxTransfer = defineCommand({
     const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
     const domains = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'status'])
+      .select(['id', 'status', 'claim_release_started_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', domainIds)
       .execute();
+    if (domains.some((d) => d.claim_release_started_at !== null)) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
+    }
     if (domains.length !== domainIds.length || domains.some((d) => d.status === 'pending')) {
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');
     }
@@ -1550,6 +1592,8 @@ export const mailHostedMailboxTransfer = defineCommand({
     const archiveFolderName = input.archiveFolderName ?? archiveFolderNameForAddress(source.email_address);
 
     if (input.mode === 'archive_copy') {
+      // Bare ON CONFLICT DO NOTHING (no conflict target) avoids PG17's SELECT RLS check on ludy_mail.folder
+      // when an org owner/admin who is not in ludy_mail.mailbox_member triggers archive_copy (#13566).
       await ctx.trx
         .insertInto('ludy_mail.folder')
         .values({
@@ -1562,7 +1606,7 @@ export const mailHostedMailboxTransfer = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doNothing())
+        .onConflict((oc) => oc.doNothing())
         .execute();
     } else if (input.mode === 'reassign_owner' && !input.targetManagerUserId) {
       // Promote active managers of the target mailbox onto the source mailbox when no explicit targetManagerUserId was passed.
@@ -1679,9 +1723,6 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
     if (target.status !== 'active') {
       throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
     }
-    if (target.status !== 'active') {
-      throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
-    }
     if (input.addSourceAsAlias) {
       const existingTargetAliases = Array.isArray(target.hosted_aliases) ? target.hosted_aliases : [];
       const sourceAddr = source.email_address.toLowerCase();
@@ -1697,7 +1738,7 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
     const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
     const domainRows = await ctx.trx
       .selectFrom('ludy_mail.hosted_domain')
-      .select(['id', 'domain', 'provisioning_provider', 'status'])
+      .select(['id', 'domain', 'provisioning_provider', 'status', 'claim_release_started_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', 'in', domainIds)
       .execute();
@@ -1706,6 +1747,9 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
     const targetDom = domById.get(target.hosted_domain_id);
     if (!sourceDom || !targetDom) {
       throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền của hộp thư');
+    }
+    if (sourceDom.claim_release_started_at !== null || targetDom.claim_release_started_at !== null) {
+      throw new DomainError('HOSTED_DOMAIN_RELEASING', 409, 'Tên miền đang trong quá trình giải phóng sau khi mất quyền xác minh DNS');
     }
     if (sourceDom.status === 'pending' || targetDom.status === 'pending') {
       throw new DomainError('HOSTED_DOMAIN_NOT_VERIFIED', 409, 'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này');

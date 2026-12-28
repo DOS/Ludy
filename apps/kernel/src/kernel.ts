@@ -1728,30 +1728,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     }
     const stops: Array<() => Promise<void>> = [];
     // Shared Ludy Mail provider bundle so API connect/sandbox-seeding and worker sync share the same sandbox instance in `all` mode (#13558).
-    const sharedMailProvisioning: MailboxProvisioningAdapter = (() => {
-      const prov = config.MAIL_PROVISION_PROVIDER;
-      if (prov === 'stalwart') {
-        if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
-          throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
-        }
-        return createMailboxProvisioningAdapter({
-          provider: 'stalwart',
-          adminUrl: config.MAIL_PROVISION_ADMIN_URL,
-          auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
-          allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
-          allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
-        });
-      }
-      if (prov === 'external_imap') {
-        return createMailboxProvisioningAdapter({ provider: 'external_imap' });
-      }
-      if (prov === 'sandbox') {
-        return createMailboxProvisioningAdapter({ provider: 'sandbox' });
-      }
-      return createMailboxProvisioningAdapter({
-        provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
-      });
-    })();
+    const sharedMailProvisioning = buildMailProvisioningFromConfig(config);
     const sharedMailProviders: MailProvidersBundle = {
       imapSmtp: new LudyMailImapSmtpConnector(),
       sandbox: new LudyMailSandboxConnector(),
@@ -2229,18 +2206,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     const workerUrl = config.WORKER_DATABASE_URL;
     if (!workerUrl) throw new Error('WORKER_DATABASE_URL is required for org-purge; run it in the worker container');
     const { pool, runtime } = buildRuntime(workerUrl, 'crove-operator', config.WORKER_DATABASE_POOL_MAX);
-    const mailProvisioning: MailboxProvisioningAdapter =
-      config.MAIL_PROVISION_PROVIDER === 'stalwart' && config.MAIL_PROVISION_ADMIN_URL && config.MAIL_PROVISION_ADMIN_TOKEN
-        ? createMailboxProvisioningAdapter({
-            provider: 'stalwart',
-            adminUrl: config.MAIL_PROVISION_ADMIN_URL,
-            auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
-            allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
-            allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
-          })
-        : createMailboxProvisioningAdapter({
-            provider: config.MAIL_PROVISION_PROVIDER === 'external_imap' ? 'external_imap' : isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
-          });
+    const mailProvisioning = buildMailProvisioningFromConfig(config);
     runtime.register({ commands: [orgPurgeCommand({ store: resolved.storage, mailProvisioning })] });
     try {
       await assertRlsEnforced(pool);
@@ -2457,6 +2423,33 @@ export function defaultAdapters(config: Config): KernelAdapters {
     agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
     signHashAnchor: resolveHashAnchorProviderFromConfig(config),
   };
+}
+
+// Builds the hosted company mailbox provisioning adapter from deployment configuration so API, worker,
+// and org-purge share identical provider resolution (#13566).
+function buildMailProvisioningFromConfig(config: Config): MailboxProvisioningAdapter {
+  const prov = config.MAIL_PROVISION_PROVIDER;
+  if (prov === 'stalwart') {
+    if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
+      throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
+    }
+    return createMailboxProvisioningAdapter({
+      provider: 'stalwart',
+      adminUrl: config.MAIL_PROVISION_ADMIN_URL,
+      auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
+      allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
+      allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
+    });
+  }
+  if (prov === 'external_imap') {
+    return createMailboxProvisioningAdapter({ provider: 'external_imap' });
+  }
+  if (prov === 'sandbox') {
+    return createMailboxProvisioningAdapter({ provider: 'sandbox' });
+  }
+  return createMailboxProvisioningAdapter({
+    provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
+  });
 }
 
 // The worker's detective security alerts (#996): the thresholds, and the prober's webhook when it is set. A webhook the

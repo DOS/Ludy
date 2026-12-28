@@ -181,7 +181,16 @@ export type MailHostedDomainRemoveResult = z.infer<typeof zMailHostedDomainRemov
 
 export const zMailHostedDomainCompleteClaimReleaseInput = z.strictObject({
   id: zId,
-  revokedMailboxIds: z.array(zId).max(1000),
+  revokedMailboxIds: z.array(zId).max(10_000),
+  detachedExternalAliases: z
+    .array(
+      z.strictObject({
+        mailboxId: zId,
+        aliasAddress: z.string().trim().email().max(254),
+      }),
+    )
+    .max(10_000)
+    .default([]),
 });
 export type MailHostedDomainCompleteClaimReleaseInput = z.infer<typeof zMailHostedDomainCompleteClaimReleaseInput>;
 

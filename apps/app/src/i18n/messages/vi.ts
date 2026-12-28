@@ -62591,6 +62591,7 @@ export const vi = {
         register: 'Đăng ký tên miền hộp thư công ty',
         verify: 'Yêu cầu kiểm tra bản ghi DNS tên miền hộp thư công ty',
         record_check: 'Ghi nhận kết quả kiểm tra DNS tên miền hộp thư công ty',
+        complete_claim_release: 'Hoàn tất thu hồi và giải phóng tên miền hộp thư công ty',
         remove: 'Xóa tên miền hộp thư công ty',
         list: 'Xem danh sách tên miền hộp thư công ty',
       },

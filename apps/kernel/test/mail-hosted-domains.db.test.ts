@@ -489,6 +489,18 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     );
     expect(archiveFolders).toEqual([{ name: 'Archive/an', kind: 'archive' }]);
 
+    // Running archive_copy a second time as the same non-member admin hits the ON CONFLICT DO NOTHING path
+    // and must still succeed under PG17 RLS (no SELECT policy violation).
+    const repeatArchiveTransfer = await transferHostedMailboxRpc(localRpcDeps(), orgA, asMfa(adminNonMember), {
+      sourceMailboxId: srcBox.id,
+      targetMailboxId: dstBox.id,
+      mode: 'archive_copy',
+      suspendSource: false,
+      addSourceAsAlias: true,
+      operatorManaged: false,
+    });
+    expect(repeatArchiveTransfer.archiveFolderName).toBe('Archive/an');
+
     // Item 2: mail.hosted_mailbox.transfer re-checks target.status !== 'active' under FOR UPDATE.
     await suspendHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
       mailboxId: dstBox.id,
@@ -516,18 +528,24 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       operatorManaged: false,
     });
 
-    // Item 3b: member offboarding removes mailbox_member rows, suspends zero-member hosted mailbox,
-    // rotates upstream credentials on all accessed hosted mailboxes, and suspends zero-member upstream.
+    // Item 3b: real kernel.member.remove cascade-deletes mailbox_member rows via FK, firing
+    // z_mailbox_member_mark_hosted_revoke so mail.mailbox.revoke_for_member still picks up every hosted
+    // mailbox the departed member accessed, suspends zero-member mailboxes, and queues durable rotation.
     // Remove ownerA from soloBox so departingMember is its sole remaining member.
     await api.execute(
       'mail.mailbox.member_remove',
       { mailboxId: soloBox.id, userId: ownerA },
       { actor: asUser(ownerA), orgId: orgA },
     );
+    await api.execute(
+      'kernel.member.remove',
+      { userId: departingMember },
+      { actor: asMfa(ownerA), orgId: orgA },
+    );
     const revokeRes = await worker.execute<{
       userId: string;
-      hostedRevokeCount: number;
-      hostedSuspendedCount: number;
+      hostedRevokeCount?: number;
+      hostedSuspendedCount?: number;
     }>(
       'mail.mailbox.revoke_for_member',
       { userId: departingMember },
@@ -608,7 +626,6 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
 
     // A failing provisioning adapter must NOT release the domain claim.
     const failingAdapter: MailboxProvisioningAdapter = {
-      ...localProv,
       provider: 'sandbox',
       provisionDomain: (i) => localProv.provisionDomain(i),
       createMailbox: (i) => localProv.createMailbox(i),

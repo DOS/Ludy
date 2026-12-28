@@ -595,8 +595,8 @@ export const mailMailboxRevokeForMember = defineCommand({
     userId: string;
     disconnectedCount: number;
     disconnectingCount: number;
-    hostedRevokeCount: number;
-    hostedSuspendedCount: number;
+    hostedRevokeCount?: number;
+    hostedSuspendedCount?: number;
   }> => {
     requireSystem(ctx);
 
@@ -655,8 +655,9 @@ export const mailMailboxRevokeForMember = defineCommand({
       }
     }
 
-    // Revoke the departed member's shared mailbox memberships and queue durable Stalwart credential rotation
-    // (plus suspension when no remaining members stay on the mailbox) for every hosted mailbox they accessed (#13566).
+    // Revoke any remaining shared mailbox memberships for the departed member and also pick up hosted
+    // mailboxes marked by z_mailbox_member_mark_hosted_revoke when kernel.member.remove cascade-deleted
+    // ludy_mail.mailbox_member rows before this command ran (#13566).
     const departedMemberships = await ctx.trx
       .selectFrom('ludy_mail.mailbox_member as mm')
       .innerJoin('ludy_mail.mailbox_account as m', (join) =>
@@ -676,13 +677,21 @@ export const mailMailboxRevokeForMember = defineCommand({
         .execute();
     }
 
-    const affectedHostedIds = [
-      ...new Set(
-        departedMemberships
-          .filter((r) => r.hosted_domain_id !== null && r.status !== 'disconnected')
-          .map((r) => r.id),
-      ),
-    ].sort();
+    const directHostedIds = departedMemberships
+      .filter((r) => r.hosted_domain_id !== null && r.status !== 'disconnected')
+      .map((r) => r.id);
+
+    const markedHosted = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('scope', '=', 'shared')
+      .where('hosted_domain_id', 'is not', null)
+      .where('status', '<>', 'disconnected')
+      .where('hosted_revoke_requested_at', 'is not', null)
+      .execute();
+
+    const affectedHostedIds = [...new Set([...directHostedIds, ...markedHosted.map((r) => r.id)])].sort();
 
     const hostedMailboxIds: string[] = [];
     const suspendMailboxIds: string[] = [];
@@ -712,18 +721,29 @@ export const mailMailboxRevokeForMember = defineCommand({
           .executeTakeFirst();
         if (!remaining) {
           suspendMailboxIds.push(hosted.id);
+          await ctx.trx
+            .updateTable('ludy_mail.mailbox_account')
+            .set({
+              status: 'suspended',
+              hosted_revoke_requested_at: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', hosted.id)
+            .execute();
           if (hosted.status !== 'suspended') {
-            await ctx.trx
-              .updateTable('ludy_mail.mailbox_account')
-              .set({
-                status: 'suspended',
-                updated_at: ctx.now,
-              })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', hosted.id)
-              .execute();
             hostedSuspendedCount += 1;
           }
+        } else {
+          await ctx.trx
+            .updateTable('ludy_mail.mailbox_account')
+            .set({
+              hosted_revoke_requested_at: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', hosted.id)
+            .execute();
         }
       }
 
@@ -743,13 +763,19 @@ export const mailMailboxRevokeForMember = defineCommand({
       hostedRevokeCount: hostedMailboxIds.length,
       hostedSuspendedCount,
     });
-    return {
-      userId: input.userId,
-      disconnectedCount,
-      disconnectingCount,
-      hostedRevokeCount: hostedMailboxIds.length,
-      hostedSuspendedCount,
-    };
+    return hostedMailboxIds.length > 0
+      ? {
+          userId: input.userId,
+          disconnectedCount,
+          disconnectingCount,
+          hostedRevokeCount: hostedMailboxIds.length,
+          hostedSuspendedCount,
+        }
+      : {
+          userId: input.userId,
+          disconnectedCount,
+          disconnectingCount,
+        };
   },
 });
 

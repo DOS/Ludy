@@ -16,6 +16,8 @@ import { ProvisioningError, type MailboxProvisioningAdapter } from '@ludy/mail';
 import { HOSTED_FAILING_HOLD_LIMIT_SECONDS } from '@ludy/mod-mail';
 
 const SYSTEM_HOSTED_REVOKE: SystemActor = { type: 'system', component: 'mail.hosted_revoke' };
+const REVOKE_PAGE_SIZE = 500;
+const REVOKE_MAX_PAGES = 20;
 
 export type MailHostedRevokeJob =
   | {
@@ -57,6 +59,7 @@ interface HostedRevokeTargetRow {
   domain: string;
   domain_status: string;
   failing_since: Date | string | null;
+  claim_release_started_at: Date | string | null;
   provisioning_provider: string;
   email_address: string;
   status: string;
@@ -70,6 +73,7 @@ interface HostedExternalAliasRow {
   provisioning_provider: string;
   domain_status: string;
   failing_since: Date | string | null;
+  claim_release_started_at: Date | string | null;
 }
 
 function assertAdapterAvailable(
@@ -96,6 +100,55 @@ function isNotFoundProvisioningError(error: unknown): boolean {
   return error instanceof ProvisioningError && error.code === 'MAILBOX_NOT_FOUND';
 }
 
+async function listAllRevokeTargets(
+  workerDb: Db,
+  orgId: string,
+  hostedDomainId: string | null,
+  mailboxIds: readonly string[] | null,
+): Promise<HostedRevokeTargetRow[]> {
+  const all: HostedRevokeTargetRow[] = [];
+  let afterId: string | null = null;
+  for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
+    const { rows } = await sql<HostedRevokeTargetRow>`
+      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since, claim_release_started_at,
+             provisioning_provider, email_address, status, hosted_aliases
+      FROM ludy_mail.hosted_mailboxes_for_revoke(${orgId}::uuid, ${hostedDomainId}::uuid, ${mailboxIds}::uuid[], ${afterId}::uuid)
+    `.execute(workerDb);
+    all.push(...rows);
+    if (rows.length < REVOKE_PAGE_SIZE) break;
+    afterId = rows[rows.length - 1]!.mailbox_id;
+  }
+  return all;
+}
+
+async function listAllExternalAliases(
+  workerDb: Db,
+  orgId: string,
+  hostedDomainId: string,
+): Promise<HostedExternalAliasRow[]> {
+  const all: HostedExternalAliasRow[] = [];
+  let afterMailboxId: string | null = null;
+  let afterAlias: string | null = null;
+  for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
+    const { rows } = await sql<HostedExternalAliasRow>`
+      SELECT mailbox_id, email_address, alias_address, provisioning_provider,
+             domain_status, failing_since, claim_release_started_at
+      FROM ludy_mail.hosted_domain_external_aliases(
+        ${orgId}::uuid,
+        ${hostedDomainId}::uuid,
+        ${afterMailboxId}::uuid,
+        ${afterAlias}::text
+      )
+    `.execute(workerDb);
+    all.push(...rows);
+    if (rows.length < REVOKE_PAGE_SIZE) break;
+    const last = rows[rows.length - 1]!;
+    afterMailboxId = last.mailbox_id;
+    afterAlias = last.alias_address;
+  }
+  return all;
+}
+
 export async function runMailHostedRevokeJob(
   deps: MailHostedRevokeDeps,
   job: MailHostedRevokeJob,
@@ -103,23 +156,22 @@ export async function runMailHostedRevokeJob(
   const nowMs = (deps.now ?? Date.now)();
 
   if (job.kind === 'domain_claim_release') {
-    const [{ rows: targets }, { rows: externalAliases }] = await Promise.all([
-      sql<HostedRevokeTargetRow>`
-        SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since,
-               provisioning_provider, email_address, status, hosted_aliases
-        FROM ludy_mail.hosted_mailboxes_for_revoke(${job.orgId}::uuid, ${job.hostedDomainId}::uuid, NULL)
-      `.execute(deps.workerDb),
-      sql<HostedExternalAliasRow>`
-        SELECT mailbox_id, email_address, alias_address, provisioning_provider, domain_status, failing_since
-        FROM ludy_mail.hosted_domain_external_aliases(${job.orgId}::uuid, ${job.hostedDomainId}::uuid)
-      `.execute(deps.workerDb),
+    const [targets, externalAliases] = await Promise.all([
+      listAllRevokeTargets(deps.workerDb, job.orgId, job.hostedDomainId, null),
+      listAllExternalAliases(deps.workerDb, job.orgId, job.hostedDomainId),
     ]);
 
     const domainStatus = targets[0]?.domain_status ?? externalAliases[0]?.domain_status ?? null;
     const failingSinceRaw = targets[0]?.failing_since ?? externalAliases[0]?.failing_since ?? null;
+    const releaseStartedRaw =
+      targets[0]?.claim_release_started_at ?? externalAliases[0]?.claim_release_started_at ?? null;
     if (domainStatus !== null) {
       const failingElapsedMs = failingSinceRaw ? Math.max(0, nowMs - new Date(failingSinceRaw).getTime()) : 0;
-      if (domainStatus !== 'failing' || failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
+      if (
+        domainStatus !== 'failing' ||
+        releaseStartedRaw === null ||
+        failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+      ) {
         return {
           kind: job.kind,
           deletedCount: 0,
@@ -141,6 +193,7 @@ export async function runMailHostedRevokeJob(
     let deletedCount = 0;
     if (adapter) {
       for (const alias of externalAliases) {
+        if (alias.provisioning_provider !== adapter.provider) continue;
         try {
           await adapter.removeAlias({
             mailboxAddress: alias.email_address,
@@ -154,6 +207,7 @@ export async function runMailHostedRevokeJob(
       }
 
       for (const target of targets) {
+        if (target.provisioning_provider !== adapter.provider) continue;
         await adapter.deleteMailbox({
           address: target.email_address,
           idempotent: true,
@@ -163,14 +217,34 @@ export async function runMailHostedRevokeJob(
     }
 
     const revokedMailboxIds = targets.map((t) => t.mailbox_id);
-    const completed = await deps.runtime.execute<MailHostedDomainCompleteClaimReleaseResult>(
-      'mail.hosted_domain.complete_claim_release',
-      {
-        id: job.hostedDomainId,
-        revokedMailboxIds,
-      },
-      { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
-    );
+    const detachedExternalAliases = externalAliases.map((a) => ({
+      mailboxId: a.mailbox_id,
+      aliasAddress: a.alias_address,
+    }));
+    let completed: MailHostedDomainCompleteClaimReleaseResult;
+    try {
+      completed = await deps.runtime.execute<MailHostedDomainCompleteClaimReleaseResult>(
+        'mail.hosted_domain.complete_claim_release',
+        {
+          id: job.hostedDomainId,
+          revokedMailboxIds,
+          detachedExternalAliases,
+        },
+        { actor: SYSTEM_HOSTED_REVOKE, orgId: job.orgId },
+      );
+    } catch (error) {
+      if (error instanceof DomainError && error.code === 'HOSTED_DOMAIN_NOT_FOUND') {
+        return {
+          kind: job.kind,
+          deletedCount,
+          detachedAliasCount,
+          rotatedCount: 0,
+          suspendedCount: 0,
+          claimReleased: false,
+        };
+      }
+      throw error;
+    }
 
     return {
       kind: job.kind,
@@ -194,12 +268,7 @@ export async function runMailHostedRevokeJob(
       };
     }
 
-    const { rows: targets } = await sql<HostedRevokeTargetRow>`
-      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since,
-             provisioning_provider, email_address, status, hosted_aliases
-      FROM ludy_mail.hosted_mailboxes_for_revoke(${job.orgId}::uuid, NULL, ${job.mailboxIds}::uuid[])
-    `.execute(deps.workerDb);
-
+    const targets = await listAllRevokeTargets(deps.workerDb, job.orgId, null, job.mailboxIds);
     if (targets.length === 0) {
       return {
         kind: job.kind,
@@ -221,6 +290,7 @@ export async function runMailHostedRevokeJob(
     let suspendedCount = 0;
     if (adapter) {
       for (const target of targets) {
+        if (target.provisioning_provider !== adapter.provider) continue;
         let ephemeral: string | null = generateEphemeralPassword();
         try {
           await adapter.rotatePassword({
@@ -235,7 +305,8 @@ export async function runMailHostedRevokeJob(
           ephemeral = null;
         }
 
-        if (suspendSet.has(target.mailbox_id)) {
+        // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
+        if (suspendSet.has(target.mailbox_id) && target.status === 'suspended') {
           try {
             await adapter.suspendMailbox({
               address: target.email_address,
@@ -260,12 +331,7 @@ export async function runMailHostedRevokeJob(
   }
 
   // job.kind === 'org_offboard_suspend'
-  const { rows: targets } = await sql<HostedRevokeTargetRow>`
-    SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since,
-           provisioning_provider, email_address, status, hosted_aliases
-    FROM ludy_mail.hosted_mailboxes_for_revoke(${job.orgId}::uuid, NULL, NULL)
-  `.execute(deps.workerDb);
-
+  const targets = await listAllRevokeTargets(deps.workerDb, job.orgId, null, null);
   if (targets.length === 0) {
     return {
       kind: job.kind,
@@ -286,6 +352,7 @@ export async function runMailHostedRevokeJob(
   let suspendedCount = 0;
   if (adapter) {
     for (const target of targets) {
+      if (target.provisioning_provider !== adapter.provider) continue;
       let ephemeral: string | null = generateEphemeralPassword();
       try {
         await adapter.rotatePassword({

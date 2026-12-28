@@ -104,6 +104,7 @@ async function revokeHostedMailboxesOnPurge(
   if (!provisioning) return 0;
   let revoked = 0;
   for (const box of mailboxes) {
+    if (box.provisioning_provider !== provisioning.provider) continue;
     await provisioning.deleteMailbox({ address: box.email_address, idempotent: true });
     revoked += 1;
   }

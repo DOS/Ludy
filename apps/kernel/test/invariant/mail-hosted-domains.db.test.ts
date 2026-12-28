@@ -163,8 +163,8 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_key_counts()', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal_get(uuid, uuid)', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal(uuid, uuid, text, text, text, bytea)', 'EXECUTE')
-            OR has_function_privilege(r, 'ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[])', 'EXECUTE')
-            OR has_function_privilege(r, 'ludy_mail.hosted_domain_external_aliases(uuid, uuid)', 'EXECUTE')`,
+            OR has_function_privilege(r, 'ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[], uuid)', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.hosted_domain_external_aliases(uuid, uuid, uuid, text)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
@@ -403,8 +403,15 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
       email: 'plain-member@transfer-inv.test',
       name: 'Plain Member',
     });
+    const viewerId = await upsertIdentity(appDb, {
+      issuer: 'inv-transfer',
+      subject: 'org-viewer',
+      email: 'viewer@transfer-inv.test',
+      name: 'Org Viewer',
+    });
     await addMember(orgId, ownerId, 'admin-nm@transfer-inv.test', adminId, 'admin');
     await addMember(orgId, ownerId, 'plain-member@transfer-inv.test', memberId, 'member');
+    await addMember(orgId, ownerId, 'viewer@transfer-inv.test', viewerId, 'viewer');
 
     await asTenantUser(orgId, adminId, async (c) => {
       await c.query(
@@ -427,6 +434,15 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
         c.query(
           `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
            VALUES ($1, $2, 'archive', 'Archive/member-bad', 'Archive/member-bad', 45)`,
+          [orgId, targetBox.id],
+        ),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asTenantUser(orgId, viewerId, (c) =>
+        c.query(
+          `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+           VALUES ($1, $2, 'archive', 'Archive/viewer-bad', 'Archive/viewer-bad', 45)`,
           [orgId, targetBox.id],
         ),
       ),
