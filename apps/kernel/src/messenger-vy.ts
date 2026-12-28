@@ -146,8 +146,9 @@ export async function dispatchMessengerCoworkerMention(
   const threadParentId = opts.parentMessageId ?? opts.triggerMessageId;
   const replyIdempotencyKey = coworkerReplyIdempotencyKey(coworkerKey, opts.triggerMessageId);
 
-  // For Vy (gm), preserve fast AI-off short-circuit before hitting DB or model when AI is disabled at deployment level.
-  if (coworkerKey === 'gm' && (!opts.aiEnabled || !opts.responder)) {
+  // Core Messenger must remain silent for ALL AI coworkers when deployment-level AI is disabled.
+  // Also preserve fast short-circuit for gm (Vy) when responder is absent.
+  if (!opts.aiEnabled || (coworkerKey === 'gm' && !opts.responder)) {
     return {
       coworkerKey,
       displayName,
@@ -227,6 +228,34 @@ export async function dispatchMessengerCoworkerMention(
     };
   }
 
+  // Check 4-level kill switches (global AI, org, module kernel, agent targets) before ANY coworker reply or notice.
+  try {
+    const ks = await opts.runtime.query<{ stopped: boolean }>(
+      'kernel.coworker.kill_switch.check',
+      { agentTargets: [coworkerKey] },
+      { actor: opts.actor, orgId: opts.orgId },
+    );
+    if (ks.stopped) {
+      return {
+        coworkerKey,
+        displayName,
+        status: 'kill_switched',
+        replyMessageId: null,
+        proposalId: null,
+        note: `${displayName} is currently paused by the kill switch`,
+      };
+    }
+  } catch {
+    return {
+      coworkerKey,
+      displayName,
+      status: 'failed',
+      replyMessageId: null,
+      proposalId: null,
+      note: `Unable to verify ${displayName} availability`,
+    };
+  }
+
   // Disabled gm (Vy) org entitlement: stop without calling model.
   if (coworkerKey === 'gm' && readiness === 'disabled') {
     return {
@@ -286,34 +315,6 @@ export async function dispatchMessengerCoworkerMention(
         note: `Unable to post ${displayName} availability notice`,
       };
     }
-  }
-
-  // Check 4-level kill switches (global AI, org, module kernel, agent targets).
-  try {
-    const ks = await opts.runtime.query<{ stopped: boolean }>(
-      'kernel.coworker.kill_switch.check',
-      { agentTargets: [coworkerKey] },
-      { actor: opts.actor, orgId: opts.orgId },
-    );
-    if (ks.stopped) {
-      return {
-        coworkerKey,
-        displayName,
-        status: 'kill_switched',
-        replyMessageId: null,
-        proposalId: null,
-        note: `${displayName} is currently paused by the kill switch`,
-      };
-    }
-  } catch {
-    return {
-      coworkerKey,
-      displayName,
-      status: 'failed',
-      replyMessageId: null,
-      proposalId: null,
-      note: `Unable to verify ${displayName} availability`,
-    };
   }
 
   // Extract clean coworker prompt (supporting custom display name + default roster name).

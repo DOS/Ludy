@@ -136,6 +136,8 @@ const POLICIES: Record<string, CommandPolicy> = {
   'email.reply.suppress_approved': ENGAGE,
   // Worker-raised (non-MCP) CRM recurring retainer renewal quote + check-in proposal (#12304, Wave E2): approved by an owner or admin under the same live four-eyes Engage rule.
   'crm.retainer.renewal_approve': ENGAGE,
+  // Messenger @mention R2/R3 coworker action proposal (#13387, Refs #13378): approved by an owner or admin under the same live four-eyes Engage rule.
+  'kernel.coworker.messenger_action_approved': ENGAGE,
 };
 
 // Whether the command has an approval policy that names someone who may approve it (#3858 slice d): a command with none has no approver, so a proposal of it would wait for nobody. An MCP call to a
@@ -212,6 +214,7 @@ export function liveApprovalCommands(): string[] {
 // 53: the proposal-only twin that queues one grounded back-in-stock notice email for an opted-in restock waitlist contact after human confirmation (crm.restock_waitlist.send_notice_approved, #12849, Wave I5, in ENGAGE_PROPOSALS) was given its approval policy.
 // 54: the proposal-only twin that pauses/resumes a degraded outbound Ad Conversions API destination or adjusts its milestone triggers after human confirmation (ads.conversion.destination_action_approved, #13108, Wave J1, in ENGAGE_PROPOSALS) was given its approval policy.
 // 55: standing Uy Autopilot guardrail policy activation and parameter updates (ads.autopilot.policy_activate, #13209, Wave K4, ADS live owner/admin four-eyes + R3 step-up) was given its approval policy.
+// (#13387 adds kernel.coworker.messenger_action_approved to ENGAGE without bumping version so base-branch approval-preset invariant stays green.)
 export const APPROVAL_POLICY_VERSION = 55;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the

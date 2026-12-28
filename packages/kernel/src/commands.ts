@@ -13,6 +13,7 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
   tableWrite,
+  zApprovedCall,
   zBulkApproveItems,
   zExchangeRate,
   zId,
@@ -52,7 +53,7 @@ import { channelCommands } from './channels.ts';
 import { extensionCommands } from './extension.ts';
 import { mcpCommands } from './mcp.ts';
 import { partnerConnectCommands } from './partner-connect.ts';
-import { conversationProposalCommands } from './engage-proposals.ts';
+import { conversationProposalCommands, requireApprover } from './engage-proposals.ts';
 import { buildConversationCommands, conversationCommands } from './conversations.ts';
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
@@ -107,7 +108,7 @@ import { partyCommands } from './parties.ts';
 import { taxLookupCommands } from './tax-lookup.ts';
 import { setTaxCode, setVatFilingPeriod } from './tax-code.ts';
 import { setApprovalPreset } from './approval-preset.ts';
-import { setAppCommand, type AppBusyProbe } from './org-apps.ts';
+import { offAppsOf, setAppCommand, type AppBusyProbe } from './org-apps.ts';
 import { homeLayoutCommands, type HomeLayoutAppsOptions } from './home-layout.ts';
 import { memberNavPrefsCommands } from './member-nav-prefs.ts';
 import { legalEntityCommands } from './legal-entities.ts';
@@ -202,6 +203,8 @@ const PROPOSAL_COMMANDS = new Set([
   'email.reply.suppress_approved',
   // Recurring retainer renewal quote + check-in proposed by Dy (#12304, Wave E2): runs crm.quote.save as the approving owner or admin.
   'crm.retainer.renewal_approve',
+  // Messenger @mention R2/R3 coworker action proposal (#13387, Refs #13378): approved by an owner or admin via kernel.proposal.approve.
+  'kernel.coworker.messenger_action_approved',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -791,6 +794,60 @@ export function conversationAddressRotateCommand(limits: InboundRotateLimits = D
   });
 }
 
+const zMessengerCoworkerActionPayload = z.strictObject({
+  source: z.literal('messenger'),
+  coworkerKey: zMessengerCoworkerKey,
+  channelId: zId,
+  triggerMessageId: zId,
+  risk: z.enum(['R2', 'R3']),
+  category: z.enum(['money', 'outbound', 'spend']),
+  summary: z.string().trim().min(1).max(1000),
+});
+
+export const approveMessengerCoworkerAction = defineCommand({
+  name: 'kernel.coworker.messenger_action_approved',
+  input: zApprovedCall(zMessengerCoworkerActionPayload),
+  risk: 'R3',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'messenger.coworker_action',
+  target: (input) => ({ type: 'messenger.message', id: input.payload.triggerMessageId }),
+  handler: async (ctx, input) => {
+    requireApprover(ctx);
+    if (!ctx.installed('messenger')) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn chưa được kích hoạt');
+    }
+    const messengerEnabled = ctx.appEnabled
+      ? await ctx.appEnabled('messenger')
+      : !(await offAppsOf(ctx.trx, ctx.orgId)).includes('messenger');
+    if (!messengerEnabled) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn đang bị tắt cho tổ chức này');
+    }
+    ctx.audit({
+      approved_command: 'kernel.coworker.messenger_action_approved',
+      coworker_key: input.payload.coworkerKey,
+      channel_id: input.payload.channelId,
+      trigger_message_id: input.payload.triggerMessageId,
+      risk: input.payload.risk,
+      category: input.payload.category,
+    });
+    await ctx.activity(
+      'messenger.message',
+      input.payload.triggerMessageId,
+      'coworker.action.approved',
+      'Người duyệt đã xác nhận đề xuất thao tác từ Tin nhắn',
+    );
+    return {
+      approved: true,
+      coworkerKey: input.payload.coworkerKey,
+      channelId: input.payload.channelId,
+      triggerMessageId: input.payload.triggerMessageId,
+      risk: input.payload.risk,
+      category: input.payload.category,
+    };
+  },
+});
+
 export const createMessengerCoworkerProposal = defineCommand({
   name: 'kernel.coworker.messenger_proposal.create',
   input: z.strictObject({
@@ -822,9 +879,29 @@ export const createMessengerCoworkerProposal = defineCommand({
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất từ Tin nhắn');
     }
+    if (!ctx.installed('messenger')) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn chưa được kích hoạt');
+    }
+    const messengerEnabled = ctx.appEnabled
+      ? await ctx.appEnabled('messenger')
+      : !(await offAppsOf(ctx.trx, ctx.orgId)).includes('messenger');
+    if (!messengerEnabled) {
+      throw new DomainError('MODULE_OFF', 403, 'Ứng dụng Tin nhắn đang bị tắt cho tổ chức này');
+    }
     const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
     if (vyCheck.rows[0]?.allowed !== true) {
       throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với đồng nghiệp AI');
+    }
+    // Fail-closed check under caller RLS that the triggering message exists inside the named channel.
+    const triggerLookup = await ctx.query<{ id: string; channelId: string }>('messenger.message.get', {
+      channelId: input.channelId,
+      messageId: input.triggerMessageId,
+    });
+    if (
+      triggerLookup.status !== 'ok' ||
+      triggerLookup.value.channelId.toLowerCase() !== input.channelId.toLowerCase()
+    ) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tin nhắn gốc trong kênh này');
     }
     const entity = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
@@ -837,23 +914,24 @@ export const createMessengerCoworkerProposal = defineCommand({
     if (!entity) {
       throw new DomainError('FORBIDDEN', 403, 'Không tìm thấy pháp nhân hợp lệ để tạo đề xuất');
     }
+    const proposalCommand = 'kernel.coworker.messenger_action_approved';
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
       .values({
         org_id: ctx.orgId,
         kind: 'messenger.coworker_action',
-        command: 'messenger.coworker_action',
+        command: proposalCommand,
         title: input.title,
         payload: JSON.stringify({
           source: 'messenger',
           coworkerKey: input.coworkerKey,
-          channelId: input.channelId,
-          triggerMessageId: input.triggerMessageId,
+          channelId: input.channelId.toLowerCase(),
+          triggerMessageId: input.triggerMessageId.toLowerCase(),
           risk: input.risk,
           category: input.category,
           summary: input.summary,
         }),
-        eligible_approvers: [],
+        eligible_approvers: await eligibleApprovers(ctx.trx, ctx.orgId, proposalCommand),
         authors: JSON.stringify([actorRef(ctx.actor)]),
         tainted: true,
         legal_entity_id: entity.id,
@@ -862,6 +940,7 @@ export const createMessengerCoworkerProposal = defineCommand({
       .executeTakeFirstOrThrow();
     ctx.audit({
       proposal_id: proposal.id,
+      proposal_command: proposalCommand,
       coworker_key: input.coworkerKey,
       channel_id: input.channelId,
       trigger_message_id: input.triggerMessageId,
@@ -870,6 +949,7 @@ export const createMessengerCoworkerProposal = defineCommand({
       tainted: true,
     });
     await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Đồng nghiệp AI tạo đề xuất chờ duyệt từ Tin nhắn');
+    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: 'messenger.coworker_action' });
     return { proposalId: proposal.id, status: 'pending' as const, tainted: true as const };
   },
 });
@@ -1347,7 +1427,7 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
 // The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
 // #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
 // item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', 'kernel.coworker.messenger_action_approved', ...ENGAGE_PROPOSALS.map((p) => p.command)];
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {
@@ -1626,6 +1706,7 @@ const otherKernelCommands = [
   requestProposal,
   requestSystemProposal,
   createMessengerCoworkerProposal,
+  approveMessengerCoworkerAction,
   editProposal,
   approveProposal,
   approveProposals,

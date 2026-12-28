@@ -331,4 +331,59 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
       expect.anything(),
     );
   });
+
+  it('short-circuits to disabled with zero DB writes when AI is off for add-on coworkers', async () => {
+    const runtime = makeRuntime({ readiness: 'unhired', displayName: 'Ly', coworkerKey: 'finance' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly kiểm tra công nợ',
+      coworkerKey: 'finance',
+      aiEnabled: false,
+      responder: null,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res).toEqual({
+      coworkerKey: 'finance',
+      displayName: 'Ly',
+      status: 'disabled',
+      replyMessageId: null,
+      proposalId: null,
+      note: 'AI is disabled for this deployment',
+    });
+    expect(runtime.query).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
+  });
+
+  it('halts even unhired add-on coworkers when kill switch is active', async () => {
+    const runtime = makeRuntime({ readiness: 'unhired', stopped: true, displayName: 'Uy', coworkerKey: 'marketing' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Uy kiểm tra chiến dịch',
+      coworkerKey: 'marketing',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('kill_switched');
+    expect(res.replyMessageId).toBeNull();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
+  });
 });

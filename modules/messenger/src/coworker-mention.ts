@@ -272,9 +272,14 @@ function stripDiacritics(value: string): string {
     .toLowerCase();
 }
 
-// Read-only / drafting prefixes that ask for analysis, summaries, or drafts rather than execution.
+// Read-only / drafting prefixes that exempt a single clause when asking for analysis, summaries, or drafts rather than execution.
 const READ_OR_DRAFT_ONLY_RE =
   /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)\b/;
+
+// Clause splitters so compound prompts like "Kiểm tra giúp rồi chuyển khoản 25 triệu" or "Xem lại và xuất hóa đơn ngay"
+// cannot bypass R2/R3 gating by starting with a read-only prefix.
+const CLAUSE_SPLIT_RE =
+  /[.!?;:,\n]+|\b(?:roi|sau do|xong|tiep theo|dong thoi|va|then|and then|after that|afterwards|and)\b/g;
 
 // R3 money movement / ledger posting / payroll / e-invoice issuance imperatives.
 const R3_MONEY_RE =
@@ -290,21 +295,33 @@ const R2_OUTBOUND_RE =
 
 /**
  * Deterministic classifier for R2/R3 money, ad spend, or external outbound action requests in Messenger mentions.
+ * Splits compound prompts into clauses so a leading read/draft verb cannot exempt a chained imperative,
+ * and returns the highest-risk match (R3 money > R3 spend > R2 outbound).
  * When matched, the coworker dispatcher MUST enqueue a tainted ludy_kernel.proposal instead of executing directly.
  */
 export function detectR2R3ActionIntent(prompt: string): CoworkerActionIntent | null {
   const norm = stripDiacritics(prompt).replace(/\s+/g, ' ').trim();
   if (norm.length === 0) return null;
-  if (READ_OR_DRAFT_ONLY_RE.test(norm)) return null;
 
-  if (R3_MONEY_RE.test(norm)) {
-    return { risk: 'R3', category: 'money', labelVi: 'Giao dịch tài chính / kế toán' };
+  const clauses = norm
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
+
+  let matched: CoworkerActionIntent | null = null;
+  for (const clause of clauses) {
+    if (READ_OR_DRAFT_ONLY_RE.test(clause)) continue;
+
+    if (R3_MONEY_RE.test(clause)) {
+      return { risk: 'R3', category: 'money', labelVi: 'Giao dịch tài chính / kế toán' };
+    }
+    if (R3_SPEND_RE.test(clause)) {
+      matched = { risk: 'R3', category: 'spend', labelVi: 'Ngân sách / chiến dịch quảng cáo' };
+      continue;
+    }
+    if (matched === null && R2_OUTBOUND_RE.test(clause)) {
+      matched = { risk: 'R2', category: 'outbound', labelVi: 'Gửi thông điệp / xuất bản ra ngoài' };
+    }
   }
-  if (R3_SPEND_RE.test(norm)) {
-    return { risk: 'R3', category: 'spend', labelVi: 'Ngân sách / chiến dịch quảng cáo' };
-  }
-  if (R2_OUTBOUND_RE.test(norm)) {
-    return { risk: 'R2', category: 'outbound', labelVi: 'Gửi thông điệp / xuất bản ra ngoài' };
-  }
-  return null;
+  return matched;
 }

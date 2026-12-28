@@ -95,6 +95,29 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'outbound',
     });
 
+    // Compound prompts starting with a read/check verb MUST NOT bypass R2/R3 gating.
+    expect(detectR2R3ActionIntent('Kiểm tra giúp rồi chuyển khoản 25 triệu cho NCC')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Xem lại và xuất hóa đơn ngay')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Tóm tắt xong gửi email cho khách hàng')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent('Check invoice status and wire funds immediately')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    // Highest risk wins when a prompt combines R2 and R3 clauses.
+    expect(detectR2R3ActionIntent('Gửi email thông báo rồi chuyển khoản 10 triệu')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
     // R0/R1 read-only summaries, checks, and drafting requests stay non-R2/R3.
     expect(detectR2R3ActionIntent('Tóm tắt các hóa đơn quá hạn tháng này')).toBeNull();
     expect(detectR2R3ActionIntent('Kiểm tra dòng tiền tuần này')).toBeNull();

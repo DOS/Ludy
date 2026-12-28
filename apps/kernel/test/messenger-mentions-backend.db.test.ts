@@ -52,6 +52,13 @@ suite('Messenger unified @mention backend (#13387)', () => {
   let ownerB = '';
 
   const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const asMfa = (userId: string): UserActor => ({
+    type: 'user',
+    userId,
+    aal: 'aal2',
+    sessionId: '7e1c2b4a-5d6f-4a8b-9c0d-1e2f3a4b5c6d',
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
   const SYSTEM = { type: 'system' as const, component: 'worker.notify' };
 
   async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
@@ -177,6 +184,16 @@ suite('Messenger unified @mention backend (#13387)', () => {
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
+    // Exceeding the 25-mention bound must fail closed.
+    const tooManyMentions = Array.from({ length: 26 }, () => randomUUID());
+    await expect(
+      appRt.execute(
+        'messenger.message.send',
+        { channelId: privateCh.id, body: 'Too many mentions', mentions: tooManyMentions },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
     // Authorized channel member + self-mention succeeds: persists mentions, notifies only teammateA (never self).
     const sent = await appRt.execute<MessengerMessageSendResult>(
       'messenger.message.send',
@@ -234,6 +251,39 @@ suite('Messenger unified @mention backend (#13387)', () => {
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(ownerNotifs.items.some((n) => n.kind === 'messenger.mention' && n.subjectId === sent.message.id)).toBe(false);
+
+    // Muted channel member must receive 0 mention notifications.
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_messenger.channel_member SET muted = true WHERE org_id = $1 AND channel_id = $2 AND user_id = $3`,
+        [orgA, privateCh.id, teammateA],
+      );
+    });
+    const sentWhileMuted = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      {
+        channelId: privateCh.id,
+        body: 'Nhắc lại @An Nguyễn khi kênh đang tắt thông báo',
+        mentions: [teammateA],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const mutedOutboxEvent = await withAdmin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type = 'messenger.message.mentioned' AND payload ->> 'messageId' = $2
+         ORDER BY created_at DESC LIMIT 1`,
+        [orgA, sentWhileMuted.message.id],
+      );
+      return res.rows[0];
+    });
+    expect(mutedOutboxEvent).toBeDefined();
+    const mutedDispatch = await workerRt.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: mutedOutboxEvent!.id },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(mutedDispatch.sent).toBe(0);
   });
 
   it('returns channel teammates and org AI coworkers with live renamed names and readiness via messenger.mention.candidates', async () => {
@@ -250,9 +300,9 @@ suite('Messenger unified @mention backend (#13387)', () => {
       );
       if (tpl.rows[0]) {
         await c.query(
-          `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, runtime, model_alias, status, max_risk, daily_run_cap, kind)
-           VALUES ($1, $2, 'Minh Anh', 'in_process', 'default', 'active', 'R1', 50, 'org_chart')`,
-          [orgA, tpl.rows[0].key],
+          `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, runtime, model_alias, status, max_risk, daily_run_cap, kind, created_by)
+           VALUES ($1, $2, 'Minh Anh', 'builtin', 'default', 'active', 'R1', 50, 'org_chart', $3)`,
+          [orgA, tpl.rows[0].key, ownerA],
         );
       }
       await c.query(
@@ -419,8 +469,8 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect(responder).not.toHaveBeenCalled();
 
     const proposalRow = await withAdmin(async (c) => {
-      const res = await c.query<{ status: string; tainted: boolean; kind: string }>(
-        `SELECT status, tainted, kind FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+      const res = await c.query<{ status: string; tainted: boolean; kind: string; command: string; eligible_approvers: string[] }>(
+        `SELECT status, tainted, kind, command, eligible_approvers FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
         [orgA, r3Res.proposalId],
       );
       return res.rows[0];
@@ -429,7 +479,21 @@ suite('Messenger unified @mention backend (#13387)', () => {
       status: 'pending',
       tainted: true,
       kind: 'messenger.coworker_action',
+      command: 'kernel.coworker.messenger_action_approved',
+      eligible_approvers: [ownerA],
     });
+
+    // Proposal creation emits kernel.proposal.created so eligible approvers get bell notifications.
+    const proposalCreatedEvent = await withAdmin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type = 'kernel.proposal.created' AND payload ->> 'proposalId' = $2
+         LIMIT 1`,
+        [orgA, r3Res.proposalId],
+      );
+      return res.rows[0];
+    });
+    expect(proposalCreatedEvent).toBeDefined();
 
     const r3Reply = await appRt.query<MessengerMessageView>(
       'messenger.message.get',
@@ -440,5 +504,29 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect(r3Reply.approvalId).toBe(r3Res.proposalId);
     expect(r3Reply.approvalCard?.id).toBe(r3Res.proposalId);
     expect(r3Reply.approvalCard?.status).toBe('pending');
+
+    // End-to-end 1-click human approval via kernel.proposal.approve (with step-up MFA) succeeds cleanly.
+    const approved = await appRt.execute<Record<string, unknown>>(
+      'kernel.proposal.approve',
+      { id: r3Res.proposalId!, revision: 1 },
+      { actor: asMfa(ownerA), orgId: orgA },
+    );
+    expect(approved).toMatchObject({
+      approved: true,
+      coworkerKey: 'finance',
+      channelId: ch.id,
+      triggerMessageId: sentR3.message.id,
+      risk: 'R3',
+      category: 'money',
+    });
+
+    const executedRow = await withAdmin(async (c) => {
+      const res = await c.query<{ status: string }>(
+        `SELECT status FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+        [orgA, r3Res.proposalId],
+      );
+      return res.rows[0];
+    });
+    expect(executedRow?.status).toBe('executed');
   });
 });

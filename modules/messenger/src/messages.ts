@@ -976,7 +976,25 @@ export const messengerMessageVyReply = defineCommand({
 
     const existing = await findExisting();
     if (existing) {
-      return toMessageView(existing, [], null);
+      let existingApprovalCard: MessengerApprovalCardView | null = null;
+      if (existing.approval_id !== null) {
+        const existingProposal = await ctx.trx
+          .selectFrom('ludy_kernel.proposal')
+          .select(['id', 'kind', 'title', 'status', 'revision'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.approval_id)
+          .executeTakeFirst();
+        if (existingProposal) {
+          existingApprovalCard = {
+            id: existingProposal.id,
+            kind: existingProposal.kind,
+            title: existingProposal.title,
+            status: existingProposal.status as ProposalStatus,
+            revision: existingProposal.revision,
+          };
+        }
+      }
+      return toMessageView(existing, [], existingApprovalCard);
     }
 
     if (input.parentMessageId) {
