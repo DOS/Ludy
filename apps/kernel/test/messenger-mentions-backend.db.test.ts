@@ -699,7 +699,7 @@ suite('Messenger unified @mention backend (#13387)', () => {
       appRt.query('kernel.agent.playbook.get', { coworkerKey: 'finance' }, { actor: asUser(ownerB), orgId: orgA }),
     ).rejects.toMatchObject({ status: 403 });
 
-    const playbookGetDef = kernelQueries().find((q) => q.name === 'kernel.agent.playbook.get');
+    const playbookGetDef = kernelQueries({ inboundDomain: null }).find((q) => q.name === 'kernel.agent.playbook.get');
     expect(playbookGetDef).toBeDefined();
     expect(playbookGetDef?.agent).toBeUndefined();
     expect(playbookGetDef?.memberVy).toBeUndefined();

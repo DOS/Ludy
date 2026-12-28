@@ -568,7 +568,7 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
       playbook: {
         coworkerKey: 'finance',
         title: 'SOP Hỗ trợ Kế toán',
-        instructions: 'Hotline hỗ trợ kế toán: 0912345678 hoặc email ketoan@congty.vn.',
+        instructions: 'Hotline hỗ trợ kế toán: 0912345678 hoặc email ketoan@example.com.',
       },
     });
     let capturedSystem = '';
@@ -595,11 +595,11 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
     expect(capturedSystem).toContain('[PHONE_1]');
     expect(capturedSystem).toContain('[EMAIL_1]');
     expect(capturedSystem).not.toContain('0912345678');
-    expect(capturedSystem).not.toContain('ketoan@congty.vn');
+    expect(capturedSystem).not.toContain('ketoan@example.com');
     expect(runtime.execute).toHaveBeenCalledWith(
       'messenger.message.vy_reply',
       expect.objectContaining({
-        body: 'Anh/chị có thể gọi 0912345678 hoặc gửi ketoan@congty.vn nhé.',
+        body: 'Anh/chị có thể gọi 0912345678 hoặc gửi ketoan@example.com nhé.',
       }),
       expect.anything(),
     );
