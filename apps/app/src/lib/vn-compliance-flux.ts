@@ -73,6 +73,7 @@ function citationSearchText(legalRefId: string | null | undefined, asOfDate: str
   if (!legalRefId || legalRefId.trim().length === 0) return '';
   try {
     const resolved = resolveLegalCitation(legalRefId, asOfDate);
+    if (!resolved) return '';
     return `${resolved.citation.shortCode} ${resolved.citation.titleVi} ${resolved.citation.titleEn}`;
   } catch {
     return '';
