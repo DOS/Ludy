@@ -262,6 +262,12 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: {
     reason: 'Ludy Flows AI step handoff (#13365, #13386): automation-flow-run delegates zero-tool structured AI steps to automation-flow-ai only for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs stay tainted and R2/R3 actions always enqueue pending human-approval proposals',
   },
+  // Vy Routines 1-minute sweep (#13366, Step 0 #13385): claims due routines via kernel.vy.routine.claim_tick and reclaims stale leases via kernel.vy.routine.reclaim_stale, runs deterministic domain reads under owner RLS via enter_member_vy_context (100% AI-off parity), optionally enriches summaries via the AI budget meter (provider:ai), and stages any R2/R3 actions strictly as tainted pending proposals requiring human approval; nothing is auto-executed or sent to third parties.
+  [otherSendKey('startWorker', 'vy-routine-sweep')]: {
+    reason: '1-minute cron tick of Vy Routines sweep (#13366, Step 0 #13385): claims due routines via kernel.vy.routine.claim_tick and reclaims stale leases via kernel.vy.routine.reclaim_stale, runs deterministic domain reads under owner RLS via enter_member_vy_context (100% AI-off parity), optionally enriches summaries via the AI budget meter (provider:ai), and stages any R2/R3 actions strictly as tainted pending proposals requiring human approval; nothing is auto-executed or sent to third parties',
+  },
+  // Vy Routines Mode B wake dispatch (#13366, Step 0 #13385): hands zero-PII vy.routine_due wakes to kernel-mcp-wake only for org-wide owner/admin routines in orgs with an active gm company grant whose receiver an owner or admin configured via kernel.mcp.wake.set (R2 external).
+  [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
@@ -270,6 +276,8 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), and enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223).
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
   [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
+  [otherSendKey('startWorker', 'vy-routine-sweep')]: '#13366',
+  [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: '#13366',
 };
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
