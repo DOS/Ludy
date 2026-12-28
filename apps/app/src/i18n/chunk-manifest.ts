@@ -301,6 +301,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'globalBooks',
       'openingInvoiceDraft',
       'exportTemplates',
+      'misaCatalog',
       'documents',
       'accountRules',
       'financeRules',

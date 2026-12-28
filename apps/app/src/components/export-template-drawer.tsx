@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Slide-over drawer for built-in Excel export presets (MISA SME, Fast Accounting, Bravo)
-// and org-scoped custom export templates (Wave 66c, Refs #7990, #7895).
+// Slide-over drawer for built-in Excel export presets (MISA SME, Fast Accounting, Bravo, Smart Pro, EasyBooks)
+// and org-scoped custom export templates (Wave 66c, Refs #7990, #7895; Wave 33-1, Refs #13538).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -611,7 +611,11 @@ export function ExportTemplateDrawer({
                 <p className="text-xs font-medium text-muted-foreground">{t('presetsHeading')}</p>
                 <ul className="divide-y rounded-md border">
                   {(list.data?.presets ?? []).map((preset) => (
-                    <li key={`${preset.id}:${preset.voucherKind}`} className="flex flex-wrap items-center justify-between gap-2 p-3">
+                    <li
+                      key={`${preset.id}:${preset.voucherKind}`}
+                      className="flex flex-wrap items-center justify-between gap-2 p-3"
+                      data-testid={`export-preset-${preset.id}-${preset.voucherKind}`}
+                    >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{preset.name}</span>
                         <Badge variant="outline">{t(`voucherKinds.${preset.voucherKind}`)}</Badge>
@@ -622,13 +626,25 @@ export function ExportTemplateDrawer({
                           type="button"
                           size="sm"
                           variant="outline"
-                          loading={downloadFile.isPending}
+                          className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                          loading={
+                            downloadFile.isPending &&
+                            downloadFile.variables?.preset?.id === preset.id &&
+                            downloadFile.variables?.preset?.voucherKind === preset.voucherKind
+                          }
+                          disabled={downloadFile.isPending}
                           onClick={() => downloadFile.mutate({ preset })}
                         >
                           {t('exportNow')}
                         </Button>
                         {canManage && (
-                          <Button type="button" size="sm" variant="ghost" onClick={() => startClone(preset)}>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => startClone(preset)}
+                          >
                             {t('clonePreset')}
                           </Button>
                         )}

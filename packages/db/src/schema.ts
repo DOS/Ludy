@@ -1717,11 +1717,15 @@ export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'ge
 export type MisaCatalogSlotDb = (typeof MISA_CATALOG_SLOTS)[number];
 export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
 export type MisaCatalogSyncModeDb = (typeof MISA_CATALOG_SYNC_MODES)[number];
+export const MISA_CATALOG_SYNC_STATUSES = ['idle', 'pending', 'failed'] as const;
+export type MisaCatalogSyncStatusDb = (typeof MISA_CATALOG_SYNC_STATUSES)[number];
 export type MisaMasterCatalogTable = Refine<
   G.FinanceMisaMasterCatalogTable,
   {
     catalog_slot: ColumnType<MisaCatalogSlotDb, MisaCatalogSlotDb, G.NotGranted>;
     sync_mode: ColumnType<MisaCatalogSyncModeDb, MisaCatalogSyncModeDb | undefined, MisaCatalogSyncModeDb>;
+    sync_status: ColumnType<MisaCatalogSyncStatusDb, MisaCatalogSyncStatusDb | undefined, MisaCatalogSyncStatusDb>;
+    pending_mode: ColumnType<MisaCatalogSyncModeDb | null, MisaCatalogSyncModeDb | null | undefined, MisaCatalogSyncModeDb | null>;
     legal_entity_id: LegalEntityColumn;
   },
   'legal_entity_id'
