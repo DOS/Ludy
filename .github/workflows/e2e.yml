@@ -14,6 +14,12 @@ concurrency:
   # A newer push replaces a pull request's run; a push to main or dev always finishes.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# A git transfer that stays under 1000 bytes a second for 60 seconds fails instead of hanging until the job's time limit, so the retry
+# in actions/checkout runs (#13592). A called workflow does not inherit the caller's env: ci.yml, e2e.yml and protected.yml each set it.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   # The docs-only fast path (#9454): a pull request that changes only Markdown no check reads (tools/ci/docs-only.mjs) skips every
   # heavy job below, and the required gate job passes on that. A push, a PR from dev, main or release, a failed or empty diff, or one
