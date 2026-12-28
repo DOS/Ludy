@@ -22,7 +22,15 @@ import {
   type RecordingWriter,
 } from '@ludy/meeting-recorder';
 import { capturePlan, recorderMimeCandidates } from './capture-plan.ts';
-import { createClient, LudyError, type Client } from './api.ts';
+import {
+  createClient,
+  isAbortError,
+  isAuthUploadError,
+  isTransientUploadError,
+  LudyError,
+  retryAfterMsFromError,
+  type Client,
+} from './api.ts';
 import { consentBlocker, type BuiltInSummaryTemplate, type ConsentMethod, type MeetingLanguage, type MeetingVisibility } from './consent.ts';
 import type { CaptureHeld } from './messages.ts';
 
@@ -1587,17 +1595,88 @@ export async function reportEnded(client: Client, meta: RecordingMeta): Promise<
   }
 }
 
-// The saved recording to the meeting; the device copy goes only after the server has it.
-export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Client, uploads: 'presigned' | 'direct', meta: RecordingMeta): Promise<{ ok: true } | { ok: false; message: string }> {
+export interface UploadSavedOptions {
+  signal?: AbortSignal;
+  // Bounded retries on transient failures (network drop, timeout, 408/429/5xx, STORAGE_UPLOAD_FAILED).
+  // Retrying at this layer obtains a fresh presigned grant if storage timed out or expired on long recordings.
+  maxRetries?: number;
+  baseDelayMs?: number;
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+export type UploadSavedDetailedResult =
+  | { ok: true }
+  | {
+      ok: false;
+      message: string;
+      retryable: boolean;
+      authError: boolean;
+      aborted?: boolean;
+      empty?: boolean;
+      retryAfterMs?: number;
+      status?: number;
+    };
+
+const DEFAULT_UPLOAD_SAVED_RETRIES = 0;
+const DEFAULT_UPLOAD_SAVED_BASE_DELAY_MS = 1_000;
+const MAX_UPLOAD_SAVED_BACKOFF_MS = 15_000;
+
+function sleepUploadRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  const clamped = Number.isFinite(ms) && ms > 0 ? Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, Math.round(ms)) : 0;
+  if (clamped <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, clamped);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function safeErrorStatus(error: unknown): number | undefined {
+  try {
+    return error instanceof LudyError && Number.isFinite(error.status) ? error.status : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Detailed saved-recording upload with bounded exponential-backoff retry for transient errors.
+// The device copy is deleted only after the server confirms receipt.
+export async function uploadSavedDetailed(
+  deps: Pick<CaptureDeps, 'store'>,
+  client: Client,
+  uploads: 'presigned' | 'direct',
+  meta: RecordingMeta,
+  options?: UploadSavedOptions,
+): Promise<UploadSavedDetailedResult> {
   const snapMeta = snapshotUploadMeta(meta);
   if (snapMeta === null || (uploads !== 'presigned' && uploads !== 'direct')) {
-    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: false, authError: false };
   }
   const store = snapshotUploadStore(deps);
   if (store === null) {
-    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE };
+    return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: false, authError: false };
   }
+  const signal = options?.signal;
+  const maxRetries =
+    typeof options?.maxRetries === 'number' && Number.isFinite(options.maxRetries) && options.maxRetries >= 0
+      ? Math.min(6, Math.floor(options.maxRetries))
+      : DEFAULT_UPLOAD_SAVED_RETRIES;
+  const baseDelayMs =
+    typeof options?.baseDelayMs === 'number' && Number.isFinite(options.baseDelayMs) && options.baseDelayMs >= 0
+      ? options.baseDelayMs
+      : DEFAULT_UPLOAD_SAVED_BASE_DELAY_MS;
+  const sleep = typeof options?.sleep === 'function' ? options.sleep : sleepUploadRetry;
   try {
+    if (signal?.aborted) {
+      return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+    }
     const recording = await assembleRecording(store, snapMeta);
     if (!recording) {
       try {
@@ -1605,17 +1684,42 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
       } catch {
         // Ignore best-effort cleanup failure for an empty recording.
       }
-      await reportEnded(client, snapMeta);
-      return { ok: false, message: 'Không có âm thanh nào được lưu' };
+      if (!signal?.aborted) {
+        await reportEnded(client, snapMeta);
+      }
+      return { ok: false, message: 'Không có âm thanh nào được lưu', retryable: false, authError: false, empty: true };
     }
-    await client.uploadMedia({
-      meetingId: snapMeta.meetingId,
-      kind: snapMeta.kind,
-      file: recording.file,
-      lengthSeconds: recording.lengthSeconds,
-      uploads,
-      ...stopReasonOf(snapMeta),
-    });
+    let lastError: unknown;
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) {
+        return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+      }
+      try {
+        await client.uploadMedia({
+          meetingId: snapMeta.meetingId,
+          kind: snapMeta.kind,
+          file: recording.file,
+          lengthSeconds: recording.lengthSeconds,
+          uploads,
+          ...stopReasonOf(snapMeta),
+          ...(signal ? { signal } : {}),
+        });
+        break;
+      } catch (error) {
+        lastError = error;
+        if (signal?.aborted) {
+          return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+        }
+        const retryable = isTransientUploadError(error) || isAbortError(error);
+        if (!retryable || attempt >= maxRetries) {
+          throw lastError;
+        }
+        const backoffMs = Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, baseDelayMs * 2 ** attempt);
+        const retryAfterMs = retryAfterMsFromError(error);
+        const waitMs = Math.max(backoffMs, Math.min(MAX_UPLOAD_SAVED_BACKOFF_MS, retryAfterMs));
+        await sleep(waitMs, signal);
+      }
+    }
     try {
       await store.remove(snapMeta.id);
     } catch (error) {
@@ -1625,8 +1729,32 @@ export async function uploadSaved(deps: Pick<CaptureDeps, 'store'>, client: Clie
     }
     return { ok: true };
   } catch (error) {
-    // The copy stays on the device for a retry, but the recording itself is over.
+    if (signal?.aborted) {
+      return { ok: false, message: DEFAULT_UPLOAD_ERROR_MESSAGE, retryable: true, authError: false, aborted: true };
+    }
+    // The copy stays on the device for automatic/manual retry, but the recording itself is over.
     await reportEnded(client, snapMeta);
-    return { ok: false, message: formatUploadErrorMessage(error) };
+    const retryAfterMs = retryAfterMsFromError(error);
+    const status = safeErrorStatus(error);
+    return {
+      ok: false,
+      message: formatUploadErrorMessage(error),
+      retryable: isTransientUploadError(error) || isAbortError(error),
+      authError: isAuthUploadError(error),
+      ...(retryAfterMs > 0 ? { retryAfterMs } : {}),
+      ...(status !== undefined ? { status } : {}),
+    };
   }
+}
+
+// The saved recording to the meeting; the device copy goes only after the server has it.
+export async function uploadSaved(
+  deps: Pick<CaptureDeps, 'store'>,
+  client: Client,
+  uploads: 'presigned' | 'direct',
+  meta: RecordingMeta,
+  options?: UploadSavedOptions,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  const result = await uploadSavedDetailed(deps, client, uploads, meta, options);
+  return result.ok ? { ok: true } : { ok: false, message: result.message };
 }
