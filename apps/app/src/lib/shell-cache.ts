@@ -5,9 +5,11 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import {
   APP_RAIL_COLLAPSED_STORAGE_KEY,
+  APP_RAIL_WIDTH_STORAGE_KEY,
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailWidth,
 } from './app-rail-prefs.ts';
 import { parseOrgPathname } from './org-path.ts';
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, resetSidebarCollapsed } from './sidebar-rail.ts';
@@ -204,6 +206,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     storageWriteFailed = false;
     resetSidebarCollapsed();
     resetAppRailCollapsed();
+    resetAppRailWidth();
     resetAppRailOrder();
     resetAppRailHidden();
     resetVyDockMinimized();
@@ -214,6 +217,7 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     try {
       store?.removeItem(SIDEBAR_COLLAPSED_STORAGE_KEY);
       store?.removeItem(APP_RAIL_COLLAPSED_STORAGE_KEY);
+      store?.removeItem(APP_RAIL_WIDTH_STORAGE_KEY);
       store?.removeItem(VY_DOCK_MINIMIZED_STORAGE_KEY);
       store?.removeItem(VY_LEFT_SIDEBAR_OPEN_STORAGE_KEY);
       store?.removeItem(VY_RIGHT_PANEL_OPEN_STORAGE_KEY);

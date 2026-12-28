@@ -360,6 +360,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/mail/message-preview':
+    'Ludy Mail Step 0 (#13355, #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks session standing on every GET; promoted to PUBLIC in Slice 2',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -520,6 +522,13 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/c/:token');
     for (const route of registered) {
       expect(['GET', 'HEAD'], `/-/c/:token must be GET-only, found ${route.method}`).toContain(route.method);
+    }
+  });
+
+  it('keeps /api/mail/message-preview GET-only once registered (#13355, #13404)', () => {
+    const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/api/mail/message-preview');
+    for (const route of registered) {
+      expect(['GET', 'HEAD'], `/api/mail/message-preview must be GET-only, found ${route.method}`).toContain(route.method);
     }
   });
 

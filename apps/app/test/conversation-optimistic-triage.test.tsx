@@ -52,6 +52,9 @@ const testState = vi.hoisted(() => ({
   deleteSavedReplyHandler: null as null | ((input: { id: string }) => Promise<{ id: string }>),
   setAutoDraftHandler: null as null | ((input: { autoDraft: boolean }) => Promise<unknown>),
   setAutoAttachmentAiHandler: null as null | ((input: { autoAttachmentAi: boolean }) => Promise<unknown>),
+  listHandler: null as null | ((input: Record<string, unknown>) => Promise<{ conversations: ConversationSummary[]; more: boolean }>),
+  detailHandler: null as null | ((conversationId: string) => Promise<ConversationDetail>),
+  facetsHandler: null as null | ((input: unknown) => Promise<unknown>),
 }));
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
@@ -291,10 +294,15 @@ vi.mock('../src/lib/api.ts', async () => {
                 }
                 if (route === 'conversations.get') {
                   const convId = (opts?.input as { conversationId?: string } | undefined)?.conversationId ?? id(1);
+                  if (testState.detailHandler) return testState.detailHandler(convId);
                   const preset = testState.details.get(convId);
                   if (preset) return preset;
                   const conv = testState.items.find((c) => c.id === convId) ?? testState.items[0] ?? makeSummary(convId);
                   return makeDetail(conv);
+                }
+                if (route === 'conversations.inboxFacets') {
+                  if (testState.facetsHandler) return testState.facetsHandler(opts?.input);
+                  return {};
                 }
                 if (route === 'conversations.savedReplies') return { replies: testState.savedReplies };
                 if (route === 'conversations.tasks') return { tasks: [] };
@@ -318,6 +326,7 @@ vi.mock('../src/lib/api.ts', async () => {
               initialPageParam: undefined,
               getNextPageParam: opts?.getNextPageParam ?? (() => undefined),
               queryFn: async () => {
+                if (testState.listHandler) return testState.listHandler(resolvedInput);
                 const status = resolvedInput.status as ConversationSummary['status'] | undefined;
                 const filtered = status ? testState.items.filter((c) => c.status === status) : testState.items;
                 return { conversations: filtered, more: false };
@@ -406,6 +415,7 @@ const bootstrapBody = bootstrapHarness.installScopedDom();
 const restoreBootstrap = patchDomGlobals(bootstrapBody);
 const { createRoot } = await import('react-dom/client');
 const { orpc } = await import('../src/lib/api.ts');
+const { inboxCountsInput, inboxListInput } = await import('../src/lib/conversation-inbox.ts');
 const {
   ConversationListItem,
   ConversationThread,
@@ -1693,6 +1703,212 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
       expect(container.querySelector('[data-testid="inbox-bulk-error"]')?.textContent).toContain('Snapshot aborted');
     } finally {
       cancelSpy?.mockRestore();
+      restore();
+    }
+  });
+
+  it('keeps loaded list, thread, and contact panel visible when Settings opens and closes without skeleton takeover (#13420)', async () => {
+    seedDefaults();
+    testState.split = true;
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const renderScreen = (covered: boolean) =>
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <InboxScreen search={{ status: 'new', c: id(1) }} covered={covered} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+
+      // Initial loaded Inbox workspace renders list, thread, and contact panel.
+      await act(async () => {
+        renderScreen(false);
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="inbox-list"]')?.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
+
+      // Opening Settings (covered=true) keeps all three loaded panes visibly rendered behind the drawer.
+      await act(async () => {
+        renderScreen(true);
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="inbox-list"]')?.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
+
+      // Closing Settings (covered=false) revalidates silently in the background without flashing skeletons.
+      await act(async () => {
+        renderScreen(false);
+      });
+
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="inbox-list"]')?.querySelector('[aria-busy="true"]')).toBeNull();
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
+
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
+    } finally {
+      restore();
+    }
+  });
+
+  it('defers cold ?settings=true fetches and masks warm list, facets, thread, and contact panel until each verifies (#13420)', async () => {
+    seedDefaults();
+    testState.split = true;
+    const search = { status: 'new' as const, c: id(1) };
+    const staleSummary = makeSummary(id(1), { preview: 'Warm cached preview' });
+    const staleDetail = makeDetail(staleSummary, {
+      messages: [makeMessage({ body: 'Warm cached private message' })],
+    });
+    const freshSummary = makeSummary(id(1), { preview: 'Verified fresh preview' });
+    const freshDetail = makeDetail(freshSummary, {
+      messages: [makeMessage({ body: 'Verified fresh private message' })],
+    });
+
+    const listKey = orpc.conversations.list.infiniteOptions({
+      input: () => inboxListInput(search),
+      initialPageParam: undefined,
+      getNextPageParam: () => undefined,
+    }).queryKey;
+    const detailKey = orpc.conversations.get.queryOptions({ input: { conversationId: id(1) } }).queryKey;
+    const facetsKey = orpc.conversations.inboxFacets.queryOptions({
+      input: { ...inboxCountsInput(search), status: 'new' },
+    }).queryKey;
+
+    testState.qc.setQueryData(listKey, {
+      pages: [{ conversations: [staleSummary], more: false }],
+      pageParams: [undefined],
+    });
+    testState.qc.setQueryData(detailKey, staleDetail);
+    testState.qc.setQueryData(facetsKey, {
+      byStatus: { new: 5, pending: 0, resolved: 0 },
+      byAssignee: { me: 2, unassigned: 3 },
+      byKind: { comment_thread: 5, direct: 0, email: 0, lead: 0 },
+      byChannel: [],
+    });
+
+    let listCalls = 0;
+    let detailCalls = 0;
+    let facetsCalls = 0;
+    const deferredList = createDeferred<{ conversations: ConversationSummary[]; more: boolean }>();
+    const deferredDetail = createDeferred<ConversationDetail>();
+    const deferredFacets = createDeferred<unknown>();
+    testState.listHandler = () => {
+      listCalls += 1;
+      return deferredList.promise;
+    };
+    testState.detailHandler = () => {
+      detailCalls += 1;
+      return deferredDetail.promise;
+    };
+    testState.facetsHandler = () => {
+      facetsCalls += 1;
+      return deferredFacets.promise;
+    };
+
+    const body = domHarness.installScopedDom();
+    const restore = patchDomGlobals(body);
+    try {
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+
+      const renderScreen = (covered: boolean) =>
+        root.render(
+          <QueryClientProvider client={testState.qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')}>
+              <InboxScreen search={search} covered={covered} onSearch={() => undefined} />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+
+      // Step 1: Cold landing on ?settings=true (covered=true) defers all fetches and hides warm cached data.
+      await act(async () => {
+        renderScreen(true);
+      });
+      await flush();
+
+      expect(listCalls).toBe(0);
+      expect(detailCalls).toBe(0);
+      expect(facetsCalls).toBe(0);
+      expect(container.querySelector('[data-testid="inbox-list-content"]')).toBeNull();
+      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="conversation-thread"]')).toBeNull();
+      expect(container.querySelector('[data-testid="contact-panel"]')).toBeNull();
+
+      // Step 2: Closing Settings triggers verification while keeping warm list, facets, thread, and panel masked.
+      await act(async () => {
+        renderScreen(false);
+      });
+      await flush();
+
+      expect(listCalls).toBe(1);
+      expect(detailCalls).toBe(1);
+      expect(facetsCalls).toBe(1);
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).toBe('hidden');
+      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).toBe('hidden');
+
+      // Step 3: Even if list resolves before facets and detail, warm facet counts and thread/panel stay masked until their own verify settles.
+      await act(async () => {
+        deferredList.resolve({ conversations: [freshSummary], more: false });
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-list-content"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')).toBeNull();
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
+
+      // Step 4: Once facets and detail verify, all panes and counts reveal fresh data with zero skeletons.
+      await act(async () => {
+        deferredFacets.resolve({
+          byStatus: { new: 7, pending: 0, resolved: 0 },
+          byAssignee: { me: 3, unassigned: 4 },
+          byKind: { comment_thread: 7, direct: 0, email: 0, lead: 0 },
+          byChannel: [],
+        });
+        deferredDetail.resolve(freshDetail);
+      });
+      await flush();
+
+      expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('7');
+      expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+      expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
+      expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
+      expect(container.textContent).toContain('Verified fresh private message');
+    } finally {
+      testState.listHandler = null;
+      testState.detailHandler = null;
+      testState.facetsHandler = null;
       restore();
     }
   });

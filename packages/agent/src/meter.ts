@@ -57,6 +57,10 @@ export const AI_FEATURES = {
   'crm.restock_waitlist_notice_draft': 'crm',
   // Dy operational coworker FAQ draft extraction from a resolved Inbox conversation (#13307, Help Center Slice 2): PII-scrubbed conversation messages only, zero DB writes, returns tainted draft for human editing and explicit publishing.
   'crm.help_article_draft': 'crm',
+  // Dy operational coworker Help Center RAG cited reply draft for Inbox (#13371, Dy CSKH & Sales Slice 1): strictly org-scoped published Help Center excerpts fenced per ADR-0018, deterministic citation ID allowlist check, AI-off fallback to quick-insert links, zero auto-send.
+  'crm.help_center_reply_draft': 'crm',
+  // Dy operational coworker automatic safe internal lead intent classification, fit score (0-100), rationale, and tagging (#13371, Dy CSKH & Sales Slice 1): Owner Decision A2 safe internal write via Runtime.execute(), zero outbound sends, deterministic AI-off fallback.
+  'crm.lead_triage': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.

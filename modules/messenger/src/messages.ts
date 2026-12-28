@@ -15,6 +15,7 @@ import {
   zMessengerMessageEditInput,
   zMessengerMessageGetInput,
   zMessengerMessageListInput,
+  zMessengerMessageSearchInput,
   zMessengerMessageSendInput,
   zMessengerMessageSystemPostInput,
   zMessengerReactionToggleInput,
@@ -23,6 +24,7 @@ import {
   zMessengerVyReplyStatusInput,
   type MessengerAppCard,
   type MessengerApprovalCardView,
+  type MessengerChannelKind,
   type MessengerChannelMemberRole,
   type MessengerCoworkerDispatchView,
   type MessengerCoworkerKey,
@@ -31,6 +33,7 @@ import {
   type MessengerMentionCandidateHuman,
   type MessengerMentionCandidatesResult,
   type MessengerMessageListResult,
+  type MessengerMessageSearchResult,
   type MessengerMessageSenderKind,
   type MessengerMessageSendResult,
   type MessengerMessageSystemPostResult,
@@ -56,6 +59,13 @@ const MAX_REACTIONS_PER_USER_PER_MESSAGE = 20;
 const MENTION_CANDIDATE_DB_LIMIT = 200;
 const COWORKER_AGENT_SCAN_LIMIT = 200;
 const COWORKER_APP_NAME_PREFIX = 'coworker:';
+const MAX_SEARCH_EXCERPT_LENGTH = 140;
+
+function formatSearchExcerpt(body: string, maxLen = MAX_SEARCH_EXCERPT_LENGTH): string {
+  const collapsed = body.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return `${collapsed.slice(0, maxLen - 3).trimEnd()}...`;
+}
 
 const COWORKER_MODULES = Object.keys(COWORKER_BY_MODULE);
 const COWORKER_SWITCHABLE_MODULES: Readonly<Record<MessengerCoworkerKey, readonly string[]>> = {
@@ -476,6 +486,132 @@ export const messengerMessageGet = defineQuery({
       : null;
 
     return toMessageView(row, reactions, approvalCard);
+  },
+});
+
+export const messengerMessageSearch = defineQuery({
+  name: 'messenger.message.search',
+  input: zMessengerMessageSearchInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<MessengerMessageSearchResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Messenger messages require a signed-in user');
+    }
+    const userId = ctx.actor.userId;
+
+    if (input.channelId !== undefined) {
+      const channel = await ctx.trx
+        .selectFrom('ludy_messenger.channel as c')
+        .select('c.id')
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.id', '=', input.channelId)
+        .where('c.archived_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb('c.kind', '=', 'public'),
+            eb.exists(
+              eb
+                .selectFrom('ludy_messenger.channel_member as cm')
+                .select('cm.user_id')
+                .where('cm.org_id', '=', ctx.orgId)
+                .whereRef('cm.channel_id', '=', 'c.id')
+                .where('cm.user_id', '=', userId),
+            ),
+          ]),
+        )
+        .executeTakeFirst();
+      if (!channel) {
+        throw new DomainError('NOT_FOUND', 404, 'Channel not found');
+      }
+    }
+
+    const limit = input.limit ?? 8;
+
+    interface MessageSearchRow {
+      message_id: string;
+      channel_id: string;
+      channel_name: string;
+      channel_kind: MessengerChannelKind;
+      parent_message_id: string | null;
+      sender_kind: MessengerMessageSenderKind;
+      author_user_id: string | null;
+      body: string;
+      created_at: Date | string;
+    }
+
+    const { rows } = await sql<MessageSearchRow>`
+      WITH q AS (
+        SELECT ludy_kernel.search_query(${input.q}) AS tsq
+      ),
+      accessible_channels AS (
+        SELECT c.id, c.name, c.kind
+          FROM ludy_messenger.channel c
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND c.archived_at IS NULL
+           ${input.channelId ? sql`AND c.id = ${input.channelId}::uuid` : sql``}
+           AND (
+             c.kind = 'public'
+             OR EXISTS (
+               SELECT 1
+                 FROM ludy_messenger.channel_member cm
+                WHERE cm.org_id = c.org_id
+                  AND cm.channel_id = c.id
+                  AND cm.user_id = ${userId}::uuid
+             )
+           )
+      ),
+      recent_candidates AS (
+        SELECT m.id,
+               m.channel_id,
+               c.name AS channel_name,
+               c.kind AS channel_kind,
+               m.parent_message_id,
+               m.sender_kind,
+               m.author_user_id,
+               m.body,
+               m.created_at
+          FROM accessible_channels c
+          JOIN ludy_messenger.message m
+            ON m.org_id = ${ctx.orgId}::uuid
+           AND m.channel_id = c.id
+         WHERE m.deleted_at IS NULL
+         ORDER BY m.id DESC
+         LIMIT 5000
+      )
+      SELECT rc.id AS message_id,
+             rc.channel_id,
+             rc.channel_name,
+             rc.channel_kind,
+             rc.parent_message_id,
+             rc.sender_kind,
+             rc.author_user_id,
+             rc.body,
+             rc.created_at
+        FROM recent_candidates rc
+        CROSS JOIN q
+        CROSS JOIN LATERAL (SELECT ludy_kernel.search_vector(rc.body) AS vec) v
+       WHERE q.tsq IS NOT NULL
+         AND v.vec @@ q.tsq
+       ORDER BY pg_catalog.ts_rank(v.vec, q.tsq) DESC NULLS LAST,
+                rc.created_at DESC,
+                rc.id DESC
+       LIMIT ${limit}
+    `.execute(ctx.trx);
+
+    return {
+      hits: rows.map((row) => ({
+        messageId: row.message_id,
+        channelId: row.channel_id,
+        channelName: row.channel_name,
+        channelKind: row.channel_kind,
+        parentMessageId: row.parent_message_id,
+        senderKind: row.sender_kind,
+        authorUserId: row.author_user_id,
+        excerpt: formatSearchExcerpt(row.body),
+        createdAt:
+          row.created_at instanceof Date ? row.created_at.toISOString() : new Date(row.created_at).toISOString(),
+      })),
+    };
   },
 });
 
@@ -1519,6 +1655,7 @@ export const messageCommands = [
 export const messageQueries = [
   messengerMessageList,
   messengerMessageGet,
+  messengerMessageSearch,
   messengerMessageVyReplyStatus,
   messengerMentionCandidates,
 ];

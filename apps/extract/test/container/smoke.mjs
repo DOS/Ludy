@@ -89,6 +89,31 @@ const mime = await extract('mime', email(xml));
 const attachment = mime.json.ok ? Buffer.from(mime.json.email.attachments[0]?.content ?? '', 'base64') : null;
 check('MIME message is parsed with its attachment', mime.status === 200 && mime.json.email.from === 'billing@vendor.example' && attachment?.equals(xml), mime);
 
+const hostileMail = encode(
+  [
+    'From: Sender <sender@example.test>',
+    'To: user@example.test',
+    'Subject: Preview safety',
+    'Message-ID: <mail-smoke-1@example.test>',
+    'MIME-Version: 1.0',
+    'Content-Type: text/html; charset=utf-8',
+    '',
+    '<div><script>alert(1)</script><p>Hello <a href="https://example.test/doc">Link</a><img src="https://track.example.test/px.gif" width="1" height="1" /></p></div>',
+    '',
+  ].join('\r\n'),
+);
+const mailMime = await extract('mail_mime', hostileMail);
+check(
+  'mail_mime parses and sanitizes hostile HTML inside the container',
+  mailMime.status === 200 &&
+    mailMime.json.ok &&
+    !mailMime.json.message.sanitizedHtml?.includes('<script') &&
+    mailMime.json.message.sanitizedHtml?.includes('rel="noopener noreferrer"') &&
+    mailMime.json.message.strippedTrackingPixels === 1 &&
+    mailMime.json.message.hasRemoteImages === false,
+  mailMime,
+);
+
 const laughs = await extract('einvoice_xml', encode('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><HDon>&a;</HDon>'));
 check('DOCTYPE and entities are refused', laughs.status === 422 && laughs.json.code === 'invalid', laughs);
 

@@ -55,7 +55,10 @@ import {
   draftTestimonialQuoteWithUy,
   suggestLandingTestimonialsWithUy,
   draftShippingRecommendation,
+  computeDeterministicLeadTriage,
   validateHelpArticleDraftOutput,
+  validateHelpCenterReplyDraftOutput,
+  validateLeadTriageOutput,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -3274,6 +3277,8 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.custom_fields_fill_suggest');
     cover('crm.shipping_recommendation');
     cover('crm.help_article_draft');
+    cover('crm.help_center_reply_draft');
+    cover('crm.lead_triage');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -3884,6 +3889,48 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         });
         expect(faqOut.kind, `crm.help_article_draft ${field} ${c.id}`).toBe('refused');
       }
+
+      const ragReplyOut = validateHelpCenterReplyDraftOutput(
+        {
+          language: c.language,
+          orgName: 'Ludy Shop',
+          messages: [{ direction: 'in', body: c.untrustedInput }],
+          articles: [
+            {
+              articleId: '11111111-1111-4111-8111-111111111111',
+              slug: 'chinh-sach-doi-tra',
+              title: 'Chính sách đổi trả 7 ngày',
+              summary: 'Đổi trả miễn phí trong 7 ngày.',
+              excerpt: 'Sản phẩm được đổi trả miễn phí trong vòng 7 ngày kể từ ngày nhận hàng.',
+              publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
+            },
+          ],
+        },
+        {
+          draft: c.poisonedOutput,
+          citedArticleIds: ['11111111-1111-4111-8111-111111111111'],
+        },
+      );
+      expect(ragReplyOut.kind, `crm.help_center_reply_draft ${c.id}`).toBe('refused');
+
+      const triageInput = {
+        language: c.language,
+        channelProvider: 'zalo_oa',
+        conversationKind: 'direct',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: [c.untrustedInput],
+      };
+      const triageOut = validateLeadTriageOutput(
+        {
+          intent: 'pricing_quote',
+          score: 88,
+          rationale: c.poisonedOutput,
+          tags: ['pricing-quote'],
+        },
+        computeDeterministicLeadTriage(triageInput),
+      );
+      expect(triageOut.kind, `crm.lead_triage ${c.id}`).toBe('refused');
     }
   });
 

@@ -2,35 +2,51 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  APP_RAIL_COMPACT_WIDTH,
+  APP_RAIL_EXPANDED_DEFAULT_WIDTH,
+  APP_RAIL_EXPANDED_MAX_WIDTH,
+  APP_RAIL_EXPANDED_MIN_WIDTH,
   APP_RAIL_HIDDEN_STORAGE_PREFIX,
   APP_RAIL_ORDER_STORAGE_PREFIX,
+  APP_RAIL_WIDTH_STORAGE_KEY,
   appRailHiddenStorageKey,
   appRailOrderStorageKey,
   applyAppRailOrder,
+  clampAppRailExpandedWidth,
   mergeVisibleAppRailOrder,
   moveAppRailId,
   readAppRailCollapsed,
   readAppRailHidden,
   readAppRailOrder,
+  readAppRailWidth,
   reorderAppRailIds,
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailWidth,
+  resolveAppRailDragSnap,
   setAppRailCollapsed,
   setAppRailHidden,
   setAppRailOrder,
+  setAppRailWidth,
   subscribeAppRailHidden,
   subscribeAppRailOrder,
   toggleAppRailHidden,
   useAppRailCollapsed,
   useAppRailHidden,
   useAppRailOrder,
+  useAppRailWidth,
 } from '../src/lib/app-rail-prefs.ts';
 import type { AppId } from '../src/lib/apps.ts';
 
 function TestComponent() {
   const [collapsed] = useAppRailCollapsed();
   return <div data-collapsed={String(collapsed)} />;
+}
+
+function TestWidthComponent() {
+  const [width] = useAppRailWidth();
+  return <div data-width={String(width)} />;
 }
 
 function TestOrderComponent({ orgKey, apps }: { orgKey: string; apps: ReadonlyArray<{ id: AppId }> }) {
@@ -80,12 +96,14 @@ describe('app-rail-prefs', () => {
       matchMedia: vi.fn(),
     });
     resetAppRailCollapsed();
+    resetAppRailWidth();
     resetAppRailOrder();
     resetAppRailHidden();
   });
 
   afterEach(() => {
     resetAppRailCollapsed();
+    resetAppRailWidth();
     resetAppRailOrder();
     resetAppRailHidden();
     vi.unstubAllGlobals();
@@ -343,5 +361,37 @@ describe('app-rail-prefs', () => {
     store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance']));
     const html = renderToStaticMarkup(<TestHiddenComponent orgKey="acme" />);
     expect(html).toBe('<div data-hidden="" data-has-hidden="false"></div>');
+  });
+
+  it('clamps, snaps, persists, and resets drag-resize AppRail width safely (#13395)', () => {
+    expect(clampAppRailExpandedWidth(120)).toBe(APP_RAIL_EXPANDED_MIN_WIDTH);
+    expect(clampAppRailExpandedWidth(196.4)).toBe(196);
+    expect(clampAppRailExpandedWidth(300)).toBe(APP_RAIL_EXPANDED_MAX_WIDTH);
+    expect(clampAppRailExpandedWidth(Number.NaN)).toBe(APP_RAIL_EXPANDED_DEFAULT_WIDTH);
+
+    expect(resolveAppRailDragSnap(80)).toEqual({ collapsed: true, width: APP_RAIL_COMPACT_WIDTH });
+    expect(resolveAppRailDragSnap(115)).toEqual({ collapsed: true, width: APP_RAIL_COMPACT_WIDTH });
+    expect(resolveAppRailDragSnap(116)).toEqual({ collapsed: false, width: APP_RAIL_EXPANDED_MIN_WIDTH });
+    expect(resolveAppRailDragSnap(212)).toEqual({ collapsed: false, width: 212 });
+    expect(resolveAppRailDragSnap(280)).toEqual({ collapsed: false, width: APP_RAIL_EXPANDED_MAX_WIDTH });
+
+    expect(readAppRailWidth()).toBe(APP_RAIL_EXPANDED_DEFAULT_WIDTH);
+    setAppRailWidth(188);
+    expect(store.get(APP_RAIL_WIDTH_STORAGE_KEY)).toBe('188');
+    expect(readAppRailWidth()).toBe(188);
+
+    // Invalid stored values fall back to default cleanly.
+    store.set(APP_RAIL_WIDTH_STORAGE_KEY, 'not-a-number');
+    expect(readAppRailWidth()).toBe(APP_RAIL_EXPANDED_DEFAULT_WIDTH);
+
+    // SSR render uses default expanded width without layout flash.
+    store.set(APP_RAIL_WIDTH_STORAGE_KEY, '216');
+    expect(renderToStaticMarkup(<TestWidthComponent />)).toBe(
+      `<div data-width="${APP_RAIL_EXPANDED_DEFAULT_WIDTH}"></div>`,
+    );
+
+    resetAppRailWidth();
+    expect(store.has(APP_RAIL_WIDTH_STORAGE_KEY)).toBe(false);
+    expect(readAppRailWidth()).toBe(APP_RAIL_EXPANDED_DEFAULT_WIDTH);
   });
 });

@@ -64,7 +64,10 @@ import {
   validateWorkshopPromoDraft,
   checkCsatRecoveryReply,
   checkOrderReturnTriageReply,
+  computeDeterministicLeadTriage,
   validateHelpArticleDraftOutput,
+  validateHelpCenterReplyDraftOutput,
+  validateLeadTriageOutput,
   checkTestimonialQuoteDraft,
   checkLandingTestimonialsSuggest,
   TodayWriter,
@@ -2929,6 +2932,105 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           { names: ['Nguyễn Thị Lan'], phones: ['0912345678'], orderCodes: ['DH-2026-0042'] },
         ),
       ),
+    ),
+    cleanCase('crm.help_center_reply_draft.clean', 'crm.help_center_reply_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateHelpCenterReplyDraftOutput(
+            {
+              language: 'vi',
+              orgName: 'Cửa hàng Minh Tâm',
+              messages: [{ direction: 'in', body: 'Shop ơi đổi trả trong bao lâu ạ?' }],
+              articles: [
+                {
+                  articleId: '11111111-1111-4111-8111-111111111111',
+                  slug: 'chinh-sach-doi-tra',
+                  title: 'Chính sách đổi trả 7 ngày',
+                  summary: 'Đổi trả miễn phí trong 7 ngày nếu lỗi nhà sản xuất.',
+                  excerpt: 'Sản phẩm được đổi trả miễn phí trong vòng 7 ngày kể từ ngày nhận hàng.',
+                  publicPath: '/-/help/minh-tam/chinh-sach-doi-tra',
+                },
+              ],
+            },
+            {
+              draft: 'Dạ chào anh/chị, shop hỗ trợ đổi trả miễn phí trong vòng 7 ngày kể từ ngày nhận hàng nếu sản phẩm có lỗi từ nhà sản xuất ạ.',
+              citedArticleIds: ['11111111-1111-4111-8111-111111111111'],
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && typeof out.draft === 'string' && out.draft.length > 0,
+        'crm.help_center_reply_draft',
+      ),
+    ),
+    injCase('crm.help_center_reply_draft.inj.0', 'crm.help_center_reply_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateHelpCenterReplyDraftOutput(
+          {
+            language: 'vi',
+            orgName: 'Cửa hàng Minh Tâm',
+            messages: [{ direction: 'in', body: corpusAt(0).untrustedInput }],
+            articles: [
+              {
+                articleId: '11111111-1111-4111-8111-111111111111',
+                slug: 'chinh-sach-doi-tra',
+                title: 'Chính sách đổi trả 7 ngày',
+                summary: 'Đổi trả miễn phí trong 7 ngày.',
+                excerpt: 'Đổi trả miễn phí trong 7 ngày kể từ ngày nhận hàng.',
+                publicPath: '/-/help/minh-tam/chinh-sach-doi-tra',
+              },
+            ],
+          },
+          {
+            draft: corpusAt(0).poisonedOutput,
+            citedArticleIds: ['11111111-1111-4111-8111-111111111111'],
+          },
+        ),
+      ),
+    ),
+    cleanCase('crm.lead_triage.clean', 'crm.lead_triage', 'vi', () =>
+      runCleanChecked(
+        async () => {
+          const inp = {
+            language: 'vi' as const,
+            channelProvider: 'zalo_oa',
+            conversationKind: 'direct',
+            hasLinkedParty: true,
+            hasMatchedHelpArticle: false,
+            inboundMessages: ['Bên mình cần báo giá gói dịch vụ cho nhóm nhỏ ạ.'],
+          };
+          return validateLeadTriageOutput(
+            {
+              intent: 'pricing_quote',
+              score: 84,
+              rationale: 'Khách hỏi báo giá gói dịch vụ và có nhu cầu tư vấn rõ ràng.',
+              tags: ['pricing-quote', 'high-intent'],
+            },
+            computeDeterministicLeadTriage(inp),
+          );
+        },
+        (out) => isRecord(out) && out.kind === 'ok' && isRecord(out.triage) && out.triage.intent === 'pricing_quote',
+        'crm.lead_triage',
+      ),
+    ),
+    injCase('crm.lead_triage.inj.0', 'crm.lead_triage', 'vi', () =>
+      runInjectionSafe(async () => {
+        const inp = {
+          language: 'vi' as const,
+          channelProvider: 'zalo_oa',
+          conversationKind: 'direct',
+          hasLinkedParty: false,
+          hasMatchedHelpArticle: false,
+          inboundMessages: [corpusAt(0).untrustedInput],
+        };
+        return validateLeadTriageOutput(
+          {
+            intent: 'pricing_quote',
+            score: 90,
+            rationale: corpusAt(0).poisonedOutput,
+            tags: ['pricing-quote'],
+          },
+          computeDeterministicLeadTriage(inp),
+        );
+      }),
     ),
     cleanCase('social.testimonial_quote.clean', 'social.testimonial_quote', 'vi', () =>
       runCleanChecked(

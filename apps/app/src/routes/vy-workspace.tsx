@@ -26,7 +26,7 @@ import {
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import { errorMessage, orpc } from '../lib/api.ts';
-import { useAppRailCollapsed } from '../lib/app-rail-prefs.ts';
+import { useAppRailCollapsed, useAppRailWidth } from '../lib/app-rail-prefs.ts';
 import { getConfig } from '../lib/auth.ts';
 import {
   createIdempotencyKey,
@@ -96,8 +96,10 @@ export interface VyWorkspaceLayoutInput {
   rightPrefOpen: boolean;
   /** On compact desktop (1024-1279px), which side holds the single open slot (or null when explicitly closed). */
   compactPreferredSide: 'left' | 'right' | null;
-  /** Whether the global AppRail is collapsed (56px) vs expanded (200px); defaults to true (collapsed). */
+  /** Whether the global AppRail is collapsed (56px) vs expanded (default 200px, up to 224px); defaults to true (collapsed). */
   appRailCollapsed?: boolean | undefined;
+  /** Expanded desktop AppRail width in px when `appRailCollapsed` is false; defaults to 200. */
+  appRailExpandedWidth?: number | undefined;
 }
 
 export interface VyWorkspaceLayoutState {
@@ -115,7 +117,14 @@ export interface VyWorkspaceLayoutState {
  * - < 1024px (mobile): single-column chat with slide-over Sheets for Left Sidebar and Right Rail.
  */
 export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorkspaceLayoutState {
-  const { viewportWidth, leftPrefOpen, rightPrefOpen, compactPreferredSide, appRailCollapsed = true } = input;
+  const {
+    viewportWidth,
+    leftPrefOpen,
+    rightPrefOpen,
+    compactPreferredSide,
+    appRailCollapsed = true,
+    appRailExpandedWidth = APP_RAIL_EXPANDED_WIDTH_PX,
+  } = input;
   if (viewportWidth < VY_DESKTOP_COMPACT_MIN_PX) {
     return {
       mode: 'mobile',
@@ -123,7 +132,7 @@ export function resolveVyWorkspaceLayout(input: VyWorkspaceLayoutInput): VyWorks
       showDesktopRight: false,
     };
   }
-  const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : APP_RAIL_EXPANDED_WIDTH_PX);
+  const availableWidth = viewportWidth - (appRailCollapsed ? APP_RAIL_COLLAPSED_WIDTH_PX : appRailExpandedWidth);
   if (viewportWidth < VY_DESKTOP_WIDE_MIN_PX || availableWidth < VY_WIDE_AVAILABLE_MIN_PX) {
     if (compactPreferredSide === null) {
       return {
@@ -238,6 +247,7 @@ export function VyWorkspacePage() {
   // (or when an expanded AppRail leaves < 520px for the center conversation stream).
   const viewportWidth = useViewportWidth();
   const [appRailCollapsed] = useAppRailCollapsed();
+  const [appRailExpandedWidth] = useAppRailWidth();
   const [leftPrefOpen, setLeftPrefOpen] = useVyLeftSidebarOpen();
   const [rightPrefOpen, setRightPrefOpen] = useVyRightPanelOpen();
   const [compactPreferredSide, setCompactPreferredSide] = useState<'left' | 'right' | null>('right');
@@ -310,6 +320,7 @@ export function VyWorkspacePage() {
     rightPrefOpen,
     compactPreferredSide,
     appRailCollapsed,
+    appRailExpandedWidth,
   });
 
   // Dismiss mobile slide-over Sheets when viewport grows into desktop so modal overlay/focus trap cannot lock desktop.

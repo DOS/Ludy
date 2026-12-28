@@ -471,6 +471,7 @@ export interface DyActionBundleSectionProps {
   partyId?: string;
   canEdit: boolean;
   compact?: boolean;
+  paused?: boolean;
   /** Invoked when approving a bundle returns a reply draft inside an open Inbox thread (inserts into composer, NEVER auto-sends). */
   onReplyDraftReady?: (draft: DyReplyDraftItem) => void;
 }
@@ -481,6 +482,7 @@ export function DyActionBundleSection({
   partyId,
   canEdit,
   compact = false,
+  paused = false,
   onReplyDraftReady,
 }: DyActionBundleSectionProps) {
   const t = useTranslations('deals.dyBundle');
@@ -502,7 +504,9 @@ export function DyActionBundleSection({
 
   const list = useQuery({
     ...listOptions,
-    enabled: crmInstalled && Boolean(dealId || conversationId || partyId),
+    enabled: crmInstalled && !paused && Boolean(dealId || conversationId || partyId),
+    refetchOnWindowFocus: !paused,
+    refetchOnReconnect: !paused,
     staleTime: 15_000,
   });
 

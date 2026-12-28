@@ -60,6 +60,75 @@ export interface PartitionedChannels {
   readonly objectThreads: MessengerChannelView[];
 }
 
+export const MESSENGER_SIDEBAR_FILTERS = ['all', 'unread', 'dm', 'group', 'mentions', 'object'] as const;
+export type MessengerSidebarFilter = (typeof MESSENGER_SIDEBAR_FILTERS)[number];
+
+export interface SidebarFilterCounts {
+  readonly allUnread: number;
+  readonly unreadChannels: number;
+  readonly dmUnread: number;
+  readonly groupUnread: number;
+  readonly mentionUnread: number;
+  readonly objectUnread: number;
+}
+
+/** Filters Messenger channels by the DingTalk/Lark-style sidebar filter selection. */
+export function filterChannelsBySidebarFilter(
+  channels: readonly MessengerChannelView[],
+  filter: MessengerSidebarFilter,
+): MessengerChannelView[] {
+  const active = channels.filter((c) => c.archivedAt === null);
+  switch (filter) {
+    case 'all':
+      return active;
+    case 'unread':
+      return active.filter((c) => c.unreadCount > 0);
+    case 'dm':
+      return active.filter((c) => c.kind === 'dm');
+    case 'group':
+      return active.filter((c) => c.kind !== 'dm' && !(c.objectType !== null && c.objectId !== null));
+    case 'mentions':
+      return active.filter((c) => (c.unreadMentionCount ?? 0) > 0);
+    case 'object':
+      return active.filter((c) => c.objectType !== null && c.objectId !== null);
+  }
+}
+
+/** Computes unread indicator totals for the Messenger sidebar filter popover. */
+export function computeSidebarFilterCounts(channels: readonly MessengerChannelView[]): SidebarFilterCounts {
+  let allUnread = 0;
+  let unreadChannels = 0;
+  let dmUnread = 0;
+  let groupUnread = 0;
+  let mentionUnread = 0;
+  let objectUnread = 0;
+
+  for (const channel of channels) {
+    if (channel.archivedAt !== null) continue;
+    const unread = Math.max(0, channel.unreadCount);
+    const mentions = Math.max(0, channel.unreadMentionCount ?? 0);
+    allUnread += unread;
+    if (unread > 0) unreadChannels += 1;
+    mentionUnread += mentions;
+    if (channel.kind === 'dm') {
+      dmUnread += unread;
+    } else if (channel.objectType !== null && channel.objectId !== null) {
+      objectUnread += unread;
+    } else {
+      groupUnread += unread;
+    }
+  }
+
+  return {
+    allUnread,
+    unreadChannels,
+    dmUnread,
+    groupUnread,
+    mentionUnread,
+    objectUnread,
+  };
+}
+
 function compareChannels(a: MessengerChannelView, b: MessengerChannelView): number {
   if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
   return b.lastMessageAt.localeCompare(a.lastMessageAt);
