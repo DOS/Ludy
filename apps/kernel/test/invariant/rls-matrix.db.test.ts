@@ -129,6 +129,10 @@ const MACHINERY = new Set([
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
   // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_kernel.web_chat_session',
+  // #13355 / #13495 (Ludy Mail Phase 2 Batch 105 Step 0, ADR-0071): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key envelope per hosted custom domain.
+  'ludy_mail.hosted_dkim_key',
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): definer-only CredentialBroker-sealed Gmail/Outlook OAuth and IMAP/SMTP credential envelope per mailbox.
+  'ludy_mail.mailbox_credential',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Its table landed in #6089, which removed it from PENDING_TABLES.
@@ -191,6 +195,8 @@ const MACHINERY = new Set([
   // reached only by definers with RLS enabled and zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_sign.webhook',
   'ludy_sign.webhook_delivery',
+  // #13453 (Social external REST API v1, Batch 105 Step 0): scoped org API keys storing SHA-256 key hashes only (key_sha256).
+  'ludy_social.api_key',
   'ludy_social.chat_alert_target',
   // #9894 (Step 0): definer-only CredentialBroker-sealed HMAC signing secret envelope per BYO social listening webhook source: reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_social.listening_source_secret',
@@ -282,6 +288,10 @@ const PENDING_TABLES = new Set<string>([
   // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
   // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
   // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
+  // Batch 105 Step 0 (#13357, #13375, #13401): Finance Wave 30-32 tables.
+  'ludy_finance.cost_object_target',
+  'ludy_finance.expense_categorization_rule',
+  'ludy_finance.misa_master_catalog',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -308,12 +318,22 @@ const PENDING_TABLES = new Set<string>([
   // #7279 (per-call AI ledger): ludy_kernel.ai_step graduated to active RLS checks (it stays in APPEND_ONLY).
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
+  // Batch 105 Step 0 (#13441, #13408): AI Coworker playbooks and Ludy Flows tables.
+  'ludy_kernel.agent_playbook',
+  'ludy_kernel.automation_flow',
+  'ludy_kernel.automation_flow_emitted_event',
+  'ludy_kernel.automation_flow_run',
+  'ludy_kernel.automation_flow_step_run',
   // #13257 (Unified Calendar Slice 2, Step 0): internal event attendee and RSVP rows (apply_tenant_rls). Lands before its migration.
   'ludy_kernel.calendar_event_attendee',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #13278 (Vy Workspace v2 Slice 2, Step 0): structured activity timeline steps linked to task/proposal/external_mcp_action (apply_tenant_rls + parent-visibility read policy). Lands before its migration.
   'ludy_kernel.vy_activity_step',
+  // Batch 105 Step 0 (#13418, Refs #13366): Vy Routines tables.
+  'ludy_kernel.vy_routine',
+  'ludy_kernel.vy_routine_run',
+  'ludy_kernel.vy_routine_run_proposal',
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
   // #12124 (Wave D4, Step 0 #12133 -> Step 1): ludy_kernel.conversation_routing_cursor and ludy_kernel.conversation_routing_rule graduated to active RLS checks.
@@ -325,6 +345,18 @@ const PENDING_TABLES = new Set<string>([
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
+  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail core and hosted domain tables.
+  'ludy_mail.folder',
+  'ludy_mail.hosted_dkim_key',
+  'ludy_mail.hosted_domain',
+  'ludy_mail.mailbox_account',
+  'ludy_mail.mailbox_credential',
+  'ludy_mail.mailbox_member',
+  'ludy_mail.message',
+  'ludy_mail.message_attachment',
+  'ludy_mail.thread',
+  'ludy_mail.thread_folder',
+  'ludy_mail.thread_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
@@ -384,6 +416,8 @@ const PENDING_TABLES = new Set<string>([
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
   // #12848 (Wave I4, graduated from Step 0 #12854): ludy_social.marketing_campaign and ludy_social.marketing_campaign_item graduated to active RLS checks.
+  // Batch 105 Step 0 (#13453): Social external REST API v1 MACHINERY table.
+  'ludy_social.api_key',
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a
@@ -528,6 +562,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_hr.timesheet_period', () => 'false'], // HR Stage 19 (#8004, #8005): closed to agent and sealed contexts; owner/admin/L1 and linked active employee period reads run only in a user context.
   ['ludy_hr.work_location', () => 'false'], // HR Stage 38A (#9861): closed to agent and sealed contexts; owner/admin and branch/employee work location reads run only in a user context.
   ['ludy_hr.workplace_geofence', () => 'false'], // HR, as above.
+  ['ludy_kernel.agent_playbook', () => 'false'], // AI Coworker Profile playbooks (#13379, Batch 105 Step 0): org-scoped per-coworker operating instructions read in user (all org members) and system contexts only, writable only by org owners/admins or system; member_vy and org-chart agent contexts read none.
   ['ludy_kernel.calendar_connection', () => 'false'], // A member's own connection.
   ['ludy_kernel.calendar_event_link', () => 'false'], // Reads through the member's own connection.
   ['ludy_kernel.contact_share_consent', () => 'false'], // Reads through its conversation (#8183).
@@ -573,7 +608,19 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
   ['ludy_kernel.saved_view', () => 'false'], // Per member.
   ['ludy_kernel.today_mail', () => 'false'], // Per member.
+  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Batch 105 Step 0): restricted by vy_routine_scope to system or user (owner/admin/owner_user_id); member_vy agent context reads none.
+  ['ludy_kernel.vy_routine_run', () => 'false'], // Vy Routines (#13366, Batch 105 Step 0): restricted by vy_routine_run_parent_visibility; member_vy agent context reads none.
+  ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Batch 105 Step 0): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
+  ['ludy_mail.folder', () => 'false'], // Ludy Mail folders (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
+  ['ludy_mail.hosted_domain', () => 'false'], // Ludy Mail Phase 2 hosted custom domains (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; owner/admin in user context or system DNS check worker only.
+  ['ludy_mail.mailbox_account', () => 'false'], // Ludy Mail mailbox accounts (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
+  ['ludy_mail.mailbox_member', () => 'false'], // Ludy Mail shared mailbox memberships (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.message', () => 'false'], // Ludy Mail messages (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.message_attachment', () => 'false'], // Ludy Mail message attachments (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread', () => 'false'], // Ludy Mail threads (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread_folder', () => 'false'], // Ludy Mail thread-folder memberships (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread_link', () => 'false'], // Ludy Mail cross-app thread links (#13355, Batch 105 Step 0): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
   ['ludy_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
   ['ludy_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
   ['ludy_meetings.calendar_agenda', () => 'false'], // A member's own calendar meetings, read by that member, a user (meetings integrations B1, #3165).
@@ -1019,11 +1066,13 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_sign.member_signature', 'false'],
 ]);
 // Tables whose nullable legal_entity_id scopes a row to an entity, NULL being an org-level row every member reads
-// (#1716). The value makes a row of org A's default entity: the table's trigger gives it the entity of the record it
-// names (the fixture's journal entry), so it is seeded as the database owner, and the scoped member's insert names
-// the entity itself. Sorted, one table per line.
-const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture) => Values>([
+// (#1716). The value makes a row of org A's default entity (either via a table trigger from the record it names, such as
+// the fixture's journal entry, or directly from defaultEntity), so it is seeded as the database owner, and the scoped
+// member's insert names the entity itself. Sorted, one table per line.
+const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture, defaultEntity: string) => Values>([
   ['ludy_kernel.activity', (o) => ({ org_id: o.id, record_type: 'finance.journal_entry', record_id: o.entry, kind: 'rls.matrix', summary: 'RLS matrix entity row' })],
+  // #13386 (Ludy Flows Slice 1a, Batch 105 Step 0 for #13365): optional legal_entity_id scopes a flow to one entity; NULL is org-wide.
+  ['ludy_kernel.automation_flow', (o, defaultEntity) => ({ ...automationFlowRow(o), legal_entity_id: defaultEntity })],
   // A task about a record of one entity takes the record's entity (#1762).
   [
     'ludy_kernel.task',
@@ -1034,11 +1083,14 @@ const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture) => Values>([
 // column exists the table is left out of the nullable list check and its le_scope case does not run; once it exists,
 // every case runs as for any other entry. Remove an entry once its column is on main. Sorted, one table per line.
 const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([
+  'ludy_kernel.automation_flow',
 ]);
 // Tables with a nullable legal_entity_id that is not such a scope, and why. Sorted, one table per line.
 const NULLABLE_ENTITY_UNSCOPED = new Map<string, string>([
   // The entity an assignment is limited to; role_assignment_scope lets every member read the org-wide ones.
   ['ludy_kernel.role_assignment', 'the scope of an assignment'],
+  // Vy Routines (#13366, Batch 105 Step 0): vy_routine_scope enforces le_scope fail-closed together with owner/admin/owner_user_id visibility so branch-scoped non-owner members never read or insert another user's org-level routines.
+  ['ludy_kernel.vy_routine', 'vy_routine_scope combines fail-closed le_scope with owner/admin/owner_user_id visibility'],
 ]);
 const RLS_DENIED = /new row violates row-level security policy/;
 // The RESTRICTIVE legal-entity policy (20261030001000, 20261102140000), as pg_get_expr prints it for column c.
@@ -1122,6 +1174,8 @@ const NO_UPDATE = new Set<string>([
   'ludy_email.audience_member',
   // #13110 (Wave J3 Step 0): per-enrollment journey step execution logs are inserted and cascade-deleted on PDPL erasure, never updated in place.
   'ludy_email.journey_step_log',
+  // #13418 (Vy Routines Slice 1, Batch 105 Step 0, Refs #13366): run-to-proposal link rows are inserted and deleted on cascade/purge, never updated in place.
+  'ludy_kernel.vy_routine_run_proposal',
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
   'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.
@@ -1131,6 +1185,7 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.agent_playbook',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1230,6 +1285,7 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.agent_playbook',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1244,6 +1300,7 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.agent_playbook', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_hit', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -1469,6 +1526,54 @@ const agentRow = (o: { id: string; owner: string }) => ({
   display_name: 'RLS matrix agent',
   created_by: o.owner,
 });
+// Declarative automation flow and run lineage helpers (#13386, Batch 105 Step 0 for #13365).
+const automationFlowRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: 'RLS matrix flow',
+  status: 'draft',
+  trigger_type: 'event',
+  trigger_event: 'crm.deal.won',
+  trigger_config: '{}',
+  conditions: '{"combinator":"and","rules":[]}',
+  steps: '[{"id":"s1","kind":"action","actionType":"kernel.notification.dispatch","config":{}}]',
+  required_modules: '{crm}',
+  max_risk: 'R1',
+  created_by: o.owner,
+  updated_by: o.owner,
+});
+const automationFlowRunRow = (o: { id: string; owner: string }, flowId: string) => {
+  const eventId = randomUUID();
+  return {
+    org_id: o.id,
+    id: randomUUID(),
+    flow_id: flowId,
+    flow_version: 1,
+    trigger_event_id: eventId,
+    trigger_event_type: 'crm.deal.won',
+    idempotency_key: `rls-matrix:${randomUUID()}`,
+    causation_root_event_id: eventId,
+    recursion_depth: 0,
+    acting_user_id: o.owner,
+    next_step_index: 0,
+    status: 'queued',
+  };
+};
+const automationFlowStepRunRow = (o: { id: string }, runId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  run_id: runId,
+  step_index: 0,
+  step_id: 's1',
+  step_kind: 'action',
+  action_type: 'kernel.notification.dispatch',
+  risk_tier: 'R1',
+  execution_mode: 'auto_executed',
+  status: 'succeeded',
+  step_idempotency_key: `flow:${runId}:step:0`,
+  input_summary: '{}',
+  output_summary: '{}',
+});
 // A member's connected outside calendar (#2123, part of #1374). One per (org, member, provider, account), so every row
 // gets its own account; the rows belong to the owner, the user every member-context actor enters as.
 const calendarConnectionRow = (o: { id: string; owner: string }) => ({
@@ -1511,6 +1616,41 @@ const externalMcpServerRow = (o: { id: string; owner: string }) => ({
   status: 'pending',
   created_by: o.owner,
   updated_by: o.owner,
+});
+const vyRoutineRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  owner_user_id: o.owner,
+  name: 'RLS matrix routine',
+  description: '',
+  instruction: 'RLS matrix routine instruction',
+  schedule_kind: 'daily',
+  schedule_cron: '0 8 * * 1-5',
+  timezone: 'Asia/Ho_Chi_Minh',
+  coworker_plan: '[]',
+  unhired_policy: 'deterministic_fallback',
+  max_proposals_per_run: 15,
+  status: 'active',
+  created_by: o.owner,
+});
+const vyRoutineRunRow = (o: { id: string; owner: string }, routineId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  routine_id: routineId,
+  owner_user_id: o.owner,
+  trigger_kind: 'manual_test',
+  triggered_by_user_id: o.owner,
+  scheduled_for: '2026-12-28T01:00:00Z',
+  execution_mode: 'open_core_deterministic',
+  execution_owner: 'worker',
+  source_scope: 'org',
+  private_read: 'false',
+  status: 'completed',
+  attempt_count: 1,
+  tainted: 'false',
+  deterministic_counts: '{}',
+  ai_tokens_used: 0,
+  ai_cost_microusd: 0,
 });
 const webChatWidgetRow = (o: { id: string; owner: string }) => ({
   org_id: o.id,
@@ -6194,6 +6334,21 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     noInsertControl: 'one row per org (UNIQUE (org_id)); only an owner or admin of the org writes it, through its command (finance-payment-reminders-settings.db.test.ts tests it)',
     make: (o) => ({ setup: [], row: { org_id: o.id, id: randomUUID() } }),
   },
+  // #13357 (Wave 30-2, Batch 105 Step 0): optional per-project/contract/department target budget and minimum gross-margin% thresholds per legal entity.
+  'ludy_finance.cost_object_target': {
+    update: { set: 'target_budget = target_budget' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        cost_object_kind: 'project',
+        cost_object_code: `PRJ-${tag().toUpperCase()}`,
+        target_budget: '100000000.00',
+        min_gross_margin_pct: '20.00',
+        created_by: o.owner,
+      },
+    }),
+  },
   // #2488: what the org set for one customer: its own payment terms, and a date until which no reminder is drafted for it. One row per customer (UNIQUE
   // (org_id, party_id)), so each row seeds a customer of its own. Tenant roles update the two values and who set them (a column grant).
   'ludy_finance.customer_collection': {
@@ -6464,6 +6619,30 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #13375 (Wave 31-2, Batch 105 Step 0): self-learning expense categorization & costObject rules table.
+  'ludy_finance.expense_categorization_rule': {
+    update: { set: 'priority = priority', blindSet: 'priority = 50' },
+    make: (o) => {
+      const kw = `dien luc ${tag().toLowerCase()}`;
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          keyword: kw,
+          match_label: kw,
+          regime: 'tt133',
+          expense_account_code: '6422',
+          vat_rate_code: '10',
+          status: 'pending_approval',
+          priority: 100,
+          evidence_count: 2,
+          source_kind: 'correction_detected',
+          source_refs: '[]',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone expense claim / advance settlement header per legal entity.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
@@ -7077,6 +7256,28 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // 156 or a sub-account of one), one row per (org, account). Owners and admins set and clear them.
   'ludy_finance.misa_goods_code': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), account_code: `156.${tag().toUpperCase()}`, item_code: 'RLS', warehouse_code: 'KHO' } }),
+  },
+  // #13401 (Wave 32-3, Batch 105 Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity.
+  'ludy_finance.misa_master_catalog': {
+    update: { set: 'sync_mode = sync_mode' },
+    make: (o) => {
+      const entity = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix MISA catalog entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          catalog_slot: 'partners',
+          catalog_entries: '[]',
+          entry_count: 0,
+          sync_mode: 'merge',
+          updated_by: o.owner,
+        },
+      };
+    },
   },
   // #6898: an open invoice behind an opening balance line of a customer: a row on line 1 of the org's opening entry (a 131 debit line of the org's party), built once per org (see openingEntries). Tenant roles read,
   // insert and delete, and update four columns (a column grant); only owners and admins (and the system context) write, by RESTRICTIVE policies on the actor, so a member context finds no row to update or delete.
@@ -9561,6 +9762,22 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #13432 (AI Coworker Profile Batch 105 Step 0, Refs #13379): per-org per-coworker Playbook / SOP instructions.
+  'ludy_kernel.agent_playbook': {
+    noInsertControl: 'one row per (org_id, coworker_key) (UNIQUE (org_id, coworker_key)); owners and admins manage playbooks through kernel agent playbook commands (#13379)',
+    update: { set: 'title = title' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        coworker_key: 'gm',
+        title: 'RLS matrix playbook',
+        instructions: 'Follow standard company operating rules.',
+        version: 1,
+        updated_by: o.owner,
+      },
+    }),
+  },
   // #3024: one delivery of a grant's wake-up: a ping, whose body carries the ids of its own row. Definer-only, in MACHINERY. It references a grant of the same org.
   'ludy_kernel.agent_wake_delivery': {
     make: (o) => {
@@ -9715,6 +9932,45 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   'ludy_kernel.auth_session_org': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, session_id: randomUUID() } }) },
+  // #13386 (Ludy Flows Slice 1a, Batch 105 Step 0 for #13365): declarative automation flows, run/step traces, and emitted-event lineage.
+  'ludy_kernel.automation_flow': { make: (o) => ({ row: automationFlowRow(o) }) },
+  'ludy_kernel.automation_flow_emitted_event': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      const run = automationFlowRunRow(o, flow.id);
+      const stepRun = automationFlowStepRunRow(o, run.id);
+      return {
+        setup: [
+          { table: 'ludy_kernel.automation_flow', values: flow },
+          { table: 'ludy_kernel.automation_flow_run', values: run },
+          { table: 'ludy_kernel.automation_flow_step_run', values: stepRun },
+        ],
+        row: { org_id: o.id, event_id: randomUUID(), run_id: run.id, step_run_id: stepRun.id },
+      };
+    },
+  },
+  'ludy_kernel.automation_flow_run': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.automation_flow', values: flow }],
+        row: automationFlowRunRow(o, flow.id),
+      };
+    },
+  },
+  'ludy_kernel.automation_flow_step_run': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      const run = automationFlowRunRow(o, flow.id);
+      return {
+        setup: [
+          { table: 'ludy_kernel.automation_flow', values: flow },
+          { table: 'ludy_kernel.automation_flow_run', values: run },
+        ],
+        row: automationFlowStepRunRow(o, run.id),
+      };
+    },
+  },
   // #1313: a member's weekly working hours, one row per weekday window.
   'ludy_kernel.availability_rule': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, weekday: 1, start_minute: 540, end_minute: 1020, time_zone: 'Asia/Ho_Chi_Minh', created_by: o.owner } }),
@@ -10787,6 +11043,48 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #13385 (Vy Routines Slice 1, Batch 105 Step 0, Refs #13366): recurring Vy routine definitions with fail-closed owner/admin/owner_user_id + le_scope restrictive RLS.
+  'ludy_kernel.vy_routine': {
+    update: { set: 'status = status', blindSet: "status = 'active'" },
+    make: (o) => ({ row: vyRoutineRow(o) }),
+  },
+  // #13385 (Vy Routines Slice 1, Batch 105 Step 0, Refs #13366): scheduled and manual execution runs of a Vy routine with parent-visibility and private_read restrictive RLS.
+  'ludy_kernel.vy_routine_run': {
+    update: { set: 'status = status', blindSet: "status = 'completed'" },
+    make: (o) => {
+      const routine = vyRoutineRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.vy_routine', values: routine }],
+        row: vyRoutineRunRow(o, routine.id),
+      };
+    },
+  },
+  // #13385 (Vy Routines Slice 1, Batch 105 Step 0, Refs #13366): link rows grouping R2/R3 proposals created by a Vy routine run with dual-parent restrictive RLS.
+  'ludy_kernel.vy_routine_run_proposal': {
+    update: { set: 'coworker_key = coworker_key', blindSet: "coworker_key = 'gm'" },
+    make: (o) => {
+      const routine = vyRoutineRow(o);
+      const run = vyRoutineRunRow(o, routine.id);
+      const proposalId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.vy_routine', values: routine },
+          { table: 'ludy_kernel.vy_routine_run', values: run },
+          {
+            table: 'ludy_kernel.proposal',
+            values: { org_id: o.id, id: proposalId, kind: 'rls.matrix', command: 'rls.matrix', status: 'rejected', title: 'RLS matrix', payload: '{}' },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          routine_run_id: run.id,
+          proposal_id: proposalId,
+          coworker_key: 'gm',
+        },
+      };
+    },
+  },
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (MACHINERY: RLS enabled, zero login role grants). Lands in PENDING_TABLES before its migration.
   'ludy_kernel.web_chat_session': {
     make: (o) => {
@@ -10882,6 +11180,444 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           channel_connection_id: conn,
           external_user_id_hash: hex64(),
           reason: 'unfollow',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): mailbox folder metadata.
+  'ludy_mail.folder': {
+    update: { set: 'name = name' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          kind: 'inbox',
+          name: 'Inbox',
+          provider_folder_id: `folder-${tag()}`,
+          sort_order: 0,
+        },
+      };
+    },
+  },
+  // #13355 / #13495 (Ludy Mail Phase 2 Batch 105 Step 0, ADR-0071): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key envelope per hosted custom domain.
+  'ludy_mail.hosted_dkim_key': {
+    make: (o) => {
+      const hostedDomainId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.hosted_domain',
+            values: {
+              org_id: o.id,
+              id: hostedDomainId,
+              domain: `rls-${tag()}.vn`,
+              provisioning_provider: 'sandbox',
+              status: 'pending',
+              dkim_selector: 'ludy202612',
+              dkim_public_key: 'A'.repeat(120),
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          hosted_domain_id: hostedDomainId,
+          selector: 'ludy202612',
+          key_id: 'rls-matrix',
+          envelope: '\\x00',
+        },
+      };
+    },
+  },
+  // #13355 / #13495 (Ludy Mail Phase 2 Batch 105 Step 0, ADR-0071): custom domain for company-provisioned hosted mailboxes.
+  'ludy_mail.hosted_domain': {
+    update: { set: 'updated_at = updated_at' },
+    make: (o) => ({
+      setup: [],
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        domain: `rls-${tag()}.vn`,
+        provisioning_provider: 'sandbox',
+        status: 'pending',
+        dkim_selector: 'ludy202612',
+        dkim_public_key: 'A'.repeat(120),
+      },
+    }),
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): connected private or shared mailbox account.
+  'ludy_mail.mailbox_account': {
+    update: { set: 'display_name = display_name' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        scope: 'private',
+        owner_user_id: o.owner,
+        provider: 'sandbox',
+        email_address: `rls-${tag()}@mail.test`,
+        display_name: 'RLS matrix mailbox',
+        status: 'active',
+      },
+    }),
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): definer-only CredentialBroker-sealed OAuth/IMAP/SMTP credential envelope per mailbox.
+  'ludy_mail.mailbox_credential': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          key_id: 'rls-matrix',
+          envelope: '\\x00',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): explicit shared mailbox membership.
+  'ludy_mail.mailbox_member': {
+    update: { set: 'role = role' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'shared',
+              provider: 'sandbox',
+              email_address: `rls-shared-${tag()}@mail.test`,
+              display_name: 'RLS matrix shared mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          user_id: o.owner,
+          role: 'manager',
+          added_by: o.owner,
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): synced or drafted email message.
+  'ludy_mail.message': {
+    update: { set: 'subject = subject' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          thread_id: threadId,
+          folder_id: folderId,
+          provider_message_id: `msg-${tag()}`,
+          direction: 'inbound',
+          status: 'received',
+          from_address: 'sender@example.com',
+          to_addresses: '["owner@mail.test"]',
+          subject: 'RLS matrix message',
+          body_text: 'RLS matrix body',
+          sent_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): email message attachment metadata.
+  'ludy_mail.message_attachment': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      const messageId = randomUUID();
+      const sha = hex64();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+          {
+            table: 'ludy_mail.message',
+            values: {
+              org_id: o.id,
+              id: messageId,
+              mailbox_id: mailboxId,
+              thread_id: threadId,
+              folder_id: folderId,
+              provider_message_id: `msg-${tag()}`,
+              direction: 'inbound',
+              status: 'received',
+              from_address: 'sender@example.com',
+              to_addresses: '["owner@mail.test"]',
+              subject: 'RLS matrix message',
+              body_text: 'RLS matrix body',
+              sent_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          message_id: messageId,
+          filename: 'rls-matrix.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 128,
+          sha256: sha,
+          storage_key: `mail/${o.id}/${sha}`,
+          is_inline: 'false',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): email conversation thread summary and metadata.
+  'ludy_mail.thread': {
+    update: { set: 'subject = subject' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          provider_thread_id: `thr-${tag()}`,
+          subject: 'RLS matrix thread',
+          snippet: 'Preview snippet',
+          last_message_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): thread-to-folder join table backing per-folder keyset pagination.
+  'ludy_mail.thread_folder': {
+    update: { set: 'last_message_at = last_message_at' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          folder_id: folderId,
+          thread_id: threadId,
+          last_message_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Batch 105 Step 0, ADR-0071): cross-app link from an email thread.
+  'ludy_mail.thread_link': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          thread_id: threadId,
+          target_kind: 'crm_party',
+          target_id: o.party,
+          created_by: o.owner,
         },
       };
     },
@@ -14456,6 +15192,20 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // Definer-only machinery (Social external REST API v1, #13453, Batch 105 Step 0): scoped org API keys storing SHA-256 key hashes only.
+  'ludy_social.api_key': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        name: `RLS matrix Social API key ${tag()}`,
+        key_prefix: `ludy_${'sk'}_${'0'.repeat(8)}`,
+        key_sha256: hex64(),
+        scopes: '{social:read}',
+        created_by: o.owner,
+      },
+    }),
+  },
   // A banned or sensitive phrase of the org (#1055), warned or blocked before approval. One per normalized phrase and
   // org, so each row gets its own phrase however many rows an org gets.
   'ludy_social.banned_word': {
@@ -15723,12 +16473,15 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
     expect(entityTables, 'tables scoped by legal entity').toContain('ludy_finance.journal_entry');
     expect(entityTables).toContain('ludy_kernel.legal_entity');
     expect(entityTables).not.toContain('ludy_kernel.role_assignment');
-    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one.
+    // Every nullable legal_entity_id is a listed scope or a listed exception, and every listed table has one (except pending tables not yet created in relations).
+    const existingTables = new Set(relations.map((r) => r.name));
     const nullable = relations.filter((r) => r.nullableEntity).map((r) => r.name).sort();
     const scopedLists = [...NULLABLE_ENTITY_SCOPED.keys()].filter((t) => !NULLABLE_ENTITY_SCOPE_PENDING.has(t) || nullable.includes(t));
+    const unscopedLists = [...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => !PENDING_TABLES.has(t) || existingTables.has(t));
     expect(nullable, 'tables with a nullable legal_entity_id: list each in NULLABLE_ENTITY_SCOPED or NULLABLE_ENTITY_UNSCOPED').toEqual(
-      [...scopedLists, ...NULLABLE_ENTITY_UNSCOPED.keys()].sort(),
+      [...scopedLists, ...unscopedLists].sort(),
     );
+    expect([...NULLABLE_ENTITY_UNSCOPED.keys()].filter((t) => NULLABLE_ENTITY_SCOPED.has(t)), 'NULLABLE_ENTITY_UNSCOPED must not overlap NULLABLE_ENTITY_SCOPED').toEqual([]);
     expect([...NULLABLE_ENTITY_SCOPE_PENDING].filter((t) => !NULLABLE_ENTITY_SCOPED.has(t)), 'NULLABLE_ENTITY_SCOPE_PENDING lists only NULLABLE_ENTITY_SCOPED tables').toEqual([]);
     for (const list of [[...NULLABLE_ENTITY_SCOPED.keys()], [...NULLABLE_ENTITY_UNSCOPED.keys()], [...NULLABLE_ENTITY_SCOPE_PENDING]]) {
       expect(list, 'NULLABLE_ENTITY_SCOPED and NULLABLE_ENTITY_UNSCOPED are kept sorted').toEqual([...list].sort());
@@ -16974,8 +17727,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           ).toBe(1);
 
           const factory = factoryFor(table);
-          const orgBuilt = factory.make(orgs.A);
-          const probeBuilt = factory.make(orgs.A);
+          const orgBuiltRaw = factory.make(orgs.A);
+          const probeBuiltRaw = factory.make(orgs.A);
+          // ludy_kernel.agent_playbook enforces UNIQUE (org_id, coworker_key) and beforeAll already seeded 'gm' in orgs.A.
+          const orgBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...orgBuiltRaw, row: { ...orgBuiltRaw.row, coworker_key: 'finance' } }
+              : orgBuiltRaw;
+          const probeBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...probeBuiltRaw, row: { ...probeBuiltRaw.row, coworker_key: 'sales' } }
+              : probeBuiltRaw;
           const orgSetup = orgBuilt.setup ?? [];
           const probeSetup = probeBuilt.setup ?? [];
           const orgRowId = String(orgBuilt.row.id);
@@ -17084,6 +17846,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
                 ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_kernel.agent_playbook' && 'coworker_key' in baseRow
+                ? { coworker_key: (['sales', 'marketing', 'analytics', 'system'] as const)[++freshSeqNo % 4] }
                 : {}),
               ...(table === 'ludy_projects.project_rfi_submittal' && 'code' in baseRow
                 ? { code: `RFI-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` }
@@ -17812,7 +18577,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // A row of org A's default entity, written as the database owner: the table's trigger names its entity.
           const { rows: defaults } = await admin.query<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgs.A.id]);
           const defaultEntity = defaults[0]?.id;
-          const seeded = insertSql({ table, values: entityRow(orgs.A) });
+          const seeded = insertSql({ table, values: entityRow(orgs.A, defaultEntity ?? '') });
           const { rows: written } = await admin.query<{ entity: string | null }>(`${seeded.text} RETURNING legal_entity_id::text AS entity`, seeded.values);
           expect(written, `${table}: the entity row gets its record's entity`).toEqual([{ entity: defaultEntity }]);
           const { rows: orgLevel } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1 AND legal_entity_id IS NULL`, [orgs.A.id]);
@@ -17830,7 +18595,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           expect(shared.rows, `${where}: org-level rows`).toEqual([{ n: orgLevel[0]?.n }]);
           if (can(table, 'ludy_app', 'INSERT')) {
             // Inserts: a row that names another entity is refused by RLS; an org-level row (the table's factory) is not.
-            const named = insertSql({ table, values: { ...entityRow(orgs.A), legal_entity_id: defaultEntity ?? '' } });
+            const named = insertSql({ table, values: { ...entityRow(orgs.A, defaultEntity ?? ''), legal_entity_id: defaultEntity ?? '' } });
             expect(await probe(scoped, (c) => c.query(named.text, named.values)), `${where} (insert): a row of another entity must be refused with 42501`).toMatchObject({
               ok: false,
               code: '42501',
@@ -17848,7 +18613,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             const deleted = await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
-          await expectScopedVyOutside(table, others, { ...entityRow(orgs.A), legal_entity_id: defaultEntity ?? '' });
+          await expectScopedVyOutside(table, others, { ...entityRow(orgs.A, defaultEntity ?? ''), legal_entity_id: defaultEntity ?? '' });
         });
       }
     });

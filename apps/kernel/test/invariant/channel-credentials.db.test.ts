@@ -59,7 +59,19 @@ const SEALED_STORES = [
 ];
 // Stores that are allowed until a date, each with the issue and the reason. The test accepts the store being absent (the table lands in a later change) or
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
-const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {};
+const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
+  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail sealed credential and hosted DKIM private key envelopes.
+  'ludy_mail.hosted_dkim_key.envelope': {
+    issue: '#13551',
+    expires: '2027-07-31',
+    reason: 'Ludy Mail Phase 2 CredentialBroker-sealed 2048-bit RSA DKIM private key envelope per hosted custom domain (definer-only MACHINERY table; ADR-0071).',
+  },
+  'ludy_mail.mailbox_credential.envelope': {
+    issue: '#13414',
+    expires: '2027-07-31',
+    reason: 'Ludy Mail Slice 1 CredentialBroker-sealed Gmail/Microsoft OAuth and IMAP/SMTP credential envelope per mailbox (definer-only MACHINERY table; ADR-0071).',
+  },
+};
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {
   const dbName = `ludy_test_channels_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;

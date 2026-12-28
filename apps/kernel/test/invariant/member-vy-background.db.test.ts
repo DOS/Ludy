@@ -217,6 +217,16 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MCP_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail tenant-readable tables closed to all mcp_* kinds.
+  { t: "ludy_mail.folder", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.hosted_domain", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.mailbox_account", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.mailbox_member", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.message", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.message_attachment", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.thread", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.thread_folder", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
+  { t: "ludy_mail.thread_link", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-07-31" },
 ];
 const ALL_MCP_SEALED_CLOSED_POLICIES: readonly McpSealedClosedPolicyEntry[] = [
   ...MCP_SEALED_CLOSED_POLICIES,
@@ -408,6 +418,16 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #11624 (Stage 40, Step 0 #11639 -> S40-1): ludy_hr.global_deduction_rule graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #12517 (Stage 43, Step 0 -> #12518 S43-1): ludy_hr.employee_lifecycle_change graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above in #12522 (S43-5).
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // Batch 105 Step 0 (#13414, #13551, ADR-0071): Ludy Mail tenant-readable tables closed to member_vy.
+  { t: "ludy_mail.folder", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.hosted_domain", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.mailbox_account", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.mailbox_member", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.message", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.message_attachment", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.thread", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.thread_folder", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
+  { t: "ludy_mail.thread_link", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-07-31" },
 ];
 const ALL_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly MemberVySealedClosedPolicyEntry[] = [
   ...MEMBER_VY_SEALED_CLOSED_POLICIES,
@@ -5622,13 +5642,79 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      expect(catalogRows, "member_vy_system_feature rows").toEqual([
+      // Batch 105 Step 0 (#13418, #13450): pre-register dual-mode meetings.{summary,transcribe} and vy.routine_run alongside required meetings.brief_daily.
+      const requiredSystemFeatures = [
         { feature: "meetings.brief_daily", module: "meetings" },
-      ]);
+      ];
+      const pendingSystemFeatures: Array<{ feature: string; module: string }> = [
+        { feature: "meetings.summary", module: "meetings" },
+        { feature: "meetings.transcribe", module: "meetings" },
+        { feature: "vy.routine_run", module: "kernel" },
+      ];
+      const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
+      const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
+      expect(
+        catalogRows.filter((r) => !pendingFeatureKeys.has(`${r.feature}:${r.module}`)),
+        "member_vy_system_feature required rows",
+      ).toEqual(requiredSystemFeatures);
+      expect(
+        catalogRows.filter((r) => !allowedFeatureKeys.has(`${r.feature}:${r.module}`)),
+        "member_vy_system_feature unexpected rows",
+      ).toEqual([]);
       expect(
         systemStartableEntries,
         "MEMBER_VY_FEATURES systemStartable (feature, module) entries match member_vy_system_feature",
       ).toEqual(catalogRows);
+
+      const dualModeCols = (
+        await admin((c) =>
+          c.query<{ attname: string; typname: string; attnotnull: boolean; default_expr: string | null }>(
+            `SELECT a.attname,
+                    t.typname,
+                    a.attnotnull,
+                    pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+             LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+             WHERE a.attrelid = 'ludy_kernel.member_vy_system_feature'::regclass
+               AND a.attname IN ('allow_user_start', 'counts_only')
+               AND NOT a.attisdropped
+             ORDER BY 1`,
+          ),
+        )
+      ).rows;
+      expect([0, 2], "member_vy_system_feature must have both dual-mode columns or neither").toContain(dualModeCols.length);
+      const hasDualModeCols = dualModeCols.length === 2;
+      const allowDualFeatures = new Set(["meetings.transcribe", "meetings.summary"]);
+      if (catalogRows.some((r) => allowDualFeatures.has(r.feature))) {
+        expect(
+          hasDualModeCols,
+          "allow_user_start and counts_only columns are required when meetings.transcribe or meetings.summary is cataloged",
+        ).toBe(true);
+      }
+      if (hasDualModeCols) {
+        expect(dualModeCols, "dual-mode columns keep fail-closed NOT NULL boolean defaults").toEqual([
+          { attname: "allow_user_start", typname: "bool", attnotnull: true, default_expr: "false" },
+          { attname: "counts_only", typname: "bool", attnotnull: true, default_expr: "true" },
+        ]);
+        const dualRows = (
+          await admin((c) =>
+            c.query<{ feature: string; module: string; allow_user_start: boolean; counts_only: boolean }>(
+              "SELECT feature, module, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+            ),
+          )
+        ).rows;
+        for (const row of dualRows) {
+          if (allowDualFeatures.has(row.feature)) {
+            expect(row.module, `${row.feature} module`).toBe("meetings");
+            expect(row.allow_user_start, `${row.feature} stays user-startable`).toBe(true);
+            expect(row.counts_only, `${row.feature} stores full private JSON result`).toBe(false);
+          } else {
+            expect(row.allow_user_start, `${row.feature} stays system-only`).toBe(false);
+            expect(row.counts_only, `${row.feature} stays counts-only`).toBe(true);
+          }
+        }
+      }
 
       const memberActiveExec = await admin((c) =>
         auditRoleFunctionExecute(
@@ -5883,13 +5969,21 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "ludy_app (owner) cannot insert meetings.brief_daily result row for vyUser",
       ).toMatchObject({ ok: false, code: "42501" });
 
-      const savedCatalog = (
-        await admin((c) =>
-          c.query<{ feature: string; module: string; adr: string }>(
-            "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
-          ),
-        )
-      ).rows;
+      const savedCatalog = hasDualModeCols
+        ? (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string; allow_user_start: boolean; counts_only: boolean }>(
+                "SELECT feature, module, adr, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows
+        : (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string }>(
+                "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows;
       await admin((c) => c.query("DELETE FROM ludy_kernel.member_vy_system_feature"));
       try {
         const emptyAgentFail = await outcome(
@@ -5921,10 +6015,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       } finally {
         await admin(async (c) => {
           for (const row of savedCatalog) {
-            await c.query(
-              "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
-              [row.feature, row.module, row.adr],
-            );
+            if ("allow_user_start" in row && "counts_only" in row) {
+              await c.query(
+                `INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr, allow_user_start, counts_only)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (feature) DO NOTHING`,
+                [row.feature, row.module, row.adr, row.allow_user_start, row.counts_only],
+              );
+            } else {
+              await c.query(
+                "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
+                [row.feature, row.module, row.adr],
+              );
+            }
           }
         });
       }
