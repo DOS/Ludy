@@ -336,13 +336,21 @@ describe('@ludy/mail webmail connectors', () => {
       const ee = new EventEmitter();
       const commands: string[] = [];
       let pending = '';
+      let greeted = false;
       const emit = (data: string) => {
         queueMicrotask(() => {
           ee.emit('data', Buffer.from(data, 'utf8'));
         });
       };
+      // Emit greeting only once LineSocketReader attaches its 'data' listener (avoid losing it across await connectFn).
+      ee.on('newListener', (event: string | symbol) => {
+        if (event === 'data' && !greeted) {
+          greeted = true;
+          emit('* OK mock IMAP ready\r\n');
+        }
+      });
       const sock = Object.assign(ee, {
-        write(chunk: string) {
+        write(chunk: string): boolean {
           pending += chunk;
           for (;;) {
             const idx = pending.indexOf('\r\n');
@@ -354,16 +362,14 @@ describe('@ludy/mail webmail connectors', () => {
           }
           return true;
         },
-        destroy() {
+        destroy(): void {
           ee.emit('close');
-          return sock;
         },
       });
-      emit('* OK mock IMAP ready\r\n');
       return { socket: sock as unknown as tls.TLSSocket, commands };
     };
 
-    // Case 1: 15,000-message folder with EXISTS -> uses bounded sequence ranges (1:4000, 4001:8000, 8001:12000, 12001:15000).
+    // Case 1: 15,000-message folder with EXISTS + UIDNEXT -> uses immutable UID ranges (UID 1:4000 .. UID 12001:15000).
     const TOTAL_UIDS = 15_000;
     const sampleBody = 'From: a@example.com\r\nTo: b@example.com\r\nSubject: Big Folder\r\n\r\nHello';
     const seenSearchCriteria: string[] = [];
@@ -381,7 +387,7 @@ describe('@ludy/mail webmail connectors', () => {
       } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
         const criteria = rest.slice(1).join(' ');
         seenSearchCriteria.push(criteria);
-        const rangeMatch = /^(\d+):(\d+)$/.exec(criteria);
+        const rangeMatch = /^UID (\d+):(\d+)$/i.exec(criteria);
         expect(rangeMatch).not.toBeNull();
         const start = Number(rangeMatch![1]);
         const end = Number(rangeMatch![2]);
@@ -427,7 +433,7 @@ describe('@ludy/mail webmail connectors', () => {
       { maxMessages: 50 },
     );
 
-    expect(seenSearchCriteria).toEqual(['1:4000', '4001:8000', '8001:12000', '12001:15000']);
+    expect(seenSearchCriteria).toEqual(['UID 1:4000', 'UID 4001:8000', 'UID 8001:12000', 'UID 12001:15000']);
     expect(maxServerLineBytes).toBeLessThan(65_536);
     expect(res1.deletedUids).toEqual([]);
     expect(res1.upserts.map((m) => m.providerUid)).toEqual([14_999, 15_000]);

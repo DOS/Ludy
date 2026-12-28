@@ -477,8 +477,13 @@ export class LudyMailGmailConnector {
         const id = batchIds[i]!;
         const fetched = await this.getMessageRaw(accessToken, id);
         if (fetched) {
+          const msgBytes = fetched.rawRfc822.byteLength;
+          if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+            remainingIds = [...batchIds.slice(i), ...remainingIds];
+            break;
+          }
           upserts.push(fetched);
-          rawBytes += fetched.rawRfc822.byteLength;
+          rawBytes += msgBytes;
           if (maxRawBytes !== null && rawBytes >= maxRawBytes && i + 1 < batchIds.length) {
             remainingIds = [...batchIds.slice(i + 1), ...remainingIds];
             break;
@@ -682,15 +687,22 @@ export class LudyMailGmailConnector {
     let rawBytes = 0;
     for (let i = 0; i < fetchIds.length; i += 1) {
       const id = fetchIds[i]!;
-      fetchedIdSet.add(id);
       const fetched = await this.getMessageRaw(accessToken, id);
       if (fetched) {
+        const msgBytes = fetched.rawRfc822.byteLength;
+        if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+          overflowIds = [...fetchIds.slice(i), ...overflowIds];
+          break;
+        }
+        fetchedIdSet.add(id);
         upserts.push(fetched);
-        rawBytes += fetched.rawRfc822.byteLength;
+        rawBytes += msgBytes;
         if (maxRawBytes !== null && rawBytes >= maxRawBytes && i + 1 < fetchIds.length) {
           overflowIds = [...fetchIds.slice(i + 1), ...overflowIds];
           break;
         }
+      } else {
+        fetchedIdSet.add(id);
       }
     }
 

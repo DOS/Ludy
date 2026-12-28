@@ -20,10 +20,10 @@ import {
   type Runtime,
 } from '@ludy/kernel-runtime';
 import {
-  LudyMailGmailConnector,
-  LudyMailImapSmtpConnector,
   LudyMailSandboxConnector,
   mailCredentialBinding,
+  type LudyMailGmailConnector,
+  type LudyMailImapSmtpConnector,
   type WebmailSyncedRawMessage,
 } from '@ludy/mail';
 import { runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
@@ -241,6 +241,70 @@ describe('mail-worker P1 hardening (#13572)', () => {
       imapHighestmodseq: '100',
       uidvalidityReset: false,
     });
+
+    // Edge case: single message hitting >= maxRawBufferBytes with uidvalidityReset: true still preserves uidvalidityReset.
+    const singleResetApplies: MailSyncApplyInput[] = [];
+    const singleResetRuntime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.imap_state') return imapState;
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(_name: string, input: MailSyncApplyInput) {
+        singleResetApplies.push(input);
+        return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: singleResetRuntime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async verifyAndListFolders() {
+              return [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }];
+            },
+            async syncFolder() {
+              return {
+                state: {
+                  providerFolderId: 'INBOX',
+                  uidvalidity: 99,
+                  uidnext: 2,
+                  highestmodseq: '500',
+                  uidvalidityReset: true,
+                },
+                upserts: [makeRaw('INBOX', 1, 1_200)],
+                deletedUids: [],
+                flagUpdates: [],
+                nextFlagSweepOffset: 0,
+                hasMore: false,
+              };
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        maxRawBufferBytes: 1_000,
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(singleResetApplies).toHaveLength(1);
+    expect(singleResetApplies[0]?.folders[0]).toMatchObject({
+      providerFolderId: 'INBOX',
+      imapUidvalidity: 99,
+      imapUidnext: 2,
+      imapHighestmodseq: '500',
+      uidvalidityReset: true,
+    });
+    expect(singleResetApplies[0]?.nextCursor).toBeDefined();
   });
 
   it('isolates post-send recordOutcome from provider-send try/catch and retries transient DB errors without downgrading to ambiguous', async () => {
@@ -295,7 +359,11 @@ describe('mail-worker P1 hardening (#13572)', () => {
     // Case 1: Transient DB error on first recordOutcome('sent') succeeds on retry, preserving providerMessageId.
     let providerSendCalls = 0;
     let recordSendCalls = 0;
-    const recordedOutcomes: Array<{ outcome: string; providerMessageId?: string | null; errorCode?: string | null }> = [];
+    const recordedOutcomes: Array<{
+      outcome: string;
+      providerMessageId?: string | null | undefined;
+      errorCode?: string | null | undefined;
+    }> = [];
     const sleepCalls: number[] = [];
 
     const imapStub = {
@@ -458,7 +526,7 @@ describe('mail-worker P1 hardening (#13572)', () => {
     expect(reconcileOutcomes).toEqual(['sent', 'sent']);
 
     // Case 4: Actual provider send error still classifies as ambiguous (or failed on definite error).
-    const providerFailOutcomes: Array<{ outcome: string; errorCode?: string | null }> = [];
+    const providerFailOutcomes: Array<{ outcome: string; errorCode?: string | null | undefined }> = [];
     const runtimeProviderFail = {
       async query() {
         return ctxView;

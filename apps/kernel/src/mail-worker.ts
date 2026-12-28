@@ -107,6 +107,7 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
 const DEFINITE_SEND_FAILURE_CODES = new Set([
   'OAUTH_EXPIRED',
   'MAILBOX_AUTH_FAILED',
+  'MAILBOX_CONFIG_INVALID',
   'MAILBOX_SEND_INVALID',
   'MAIL_INVALID_RECIPIENT',
   'MAIL_HEADER_INJECTION',
@@ -391,11 +392,12 @@ async function applyParsedSyncBatch(args: {
   rawUpserts: WebmailSyncedRawMessage[];
   initialFolders: MailSyncApplyInput['folders'];
   finalFolders?: MailSyncApplyInput['folders'];
+  singleFlushFolders?: MailSyncApplyInput['folders'];
   deletedProviderMessageIds: string[];
   deletedProviderUids: Array<{ providerFolderId: string; uid: number }>;
   flagUpdates: WebmailSyncBatchResult['flagUpdates'];
   nextCursor: string | null | undefined;
-  refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null };
+  refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
   maxRawBufferBytes: number;
 }): Promise<void> {
   const {
@@ -406,6 +408,7 @@ async function applyParsedSyncBatch(args: {
     rawUpserts,
     initialFolders,
     finalFolders,
+    singleFlushFolders,
     deletedProviderMessageIds,
     deletedProviderUids,
     flagUpdates,
@@ -420,6 +423,13 @@ async function applyParsedSyncBatch(args: {
 
   const hasBulkTail =
     deletedProviderMessageIds.length > 0 || deletedProviderUids.length > 0 || flagUpdates.length > 0;
+
+  const selectFoldersForFlush = (isFirst: boolean, isLast: boolean): MailSyncApplyInput['folders'] => {
+    if (isFirst && isLast) return singleFlushFolders ?? finalFolders ?? initialFolders;
+    if (isFirst) return initialFolders;
+    if (isLast) return finalFolders ?? [];
+    return [];
+  };
 
   // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract,
   // releasing each raw buffer immediately after extraction and flushing within the raw-byte RAM budget.
@@ -437,20 +447,17 @@ async function applyParsedSyncBatch(args: {
       (pendingMessages.length > 0 && bufferedRawBytes >= maxRawBufferBytes);
 
     if (reachedCap) {
-      const isOnlyAndFinalFlush = rawUpserts.length === 0 && !hasBulkTail;
-      const foldersForFlush = isOnlyAndFinalFlush
-        ? (isFirstFlush ? (finalFolders ?? initialFolders) : (finalFolders ?? []))
-        : (isFirstFlush ? initialFolders : []);
+      const isFinalFlush = rawUpserts.length === 0 && !hasBulkTail;
       await deps.runtime.execute(
         'mail.sync.apply',
         {
           mailboxId,
-          folders: foldersForFlush,
+          folders: selectFoldersForFlush(isFirstFlush, isFinalFlush),
           messages: pendingMessages,
           deletedProviderMessageIds: [],
           deletedProviderUids: [],
           flagUpdates: [],
-          ...(isOnlyAndFinalFlush && nextCursor !== undefined ? { nextCursor } : {}),
+          ...(isFinalFlush && nextCursor !== undefined ? { nextCursor } : {}),
           ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
         },
         { actor: SYSTEM_SYNC_ACTOR, orgId },
@@ -458,7 +465,7 @@ async function applyParsedSyncBatch(args: {
       isFirstFlush = false;
       pendingMessages = [];
       bufferedRawBytes = 0;
-      if (isOnlyAndFinalFlush) {
+      if (isFinalFlush) {
         return;
       }
     }
@@ -490,19 +497,11 @@ async function applyParsedSyncBatch(args: {
       (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
     );
     const isLast = i === totalChunks - 1;
-    let foldersForChunk: MailSyncApplyInput['folders'] = [];
-    if (isFirstFlush && isLast) {
-      foldersForChunk = finalFolders ?? initialFolders;
-    } else if (isFirstFlush) {
-      foldersForChunk = initialFolders;
-    } else if (isLast && finalFolders) {
-      foldersForChunk = finalFolders;
-    }
     await deps.runtime.execute(
       'mail.sync.apply',
       {
         mailboxId,
-        folders: foldersForChunk,
+        folders: selectFoldersForFlush(isFirstFlush, isLast),
         messages: msgChunk,
         deletedProviderMessageIds: delIdChunk,
         deletedProviderUids: delUidChunk,
@@ -700,7 +699,7 @@ async function syncSingleMailbox(
           uidvalidityReset: res.state.uidvalidityReset ?? false,
         },
       ];
-      const finalFolderApply: MailSyncApplyInput['folders'] = [
+      const singleFlushFolderApply: MailSyncApplyInput['folders'] = [
         {
           ...baseFolderMeta,
           imapUidvalidity: res.state.uidvalidity,
@@ -709,8 +708,8 @@ async function syncSingleMailbox(
           uidvalidityReset: res.state.uidvalidityReset ?? false,
         },
       ];
-      // When a folder splits across multiple flushes, only run uidvalidityReset on the first flush
-      // and commit imapUidnext / imapHighestmodseq on the final flush.
+      // When a folder splits across multiple flushes, run uidvalidityReset only on the first flush
+      // and commit imapUidnext / imapHighestmodseq strictly on the final flush.
       const finalMultiFlushFolderApply: MailSyncApplyInput['folders'] = [
         {
           ...baseFolderMeta,
@@ -724,11 +723,6 @@ async function syncSingleMailbox(
         providerFolderId: f.providerFolderId,
         uid,
       }));
-      const singleFlushGuaranteed =
-        res.upserts.length <= SYNC_APPLY_MESSAGE_CHUNK_SIZE &&
-        deletedProviderUids.length <= SYNC_APPLY_BULK_CHUNK_SIZE &&
-        res.flagUpdates.length <= SYNC_APPLY_BULK_CHUNK_SIZE &&
-        res.upserts.reduce((sum, m) => sum + m.rawRfc822.byteLength, 0) < maxRawBufferBytes;
 
       await applyParsedSyncBatch({
         deps,
@@ -736,8 +730,9 @@ async function syncSingleMailbox(
         mailboxId,
         mailboxEmail: ctx.emailAddress,
         rawUpserts: res.upserts,
-        initialFolders: singleFlushGuaranteed ? finalFolderApply : initialFolderApply,
-        finalFolders: singleFlushGuaranteed ? finalFolderApply : finalMultiFlushFolderApply,
+        initialFolders: initialFolderApply,
+        finalFolders: finalMultiFlushFolderApply,
+        singleFlushFolders: singleFlushFolderApply,
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates: res.flagUpdates,
@@ -815,7 +810,7 @@ async function syncSingleMailbox(
     deletedProviderUids: batch.deletedProviderUids ?? [],
     flagUpdates: batch.flagUpdates,
     nextCursor: batch.nextCursor,
-    refreshedCredential,
+    ...(refreshedCredential ? { refreshedCredential } : {}),
     maxRawBufferBytes,
   });
 }

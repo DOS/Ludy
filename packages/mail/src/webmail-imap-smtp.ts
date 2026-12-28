@@ -185,8 +185,9 @@ class LineSocketReader {
    * incrementally so folders whose servers ignore range bounds still parse safely without
    * overflowing the 65,536-byte line buffer. Non-SEARCH lines keep the strict MAX_LINE_BYTES cap.
    */
-  async readSearchTagged(tag: string, targetUids: Set<number>): Promise<{ status: string }> {
+  async readSearchTagged(tag: string, targetUids: Set<number>): Promise<{ status: string; sawExpunge: boolean }> {
     const tagPrefix = `${tag} `;
+    let sawExpunge = false;
     for (let i = 0; i < 1000; i += 1) {
       for (;;) {
         const nl = this.buffer.indexOf(0x0a);
@@ -197,7 +198,11 @@ class LineSocketReader {
           if (line.startsWith(tagPrefix)) {
             const rest = line.slice(tagPrefix.length);
             const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
-            return { status };
+            return { status, sawExpunge };
+          }
+          if (/^\*\s+\d+\s+EXPUNGE\b/i.test(line)) {
+            sawExpunge = true;
+            break;
           }
           const match = /^\* SEARCH(?:\s+(.*))?$/i.exec(line);
           if (match?.[1]) {
@@ -698,34 +703,51 @@ export class LudyMailImapSmtpConnector {
       const knownUidSet = new Set<number>(uidvalidityReset ? [] : priorState.knownUids);
 
       // Query UIDs in bounded windows so no single `* SEARCH ...` response line exceeds MAX_LINE_BYTES (65,536).
-      // Prefer sequence-number windows (`1:4000`, `4001:8000`, ...) using EXISTS (O(messages) even for sparse UIDs),
-      // falling back to bounded UID range chunks when EXISTS is omitted, or streaming SEARCH when neither is bounded.
+      // Prefer immutable UID-range chunks (`UID 1:4000`, `UID 4001:8000`, ...) whenever UIDNEXT is bounded and
+      // reasonably dense (immune to concurrent EXPUNGE sequence shifts). For sparse UID spaces, use sequence-number
+      // windows and fall back to a single streaming `UID SEARCH ALL` if any EXPUNGE shifts sequence numbers mid-scan.
       const serverUidSet = new Set<number>();
-      const runUidSearch = async (criteria: string): Promise<void> => {
+      const runUidSearch = async (criteria: string): Promise<{ sawExpunge: boolean }> => {
         const searchTag = nextTag();
         socket.write(`${searchTag} UID SEARCH ${criteria}\r\n`);
         const searchRes = await reader.readSearchTagged(searchTag, serverUidSet);
         if (searchRes.status !== 'OK') {
           throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
         }
+        return { sawExpunge: searchRes.sawExpunge };
       };
 
-      if (existsCount !== null) {
-        if (existsCount > MAX_SEARCH_UIDS) {
-          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP folder message count exceeded sync limit');
-        }
-        for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
-          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
-          await runUidSearch(`${start}:${end}`);
-        }
-      } else if (
+      const canUseUidWindows =
         uidnext !== null &&
         uidnext > 1 &&
-        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_UID_SEARCH_CHUNKS
-      ) {
+        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_UID_SEARCH_CHUNKS &&
+        (existsCount === null || uidnext - 1 <= Math.max(existsCount * 4, UID_SEARCH_CHUNK_SIZE * 4));
+
+      if (existsCount === 0) {
+        // Empty folder: no UID SEARCH needed.
+      } else if (canUseUidWindows && uidnext !== null) {
         for (let start = 1; start < uidnext; start += UID_SEARCH_CHUNK_SIZE) {
           const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, uidnext - 1);
           await runUidSearch(`UID ${start}:${end}`);
+        }
+      } else if (existsCount !== null) {
+        if (existsCount > MAX_SEARCH_UIDS) {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP folder message count exceeded sync limit');
+        }
+        let shifted = false;
+        for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
+          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
+          const { sawExpunge } = await runUidSearch(`${start}:${end}`);
+          if (sawExpunge) {
+            shifted = true;
+            break;
+          }
+        }
+        if (shifted) {
+          // Concurrent EXPUNGE shifted sequence numbers between pages: re-scan atomically with streaming SEARCH ALL
+          // so no shifted surviving UID is ever misclassified as deleted.
+          serverUidSet.clear();
+          await runUidSearch('ALL');
         }
       } else {
         await runUidSearch('ALL');
