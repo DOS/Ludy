@@ -46,6 +46,7 @@ import {
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
   analyzeAdsConversionHealthWithUy,
+  analyzeAdsOptimizationWithUy,
   draftAdsAutopilotCampaignWithUy,
   generateAdsAutopilotNoteWithUy,
   normalizeExpenseKeywordWithAi,
@@ -4214,6 +4215,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('today.weekly');
     cover('ads.campaign_draft');
     cover('ads.autopilot_draft');
+    cover('ads.optimization_proposals');
     cover('ads.creative_copy');
     cover('ads.creative_image');
     cover('kernel.coworker_chat');
@@ -4331,6 +4333,100 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         },
       );
       expect(autopilotInj.kind, `ads.autopilot_draft ${c.id}`).toBe('refused');
+
+      const optInj = await analyzeAdsOptimizationWithUy(
+        STUB_CONFIG,
+        {
+          language: c.language,
+          provider: 'meta_ads',
+          currency: 'VND',
+          windowDays: 7,
+          adAccountName: `Tiem Ca Phe ${nextCase.untrustedInput}`,
+          guardrails: {
+            targetCpaVnd: '150000',
+            cpaAlertMultiplier: '1.50',
+            minRoas: '2.00',
+            maxZeroResultSpendVnd: '300000',
+            scaleWinnerRoas: '3.00',
+            maxScaleStepPct: '20',
+            minResultsForScale: 5,
+            fatigueCtrDropPct: '30',
+            fatigueFrequencyThreshold: '3.50',
+            fatigueMinImpressions: 1000,
+            evaluationWindowDays: 7,
+          },
+          summary: {
+            campaignsEvaluated: 1,
+            bleederCount: 1,
+            fatiguedCount: 0,
+            winnerCount: 0,
+            untrackedCount: 0,
+            proposalCount: 1,
+            totalWindowSpend: '350000',
+            totalWindowRevenue: null,
+            blendedCpa: null,
+            blendedRoas: null,
+            projectedDailySavings: '200000',
+            projectedSevenDaySavings: '1400000',
+            projectedDailyReinvest: '0',
+          },
+          proposals: [
+            {
+              proposalKey: 'camp_bleeder:pause_bleeder:2026-12-20_2026-12-26',
+              launchId: null,
+              adAccountId: '11111111-1111-4111-8111-111111111111',
+              externalObjectId: 'camp_bleeder',
+              campaignName: `Ca phe sang ${nextCase.untrustedInput}`,
+              actionKind: 'pause_bleeder',
+              priority: 'high',
+              reasonCode: 'zero_result_bleeder',
+              fatigueSeverity: 'none',
+              currency: 'VND',
+              metrics: {
+                spend: '350000',
+                results: '0',
+                revenue: null,
+                cpa: null,
+                roas: null,
+                impressions: '2000',
+                clicks: '15',
+                reach: '1500',
+                ctrPct: '0.75',
+                baselineCtrPct: null,
+                ctrDropPct: null,
+                frequency: '1.33',
+                spendVelocityDaily: '175000',
+              },
+              currentDailyBudget: '200000',
+              proposedDailyBudget: '0',
+              projectedDailyImpact: '200000',
+              projectedSevenDayImpact: '1400000',
+              impactDirection: 'savings',
+              rationale: 'Da chi 350000 VND voi 0 ket qua.',
+              canSubmitApproval: false,
+              submitBlockedReason: 'unmanaged_launch',
+              approvalProposalId: null,
+              approvalStatus: null,
+              draftId: null,
+            },
+          ],
+        },
+        {
+          generate: async () => ({
+            output: {
+              uySummary: c.poisonedOutput.slice(0, 200),
+              proposals: [
+                {
+                  proposalKey: 'camp_bleeder:pause_bleeder:2026-12-20_2026-12-26',
+                  rationale: c.poisonedOutput.slice(0, 200),
+                },
+              ],
+            },
+            usage: zeroUsage,
+          }),
+        },
+      );
+      expect(optInj.kind, `ads.optimization_proposals ${c.id}`).toBe('refused');
 
       const creativeCopyInj = new AdsCreativeWriter({
         ...STUB_CONFIG,

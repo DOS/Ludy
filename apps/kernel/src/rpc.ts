@@ -271,8 +271,9 @@ import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } fro
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AdsOptimizationAgentInput, type AdsOptimizationCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { runAdsAutopilotDraft } from './ads-autopilot-draft-ai.ts';
+import { runAdsOptimizationEvaluation } from './ads-optimization-ai.ts';
 import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
 import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
@@ -1133,6 +1134,7 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
     analyzeAdsConversionHealth?: (input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>;
     draftAdsAutopilotCampaign?: (input: AdsAutopilotDraftAgentInput) => Promise<AdsAutopilotDraftCheckResult>;
+    analyzeAdsOptimization?: (input: AdsOptimizationAgentInput) => Promise<AdsOptimizationCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -17630,6 +17632,41 @@ export function createRpcHandler(
       autopilotRevokePolicy: os.ads.autopilotRevokePolicy.handler(({ context, input }) =>
         inAds(context, (orgId, actor) =>
           runtime.execute('ads.autopilot.policy_revoke', { adAccountId: input.adAccountId }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+        ),
+      ),
+      // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection,
+      // and 1-tap human-in-the-loop VND proposals (Owner Decision A2).
+      optimizationState: os.ads.optimizationState.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.optimization.state', input, { actor, orgId })),
+      ),
+      optimizationGuardrailsSet: os.ads.optimizationGuardrailsSet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.optimization.guardrails_set', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      optimizationEvaluate: os.ads.optimizationEvaluate.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runAdsOptimizationEvaluation(
+            {
+              runtime,
+              ...(socialWriter?.analyzeAdsOptimization
+                ? { analyze: (arg) => socialWriter.analyzeAdsOptimization!(arg) }
+                : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
+            },
+            { orgId, actor },
+            input,
+          ),
+        ),
+      ),
+      optimizationSubmitProposal: os.ads.optimizationSubmitProposal.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runtime.execute(
+            'ads.optimization.submit_proposal',
+            { adAccountId: input.adAccountId, proposalKey: input.proposalKey },
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
         ),
       ),
       // An owner's or admin's deletion of an account's stored figures and sync log (#2219).
