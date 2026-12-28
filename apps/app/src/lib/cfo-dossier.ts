@@ -63,14 +63,15 @@ export function closingDossierRiskBadgeVariant(
 export function normalizeCfoRiskBand(
   line5: string,
 ): ClosingDossierRiskBand | 'unknown' {
-  if (line5.includes('rủi ro cao')) return 'high_risk';
-  if (line5.includes('cần rà soát')) return 'needs_review';
-  if (line5.includes('rủi ro thấp')) return 'low_risk';
+  const normalized = line5.toLocaleLowerCase('vi');
+  if (normalized.includes('rủi ro cao')) return 'high_risk';
+  if (normalized.includes('cần rà soát')) return 'needs_review';
+  if (normalized.includes('rủi ro thấp')) return 'low_risk';
   return 'unknown';
 }
 
 export function cfoHardBlockerCountFromLine5(line5: string): number {
-  const match = /\((\d+)\s+cảnh báo chặn\)/.exec(line5);
+  const match = /\((\d+)\s+cảnh báo chặn\)/.exec(line5.toLocaleLowerCase('vi'));
   return match ? Number.parseInt(match[1] ?? '0', 10) : 0;
 }
 

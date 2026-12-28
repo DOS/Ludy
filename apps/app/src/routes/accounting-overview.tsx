@@ -665,7 +665,7 @@ export function AccountingOverviewPage() {
                     slug={slug}
                     legalEntityId={entity.legalEntityId}
                     ready={entity.ready && orgMatchesSlug && Boolean(org.data)}
-                    isOwner={org.data ? orgMatchesSlug && org.data.role === 'owner' : true}
+                    isOwner={orgMatchesSlug && org.data ? org.data.role === 'owner' : true}
                     showMonthEndLink
                     className="mb-4"
                   />
