@@ -1503,6 +1503,99 @@ function firstCodePointChar(text: string): string {
   return '';
 }
 
+function lastSignificantCodePoint(
+  tokens: readonly RenderToken[],
+  idx: number,
+  cache: Map<number, number>,
+): number {
+  const cached = cache.get(idx);
+  if (cached !== undefined) return cached;
+  let result = 0;
+  for (let cur = idx; cur >= 0; cur--) {
+    const t = tokens[cur]!;
+    if (t.whitespace || t.isTag) break;
+    let found = 0;
+    const chars = Array.from(t.text);
+    for (let c = chars.length - 1; c >= 0; c--) {
+      const ch = chars[c]!;
+      if (isNoLineStartPunctuation(ch)) continue;
+      found = ch.codePointAt(0) ?? 0;
+      break;
+    }
+    if (found !== 0) {
+      result = found;
+      break;
+    }
+    const earlier = cur > 0 ? cache.get(cur - 1) : undefined;
+    if (earlier !== undefined) {
+      result = earlier;
+      break;
+    }
+  }
+  cache.set(idx, result);
+  return result;
+}
+
+function tokenStartsWithCjkOpenChain(
+  tokens: readonly RenderToken[],
+  startIdx: number,
+  cache: Map<number, boolean>,
+): boolean {
+  const cached = cache.get(startIdx);
+  if (cached !== undefined) return cached;
+  let result = false;
+  let endIdx = startIdx;
+  for (let idx = startIdx; idx < tokens.length; idx++) {
+    const existing = cache.get(idx);
+    if (existing !== undefined) {
+      result = existing;
+      endIdx = idx;
+      break;
+    }
+    const t = tokens[idx]!;
+    if (t.whitespace || t.isTag) {
+      result = false;
+      endIdx = idx;
+      break;
+    }
+    let decided = false;
+    for (const ch of t.text) {
+      if (isNoLineEndPunctuation(ch) || isAsciiOpenPunctuation(ch)) continue;
+      result = isCjkBreakableCodePoint(ch.codePointAt(0) ?? 0);
+      decided = true;
+      break;
+    }
+    endIdx = idx;
+    if (decided) break;
+  }
+  for (let idx = startIdx; idx <= endIdx; idx++) {
+    cache.set(idx, result);
+  }
+  return result;
+}
+
+function shouldGlueLatinWordBoundary(
+  prev: RenderToken,
+  next: RenderToken,
+  rawTokens: readonly RenderToken[],
+  prevRawIdx: number,
+  nextRawIdx: number,
+  cjkOpenCache: Map<number, boolean>,
+  prevSigCache: Map<number, number>,
+): boolean {
+  if (prev.whitespace || next.whitespace || prev.isTag || next.isTag) return false;
+  const prevLastCp = lastSignificantCodePoint(rawTokens, prevRawIdx, prevSigCache);
+  const nextFirstCh = firstCodePointChar(next.text);
+  const nextFirstCp = nextFirstCh.codePointAt(0) ?? 0;
+  if (prevLastCp === 0 || nextFirstCp === 0) return false;
+  if (isCjkBreakableCodePoint(prevLastCp) || isCjkBreakableCodePoint(nextFirstCp)) return false;
+  if (isNoLineEndPunctuation(nextFirstCh)) return false;
+  if (isAsciiOpenPunctuation(nextFirstCh) && tokenStartsWithCjkOpenChain(rawTokens, nextRawIdx, cjkOpenCache)) {
+    return false;
+  }
+  return true;
+}
+
 function isOnlyNoLineStartPunctuation(text: string): boolean {
   if (text.length === 0) return false;
   for (const ch of text) {
@@ -1790,8 +1883,11 @@ async function wrapParagraphLayout(
       continue;
     }
 
-    let lineTokens: Array<{ token: RenderToken; widthPt: number }> = [];
+    let lineTokens: Array<{ token: RenderToken; widthPt: number; rawIdx: number }> = [];
     let lineWidth = 0;
+    let brokenWordThroughIdx = -1;
+    const cjkOpenCache = new Map<number, boolean>();
+    const prevSigCache = new Map<number, number>();
 
     const trimTrailingWhitespace = () => {
       while (lineTokens.length > 0 && isTrimmedWhitespaceToken(lineTokens[lineTokens.length - 1]!.token)) {
@@ -1818,7 +1914,8 @@ async function wrapParagraphLayout(
       lineWidth = 0;
     };
 
-    for (const tok of rawTokens) {
+    for (let rawIdx = 0; rawIdx < rawTokens.length; rawIdx++) {
+      const tok = rawTokens[rawIdx]!;
       if (isTrimmedWhitespaceToken(tok) && lineTokens.length === 0) {
         continue;
       }
@@ -1834,7 +1931,7 @@ async function wrapParagraphLayout(
 
       if (lineTokens.length > 0 && lineWidth + tokWidth > safeMax) {
         const endsWithWhitespace = lineTokens[lineTokens.length - 1]!.token.whitespace;
-        let carried: Array<{ token: RenderToken; widthPt: number }> = [];
+        let carried: Array<{ token: RenderToken; widthPt: number; rawIdx: number }> = [];
 
         if (!tok.whitespace && !tok.isTag && !endsWithWhitespace) {
           let splitIdx = lineTokens.length;
@@ -1870,6 +1967,79 @@ async function wrapParagraphLayout(
             break;
           }
 
+          // Keep contiguous Latin word fragments together across color/underline style runs unless the whole word exceeds safeMax.
+          if (rawIdx > brokenWordThroughIdx) {
+            let latinSplitIdx = splitIdx;
+            while (latinSplitIdx > 0) {
+              const prevItem = lineTokens[latinSplitIdx - 1]!;
+              const nextTok = latinSplitIdx < lineTokens.length ? lineTokens[latinSplitIdx]!.token : tok;
+              const nextRawIdx = latinSplitIdx < lineTokens.length ? lineTokens[latinSplitIdx]!.rawIdx : rawIdx;
+              if (
+                !shouldGlueLatinWordBoundary(
+                  prevItem.token,
+                  nextTok,
+                  rawTokens,
+                  prevItem.rawIdx,
+                  nextRawIdx,
+                  cjkOpenCache,
+                  prevSigCache,
+                )
+              ) {
+                break;
+              }
+              latinSplitIdx -= 1;
+            }
+
+            if (latinSplitIdx < splitIdx) {
+              const hasContentBeforeLatin = lineTokens
+                .slice(0, latinSplitIdx)
+                .some((item) => !isTrimmedWhitespaceToken(item.token));
+              if (hasContentBeforeLatin) {
+                let totalWordWidth = tokWidth;
+                for (let k = latinSplitIdx; k < lineTokens.length; k++) {
+                  totalWordWidth += lineTokens[k]!.widthPt;
+                }
+                let wordExceedsMax = totalWordWidth > safeMax;
+                let wordEndIdx = rawIdx;
+                let fIdx = rawIdx + 1;
+                while (fIdx < rawTokens.length) {
+                  const prevRaw = rawTokens[fIdx - 1]!;
+                  const nextRaw = rawTokens[fIdx]!;
+                  const glued =
+                    shouldGlueLatinWordBoundary(prevRaw, nextRaw, rawTokens, fIdx - 1, fIdx, cjkOpenCache, prevSigCache) ||
+                    (!prevRaw.whitespace &&
+                      !prevRaw.isTag &&
+                      !nextRaw.whitespace &&
+                      !nextRaw.isTag &&
+                      isOnlyNoLineStartPunctuation(nextRaw.text));
+                  if (!glued) break;
+                  if (!wordExceedsMax) {
+                    totalWordWidth += measureTokenWidth(nextRaw.text, nextRaw.weight, nextRaw.sizePt);
+                    if (totalWordWidth > safeMax) {
+                      wordExceedsMax = true;
+                    }
+                  }
+                  wordEndIdx = fIdx;
+                  fIdx += 1;
+                }
+                if (wordExceedsMax) {
+                  brokenWordThroughIdx = wordEndIdx;
+                } else {
+                  let extendedSplitIdx = latinSplitIdx;
+                  while (
+                    extendedSplitIdx > 0 &&
+                    !lineTokens[extendedSplitIdx - 1]!.token.whitespace &&
+                    !lineTokens[extendedSplitIdx - 1]!.token.isTag &&
+                    isOnlyNoLineEndPunctuation(lineTokens[extendedSplitIdx - 1]!.token.text)
+                  ) {
+                    extendedSplitIdx -= 1;
+                  }
+                  splitIdx = extendedSplitIdx;
+                }
+              }
+            }
+          }
+
           if (splitIdx < lineTokens.length) {
             const hasContentBeforeSplit = lineTokens
               .slice(0, splitIdx)
@@ -1900,7 +2070,7 @@ async function wrapParagraphLayout(
         for (let sIdx = 0; sIdx < tok.text.length; sIdx += maxSpaces) {
           const chunk = tok.text.slice(sIdx, sIdx + maxSpaces);
           const chunkWidth = measureTokenWidth(chunk, tok.weight, tokSize);
-          lineTokens = [{ token: { ...tok, text: chunk }, widthPt: chunkWidth }];
+          lineTokens = [{ token: { ...tok, text: chunk }, widthPt: chunkWidth, rawIdx }];
           lineWidth = chunkWidth;
           if (sIdx + maxSpaces < tok.text.length) flushLine();
         }
@@ -1924,6 +2094,7 @@ async function wrapParagraphLayout(
                 isTag: false,
               },
               widthPt: pieceWidth,
+              rawIdx,
             },
           ];
           lineWidth = pieceWidth;
@@ -1934,7 +2105,7 @@ async function wrapParagraphLayout(
 
       const sizedTok =
         tokSize === tok.sizePt && tokText === tok.text ? tok : { ...tok, text: tokText, sizePt: tokSize };
-      lineTokens.push({ token: sizedTok, widthPt: tokWidth });
+      lineTokens.push({ token: sizedTok, widthPt: tokWidth, rawIdx });
       lineWidth += tokWidth;
     }
 

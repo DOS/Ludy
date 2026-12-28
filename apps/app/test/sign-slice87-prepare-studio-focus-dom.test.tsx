@@ -420,4 +420,259 @@ describe('SignPrepareStudio mounted DOM focus & keyboard accessibility (#8763)',
     expect(byTestId(container, 'sign-send-open-btn')).toBeNull();
     expect(byTestId(container, 'palette-add-signature')).toBeNull();
   });
+
+  it('moves focus to the enabled primary action when the focused disabled-reason hint unmounts (#13437)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    function HintFocusHost() {
+      const [canSend, setCanSend] = useState(false);
+
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="host-enable-send"
+            onClick={() => setCanSend(true)}
+          >
+            Enable
+          </button>
+          <SignPrepareStudio
+            open
+            onClose={() => {}}
+            orgKey="org-hint-focus-test"
+            envelopeTitle="Hợp đồng focus"
+            pdfBytes={null}
+            pageNumber={1}
+            pageCount={1}
+            scale={1}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            documents={[]}
+            activeDocKey="doc-1"
+            onSelectDocument={() => {}}
+            signers={SIGNERS}
+            activeSignerId="s1"
+            onSelectSigner={() => {}}
+            fields={[]}
+            fieldsOnDoc={[]}
+            proposals={[]}
+            selectedFieldId={null}
+            onSelectField={() => {}}
+            onAddField={() => {}}
+            onUpdateFieldBox={() => {}}
+            onDeleteField={() => {}}
+            onApplyProposal={() => {}}
+            onDismissProposal={() => {}}
+            onAddAttachmentPack={() => {}}
+            initialAllPosition="bottom-right"
+            onChangeInitialAllPosition={() => {}}
+            initialAllScope="preceding"
+            onChangeInitialAllScope={() => {}}
+            onInitialAllPrecedingPages={() => {}}
+            signingSignersCount={1}
+            onInitialAllSigners={() => {}}
+            initialCoverage={{ coveredPages: 0, targetPages: 0 }}
+            docInitialsCount={0}
+            onClearPlacedInitials={() => {}}
+            canUndo
+            canRedo={false}
+            onUndo={() => setCanSend(true)}
+            onRedo={() => {}}
+            snappingEnabled
+            onToggleSnapping={() => {}}
+            fieldsDirty={false}
+            savingFields={false}
+            onSaveDraft={() => {}}
+            canSend={canSend}
+            sendDisabledReason={canSend ? null : 'Thiếu chữ ký'}
+            onOpenSend={() => {}}
+            inspectorContent={null}
+          />
+        </div>
+      );
+    }
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+            <HintFocusHost />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const hintBtn = byTestId(container, 'studio-send-disabled-hint-btn');
+    expect(hintBtn).not.toBeNull();
+    await act(async () => {
+      hintBtn?.focus();
+    });
+    expect(activeEl()).toBe(hintBtn);
+
+    const enableBtn = byTestId(container, 'host-enable-send');
+    await act(async () => {
+      enableBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+
+    expect(byTestId(container, 'studio-send-disabled-hint-btn')).toBeNull();
+    expect(activeEl()).toBe(byTestId(container, 'sign-send-open-btn'));
+
+    // Reset and verify focus is NOT stolen when another control owns focus during unmount.
+    const container2 = new FakeDomNode(1, 'div');
+    body.appendChild(container2);
+    const root2 = createRoot(container2 as unknown as Element);
+    try {
+      await act(async () => {
+        root2.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <HintFocusHost />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const undoBtn2 = byTestId(container2, 'studio-undo-btn');
+      expect(undoBtn2).not.toBeNull();
+      await clickNode(undoBtn2);
+      expect(byTestId(container2, 'studio-send-disabled-hint-btn')).toBeNull();
+      expect(activeEl()).toBe(undoBtn2);
+    } finally {
+      await act(async () => {
+        root2.unmount();
+      });
+      if (container2.parentNode) container2.parentNode.removeChild(container2);
+    }
+
+    // Focus waits through primaryActionLoading and restores once loading ends (if still on body).
+    function LoadingFocusHost() {
+      const [loading, setLoading] = useState(false);
+      const [canSend, setCanSend] = useState(false);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="host-start-loading"
+            onClick={() => setLoading(true)}
+          >
+            Start loading
+          </button>
+          <button
+            type="button"
+            data-testid="host-finish-loading"
+            onClick={() => {
+              setLoading(false);
+              setCanSend(true);
+            }}
+          >
+            Finish loading
+          </button>
+          <SignPrepareStudio
+            open
+            onClose={() => {}}
+            orgKey="org-hint-loading-test"
+            envelopeTitle="Hợp đồng loading"
+            pdfBytes={null}
+            pageNumber={1}
+            pageCount={1}
+            scale={1}
+            onPageChange={() => {}}
+            onScaleChange={() => {}}
+            documents={[]}
+            activeDocKey="doc-1"
+            onSelectDocument={() => {}}
+            signers={SIGNERS}
+            activeSignerId="s1"
+            onSelectSigner={() => {}}
+            fields={[]}
+            fieldsOnDoc={[]}
+            proposals={[]}
+            selectedFieldId={null}
+            onSelectField={() => {}}
+            onAddField={() => {}}
+            onUpdateFieldBox={() => {}}
+            onDeleteField={() => {}}
+            onApplyProposal={() => {}}
+            onDismissProposal={() => {}}
+            onAddAttachmentPack={() => {}}
+            initialAllPosition="bottom-right"
+            onChangeInitialAllPosition={() => {}}
+            initialAllScope="preceding"
+            onChangeInitialAllScope={() => {}}
+            onInitialAllPrecedingPages={() => {}}
+            signingSignersCount={1}
+            onInitialAllSigners={() => {}}
+            initialCoverage={{ coveredPages: 0, targetPages: 0 }}
+            docInitialsCount={0}
+            onClearPlacedInitials={() => {}}
+            canUndo
+            canRedo={false}
+            onUndo={() => {}}
+            onRedo={() => {}}
+            snappingEnabled
+            onToggleSnapping={() => {}}
+            fieldsDirty={false}
+            savingFields={false}
+            onSaveDraft={() => {}}
+            canSend={canSend}
+            primaryActionLoading={loading}
+            sendDisabledReason={canSend ? null : 'Thiếu chữ ký'}
+            onOpenSend={() => {}}
+            inspectorContent={null}
+          />
+        </div>
+      );
+    }
+
+    const container3 = new FakeDomNode(1, 'div');
+    body.appendChild(container3);
+    const root3 = createRoot(container3 as unknown as Element);
+    try {
+      await act(async () => {
+        root3.render(
+          <QueryClientProvider client={qc}>
+            <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+              <LoadingFocusHost />
+            </IntlProvider>
+          </QueryClientProvider>,
+        );
+      });
+
+      const hintBtn3 = byTestId(container3, 'studio-send-disabled-hint-btn');
+      expect(hintBtn3).not.toBeNull();
+      await act(async () => {
+        hintBtn3?.focus();
+      });
+      await act(async () => {
+        byTestId(container3, 'host-start-loading')?.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(byTestId(container3, 'studio-send-disabled-hint-btn')).toBeNull();
+
+      await act(async () => {
+        byTestId(container3, 'host-finish-loading')?.dispatchEvent({
+          type: 'click',
+          button: 0,
+          bubbles: true,
+          cancelable: true,
+        });
+      });
+      expect(activeEl()).toBe(byTestId(container3, 'sign-send-open-btn'));
+    } finally {
+      await act(async () => {
+        root3.unmount();
+      });
+      if (container3.parentNode) container3.parentNode.removeChild(container3);
+    }
+  });
 });

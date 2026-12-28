@@ -786,6 +786,9 @@ export function FinanceBudgetsPage() {
         cashAccount: template.cashAccount,
         dayOfMonth: template.dayOfMonth,
         active: !template.active,
+        costObject: template.costObject
+          ? { kind: template.costObject.kind, code: template.costObject.code }
+          : null,
       });
     },
     onSuccess: async (_data, template) => {

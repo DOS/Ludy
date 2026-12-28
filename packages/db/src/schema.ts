@@ -793,6 +793,22 @@ export const BUDGET_LINE_CATEGORIES = ['revenue_target', 'cogs_target', 'rent', 
 export type BudgetLineCategory = (typeof BUDGET_LINE_CATEGORIES)[number];
 export const RECURRING_EXPENSE_VOUCHER_TYPES = ['cash_payment', 'bank_debit'] as const;
 export type RecurringExpenseVoucherType = (typeof RECURRING_EXPENSE_VOUCHER_TYPES)[number];
+export const EXPENSE_CAT_RULE_STATUSES = ['pending_approval', 'active', 'disabled', 'rejected'] as const;
+export type ExpenseCatRuleStatus = (typeof EXPENSE_CAT_RULE_STATUSES)[number];
+export const EXPENSE_CAT_RULE_SOURCE_KINDS = ['correction_detected', 'manual'] as const;
+export type ExpenseCatRuleSourceKind = (typeof EXPENSE_CAT_RULE_SOURCE_KINDS)[number];
+export const EXPENSE_CAT_RULE_REGIMES = ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'] as const;
+export const EXPENSE_CAT_RULE_VAT_RATES = ['0', '5', '8', '10', 'KCT', 'KKKNT', 'other'] as const;
+export type ExpenseCategorizationRuleTable = Refine<
+  G.FinanceExpenseCategorizationRuleTable,
+  {
+    regime: ColumnType<(typeof EXPENSE_CAT_RULE_REGIMES)[number], (typeof EXPENSE_CAT_RULE_REGIMES)[number], never>;
+    vat_rate_code: (typeof EXPENSE_CAT_RULE_VAT_RATES)[number] | null;
+    cost_object_kind: (typeof COST_OBJECT_KINDS)[number] | null;
+    status: ColumnType<ExpenseCatRuleStatus, ExpenseCatRuleStatus | undefined, ExpenseCatRuleStatus>;
+    source_kind: ColumnType<ExpenseCatRuleSourceKind, ExpenseCatRuleSourceKind | undefined, never>;
+  }
+>;
 export type CostObjectTargetTable = Refine<
   G.FinanceCostObjectTargetTable,
   {
@@ -6837,6 +6853,7 @@ type Refined = Tables<{
   'ludy_finance.employee_advance': EmployeeAdvanceTable;
   'ludy_finance.cost_object_target': CostObjectTargetTable;
   'ludy_finance.expense_budget': ExpenseBudgetTable;
+  'ludy_finance.expense_categorization_rule': ExpenseCategorizationRuleTable;
   'ludy_finance.expense_claim': ExpenseClaimTable;
   'ludy_finance.expense_claim_line': ExpenseClaimLineTable;
   'ludy_finance.recurring_expense_template': RecurringExpenseTemplateTable;

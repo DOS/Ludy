@@ -482,6 +482,21 @@ describe('SignTemplateStudioAdapter SSR (#8933)', () => {
     expect(pendingHtml).toContain('data-testid="studio-send-disabled-hint-btn"');
     expect(pendingHtml).toContain(viCatalog.sign.sendConfirm.readyHints.NOT_INSPECTED);
     expect(pendingHtml).not.toContain(viCatalog.sign.prepareStudio.sendDisabledDefault);
+    expect(pendingHtml).toContain('aria-label="Lý do nút Kích hoạt mẫu chưa khả dụng"');
+    expect(pendingHtml).not.toContain('Gửi ký');
+
+    const loadingHtml = renderWithIntl(
+      'vi',
+      <SignTemplateStudioAdapter
+        {...baseProps}
+        templateStatus="draft"
+        inspectStatus="passed"
+        canPrimaryAction={false}
+        primaryActionLoading
+      />,
+    );
+    expect(loadingHtml).not.toContain('data-testid="studio-send-disabled-hint-btn"');
+    expect(loadingHtml).not.toContain(viCatalog.sign.prepareStudio.sendDisabledDefault);
 
     const failedHtml = renderWithIntl(
       'en',
@@ -490,6 +505,8 @@ describe('SignTemplateStudioAdapter SSR (#8933)', () => {
     expect(failedHtml).toContain('data-testid="studio-send-disabled-hint-btn"');
     expect(failedHtml).toContain(en.sign.sendConfirm.readyHints.INSPECT_FAILED);
     expect(failedHtml).not.toContain(en.sign.prepareStudio.sendDisabledDefault);
+    expect(failedHtml).toContain('aria-label="Why Activate template is disabled"');
+    expect(failedHtml).not.toContain('Why Send is disabled');
 
     const passedHtml = renderWithIntl(
       'vi',

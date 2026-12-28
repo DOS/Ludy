@@ -360,6 +360,7 @@ export const hrManifest = defineModule({
           'uploaded_by',
           'document_kind',
           'file_id',
+          'previous_file_ids',
           'issued_on',
           'expires_on',
           'status',

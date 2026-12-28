@@ -208,6 +208,8 @@ export const AI_FEATURES = {
   // description, no account); a line that states a figure it was not given is refused, and a person asks for the payment and approves it.
   'finance.bank_match_explain': 'finance',
   'finance.bank_line_account': 'finance',
+  // Ly self-learning expense categorization rule keyword normalizer (Wave 31-2, Refs #13375): receives only sanitized memo tokens (emails, URLs, handles, markup, and digit runs removed), never posts or activates rules, and falls back deterministically when AI is off or over budget.
+  'finance.expense_keyword_normalize': 'finance',
   // The finance coworker's one line on the Sàn screen (#2516 slice E): code read the facts from the books (settlements waiting to be posted, what the platforms owe, fees awaiting an invoice), the model
   // only words them from those four numbers; a line that states a figure it was not given, a link, or says something was posted, approved or paid is refused. A read, never a post.
   'finance.marketplace_line': 'finance',

@@ -780,29 +780,41 @@ export const certificateUpdate = defineCommand({
     const nextNote =
       input.note !== undefined ? (input.note ? sanitizeNoEmDash(input.note) : null) : existing.note;
 
-    await ctx.trx
-      .updateTable('ludy_hr.employee_certificate')
-      .set({
-        category: nextCategory,
-        record_kind: nextRecordKind,
-        skill_area: nextSkillArea,
-        proficiency_level: nextProficiencyLevel,
-        training_hours: nextTrainingHours,
-        completion_status: nextCompletionStatus,
-        is_mandatory: nextIsMandatory,
-        file_id: nextFileId,
-        title: nextTitle,
-        issuer: nextIssuer,
-        certificate_no: nextCertNo,
-        issued_on: nextIssuedOn,
-        expires_on: nextExpiresOn,
-        renewal_reminder_days: nextReminder,
-        note: nextNote,
-        updated_at: ctx.now,
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.certificateId)
-      .execute();
+    try {
+      await ctx.trx
+        .updateTable('ludy_hr.employee_certificate')
+        .set({
+          category: nextCategory,
+          record_kind: nextRecordKind,
+          skill_area: nextSkillArea,
+          proficiency_level: nextProficiencyLevel,
+          training_hours: nextTrainingHours,
+          completion_status: nextCompletionStatus,
+          is_mandatory: nextIsMandatory,
+          file_id: nextFileId,
+          title: nextTitle,
+          issuer: nextIssuer,
+          certificate_no: nextCertNo,
+          issued_on: nextIssuedOn,
+          expires_on: nextExpiresOn,
+          renewal_reminder_days: nextReminder,
+          note: nextNote,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.certificateId)
+        .execute();
+    } catch (error) {
+      const pg = error as { code?: string; message?: string };
+      if (pg.code === '23514' && pg.message?.includes('HR_CERTIFICATE_FILE_HISTORY_LIMIT')) {
+        throw new DomainError(
+          'HR_CERTIFICATE_FILE_HISTORY_LIMIT',
+          409,
+          'Chứng chỉ này đã đạt giới hạn 500 lần thay tệp đính kèm; hãy tạo bản ghi mới hoặc gia hạn thay thế',
+        );
+      }
+      throw error;
+    }
 
     ctx.audit({
       certificateId: input.certificateId,

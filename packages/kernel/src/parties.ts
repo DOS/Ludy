@@ -124,6 +124,7 @@ export const PARTY_KIND_HOLDERS = [
   ['ludy_finance.journal_line', 'party_id'],
   ['ludy_finance.vendor_account_rule', 'party_id'],
   ['ludy_finance.categorization_rule', 'vendor_party_id'],
+  ['ludy_finance.expense_categorization_rule', 'vendor_party_id'],
   ['ludy_finance.bank_party_rule', 'party_id'],
   ['ludy_crm.deal', 'party_id'],
   ['ludy_crm.booking', 'party_id'],

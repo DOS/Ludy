@@ -196,6 +196,7 @@ export interface LudyFinanceSchema {
   'ludy_finance.employee_advance': FinanceEmployeeAdvanceTable;
   'ludy_finance.entry_review_mark': FinanceEntryReviewMarkTable;
   'ludy_finance.expense_budget': FinanceExpenseBudgetTable;
+  'ludy_finance.expense_categorization_rule': FinanceExpenseCategorizationRuleTable;
   'ludy_finance.expense_claim': FinanceExpenseClaimTable;
   'ludy_finance.expense_claim_line': FinanceExpenseClaimLineTable;
   'ludy_finance.export_template': FinanceExportTemplateTable;
@@ -4240,6 +4241,37 @@ export interface FinanceExpenseBudgetTable {
   warning_pct: Generated<number>;
 }
 
+/** ludy_finance.expense_categorization_rule */
+export interface FinanceExpenseCategorizationRuleTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  vendor_party_id: ColumnType<string | null, string | null, NotGranted>;
+  normalized_payee: ColumnType<string | null, string | null, NotGranted>;
+  keyword: ColumnType<string | null, string | null, NotGranted>;
+  match_label: ColumnType<string | null, string | null, NotGranted>;
+  regime: ColumnType<string, string, NotGranted>;
+  expense_account_code: ColumnType<string, string, NotGranted>;
+  vat_rate_code: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_kind: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_code: ColumnType<string | null, string | null, NotGranted>;
+  cost_object_id: ColumnType<string | null, string | null, NotGranted>;
+  status: Generated<string>;
+  priority: Generated<number>;
+  evidence_count: Generated<number>;
+  source_kind: ColumnType<string, string | undefined, NotGranted>;
+  source_refs: ColumnType<unknown, string | undefined, string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  approved_by: string | null;
+  approved_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  rejected_by: string | null;
+  rejected_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  disabled_by: string | null;
+  disabled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_finance.expense_claim_line */
 export interface FinanceExpenseClaimLineTable {
   org_id: string;
@@ -6303,6 +6335,7 @@ export interface HrEmployeeDocumentTable {
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_hr.employee_lifecycle_change */
