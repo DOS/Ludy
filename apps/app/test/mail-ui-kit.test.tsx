@@ -1122,33 +1122,74 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(onMessageExpand).toHaveBeenCalledTimes(1);
 
-    // 8. Proactive background ticket refresh keeps mounted iframe src stable without reloading mid-read,
-    // while toggling remote images switches to the newly signed URL immediately (#13569).
+    // 8. Before iframe onLoad (lazy offscreen or expired ticket re-mint), newer URLs are adopted;
+    // once loaded, proactive background refreshes keep src stable without mid-read reload,
+    // while pruning expired URLs or toggling remote images updates src immediately (#13569).
     await domHarness.teardownScopedDom();
     const { container: frameContainer, rerender: rerenderFrame } = await mountNode(
       <MailMessageFrame
         message={{
           ...SAMPLE_MESSAGE_HTML,
-          htmlPreviewUrl: '/api/mail/message-preview?ticket=t1',
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t1-expired',
           htmlPreviewWithImagesUrl: null,
         }}
       />,
     );
-    expect(
-      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
-    ).toBe('/api/mail/message-preview?ticket=t1');
+    const frameEl = frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')!;
+    expect(frameEl.getAttribute('src')).toBe('/api/mail/message-preview?ticket=t1-expired');
+    // Before load fires (lazy/expired), re-minted URL replaces the expired one immediately.
     await rerenderFrame(
       <MailMessageFrame
         message={{
           ...SAMPLE_MESSAGE_HTML,
-          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-refreshed',
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-fresh',
           htmlPreviewWithImagesUrl: null,
         }}
       />,
     );
     expect(
       frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
-    ).toBe('/api/mail/message-preview?ticket=t1');
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Once iframe finishes loading, proactive background refresh keeps mounted src pinned.
+    await act(async () => {
+      frameContainer
+        .querySelector('iframe[data-testid="mail-message-iframe"]')!
+        .dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t3-bg-refresh',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Pruning an expired URL (null) and re-minting adopts the new ticket.
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t4-reminted');
     await act(async () => {
       clickNode(frameContainer.querySelector('button[data-testid="mail-show-remote-images-btn"]')!);
     });
@@ -1156,13 +1197,13 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       <MailMessageFrame
         message={{
           ...SAMPLE_MESSAGE_HTML,
-          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-refreshed',
-          htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=t2-img&allowRemoteImages=1',
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1',
         }}
       />,
     );
     expect(
       frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
-    ).toBe('/api/mail/message-preview?ticket=t2-img&allowRemoteImages=1');
+    ).toBe('/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1');
   });
 });

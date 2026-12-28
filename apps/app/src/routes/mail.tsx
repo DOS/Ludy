@@ -188,6 +188,7 @@ export function MailPage() {
   const activeThreadIdRef = useRef<string | null>(null);
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
   const activeAttachmentUploadsRef = useRef(0);
   const inFlightUploadRpcRef = useRef<Promise<unknown> | null>(null);
@@ -422,6 +423,19 @@ export function MailPage() {
     [clearPreviewRefreshTimer],
   );
 
+  const pruneExpiredPreviewKey = useCallback((key: string, now = Date.now()) => {
+    const expiry = requestedPreviewExpiryRef.current.get(key);
+    if (expiry === undefined || expiry <= now) {
+      requestedPreviewExpiryRef.current.delete(key);
+      setPreviewUrls((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }
+  }, []);
+
   // Mint short-lived HMAC /api/mail/message-preview tickets for HTML messages in the open thread
   // and proactively refresh before ticket expiry (plus on message expand).
   const mintPreviewTicket = useCallback(
@@ -440,6 +454,9 @@ export function MailPage() {
           );
         }
         return;
+      }
+      if (existingExpiry === undefined || existingExpiry <= now) {
+        pruneExpiredPreviewKey(key, now);
       }
       clearPreviewRefreshTimer(key);
       inFlightPreviewKeysRef.current.add(key);
@@ -475,12 +492,13 @@ export function MailPage() {
         inFlightPreviewKeysRef.current.delete(key);
       }
     },
-    [clearPreviewRefreshTimer, schedulePreviewRefresh],
+    [clearPreviewRefreshTimer, pruneExpiredPreviewKey, schedulePreviewRefresh],
   );
   mintPreviewTicketRef.current = mintPreviewTicket;
 
   useEffect(() => {
     const messages = threadDetailQuery.data?.messages ?? [];
+    const now = Date.now();
     const nextActiveKeys = new Set<string>();
     for (const msg of messages) {
       if (!msg.hasSanitizedHtml) continue;
@@ -502,6 +520,19 @@ export function MailPage() {
         previewRetryCountRef.current.delete(key);
       }
     }
+    setPreviewUrls((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, url] of Object.entries(prev)) {
+        const expiry = requestedPreviewExpiryRef.current.get(key);
+        if (nextActiveKeys.has(key) && expiry !== undefined && expiry > now) {
+          next[key] = url;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     for (const msg of messages) {
       if (!msg.hasSanitizedHtml) continue;
       void mintPreviewTicket(msg.id, false);
@@ -821,99 +852,112 @@ export function MailPage() {
       applySignature?: boolean;
     }) => {
       if (!activeMailboxId) throw new Error('No active mailbox');
-      if (inFlightUploadRpcRef.current) {
-        await inFlightUploadRpcRef.current.catch(() => undefined);
+      const previousSaveQueue = saveQueueRef.current;
+      let releaseSaveQueue: () => void = () => undefined;
+      saveQueueRef.current = new Promise<void>((resolve) => {
+        releaseSaveQueue = resolve;
+      });
+      try {
+        await previousSaveQueue.catch(() => undefined);
         if (sessionId !== composerSessionIdRef.current) {
           throw new Error('Composer session changed');
         }
-      }
-      const latest = latestDraftRef.current;
-      const effectiveDraft =
-        latest &&
-        sessionId === composerSessionIdRef.current &&
-        (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
-          ? {
-              ...draft,
-              draftId: latest.draftId ?? draft.draftId,
-              threadId: latest.threadId ?? draft.threadId ?? null,
-              draftVersion: Math.max(draft.draftVersion, latest.draftVersion),
-              draftContentHash:
-                latest.draftVersion >= draft.draftVersion
-                  ? latest.draftContentHash
-                  : draft.draftContentHash,
-              attachments:
-                latest.draftVersion > draft.draftVersion ? latest.attachments : draft.attachments,
-            }
-          : draft;
+        if (inFlightUploadRpcRef.current) {
+          await inFlightUploadRpcRef.current.catch(() => undefined);
+          if (sessionId !== composerSessionIdRef.current) {
+            throw new Error('Composer session changed');
+          }
+        }
+        const latest = latestDraftRef.current;
+        const effectiveDraft =
+          latest &&
+          sessionId === composerSessionIdRef.current &&
+          (!draft.draftId || !latest.draftId || draft.draftId === latest.draftId)
+            ? {
+                ...draft,
+                draftId: latest.draftId ?? draft.draftId,
+                threadId: latest.threadId ?? draft.threadId ?? null,
+                draftVersion: Math.max(draft.draftVersion, latest.draftVersion),
+                draftContentHash:
+                  latest.draftVersion >= draft.draftVersion
+                    ? latest.draftContentHash
+                    : draft.draftContentHash,
+                attachments:
+                  latest.draftVersion > draft.draftVersion ? latest.attachments : draft.attachments,
+              }
+            : draft;
 
-      const finalBody = applySignature
-        ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
-        : effectiveDraft.bodyText;
-      const capturedReply = composerReplyContextRef.current;
-      const resolvedThreadId =
-        effectiveDraft.mode !== 'new'
-          ? (effectiveDraft.threadId ?? capturedReply?.threadId ?? activeThreadId)
-          : null;
-      const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
-        mode: effectiveDraft.mode,
-        draftId: effectiveDraft.draftId,
-        replyToMessageId: effectiveDraft.replyToMessageId,
-        resolvedThreadId,
-        capturedReply,
-        loadedThreadDetail: threadDetailQuery.data,
-      });
-
-      const attachmentsPayload = effectiveDraft.attachments
-        .filter((a): a is typeof a & { sha256: string; storageKey: string } => Boolean(a.sha256 && a.storageKey))
-        .map((a) => ({
-          filename: a.filename,
-          contentType: a.contentType,
-          sizeBytes: a.sizeBytes,
-          sha256: a.sha256,
-          storageKey: a.storageKey,
-          isInline: false,
-          contentId: null,
-        }));
-
-      const runSave = (async () => {
-        const saved = await client.mail.draftSave({
-          mailboxId: activeMailboxId,
-          ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
-          ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
-          toAddresses: effectiveDraft.to.map((email) => ({ email })),
-          ccAddresses: effectiveDraft.cc.map((email) => ({ email })),
-          bccAddresses: effectiveDraft.bcc.map((email) => ({ email })),
-          subject: effectiveDraft.subject,
-          bodyText: finalBody,
-          ...(inReplyTo ? { inReplyTo } : {}),
-          ...(referencesIds ? { referencesIds } : {}),
-          draftVisibility: effectiveDraft.visibility,
-          ...(!ignoreExpectedVersion && effectiveDraft.draftId
-            ? { expectedDraftVersion: effectiveDraft.draftVersion }
-            : {}),
-          ...(effectiveDraft.draftId || attachmentsPayload.length > 0
-            ? { attachments: attachmentsPayload }
-            : {}),
+        const finalBody = applySignature
+          ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
+          : effectiveDraft.bodyText;
+        const capturedReply = composerReplyContextRef.current;
+        const resolvedThreadId =
+          effectiveDraft.mode !== 'new'
+            ? (effectiveDraft.threadId ?? capturedReply?.threadId ?? activeThreadId)
+            : null;
+        const { inReplyTo, referencesIds } = resolveReplyThreadingHeaders({
+          mode: effectiveDraft.mode,
+          draftId: effectiveDraft.draftId,
+          replyToMessageId: effectiveDraft.replyToMessageId,
+          resolvedThreadId,
+          capturedReply,
+          loadedThreadDetail: threadDetailQuery.data,
         });
-        if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
-          latestDraftRef.current = {
-            ...latestDraftRef.current,
-            draftId: saved.message.id,
-            threadId: saved.threadId,
-            draftVersion: saved.draftVersion,
-            draftContentHash: saved.draftContentHash,
-            visibility: saved.draftVisibility,
-          };
+
+        const attachmentsPayload = effectiveDraft.attachments
+          .filter((a): a is typeof a & { sha256: string; storageKey: string } => Boolean(a.sha256 && a.storageKey))
+          .map((a) => ({
+            filename: a.filename,
+            contentType: a.contentType,
+            sizeBytes: a.sizeBytes,
+            sha256: a.sha256,
+            storageKey: a.storageKey,
+            isInline: false,
+            contentId: null,
+          }));
+
+        const runSave = (async () => {
+          const saved = await client.mail.draftSave({
+            mailboxId: activeMailboxId,
+            ...(effectiveDraft.draftId ? { messageId: effectiveDraft.draftId } : {}),
+            ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
+            toAddresses: effectiveDraft.to.map((email) => ({ email })),
+            ccAddresses: effectiveDraft.cc.map((email) => ({ email })),
+            bccAddresses: effectiveDraft.bcc.map((email) => ({ email })),
+            subject: effectiveDraft.subject,
+            bodyText: finalBody,
+            ...(inReplyTo ? { inReplyTo } : {}),
+            ...(referencesIds ? { referencesIds } : {}),
+            draftVisibility: effectiveDraft.visibility,
+            ...(!ignoreExpectedVersion && effectiveDraft.draftId
+              ? { expectedDraftVersion: effectiveDraft.draftVersion }
+              : {}),
+            ...(effectiveDraft.draftId || attachmentsPayload.length > 0
+              ? { attachments: attachmentsPayload }
+              : {}),
+          });
+          if (sessionId === composerSessionIdRef.current && latestDraftRef.current) {
+            latestDraftRef.current = {
+              ...latestDraftRef.current,
+              draftId: saved.message.id,
+              threadId: saved.threadId,
+              draftVersion: saved.draftVersion,
+              draftContentHash: saved.draftContentHash,
+              visibility: saved.draftVisibility,
+            };
+          }
+          return saved;
+        })();
+        inFlightSavePromiseRef.current = runSave;
+        try {
+          return await runSave;
+        } finally {
+          if (inFlightSavePromiseRef.current === runSave) {
+            inFlightSavePromiseRef.current = null;
+          }
         }
-        return saved;
-      })();
-      inFlightSavePromiseRef.current = runSave;
-      try {
-        return await runSave;
       } finally {
-        if (inFlightSavePromiseRef.current === runSave) {
-          inFlightSavePromiseRef.current = null;
-        }
+        releaseSaveQueue();
       }
     },
     onSuccess: (res, vars) => {
@@ -1847,15 +1891,19 @@ export function MailPage() {
           onAllowRemoteImagesChange={(messageId, allow) => {
             setRemoteImagesMap((prev) => ({ ...prev, [messageId]: allow }));
             if (allow) {
-              activePreviewKeysRef.current.add(`${messageId}:1`);
+              const imgKey = `${messageId}:1`;
+              activePreviewKeysRef.current.add(imgKey);
+              pruneExpiredPreviewKey(imgKey);
               void mintPreviewTicket(messageId, true);
             }
           }}
           onMessageExpand={(messageId) => {
             const msg = threadDetailQuery.data?.messages.find((m) => m.id === messageId);
             if (!msg?.hasSanitizedHtml) return;
+            pruneExpiredPreviewKey(`${messageId}:0`);
             void mintPreviewTicket(messageId, false);
             if (remoteImagesMap[messageId]) {
+              pruneExpiredPreviewKey(`${messageId}:1`);
               void mintPreviewTicket(messageId, true);
             }
           }}

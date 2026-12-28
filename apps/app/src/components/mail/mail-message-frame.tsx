@@ -48,18 +48,16 @@ export function MailMessageFrame({
   const hasDedicatedImagesUrl =
     showRemoteImages && isSafePreviewUrl(message.htmlPreviewWithImagesUrl);
   const frameCacheKey = `${message.id}:${showRemoteImages ? (hasDedicatedImagesUrl ? '1:signed' : '1:fallback') : '0'}`;
-  const [loadedFrame, setLoadedFrame] = useState<{ cacheKey: string; url: string } | null>(() =>
-    previewUrl ? { cacheKey: frameCacheKey, url: previewUrl } : null,
-  );
+  const [loadedFrame, setLoadedFrame] = useState<{ cacheKey: string; url: string } | null>(null);
   useEffect(() => {
-    if (!previewUrl) return;
-    setLoadedFrame((prev) => {
-      if (prev && prev.cacheKey === frameCacheKey) return prev;
-      return { cacheKey: frameCacheKey, url: previewUrl };
-    });
-  }, [frameCacheKey, previewUrl]);
+    if (!previewUrl) {
+      setLoadedFrame(null);
+    }
+  }, [previewUrl]);
   const iframeSrc =
-    loadedFrame && loadedFrame.cacheKey === frameCacheKey ? loadedFrame.url : previewUrl;
+    previewUrl && loadedFrame && loadedFrame.cacheKey === frameCacheKey
+      ? loadedFrame.url
+      : previewUrl;
   const visibleAttachments = message.attachments.filter((att) => !att.isInline);
 
   const toggleRemoteImages = (nextAllow: boolean) => {
@@ -118,6 +116,13 @@ export function MailMessageFrame({
           sandbox={MAIL_SANDBOX_POLICY}
           referrerPolicy="no-referrer"
           loading="lazy"
+          onLoad={() => {
+            setLoadedFrame((prev) =>
+              prev && prev.cacheKey === frameCacheKey && prev.url === iframeSrc
+                ? prev
+                : { cacheKey: frameCacheKey, url: iframeSrc },
+            );
+          }}
           className="min-h-72 w-full rounded-lg border border-border bg-image-surface"
         />
       ) : (
