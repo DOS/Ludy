@@ -214,6 +214,7 @@ export interface BuildCloseAutopilotPreviewArgs {
   yearClosed: boolean;
   lockedThrough: string | null;
   monthOver: boolean;
+  canPrepare?: boolean;
   stepsByKey: Partial<Record<CloseAutopilotStepKey, CloseAutopilotStep>>;
   distinctPendingProposalCount?: number;
   limit?: number;
@@ -276,6 +277,7 @@ export function buildCloseAutopilotPreview(
     offset: page.offset,
     hasMore: page.hasMore,
     readyToLock,
+    canPrepare: args.canPrepare ?? false,
     summary,
     steps: page.steps,
   };
