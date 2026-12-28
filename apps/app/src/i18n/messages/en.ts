@@ -34145,7 +34145,7 @@ export const en = {
       impact: {
         savingsLabel: 'Projected savings',
         reinvestLabel: 'Projected scale-up',
-        refreshLabel: 'Spend at fatigue risk',
+        refreshLabel: 'New refresh campaign budget (additive)',
         dailyAnd7d: '{daily}/day · {sevenDay}/7d',
       },
       metric: {

@@ -390,7 +390,10 @@ function buildDeterministicRationale(params: {
       if (metrics.frequency && new D(metrics.frequency).gte(guardrails.fatigueFrequencyThreshold)) {
         parts.push(`frequency reached ${metrics.frequency}x (limit ${guardrails.fatigueFrequencyThreshold}x)`);
       }
-      return `Creative fatigue detected: ${parts.join(' and ')} over ${metrics.impressions} impressions. Refreshing ad variants is recommended before CPA degrades further.`;
+      const budgetNote = proposedDailyBudget
+        ? ` Launching a refreshed campaign adds ${proposedDailyBudget} ${cur}/day until the fatigued campaign is paused.`
+        : '';
+      return `Creative fatigue detected: ${parts.join(' and ')} over ${metrics.impressions} impressions. Refreshing ad variants is recommended before CPA degrades further.${budgetNote}`;
     }
     if (reasonCode === 'winner_roas_efficiency') {
       return `Strong ROAS at ${metrics.roas ?? '0'}x across ${metrics.results} results (above ${guardrails.scaleWinnerRoas}x target). Scaling daily budget from ${currentDailyBudget ?? '0'} to ${proposedDailyBudget ?? '0'} ${cur} adds ${projectedDailyImpact} ${cur}/day within cap.`;
@@ -417,7 +420,10 @@ function buildDeterministicRationale(params: {
     if (metrics.frequency && new D(metrics.frequency).gte(guardrails.fatigueFrequencyThreshold)) {
       parts.push(`tần suất đạt ${metrics.frequency}x (vượt ngưỡng ${guardrails.fatigueFrequencyThreshold}x)`);
     }
-    return `Phát hiện bão hòa nội dung: ${parts.join(' và ')} sau ${metrics.impressions} lượt hiển thị. Nên đổi mẫu sáng tạo mới để tránh CPA tăng cao.`;
+    const budgetNote = proposedDailyBudget
+      ? ` Lưu ý: chạy chiến dịch làm mới sẽ cộng thêm ${proposedDailyBudget} ${cur}/ngày cho tới khi tạm dừng chiến dịch cũ.`
+      : '';
+    return `Phát hiện bão hòa nội dung: ${parts.join(' và ')} sau ${metrics.impressions} lượt hiển thị. Nên đổi mẫu sáng tạo mới để tránh CPA tăng cao.${budgetNote}`;
   }
   if (reasonCode === 'winner_roas_efficiency') {
     return `Hiệu suất ROAS tốt đạt ${metrics.roas ?? '0'}x trên ${metrics.results} kết quả (vượt ngưỡng mở rộng ${guardrails.scaleWinnerRoas}x). Đề xuất tăng ngân sách ngày từ ${currentDailyBudget ?? '0'} lên ${proposedDailyBudget ?? '0'} ${cur} (+${projectedDailyImpact} ${cur}/ngày).`;
@@ -481,6 +487,7 @@ function computeBlockedReason(params: {
 
 export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput): AdsOptimizationDeterministicEval {
   const decimals = currencyDecimals(input.currency);
+  const isVndCurrency = (input.currency ?? 'VND').trim().toUpperCase() === 'VND';
   const windowKey = `${input.windowFrom}_${input.windowTo}`;
   const targetCpa = parseNonNegDecimal(input.guardrails.targetCpaVnd);
   const cpaAlertMultiplier = parseNonNegDecimal(input.guardrails.cpaAlertMultiplier);
@@ -701,8 +708,8 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       });
     };
 
-    // Rule 1: Zero-result bleeder
-    if (results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
+    // Rule 1: Zero-result bleeder (VND-denominated stop-loss guardrail applies only to VND accounts)
+    if (isVndCurrency && results.eq(0) && spend.gte(maxZeroResultSpend) && spend.gt(0)) {
       isZeroResultBleeder = true;
       isBleeder = true;
       campaignStatus = 'bleeder';
@@ -716,8 +723,8 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         projectedDailyDec: dailyImpact,
         impactDirection: 'savings',
       });
-    } else if (cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
-      // Rule 2: CPA guardrail breach
+    } else if (isVndCurrency && cpaDec !== null && cpaAlertLimit.gt(0) && cpaDec.gte(cpaAlertLimit)) {
+      // Rule 2: CPA guardrail breach (VND-denominated guardrail applies only to VND accounts)
       isBleeder = true;
       campaignStatus = 'bleeder';
       bleederCount++;
@@ -748,7 +755,12 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           });
         }
       }
-    } else if (roasDec !== null && minRoas.gt(0) && roasDec.lt(minRoas) && spend.gte(halfZeroResultSpend)) {
+    } else if (
+      roasDec !== null &&
+      minRoas.gt(0) &&
+      roasDec.lt(minRoas) &&
+      (isVndCurrency ? spend.gte(halfZeroResultSpend) : spend.gt(0))
+    ) {
       // Rule 3: ROAS below guardrail
       isBleeder = true;
       campaignStatus = 'bleeder';
@@ -812,7 +824,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     // Rule 5: Winner scale-up (strictly requires non-bleeder, non-fatigued, min results, and known daily budget)
     if (!isBleeder && fatigueSeverity !== 'fatigued' && results.gte(input.guardrails.minResultsForScale) && currentBudgetDec) {
       const roasWinner = roasDec !== null && scaleWinnerRoas.gt(0) && roasDec.gte(scaleWinnerRoas);
-      const cpaWinner = cpaDec !== null && cpaWinnerThreshold.gt(0) && cpaDec.lte(cpaWinnerThreshold);
+      const cpaWinner = isVndCurrency && cpaDec !== null && cpaWinnerThreshold.gt(0) && cpaDec.lte(cpaWinnerThreshold);
       if (roasWinner || cpaWinner) {
         winnerCount++;
         campaignStatus = 'winner';

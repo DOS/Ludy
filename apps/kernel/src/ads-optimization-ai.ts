@@ -26,7 +26,7 @@ import type {
   AdsOptimizationEvaluateInput,
   AdsOptimizationEvaluationView,
 } from '@ludy/kernel-contract';
-import type { Actor, Runtime } from '@ludy/kernel-runtime';
+import { DomainError, type Actor, type Runtime } from '@ludy/kernel-runtime';
 import type { AdsOptimizationSource } from '@ludy/mod-ads';
 
 export interface AdsOptimizationDeps {
@@ -47,9 +47,15 @@ export async function runAdsOptimizationEvaluation(
     {
       adAccountId: input.adAccountId,
       ...(input.windowDays !== undefined ? { windowDays: input.windowDays } : {}),
+      ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
     },
     scope,
   );
+
+  // Replay completed idempotent evaluation BEFORE running metrics or calling AI.
+  if (source.existingSnapshot) {
+    return source.existingSnapshot;
+  }
 
   const deterministic = evaluateAdsOptimizationMetrics({
     adAccountId: source.adAccountId,
@@ -160,13 +166,32 @@ export async function runAdsOptimizationEvaluation(
     return snapshot;
   }
 
-  return deps.runtime.execute<AdsOptimizationEvaluationView>(
-    'ads.optimization.record_snapshot',
-    { adAccountId: source.adAccountId, snapshot },
-    {
-      orgId: scope.orgId,
-      actor: scope.actor,
-      idempotencyKey: input.idempotencyKey,
-    },
-  );
+  try {
+    return await deps.runtime.execute<AdsOptimizationEvaluationView>(
+      'ads.optimization.record_snapshot',
+      { adAccountId: source.adAccountId, snapshot },
+      {
+        orgId: scope.orgId,
+        actor: scope.actor,
+        idempotencyKey: input.idempotencyKey,
+      },
+    );
+  } catch (error: unknown) {
+    // Handle concurrent duplicate evaluation with the same idempotencyKey whose evaluatedAt/AI text differs.
+    if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+      const replay = await deps.runtime.query<AdsOptimizationSource>(
+        'ads.optimization.source',
+        {
+          adAccountId: input.adAccountId,
+          ...(input.windowDays !== undefined ? { windowDays: input.windowDays } : {}),
+          idempotencyKey: input.idempotencyKey,
+        },
+        scope,
+      );
+      if (replay.existingSnapshot) {
+        return replay.existingSnapshot;
+      }
+    }
+    throw error;
+  }
 }

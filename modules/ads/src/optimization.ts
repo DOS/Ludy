@@ -118,6 +118,7 @@ export interface AdsOptimizationSource {
   orgDailyCaps: string[];
   orgMonthlyCaps: string[];
   aiPaused: boolean;
+  existingSnapshot: AdsOptimizationEvaluationView | null;
   guardrails: AdsOptimizationGuardrails;
   guardrailsUpdatedAt: string | null;
   campaigns: AdsOptimizationCampaignSource[];
@@ -303,9 +304,12 @@ function redactSnapshotCapsForMember(snapshot: AdsOptimizationEvaluationView): A
   });
 
   const reinvestStr = decimals === 0 ? projectedDailyReinvest.toFixed(0) : projectedDailyReinvest.toFixed(2);
+  const redactedSummary = anyChangedByCap
+    ? `Đã đánh giá ${snapshot.summary.campaignsEvaluated} chiến dịch trong ${snapshot.windowDays} ngày qua: ${snapshot.summary.bleederCount} cần giảm/dừng, ${snapshot.summary.fatiguedCount} bão hòa sáng tạo, ${snapshot.summary.winnerCount} có thể mở rộng.`
+    : snapshot.uySummary;
   return {
     ...snapshot,
-    uySummary: anyChangedByCap ? null : snapshot.uySummary,
+    uySummary: redactedSummary,
     summary: {
       ...snapshot.summary,
       projectedDailyReinvest: reinvestStr,
@@ -337,11 +341,13 @@ async function reconcileSnapshotProposals(
       if (!p.approvalProposalId) return p;
       const liveStatus = statusById.get(p.approvalProposalId) ?? p.approvalStatus;
       const isPending = liveStatus === 'pending';
+      const wasBlockedOnlyByPending = p.submitBlockedReason === 'pending_proposal';
+      const canRetryAfterEnd = (liveStatus === 'rejected' || liveStatus === 'failed') && wasBlockedOnlyByPending;
       return {
         ...p,
         approvalStatus: liveStatus,
-        canSubmitApproval: isPending ? false : p.canSubmitApproval,
-        submitBlockedReason: isPending ? 'pending_proposal' : p.submitBlockedReason === 'pending_proposal' ? null : p.submitBlockedReason,
+        canSubmitApproval: isPending ? false : canRetryAfterEnd ? true : p.canSubmitApproval,
+        submitBlockedReason: isPending ? 'pending_proposal' : wasBlockedOnlyByPending ? null : p.submitBlockedReason,
       };
     }),
   };
@@ -353,10 +359,75 @@ export const adsOptimizationSource = defineQuery({
   input: z.strictObject({
     adAccountId: zId,
     windowDays: z.union([z.literal(7), z.literal(14)]).optional(),
+    idempotencyKey: z.string().trim().min(1).max(128).optional(),
   }),
   access: DRAFTERS,
   handler: async (ctx: QueryContext, input): Promise<AdsOptimizationSource> => {
     const account = await accountOf(ctx, input.adAccountId.toLowerCase());
+    const canSeeCaps = ctx.role === 'owner' || ctx.role === 'admin';
+    const tz = account.timeZone ?? 'Asia/Ho_Chi_Minh';
+    const today = todayIn(tz, new Date());
+
+    // Check idempotency key BEFORE loading metrics or calling AI so retries after a lost response
+    // replay the saved evaluation without burning duplicate AI tokens or tripping IDEMPOTENCY_MISMATCH.
+    if (input.idempotencyKey) {
+      const actorKey =
+        ctx.actor.type === 'user' ? `user:${ctx.actor.userId}` : ctx.actor.type === 'system' ? 'system' : null;
+      if (actorKey) {
+        const idem = await ctx.trx
+          .selectFrom('ludy_kernel.idempotency_key')
+          .select(['command', 'response'])
+          .where('org_id', '=', ctx.orgId)
+          .where('actor_key', '=', actorKey)
+          .where('key', '=', input.idempotencyKey)
+          .executeTakeFirst();
+        if (idem) {
+          if (idem.command !== 'ads.optimization.record_snapshot') {
+            throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+          }
+          const rawValue =
+            idem.response !== null && typeof idem.response === 'object' && 'value' in (idem.response as Record<string, unknown>)
+              ? (idem.response as { value: unknown }).value
+              : null;
+          if (rawValue === null) {
+            throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
+          }
+          const parsed = zAdsOptimizationEvaluationView.safeParse(rawValue);
+          if (
+            !parsed.success ||
+            parsed.data.adAccountId !== account.id ||
+            (input.windowDays !== undefined && parsed.data.windowDays !== input.windowDays)
+          ) {
+            throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+          }
+          const reconciled = await reconcileSnapshotProposals(ctx, parsed.data);
+          const replaySnapshot = canSeeCaps ? reconciled : redactSnapshotCapsForMember(reconciled);
+          return {
+            adAccountId: account.id,
+            adAccountName: plainLine(account.name, 200),
+            provider: account.provider,
+            currency: account.currency,
+            timeZone: tz,
+            today,
+            windowDays: replaySnapshot.windowDays,
+            windowFrom: replaySnapshot.windowFrom,
+            windowTo: replaySnapshot.windowTo,
+            writeEnabled: false,
+            accountWriteEnabled: account.writeEnabled,
+            launchesBlocked: false,
+            canSeeCaps,
+            orgDailyCaps: [],
+            orgMonthlyCaps: [],
+            aiPaused: false,
+            existingSnapshot: replaySnapshot,
+            guardrails: replaySnapshot.guardrails,
+            guardrailsUpdatedAt: null,
+            campaigns: [],
+          };
+        }
+      }
+    }
+
     const [base, guardrailsState, aiPaused, acctSnapshotRow] = await Promise.all([
       contextBase(ctx, account.id),
       loadGuardrailsOf(ctx),
@@ -369,15 +440,12 @@ export const adsOptimizationSource = defineQuery({
         .executeTakeFirst(),
     ]);
 
-    const tz = account.timeZone ?? 'Asia/Ho_Chi_Minh';
-    const today = todayIn(tz, new Date());
     const windowDays: 7 | 14 = input.windowDays ?? guardrailsState.effective.evaluationWindowDays;
     const windowTo = today;
     const windowFrom = addDays(today, -(windowDays - 1));
     const baselineFrom = addDays(windowFrom, -14);
     const baselineTo = addDays(windowFrom, -1);
 
-    const canSeeCaps = ctx.role === 'owner' || ctx.role === 'admin';
     const matchingCaps =
       canSeeCaps && account.currency ? base.caps.filter((c) => c.currency === account.currency) : [];
     const orgDailyCaps = matchingCaps.filter((c) => c.period === 'daily').map((c) => c.amount);
@@ -668,6 +736,7 @@ export const adsOptimizationSource = defineQuery({
       orgDailyCaps,
       orgMonthlyCaps,
       aiPaused,
+      existingSnapshot: null,
       guardrails: guardrailsState.effective,
       guardrailsUpdatedAt: guardrailsState.updatedAt,
       campaigns,

@@ -34172,7 +34172,7 @@ export const vi = {
       impact: {
         savingsLabel: 'Tiết kiệm dự kiến',
         reinvestLabel: 'Mức tăng dự kiến',
-        refreshLabel: 'Ngân sách cần làm mới',
+        refreshLabel: 'Ngân sách chiến dịch mới (chạy song song)',
         dailyAnd7d: '{daily}/ngày · {sevenDay}/7 ngày',
       },
       metric: {

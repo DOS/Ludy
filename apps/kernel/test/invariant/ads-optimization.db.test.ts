@@ -38,6 +38,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   DEFAULT_ADS_OPTIMIZATION_GUARDRAILS,
+  zAdsOptimizationStateView,
   type AdsOptimizationEvaluationView,
   type AdsOptimizationStateView,
   type AdsOptimizationSubmitProposalResult,
@@ -350,17 +351,24 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     const ownerScale = ownerEval.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(ownerScale?.proposedDailyBudget).toBe('645161');
 
-    // Member reading state AFTER owner persisted the cap-clamped snapshot MUST NOT see the cap-clamped 645161 ceiling.
-    const memberStateAfterOwner = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId });
-    const memberReadScale = memberStateAfterOwner.latestSnapshot?.proposals.find((p) => p.actionKind === 'scale_winner');
+    // Member reading state AFTER owner persisted the cap-clamped snapshot MUST NOT see the cap-clamped 645161 ceiling
+    // and must still conform strictly to zAdsOptimizationStateView (non-null cap-free uySummary).
+    const memberStateAfterOwner = zAdsOptimizationStateView.parse(
+      await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId }),
+    );
+    expect(memberStateAfterOwner.snapshot?.uySummary).toBeTruthy();
+    expect(memberStateAfterOwner.snapshot?.uySummary).not.toContain('645161');
+    const memberReadScale = memberStateAfterOwner.snapshot?.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(memberReadScale).toBeDefined();
     expect(memberReadScale?.proposedDailyBudget).not.toBe('645161');
     expect(memberReadScale?.proposedDailyBudget).toBe('720000');
 
     // Deleting account history must clear optimization_snapshot to NULL atomically.
     await rt.execute('ads.account.delete_history', { adAccountId: a.accountId }, { actor: asUser(a.owner), orgId: a.orgId });
-    const afterDelete = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.owner), orgId: a.orgId });
-    expect(afterDelete.latestSnapshot).toBeNull();
+    const afterDelete = zAdsOptimizationStateView.parse(
+      await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.owner), orgId: a.orgId }),
+    );
+    expect(afterDelete.snapshot).toBeNull();
   });
 
   it('persists guardrails, runs deterministic VND optimization + Owner Decision A2 1-tap proposals with ZERO direct ad_manage_change writes', async () => {
@@ -588,14 +596,23 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       );
     };
 
-    // 1. Normal metered run records usage under ads.optimization_proposals
+    // 1. Normal metered run records usage under ads.optimization_proposals + idempotent retry skips duplicate AI call
+    const aiEvalKey = randomUUID();
     const okRes: AdsOptimizationEvaluationView = await runAdsOptimizationEvaluation(
       { runtime: rt, analyze: meteredAnalyze },
       { actor: ownerActor, orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: randomUUID() },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: aiEvalKey },
     );
     expect(okRes.aiState).toBe('ok');
     expect(okRes.deterministicFallback).toBe(false);
+    expect(modelCalls).toBe(1);
+
+    const okReplay = await runAdsOptimizationEvaluation(
+      { runtime: rt, analyze: meteredAnalyze },
+      { actor: ownerActor, orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: aiEvalKey },
+    );
+    expect(okReplay.evaluatedAt).toBe(okRes.evaluatedAt);
     expect(modelCalls).toBe(1);
 
     const usageRows = await rows<{ feature: string; module: string; metric: string; amount: string }>(

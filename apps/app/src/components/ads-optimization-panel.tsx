@@ -15,6 +15,7 @@ import type {
   AdAccountView,
   AdsOptimizationActionKind,
   AdsOptimizationAiState,
+  AdsOptimizationEvaluationView,
   AdsOptimizationProposal,
   AdsOptimizationReasonCode,
   AdsOptimizationSubmitBlockedReason,
@@ -153,6 +154,7 @@ export function AdsOptimizationPanel({
   const [guardrailsForm, setGuardrailsForm] = useState<AdsOptimizationGuardrailsForm>(() => defaultGuardrailsForm());
   const [guardrailsError, setGuardrailsError] = useState<string | null>(null);
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const [ephemeralSnapshot, setEphemeralSnapshot] = useState<AdsOptimizationEvaluationView | null>(null);
 
   const evalKeyRef = useRef<KeyHolder | null>(null);
   const saveGuardrailsKeyRef = useRef<KeyHolder | null>(null);
@@ -171,6 +173,7 @@ export function AdsOptimizationPanel({
       hydratedGuardrailsAtRef.current = data.guardrails.updatedAt;
       setWindowDays(data.snapshot?.windowDays ?? data.guardrails.effective.evaluationWindowDays);
       setGuardrailsForm(guardrailsToForm(data.guardrails.effective));
+      setEphemeralSnapshot(null);
       evalKeyRef.current = null;
       saveGuardrailsKeyRef.current = null;
       resetGuardrailsKeyRef.current = null;
@@ -201,9 +204,14 @@ export function AdsOptimizationPanel({
         idempotencyKey: held.key,
       });
     },
-    onSuccess: async () => {
+    onSuccess: async (result) => {
       evalKeyRef.current = null;
-      await invalidate();
+      if (stateQuery.data?.canManage === false) {
+        setEphemeralSnapshot(result);
+      } else {
+        setEphemeralSnapshot(null);
+        await invalidate();
+      }
       toast.success(t('optimization.evaluateSuccess'));
     },
     onError: (err) => {
@@ -307,7 +315,7 @@ export function AdsOptimizationPanel({
   };
 
   const state = stateQuery.data;
-  const snapshot = state?.snapshot ?? null;
+  const snapshot = ephemeralSnapshot ?? state?.snapshot ?? null;
 
   return (
     <section

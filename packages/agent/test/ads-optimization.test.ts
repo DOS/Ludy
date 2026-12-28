@@ -381,6 +381,68 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     // Sum of 600000..2500000 = 20 * (600000 + 2500000) / 2 = 31000000
     expect(ranked.summary.projectedDailySavings).toBe('31000000');
   });
+
+  it('skips VND CPA and zero-result guardrails on non-VND (USD) accounts while keeping dimensionless ROAS and fatigue checks', () => {
+    const usdRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        currency: 'USD',
+        orgDailyCaps: ['1000.00'],
+        orgMonthlyCaps: ['25000.00'],
+        campaigns: [
+          {
+            // High USD CPA ($50) with no revenue: must NOT be falsely classified as a winner against 150000 VND target!
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'usd_high_cpa',
+            campaignName: 'USD High CPA No Revenue',
+            currentDailyBudget: '100.00',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '300.00', results: '6', impressions: '4000', clicks: '80', reach: '3000' },
+            ],
+            baselineDays: [],
+          },
+          {
+            // Low ROAS (1.20x < 2.00x) on USD account -> lower_budget applies even though spend < halfZeroResultSpendVnd
+            launchId: LAUNCH_ROAS,
+            externalObjectId: 'usd_low_roas',
+            campaignName: 'USD Low ROAS',
+            currentDailyBudget: '100.00',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '100.00', results: '4', revenue: '120.00', impressions: '4000', clicks: '80', reach: '3000' },
+            ],
+            baselineDays: [],
+          },
+          {
+            // Strong ROAS (4.00x >= 3.00x) on USD account -> scale_winner (+20% = 120.00)
+            launchId: LAUNCH_WINNER,
+            externalObjectId: 'usd_winner',
+            campaignName: 'USD Winner ROAS',
+            currentDailyBudget: '100.00',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '100.00', results: '6', revenue: '400.00', impressions: '4000', clicks: '120', reach: '3000' },
+            ],
+            baselineDays: [],
+          },
+        ],
+      }),
+    );
+
+    expect(usdRes.proposals.find((p) => p.externalObjectId === 'usd_high_cpa')).toBeUndefined();
+    expect(usdRes.proposals.find((p) => p.externalObjectId === 'usd_low_roas')).toMatchObject({
+      actionKind: 'lower_budget',
+      reasonCode: 'roas_below_guardrail',
+      proposedDailyBudget: '75.00',
+      projectedDailyImpact: '25.00',
+    });
+    expect(usdRes.proposals.find((p) => p.externalObjectId === 'usd_winner')).toMatchObject({
+      actionKind: 'scale_winner',
+      reasonCode: 'winner_roas_efficiency',
+      proposedDailyBudget: '120.00',
+      projectedDailyImpact: '20.00',
+    });
+  });
 });
 
 describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
