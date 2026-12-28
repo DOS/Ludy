@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Minimal 16px stroke icons for Ludy Mail UI using currentColor (zero raw colors, zero extra deps).
+import type { SVGProps } from 'react';
+import { cn } from '@ludy/ui/lib/utils';
+
+type IconProps = SVGProps<SVGSVGElement>;
+
+function IconFrame({ className, children, ...props }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={cn('size-4 shrink-0', className)}
+      {...props}
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function MailComposeIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </IconFrame>
+  );
+}
+
+export function MailStarIcon({ filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <IconFrame fill={filled ? 'currentColor' : 'none'} {...props}>
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </IconFrame>
+  );
+}
+
+export function MailPaperclipIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </IconFrame>
+  );
+}
+
+export function MailReplyIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <polyline points="9 17 4 12 9 7" />
+      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+    </IconFrame>
+  );
+}
+
+export function MailForwardIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <polyline points="15 17 20 12 15 7" />
+      <path d="M4 18v-2a4 4 0 0 1 4-4h12" />
+    </IconFrame>
+  );
+}
+
+export function MailArchiveIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <rect width="20" height="5" x="2" y="3" rx="1" />
+      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
+      <path d="M10 12h4" />
+    </IconFrame>
+  );
+}
+
+export function MailTrashIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M3 6h18" />
+      <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+      <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+    </IconFrame>
+  );
+}
+
+export function MailSendIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m22 2-7 20-4-9-9-4Z" />
+      <path d="M22 2 11 13" />
+    </IconFrame>
+  );
+}
+
+export function MailArrowLeftIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m12 19-7-7 7-7" />
+      <path d="M19 12H5" />
+    </IconFrame>
+  );
+}
+
+export function MailImageOffIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <line x1="2" x2="22" y1="2" y2="22" />
+      <path d="M10.41 10.41a2 2 0 1 1-2.83-2.83" />
+      <line x1="13.5" x2="6" y1="13.5" y2="21" />
+      <path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59" />
+      <path d="M21 15V5a2 2 0 0 0-2-2H9" />
+    </IconFrame>
+  );
+}
+
+export function MailAlertIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+      <path d="M12 9v4" />
+      <path d="M12 17h.01" />
+    </IconFrame>
+  );
+}
+
+export function MailFolderIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
+    </IconFrame>
+  );
+}
+
+export function MailKeyboardIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <rect width="20" height="16" x="2" y="4" rx="2" />
+      <path d="M6 8h.01" />
+      <path d="M10 8h.01" />
+      <path d="M14 8h.01" />
+      <path d="M18 8h.01" />
+      <path d="M8 12h.01" />
+      <path d="M12 12h.01" />
+      <path d="M16 12h.01" />
+      <path d="M7 16h10" />
+    </IconFrame>
+  );
+}

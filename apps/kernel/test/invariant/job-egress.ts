@@ -59,6 +59,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
+  // Post-call private Vy meeting summary writer (ADR-0049 2026-12-28 amendment, #13450, Epic #13392): chains
+  // meetings.summary after meetings.transcribe inside member_vy context via member-vy-ports.ts, metered by
+  // RunMeter.admit and writing exclusively to the recorder's private member_vy_result row. Classified before the field exists (PENDING_DEPS).
+  meetingsSummaryWriter: ['provider:ai'],
   // Vy Routines Mode A metered Vietnamese synthesis writer (packages/agent/src/vy-routine.ts, #13366, Step 0 #13385):
   // calls the deployment's AI endpoint under vy.routine_synthesize after deterministic member-scoped domain reads, with
   // deterministic template fallback when AI is off or budget is exhausted. Classified before the field exists (PENDING_DEPS).
@@ -218,6 +222,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  meetingsSummaryWriter: '#13450',
   flowAiRunner: '#13365',
   vyRoutineWriter: '#13366',
 };

@@ -7260,7 +7260,7 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           id: randomUUID(),
           legal_entity_id: entity,
           catalog_slot: 'partners',
-          entries: '[]',
+          catalog_entries: '[]',
           entry_count: 0,
           sync_mode: 'merge',
           updated_by: o.owner,
