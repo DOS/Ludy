@@ -50,6 +50,7 @@ import {
   normalizeCostObjectTag,
   normalizeExpenseKeyword,
   normalizePayeeName,
+  reconcileExpenseRuleEvidence,
   targetFingerprint,
   type DetectedCandidateRule,
   type MatchableExpenseRule,
@@ -63,6 +64,11 @@ const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 
 const UUID_ZERO = '00000000-0000-0000-0000-000000000000';
+// Matches supplier-payment-settle.ts so defensive SQL keyword folding needs no extension outside pg_catalog.
+const VI_FOLD_FROM =
+  'àáạảãâầấậẩẫăằắặẳẵÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴèéẹẻẽêềếệểễÈÉẸẺẼÊỀẾỆỂỄìíịỉĩÌÍỊỈĨòóọỏõôồốộổỗơờớợởỡÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠùúụủũưừứựửữÙÚỤỦŨƯỪỨỰỬỮỳýỵỷỹỲÝỴỶỸđĐ';
+const VI_FOLD_TO =
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeeeeeeeiiiiiiiiiioooooooooooooooooooooooooooooooooouuuuuuuuuuuuuuuuuuuuuuyyyyyyyyyydd';
 
 interface RuleRow {
   id: string;
@@ -259,11 +265,16 @@ async function reconcileExistingRule(
     });
     return;
   }
-  const mergedRefs = [...new Set([...(Array.isArray(found.source_refs) ? found.source_refs : []), ...candidate.sourceRefs])].slice(
-    0,
-    EXPENSE_CAT_SOURCE_REFS_MAX,
+  const { evidenceCount: nextEvidence, sourceRefs: mergedRefs } = reconcileExpenseRuleEvidence(
+    {
+      evidenceCount: found.evidence_count,
+      sourceRefs: Array.isArray(found.source_refs) ? found.source_refs : [],
+    },
+    {
+      evidenceCount: candidate.evidenceCount,
+      sourceRefs: candidate.sourceRefs,
+    },
   );
-  const nextEvidence = Math.max(found.evidence_count, candidate.evidenceCount, mergedRefs.length);
   await ctx.trx
     .updateTable('ludy_finance.expense_categorization_rule')
     .set({
@@ -345,7 +356,7 @@ async function loadActiveRulesForLines(
 
   const keywordClause =
     haystacks.length > 0
-      ? sql<boolean>`(r.keyword IS NULL OR EXISTS (SELECT 1 FROM pg_catalog.unnest(${haystacks}::text[]) AS h(txt) WHERE pg_catalog.strpos(h.txt, ' ' || r.keyword || ' ') > 0))`
+      ? sql<boolean>`(r.keyword IS NULL OR (kf.folded_keyword <> '' AND EXISTS (SELECT 1 FROM pg_catalog.unnest(${haystacks}::text[]) AS h(txt) WHERE pg_catalog.strpos(h.txt, ' ' || kf.folded_keyword || ' ') > 0)))`
       : sql<boolean>`r.keyword IS NULL`;
 
   const { rows } = await sql<{
@@ -372,6 +383,19 @@ async function loadActiveRulesForLines(
     FROM ludy_finance.expense_categorization_rule r
     LEFT JOIN ludy_kernel.party vp
       ON vp.org_id = r.org_id AND vp.id = r.vendor_party_id
+    CROSS JOIN LATERAL (
+      SELECT CASE
+        WHEN r.keyword IS NULL THEN ''
+        ELSE pg_catalog.btrim(
+          pg_catalog.regexp_replace(
+            pg_catalog.lower(pg_catalog.translate(pg_catalog.normalize(r.keyword, 'NFC'), ${VI_FOLD_FROM}, ${VI_FOLD_TO})),
+            '[^a-z0-9]+',
+            ' ',
+            'g'
+          )
+        )
+      END AS folded_keyword
+    ) AS kf
     WHERE r.org_id = ${ctx.orgId}
       AND r.legal_entity_id = ${legalEntityId}
       AND r.regime = ${regime}
@@ -763,6 +787,20 @@ export const rejectExpenseCatRule = defineCommand({
   target: (input) => ({ type: 'finance.expense_categorization_rule', id: input.id }),
   handler: async (ctx, input) => {
     const userId = requireHumanUser(ctx);
+    const rule = await ctx.trx
+      .selectFrom('ludy_finance.expense_categorization_rule')
+      .select(['id', 'legal_entity_id', 'regime', 'expense_account_code', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!rule) throw new DomainError('RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc chi phí');
+    if (rule.status === 'rejected') {
+      throw new DomainError('RULE_ALREADY_REJECTED', 409, 'Quy tắc đã bị từ chối; hãy tạo quy tắc mới nếu cần');
+    }
+    if (rule.status !== 'pending_approval') {
+      throw new DomainError('RULE_NOT_FOUND_OR_ACTIVE', 409, 'Chỉ từ chối được quy tắc đang chờ duyệt');
+    }
     const updated = await ctx.trx
       .updateTable('ludy_finance.expense_categorization_rule')
       .set({
@@ -772,12 +810,12 @@ export const rejectExpenseCatRule = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
-      .where('status', 'in', ['pending_approval', 'disabled'])
+      .where('id', '=', rule.id)
+      .where('status', '=', 'pending_approval')
       .returning(['id', 'legal_entity_id', 'regime', 'expense_account_code'])
       .executeTakeFirst();
     if (!updated) {
-      throw new DomainError('RULE_NOT_FOUND_OR_ACTIVE', 409, 'Chỉ từ chối được quy tắc đang chờ duyệt hoặc đang tắt');
+      throw new DomainError('RULE_STATE_CHANGED', 409, 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại');
     }
     ctx.audit({
       ruleId: updated.id,
@@ -882,6 +920,17 @@ export const updateExpenseCatRulePriority = defineCommand({
   target: (input) => ({ type: 'finance.expense_categorization_rule', id: input.id }),
   handler: async (ctx, input) => {
     requireHumanUser(ctx);
+    const rule = await ctx.trx
+      .selectFrom('ludy_finance.expense_categorization_rule')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!rule) throw new DomainError('RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc chi phí');
+    if (rule.status === 'rejected') {
+      throw new DomainError('RULE_ALREADY_REJECTED', 409, 'Quy tắc đã bị từ chối không thể thay đổi thứ tự ưu tiên');
+    }
     const updated = await ctx.trx
       .updateTable('ludy_finance.expense_categorization_rule')
       .set({
@@ -889,10 +938,13 @@ export const updateExpenseCatRulePriority = defineCommand({
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.id)
+      .where('id', '=', rule.id)
+      .where('status', '!=', 'rejected')
       .returning(['id', 'legal_entity_id', 'priority'])
       .executeTakeFirst();
-    if (!updated) throw new DomainError('RULE_NOT_FOUND', 404, 'Không tìm thấy quy tắc chi phí');
+    if (!updated) {
+      throw new DomainError('RULE_STATE_CHANGED', 409, 'Trạng thái quy tắc đã thay đổi; vui lòng tải lại');
+    }
     ctx.audit({ ruleId: updated.id, legalEntityId: updated.legal_entity_id, priority: updated.priority });
     return { id: updated.id, priority: updated.priority };
   },

@@ -88,12 +88,14 @@ describe('which events wait', () => {
     expect(heldAppOf('projects.budget.threshold_crossed')).toBe('projects');
     expect(heldAppOf('projects.work_order.submitted')).toBe('projects');
     expect(heldAppOf('messenger.message.mentioned')).toBe('messenger');
+    expect(heldAppOf('mail.mailbox.connected')).toBe('mail');
   });
 
   it('never parks the keeping events, a takedown, a kernel event, a Meetings event (bound to its time) or a public act a person asked for then', () => {
     for (const type of Object.keys(KEEPING_EVENT_COMMANDS)) expect(heldAppOf(type), type).toBeNull();
     for (const type of NEVER_HELD_EVENTS) expect(heldAppOf(type), type).toBeNull();
     expect(heldAppOf('social.variant.remove_requested')).toBeNull();
+    expect(heldAppOf('mail.mailbox.disconnect_requested')).toBeNull();
     // The notice of a failed planned takedown reaches the owners while Social is off (#3456), so it is not parked either.
     expect(heldAppOf('social.variant.remove_failed')).toBeNull();
     // The combined notice of late posts is only ever emitted while Social is on, so it keeps the app's own rule and waits if the app goes off before it is relayed.
