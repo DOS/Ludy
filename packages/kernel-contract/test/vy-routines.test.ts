@@ -10,7 +10,7 @@ describe('Vy Routines cron parsing and schedule expansion', () => {
 
     // 2026-12-28T08:00:00+07:00 -> next run is 2026-12-28T10:00:00+07:00 (03:00:00Z).
     const next = computeNextRoutineRunAt(
-      'custom',
+      'custom_cron',
       '0 8/2 * * *',
       'Asia/Ho_Chi_Minh',
       new Date('2026-12-28T01:00:00.000Z'),
