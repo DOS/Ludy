@@ -22,7 +22,6 @@ import { eligibleApprovers } from '@ludy/kernel';
 import {
   CLOSE_AUTOPILOT_PACK_VERSION,
   CLOSE_AUTOPILOT_PREPARE_COMMAND,
-  VY_LY_DISPATCH_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_LY_NOTE_MAX_CHARS,
@@ -1087,10 +1086,9 @@ async function handleApPayoutBatchDraftDispatch(
 }
 
 export const vyLyReadinessQuery = defineQuery({
-  name: VY_LY_READINESS_QUERY,
+  name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
   access: ALL,
-  runsWhenOff: 'reports finance coworker readiness and disabled status when finance app is off',
   handler: async (ctx): Promise<VyLyReadinessResult> => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Kiểm tra trạng thái Ly yêu cầu người dùng đăng nhập');
@@ -1123,7 +1121,7 @@ export const vyLyReadinessQuery = defineQuery({
 });
 
 export const vyLyDispatchCommand = defineCommand({
-  name: VY_LY_DISPATCH_COMMAND,
+  name: 'finance.vy_ly.dispatch',
   input: zVyLyDispatchInput,
   risk: 'R1',
   sideEffect: 'internal',
@@ -1160,7 +1158,7 @@ export const vyLyDispatchCommand = defineCommand({
  * and its dedicated R2/R3 command.
  */
 export const vyLyDraftAcknowledgeCommand = defineCommand({
-  name: VY_LY_DRAFT_ACK_COMMAND,
+  name: 'finance.vy_ly.draft_acknowledge',
   input: zApprovedCall(zVyLyDraftAckPayload),
   risk: 'R3',
   sideEffect: 'internal',

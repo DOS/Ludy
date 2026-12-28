@@ -50,7 +50,12 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
   const rootKey = parseVaultKey(randomBytes(32).toString('base64'));
   const hashRoot = { id: 'k-vy-ly-test', key: randomBytes(32) };
 
-  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal1' as const,
+    sessionId: randomUUID(),
+  });
   const asMfa = (userId: string) => ({
     type: 'user' as const,
     userId,

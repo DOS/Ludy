@@ -124,7 +124,7 @@ const zSafeIdemKey = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}
 const HTML_OR_MD_RE = /<[^>]+>|[*_`#]|(?:\u2014)/u;
 const FOREIGN_SCRIPT_RE = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
 const AUTONOMOUS_EXECUTION_CLAIM_RE =
-  /(?<![\p{L}])(?:auto[- ]?post(?:ed|ing)?|already\s+(?:posted|sent|paid|transferred|locked|closed|approved)|will\s+(?:send|pay|transfer|post|lock|approve)|transfer(?:red|ring)?\s+money|tự\s+động\s+(?:ghi\s+sổ|gửi|chuyển\s+khoản|duyệt|khóa\s+sổ)|đã\s+(?:ghi\s+sổ|gửi|chuyển\s+khoản|thanh\s+toán|duyệt|khóa\s+sổ)|sẽ\s+(?:gửi|chuyển\s+khoản|thanh\s+toán|ghi\s+sổ))(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:auto[- ]?post(?:ed|ing)?|already\s+(?:posted|sent|paid|transferred|locked|closed|approved)|will\s+(?:send|pay|transfer|post|lock|approve)|transfer(?:red|ring)?\s+money|tu\s+dong\s+(?:ghi\s+so|gui|chuyen\s+khoan|duyet|khoa\s+so)|da\s+(?:ghi\s+so|gui|chuyen\s+khoan|thanh\s+toan|duyet|khoa\s+so)|se\s+(?:gui|chuyen\s+khoan|thanh\s+toan|ghi\s+so))(?![\p{L}])/iu;
 
 export const zVyLyDispatchPlanAiOut = z.strictObject({
   kind: z.enum(VY_LY_AGENT_DISPATCH_KINDS).nullable(),
@@ -227,7 +227,7 @@ function isUnsafeRationale(
   if (hasAddress(normalized) || hasObfuscatedContactOrLink(normalized)) return true;
   if (draftLinksOutside(normalized, []).length > 0) return true;
   if (hasAutonomousActionDirective(normalized)) return true;
-  if (AUTONOMOUS_EXECUTION_CLAIM_RE.test(normalized)) return true;
+  if (AUTONOMOUS_EXECUTION_CLAIM_RE.test(normalizeTextForMatch(normalized))) return true;
   if (hasNumberWords(normalized) || hasUngroundedMoneyOrScaleWords(normalized)) return true;
   if (hasNegativeNumberSign(normalized)) return true;
   const allowed = allowedRationaleFigures(facts, plannedMonth);
