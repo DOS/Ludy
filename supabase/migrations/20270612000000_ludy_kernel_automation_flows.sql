@@ -475,6 +475,115 @@ BEGIN
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) TO ludy_worker;
 
+-- System-context minimal field snapshot for meetings.minutes.published triggers (#13408):
+-- ludy_meetings.meeting RLS policy meeting_read only allows actor types 'user' and 'agent', so SystemActor flow
+-- dispatch reads ONLY (id, visibility, action_item_count, has_deal, has_project) after verifying that p_acting_user_id
+-- is an active non-viewer member who can read the meeting (recorder, meeting_reader, or whole-org user on org-visible meeting).
+-- migration-lint: cross-module #13408: read minimal meeting visibility and aggregate counts from ludy_meetings for SystemActor flow triggers after enforcing live acting-user readability
+CREATE OR REPLACE FUNCTION ludy_kernel.automation_meeting_snapshot(p_meeting_id uuid, p_acting_user_id uuid)
+RETURNS TABLE(
+  id uuid,
+  visibility text,
+  action_item_count integer,
+  has_deal boolean,
+  has_project boolean
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+  v_role text;
+  v_disabled timestamptz;
+  v_whole_org boolean := false;
+  v_has_any_ra boolean;
+  v_has_org_ra boolean;
+  v_vis text;
+  v_recorder uuid;
+  v_readable boolean := false;
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'AUTOMATION_MEETING_SNAPSHOT_SYSTEM_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_meeting_id IS NULL OR p_acting_user_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  SELECT m.role, u.disabled_at
+    INTO v_role, v_disabled
+  FROM ludy_kernel.tenant_member m
+  JOIN ludy_kernel.user_account u ON u.id = m.user_id
+  WHERE m.org_id = v_org AND m.user_id = p_acting_user_id;
+
+  IF v_role IS NULL OR v_disabled IS NOT NULL OR v_role NOT IN ('owner', 'admin', 'member') THEN
+    RETURN;
+  END IF;
+
+  IF v_role IN ('owner', 'admin') THEN
+    v_whole_org := true;
+  ELSE
+    SELECT
+      EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = v_org AND ra.user_id = p_acting_user_id),
+      EXISTS (SELECT 1 FROM ludy_kernel.role_assignment ra WHERE ra.org_id = v_org AND ra.user_id = p_acting_user_id AND ra.legal_entity_id IS NULL)
+      INTO v_has_any_ra, v_has_org_ra;
+    v_whole_org := (NOT v_has_any_ra) OR v_has_org_ra;
+  END IF;
+
+  SELECT mt.visibility, mt.recorder_user_id
+    INTO v_vis, v_recorder
+  FROM ludy_meetings.meeting mt
+  WHERE mt.org_id = v_org AND mt.id = p_meeting_id;
+
+  IF v_vis IS NULL THEN
+    RETURN;
+  END IF;
+
+  v_readable :=
+    (v_recorder = p_acting_user_id)
+    OR (v_vis = 'org' AND v_whole_org)
+    OR EXISTS (
+      SELECT 1 FROM ludy_meetings.meeting_reader r
+      WHERE r.org_id = v_org AND r.meeting_id = p_meeting_id AND r.user_id = p_acting_user_id
+    );
+
+  IF NOT v_readable THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+    SELECT
+      p_meeting_id,
+      v_vis,
+      COALESCE((
+        SELECT pg_catalog.count(*)::integer
+        FROM ludy_meetings.action_item ai
+        WHERE ai.org_id = v_org AND ai.meeting_id = p_meeting_id
+      ), 0),
+      EXISTS (
+        SELECT 1 FROM ludy_meetings.meeting_link ml
+        WHERE ml.org_id = v_org AND ml.meeting_id = p_meeting_id AND ml.deal_id IS NOT NULL
+      ),
+      EXISTS (
+        SELECT 1 FROM ludy_meetings.meeting_link ml
+        WHERE ml.org_id = v_org AND ml.meeting_id = p_meeting_id AND ml.project_id IS NOT NULL
+      );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.automation_meeting_snapshot(uuid, uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_meeting_snapshot(uuid, uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_meeting_snapshot(uuid, uuid) TO ludy_worker;
+
 -- ============================================================================
 -- 4. Queue registration (Slice 1b registers kernel-automation-flow-run only; Slice 2 adds AI/schedule/retention queues)
 -- ============================================================================

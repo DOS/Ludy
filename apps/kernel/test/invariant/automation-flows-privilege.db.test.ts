@@ -363,23 +363,23 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
   });
 
   it('refuses cross-entity records and confidential sign/meeting records the acting user cannot read', async () => {
-    // 1. Cross-entity voucher: flow is scoped to entity1, voucher belongs to entity2.
-    const voucherEntity2Id = randomUUID();
+    // 1. Cross-entity payment collection: flow is scoped to entity1, intent belongs to entity2.
+    const intentEntity2Id = randomUUID();
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_finance.cash_voucher (
-           org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, legal_entity_id
-         ) VALUES ($1, $2, 'cash_receipt', 9901, '2026-12-28', '1111', 'Branch 2 cash', '1000000', $3)`,
-        [orgId, voucherEntity2Id, entity2],
+        `INSERT INTO ludy_finance.payment_collection_intent (
+           org_id, id, legal_entity_id, provider, reference_kind, reference_id, amount, paid_amount, currency, status, qr_data
+         ) VALUES ($1, $2, $3, 'tingee', 'invoice', 'HD-BRANCH2-01', '1000000', '1000000', 'VND', 'paid', 'QRDATA')`,
+        [orgId, intentEntity2Id, entity2],
       );
     });
 
     const entityFlow = await app.execute<FlowView>(
       'kernel.flow.create',
       {
-        name: 'Scoped Voucher Watcher',
+        name: 'Scoped Collection Watcher',
         triggerType: 'event',
-        triggerEvent: 'finance.voucher.recorded',
+        triggerEvent: 'finance.payment_collection.received',
         legalEntityId: entity1,
         steps: [
           {
@@ -399,8 +399,8 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       {
         flowId: entityFlow.id,
         triggerEventId: randomUUID(),
-        triggerEventType: 'finance.voucher.recorded',
-        rawPayload: { voucherId: voucherEntity2Id },
+        triggerEventType: 'finance.payment_collection.received',
+        rawPayload: { intentId: intentEntity2Id },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
@@ -512,6 +512,25 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     );
     expect(meetingBlocked.status).toBe('blocked');
     expect(meetingBlocked.reasonCode).toBe('RECORD_UNREADABLE');
+
+    // Grant owner reader access -> SystemActor meeting snapshot helper now succeeds.
+    await admin(async (c) => {
+      await c.query(
+        'INSERT INTO ludy_meetings.meeting_reader (org_id, meeting_id, user_id) VALUES ($1, $2, $3)',
+        [orgId, privateMeetingId, owner],
+      );
+    });
+    const meetingAllowed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: meetingFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'meetings.minutes.published',
+        rawPayload: { meetingId: privateMeetingId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(meetingAllowed.status).toBe('succeeded');
   });
 
   it('executes all R0/R1 SystemActor adapters when authorized and fails closed on private channel or private project', async () => {
@@ -641,7 +660,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
             actionType: 'kernel.flow.assign_conversation',
             config: {
               conversationId,
-              assigneeUserId: otherUser,
+              assigneeUserId: adminUser,
             },
           },
           {

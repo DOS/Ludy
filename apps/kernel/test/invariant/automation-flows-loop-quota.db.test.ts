@@ -561,6 +561,12 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
         [orgId, empId, defaultEntityId, staff, owner],
       );
       await c.query(
+        `INSERT INTO ludy_hr.payroll_employment (
+           org_id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by
+         ) VALUES ($1, $2, $3, '2026-01-01', 'indefinite', 'I', '20000000', $4)`,
+        [orgId, defaultEntityId, empId, owner],
+      );
+      await c.query(
         `INSERT INTO ludy_hr.leave_request (
            org_id, id, legal_entity_id, employee_id, month, start_on, end_on,
            kind, days, status, created_by

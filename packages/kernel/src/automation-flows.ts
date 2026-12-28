@@ -954,11 +954,17 @@ async function hydrateTriggerSnapshot(
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
         }
       }
+      const depositRow = await trx
+        .selectFrom('ludy_sign.envelope_deposit')
+        .select('id')
+        .where('org_id', '=', orgId)
+        .where('envelope_id', '=', env.id)
+        .executeTakeFirst();
       values['envelope.id'] = env.id;
       values['envelope.sourceKind'] = env.source_kind;
       values['envelope.confidential'] = isConfidential;
       values['envelope.hasDeal'] = env.source_kind === 'crm_quote' || env.source_kind === 'crm_order';
-      values['envelope.hasDeposit'] = false;
+      values['envelope.hasDeposit'] = Boolean(depositRow);
       if (ref.scalars.daysUntilExpiry !== null && ref.scalars.daysUntilExpiry !== undefined) {
         values['envelope.daysUntilExpiry'] = ref.scalars.daysUntilExpiry;
       }
@@ -1179,46 +1185,25 @@ async function hydrateTriggerSnapshot(
     case 'meetings.minutes.published': {
       const meetingId = ref.ids.meetingId ?? ref.recordId;
       if (!meetingId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const meeting = await trx
-        .selectFrom('ludy_meetings.meeting')
-        .select(['id', 'visibility', 'recorder_user_id'])
-        .where('org_id', '=', orgId)
-        .where('id', '=', meetingId)
-        .executeTakeFirst();
+      // Read via SystemActor SECURITY DEFINER snapshot helper (meeting_read RLS only allows 'user'/'agent' actors).
+      const { rows } = await sql<{
+        id: string;
+        visibility: string;
+        action_item_count: number;
+        has_deal: boolean;
+        has_project: boolean;
+      }>`
+        SELECT id, visibility, action_item_count, has_deal, has_project
+        FROM ludy_kernel.automation_meeting_snapshot(${meetingId}::uuid, ${actorCtx.userId}::uuid)
+      `.execute(trx);
+      const meeting = rows[0];
       if (!meeting) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const isPrivate = meeting.visibility !== 'org';
-      if (isPrivate && meeting.recorder_user_id !== actorCtx.userId) {
-        const reader = await trx
-          .selectFrom('ludy_meetings.meeting_reader')
-          .select('id')
-          .where('org_id', '=', orgId)
-          .where('meeting_id', '=', meeting.id)
-          .where('user_id', '=', actorCtx.userId)
-          .executeTakeFirst();
-        if (!reader) {
-          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-        }
-      }
-      const actionItems = await trx
-        .selectFrom('ludy_meetings.action_item')
-        .select(sql<number>`count(*)::int`.as('n'))
-        .where('org_id', '=', orgId)
-        .where('meeting_id', '=', meeting.id)
-        .executeTakeFirst();
-      const linkCounts = await trx
-        .selectFrom('ludy_meetings.meeting_link')
-        .select([
-          sql<number>`count(*) FILTER (WHERE deal_id IS NOT NULL)::int`.as('deals'),
-          sql<number>`count(*) FILTER (WHERE project_id IS NOT NULL)::int`.as('projects'),
-        ])
-        .where('org_id', '=', orgId)
-        .where('meeting_id', '=', meeting.id)
-        .executeTakeFirst();
       values['meeting.id'] = meeting.id;
       values['meeting.visibility'] = meeting.visibility;
-      values['meeting.actionItemCount'] = actionItems?.n ?? 0;
-      values['meeting.hasDeal'] = (linkCounts?.deals ?? 0) > 0;
-      values['meeting.hasProject'] = (linkCounts?.projects ?? 0) > 0;
+      values['meeting.actionItemCount'] = meeting.action_item_count;
+      values['meeting.hasDeal'] = meeting.has_deal;
+      values['meeting.hasProject'] = meeting.has_project;
       return { ok: true, values, recordEntityId: null, confidential: isPrivate };
     }
 
@@ -1411,6 +1396,19 @@ function resolveStepPayloadTemplates(
   return { payload, tainted };
 }
 
+function truncateUtf8Bytes(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return value.slice(0, end);
+}
+
 function redactSummary(
   summary: Record<string, unknown>,
   confidential: boolean,
@@ -1437,6 +1435,32 @@ function redactSummary(
   }
   out.redacted = true;
   return out;
+}
+
+function serializeStepSummary(
+  summary: Record<string, unknown>,
+  confidential: boolean,
+  maxBytes = 4096,
+): string {
+  const redacted = redactSummary(summary, confidential);
+  const direct = JSON.stringify(redacted);
+  if (Buffer.byteLength(direct, 'utf8') <= maxBytes) return direct;
+
+  // Trim string fields to fit inside the 4096-byte JSONB column CHECK budget.
+  for (const perStringCap of [1024, 512, 256, 128]) {
+    const trimmed: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(redacted)) {
+      trimmed[k] = typeof v === 'string' ? truncateUtf8Bytes(v, perStringCap) : v;
+    }
+    trimmed.truncated = true;
+    const candidate = JSON.stringify(trimmed);
+    if (Buffer.byteLength(candidate, 'utf8') <= maxBytes) return candidate;
+  }
+
+  return JSON.stringify({
+    truncated: true,
+    keys: Object.keys(redacted).slice(0, 16),
+  });
 }
 
 // --- CRUD Commands ---
@@ -2343,8 +2367,8 @@ export const flowDispatch = defineCommand({
           step_idempotency_key: row.stepIdempotencyKey,
           proposal_id: row.proposalId,
           ai_step_id: null,
-          input_summary: JSON.stringify(redactSummary(row.inputSummary, hydrated.confidential)),
-          output_summary: JSON.stringify(redactSummary(row.outputSummary, hydrated.confidential)),
+          input_summary: serializeStepSummary(row.inputSummary, hydrated.confidential),
+          output_summary: serializeStepSummary(row.outputSummary, hydrated.confidential),
           error_code: row.errorCode,
           started_at: ctx.now,
           finished_at: ctx.now,
@@ -2411,7 +2435,10 @@ export const flowDispatch = defineCommand({
         if (mode === 'use_deterministic_fallback') {
           const fallbackText =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value
+              ? truncateUtf8Bytes(
+                  resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value,
+                  1500,
+                )
               : 'Ludy Flow deterministic fallback';
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'

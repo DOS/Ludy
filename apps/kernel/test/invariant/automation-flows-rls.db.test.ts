@@ -524,6 +524,11 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_run']).toBeGreaterThanOrEqual(1);
       expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_step_run']).toBeGreaterThanOrEqual(1);
       expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_emitted_event']).toBeGreaterThanOrEqual(1);
+      await wc.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1::uuid, pg_catalog.now(), 'system', NULL, 'kernel.org.purge', $2::uuid, 'ok', $3, '{}'::jsonb)`,
+        [orgA, randomUUID(), '0'.repeat(64)],
+      );
       await wc.query('COMMIT');
     } finally {
       await wc.end();
