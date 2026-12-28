@@ -100,17 +100,6 @@ BEGIN
      AND NEW.completion_status IS NOT DISTINCT FROM OLD.completion_status
      AND NEW.is_mandatory IS NOT DISTINCT FROM OLD.is_mandatory
      AND NEW.file_id IS NOT DISTINCT FROM OLD.file_id THEN
-    -- Clear leftover previous_file_ids when an already-erased employee row is re-swept by erasure.
-    IF pg_catalog.cardinality(OLD.previous_file_ids) > 0 AND NEW.file_id IS NULL THEN
-      SELECT e.erased_at
-        INTO v_emp_erased
-        FROM ludy_hr.payroll_employee e
-       WHERE e.org_id = OLD.org_id
-         AND e.id = OLD.employee_id;
-      IF v_emp_erased IS NOT NULL THEN
-        NEW.previous_file_ids := '{}'::uuid[];
-      END IF;
-    END IF;
     RETURN NEW;
   END IF;
 

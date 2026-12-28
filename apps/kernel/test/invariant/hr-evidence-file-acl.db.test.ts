@@ -846,6 +846,8 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
 
     const fileA = await ingestEvidence(o.admin, 'cert-a');
     const fileB = await ingestEvidence(o.admin, 'cert-b');
+    const fileB2 = await ingestEvidence(o.admin, 'cert-b2');
+    const fileDetached = await ingestEvidence(o.admin, 'cert-detached');
     const fileSharedA = await ingestEvidence(o.admin, 'cert-shared-a');
     const fileSharedC = await ingestEvidence(o.admin, 'cert-shared-c');
 
@@ -874,7 +876,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp1Id, userId: o.staffA }, asMfa(o.owner));
     await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp2Id, userId: o.staffB }, asMfa(o.owner));
 
-    // Attach fileA, then replace with fileB as admin (not owner) to ensure admin replacement stays valid
+    // Attach fileA, then replace fileA -> fileB -> fileB2 as admin (not owner) to ensure admin replacement stays valid
     // without relaxing the owner-only file_erased_guard rule.
     const cert1 = await o.exec<{ certificateId: string }>(o.admin, 'hr.certificates.create', {
       employeeId: emp1Id,
@@ -886,6 +888,23 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     await o.exec(o.admin, 'hr.certificates.update', {
       certificateId: cert1.certificateId,
       fileId: fileB.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: cert1.certificateId,
+      fileId: fileB2.fileId,
+    });
+
+    // Attach an unshared fileDetached and detach it (fileId: null) so erasure must still tombstone it.
+    const certDetached = await o.exec<{ certificateId: string }>(o.admin, 'hr.certificates.create', {
+      employeeId: emp1Id,
+      category: 'data_privacy',
+      title: 'Detached Privacy Cert',
+      issuedOn: today,
+      fileId: fileDetached.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: certDetached.certificateId,
+      fileId: null,
     });
 
     // Attach fileSharedA to both emp1 and emp2, then replace emp1's copy with null (detached).
@@ -935,6 +954,22 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         [o.orgId, insertedCert!.id, fileSharedC.fileId],
       ),
     ).rejects.toThrow(/HR_CERTIFICATE_IMMUTABLE_COLUMN/);
+    const adminDb = createDb(adminPool);
+    const tenantRole = ids.roleName('ludy_tenant');
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`
+          UPDATE ludy_hr.employee_certificate
+             SET previous_file_ids = ARRAY[${fileSharedC.fileId}::uuid]
+           WHERE org_id = ${o.orgId}::uuid AND id = ${insertedCert!.id}::uuid
+        `.execute(trx);
+      }),
+    ).rejects.toThrow(/permission denied/i);
 
     // PDPL erase emp1: both replaced fileA and active fileB must be tombstoned and unreadable via kernel.file.get
     // and readAccessibleOrgFile (owner, admin, linked member, viewer, and system), while fileSharedA and fileSharedC stay readable.
@@ -954,9 +989,10 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         WHERE org_id = $1 AND employee_id = $2`,
       [o.orgId, emp1Id],
     );
+    expect(emp1CertsAfterErase).toHaveLength(3);
     expect(emp1CertsAfterErase.every((r) => r.file_id === null && r.previous_file_ids.length === 0)).toBe(true);
 
-    for (const erasedFileId of [fileA.fileId, fileB.fileId]) {
+    for (const erasedFileId of [fileA.fileId, fileB.fileId, fileB2.fileId, fileDetached.fileId]) {
       const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, erasedFileId],
@@ -991,8 +1027,6 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       });
     }
     // Verify readAccessibleOrgFile rejects erased replaced fileA even inside a tenant-scoped admin transaction.
-    const adminDb = createDb(adminPool);
-    const tenantRole = ids.roleName('ludy_tenant');
     await expect(
       adminDb.transaction().execute(async (trx) => {
         await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
