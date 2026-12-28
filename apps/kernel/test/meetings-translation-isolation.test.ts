@@ -591,6 +591,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_misa_master_catalog.sql',
       // #13441 (AI Coworker Employee Profile Slice 1b): org_purge restates the full table list adding ludy_kernel.agent_playbook ahead of ludy_kernel.org_coworker_entitlement, preserving the meetings translation policy intact.
       'ludy_kernel_agent_playbook.sql',
+      // #13418 (Vy Routines Slice 1 Step 1): org_purge restates the full table list adding ludy_kernel.vy_routine_run_proposal, vy_routine_run, and vy_routine in child-to-parent order, preserving the meetings translation policy intact.
+      'ludy_kernel_vy_routines.sql',
       // #13408 (Ludy Flows Slice 1b, Refs #13365): org_purge restates the full table list adding ludy_kernel.automation_flow_emitted_event, automation_flow_step_run, automation_flow_run, and automation_flow ahead of proposal, preserving the meetings translation policy intact.
       'ludy_kernel_automation_flows.sql',
     ]);

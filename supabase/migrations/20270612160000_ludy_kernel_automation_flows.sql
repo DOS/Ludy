@@ -627,7 +627,7 @@ ALTER TABLE ludy_kernel.activity ENABLE ALWAYS TRIGGER b_legal_entity;
 -- ============================================================================
 -- 5. Restate ludy_kernel.org_purge(integer) adding Ludy Flows tables
 -- ============================================================================
--- migration-lint: cross-module #13408 org_purge restates the full cross-module table list from 20270612150000_ludy_kernel_agent_playbook.sql verbatim, adding ludy_kernel.automation_flow* in child-to-parent order before proposal
+-- migration-lint: cross-module #13408 org_purge restates the full cross-module table list from 20270612160000_ludy_kernel_vy_routines.sql verbatim, adding ludy_kernel.automation_flow* in child-to-parent order before proposal
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -678,6 +678,7 @@ DECLARE
     'ludy_analytics.anomaly_alert', 'ludy_analytics.query_usage_daily', 'ludy_analytics.saved_view', 'ludy_analytics.cohort_retention_daily', 'ludy_analytics.metric_daily', 'ludy_analytics.data_source',
     'ludy_kernel.contact_point',
     'ludy_kernel.api_key',
+    'ludy_kernel.vy_routine_run_proposal', 'ludy_kernel.vy_routine_run', 'ludy_kernel.vy_routine',
     'ludy_kernel.vy_activity_step',
     'ludy_kernel.external_mcp_action_proposal', 'ludy_kernel.external_mcp_tool', 'ludy_kernel.external_mcp_server_secret', 'ludy_kernel.external_mcp_server',
     'ludy_sign.api_key',

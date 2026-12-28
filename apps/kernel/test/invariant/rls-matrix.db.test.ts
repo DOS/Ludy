@@ -318,10 +318,7 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): recurring Vy routine definitions, execution runs, and run-proposal links. Land before their migration.
-  'ludy_kernel.vy_routine',
-  'ludy_kernel.vy_routine_run',
-  'ludy_kernel.vy_routine_run_proposal',
+  // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
   // #13114 (Vy chat attachments, graduated from Step 0 #13124 -> Slice 1b): ludy_kernel.member_coworker_attachment graduated to active RLS checks (own_member_coworker_attachment).
@@ -585,7 +582,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
   ['ludy_kernel.saved_view', () => 'false'], // Per member.
   ['ludy_kernel.today_mail', () => 'false'], // Per member.
-  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_scope to system, user (owner/admin/owner_user_id), or org-wide mcp_engage_write; member_vy agent context reads none.
+  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Step 0 #13385, Step 1 #13418): restricted by vy_routine_scope to system or user (owner/admin/owner_user_id); member_vy agent context reads none.
   ['ludy_kernel.vy_routine_run', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_run_parent_visibility; member_vy agent context reads none.
   ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Step 0 #13385): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
@@ -1148,6 +1145,8 @@ const NO_UPDATE = new Set<string>([
   'ludy_email.audience_member',
   // #13110 (Wave J3 Step 0): per-enrollment journey step execution logs are inserted and cascade-deleted on PDPL erasure, never updated in place.
   'ludy_email.journey_step_log',
+  // #13418 (Vy Routines Slice 1 Step 1, Refs #13366): run-to-proposal link rows are inserted and deleted on cascade/purge, never updated in place.
+  'ludy_kernel.vy_routine_run_proposal',
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): emoji reactions are added or removed, never updated in place.
   'ludy_messenger.message_reaction',
   // #8318 (step 0): per-org switched-off campaign pack occasions are inserted to switch off and deleted to switch back on, never updated in place.

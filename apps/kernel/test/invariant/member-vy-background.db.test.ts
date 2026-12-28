@@ -5641,15 +5641,16 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Step 0 (#13385, Refs #13366): allow vy.routine_run once its Step 1 PR registers it.
-      // #13450 (Epic #13392, ADR-0049 2026-12-28 amendment; graduated from Step 0 #13461): meetings.summary and
-      // meetings.transcribe are now required dual-mode entries alongside system-only meetings.brief_daily.
+      // Graduated in #13418 Step 1 (from Step 0 #13385 / #13397, Refs #13366) and #13450 (Epic #13392, ADR-0049 2026-12-28 amendment):
+      // meetings.brief_daily, meetings.summary, meetings.transcribe, and vy.routine_run are all required in both
+      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature with exact DB-to-code parity.
       const requiredSystemFeatures = [
         { feature: "meetings.brief_daily", module: "meetings" },
         { feature: "meetings.summary", module: "meetings" },
         { feature: "meetings.transcribe", module: "meetings" },
+        { feature: "vy.routine_run", module: "kernel" },
       ];
-      const pendingSystemFeatures = [{ feature: "vy.routine_run", module: "kernel" }];
+      const pendingSystemFeatures: Array<{ feature: string; module: string }> = [];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
       expect(

@@ -483,6 +483,9 @@ export interface LudyKernelSchema {
   'ludy_kernel.today_mail': KernelTodayMailTable;
   'ludy_kernel.usage_deferral': KernelUsageDeferralTable;
   'ludy_kernel.vy_activity_step': KernelVyActivityStepTable;
+  'ludy_kernel.vy_routine': KernelVyRoutineTable;
+  'ludy_kernel.vy_routine_run': KernelVyRoutineRunTable;
+  'ludy_kernel.vy_routine_run_proposal': KernelVyRoutineRunProposalTable;
   'ludy_kernel.web_chat_widget': KernelWebChatWidgetTable;
   'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
@@ -9578,6 +9581,81 @@ export interface KernelVyActivityStepTable {
   summary: string;
   detail: ColumnType<unknown, string | undefined, string>;
   occurred_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  delegated_from_coworker: string | null;
+  delegated_to_coworker: string | null;
+  delegation_status: string | null;
+  records_read_count: number | null;
+  tokens_used: number | null;
+}
+
+/** ludy_kernel.vy_routine_run_proposal */
+export interface KernelVyRoutineRunProposalTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  routine_run_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  step_id: ColumnType<string | null, string | null, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.vy_routine_run */
+export interface KernelVyRoutineRunTable {
+  org_id: string;
+  id: Generated<string>;
+  routine_id: string;
+  owner_user_id: string | null;
+  trigger_kind: string;
+  triggered_by_user_id: string | null;
+  scheduled_for: ColumnType<Date, Date | string, Date | string>;
+  execution_mode: string;
+  execution_owner: Generated<string>;
+  source_scope: Generated<string>;
+  private_read: Generated<boolean>;
+  status: Generated<string>;
+  attempt_count: Generated<number>;
+  lease_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  wake_deadline_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  tainted: Generated<boolean>;
+  summary: string | null;
+  deterministic_counts: ColumnType<unknown, string | undefined, string>;
+  ai_run_id: string | null;
+  ai_tokens_used: Generated<number>;
+  ai_cost_microusd: Generated<string>;
+  linked_task_id: string | null;
+  external_grant_id: string | null;
+  external_wake_delivery_id: string | null;
+  error_code: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.vy_routine */
+export interface KernelVyRoutineTable {
+  org_id: string;
+  id: Generated<string>;
+  owner_user_id: string | null;
+  legal_entity_id: string | null;
+  name: string;
+  description: Generated<string>;
+  instruction: string;
+  starter_kind: string | null;
+  schedule_kind: string;
+  schedule_cron: string | null;
+  timezone: Generated<string>;
+  coworker_plan: ColumnType<unknown, string | undefined, string>;
+  unhired_policy: Generated<string>;
+  max_proposals_per_run: Generated<number>;
+  status: Generated<string>;
+  halt_reason: string | null;
+  next_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  last_run_status: string | null;
+  created_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.web_chat_widget */
