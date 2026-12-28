@@ -91,6 +91,8 @@ export const zMeetingPlatformConnectionView = z.strictObject({
   statusReason: z.string().nullable(),
   lastSyncedAt: zInstant.nullable(),
   connectedAt: zInstant,
+  // Whether this connection's granted OAuth scopes allow creating meetings directly via the provider API (#13369).
+  canCreateMeetings: z.boolean().optional(),
 });
 export type MeetingPlatformConnectionView = z.infer<typeof zMeetingPlatformConnectionView>;
 

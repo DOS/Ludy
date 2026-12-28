@@ -154,6 +154,97 @@ export interface MeetingPlatformTranscript {
   entries: MeetingPlatformTranscriptEntry[];
 }
 
+export interface MeetingPlatformCreateInput {
+  topic: string;
+  // ISO-8601 instant with offset (required for scheduled meetings; optional for instant meetings).
+  startsAt?: string | undefined;
+  // Duration in minutes (clamped to [5, 1440], default 60).
+  durationMinutes?: number | undefined;
+  // IANA time zone name (optional; defaults to UTC when omitted).
+  timeZone?: string | undefined;
+}
+
+export interface MeetingPlatformUpdateInput {
+  externalMeetingId: string;
+  topic?: string | undefined;
+  startsAt?: string | undefined;
+  durationMinutes?: number | undefined;
+  timeZone?: string | undefined;
+}
+
+export interface MeetingPlatformCreated {
+  provider: MeetingPlatformProvider;
+  externalMeetingId: string;
+  joinUrl: string;
+  passcode?: string | null | undefined;
+  call: MeetingPlatformCall | null;
+}
+
+export interface MeetingPlatformCreator {
+  createInstantMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  scheduleMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  updateMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  cancelMeeting(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }>;
+}
+
+const PROVIDER_JOIN_URL_MAX = 2048;
+
+function isUnsafeProviderUrlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x00ad ||
+      code === 0x061c ||
+      (code >= 0x200b && code <= 0x200f) ||
+      (code >= 0x2028 && code <= 0x202e) ||
+      (code >= 0x2060 && code <= 0x206f) ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates that a provider-returned join URL is a strict https:// URL on that provider's allowlisted host(s),
+ * with no embedded credentials, explicit port, whitespace, or control/BiDi characters.
+ */
+export function safeProviderJoinUrl(provider: MeetingPlatformProvider, candidate: unknown): string | null {
+  if (typeof candidate !== 'string') return null;
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0 || trimmed.length > PROVIDER_JOIN_URL_MAX) return null;
+  if (isUnsafeProviderUrlChar(trimmed) || /\s/.test(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
+  if (parsed.href.length > PROVIDER_JOIN_URL_MAX) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host === '' || host.split('.').some((label) => label.length === 0)) return null;
+  if (provider === 'google_meet') {
+    return host === 'meet.google.com' ? parsed.href : null;
+  }
+  if (provider === 'zoom') {
+    return host === 'zoom.us' || host.endsWith('.zoom.us') ? parsed.href : null;
+  }
+  if (provider === 'microsoft_teams') {
+    return host === 'teams.microsoft.com' || host === 'teams.live.com' ? parsed.href : null;
+  }
+  if (provider === 'sandbox') {
+    if (host === 'meet.google.com' || host === 'zoom.us' || host.endsWith('.zoom.us') || host === 'teams.microsoft.com' || host === 'teams.live.com') {
+      return parsed.href;
+    }
+    return null;
+  }
+  return null;
+}
+
 export interface MeetingPlatformAdapter {
   readonly provider: MeetingPlatformProvider;
   // The API hosts this adapter may call itself (its fetch is bound to them, ADR-0025).
@@ -175,6 +266,21 @@ export interface MeetingPlatformAdapter {
   // `refused`: the platform will not renew the grant, the job expires the connection (an adapter may also throw `connection_expired` for the same). It renews ONE token under a lock, in a transaction the database ends if it
   // idles too long: it must honour `signal` and return the NEW refresh token a provider rotates, with the new expiry; a failure to reach the platform throws `platform_unavailable` and changes nothing.
   refresh?(credential: MeetingPlatformCredential, signal?: AbortSignal): Promise<MeetingPlatformCredential | { refused: true }>;
+  // Optional Meetings Hub creation/update/cancel methods (Epic #13354, Slice 1 #13369).
+  createInstantMeeting?(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  scheduleMeeting?(credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  updateMeeting?(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated>;
+  cancelMeeting?(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }>;
+}
+
+export function hasMeetingCreation(adapter: MeetingPlatformAdapter | undefined): adapter is MeetingPlatformAdapter & MeetingPlatformCreator {
+  return (
+    adapter !== undefined &&
+    typeof adapter.createInstantMeeting === 'function' &&
+    typeof adapter.scheduleMeeting === 'function' &&
+    typeof adapter.updateMeeting === 'function' &&
+    typeof adapter.cancelMeeting === 'function'
+  );
 }
 
 // The account a finished OAuth grant belongs to, as the kernel seals and stores it (the connect step; calendar-google.ts has the same shape for calendars).
@@ -192,6 +298,8 @@ export interface MeetingPlatformAuthorizeInput {
   state: string;
   redirectUri: string;
   codeChallenge: string | null;
+  // Optional opt-in flag to include provider meeting-creation write scopes during OAuth consent (#13369).
+  createMeeting?: boolean | undefined;
 }
 
 // The connect dialog of a platform (C3 onwards). A separate interface, because the sandbox has none. `oauthProvider` is the name of the attempt in the shared oauth_state table.
@@ -308,11 +416,38 @@ export interface SandboxMeetingPlatformOptions {
   now?: (() => Date) | undefined;
 }
 
+export interface SandboxCreatedMeeting {
+  externalMeetingId: string;
+  topic: string;
+  mode: 'instant' | 'scheduled';
+  startsAt: string | null;
+  durationMinutes: number;
+  timeZone: string | null;
+  joinUrl: string;
+  call: MeetingPlatformCall;
+  cancelled: boolean;
+}
+
+function sandboxMeetCode(seq: number): string {
+  // Deterministic 3-4-3 lowercase alphabetic Google Meet-style code for offline sandbox tests.
+  const letters = 'abcdefghjkmnpqrstuvwxyz';
+  const base = letters.length;
+  let n = Math.max(1, seq);
+  let chars = '';
+  for (let i = 0; i < 10; i += 1) {
+    chars = letters[n % base] + chars;
+    n = Math.floor(n / base);
+  }
+  return `${chars.slice(0, 3)}-${chars.slice(3, 7)}-${chars.slice(7, 10)}`;
+}
+
 // The offline sandbox platform: an in-memory fixture store, for tests and the dev stack. A restart forgets what `add` stored.
-export class SandboxMeetingPlatform implements MeetingPlatformAdapter {
+export class SandboxMeetingPlatform implements MeetingPlatformAdapter, MeetingPlatformCreator {
   readonly provider = 'sandbox' as const;
   readonly hosts: readonly string[] = [];
   private readonly recordings = new Map<string, SandboxMeetingRecording>();
+  private readonly created = new Map<string, SandboxCreatedMeeting>();
+  private nextMeetingSeq = 1;
 
   constructor(options: SandboxMeetingPlatformOptions = {}) {
     if (options.seed === false) return;
@@ -323,6 +458,74 @@ export class SandboxMeetingPlatform implements MeetingPlatformAdapter {
 
   add(recording: SandboxMeetingRecording): void {
     this.recordings.set(recording.id, recording);
+  }
+
+  getCreated(externalMeetingId: string): SandboxCreatedMeeting | undefined {
+    const row = this.created.get(externalMeetingId);
+    return row ? { ...row, call: { ...row.call } } : undefined;
+  }
+
+  listCreated(): SandboxCreatedMeeting[] {
+    return [...this.created.values()].map((row) => ({ ...row, call: { ...row.call } }));
+  }
+
+  private createSandboxMeeting(mode: 'instant' | 'scheduled', input: MeetingPlatformCreateInput): MeetingPlatformCreated {
+    const seq = this.nextMeetingSeq;
+    this.nextMeetingSeq += 1;
+    const externalMeetingId = `sandbox-mtg-${seq}`;
+    const code = sandboxMeetCode(seq);
+    const joinUrl = `https://meet.google.com/${code}`;
+    const call: MeetingPlatformCall = { platform: 'google_meet', id: code };
+    const topic = cutAtUnits(input.topic.trim() || 'Sandbox meeting', 200);
+    const durationMinutes = Math.min(1440, Math.max(5, Math.round(input.durationMinutes ?? 60)));
+    this.created.set(externalMeetingId, {
+      externalMeetingId,
+      topic,
+      mode,
+      startsAt: input.startsAt ?? null,
+      durationMinutes,
+      timeZone: input.timeZone ?? null,
+      joinUrl,
+      call,
+      cancelled: false,
+    });
+    return {
+      provider: 'sandbox',
+      externalMeetingId,
+      joinUrl,
+      passcode: null,
+      call,
+    };
+  }
+
+  async createInstantMeeting(_credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, _signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    return this.createSandboxMeeting('instant', input);
+  }
+
+  async scheduleMeeting(_credential: MeetingPlatformCredential, input: MeetingPlatformCreateInput, _signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    return this.createSandboxMeeting('scheduled', input);
+  }
+
+  async updateMeeting(_credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, _signal?: AbortSignal): Promise<MeetingPlatformCreated> {
+    const existing = this.created.get(input.externalMeetingId);
+    if (!existing || existing.cancelled) throw new MeetingPlatformError('recording_gone');
+    if (input.topic !== undefined) existing.topic = cutAtUnits(input.topic.trim() || existing.topic, 200);
+    if (input.startsAt !== undefined) existing.startsAt = input.startsAt;
+    if (input.durationMinutes !== undefined) existing.durationMinutes = Math.min(1440, Math.max(5, Math.round(input.durationMinutes)));
+    if (input.timeZone !== undefined) existing.timeZone = input.timeZone;
+    return {
+      provider: 'sandbox',
+      externalMeetingId: existing.externalMeetingId,
+      joinUrl: existing.joinUrl,
+      passcode: null,
+      call: { ...existing.call },
+    };
+  }
+
+  async cancelMeeting(_credential: MeetingPlatformCredential, externalMeetingId: string, _signal?: AbortSignal): Promise<{ cancelled: true }> {
+    const existing = this.created.get(externalMeetingId);
+    if (existing) existing.cancelled = true;
+    return { cancelled: true };
   }
 
   async list(_credential: MeetingPlatformCredential, since: Date, _signal?: AbortSignal): Promise<MeetingPlatformListed[]> {

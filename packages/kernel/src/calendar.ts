@@ -34,6 +34,8 @@ import {
   zCalendarSlotsQuery,
   zCalendarUnifiedRangeInput,
   zCalendarUnifiedRangeResult,
+  zId,
+  zMeetingHubHttpsUrl,
   zWorkingHours,
   zonedDate,
   zonedInstant,
@@ -434,6 +436,7 @@ export const calendarEventAdd = defineCommand({
     const allDay = input.allDay ?? false;
     const joinUrl = input.joinUrl ?? null;
     const syncExternal = input.kind === 'manual' ? (input.syncExternal ?? false) : false;
+    const conference = syncExternal && input.conference === true && joinUrl === null;
     const attendeeIds = await resolveValidatedAttendeeIds(ctx, userId, input.attendeeUserIds);
     const row = await ctx.trx
       .insertInto('ludy_kernel.calendar_event')
@@ -448,6 +451,7 @@ export const calendarEventAdd = defineCommand({
         all_day: allDay,
         join_url: joinUrl,
         sync_external: syncExternal,
+        conference,
         created_by: userId,
         created_at: ctx.now,
         updated_at: ctx.now,
@@ -2106,6 +2110,61 @@ export function buildCalendarQueries(options: CalendarUnifiedOptions = {}) {
   ];
 }
 
+export const calendarEventSettleJoinUrl = defineCommand({
+  name: 'kernel.calendar.event.settle_join_url',
+  input: z.strictObject({
+    calendarEventId: zId,
+    url: zMeetingHubHttpsUrl,
+    pending: z.boolean().optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.calendar_event', id: input.calendarEventId }),
+  handler: async (ctx, input): Promise<{ settled: boolean; updated: boolean; pending: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới cập nhật liên kết cuộc họp từ lịch ngoài');
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['id', 'kind', 'status', 'join_url', 'conference'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.calendarEventId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!event || event.status !== 'active' || (event.kind !== 'manual' && event.kind !== 'booking')) {
+      return { settled: false, updated: false, pending: false };
+    }
+    // Overwrite any stale join_url whenever the calendar provider returns a fresh conference URL.
+    const nextJoinUrl = input.url ?? event.join_url;
+    const joinUrlChanged = nextJoinUrl !== event.join_url;
+    // Keep manual conference pending while Google is still creating the room (retried with bounded backoff).
+    const keepPending = event.kind === 'manual' && event.conference && input.url === null && input.pending === true;
+    // Booking conference flag is owned by crm.booking.meeting_settle; manual events clear it once settled or refused.
+    const clearConference = event.kind === 'manual' && event.conference && !keepPending;
+    if (!joinUrlChanged && !clearConference) {
+      return { settled: !keepPending, updated: false, pending: keepPending };
+    }
+    await ctx.trx
+      .updateTable('ludy_kernel.calendar_event')
+      .set({
+        ...(joinUrlChanged ? { join_url: nextJoinUrl } : {}),
+        ...(clearConference ? { conference: false } : {}),
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', event.id)
+      .execute();
+    ctx.audit({
+      eventId: event.id,
+      kind: event.kind,
+      joinUrlSettled: joinUrlChanged && nextJoinUrl !== null,
+      conferenceCleared: clearConference,
+    });
+    return { settled: !keepPending, updated: true, pending: keepPending };
+  },
+});
+
 export function buildCalendarCommands(options: CalendarCommandsOptions = {}) {
   return [
     calendarHoursSave,
@@ -2113,6 +2172,7 @@ export function buildCalendarCommands(options: CalendarCommandsOptions = {}) {
     buildCalendarEventUpdate(options),
     calendarEventCancel,
     calendarEventRsvp,
+    calendarEventSettleJoinUrl,
     ...calendarConnectionCommands,
   ];
 }
