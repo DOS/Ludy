@@ -256,7 +256,7 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
       // The helper reads the sealed context as the tenant login itself (#4155, item 2): not a definer, with a pinned search path.
       expect((await c.query(`SELECT prosecdef, proconfig FROM pg_proc WHERE oid = 'ludy_kernel.ctx_mcp_engage_write()'::regprocedure`)).rows[0]).toEqual({ prosecdef: false, proconfig: ['search_path=pg_catalog, pg_temp'] });
       // The engage kind is asked about in policies of exactly these tables, through the one function and never by reading the sealed key, and only by read or write checks the engage kind passes.
-      // Graduated in #13418 Step 1 (from Step 0 #13385 / #13397): vy_routine_scope and vy_routine_run_parent_visibility are now required.
+      // #13418 Step 1: vy_routine_scope and vy_routine_run_parent_visibility bind Mode B MCP visibility directly to external_grant_id = ctx_agent_id() (zero ctx_mcp_engage_write() calls in RLS policies), while vy_routine_mcp_guard() enforces ctx_mcp_engage_write() on writes.
       const pendingPolicies: readonly string[] = [];
       const requiredPolicies = [
         'ludy_crm.deal_next_step.deal_next_step_update',
@@ -268,8 +268,6 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
         'ludy_kernel.conversation.conversation_scope_update',
         'ludy_kernel.conversation_message.conversation_message_scope_read',
         'ludy_kernel.conversation_note.conversation_note_scope',
-        'ludy_kernel.vy_routine.vy_routine_scope',
-        'ludy_kernel.vy_routine_run.vy_routine_run_parent_visibility',
       ].sort();
       const pol = (await c.query(`SELECT schemaname || '.' || tablename AS t, policyname AS n FROM pg_policies WHERE coalesce(qual, '') || coalesce(with_check, '') ~ '(ctx_mcp_engage_write|mcp_engage_write|mcp_ads_draft)' ORDER BY 1, 2`)).rows;
       const policyNames = pol.map((r) => `${r.t}.${r.n}`).sort();

@@ -334,6 +334,7 @@ export const zVyRoutineRunView = z.object({
   // Decimal integer micro-USD string on the wire (never raw JS floating-point money).
   aiCostMicrousd: z.string().regex(/^\d+$/),
   linkedTaskId: zId.nullable(),
+  externalGrantId: zId.nullable().optional(),
   externalWakeDeliveryId: zId.nullable(),
   errorCode: z.string().nullable(),
   createdAt: z.string(),

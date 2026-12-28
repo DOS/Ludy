@@ -23,14 +23,12 @@ import {
   MEMBER_VY_RUN_ERROR_CODES,
   type BillingSnapshotPort,
   type MemberVyRunErrorCode,
+  type VyRoutineDomainReadResult,
   type VyRoutineRunRuntimeContext,
 } from '@ludy/kernel';
 import {
   VY_ROUTINE_WAKE_TYPE,
-  type OrgOverview,
-  type SinceYesterday,
-  type TodayList,
-  type VyRoutineDomainRead,
+  type VyRoutineDomainReadKey,
   type VyRoutinePlanStep,
   type VyRoutineRunView,
   type VyRoutineView,
@@ -183,101 +181,39 @@ function failureCodeOf(error: unknown): MemberVyRunErrorCode {
     : 'TRANSCRIBE_FAILED';
 }
 
-interface DomainReadOutcome {
-  recordsReadCount: number;
-  counts: Record<string, number | string | boolean | null>;
-  summary: string;
-}
-
 async function runDeterministicDomainRead(
-  vy: ReturnType<typeof memberVyRuntime>,
-  domainRead: VyRoutineDomainRead,
-  cache: { today?: TodayList; overview?: OrgOverview; sinceYesterday?: SinceYesterday },
-): Promise<DomainReadOutcome> {
-  if (domainRead === 'today_weekly') {
-    cache.sinceYesterday ??= await vy.query<SinceYesterday>('kernel.since_yesterday', {});
-    const total = cache.sinceYesterday.items.reduce((sum, item) => sum + item.count, 0);
-    return {
-      recordsReadCount: total,
-      counts: { since_yesterday_items: total },
-      summary: `Đã đọc ${total} mục hoạt động mới kể từ hôm qua`,
-    };
+  deps: Pick<VyRoutineSweepDeps, 'runtime'>,
+  orgId: string,
+  routine: Pick<VyRoutineView, 'ownerUserId' | 'legalEntityId'>,
+  vy: ReturnType<typeof memberVyRuntime> | null,
+  domainRead: VyRoutineDomainReadKey,
+  cache: Map<VyRoutineDomainReadKey, VyRoutineDomainReadResult>,
+): Promise<VyRoutineDomainReadResult> {
+  const cached = cache.get(domainRead);
+  if (cached) return cached;
+
+  let result: VyRoutineDomainReadResult;
+  if (vy) {
+    result = await vy.query<VyRoutineDomainReadResult>('kernel.vy.routine.domain_read', {
+      domainRead,
+      legalEntityId: routine.legalEntityId,
+    });
+  } else {
+    if (!routine.ownerUserId) {
+      throw new DomainError('ROUTINE_OWNER_INELIGIBLE', 409, 'Lịch chạy chưa có người phụ trách hợp lệ');
+    }
+    result = await deps.runtime.query<VyRoutineDomainReadResult>(
+      'kernel.vy.routine.domain_read_system',
+      {
+        ownerUserId: routine.ownerUserId,
+        domainRead,
+        legalEntityId: routine.legalEntityId,
+      },
+      { actor: ACTOR, orgId },
+    );
   }
-
-  if (domainRead === 'finance_overview') {
-    cache.overview ??= await vy.query<OrgOverview>('kernel.org.overview', {});
-    const pending = cache.overview.pendingProposals;
-    const failed = cache.overview.failedFiles;
-    return {
-      recordsReadCount: pending + failed,
-      counts: { pending_proposals: pending, failed_files: failed },
-      summary: `Tổng quan hệ thống: ${pending} đề xuất chờ duyệt, ${failed} tệp lỗi cần xem`,
-    };
-  }
-
-  cache.today ??= await vy.query<TodayList>('kernel.today', {});
-  const items = cache.today.items;
-
-  const filterByApp = (app: string) => items.filter((item) => item.app === app);
-
-  switch (domainRead) {
-    case 'today_summary': {
-      const flagged = items.filter((item) => item.flag).length;
-      return {
-        recordsReadCount: items.length,
-        counts: { today_items: items.length, today_flagged: flagged },
-        summary: `Tổng hợp hôm nay: ${items.length} việc cần chú ý (${flagged} ưu tiên cao)`,
-      };
-    }
-    case 'finance_receivables': {
-      const subset = filterByApp('finance');
-      return {
-        recordsReadCount: subset.length,
-        counts: { finance_items: subset.length },
-        summary: `Tài chính: ${subset.length} hạng mục công nợ hoặc chứng từ cần rà soát`,
-      };
-    }
-    case 'crm_sales_week': {
-      const subset = filterByApp('crm');
-      return {
-        recordsReadCount: subset.length,
-        counts: { crm_items: subset.length },
-        summary: `Bán hàng (CRM): ${subset.length} cơ hội hoặc khách hàng cần theo sát`,
-      };
-    }
-    case 'social_summary': {
-      const subset = filterByApp('social');
-      return {
-        recordsReadCount: subset.length,
-        counts: { social_items: subset.length },
-        summary: `Mạng xã hội: ${subset.length} nội dung hoặc lịch đăng cần lưu ý`,
-      };
-    }
-    case 'ads_summary': {
-      const subset = filterByApp('ads');
-      return {
-        recordsReadCount: subset.length,
-        counts: { ads_items: subset.length },
-        summary: `Quảng cáo: ${subset.length} chiến dịch hoặc ngân sách cần kiểm tra`,
-      };
-    }
-    case 'projects_today': {
-      const subset = filterByApp('projects');
-      return {
-        recordsReadCount: subset.length,
-        counts: { projects_items: subset.length },
-        summary: `Dự án: ${subset.length} đầu việc đến hạn hoặc cần tháo gỡ`,
-      };
-    }
-    case 'signals_open': {
-      const subset = items.filter((item) => item.flag);
-      return {
-        recordsReadCount: subset.length,
-        counts: { flagged_signals: subset.length },
-        summary: `Tín hiệu ưu tiên: ${subset.length} cảnh báo cần xử lý sớm`,
-      };
-    }
-  }
+  cache.set(domainRead, result);
+  return result;
 }
 
 async function recordStep(
@@ -331,50 +267,52 @@ export async function executeVyRoutineRunModeA(
   let aiBlockedByGate = runtimeContext.globalAiKilled || !deps.writer;
   let startBypassReason: string | null = null;
 
-  try {
-    started = await deps.runtime.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
-      'kernel.member_vy.run.start_daily',
-      { userId: routine.ownerUserId, feature: 'vy.routine_run', subjectId: run.id },
-      { actor: ACTOR, orgId },
-    );
-  } catch (error: unknown) {
-    if (error instanceof DomainError) {
-      if (error.code === 'VY_RUN_BUSY') {
-        // Leave run active for next sweep retry once the concurrent Vy run clears.
-        return { status: 'deferred', errorCode: 'VY_RUN_BUSY' };
-      }
-      if (error.code === 'VY_NOT_ALLOWED') {
-        await deps.runtime.execute(
-          'kernel.vy.routine.halt_system',
-          { routineId: routine.id, status: 'halted_permission', haltReason: 'owner_lost_vy_use', runId: run.id },
-          { actor: ACTOR, orgId },
-        );
-        return { status: 'halted', errorCode: 'VY_NOT_ALLOWED' };
-      }
-      if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED' || error.code === 'MODULE_OFF') {
-        // Per Unified Kill-Switch Matrix & AGENTS.md: AI-off / budget-exhausted runs complete deterministically.
-        aiBlockedByGate = true;
-        startBypassReason = error.code;
-      } else {
-        throw error;
-      }
-    } else {
-      throw error;
-    }
-  }
-
   const deterministicCounts: Record<string, number | string | boolean | null> = {};
   const stepFacts: VyRoutineSynthesisStepFact[] = [];
   let totalReads = 0;
+  let privateRead = false;
+  let completedReviewTaskStep = false;
   let memberVyFatalCode: MemberVyRunErrorCode | null = null;
   let storedResultFailed = false;
   let haltedByPolicy: { errorCode: string; summary: string } | null = null;
-
-  const vy = started
-    ? memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId })
-    : null;
+  let vy: ReturnType<typeof memberVyRuntime> | null = null;
 
   try {
+    try {
+      started = await deps.runtime.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
+        'kernel.member_vy.run.start_daily',
+        { userId: routine.ownerUserId, feature: 'vy.routine_run', subjectId: run.id },
+        { actor: ACTOR, orgId },
+      );
+      vy = memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId });
+    } catch (error: unknown) {
+      if (error instanceof DomainError) {
+        if (error.code === 'VY_RUN_BUSY') {
+          // Leave run active for next sweep retry once the concurrent Vy run clears.
+          return { status: 'deferred', errorCode: 'VY_RUN_BUSY' };
+        }
+        if (error.code === 'VY_NOT_ALLOWED' || error.code === 'MEMBER_NOT_ACTIVE' || error.code === 'USER_DISABLED') {
+          const haltReason = error.code === 'VY_NOT_ALLOWED' ? 'owner_lost_vy_use' : 'owner_removed';
+          await deps.runtime.execute(
+            'kernel.vy.routine.halt_system',
+            { routineId: routine.id, status: 'halted_permission', haltReason, runId: run.id },
+            { actor: ACTOR, orgId },
+          );
+          return { status: 'halted', errorCode: error.code };
+        }
+        if (error.code === 'AI_BUDGET_EXHAUSTED' || error.code === 'AI_STOPPED' || error.code === 'MODULE_OFF') {
+          // Per Unified Kill-Switch Matrix & AGENTS.md: AI-off / budget-exhausted runs still perform real
+          // owner-scoped deterministic reads and complete deterministically without model calls.
+          aiBlockedByGate = true;
+          startBypassReason = error.code;
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
+
     if (!vy) {
       const reasonCode = startBypassReason ?? 'AI_OFF';
       await recordStep(deps.runtime, orgId, {
@@ -383,154 +321,123 @@ export async function executeVyRoutineRunModeA(
         status: 'done',
         coworkerKey: 'gm',
         actorType: 'system',
-        summary: 'AI đang tạm dừng hoặc đã hết ngân sách; chuyển sang chế độ tổng hợp tự động không dùng AI',
+        summary: 'AI đang tạm dừng hoặc đã hết ngân sách; chuyển sang chế độ đọc số liệu tự động không dùng AI',
         detail: { reason: reasonCode.toLowerCase() },
       });
       deterministicCounts.ai_off_fallback = true;
-      stepFacts.push({
-        stepKey: 'deterministic_fallback',
-        coworkerKey: 'gm',
-        domainRead: 'today_summary',
-        status: 'completed',
-        recordsReadCount: 0,
-        summary: 'Chạy chế độ dự phòng không dùng AI (giữ lịch chạy vận hành ổn định)',
-      });
-    } else {
-      const readCache: { today?: TodayList; overview?: OrgOverview; sinceYesterday?: SinceYesterday } = {};
-      for (const step of stepsPlan) {
-        const mod = moduleForStep(step);
-        const coworkerLabel = COWORKER_LABEL[step.coworkerKey] ?? step.coworkerKey;
-        const isDelegated = step.coworkerKey !== 'gm';
+    }
 
-        // 1. Check disabled app (apps_off).
-        if (mod && !(await deps.runtime.appOn(orgId, mod).catch(() => false))) {
-          const skipSummary = `Ứng dụng ${mod} đang tắt; bỏ qua bước ${step.stepKey}`;
+    const readCache = new Map<VyRoutineDomainReadKey, VyRoutineDomainReadResult>();
+    for (const step of stepsPlan) {
+      const mod = moduleForStep(step);
+      const coworkerLabel = COWORKER_LABEL[step.coworkerKey] ?? step.coworkerKey;
+      const isDelegated = step.coworkerKey !== 'gm';
+
+      // 1. Check disabled app (apps_off).
+      if (mod && !(await deps.runtime.appOn(orgId, mod).catch(() => false))) {
+        const skipSummary = `Ứng dụng ${mod} đang tắt; bỏ qua bước ${step.stepKey}`;
+        await recordStep(deps.runtime, orgId, {
+          runId: run.id,
+          kind: isDelegated ? 'coworker_handoff' : 'tool_run',
+          status: 'done',
+          coworkerKey: step.coworkerKey,
+          actorType: 'system',
+          summary: skipSummary,
+          delegatedFromCoworker: isDelegated ? 'gm' : null,
+          delegatedToCoworker: isDelegated ? step.coworkerKey : null,
+          delegationStatus: 'skipped_unhired',
+          recordsReadCount: 0,
+          detail: { reason: 'app_disabled', domain_read: step.domainRead },
+        });
+        stepFacts.push({
+          stepKey: step.stepKey,
+          coworkerKey: step.coworkerKey,
+          domainRead: step.domainRead,
+          status: 'skipped_unhired',
+          recordsReadCount: 0,
+          summary: skipSummary,
+        });
+        continue;
+      }
+
+      // 2. Check module-level kill switch.
+      if (mod && killedModulesSet.has(mod)) {
+        if (routine.unhiredPolicy === 'pause_routine') {
+          const msg = `Công tắc dừng AI của phân hệ ${mod} đang bật; tạm dừng lượt chạy`;
           await recordStep(deps.runtime, orgId, {
             runId: run.id,
             kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-            status: 'done',
+            status: 'failed',
             coworkerKey: step.coworkerKey,
             actorType: 'system',
-            summary: skipSummary,
-            delegatedFromCoworker: isDelegated ? 'gm' : null,
-            delegatedToCoworker: isDelegated ? step.coworkerKey : null,
-            delegationStatus: 'skipped_unhired',
-            recordsReadCount: 0,
-            detail: { reason: 'app_disabled', domain_read: step.domainRead },
-          });
-          stepFacts.push({
-            stepKey: step.stepKey,
-            coworkerKey: step.coworkerKey,
-            domainRead: step.domainRead,
-            status: 'skipped_unhired',
-            recordsReadCount: 0,
-            summary: skipSummary,
-          });
-          continue;
-        }
-
-        // 2. Check module-level kill switch.
-        if (mod && killedModulesSet.has(mod)) {
-          if (routine.unhiredPolicy === 'pause_routine') {
-            const msg = `Công tắc dừng AI của phân hệ ${mod} đang bật; tạm dừng lượt chạy`;
-            await recordStep(deps.runtime, orgId, {
-              runId: run.id,
-              kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-              status: 'failed',
-              coworkerKey: step.coworkerKey,
-              actorType: 'system',
-              summary: msg,
-              delegatedFromCoworker: isDelegated ? 'gm' : null,
-              delegatedToCoworker: isDelegated ? step.coworkerKey : null,
-              delegationStatus: 'failed',
-              recordsReadCount: 0,
-              detail: { reason: 'kill_switch', domain_read: step.domainRead },
-            });
-            haltedByPolicy = { errorCode: 'MODULE_KILL_SWITCH', summary: msg };
-            break;
-          }
-          // Deterministic count fallback without coworker AI.
-          const readRes = await runDeterministicDomainRead(vy, step.domainRead, readCache).catch(() => ({
-            recordsReadCount: 0,
-            counts: {},
-            summary: `Phân hệ ${mod} đang bật công tắc dừng AI; đã ghi nhận trạng thái an toàn`,
-          }));
-          Object.assign(deterministicCounts, readRes.counts);
-          totalReads += readRes.recordsReadCount;
-          await recordStep(deps.runtime, orgId, {
-            runId: run.id,
-            kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-            status: 'needs_attention',
-            coworkerKey: step.coworkerKey,
-            actorType: 'system',
-            summary: `${coworkerLabel} đang tạm dừng theo công tắc phân hệ ${mod}; ${readRes.summary}`,
+            summary: msg,
             delegatedFromCoworker: isDelegated ? 'gm' : null,
             delegatedToCoworker: isDelegated ? step.coworkerKey : null,
             delegationStatus: 'failed',
-            recordsReadCount: readRes.recordsReadCount,
+            recordsReadCount: 0,
             detail: { reason: 'kill_switch', domain_read: step.domainRead },
           });
-          stepFacts.push({
-            stepKey: step.stepKey,
-            coworkerKey: step.coworkerKey,
-            domainRead: step.domainRead,
-            status: 'failed',
-            recordsReadCount: readRes.recordsReadCount,
-            summary: readRes.summary,
-          });
-          continue;
+          haltedByPolicy = { errorCode: 'MODULE_KILL_SWITCH', summary: msg };
+          break;
         }
+        // Deterministic count fallback without coworker AI.
+        const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache).catch(
+          (): VyRoutineDomainReadResult => ({
+            recordsReadCount: 0,
+            counts: {},
+            summary: `Phân hệ ${mod} đang bật công tắc dừng AI; đã ghi nhận trạng thái an toàn`,
+            privateRead: false,
+          }),
+        );
+        if (readRes.privateRead) privateRead = true;
+        Object.assign(deterministicCounts, readRes.counts);
+        totalReads += readRes.recordsReadCount;
+        await recordStep(deps.runtime, orgId, {
+          runId: run.id,
+          kind: isDelegated ? 'coworker_handoff' : 'tool_run',
+          status: 'needs_attention',
+          coworkerKey: step.coworkerKey,
+          actorType: 'system',
+          summary: `${coworkerLabel} đang tạm dừng theo công tắc phân hệ ${mod}; ${readRes.summary}`,
+          delegatedFromCoworker: isDelegated ? 'gm' : null,
+          delegatedToCoworker: isDelegated ? step.coworkerKey : null,
+          delegationStatus: 'failed',
+          recordsReadCount: readRes.recordsReadCount,
+          detail: { reason: 'kill_switch', domain_read: step.domainRead },
+        });
+        stepFacts.push({
+          stepKey: step.stepKey,
+          coworkerKey: step.coworkerKey,
+          domainRead: step.domainRead,
+          status: 'failed',
+          recordsReadCount: readRes.recordsReadCount,
+          summary: readRes.summary,
+        });
+        continue;
+      }
 
-        // 3. Check add-on coworker entitlement for non-gm steps.
-        if (isDelegated && !hiredSet.has(step.coworkerKey)) {
-          if (routine.unhiredPolicy === 'pause_routine') {
-            const msg = `${coworkerLabel} chưa được kích hoạt; tạm dừng lượt chạy theo cấu hình lịch`;
-            await recordStep(deps.runtime, orgId, {
-              runId: run.id,
-              kind: 'coworker_handoff',
-              status: 'needs_attention',
-              coworkerKey: step.coworkerKey,
-              actorType: 'system',
-              summary: msg,
-              delegatedFromCoworker: 'gm',
-              delegatedToCoworker: step.coworkerKey,
-              delegationStatus: 'skipped_unhired',
-              recordsReadCount: 0,
-              detail: { reason: 'coworker_unhired', domain_read: step.domainRead },
-            });
-            haltedByPolicy = { errorCode: 'COWORKER_UNHIRED', summary: msg };
-            break;
-          }
-          if (routine.unhiredPolicy === 'skip_step') {
-            const msg = `${coworkerLabel} chưa được kích hoạt; đã bỏ qua bước này`;
-            await recordStep(deps.runtime, orgId, {
-              runId: run.id,
-              kind: 'coworker_handoff',
-              status: 'done',
-              coworkerKey: step.coworkerKey,
-              actorType: 'system',
-              summary: msg,
-              delegatedFromCoworker: 'gm',
-              delegatedToCoworker: step.coworkerKey,
-              delegationStatus: 'skipped_unhired',
-              recordsReadCount: 0,
-              detail: { reason: 'coworker_unhired', domain_read: step.domainRead },
-            });
-            stepFacts.push({
-              stepKey: step.stepKey,
-              coworkerKey: step.coworkerKey,
-              domainRead: step.domainRead,
-              status: 'skipped_unhired',
-              recordsReadCount: 0,
-              summary: msg,
-            });
-            continue;
-          }
-          // deterministic_fallback (default): Vy reads deterministic counts under owner RLS.
-          const readRes = await runDeterministicDomainRead(vy, step.domainRead, readCache);
-          Object.assign(deterministicCounts, readRes.counts);
-          totalReads += readRes.recordsReadCount;
-          const msg = `${coworkerLabel} chưa được kích hoạt - Vy đã tổng hợp số liệu cơ bản tự động (${readRes.recordsReadCount} mục)`;
+      // 3. Check add-on coworker entitlement for non-gm steps.
+      if (isDelegated && !hiredSet.has(step.coworkerKey)) {
+        if (routine.unhiredPolicy === 'pause_routine') {
+          const msg = `${coworkerLabel} chưa được kích hoạt; tạm dừng lượt chạy theo cấu hình lịch`;
+          await recordStep(deps.runtime, orgId, {
+            runId: run.id,
+            kind: 'coworker_handoff',
+            status: 'needs_attention',
+            coworkerKey: step.coworkerKey,
+            actorType: 'system',
+            summary: msg,
+            delegatedFromCoworker: 'gm',
+            delegatedToCoworker: step.coworkerKey,
+            delegationStatus: 'skipped_unhired',
+            recordsReadCount: 0,
+            detail: { reason: 'coworker_unhired', domain_read: step.domainRead },
+          });
+          haltedByPolicy = { errorCode: 'COWORKER_UNHIRED', summary: msg };
+          break;
+        }
+        if (routine.unhiredPolicy === 'skip_step') {
+          const msg = `${coworkerLabel} chưa được kích hoạt; đã bỏ qua bước này`;
           await recordStep(deps.runtime, orgId, {
             runId: run.id,
             kind: 'coworker_handoff',
@@ -541,93 +448,134 @@ export async function executeVyRoutineRunModeA(
             delegatedFromCoworker: 'gm',
             delegatedToCoworker: step.coworkerKey,
             delegationStatus: 'skipped_unhired',
-            recordsReadCount: readRes.recordsReadCount,
-            detail: { reason: 'coworker_unhired_fallback', domain_read: step.domainRead },
+            recordsReadCount: 0,
+            detail: { reason: 'coworker_unhired', domain_read: step.domainRead },
           });
           stepFacts.push({
             stepKey: step.stepKey,
             coworkerKey: step.coworkerKey,
             domainRead: step.domainRead,
             status: 'skipped_unhired',
-            recordsReadCount: readRes.recordsReadCount,
-            summary: readRes.summary,
+            recordsReadCount: 0,
+            summary: msg,
           });
           continue;
         }
-
-        // 4. Active coworker or gm hop: create active step, run deterministic read, finalize in place.
-        const opened = await recordStep(deps.runtime, orgId, {
+        // deterministic_fallback (default): Vy reads deterministic counts under owner RLS / scope.
+        const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache);
+        if (readRes.privateRead) privateRead = true;
+        Object.assign(deterministicCounts, readRes.counts);
+        totalReads += readRes.recordsReadCount;
+        if (step.actionKind === 'review_task') completedReviewTaskStep = true;
+        const msg = `${coworkerLabel} chưa được kích hoạt - Vy đã tổng hợp số liệu cơ bản tự động (${readRes.recordsReadCount} mục)`;
+        await recordStep(deps.runtime, orgId, {
           runId: run.id,
-          kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-          status: 'active',
+          kind: 'coworker_handoff',
+          status: 'done',
           coworkerKey: step.coworkerKey,
           actorType: 'system',
-          summary: isDelegated
-            ? `Vy chuyển bước ${step.stepKey} cho ${coworkerLabel}`
-            : `Vy đang tổng hợp dữ liệu (${step.domainRead})`,
-          delegatedFromCoworker: isDelegated ? 'gm' : null,
-          delegatedToCoworker: isDelegated ? step.coworkerKey : null,
-          delegationStatus: isDelegated ? 'running' : null,
-          detail: { domain_read: step.domainRead },
+          summary: msg,
+          delegatedFromCoworker: 'gm',
+          delegatedToCoworker: step.coworkerKey,
+          delegationStatus: 'skipped_unhired',
+          recordsReadCount: readRes.recordsReadCount,
+          detail: { reason: 'coworker_unhired_fallback', domain_read: step.domainRead },
         });
+        stepFacts.push({
+          stepKey: step.stepKey,
+          coworkerKey: step.coworkerKey,
+          domainRead: step.domainRead,
+          status: 'skipped_unhired',
+          recordsReadCount: readRes.recordsReadCount,
+          summary: readRes.summary,
+        });
+        continue;
+      }
 
-        try {
-          const readRes = await runDeterministicDomainRead(vy, step.domainRead, readCache);
-          Object.assign(deterministicCounts, readRes.counts);
-          totalReads += readRes.recordsReadCount;
-          await recordStep(deps.runtime, orgId, {
-            runId: run.id,
-            stepId: opened.stepId,
-            kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-            status: 'done',
-            coworkerKey: step.coworkerKey,
-            actorType: 'system',
-            summary: readRes.summary,
-            delegationStatus: isDelegated ? 'completed' : null,
-            recordsReadCount: readRes.recordsReadCount,
-            detail: { domain_read: step.domainRead, records_read: readRes.recordsReadCount },
-          });
-          stepFacts.push({
-            stepKey: step.stepKey,
-            coworkerKey: step.coworkerKey,
-            domainRead: step.domainRead,
-            status: 'completed',
-            recordsReadCount: readRes.recordsReadCount,
-            summary: readRes.summary,
-          });
-        } catch (stepError: unknown) {
-          const errSummary = `Không đọc được dữ liệu ${step.domainRead}`;
-          await recordStep(deps.runtime, orgId, {
-            runId: run.id,
-            stepId: opened.stepId,
-            kind: isDelegated ? 'coworker_handoff' : 'tool_run',
-            status: 'failed',
-            coworkerKey: step.coworkerKey,
-            actorType: 'system',
-            summary: errSummary,
-            delegationStatus: isDelegated ? 'failed' : null,
-            recordsReadCount: 0,
-            detail: { domain_read: step.domainRead, error: failureCodeOf(stepError).toLowerCase() },
-          });
-          stepFacts.push({
-            stepKey: step.stepKey,
-            coworkerKey: step.coworkerKey,
-            domainRead: step.domainRead,
-            status: 'failed',
-            recordsReadCount: 0,
-            summary: errSummary,
-          });
-        }
+      // 4. Active coworker or gm hop: create active step, run deterministic read, finalize in place.
+      const opened = await recordStep(deps.runtime, orgId, {
+        runId: run.id,
+        kind: isDelegated ? 'coworker_handoff' : 'tool_run',
+        status: 'active',
+        coworkerKey: step.coworkerKey,
+        actorType: 'system',
+        summary: isDelegated
+          ? `Vy chuyển bước ${step.stepKey} cho ${coworkerLabel}`
+          : `Vy đang tổng hợp dữ liệu (${step.domainRead})`,
+        delegatedFromCoworker: isDelegated ? 'gm' : null,
+        delegatedToCoworker: isDelegated ? step.coworkerKey : null,
+        delegationStatus: isDelegated ? 'running' : null,
+        detail: { domain_read: step.domainRead },
+      });
+
+      try {
+        const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache);
+        if (readRes.privateRead) privateRead = true;
+        Object.assign(deterministicCounts, readRes.counts);
+        totalReads += readRes.recordsReadCount;
+        if (step.actionKind === 'review_task') completedReviewTaskStep = true;
+        await recordStep(deps.runtime, orgId, {
+          runId: run.id,
+          stepId: opened.stepId,
+          kind: isDelegated ? 'coworker_handoff' : 'tool_run',
+          status: 'done',
+          coworkerKey: step.coworkerKey,
+          actorType: 'system',
+          summary: readRes.summary,
+          delegationStatus: isDelegated ? 'completed' : null,
+          recordsReadCount: readRes.recordsReadCount,
+          detail: { domain_read: step.domainRead, records_read: readRes.recordsReadCount },
+        });
+        stepFacts.push({
+          stepKey: step.stepKey,
+          coworkerKey: step.coworkerKey,
+          domainRead: step.domainRead,
+          status: 'completed',
+          recordsReadCount: readRes.recordsReadCount,
+          summary: readRes.summary,
+        });
+      } catch (stepError: unknown) {
+        const errSummary = `Không đọc được dữ liệu ${step.domainRead}`;
+        await recordStep(deps.runtime, orgId, {
+          runId: run.id,
+          stepId: opened.stepId,
+          kind: isDelegated ? 'coworker_handoff' : 'tool_run',
+          status: 'failed',
+          coworkerKey: step.coworkerKey,
+          actorType: 'system',
+          summary: errSummary,
+          delegationStatus: isDelegated ? 'failed' : null,
+          recordsReadCount: 0,
+          detail: { domain_read: step.domainRead, error: failureCodeOf(stepError).toLowerCase() },
+        });
+        stepFacts.push({
+          stepKey: step.stepKey,
+          coworkerKey: step.coworkerKey,
+          domainRead: step.domainRead,
+          status: 'failed',
+          recordsReadCount: 0,
+          summary: errSummary,
+        });
       }
     }
 
     if (haltedByPolicy) {
+      if (vy && started) {
+        await vy.execute('kernel.member_vy.result.store', {
+          runId: started.runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({ v: 1, facts: totalReads, lines: stepFacts.length, dropped: 0 }),
+          },
+        });
+      }
       await deps.runtime.execute(
         'kernel.vy.routine.finish_run',
         {
           runId: run.id,
           status: 'halted',
           executionMode: 'open_core_deterministic',
+          privateRead,
           tainted: false,
           summary: haltedByPolicy.summary,
           deterministicCounts,
@@ -638,12 +586,6 @@ export async function executeVyRoutineRunModeA(
         },
         { actor: ACTOR, orgId },
       );
-      if (vy && started) {
-        await vy.execute('kernel.member_vy.result.store', {
-          runId: started.runId,
-          outcome: { status: 'ready', body: JSON.stringify({ v: 1, steps: stepFacts.length, reads: totalReads, halted: true }) },
-        });
-      }
       return { status: 'halted', errorCode: haltedByPolicy.errorCode };
     }
 
@@ -654,6 +596,7 @@ export async function executeVyRoutineRunModeA(
       scheduledOn,
       deterministicCounts,
       steps: stepFacts,
+      price: deps.price,
     };
 
     let finalSummary = buildDeterministicRoutineSummary(synthesisInput);
@@ -696,9 +639,44 @@ export async function executeVyRoutineRunModeA(
       }
     }
 
+    // Store counts-only member_vy result BEFORE creating any shared review task or marking the run completed.
+    if (vy && started) {
+      const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
+        'kernel.member_vy.result.store',
+        {
+          runId: started.runId,
+          outcome: {
+            status: 'ready',
+            body: JSON.stringify({ v: 1, facts: totalReads, lines: stepFacts.length, dropped: 0 }),
+          },
+        },
+      );
+      if (!stored.stored) {
+        memberVyFatalCode = 'AI_STOPPED';
+        storedResultFailed = true;
+        await deps.runtime.execute(
+          'kernel.vy.routine.finish_run',
+          {
+            runId: run.id,
+            status: 'halted',
+            executionMode: 'open_core_deterministic',
+            privateRead,
+            tainted: false,
+            summary: 'Lượt chạy bị dừng giữa chừng do quyền sử dụng Vy hoặc công tắc AI thay đổi',
+            deterministicCounts,
+            aiRunId: started.runId,
+            aiTokensUsed: tokensUsed,
+            aiCostMicrousd: costMicrousd,
+            errorCode: 'AI_STOPPED',
+          },
+          { actor: ACTOR, orgId },
+        );
+        return { status: 'halted', errorCode: 'AI_STOPPED' };
+      }
+    }
+
     let linkedTaskId: string | null = run.linkedTaskId;
-    const wantsReviewTask = stepsPlan.some((step) => step.actionKind === 'review_task');
-    if (wantsReviewTask && run.triggerKind !== 'manual_test' && !linkedTaskId) {
+    if (completedReviewTaskStep && !privateRead && run.triggerKind !== 'manual_test' && !linkedTaskId) {
       const taskRes = await deps.runtime.execute<{ taskId: string; created: boolean }>(
         'kernel.task.create_from_routine_run',
         {
@@ -725,29 +703,13 @@ export async function executeVyRoutineRunModeA(
       detail: { mode: finalMode, reads: totalReads },
     });
 
-    if (vy && started) {
-      const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>(
-        'kernel.member_vy.result.store',
-        {
-          runId: started.runId,
-          outcome: {
-            status: 'ready',
-            body: JSON.stringify({ v: 1, steps: stepFacts.length, reads: totalReads, tokens: tokensUsed }),
-          },
-        },
-      );
-      if (!stored.stored) {
-        memberVyFatalCode = 'AI_STOPPED';
-        storedResultFailed = true;
-      }
-    }
-
     await deps.runtime.execute(
       'kernel.vy.routine.finish_run',
       {
         runId: run.id,
         status: 'completed',
         executionMode: finalMode,
+        privateRead,
         tainted: finalTainted,
         summary: finalSummary,
         deterministicCounts,

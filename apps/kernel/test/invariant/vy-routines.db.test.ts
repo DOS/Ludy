@@ -478,21 +478,29 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
     );
 
     const activeMcpRunId = randomUUID();
+    const terminalMcpRunId = randomUUID();
     const expiredMcpRunId = randomUUID();
     const workerRunId = randomUUID();
     const completedMcpRunId = randomUUID();
+    const otherRunStepId = randomUUID();
     const grant1PendingProposalId = randomUUID();
     const grant1ApprovedProposalId = randomUUID();
     const grant2PendingProposalId = randomUUID();
 
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, private_read, status, wake_deadline_at)
-         VALUES ($1, $2, $6, $7, 'scheduled', now() - interval '1 minute', 'dos_claw_wake', 'external_mcp', false, 'running', now() + interval '10 minutes'),
-                ($1, $3, $6, $7, 'manual_run', now() - interval '10 minutes', 'dos_claw_wake', 'external_mcp', false, 'running', now() - interval '1 minute'),
-                ($1, $4, $6, $7, 'manual_run', now(), 'open_core_deterministic', 'worker', false, 'running', NULL),
-                ($1, $5, $6, $7, 'manual_run', now(), 'dos_claw_wake', 'external_mcp', false, 'completed', now() + interval '10 minutes')`,
-        [orgA, activeMcpRunId, expiredMcpRunId, workerRunId, completedMcpRunId, orgWide.id, ownerA],
+        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, external_grant_id, private_read, status, wake_deadline_at)
+         VALUES ($1, $2, $7, $8, 'scheduled', now() - interval '1 minute', 'dos_claw_wake', 'external_mcp', $9, false, 'running', now() + interval '10 minutes'),
+                ($1, $3, $7, $8, 'manual_run', now() - interval '2 minutes', 'dos_claw_wake', 'external_mcp', $9, false, 'running', now() + interval '10 minutes'),
+                ($1, $4, $7, $8, 'manual_run', now() - interval '10 minutes', 'dos_claw_wake', 'external_mcp', $9, false, 'running', now() - interval '1 minute'),
+                ($1, $5, $7, $8, 'manual_run', now(), 'open_core_deterministic', 'worker', NULL, false, 'running', NULL),
+                ($1, $6, $7, $8, 'manual_run', now(), 'dos_claw_wake', 'external_mcp', $9, false, 'completed', now() + interval '10 minutes')`,
+        [orgA, activeMcpRunId, terminalMcpRunId, expiredMcpRunId, workerRunId, completedMcpRunId, orgWide.id, ownerA, grant1],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+         VALUES ($1, $2, 'routine_run', $3, 1, 'started', 'done', 'gm', 'system', NULL, 'Other run step', '{}'::jsonb)`,
+        [orgA, otherRunStepId, workerRunId],
       );
       await c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, requested_by_grant)
@@ -539,6 +547,15 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         expect(err, label).toMatch(/VY_ROUTINE_MCP_FORBIDDEN|row-level security|AGENT_FORBIDDEN/);
       }
 
+      // Cross-run step_id on vy_routine_run_proposal is refused.
+      expect(
+        await attempt(
+          `INSERT INTO ludy_kernel.vy_routine_run_proposal (org_id, id, routine_run_id, proposal_id, step_id, coworker_key)
+           VALUES ($1, $2, $3, $4, $5, 'sales')`,
+          [orgA, randomUUID(), activeMcpRunId, grant1PendingProposalId, otherRunStepId],
+        ),
+      ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN/);
+
       // Grant-owned pending proposal links cleanly; other grant's proposal or non-pending proposal refused.
       expect(
         await attempt(
@@ -564,6 +581,22 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         ),
       ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN/);
 
+      // Terminal 'completed' step atomically finalizes the Mode B run and refuses any subsequent step.
+      expect(
+        await attempt(
+          `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+           VALUES ($1, $2, 'routine_run', $3, 1, 'completed', 'done', 'gm', 'agent', NULL, 'Mode B finished cleanly', '{}'::jsonb)`,
+          [orgA, randomUUID(), terminalMcpRunId],
+        ),
+      ).toBeNull();
+      expect(
+        await attempt(
+          `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+           VALUES ($1, $2, 'routine_run', $3, 2, 'checkpoint', 'done', 'gm', 'agent', NULL, 'After finish', '{}'::jsonb)`,
+          [orgA, randomUUID(), terminalMcpRunId],
+        ),
+      ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN/);
+
       // UPDATE and DELETE on vy_activity_step and vy_routine_run_proposal are refused under mcp_engage_write.
       expect(
         await attempt(`UPDATE ludy_kernel.vy_activity_step SET summary = 'Mutated' WHERE org_id = $1 AND subject_id = $2`, [orgA, activeMcpRunId]),
@@ -571,6 +604,33 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       expect(
         await attempt(`DELETE FROM ludy_kernel.vy_routine_run_proposal WHERE org_id = $1 AND routine_run_id = $2`, [orgA, activeMcpRunId]),
       ).toMatch(/AGENT_FORBIDDEN|VY_ROUTINE_MCP_FORBIDDEN|NO_ROW/);
+    });
+
+    // Terminal Mode B run status transitioned to 'completed' with wake_deadline_at cleared.
+    const finalizedRun = await admin((c) =>
+      c.query<{ status: string; wake_deadline_at: Date | null; tainted: boolean }>(
+        `SELECT status, wake_deadline_at, tainted FROM ludy_kernel.vy_routine_run WHERE id = $1`,
+        [terminalMcpRunId],
+      ),
+    );
+    expect(finalizedRun.rows[0]).toEqual({ status: 'completed', wake_deadline_at: null, tainted: true });
+
+    // Cross-grant isolation: grant2 cannot write steps or link proposals to grant1's active external_mcp run.
+    await inMcpEngageWrite(orgA, grant2, async (attempt) => {
+      expect(
+        await attempt(
+          `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
+           VALUES ($1, $2, 'routine_run', $3, 1, 'checkpoint', 'done', 'gm', 'agent', NULL, 'Cross grant', '{}'::jsonb)`,
+          [orgA, randomUUID(), activeMcpRunId],
+        ),
+      ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN|row-level security/);
+      expect(
+        await attempt(
+          `INSERT INTO ludy_kernel.vy_routine_run_proposal (org_id, id, routine_run_id, proposal_id, coworker_key)
+           VALUES ($1, $2, $3, $4, 'sales')`,
+          [orgA, randomUUID(), activeMcpRunId, grant2PendingProposalId],
+        ),
+      ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN|row-level security/);
     });
   });
 
@@ -617,6 +677,14 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       'kernel.mcp.wake.set',
       { grantId, url: 'https://hooks.example.test/vy-routine', credential: secret.credential },
       { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, seat_mode, external_grant_id, updated_at)
+         VALUES ($1, 'gm', 'active', 'external_agent', $2, now())
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', seat_mode = 'external_agent', external_grant_id = $2, updated_at = now()`,
+        [orgA, grantId],
+      ),
     );
 
     const routine = await appRt.execute<VyRoutineView>(
@@ -747,11 +815,37 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         [piiRoutine.id],
       ),
     );
+    // Customer email inside routine copy is redacted while keeping ownerA's routine intact.
     expect(afterErase.rows[0]?.name).not.toContain(piiEmail);
     expect(afterErase.rows[0]?.instruction).not.toContain(piiEmail);
     expect(afterErase.rows[0]?.instruction).toContain(shortNum);
-    expect(afterErase.rows[0]?.status).toBe('halted_permission');
-    expect(afterErase.rows[0]?.halt_reason).toBe('pdpl_erased');
+    expect(afterErase.rows[0]?.status).toBe('active');
+    expect(afterErase.rows[0]?.halt_reason).toBeNull();
+
+    // Erasing the actual owner member's email halts their owned routine with halt_reason = 'pdpl_erased'.
+    const memberOwnedRoutine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Member owned PDPL routine',
+        instruction: 'Weekly check for memberLeB',
+        legalEntityId: branchEntityA,
+        scheduleKind: 'daily',
+        scheduleCron: '0 8 * * *',
+      },
+      { actor: asUser(memberLeB), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute<PersonalDataErasure>(
+      'kernel.personal_data.erase',
+      { value: 'member-leb@vy-rt.test' },
+      { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const afterOwnerErase = await admin((c) =>
+      c.query<{ status: string; halt_reason: string | null }>(
+        `SELECT status, halt_reason FROM ludy_kernel.vy_routine WHERE id = $1`,
+        [memberOwnedRoutine.id],
+      ),
+    );
+    expect(afterOwnerErase.rows[0]).toEqual({ status: 'halted_permission', halt_reason: 'pdpl_erased' });
 
     // Short 8-digit numbers are kept for owner review instead of blind redaction.
     const erasedShort = await appRt.execute<PersonalDataErasure>(

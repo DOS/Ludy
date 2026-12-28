@@ -37,10 +37,10 @@ import type {
   MemberRole,
   VyActivityActorType,
   VyActivityCoworkerKey,
+  VyActivityDelegationStatus,
   VyActivityStepKind,
   VyActivityStepStatus,
   VyActivitySubjectType,
-  VyRoutineDelegationStatus,
 } from '@ludy/db';
 import { DomainError, defineQuery, type CommandContext, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
@@ -79,7 +79,7 @@ export interface AppendVyActivityStepInput {
   occurredAt?: Date | string;
   delegatedFromCoworker?: VyActivityCoworkerKey | null;
   delegatedToCoworker?: VyActivityCoworkerKey | null;
-  delegationStatus?: VyRoutineDelegationStatus | null;
+  delegationStatus?: VyActivityDelegationStatus | null;
   recordsReadCount?: number | null;
   tokenCost?: number | null;
 }
@@ -92,7 +92,7 @@ export interface UpdateVyActivityStepInput {
   status?: VyActivityStepStatus;
   summary?: string;
   detail?: Record<string, unknown>;
-  delegationStatus?: VyRoutineDelegationStatus | null;
+  delegationStatus?: VyActivityDelegationStatus | null;
   recordsReadCount?: number | null;
   tokenCost?: number | null;
 }
@@ -113,7 +113,7 @@ export interface VyActivityStepRow {
   occurredAt: Date;
   delegatedFromCoworker: VyActivityCoworkerKey | null;
   delegatedToCoworker: VyActivityCoworkerKey | null;
-  delegationStatus: VyRoutineDelegationStatus | null;
+  delegationStatus: VyActivityDelegationStatus | null;
   recordsReadCount: number | null;
   tokenCost: number | null;
 }
@@ -1020,7 +1020,7 @@ export const vyActivityList = defineQuery({
         taskId: row.linked_task_id,
         linkedThreadId: null,
         deepLink: `/vy/routines/${encodeURIComponent(row.routine_id)}?run=${encodeURIComponent(row.id)}`,
-        inspectable: true,
+        inspectable: false,
       });
     }
 

@@ -267,6 +267,8 @@ export {
   vyRoutineClaimTick,
   vyRoutineCommands,
   vyRoutineCreate,
+  vyRoutineDomainRead,
+  vyRoutineDomainReadSystem,
   vyRoutineEnable,
   vyRoutineFinishRun,
   vyRoutineGet,
@@ -284,6 +286,7 @@ export {
   vyRoutineUpdate,
   zMcpRoutineLinkProposalInput,
   zMcpRoutineStepRecordInput,
+  type VyRoutineDomainReadResult,
   type VyRoutineRunRuntimeContext,
 } from './vy-routines.ts';
 export {

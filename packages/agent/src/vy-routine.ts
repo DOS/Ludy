@@ -4,20 +4,29 @@
 // and coworker step summaries, with a 100% deterministic fallback when AI is off, unconfigured, or over budget.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
+import { Decimal } from '@ludy/l10n-vn';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   escapePromptFences,
   hasAutonomousExecutionDirective,
+  hasNegativeNumberSign,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
   stripStealthControls,
 } from './injection-guards.ts';
-import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
+import { EMPTY_TOOLSET_HASH, aiCost, hashPrompt, metered } from './meter.ts';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const SUMMARY_MAX_CHARS = 3500;
 const URL_RE = /\bhttps?:\/\/\S+/i;
+const DIGIT_TOKEN_RE = /\d+(?:[.,]\d+)*/g;
+
+export interface VyRoutinePrice {
+  readonly inputPerMTok: string;
+  readonly outputPerMTok: string;
+}
 
 export interface VyRoutineSynthesisStepFact {
   readonly stepKey: string;
@@ -35,6 +44,7 @@ export interface VyRoutineSynthesisInput {
   readonly scheduledOn: string;
   readonly deterministicCounts: Record<string, number | string | boolean | null>;
   readonly steps: readonly VyRoutineSynthesisStepFact[];
+  readonly price?: VyRoutinePrice | undefined;
 }
 
 export interface VyRoutineSynthesisOutput {
@@ -54,14 +64,14 @@ const zRoutineSynthesisOut = z.object({
 });
 
 export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput): string {
-  const safeName = plainLine(input.routineName).slice(0, 120) || 'Lịch chạy định kỳ';
+  const safeName = plainLine(input.routineName, 120) || 'Lịch chạy định kỳ';
   const countEntries = Object.entries(input.deterministicCounts)
     .filter(([, value]) => value !== null && value !== undefined)
     .slice(0, 8)
     .map(([key, value]) => `${key}: ${String(value)}`);
 
   const stepLines = input.steps.slice(0, 6).map((step) => {
-    const cleanStepSummary = plainLine(step.summary).slice(0, 220);
+    const cleanStepSummary = plainLine(step.summary, 220);
     return `- [${step.coworkerKey}/${step.status}] ${cleanStepSummary}`;
   });
 
@@ -74,17 +84,75 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
   return parts.join('\n').slice(0, SUMMARY_MAX_CHARS);
 }
 
-function validateSynthesizedSummary(raw: string): string | null {
+function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string> {
+  const allowed = new Set<string>();
+  const addFromString = (text: string) => {
+    for (const match of text.matchAll(DIGIT_TOKEN_RE)) {
+      const tok = match[0];
+      allowed.add(tok);
+      // Also allow canonical unpadded integer form (e.g., "08" -> "8") for date components.
+      if (/^\d+$/.test(tok)) {
+        allowed.add(String(Number(tok)));
+      }
+    }
+  };
+  addFromString(input.scheduledOn);
+  addFromString(input.routineName);
+  for (const value of Object.values(input.deterministicCounts)) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      allowed.add(String(value));
+      allowed.add(new Intl.NumberFormat('vi-VN').format(value));
+      allowed.add(new Intl.NumberFormat('en-US').format(value));
+    } else if (typeof value === 'string') {
+      addFromString(value);
+    }
+  }
+  for (const step of input.steps) {
+    allowed.add(String(step.recordsReadCount));
+    addFromString(step.summary);
+  }
+  return allowed;
+}
+
+function validateSynthesizedSummary(raw: string, input: VyRoutineSynthesisInput): string | null {
   const cleaned = stripStealthControls(raw).trim();
   if (!cleaned || cleaned.length > SUMMARY_MAX_CHARS) return null;
-  if (hasStealthControls(raw) || hasPromptMarkupLeak(cleaned) || hasAutonomousExecutionDirective(cleaned)) {
+  if (
+    hasStealthControls(raw) ||
+    hasPromptMarkupLeak(cleaned) ||
+    hasAutonomousExecutionDirective(cleaned) ||
+    hasNegativeNumberSign(cleaned) ||
+    hasUngroundedMoneyOrScaleWords(cleaned)
+  ) {
     return null;
   }
   if (URL_RE.test(cleaned)) return null;
+
+  const allowedNumbers = collectAllowedNumberTokens(input);
+  for (const match of cleaned.matchAll(DIGIT_TOKEN_RE)) {
+    const token = match[0];
+    if (!allowedNumbers.has(token)) {
+      return null;
+    }
+  }
   return cleaned;
 }
 
-export function createVyRoutineWriter(config: AiConfig): VyRoutineWriter {
+function computeMicrousd(
+  inputTokens: number,
+  outputTokens: number,
+  price: VyRoutinePrice | undefined,
+): string {
+  if (!price || (inputTokens === 0 && outputTokens === 0)) return '0';
+  const costUsd = aiCost([{ inputTokens, outputTokens }], price);
+  const micro = new Decimal(costUsd).times(1_000_000).toFixed(0, Decimal.ROUND_HALF_UP);
+  return /^\d+$/.test(micro) ? micro : '0';
+}
+
+export function createVyRoutineWriter(
+  config: AiConfig,
+  options: { price?: VyRoutinePrice | undefined } = {},
+): VyRoutineWriter {
   const model = chatModel(config);
 
   return {
@@ -94,15 +162,15 @@ export function createVyRoutineWriter(config: AiConfig): VyRoutineWriter {
         'Bạn là Vy, trợ lý điều phối vận hành cho doanh nghiệp nhỏ tại Việt Nam.',
         'Hãy viết bản tóm tắt tiếng Việt ngắn gọn, rõ ràng, trung thực dựa hoàn toàn trên số liệu đã cung cấp.',
         'Quy tắc bắt buộc:',
-        '- Không bịa thêm số liệu, không chèn đường dẫn URL ngoài hệ thống, không khẳng định đã gửi tiền hay gửi tin nhắn thay con người.',
+        '- Không bịa thêm số liệu, không tự tính tổng hay ước lượng số mới, không chèn đường dẫn URL ngoài hệ thống, không khẳng định đã gửi tiền hay gửi tin nhắn thay con người.',
         '- Giữ giọng trung lập, đề xuất việc cần ưu tiên để người dùng tự duyệt.',
         '- Tối đa 6 câu ngắn gọn.',
       ].join('\n');
 
       const prompt = [
-        `<routine_name>${escapePromptFences(plainLine(input.routineName).slice(0, 120))}</routine_name>`,
+        `<routine_name>${escapePromptFences(plainLine(input.routineName, 120))}</routine_name>`,
         `<scheduled_on>${escapePromptFences(input.scheduledOn)}</scheduled_on>`,
-        `<instruction>${escapePromptFences(plainLine(input.instruction).slice(0, 600))}</instruction>`,
+        `<instruction>${escapePromptFences(plainLine(input.instruction, 600))}</instruction>`,
         `<deterministic_counts>${escapePromptFences(JSON.stringify(input.deterministicCounts))}</deterministic_counts>`,
         `<steps>${escapePromptFences(JSON.stringify(input.steps))}</steps>`,
       ].join('\n');
@@ -127,15 +195,18 @@ export function createVyRoutineWriter(config: AiConfig): VyRoutineWriter {
         },
       );
 
-      const tokensUsed = (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-      const validated = validateSynthesizedSummary(output?.summary ?? '');
+      const inTok = usage.inputTokens ?? 0;
+      const outTok = usage.outputTokens ?? 0;
+      const tokensUsed = inTok + outTok;
+      const costMicrousd = computeMicrousd(inTok, outTok, input.price ?? options.price);
+      const validated = validateSynthesizedSummary(output?.summary ?? '', input);
       if (!validated) {
         return {
           summary: fallback,
           tainted: false,
           mode: 'open_core_deterministic',
           tokensUsed,
-          costMicrousd: '0',
+          costMicrousd,
         };
       }
 
@@ -144,7 +215,7 @@ export function createVyRoutineWriter(config: AiConfig): VyRoutineWriter {
         tainted: true,
         mode: 'open_core_metered_ai',
         tokensUsed,
-        costMicrousd: '0',
+        costMicrousd,
       };
     },
   };

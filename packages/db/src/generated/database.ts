@@ -9503,6 +9503,7 @@ export interface KernelVyRoutineRunTable {
   ai_tokens_used: Generated<number>;
   ai_cost_microusd: Generated<string>;
   linked_task_id: string | null;
+  external_grant_id: string | null;
   external_wake_delivery_id: string | null;
   error_code: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;

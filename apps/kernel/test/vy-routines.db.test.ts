@@ -14,7 +14,7 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
-  VyRoutineListView,
+  VyActivityDetailResult,
   VyRoutineRunDetailView,
   VyRoutineRunView,
   VyRoutineView,
@@ -118,7 +118,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
   }, 60_000);
 
   it('supports full routine CRUD lifecycle and rejects sub-hourly cron schedules', async () => {
-    // Reject sub-hourly cron (*/15 * * * *) with VALIDATION (400).
+    // Reject sub-hourly cron (*/15 * * * *) with VALIDATION (422).
     await expect(
       appRt.execute(
         'kernel.vy.routine.create',
@@ -130,7 +130,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         },
         { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 422 });
 
     const created = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.create',
@@ -151,7 +151,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     const updated = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.update',
       {
-        id: created.id,
+        routineId: created.id,
         name: 'Điểm tin sáng cập nhật',
         scheduleKind: 'weekdays',
         scheduleCron: '30 8 * * 1-5',
@@ -163,7 +163,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
 
     const paused = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.pause',
-      { id: created.id },
+      { routineId: created.id },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     expect(paused.status).toBe('paused');
@@ -171,22 +171,22 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
 
     const resumed = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.enable',
-      { id: created.id },
+      { routineId: created.id },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     expect(resumed.status).toBe('active');
     expect(resumed.nextRunAt).not.toBeNull();
 
-    const list = await appRt.query<VyRoutineListView>(
+    const list = await appRt.query<VyRoutineView[]>(
       'kernel.vy.routine.list',
       {},
       { actor: asUser(ownerId), orgId },
     );
-    expect(list.items.some((r) => r.id === created.id)).toBe(true);
+    expect(list.some((r) => r.id === created.id)).toBe(true);
 
     const archived = await appRt.execute<VyRoutineView>(
       'kernel.vy.routine.archive',
-      { id: created.id },
+      { routineId: created.id },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     expect(archived.status).toBe('archived');
@@ -213,7 +213,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     );
     const afterRevoke = await appRt.query<VyRoutineView>(
       'kernel.vy.routine.get',
-      { id: r1.id },
+      { routineId: r1.id },
       { actor: asUser(ownerId), orgId },
     );
     expect(afterRevoke.status).toBe('halted_permission');
@@ -227,7 +227,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     );
     await appRt.execute(
       'kernel.vy.routine.enable',
-      { id: r1.id },
+      { routineId: r1.id },
       { actor: asUser(memberId), orgId, idempotencyKey: randomUUID() },
     );
     await appRt.execute(
@@ -237,7 +237,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     );
     const afterDowngrade = await appRt.query<VyRoutineView>(
       'kernel.vy.routine.get',
-      { id: r1.id },
+      { routineId: r1.id },
       { actor: asUser(ownerId), orgId },
     );
     expect(afterDowngrade.status).toBe('halted_permission');
@@ -271,7 +271,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     };
     const run1 = await appRt.execute<VyRoutineRunView>(
       'kernel.vy.routine.run_now',
-      { id: routine.id, triggerKind: 'manual_run' },
+      { routineId: routine.id, dryRun: false },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     const sweep1 = await sweepVyRoutines({
@@ -292,12 +292,19 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(detail1.run.aiTokensUsed).toBe(240);
     expect(detail1.run.aiCostMicrousd).toBe('1500');
     expect(detail1.run.linkedTaskId).not.toBeNull();
-    expect(detail1.steps.length).toBeGreaterThanOrEqual(1);
+    expect(detail1.proposals).toEqual([]);
 
-    // 2. AI off (writer: null) -> deterministic fallback, tainted=false, 0 tokens.
+    const activityDetail1 = await appRt.query<VyActivityDetailResult>(
+      'kernel.vy.activity.detail',
+      { subjectType: 'routine_run', subjectId: run1.id },
+      { actor: asUser(ownerId), orgId },
+    );
+    expect(activityDetail1.steps.length).toBeGreaterThanOrEqual(2);
+
+    // 2. AI off (writer: null) -> deterministic fallback with real counts (1 open task from run1), tainted=false, 0 tokens.
     const run2 = await appRt.execute<VyRoutineRunView>(
       'kernel.vy.routine.run_now',
-      { id: routine.id, triggerKind: 'manual_test' },
+      { routineId: routine.id, dryRun: true },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     await sweepVyRoutines({
@@ -314,6 +321,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     expect(detail2.run.executionMode).toBe('open_core_deterministic');
     expect(detail2.run.tainted).toBe(false);
     expect(detail2.run.aiTokensUsed).toBe(0);
+    expect(Number(detail2.run.deterministicCounts.open_tasks ?? 0)).toBeGreaterThanOrEqual(1);
 
     // 3. AiBudgetExhaustedError -> degrades cleanly to deterministic fallback without halting routine.
     const exhaustedWriter: VyRoutineWriter = {
@@ -323,7 +331,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     };
     const run3 = await appRt.execute<VyRoutineRunView>(
       'kernel.vy.routine.run_now',
-      { id: routine.id, triggerKind: 'manual_test' },
+      { routineId: routine.id, dryRun: true },
       { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
     );
     await sweepVyRoutines({
@@ -343,13 +351,19 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
 
   it('dispatches Mode B zero-PII vy.routine_due wake and falls back to Mode A after wake_deadline_at', async () => {
     const grantId = randomUUID();
-    await admin((c) =>
-      c.query(
+    await admin(async (c) => {
+      await c.query(
         `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
          VALUES ($1, $2, $3, $5, 'Claw GM', 'claw.example.test', ARRAY['ludy.read', 'ludy.engage.write'], $4, now(), now() + interval '30 days', $3, 'company', NULL)`,
         [orgId, grantId, ownerId, `oauth-${grantId}`, `client-${grantId}`],
-      ),
-    );
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, external_grant_id, billing_entitled, billing_disabled)
+         VALUES ($1, 'gm', 'active', $2, true, false)
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = 'active', external_grant_id = EXCLUDED.external_grant_id, billing_disabled = false`,
+        [orgId, grantId],
+      );
+    });
     const secret = makeWakeSecret(vault, orgId, grantId);
     await appRt.execute(
       'kernel.mcp.wake.set',

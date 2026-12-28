@@ -598,7 +598,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.push_subscription', () => 'false'], // A member's own browser push subscriptions (generic web push, #3736): endpoint and keys, read by that member, a user; an agent context reads none.
   ['ludy_kernel.saved_view', () => 'false'], // Per member.
   ['ludy_kernel.today_mail', () => 'false'], // Per member.
-  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_scope to system, user (owner/admin/owner_user_id), or org-wide mcp_engage_write; member_vy agent context reads none.
+  ['ludy_kernel.vy_routine', () => 'false'], // Vy Routines (#13366, Step 0 #13385, Step 1 #13418): restricted by vy_routine_scope to system or user (owner/admin/owner_user_id); member_vy agent context reads none.
   ['ludy_kernel.vy_routine_run', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_run_parent_visibility; member_vy agent context reads none.
   ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Step 0 #13385): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.

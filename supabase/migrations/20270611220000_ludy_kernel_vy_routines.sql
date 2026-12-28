@@ -121,10 +121,6 @@ CREATE POLICY vy_routine_scope ON ludy_kernel.vy_routine
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (
-      (SELECT ludy_kernel.ctx_mcp_engage_write())
-      AND legal_entity_id IS NULL
-    )
-    OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL
       AND (
@@ -157,14 +153,14 @@ CREATE POLICY vy_routine_scope ON ludy_kernel.vy_routine
           AND legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
         )
       )
-      AND (
-        owner_user_id = (SELECT ludy_kernel.ctx_user_id())
-        OR EXISTS (
-          SELECT 1 FROM ludy_kernel.tenant_member m
-          WHERE m.org_id = vy_routine.org_id
-            AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
-            AND m.role IN ('owner', 'admin')
-        )
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = vy_routine.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND (
+            m.role IN ('owner', 'admin')
+            OR (m.role = 'member' AND owner_user_id = (SELECT ludy_kernel.ctx_user_id()))
+          )
       )
     )
   );
@@ -196,6 +192,7 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.vy_routine_run (
   ai_tokens_used integer NOT NULL DEFAULT 0 CHECK (ai_tokens_used >= 0),
   ai_cost_microusd bigint NOT NULL DEFAULT 0 CHECK (ai_cost_microusd >= 0),
   linked_task_id uuid,
+  external_grant_id uuid,
   external_wake_delivery_id uuid,
   error_code text CHECK (error_code IS NULL OR pg_catalog.length(error_code) BETWEEN 1 AND 80),
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
@@ -210,6 +207,9 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.vy_routine_run (
   CONSTRAINT vy_routine_run_task_fk
     FOREIGN KEY (org_id, linked_task_id) REFERENCES ludy_kernel.task (org_id, id)
     ON DELETE SET NULL (linked_task_id),
+  CONSTRAINT vy_routine_run_external_grant_fk
+    FOREIGN KEY (org_id, external_grant_id) REFERENCES ludy_kernel.agent_grant (org_id, id)
+    ON DELETE SET NULL (external_grant_id),
   CONSTRAINT vy_routine_run_private_scope_chk CHECK (
     source_scope <> 'member_private' OR private_read = true
   )
@@ -245,6 +245,10 @@ CREATE INDEX IF NOT EXISTS vy_routine_run_triggered_by_fk_idx
   ON ludy_kernel.vy_routine_run (triggered_by_user_id)
   WHERE triggered_by_user_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS vy_routine_run_external_grant_fk_idx
+  ON ludy_kernel.vy_routine_run (org_id, external_grant_id)
+  WHERE external_grant_id IS NOT NULL;
+
 SELECT ludy_kernel.apply_tenant_rls('ludy_kernel.vy_routine_run');
 
 REVOKE ALL ON ludy_kernel.vy_routine_run FROM PUBLIC;
@@ -256,14 +260,12 @@ CREATE POLICY vy_routine_run_parent_visibility ON ludy_kernel.vy_routine_run
   USING (
     (SELECT ludy_kernel.ctx_actor_type()) = 'system'
     OR (
-      (SELECT ludy_kernel.ctx_mcp_engage_write())
+      (SELECT ludy_kernel.ctx_actor_type()) = 'agent'
+      AND (SELECT ludy_kernel.ctx_agent_id()) IS NOT NULL
       AND execution_owner = 'external_mcp'
       AND private_read = false
-      AND EXISTS (
-        SELECT 1 FROM ludy_kernel.vy_routine r
-        WHERE r.org_id = vy_routine_run.org_id
-          AND r.id = vy_routine_run.routine_id
-      )
+      AND external_grant_id IS NOT NULL
+      AND external_grant_id = (SELECT ludy_kernel.ctx_agent_id())
     )
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
@@ -284,6 +286,12 @@ CREATE POLICY vy_routine_run_parent_visibility ON ludy_kernel.vy_routine_run
     OR (
       (SELECT ludy_kernel.ctx_actor_type()) = 'user'
       AND (SELECT ludy_kernel.ctx_user_id()) IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM ludy_kernel.tenant_member m
+        WHERE m.org_id = vy_routine_run.org_id
+          AND m.user_id = (SELECT ludy_kernel.ctx_user_id())
+          AND m.role IN ('owner', 'admin', 'member')
+      )
       AND EXISTS (
         SELECT 1 FROM ludy_kernel.vy_routine r
         WHERE r.org_id = vy_routine_run.org_id
@@ -725,10 +733,13 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   v_grant_id uuid;
+  v_routine_id uuid;
   v_run record;
   v_step_count integer;
   v_link_count integer;
   v_max_proposals integer;
+  v_final_status text;
+  v_has_proposals boolean;
 BEGIN
   IF NOT ludy_kernel.ctx_mcp_engage_write() THEN
     RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
@@ -751,7 +762,32 @@ BEGIN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
-    SELECT rr.id, rr.execution_owner, rr.status, rr.private_read, rr.wake_deadline_at
+    -- Lock parent routine before child run to avoid AB-BA deadlocks with halt/archive/claim.
+    SELECT rr.routine_id
+      INTO v_routine_id
+      FROM ludy_kernel.vy_routine_run rr
+     WHERE rr.org_id = NEW.org_id
+       AND rr.id = NEW.subject_id;
+
+    IF v_routine_id IS NULL THEN
+      RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.kind IN ('completed', 'failed') THEN
+      PERFORM 1
+        FROM ludy_kernel.vy_routine r
+       WHERE r.org_id = NEW.org_id
+         AND r.id = v_routine_id
+       FOR UPDATE;
+    ELSE
+      PERFORM 1
+        FROM ludy_kernel.vy_routine r
+       WHERE r.org_id = NEW.org_id
+         AND r.id = v_routine_id
+       FOR SHARE;
+    END IF;
+
+    SELECT rr.id, rr.routine_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
       INTO v_run
       FROM ludy_kernel.vy_routine_run rr
      WHERE rr.org_id = NEW.org_id
@@ -760,6 +796,8 @@ BEGIN
 
     IF NOT FOUND
        OR v_run.execution_owner IS DISTINCT FROM 'external_mcp'
+       OR v_run.external_grant_id IS NULL
+       OR v_run.external_grant_id IS DISTINCT FROM v_grant_id
        OR v_run.status IS DISTINCT FROM 'running'
        OR v_run.private_read IS DISTINCT FROM false
        OR v_run.wake_deadline_at IS NULL
@@ -778,13 +816,63 @@ BEGIN
       RAISE EXCEPTION 'VY_ROUTINE_STEP_CAP' USING ERRCODE = '54000';
     END IF;
 
+    -- Terminal MCP step finalizes the run atomically so reclaim_stale never re-runs a completed Mode B run.
+    IF NEW.kind IN ('completed', 'failed') THEN
+      SELECT EXISTS (
+        SELECT 1
+          FROM ludy_kernel.vy_routine_run_proposal rp
+         WHERE rp.org_id = NEW.org_id
+           AND rp.routine_run_id = NEW.subject_id
+      ) INTO v_has_proposals;
+
+      v_final_status := CASE
+        WHEN NEW.kind = 'failed' THEN 'failed'
+        WHEN v_has_proposals THEN 'waiting_approval'
+        ELSE 'completed'
+      END;
+
+      UPDATE ludy_kernel.vy_routine_run
+         SET status = v_final_status,
+             tainted = true,
+             summary = NEW.summary,
+             wake_deadline_at = NULL,
+             finished_at = pg_catalog.now(),
+             updated_at = pg_catalog.now()
+       WHERE org_id = NEW.org_id
+         AND id = NEW.subject_id;
+
+      UPDATE ludy_kernel.vy_routine
+         SET last_run_at = pg_catalog.now(),
+             last_run_status = v_final_status,
+             updated_at = pg_catalog.now()
+       WHERE org_id = NEW.org_id
+         AND id = v_run.routine_id;
+    END IF;
+
     RETURN NEW;
   ELSIF TG_TABLE_NAME = 'vy_routine_run_proposal' THEN
     IF NEW.routine_run_id IS NULL OR NEW.proposal_id IS NULL THEN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
-    SELECT rr.id, rr.routine_id, rr.execution_owner, rr.status, rr.private_read, rr.wake_deadline_at
+    SELECT rr.routine_id
+      INTO v_routine_id
+      FROM ludy_kernel.vy_routine_run rr
+     WHERE rr.org_id = NEW.org_id
+       AND rr.id = NEW.routine_run_id;
+
+    IF v_routine_id IS NULL THEN
+      RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT r.max_proposals_per_run
+      INTO v_max_proposals
+      FROM ludy_kernel.vy_routine r
+     WHERE r.org_id = NEW.org_id
+       AND r.id = v_routine_id
+     FOR SHARE;
+
+    SELECT rr.id, rr.routine_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
       INTO v_run
       FROM ludy_kernel.vy_routine_run rr
      WHERE rr.org_id = NEW.org_id
@@ -793,6 +881,8 @@ BEGIN
 
     IF NOT FOUND
        OR v_run.execution_owner IS DISTINCT FROM 'external_mcp'
+       OR v_run.external_grant_id IS NULL
+       OR v_run.external_grant_id IS DISTINCT FROM v_grant_id
        OR v_run.status IS DISTINCT FROM 'running'
        OR v_run.private_read IS DISTINCT FROM false
        OR v_run.wake_deadline_at IS NULL
@@ -800,11 +890,16 @@ BEGIN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
-    SELECT r.max_proposals_per_run
-      INTO v_max_proposals
-      FROM ludy_kernel.vy_routine r
-     WHERE r.org_id = NEW.org_id
-       AND r.id = v_run.routine_id;
+    IF NEW.step_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1
+        FROM ludy_kernel.vy_activity_step s
+       WHERE s.org_id = NEW.org_id
+         AND s.id = NEW.step_id
+         AND s.subject_type = 'routine_run'
+         AND s.subject_id = NEW.routine_run_id
+    ) THEN
+      RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
 
     SELECT pg_catalog.count(*)::integer
       INTO v_link_count
