@@ -112,6 +112,8 @@ export interface MailSyncWorkerDeps {
   extract: ExtractClient;
   broker: CredentialBroker | null;
   mailProviders: MailProvidersBundle;
+  /** Optional override for bounded raw-message RAM budget (defaults to 25 MiB). */
+  maxRawBufferBytes?: number;
 }
 
 export interface MailSendWorkerDeps {
@@ -119,6 +121,10 @@ export interface MailSendWorkerDeps {
   store: BlobStore;
   broker: CredentialBroker | null;
   mailProviders: MailProvidersBundle;
+  /** Optional override for post-send recordOutcome transient DB retry delays in ms. */
+  recordSentRetryDelaysMs?: readonly number[];
+  /** Optional sleep hook for deterministic unit testing of post-send retries. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface MailRevokeWorkerDeps {
@@ -134,12 +140,17 @@ const MAIL_SWEEP_BATCH_LIMIT = 50;
 const OAUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
 const MAX_HTML_READ_BYTES = 2 * 1024 * 1024;
 const MAX_ATTACHMENT_READ_BYTES = 25 * 1024 * 1024;
+export const MAIL_SYNC_MAX_RAW_BUFFER_BYTES = 25 * 1024 * 1024;
 const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
 const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
+const RECORD_SENT_RETRY_DELAYS_MS: readonly number[] = [150, 450];
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const DEFINITE_SEND_FAILURE_CODES = new Set([
   'OAUTH_EXPIRED',
   'MAILBOX_AUTH_FAILED',
+  'MAILBOX_CONFIG_INVALID',
   'MAILBOX_SEND_INVALID',
   'MAIL_INVALID_RECIPIENT',
   'MAIL_HEADER_INJECTION',
@@ -416,11 +427,147 @@ async function extractAndStoreRawMessage(
   };
 }
 
+async function applyParsedSyncBatch(args: {
+  deps: MailSyncWorkerDeps;
+  orgId: string;
+  mailboxId: string;
+  mailboxEmail: string;
+  rawUpserts: WebmailSyncedRawMessage[];
+  initialFolders: MailSyncApplyInput['folders'];
+  finalFolders?: MailSyncApplyInput['folders'];
+  singleFlushFolders?: MailSyncApplyInput['folders'];
+  deletedProviderMessageIds: string[];
+  deletedProviderUids: Array<{ providerFolderId: string; uid: number }>;
+  flagUpdates: WebmailSyncBatchResult['flagUpdates'];
+  nextCursor: string | null | undefined;
+  refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+  maxRawBufferBytes: number;
+}): Promise<void> {
+  const {
+    deps,
+    orgId,
+    mailboxId,
+    mailboxEmail,
+    rawUpserts,
+    initialFolders,
+    finalFolders,
+    singleFlushFolders,
+    deletedProviderMessageIds,
+    deletedProviderUids,
+    flagUpdates,
+    nextCursor,
+    refreshedCredential,
+    maxRawBufferBytes,
+  } = args;
+
+  let isFirstFlush = true;
+  let pendingMessages: MailSyncApplyInput['messages'] = [];
+  let bufferedRawBytes = 0;
+
+  const hasBulkTail =
+    deletedProviderMessageIds.length > 0 || deletedProviderUids.length > 0 || flagUpdates.length > 0;
+
+  const selectFoldersForFlush = (isFirst: boolean, isLast: boolean): MailSyncApplyInput['folders'] => {
+    if (isFirst && isLast) return singleFlushFolders ?? finalFolders ?? initialFolders;
+    if (isFirst) return initialFolders;
+    if (isLast) return finalFolders ?? [];
+    return [];
+  };
+
+  // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract,
+  // releasing each raw buffer immediately after extraction and flushing within the raw-byte RAM budget.
+  while (rawUpserts.length > 0) {
+    const rawMsg = rawUpserts.shift()!;
+    const rawSize = rawMsg.rawRfc822.byteLength;
+    const item = await extractAndStoreRawMessage(deps, orgId, mailboxEmail, rawMsg);
+    if (item) {
+      pendingMessages.push(item);
+      bufferedRawBytes += rawSize;
+    }
+
+    const reachedCap =
+      pendingMessages.length >= SYNC_APPLY_MESSAGE_CHUNK_SIZE ||
+      (pendingMessages.length > 0 && bufferedRawBytes >= maxRawBufferBytes);
+
+    if (reachedCap) {
+      const isFinalFlush = rawUpserts.length === 0 && !hasBulkTail;
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        {
+          mailboxId,
+          folders: selectFoldersForFlush(isFirstFlush, isFinalFlush),
+          messages: pendingMessages,
+          deletedProviderMessageIds: [],
+          deletedProviderUids: [],
+          flagUpdates: [],
+          ...(isFinalFlush && nextCursor !== undefined ? { nextCursor } : {}),
+          ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
+        },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+      isFirstFlush = false;
+      pendingMessages = [];
+      bufferedRawBytes = 0;
+      if (isFinalFlush) {
+        return;
+      }
+    }
+  }
+
+  // Flush any remaining parsed messages, deletions, flag updates, and commit nextCursor on the final chunk.
+  const totalChunks = Math.max(
+    1,
+    Math.ceil(pendingMessages.length / SYNC_APPLY_MESSAGE_CHUNK_SIZE),
+    Math.ceil(deletedProviderMessageIds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(deletedProviderUids.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(flagUpdates.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+  );
+  for (let i = 0; i < totalChunks; i += 1) {
+    const msgChunk = pendingMessages.slice(
+      i * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+    );
+    const delIdChunk = deletedProviderMessageIds.slice(
+      i * SYNC_APPLY_BULK_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
+    );
+    const delUidChunk = deletedProviderUids.slice(
+      i * SYNC_APPLY_BULK_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
+    );
+    const flagChunk = flagUpdates.slice(
+      i * SYNC_APPLY_BULK_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
+    );
+    const isLast = i === totalChunks - 1;
+    await deps.runtime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId,
+        folders: selectFoldersForFlush(isFirstFlush, isLast),
+        messages: msgChunk,
+        deletedProviderMessageIds: delIdChunk,
+        deletedProviderUids: delUidChunk,
+        flagUpdates: flagChunk,
+        ...(isLast && nextCursor !== undefined ? { nextCursor } : {}),
+        ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
+      },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+    isFirstFlush = false;
+  }
+}
+
 async function syncSingleMailbox(
   deps: MailSyncWorkerDeps,
   orgId: string,
   mailboxId: string,
 ): Promise<void> {
+  const maxRawBufferBytes =
+    deps.maxRawBufferBytes !== undefined && Number.isFinite(deps.maxRawBufferBytes) && deps.maxRawBufferBytes > 0
+      ? Math.floor(deps.maxRawBufferBytes)
+      : MAIL_SYNC_MAX_RAW_BUFFER_BYTES;
+
   const ctx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
     'mail.mailbox.worker_context',
     { mailboxId, purpose: 'sync' },
@@ -471,6 +618,177 @@ async function syncSingleMailbox(
     }
   }
 
+  if (ctx.provider === 'imap_smtp') {
+    if (activeSecret.kind !== 'imap_smtp') return;
+    const imapConfig = imapConfigFromContext(ctx);
+    const imapSecret: WebmailImapSmtpSecret = activeSecret;
+    const stateView = await deps.runtime.query<MailSyncImapStateView>(
+      'mail.sync.imap_state',
+      { mailboxId },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+
+    let discovered: Awaited<ReturnType<LudyMailImapSmtpConnector['verifyAndListFolders']>>;
+    try {
+      discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
+    } catch (error) {
+      if (isPermanentAuthError(error)) {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          { mailboxId, mailboxStatus: 'needs_reauth' },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+        return;
+      }
+      throw error;
+    }
+
+    const discoveredById = new Map(discovered.map((f) => [f.providerFolderId, f]));
+    const stateByProviderId = new Map(stateView.folders.map((f) => [f.providerFolderId, f]));
+    // Always sync discovered IMAP folders (merging any saved UID/MODSEQ state), ignoring synthetic local-only
+    // folders (e.g. DRAFTS/SENT created before first sync) that do not exist on the IMAP server.
+    const foldersToSync = discovered
+      .filter((f) => ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind))
+      .slice(0, 6)
+      .map((f) => {
+        const prev = stateByProviderId.get(f.providerFolderId);
+        return {
+          folderId: prev?.folderId ?? '',
+          providerFolderId: f.providerFolderId,
+          kind: f.kind,
+          imapUidvalidity: prev?.imapUidvalidity ?? null,
+          imapUidnext: prev?.imapUidnext ?? null,
+          imapHighestmodseq: prev?.imapHighestmodseq ?? null,
+          knownUids: prev?.knownUids ?? [],
+        };
+      });
+
+    const priorFlagOffsets: Record<string, number> = {};
+    if (ctx.syncCursor) {
+      try {
+        const parsed = JSON.parse(ctx.syncCursor) as { v?: unknown; flagOffsets?: Record<string, unknown> };
+        if (parsed && parsed.v === 1 && parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
+          for (const [k, v] of Object.entries(parsed.flagOffsets)) {
+            if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+              priorFlagOffsets[k] = v;
+            }
+          }
+        }
+      } catch {
+        // Ignore legacy or non-JSON sync_cursor values.
+      }
+    }
+    const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
+
+    if (foldersToSync.length === 0) {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        {
+          mailboxId,
+          folders: [],
+          messages: [],
+          deletedProviderMessageIds: [],
+          deletedProviderUids: [],
+          flagUpdates: [],
+          nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
+        },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+      return;
+    }
+
+    // Sync, extract, and flush one IMAP folder at a time within maxRawBufferBytes so raw payloads
+    // never accumulate across multiple folders in worker RAM.
+    for (const f of foldersToSync) {
+      let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
+      try {
+        res = await deps.mailProviders.imapSmtp.syncFolder(
+          imapConfig,
+          imapSecret,
+          f.providerFolderId,
+          {
+            uidvalidity: f.imapUidvalidity,
+            uidnext: f.imapUidnext,
+            highestmodseq: f.imapHighestmodseq,
+            knownUids: f.knownUids,
+            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
+          },
+          { maxMessages: 50, maxRawBytes: maxRawBufferBytes, isSentFolder: f.kind === 'sent' },
+        );
+      } catch (error) {
+        if (isPermanentAuthError(error)) {
+          await deps.runtime.execute(
+            'mail.sync.apply',
+            { mailboxId, mailboxStatus: 'needs_reauth' },
+            { actor: SYSTEM_SYNC_ACTOR, orgId },
+          );
+          return;
+        }
+        throw error;
+      }
+
+      nextFlagOffsets[f.providerFolderId] = res.nextFlagSweepOffset;
+      const meta = discoveredById.get(f.providerFolderId);
+      const baseFolderMeta = {
+        providerFolderId: f.providerFolderId,
+        name: meta?.name ?? f.providerFolderId,
+        kind: meta?.kind ?? f.kind,
+        sortOrder: meta?.sortOrder ?? 10,
+      };
+      const initialFolderApply: MailSyncApplyInput['folders'] = [
+        {
+          ...baseFolderMeta,
+          imapUidvalidity: res.state.uidvalidity,
+          // When UIDVALIDITY resets across multiple flushes, clear stale old-epoch watermarks on the first flush
+          // so an interrupted multi-flush sync never sends CHANGEDSINCE with a stale MODSEQ on retry.
+          ...(res.state.uidvalidityReset ? { imapUidnext: null, imapHighestmodseq: null } : {}),
+          uidvalidityReset: res.state.uidvalidityReset ?? false,
+        },
+      ];
+      const singleFlushFolderApply: MailSyncApplyInput['folders'] = [
+        {
+          ...baseFolderMeta,
+          imapUidvalidity: res.state.uidvalidity,
+          imapUidnext: res.state.uidnext,
+          imapHighestmodseq: res.state.highestmodseq,
+          uidvalidityReset: res.state.uidvalidityReset ?? false,
+        },
+      ];
+      // When a folder splits across multiple flushes, run uidvalidityReset only on the first flush
+      // and commit imapUidnext / imapHighestmodseq strictly on the final flush.
+      const finalMultiFlushFolderApply: MailSyncApplyInput['folders'] = [
+        {
+          ...baseFolderMeta,
+          imapUidvalidity: res.state.uidvalidity,
+          imapUidnext: res.state.uidnext,
+          imapHighestmodseq: res.state.highestmodseq,
+          uidvalidityReset: false,
+        },
+      ];
+      const deletedProviderUids = res.deletedUids.map((uid) => ({
+        providerFolderId: f.providerFolderId,
+        uid,
+      }));
+
+      await applyParsedSyncBatch({
+        deps,
+        orgId,
+        mailboxId,
+        mailboxEmail: ctx.emailAddress,
+        rawUpserts: res.upserts,
+        initialFolders: initialFolderApply,
+        finalFolders: finalMultiFlushFolderApply,
+        singleFlushFolders: singleFlushFolderApply,
+        deletedProviderMessageIds: [],
+        deletedProviderUids,
+        flagUpdates: res.flagUpdates,
+        nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
+        maxRawBufferBytes,
+      });
+    }
+    return;
+  }
+
   let batch: WebmailSyncBatchResult;
   const folderApplyItems: MailSyncApplyInput['folders'] = [];
 
@@ -479,6 +797,7 @@ async function syncSingleMailbox(
       if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth') return;
       batch = await deps.mailProviders.gmail.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
         maxMessages: 50,
+        maxRawBytes: maxRawBufferBytes,
       });
       for (const f of batch.folders ?? []) {
         folderApplyItems.push({
@@ -492,6 +811,7 @@ async function syncSingleMailbox(
       if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return;
       batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
         maxMessages: 50,
+        maxRawBytes: maxRawBufferBytes,
       });
       for (const f of batch.folders ?? []) {
         folderApplyItems.push({
@@ -501,98 +821,6 @@ async function syncSingleMailbox(
           sortOrder: f.sortOrder,
         });
       }
-    } else if (ctx.provider === 'imap_smtp') {
-      if (activeSecret.kind !== 'imap_smtp') return;
-      const imapConfig = imapConfigFromContext(ctx);
-      const imapSecret: WebmailImapSmtpSecret = activeSecret;
-      const stateView = await deps.runtime.query<MailSyncImapStateView>(
-        'mail.sync.imap_state',
-        { mailboxId },
-        { actor: SYSTEM_SYNC_ACTOR, orgId },
-      );
-
-      const discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
-      const discoveredById = new Map(discovered.map((f) => [f.providerFolderId, f]));
-      const stateByProviderId = new Map(stateView.folders.map((f) => [f.providerFolderId, f]));
-      // Always sync discovered IMAP folders (merging any saved UID/MODSEQ state), ignoring synthetic local-only
-      // folders (e.g. DRAFTS/SENT created before first sync) that do not exist on the IMAP server.
-      const foldersToSync = discovered
-        .filter((f) => ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind))
-        .slice(0, 6)
-        .map((f) => {
-          const prev = stateByProviderId.get(f.providerFolderId);
-          return {
-            folderId: prev?.folderId ?? '',
-            providerFolderId: f.providerFolderId,
-            kind: f.kind,
-            imapUidvalidity: prev?.imapUidvalidity ?? null,
-            imapUidnext: prev?.imapUidnext ?? null,
-            imapHighestmodseq: prev?.imapHighestmodseq ?? null,
-            knownUids: prev?.knownUids ?? [],
-          };
-        });
-
-      const priorFlagOffsets: Record<string, number> = {};
-      if (ctx.syncCursor) {
-        try {
-          const parsed = JSON.parse(ctx.syncCursor) as { v?: unknown; flagOffsets?: Record<string, unknown> };
-          if (parsed && parsed.v === 1 && parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
-            for (const [k, v] of Object.entries(parsed.flagOffsets)) {
-              if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
-                priorFlagOffsets[k] = v;
-              }
-            }
-          }
-        } catch {
-          // Ignore legacy or non-JSON sync_cursor values.
-        }
-      }
-      const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
-
-      const upserts: WebmailSyncedRawMessage[] = [];
-      const deletedProviderUids: Array<{ providerFolderId: string; uid: number }> = [];
-      const flagUpdates: WebmailSyncBatchResult['flagUpdates'] = [];
-
-      for (const f of foldersToSync.slice(0, 6)) {
-        const res = await deps.mailProviders.imapSmtp.syncFolder(
-          imapConfig,
-          imapSecret,
-          f.providerFolderId,
-          {
-            uidvalidity: f.imapUidvalidity,
-            uidnext: f.imapUidnext,
-            highestmodseq: f.imapHighestmodseq,
-            knownUids: f.knownUids,
-            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
-          },
-          { maxMessages: 50, isSentFolder: f.kind === 'sent' },
-        );
-        nextFlagOffsets[f.providerFolderId] = res.nextFlagSweepOffset;
-        const meta = discoveredById.get(f.providerFolderId);
-        folderApplyItems.push({
-          providerFolderId: f.providerFolderId,
-          name: meta?.name ?? f.providerFolderId,
-          kind: meta?.kind ?? f.kind,
-          sortOrder: meta?.sortOrder ?? 10,
-          imapUidvalidity: res.state.uidvalidity,
-          imapUidnext: res.state.uidnext,
-          imapHighestmodseq: res.state.highestmodseq,
-          uidvalidityReset: res.state.uidvalidityReset ?? false,
-        });
-        upserts.push(...res.upserts);
-        for (const uid of res.deletedUids) {
-          deletedProviderUids.push({ providerFolderId: f.providerFolderId, uid });
-        }
-        flagUpdates.push(...res.flagUpdates);
-      }
-
-      batch = {
-        upserts,
-        deletedProviderMessageIds: [],
-        deletedProviderUids,
-        flagUpdates,
-        nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
-      };
     } else if (ctx.provider === 'sandbox') {
       batch = await deps.mailProviders.sandbox.syncIncremental(mailboxId, ctx.syncCursor);
       for (const f of batch.folders ?? []) {
@@ -618,50 +846,20 @@ async function syncSingleMailbox(
     throw error;
   }
 
-  // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract, then persist blobs.
-  const parsedMessages: MailSyncApplyInput['messages'] = [];
-  for (const rawMsg of batch.upserts) {
-    const item = await extractAndStoreRawMessage(deps, orgId, ctx.emailAddress, rawMsg);
-    if (item) parsedMessages.push(item);
-  }
-
-  // Apply folders, deletions, flag updates, and parsed messages via Runtime.execute in bounded chunks
-  // (all arrays obey zMailSyncApplyInput caps; nextCursor is committed strictly on the final chunk).
-  const delIds = batch.deletedProviderMessageIds;
-  const delUids = batch.deletedProviderUids ?? [];
-  const flagUpds = batch.flagUpdates;
-  const totalChunks = Math.max(
-    1,
-    Math.ceil(parsedMessages.length / SYNC_APPLY_MESSAGE_CHUNK_SIZE),
-    Math.ceil(delIds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
-    Math.ceil(delUids.length / SYNC_APPLY_BULK_CHUNK_SIZE),
-    Math.ceil(flagUpds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
-  );
-  for (let i = 0; i < totalChunks; i += 1) {
-    const msgChunk = parsedMessages.slice(
-      i * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
-      (i + 1) * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
-    );
-    const delIdChunk = delIds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
-    const delUidChunk = delUids.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
-    const flagChunk = flagUpds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
-    const isFirst = i === 0;
-    const isLast = i === totalChunks - 1;
-    await deps.runtime.execute(
-      'mail.sync.apply',
-      {
-        mailboxId,
-        folders: isFirst ? folderApplyItems : [],
-        messages: msgChunk,
-        deletedProviderMessageIds: delIdChunk,
-        deletedProviderUids: delUidChunk,
-        flagUpdates: flagChunk,
-        ...(isLast && batch.nextCursor !== undefined ? { nextCursor: batch.nextCursor } : {}),
-        ...(isFirst && refreshedCredential ? { refreshedCredential } : {}),
-      },
-      { actor: SYSTEM_SYNC_ACTOR, orgId },
-    );
-  }
+  await applyParsedSyncBatch({
+    deps,
+    orgId,
+    mailboxId,
+    mailboxEmail: ctx.emailAddress,
+    rawUpserts: batch.upserts,
+    initialFolders: folderApplyItems,
+    deletedProviderMessageIds: batch.deletedProviderMessageIds,
+    deletedProviderUids: batch.deletedProviderUids ?? [],
+    flagUpdates: batch.flagUpdates,
+    nextCursor: batch.nextCursor,
+    ...(refreshedCredential ? { refreshedCredential } : {}),
+    maxRawBufferBytes,
+  });
 }
 
 export async function runMailSyncJob(deps: MailSyncWorkerDeps, job: MailSyncJob): Promise<void> {
@@ -740,6 +938,35 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     );
   };
 
+  const recordSentOutcome = async (input: {
+    providerMessageId: string | null;
+    providerThreadId: string | null;
+    sentAt: string;
+  }) => {
+    const retryDelays = deps.recordSentRetryDelaysMs ?? RECORD_SENT_RETRY_DELAYS_MS;
+    const sleepFn = deps.sleep ?? defaultSleep;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await recordOutcome({
+          outcome: 'sent',
+          providerMessageId: input.providerMessageId,
+          providerThreadId: input.providerThreadId,
+          sentAt: input.sentAt,
+        });
+        return;
+      } catch (error) {
+        const isClientError = error instanceof DomainError && error.status >= 400 && error.status < 500;
+        const delayMs = retryDelays[attempt];
+        if (isClientError || delayMs === undefined) {
+          throw error;
+        }
+        if (delayMs > 0) {
+          await sleepFn(delayMs);
+        }
+      }
+    }
+  };
+
   const ctx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
     'mail.mailbox.worker_context',
     { mailboxId: plan.mailboxId, purpose: 'sync' },
@@ -789,11 +1016,11 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   // Crash recovery path: external_call was already marked 'started' by a prior worker attempt.
   // NEVER re-send; only reconcile via idempotent Message-ID lookup when supported, else mark ambiguous.
   if (plan.action === 'reconcile_only') {
+    let lookup:
+      | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
+      | { kind: 'not_found' }
+      | { kind: 'unsupported' } = { kind: 'unsupported' };
     try {
-      let lookup = { kind: 'unsupported' as const } as
-        | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
-        | { kind: 'not_found' }
-        | { kind: 'unsupported' };
       if (ctx.provider === 'gmail' && deps.mailProviders.gmail && activeSecret.kind === 'oauth') {
         lookup = await deps.mailProviders.gmail.findSentByRfcMessageId(
           activeSecret.accessToken,
@@ -812,21 +1039,21 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       } else if (ctx.provider === 'imap_smtp') {
         lookup = await deps.mailProviders.imapSmtp.findSentByRfcMessageId();
       }
-
-      if (lookup.kind === 'found') {
-        await recordOutcome({
-          outcome: 'sent',
-          providerMessageId: lookup.providerMessageId,
-          providerThreadId: lookup.providerThreadId ?? plan.providerThreadId,
-          sentAt: new Date().toISOString(),
-        });
-        return;
-      }
     } catch (error) {
       console.warn(
         `[mail-send] reconcile lookup failed for ${messageId.slice(0, 8)}:`,
         error instanceof Error ? error.message : String(error),
       );
+    }
+
+    if (lookup.kind === 'found') {
+      // Outside the lookup try/catch so a transient DB error never downgrades a verified sent message to ambiguous.
+      await recordSentOutcome({
+        providerMessageId: lookup.providerMessageId,
+        providerThreadId: lookup.providerThreadId ?? plan.providerThreadId,
+        sentAt: new Date().toISOString(),
+      });
+      return;
     }
 
     await recordOutcome({
@@ -925,15 +1152,37 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     return;
   }
 
-  try {
-    let providerMessageId: string | null = null;
-    let providerThreadId: string | null = plan.providerThreadId;
+  // Validate provider configuration before entering the transmit try/catch so a transient DB
+  // failure while recording a pre-send failure is never misclassified as ambiguous.
+  if (ctx.provider === 'gmail' && (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth')) {
+    await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
+    return;
+  }
+  if (ctx.provider === 'outlook' && (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth')) {
+    await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
+    return;
+  }
+  if (ctx.provider === 'imap_smtp' && activeSecret.kind !== 'imap_smtp') {
+    await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_AUTH_FAILED' });
+    return;
+  }
+  if (
+    ctx.provider !== 'gmail' &&
+    ctx.provider !== 'outlook' &&
+    ctx.provider !== 'imap_smtp' &&
+    ctx.provider !== 'sandbox'
+  ) {
+    await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNSUPPORTED' });
+    return;
+  }
 
-    if (ctx.provider === 'gmail') {
-      if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth') {
-        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
-        return;
-      }
+  let providerMessageId: string | null = null;
+  let providerThreadId: string | null = plan.providerThreadId;
+  let sendError: unknown = null;
+  let sendFailed = false;
+
+  try {
+    if (ctx.provider === 'gmail' && deps.mailProviders.gmail && activeSecret.kind === 'oauth') {
       const sent = await deps.mailProviders.gmail.sendRaw({
         accessToken: activeSecret.accessToken,
         rawRfc822: built.rawRfc822,
@@ -941,21 +1190,13 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       });
       providerMessageId = sent.providerMessageId;
       providerThreadId = sent.providerThreadId ?? plan.providerThreadId;
-    } else if (ctx.provider === 'outlook') {
-      if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') {
-        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
-        return;
-      }
+    } else if (ctx.provider === 'outlook' && deps.mailProviders.outlook && activeSecret.kind === 'oauth') {
       await deps.mailProviders.outlook.sendMime({
         accessToken: activeSecret.accessToken,
         rawRfc822: built.rawRfc822,
       });
       providerMessageId = built.rfcMessageId;
-    } else if (ctx.provider === 'imap_smtp') {
-      if (activeSecret.kind !== 'imap_smtp') {
-        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_AUTH_FAILED' });
-        return;
-      }
+    } else if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
       const imapConfig = imapConfigFromContext(ctx);
       const sent = await deps.mailProviders.imapSmtp.sendRaw(imapConfig, activeSecret, {
         fromAddress: plan.fromAddress ?? ctx.emailAddress,
@@ -977,21 +1218,25 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       );
       providerMessageId = sent.providerMessageId;
       providerThreadId = sent.providerThreadId ?? plan.providerThreadId;
-    } else {
-      await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNSUPPORTED' });
-      return;
     }
-
-    await recordOutcome({
-      outcome: 'sent',
-      providerMessageId,
-      providerThreadId,
-      sentAt: new Date().toISOString(),
-    });
   } catch (error) {
-    const classified = classifySendError(error);
-    await recordOutcome(classified);
+    sendFailed = true;
+    sendError = error;
   }
+
+  if (sendFailed) {
+    const classified = classifySendError(sendError);
+    await recordOutcome(classified);
+    return;
+  }
+
+  // Strictly outside the provider-send try/catch: a transient DB failure after provider send
+  // succeeds must NEVER be caught and downgraded to 'ambiguous' (dropping providerMessageId).
+  await recordSentOutcome({
+    providerMessageId,
+    providerThreadId,
+    sentAt: new Date().toISOString(),
+  });
 }
 
 export async function runMailRevokeJob(deps: MailRevokeWorkerDeps, job: MailRevokeJob): Promise<void> {

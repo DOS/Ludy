@@ -218,6 +218,36 @@ describe('messenger-mentions pure helpers (#13436)', () => {
       ),
     ).toEqual([]);
 
+    // Multi-word human teammate sharing coworker first name (@Ly Nguyễn, @Vy Lê) MUST NOT trigger coworker badge (#13571).
+    expect(
+      detectCoworkerMentionsClient(
+        '@Ly Nguyễn gửi lại file giúp anh',
+        SAMPLE_CANDIDATES.coworkers,
+        new Set(['ly nguyễn']),
+      ),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentionsClient(
+        '@Vy Lê, @Uy Trần và (@Dy Phạm) xem giúp',
+        SAMPLE_CANDIDATES.coworkers,
+        new Set(['vy lê', 'uy trần', 'dy phạm']),
+      ),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentionsClient(
+        '@Ly Nguyễn và @Vy tóm tắt tuần này',
+        SAMPLE_CANDIDATES.coworkers,
+        new Set(['ly nguyễn']),
+      ),
+    ).toEqual(['gm']);
+    expect(
+      detectCoworkerMentionsClient(
+        '@Ly Nguyễn và @Ly kiểm tra công nợ',
+        SAMPLE_CANDIDATES.coworkers,
+        new Set(['ly nguyễn']),
+      ),
+    ).toEqual(['finance']);
+
     // Stale cross-channel picked human UUID not in current channel candidates is dropped.
     expect(
       resolveSubmissionMentions(

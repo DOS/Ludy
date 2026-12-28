@@ -708,4 +708,51 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect(playbookGetDef?.extension).toBeUndefined();
     expect(playbookGetDef?.partner).toBeUndefined();
   });
+
+  it('does not trigger AI coworker Ly when mentioning human teammate @Ly Nguyễn while still dispatching @Vy (#13571)', async () => {
+    const appDb = createDb(appPool);
+    const lyHuman = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'ly-nguyen-human@example.test',
+      name: 'Ly Nguyễn',
+    });
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member')`,
+        [orgA, lyHuman],
+      );
+    });
+
+    const ch = await appRt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Human Collision Check' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const humanOnly = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      {
+        channelId: ch.id,
+        body: '@Ly Nguyễn gửi giúp file đối chiếu tháng 12',
+        mentions: [lyHuman],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(humanOnly.coworkerDispatches ?? []).toEqual([]);
+    expect(humanOnly.vyDispatch.status).toBe('none');
+
+    const humanPlusVy = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      {
+        channelId: ch.id,
+        body: '@Ly Nguyễn và @Vy tóm tắt doanh thu tuần này',
+        mentions: [lyHuman],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect((humanPlusVy.coworkerDispatches ?? []).map((d) => d.coworkerKey)).toEqual(['gm']);
+    expect(humanPlusVy.vyDispatch.status).toBe('queued');
+  });
 });
