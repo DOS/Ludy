@@ -105,6 +105,24 @@ describe('Customer Support Help Center helpers (#13306)', () => {
     ).toEqual({ kind: 'rateLimited' });
   });
 
+  it('points the copied embed snippet at the API origin on a split deployment, else at the page origin (#13425)', async () => {
+    const snippetFor = async (apiOrigin: string) => {
+      vi.stubEnv('VITE_API_URL', apiOrigin);
+      vi.stubGlobal('window', { location: { origin: 'https://app.example.com' } });
+      vi.resetModules();
+      const { helpCenterEmbedSnippet } = await import('../src/lib/help-center-public.ts');
+      return helpCenterEmbedSnippet('shop-abc');
+    };
+    try {
+      expect(await snippetFor('https://api.example.com')).toContain('src="https://api.example.com/-/help/shop-abc?embed=1"');
+      expect(await snippetFor('')).toContain('src="https://app.example.com/-/help/shop-abc?embed=1"');
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
   it('builds safe embed snippets, parses/validates HTTPS embed origins, and retries PoW challenge on inquiry submit (#13308)', async () => {
     expect(publicHelpCenterEmbedUrl('https://app.ludy.vn/', 'Shop-ABC')).toBe(
       'https://app.ludy.vn/-/help/shop-abc?embed=1',

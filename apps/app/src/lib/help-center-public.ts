@@ -18,7 +18,7 @@ import {
   type HelpCenterPublicList,
   type HelpCenterPublicVoteResult,
 } from '@ludy/kernel-contract';
-import { apiUrl } from './api-base.ts';
+import { apiUrl, serverOrigin } from './api-base.ts';
 
 export type PublicHelpListFetchResult =
   | { kind: 'ok'; data: HelpCenterPublicList }
@@ -119,6 +119,13 @@ export function buildHelpCenterEmbedSnippet(
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;') || 'Trung tâm trợ giúp';
   return `<iframe src="${url}" title="${safeTitle}" width="100%" height="640" loading="lazy" referrerpolicy="no-referrer" style="border:0;border-radius:12px"></iframe>`;
+}
+
+// The snippet an admin copies. Its iframe must load from the kernel, which sends the per-org frame-ancestors allowlist
+// (#13425); an app hosted on another origin (Vercel) answers every page with X-Frame-Options DENY.
+export function helpCenterEmbedSnippet(orgSlug: string, title?: string): string {
+  const origin = typeof window === 'undefined' ? '' : serverOrigin();
+  return buildHelpCenterEmbedSnippet(origin, orgSlug, title);
 }
 
 export function parseHelpCenterEmbedOriginsText(raw: string): {
