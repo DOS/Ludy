@@ -58867,6 +58867,7 @@ export const en = {
       CAPTURE_ALREADY_RUNNING: 'This meeting is already being recorded somewhere else. Use that recording, or stop it before recording again.',
       CAPTURE_EVENT_NOT_NEAR: 'This calendar event is no longer close to the time of the meeting. Choose again, or leave the event out.',
       CONSENT_METHOD_NOT_ALLOWED: 'This organization accepts only a written notice: choose pasting the notice in the call chat, stating it in the invitation or notifying in writing.',
+      LIVE_ASSEMBLE_INCOMPLETE: 'The joined live recording was shorter than the recorded duration and could not be finalized. The full recording will be uploaded instead.',
       LIVE_ASSEMBLE_TIMEOUT: 'Joining the pieces took too long and was stopped; nothing was changed. Try again.',
       LIVE_NO_PIECES: 'This meeting has no live pieces to join.',
       LIVE_STILL_OPEN: 'The full recording may still arrive. You can join the pieces after the longest recording time (4 hours 15 minutes) has passed.',
@@ -65695,6 +65696,10 @@ export const en = {
       },
       media_key: {
         reseal: 'Reseal a meeting media key after a key rotation',
+      },
+      post_call: {
+        mark_used: 'Mark meeting audio as used for automatic post-call transcription',
+        owner: 'Read the recorder and minutes template metadata for automatic post-call transcription',
       },
       consent_policy: {
         get: 'Read the consent policy of meetings',

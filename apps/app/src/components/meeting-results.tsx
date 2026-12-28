@@ -1456,9 +1456,50 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
 
 // The recorder's own Vy summarizing this meeting: ask, wait for the one answer, then copy it into the draft with a click of their own. Shown to the recorder only, and
 // only when this system lets Vy summarize (the status says so); nothing is shared from here.
+const AUTO_TRANSCRIBE_POLL_MS = 120_000;
+const POST_TRANSCRIPT_SUMMARY_POLL_MS = 60_000;
+
 function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDraft: boolean }) {
   const t = useTranslations('meetings.results');
-  const status = useQuery(orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }));
+  const autoTranscriptPollUntil = useRef<number>(Date.now() + AUTO_TRANSCRIBE_POLL_MS);
+  const postTranscriptPollUntil = useRef<number>(Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS);
+  useEffect(() => {
+    autoTranscriptPollUntil.current = Date.now() + AUTO_TRANSCRIBE_POLL_MS;
+    postTranscriptPollUntil.current = Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS;
+  }, [meetingId]);
+  const transcriptStatus = useQuery({
+    ...orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (data?.state === 'running') return 5000;
+      if (data?.enabled && data.state === 'none' && !hasModelDraft && Date.now() < autoTranscriptPollUntil.current) return 5000;
+      return false;
+    },
+  });
+  const transcriptRunning = transcriptStatus.data?.state === 'running';
+  const prevTranscriptState = useRef(transcriptStatus.data?.state);
+  useEffect(() => {
+    const prev = prevTranscriptState.current;
+    const next = transcriptStatus.data?.state;
+    prevTranscriptState.current = next;
+    if (prev === 'running' && next === 'ready') {
+      // Worker chains meetings.summary right after closing meetings.transcribe; poll boundedly up to 60s to pick it up.
+      postTranscriptPollUntil.current = Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS;
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    } else if (prev === 'running' && next !== 'running') {
+      postTranscriptPollUntil.current = 0;
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    }
+  }, [meetingId, transcriptStatus.data?.state]);
+  const status = useQuery({
+    ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
+    refetchInterval: (q) => {
+      const state = q.state.data?.state;
+      if (state === 'running') return 3000;
+      if (state === 'none' && (transcriptRunning || Date.now() < postTranscriptPollUntil.current)) return 3000;
+      return false;
+    },
+  });
   // The run whose speaker suggestions are shown: kept after the copy below resets the answer, so the recorder can still accept a name once the draft is theirs.
   const [suggestRun, setSuggestRun] = useState<string | null>(null);
   const lock = useRequestLock();
@@ -1469,19 +1510,31 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       copy.reset();
       return orpc.meetings.results.summarize.call({ meetingId });
     },
-    onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
+    onSuccess: (r) => {
+      setSuggestRun(r.state === 'ready' ? r.runId : null);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    },
     onSettled: lock.release,
   });
   const copy = useMutation({
     mutationFn: (runId: string) => orpc.meetings.results.copySummary.call({ meetingId, runId }),
-    onSuccess: () => {
+    onSuccess: (_res, runId) => {
+      setSuggestRun(runId);
       ask.reset();
-      void refreshMeeting(meetingId);
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+      void refreshMeeting(meetingId);
     },
   });
   if (!status.data?.enabled) return null;
-  const answer = ask.data;
+  const statusAnswer =
+    status.data.state === 'ready' && status.data.runId
+      ? { meetingId, runId: status.data.runId, state: 'ready' as const, errorCode: null }
+      : status.data.state === 'failed' && status.data.runId
+        ? { meetingId, runId: status.data.runId, state: 'failed' as const, errorCode: status.data.errorCode ?? null }
+        : undefined;
+  const isRunning = ask.isPending || status.data.state === 'running';
+  const answer = ask.data ?? (isRunning ? undefined : statusAnswer);
+  const alreadyCopied = copy.isSuccess || (ask.data === undefined && status.data.copied === true);
   const refusal = ask.error ?? copy.error;
   return (
     <div className="space-y-2 rounded-lg border p-3" data-testid="vy-summary">
@@ -1489,23 +1542,28 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       <p className="text-xs text-muted-foreground">{t('vy.desc')}</p>
       {/* One live region that is always in the page, so the changes are announced (a region added together with its text often is not): the run's progress, the draft that is ready, the copy that was made. */}
       <div role="status" aria-live="polite" className="space-y-2 empty:mb-0" data-testid="vy-live">
-        {ask.isPending && <p>{t('vy.running')}</p>}
-        {answer?.state === 'ready' && !copy.isSuccess && <p data-testid="vy-ready">{t('vy.ready')}</p>}
+        {isRunning && <p>{t('vy.running')}</p>}
+        {answer?.state === 'ready' && !alreadyCopied && <p data-testid="vy-ready">{t('vy.ready')}</p>}
         {copy.isSuccess && <p>{t('vy.copied')}</p>}
       </div>
       {/* Only once the summary is copied: a name accepted before it changes the speaker labels the run was made from, and the copy of a run whose text changed is refused (#5922). */}
       {suggestRun !== null && copy.isSuccess && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
-      {answer?.state === 'ready' && !copy.isSuccess && (
+      {answer?.state === 'ready' && !alreadyCopied && (
         <div className="space-y-2">
           {hasModelDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}
-          <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate(answer.runId)}>
-            {t('vy.copy')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate(answer.runId)}>
+              {t('vy.copy')}
+            </Button>
+            <Button size="sm" variant="outline" loading={ask.isPending} onClick={() => { if (lock.take()) ask.mutate(); }} data-testid="vy-summary-ask">
+              {t('vy.restart')}
+            </Button>
+          </div>
         </div>
       )}
       {answer?.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, answer.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
       {refusal && <ErrorText>{errorMessage(refusal)}</ErrorText>}
-      {!ask.isPending && answer?.state !== 'ready' && (
+      {!isRunning && (answer?.state !== 'ready' || alreadyCopied) && (
         <Button size="sm" variant={answer ? 'outline' : 'default'} loading={ask.isPending} onClick={() => { if (lock.take()) ask.mutate(); }} data-testid="vy-summary-ask">
           {answer ? t('vy.restart') : t('vy.start')}
         </Button>
