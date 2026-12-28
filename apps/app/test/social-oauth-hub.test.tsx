@@ -309,7 +309,7 @@ describe('dual-domain OAuth callback bounce (#13286)', () => {
         routeProvider: 'bank_gocardless',
         expectedProvider: 'bank_gocardless',
         pathname: '/bank-feed/oauth/bank_gocardless/callback',
-        search: `?ref=${validState}`,
+        search: `?state=&ref=${validState}`,
       },
       {
         surface: 'marketplace' as const,

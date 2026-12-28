@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orglessClient, queryClient } from '../lib/api.ts';
 import { readMarketplaceReturn } from '../lib/marketplace-return.ts';
 import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 
@@ -57,12 +57,18 @@ export function MarketplaceOAuthCallbackPage() {
     read.current ??= readCallback(known);
     setCallback(read.current);
   }, [known]);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const started = useRef(false);
   const finish = useMutation({
     mutationFn: (c: Extract<Callback, { kind: 'finish' }>) => {
-      setCurrentOrg(c.slug);
       // The shop id only when the return named one (Shopee, #5491 slice 3): Lazada and TikTok Shop send none, and the field is left out then.
-      return client.marketplace.connections.authorizeFinish({ state: c.state, code: c.code, ...(c.shopId ? { shopId: c.shopId } : {}) });
+      return clientForOrg(c.slug).marketplace.connections.authorizeFinish({ state: c.state, code: c.code, ...(c.shopId ? { shopId: c.shopId } : {}) });
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -75,6 +81,7 @@ export function MarketplaceOAuthCallbackPage() {
       });
     },
     onSuccess: (res, c) => {
+      if (!mountedRef.current) return;
       if (!res.orgSlug) {
         setCallback({ kind: 'lost' });
         return;
@@ -94,6 +101,7 @@ export function MarketplaceOAuthCallbackPage() {
       finish.mutate(next);
     },
     onError: () => {
+      if (!mountedRef.current) return;
       setCallback({ kind: 'lost' });
     },
   });

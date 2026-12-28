@@ -8,7 +8,7 @@ import type { MailMailboxScope, MailOAuthProvider } from '@ludy/kernel-contract'
 import { Card } from '@ludy/ui/components/card';
 import { takeMailOAuthScope } from '../components/mail/mail-settings-dialog.tsx';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orglessClient, queryClient } from '../lib/api.ts';
 import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 
 type CallbackState =
@@ -50,12 +50,18 @@ export function MailOAuthCallbackPage() {
     setCallback(readRef.current);
   }, [validProvider]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const started = useRef(false);
   const finish = useMutation({
     mutationFn: (c: Extract<CallbackState, { kind: 'finish' }>) => {
       if (!validProvider) throw new Error('Invalid mail OAuth provider');
-      setCurrentOrg(c.slug);
-      return client.mail.mailboxFinishOAuth({
+      return clientForOrg(c.slug).mail.mailboxFinishOAuth({
         provider: validProvider,
         scope: c.scope,
         state: c.state,
@@ -73,6 +79,7 @@ export function MailOAuthCallbackPage() {
       });
     },
     onSuccess: (res, c) => {
+      if (!mountedRef.current) return;
       if (!res.orgSlug) {
         setCallback({ kind: 'lost' });
         return;
@@ -88,6 +95,7 @@ export function MailOAuthCallbackPage() {
       finish.mutate(next);
     },
     onError: () => {
+      if (!mountedRef.current) return;
       setCallback({ kind: 'lost' });
     },
   });
@@ -112,7 +120,7 @@ export function MailOAuthCallbackPage() {
     <Link
       to="/$slug/mail"
       params={{ slug }}
-      className="text-sm font-medium text-primary hover:underline"
+      className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
       data-testid="mail-oauth-back-link"
     >
       {t('oauthBack')}
@@ -120,7 +128,7 @@ export function MailOAuthCallbackPage() {
   ) : (
     <Link
       to="/"
-      className="text-sm font-medium text-primary hover:underline"
+      className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
       data-testid="mail-oauth-back-link"
     >
       {t('oauthBack')}
@@ -137,7 +145,7 @@ export function MailOAuthCallbackPage() {
         )}
         {callback?.kind === 'lost' && <ErrorText>{t('oauthLost')}</ErrorText>}
         {busy && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner /> {t('oauthFinishing')}
           </div>
         )}

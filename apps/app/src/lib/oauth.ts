@@ -395,7 +395,7 @@ export function extractOAuthBounceState(pathname: string, search: string): strin
   }
   const params = new URLSearchParams(search);
   if (pathname.startsWith('/bank-feed/oauth/')) {
-    return params.get('state') ?? params.get('ref') ?? '';
+    return params.get('state') || params.get('ref') || '';
   }
   return params.get('state') ?? '';
 }

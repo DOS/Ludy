@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, orglessClient, queryClient, setCurrentOrg } from '../lib/api.ts';
+import { clientForOrg, errorMessage, orglessClient, queryClient } from '../lib/api.ts';
 import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 
 type CallbackState =
@@ -20,7 +20,7 @@ type CallbackState =
 function readBankFeedCallback(provider: string): CallbackState {
   const params = new URLSearchParams(window.location.search);
   window.history.replaceState(null, '', window.location.pathname);
-  const state = params.get('state') ?? params.get('ref') ?? '';
+  const state = params.get('state') || params.get('ref') || '';
   const slug = state ? takeOAuthAttempt(state) : null;
   if (params.get('error')) return { kind: 'cancelled', slug };
   if (!state) return { kind: 'lost' };
@@ -40,14 +40,20 @@ export function BankFeedOAuthCallbackPage() {
     setCallback(read.current);
   }, [provider]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const started = useRef(false);
   const finish = useMutation({
     mutationFn: (c: Extract<CallbackState, { kind: 'finish' }>) => {
-      setCurrentOrg(c.slug);
       if (provider !== 'bank_gocardless') {
         throw new Error('Unsupported bank feed OAuth provider');
       }
-      return client.bankFeeds.gocardlessComplete({ state: c.state });
+      return clientForOrg(c.slug).bankFeeds.gocardlessComplete({ state: c.state });
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -62,6 +68,7 @@ export function BankFeedOAuthCallbackPage() {
       });
     },
     onSuccess: (res, c) => {
+      if (!mountedRef.current) return;
       if (!res.orgSlug) {
         setCallback({ kind: 'lost' });
         return;
@@ -75,6 +82,7 @@ export function BankFeedOAuthCallbackPage() {
       finish.mutate(next);
     },
     onError: () => {
+      if (!mountedRef.current) return;
       setCallback({ kind: 'lost' });
     },
   });

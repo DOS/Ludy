@@ -179,3 +179,16 @@ export async function destroyChannelOAuthAttemptMeta(
     sql`SELECT ludy_kernel.oauth_record_destroy(${CHANNEL_OAUTH_ATTEMPT_MODEL}::text, ${stateKeyHash(state)}::bytea)`.execute(db),
   );
 }
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+export async function destroyChannelOAuthAttemptMetaByHash(
+  runtime: Pick<Runtime, 'orgless'>,
+  stateHashHex: string,
+): Promise<void> {
+  if (typeof runtime.orgless !== 'function' || !SHA256_HEX_RE.test(stateHashHex)) return;
+  const keyHash = Buffer.from(stateHashHex, 'hex');
+  await runtime.orgless((db) =>
+    sql`SELECT ludy_kernel.oauth_record_destroy(${CHANNEL_OAUTH_ATTEMPT_MODEL}::text, ${keyHash}::bytea)`.execute(db),
+  );
+}

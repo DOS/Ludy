@@ -492,7 +492,7 @@ export const marketplaceConnectionAuthorizeBegin = defineCommand({
     const row = await ctx.trx
       .selectFrom('ludy_finance.marketplace_connection as c')
       .innerJoin('ludy_kernel.channel_connection as ch', (join) => join.onRef('ch.org_id', '=', 'c.org_id').onRef('ch.id', '=', 'c.channel_connection_id'))
-      .select(['c.provider', 'c.app_key', 'ch.status'])
+      .select(['c.provider', 'c.app_key', 'c.authorize_state_hash', 'ch.status'])
       .where('c.org_id', '=', ctx.orgId)
       .where('c.id', '=', input.id)
       .forUpdate('c')
@@ -517,7 +517,11 @@ export const marketplaceConnectionAuthorizeBegin = defineCommand({
       throw error;
     }
     ctx.audit({ started: true });
-    return { appKey: row.app_key, expiresAt: expiresAt.toISOString() };
+    return {
+      appKey: row.app_key,
+      expiresAt: expiresAt.toISOString(),
+      ...(row.authorize_state_hash ? { previousStateHash: row.authorize_state_hash } : {}),
+    };
   },
 });
 

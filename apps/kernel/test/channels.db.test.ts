@@ -23,6 +23,10 @@ import {
   type OAuthConnector,
 } from '@ludy/channel';
 import { createAuthenticator } from '../src/auth.ts';
+import {
+  destroyChannelOAuthAttemptMetaByHash,
+  saveChannelOAuthAttemptMeta,
+} from '../src/auth-oauth-attempt.ts';
 import { sweepChannelHubRevokes, type ChannelHubRevoker } from '../src/channel-refresh.ts';
 import { loadConfig } from '../src/config.ts';
 import { noCredentialBroker } from '../src/credentials.ts';
@@ -1233,6 +1237,39 @@ suite('channel connections through the API (ADR-0025)', () => {
       );
       expect(zoomDone.status).toBe(200);
       expect(await returnOriginOf('zoom', zoomState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+
+      // 3. Ludy Mail shared-scope attempt metadata preserves mailScope strictly on authenticated recovery,
+      // never leaks it on unauthenticated return-origin, enforces owner/admin role, and clears via hash destroy.
+      const mailState = randomBytes(32).toString('base64url');
+      await saveChannelOAuthAttemptMeta(runtime, {
+        state: mailState,
+        provider: 'mail_gmail',
+        orgId: org.orgId,
+        userId: owner.userId,
+        returnOrigin: 'https://app.ludy.so',
+        mailScope: 'shared',
+      });
+      const mailBounce = await returnOriginOf('mail_gmail', mailState);
+      expect(mailBounce).toMatchObject({
+        status: 200,
+        cacheControl: 'no-store',
+        body: { returnOrigin: 'https://app.ludy.so' },
+      });
+      expect(Object.keys(mailBounce.body ?? {})).toEqual(['returnOrigin']);
+      // Cross-surface isolation: CRM rep_mailbox_gmail cannot look up mail_gmail state.
+      expect(await returnOriginOf('rep_mailbox_gmail', mailState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: org.slug, mailScope: 'shared' } });
+      // Non-admin member cannot resolve mail_gmail even if probing.
+      expect(
+        await rpc('channels/oauthResolveAttempt', memberTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
+      await destroyChannelOAuthAttemptMetaByHash(runtime, createHash('sha256').update(mailState).digest('hex'));
+      expect(await returnOriginOf('mail_gmail', mailState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
+      expect(
+        await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
+      ).toMatchObject({ status: 200, body: { orgSlug: null } });
     });
   });
 });

@@ -138,7 +138,11 @@ const zMarketplaceSellerRef = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
 // The seller's authorization of a connection (#4238): a state the API makes (random, only its hash is stored), the one-time code the callback brings (sealed at the API edge) and what the worker records.
 export const zMarketplaceStateHash = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 export const zMarketplaceAuthorizeBegin = z.strictObject({ id: zId, stateHash: zMarketplaceStateHash });
-export const zMarketplaceAuthorizeBegun = z.object({ appKey: z.string(), expiresAt: z.iso.datetime({ offset: true }) });
+export const zMarketplaceAuthorizeBegun = z.object({
+  appKey: z.string(),
+  expiresAt: z.iso.datetime({ offset: true }),
+  previousStateHash: z.string().nullable().optional(),
+});
 export type MarketplaceAuthorizeBegun = z.infer<typeof zMarketplaceAuthorizeBegun>;
 export const zMarketplaceAuthorizeLookup = z.strictObject({ stateHash: zMarketplaceStateHash });
 export const zMarketplaceAuthorizeFinish = z.strictObject({ stateHash: zMarketplaceStateHash, codeKeyId: z.string().min(1).max(64), codeEnvelope: z.string().min(1).max(8000) });
@@ -172,7 +176,11 @@ export const zMarketplaceAuthorizeComplete = z.strictObject({
 });
 
 // The seller's browser, on its way out and back (#4238): the address of the platform's consent page, and what the platform returns the seller to the app with (the state it was given and the one-time code).
-export const zMarketplaceAuthorizeStarted = z.object({ authorizeUrl: z.url(), expiresAt: z.iso.datetime({ offset: true }) });
+export const zMarketplaceAuthorizeStarted = z.object({
+  authorizeUrl: z.url(),
+  expiresAt: z.iso.datetime({ offset: true }),
+  callbackOrigin: z.string().optional(),
+});
 export type MarketplaceAuthorizeStarted = z.infer<typeof zMarketplaceAuthorizeStarted>;
 // `shopId` (#5491, slice 3): the shop id Shopee's return address carries, handed on with the code (sealed with it at the API edge, read by the worker alone). Optional: Lazada and TikTok Shop never send it and the
 // adapters that do not need it ignore it. A shop id is a number, so anything else is refused here. The return shape itself is not confirmed by a live check (#2522).

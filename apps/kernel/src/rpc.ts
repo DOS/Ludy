@@ -175,6 +175,7 @@ import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-
 import {
   canResolveOAuthAttemptRole,
   destroyChannelOAuthAttemptMeta,
+  destroyChannelOAuthAttemptMetaByHash,
   findChannelOAuthAttemptMeta,
   resolveAllowedReturnOrigin,
   saveChannelOAuthAttemptMeta,
@@ -14688,7 +14689,10 @@ export function createRpcHandler(
             // Without the public address the return address would be a relative one that the platform refuses.
             if (!channels?.publicUrl) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
             const attempt = newOAuthAttempt(false);
-            const begun = await runtime.execute<{ appKey: string; expiresAt: string }>('finance.marketplace_connection.authorize_begin', { id: row.id, stateHash: attempt.stateHash }, { actor, orgId });
+            const begun = await runtime.execute<{ appKey: string; expiresAt: string; previousStateHash?: string | null }>('finance.marketplace_connection.authorize_begin', { id: row.id, stateHash: attempt.stateHash }, { actor, orgId });
+            if (begun.previousStateHash) {
+              await destroyChannelOAuthAttemptMetaByHash(runtime, begun.previousStateHash).catch(() => undefined);
+            }
             await saveChannelOAuthAttemptMeta(runtime, {
               state: attempt.state,
               provider: row.provider,
@@ -14697,7 +14701,11 @@ export function createRpcHandler(
               returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
             });
             const redirectUri = `${(channels?.publicUrl ?? '').replace(/\/$/, '')}/marketplace/oauth/${row.provider.slice('marketplace_'.length)}/callback`;
-            return { authorizeUrl: provider.authorizeUrl({ appKey: begun.appKey, redirectUri, state: attempt.state }), expiresAt: begun.expiresAt };
+            return {
+              authorizeUrl: provider.authorizeUrl({ appKey: begun.appKey, redirectUri, state: attempt.state }),
+              expiresAt: begun.expiresAt,
+              ...(canonicalOAuthAppOrigin ? { callbackOrigin: canonicalOAuthAppOrigin } : {}),
+            };
           }),
         ),
         authorizeFinish: os.marketplace.connections.authorizeFinish.handler(({ context, input }) =>
