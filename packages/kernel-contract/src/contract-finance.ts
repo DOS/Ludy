@@ -14,6 +14,24 @@ import {
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
+  zCloseAutopilotBriefOut,
+  zFinanceCloseAutopilotPrepareInput,
+  zFinanceCloseAutopilotPrepareResult,
+  zFinanceCloseAutopilotPreviewInput,
+  zFinanceCloseAutopilotPreviewResult,
+} from './finance-close-autopilot.ts';
+import {
+  EXPENSE_CAT_RULE_PRIORITY_MAX,
+  EXPENSE_CAT_RULE_PRIORITY_MIN,
+  zExpenseCatRule,
+  zExpenseCatRuleApproveInput,
+  zExpenseCatRuleDeleteInput,
+  zExpenseCatRuleRejectInput,
+  zExpenseCatRuleSetEnabledInput,
+  zExpenseCatRulesListInput,
+  zExpenseCatRuleUpdatePriorityInput,
+} from './finance-expense-cat-rules.ts';
+import {
   zPeriodReviewQueryCreateInput,
   zPeriodReviewQueryReplyInput,
   zPeriodReviewQueryResolveInput,
@@ -1754,6 +1772,30 @@ export const financeContractParts = {
   financeMonthClose: {
     get: oc.input(zFinanceMonthCloseInput).output(zMonthClose),
     explain: oc.input(zFinanceMonthCloseExplainAsk).output(zMonthCloseNote),
+  },
+  // Wave 31-1 / 31-4 (Refs #13374, #13377): Ly Auto-Close Autopilot preview, idempotent R1 draft pack, and metered zero-PII brief.
+  financeCloseAutopilot: {
+    preview: oc.input(zFinanceCloseAutopilotPreviewInput).output(zFinanceCloseAutopilotPreviewResult),
+    prepare: oc.input(zFinanceCloseAutopilotPrepareInput).output(zFinanceCloseAutopilotPrepareResult),
+    brief: oc
+      .input(zFinanceCloseAutopilotPreviewInput.extend({ lang: z.enum(['vi', 'en']).optional() }))
+      .output(zCloseAutopilotBriefOut),
+  },
+  // Wave 31-2 / 31-4 (Refs #13375, #13377): Ly self-learning expense categorization & costObject rules management.
+  financeExpenseCatRules: {
+    list: oc.input(zExpenseCatRulesListInput).output(z.array(zExpenseCatRule)),
+    approve: oc.input(zExpenseCatRuleApproveInput).output(z.object({ id: zId, status: z.literal('active') })),
+    reject: oc.input(zExpenseCatRuleRejectInput).output(z.object({ id: zId, status: z.literal('rejected') })),
+    setEnabled: oc
+      .input(zExpenseCatRuleSetEnabledInput)
+      .output(z.object({ id: zId, status: z.enum(['active', 'disabled']) })),
+    updatePriority: oc.input(zExpenseCatRuleUpdatePriorityInput).output(
+      z.object({
+        id: zId,
+        priority: z.number().int().min(EXPENSE_CAT_RULE_PRIORITY_MIN).max(EXPENSE_CAT_RULE_PRIORITY_MAX),
+      }),
+    ),
+    delete: oc.input(zExpenseCatRuleDeleteInput).output(z.object({ id: zId })),
   },
   // Wave 64b (#7930; Refs #7891): Ly's 1-page month-end executive summary (aggregate PII-free facts + deterministic fallback)
   // and archived electronic tax filing receipts (record, list, and SHA-256 readVerified download).
