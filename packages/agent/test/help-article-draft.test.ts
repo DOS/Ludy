@@ -87,6 +87,25 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     }
   });
 
+  it('keeps invisible characters as word boundaries around and inside known names (#13424)', () => {
+    const scrub = (body: string, name: string) => scrubHelpFaqConversationText(body, { names: [name] });
+    expect(scrub('Dạ\u200bHằng\u200bơi', 'Hằng')).not.toContain('Hằng');
+    expect(scrub('Cảm ơn\u2068Hằng\u2069nhé', 'Hằng')).not.toContain('Hằng');
+    expect(scrub('Ha\u200b\u0306\u0300ng ơi', 'Hằng')).toBe('[KHACH_HANG] ơi');
+    for (const sep of ['\u200b', '\u3164']) {
+      expect(scrub(`Gửi Trần${sep}Văn${sep}An`, 'Trần Văn An')).toBe('Gửi [KHACH_HANG]');
+    }
+  });
+
+  it('keeps everyday words that only look like a name without accents (#13424)', () => {
+    const built = buildHelpArticleDraftPrompt({
+      knownPii: { names: ['An Đỗ'] },
+      messages: [{ direction: 'out', body: 'Dạ shop nhận đổi trả miễn phí trong 7 ngày ạ.' }],
+    });
+
+    expect(built.prompt).toContain('nhận đổi trả');
+  });
+
   it('drops a line that still carries a known literal before it reaches the model (#13424)', () => {
     const built = buildHelpArticleDraftPrompt({
       knownPii: { names: ['Nguyễn Văn An', 'Hằng'] },

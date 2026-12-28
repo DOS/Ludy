@@ -129,9 +129,23 @@ function foldForMatch(value: string): string {
     .toLowerCase();
 }
 
-// Haystack and needles share one form, so a double space, a decomposed (NFD) accent or an
-// invisible format character cannot slip a known literal past the masker (#13424).
-const normalizePiiText = (value: string): string => cleanSingleLine(value.normalize('NFC').replace(/\p{Cf}/gu, ''));
+// Format characters and blank fillers: invisible, so they may sit inside or between the words of a name.
+const INVISIBLE = '[\\p{Cf}\\u034F\\u115F\\u1160\\u3164\\uFFA0]';
+const INVISIBLE_RE = new RegExp(INVISIBLE, 'gu');
+const INVISIBLE_BEFORE_MARK_RE = new RegExp(`${INVISIBLE}+(?=\\p{M})`, 'gu');
+
+// Haystack and needles share one form, so a double space or a decomposed (NFD) accent cannot slip a
+// known literal past the masker (#13424). Invisible characters stay in the haystack as word
+// boundaries (removing them first would glue a name to its neighbours); the needle pattern skips them.
+const composePiiText = (value: string): string =>
+  cleanSingleLine(
+    value
+      .replace(INVISIBLE_BEFORE_MARK_RE, '')
+      .normalize('NFC')
+      // The blank fillers count as letters; a zero-width space is a boundary.
+      .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B'),
+  );
+const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
 
 function normalizeKnownPii(knownPii?: HelpArticleDraftKnownPii): HelpArticleDraftKnownPii | undefined {
   if (!knownPii) return undefined;
@@ -158,7 +172,10 @@ function replaceKnownLiterals(text: string, values: readonly string[] | undefine
   }
   const sorted = [...variants].sort((a, b) => b.length - a.length);
   for (const variant of sorted) {
-    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(variant)}(?!\\p{L}|\\p{N})`, 'giu');
+    const body = [...variant]
+      .map((char) => (char === ' ' ? `(?:\\s|${INVISIBLE})+` : escapeRegExp(char)))
+      .join(`${INVISIBLE}*`);
+    const pattern = new RegExp(`(?<!\\p{L}|\\p{N})${body}(?!\\p{L}|\\p{N})`, 'giu');
     // Odd parts are placeholders already in the text: a customer named "Hang" or "Chi" must not
     // match inside [KHACH_HANG] or [DIA_CHI].
     out = out
@@ -191,7 +208,7 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  let out = normalizePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  let out = composePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
   const known = normalizeKnownPii(knownPii);
   if (known) {
     out = replaceKnownLiterals(out, known.emails, '[EMAIL]');
@@ -201,6 +218,7 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     out = replaceKnownLiterals(out, known.names, '[KHACH_HANG]');
   }
   out = out
+    .replace(INVISIBLE_RE, '')
     .replace(URL_RE, '[LINK]')
     .replace(WWW_RE, '$1[LINK]')
     .replace(EMAIL_RE, '[EMAIL]')
@@ -213,6 +231,10 @@ export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticle
     .replace(HONORIFIC_NAME_RE, '$1[KHACH_HANG]')
     .replace(SELF_NAME_RE, '$1$2 tên [KHACH_HANG]');
   return cleanSingleLine(out).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+}
+
+function hasWholeWords(text: string, words: string): boolean {
+  return new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(words)}(?!\\p{L}|\\p{N})`, 'u').test(text);
 }
 
 // Last check before dispatch. Placeholders are removed first (a customer named "Hang" is not
@@ -234,7 +256,11 @@ function hasResidualKnownLiteral(scrubbed: string, knownPii?: HelpArticleDraftKn
       return digits.length >= 7 && compact.includes(digits.replace(/^0/, ''));
     }) ||
     [...(known.names ?? []), ...(known.addresses ?? [])].some(
-      (value) => value.includes(' ') && folded.includes(foldForMatch(value)),
+      (value) =>
+        value.includes(' ') &&
+        // With accents, also glued to a neighbour ("anhNguyễn Văn An"); without them, whole words
+        // only, or "An Đỗ" would drop every "nhận đổi".
+        (lower.includes(value.toLowerCase()) || hasWholeWords(folded, foldForMatch(value))),
     )
   );
 }
@@ -270,8 +296,7 @@ function containsKnownPii(raw: string, rawKnownPii?: HelpArticleDraftKnownPii): 
   for (const name of knownPii.names ?? []) {
     const clean = foldForMatch(name.trim());
     if (clean.length < 3) continue;
-    const re = new RegExp(`(?<!\\p{L}|\\p{N})${escapeRegExp(clean)}(?!\\p{L}|\\p{N})`, 'u');
-    if (re.test(foldedText)) return true;
+    if (hasWholeWords(foldedText, clean)) return true;
   }
   return false;
 }
