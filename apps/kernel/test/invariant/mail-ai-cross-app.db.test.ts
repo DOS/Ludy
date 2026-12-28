@@ -187,7 +187,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     for (const att of params.attachments ?? []) {
       const digest = sha256Hex(att.bytes);
       const storageKey = mailKey(params.orgId, digest);
-      await store.put(storageKey, att.bytes, att.contentType);
+      await store.put(storageKey, att.bytes);
       syncedAtts.push({
         filename: att.filename,
         contentType: att.contentType,
@@ -447,15 +447,22 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     const queriedNames: string[] = [];
     const origQuery = workerRuntime.query.bind(workerRuntime);
-    const spiedWorkerRuntime = Object.create(workerRuntime) as Runtime;
-    spiedWorkerRuntime.query = (async <T,>(
-      name: string,
-      input: unknown,
-      opts: Parameters<Runtime['query']>[2],
-    ): Promise<T> => {
-      queriedNames.push(name);
-      return origQuery<T>(name, input, opts);
-    }) as Runtime['query'];
+    const spiedWorkerRuntime = new Proxy(workerRuntime, {
+      get(target, prop, receiver) {
+        if (prop === 'query') {
+          return async <T,>(
+            name: string,
+            input: unknown,
+            opts: Parameters<Runtime['query']>[2],
+          ): Promise<T> => {
+            queriedNames.push(name);
+            return origQuery<T>(name, input, opts);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
 
     const blockedRes = await runMailAiTriageJob(
       { runtime: spiedWorkerRuntime, triageWriter: mockedTriageWriter },
@@ -1023,6 +1030,18 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     expect(taskRes.link.targetKind).toBe('task');
     expect(taskRes.link.targetId).toBe(taskRes.taskId);
 
+    // Email-derived tasks MUST remain tainted=true with source_ref.type='mail.thread' for AI assignee safety (P03).
+    const createdTaskRow = await withAdmin(async (c) => {
+      const r = await c.query<{ tainted: boolean; source_ref: { type?: string; id?: string } | null }>(
+        `SELECT tainted, source_ref FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgA, taskRes.taskId],
+      );
+      return r.rows[0]!;
+    });
+    expect(createdTaskRow.tainted).toBe(true);
+    expect(createdTaskRow.source_ref?.type).toBe('mail.thread');
+    expect(createdTaskRow.source_ref?.id).toBe(seededPriv.threadId);
+
     // ---- 3. Link CRM Contact/Deal + deterministic AI-off email match with real stageName ----
     const crmMatches = await api.query<MailCrossAppCrmMatchesResult>(
       'mail.cross_app.crm_matches',
@@ -1085,11 +1104,7 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     // (c) Non-document file collision (existing source='import' with same SHA-256) MUST fail with 409 FILE_SOURCE_CONFLICT
     //     and NEVER falsely stamp finance_file_id!
     const importKey = fileKey(orgA, importCollisionSha);
-    const importGen = await store.put(
-      importKey,
-      importCollisionBytes,
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    );
+    const importGen = await store.put(importKey, importCollisionBytes);
     await api.execute(
       'kernel.file.ingest',
       {
@@ -1126,9 +1141,9 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         ioTrace.push(`get:${key}`);
         return store.get(key, gen, max);
       },
-      put: async (key, bytes, ct) => {
+      put: async (key, bytes) => {
         ioTrace.push(`put:${key}`);
-        return store.put(key, bytes, ct);
+        return store.put(key, bytes);
       },
       delete: store.delete.bind(store),
     };

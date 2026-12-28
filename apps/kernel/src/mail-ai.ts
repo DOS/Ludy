@@ -262,36 +262,47 @@ export async function summarizeMailThreadInteractive(
     }
 
     if (persist && source.canWriteThread) {
-      const persistIdemKey = aiState === 'fallback_busy' ? undefined : input.idempotencyKey;
-      try {
+      const persistSummary = async (
+        summaryData: MailThreadSummaryData,
+        kind: 'ai' | 'deterministic',
+        state: MailAiState,
+      ): Promise<MailAiSummarizeThreadResult> => {
         const saved = await deps.runtime.execute<{ result: MailAiSummarizeThreadResult }>(
           'mail.ai.summarize_thread',
           {
             threadId: source.threadId,
-            summary: data.summary.slice(0, 2000),
-            bullets: data.bullets,
-            keyDecisions: data.keyDecisions,
-            openQuestions: data.openQuestions,
-            nextSteps: data.nextSteps,
-            source: sourceKind,
-            aiState,
+            summary: summaryData.summary.slice(0, 2000),
+            bullets: summaryData.bullets,
+            keyDecisions: summaryData.keyDecisions,
+            openQuestions: summaryData.openQuestions,
+            nextSteps: summaryData.nextSteps,
+            source: kind,
+            aiState: state,
             requestFingerprint,
           },
           {
             actor,
             orgId,
-            ...(persistIdemKey ? { idempotencyKey: persistIdemKey } : {}),
+            ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
           },
         );
         return zMailAiSummarizeThreadResult.parse(saved.result);
+      };
+
+      try {
+        return await persistSummary(data, sourceKind, aiState);
       } catch (error: unknown) {
-        if (persistIdemKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+        // If kill switch or vy.use revocation fired mid-flight, discard late AI output and persist deterministic fallback.
+        if (sourceKind === 'ai' && error instanceof DomainError && error.code === 'AI_STOPPED') {
+          return await persistSummary(buildFallbackMailThreadSummary(agentInput), 'deterministic', 'fallback_paused');
+        }
+        if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
           const replay = await lookupIdempotencyReplay(
             deps.runtime,
             orgId,
             actor,
             'mail.ai.summarize_thread',
-            persistIdemKey,
+            input.idempotencyKey,
             requestFingerprint,
           );
           if (replay.hit) {
@@ -443,36 +454,47 @@ export async function draftMailReplyInteractive(
       }
     }
 
-    const persistIdemKey = aiState === 'fallback_busy' ? undefined : input.idempotencyKey;
-    try {
+    const persistDraft = async (
+      draftData: MailReplyDraftData,
+      kind: 'ai' | 'deterministic',
+      state: MailAiState,
+    ): Promise<MailAiDraftReplyResult> => {
       const saved = await deps.runtime.execute<{ result: MailAiDraftReplyResult }>(
         'mail.ai.draft_reply',
         {
           threadId: source.threadId,
-          subject: data.subject,
-          bodyText: data.bodyText,
+          subject: draftData.subject,
+          bodyText: draftData.bodyText,
           replyAll,
           sourceMessageId: source.sourceMessageId,
-          source: sourceKind,
-          aiState,
-          cautionNote: data.cautionNote,
+          source: kind,
+          aiState: state,
+          cautionNote: draftData.cautionNote,
           requestFingerprint,
         },
         {
           actor,
           orgId,
-          ...(persistIdemKey ? { idempotencyKey: persistIdemKey } : {}),
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
         },
       );
       return zMailAiDraftReplyResult.parse(saved.result);
+    };
+
+    try {
+      return await persistDraft(data, sourceKind, aiState);
     } catch (error: unknown) {
-      if (persistIdemKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+      // If kill switch or vy.use revocation fired mid-flight, discard late AI output and persist deterministic fallback.
+      if (sourceKind === 'ai' && error instanceof DomainError && error.code === 'AI_STOPPED') {
+        return await persistDraft(buildFallbackMailReplyDraft(agentInput), 'deterministic', 'fallback_paused');
+      }
+      if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
         const replay = await lookupIdempotencyReplay(
           deps.runtime,
           orgId,
           actor,
           'mail.ai.draft_reply',
-          persistIdemKey,
+          input.idempotencyKey,
           requestFingerprint,
         );
         if (replay.hit) {

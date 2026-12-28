@@ -202,7 +202,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     const xml = Buffer.from('<HDon><TTChung><SHDon>555</SHDon></TTChung></HDon>', 'utf8');
     const xmlSha = sha256Hex(xml);
     const xmlKey = mailKey(orgId, xmlSha);
-    await store.put(xmlKey, xml, 'application/xml');
+    await store.put(xmlKey, xml);
 
     await workerRuntime.execute(
       'mail.sync.apply',

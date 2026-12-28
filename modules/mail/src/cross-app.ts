@@ -529,30 +529,39 @@ export const mailCrossAppCreateTask = defineCommand({
     descParts.push(`Nguồn email: ${deepLink}`);
     const description = descParts.join('\n\n').slice(0, 10_000);
 
-    let taskId: string;
+    if (input.projectId) {
+      await requireTargetAppEnabled(ctx, 'projects', 'Dự án');
+    }
+
+    // Always create email-derived tasks through kernel.task.create_from_source so tainted=true and
+    // source_ref={ type: 'mail.thread', id: thread.id } propagate to AI assignee wakeups (ADR-0029/P03).
+    const created = await ctx.run<{ taskId: string }>('kernel.task.create_from_source', {
+      sourceType: 'mail.thread',
+      sourceId: thread.id,
+      title,
+      description,
+      titleFromSource: input.title === undefined,
+      positionId: input.assigneePositionId ?? null,
+      due: input.due ?? null,
+    });
+    const taskId = created.taskId;
     let projectId: string | null = null;
 
     if (input.projectId) {
-      await requireTargetAppEnabled(ctx, 'projects', 'Dự án');
-      // Enforces target Project membership & non-archived ACL under caller's own user RLS context.
-      const created = await ctx.run<{ projectId: string; taskId: string }>('projects.task.create', {
+      // Enforces target Project membership & non-archived ACL under caller's own user RLS context;
+      // any refusal rolls back the entire transaction including kernel.task.create_from_source.
+      const added = await ctx.run<{ projectId: string; taskId: string; added: boolean }>('projects.task.add', {
         projectId: input.projectId,
-        title,
-        description,
-        assigneePositionId: input.assigneePositionId ?? null,
-        ...(input.due ? { due: input.due } : {}),
-        ...(input.priority ? { priority: input.priority } : {}),
+        taskId,
       });
-      taskId = created.taskId;
-      projectId = created.projectId;
-    } else {
-      const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
-        title,
-        description,
-        assigneePositionId: input.assigneePositionId ?? null,
-        ...(input.due ? { due: input.due } : {}),
-      });
-      taskId = created.taskId;
+      projectId = added.projectId;
+      if (input.priority && input.priority !== 'none') {
+        await ctx.run('projects.task.set_metadata', {
+          projectId,
+          taskId,
+          priority: input.priority,
+        });
+      }
     }
 
     const { link } = await upsertThreadLink(ctx, {

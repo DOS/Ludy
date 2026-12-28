@@ -790,6 +790,14 @@ export const mailAiSummarizeThread = defineCommand({
     }
     await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
+    // Re-verify vy.use and live kill switches before persisting AI-generated summary output.
+    if (input.source === 'ai') {
+      const [vyAllowed, stopState] = await Promise.all([callerCanUseVy(ctx), isMailAiStopped(ctx)]);
+      if (!vyAllowed || stopState.stopped) {
+        throw new DomainError('AI_STOPPED', 422, 'Vy đang tạm dừng hoặc bạn không còn quyền dùng Vy');
+      }
+    }
+
     const boundedSummary = input.summary.trim().slice(0, MAX_AI_SUMMARY_CHARS);
     if (!boundedSummary) {
       throw new DomainError('VALIDATION', 422, 'Nội dung tóm tắt không được để trống');
@@ -928,6 +936,14 @@ export const mailAiDraftReply = defineCommand({
     }
     if (hasControlChar(input.subject)) {
       throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Tiêu đề thư chứa ký tự điều khiển không hợp lệ');
+    }
+
+    // Re-verify vy.use and live kill switches before persisting AI-generated reply draft output.
+    if (input.source === 'ai') {
+      const [vyAllowed, stopState] = await Promise.all([callerCanUseVy(ctx), isMailAiStopped(ctx)]);
+      if (!vyAllowed || stopState.stopped) {
+        throw new DomainError('AI_STOPPED', 422, 'Vy đang tạm dừng hoặc bạn không còn quyền dùng Vy');
+      }
     }
 
     // Derive reply recipients & threading headers deterministically from caller-visible non-draft
