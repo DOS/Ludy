@@ -26,6 +26,7 @@ const mockState = vi.hoisted(() => ({
   runs: [] as VyRoutineRunView[],
   readiness: [] as CoworkerReadinessItem[],
   runProposals: null as VyRoutineRunProposalsResult | null,
+  inboxDetailById: {} as Record<string, unknown>,
   runProposalsFetchCount: 0,
   approveRunBatchHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   rejectRunBatchHandler: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -207,6 +208,16 @@ vi.mock('../src/lib/api.ts', async () => {
               return {
                 queryKey: [...path, opts?.input?.runId ?? 'none'],
                 queryFn: () => Promise.resolve({ run: mockState.runs[0], proposals: [] }),
+              };
+            }
+            if (path[0] === 'inbox' && path[1] === 'get') {
+              const id = String(opts?.input?.id ?? 'none');
+              return {
+                queryKey: [...path, id],
+                queryFn: () =>
+                  mockState.inboxDetailById[id]
+                    ? Promise.resolve(mockState.inboxDetailById[id])
+                    : Promise.reject(new Error('Inbox detail not mocked')),
               };
             }
             return { queryKey: path, queryFn: () => Promise.resolve([]) };
@@ -452,6 +463,8 @@ describe('Live coworker readiness helpers (#13563)', () => {
     expect(resolveLiveCoworkerReadinessState('finance', live, [], true)).toBe('provisioning');
     expect(resolveLiveCoworkerReadinessState('sales', live, [], true)).toBe('billing_disabled');
     expect(resolveLiveCoworkerReadinessState('marketing', live, [], true)).toBe('app_disabled');
+    // Partial live readiness list must NOT fall back to empty entitlements and mislabel missing keys as 'unhired'.
+    expect(resolveLiveCoworkerReadinessState('sales', [live[0]!], [], true)).toBeNull();
     expect(findUnavailableAddOnCoworkers(['gm', 'finance', 'sales', 'marketing'], live, [], true)).toEqual([
       'finance',
       'sales',
@@ -481,6 +494,7 @@ describe('VyRoutineBatchCard & live coworker readiness UI (#13563)', () => {
       { coworkerKey: 'marketing', displayName: 'Uy', state: 'app_disabled', externalAgentProvisioned: false, externalGrantReady: false, wakeBound: false },
     ];
     mockState.runProposals = makeGroupedProposals();
+    mockState.inboxDetailById = {};
     mockState.runProposalsFetchCount = 0;
     mockState.approveRunBatchHandler.mockReset();
     mockState.rejectRunBatchHandler.mockReset();
@@ -806,6 +820,94 @@ describe('VyRoutineBatchCard & live coworker readiness UI (#13563)', () => {
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-agents-weekly_pipeline_stale_deals"]')).toBeNull();
     expect(memberContainer.querySelector(`[data-testid="vy-batch-approve-btn-${RUN_ID}"]`)?.textContent).toBe(
       'Approve 2 proposals in 1 click',
+    );
+  });
+
+  it('enforces per-item unverified signature confirmation, gates reject strictly on canReject, and requires inline preview for outbound single-review items', async () => {
+    const outboundId = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+    mockState.runProposals = makeGroupedProposals({
+      batchEligibleItems: [
+        makeProposalItem({ id: PROPOSAL_BATCH_1, revision: 2, signatureStatus: 'unverified' }),
+        makeProposalItem({ id: PROPOSAL_BATCH_2, revision: 3, signatureStatus: 'unverified', title: 'Hóa đơn 2' }),
+      ],
+      singleReviewItems: [
+        makeProposalItem({
+          id: outboundId,
+          revision: 1,
+          command: 'kernel.conversation.reply_approved',
+          title: 'Gửi tin nhắn chăm sóc khách hàng',
+          total: null,
+          sellerName: null,
+          issueDate: null,
+          isSingleApprovalOnly: true,
+          canApprove: true,
+        }),
+      ],
+      decidedItems: [],
+    });
+    mockState.inboxDetailById[outboundId] = {
+      id: outboundId,
+      engage: {
+        about: [{ label: 'Người nhận', value: 'Nguyễn Văn A' }],
+        fields: [{ key: 'Nội dung', value: 'Xin chào anh A, nhắc lịch thanh toán tuần này.' }],
+      },
+    };
+    mockState.approveRunBatchHandler.mockResolvedValueOnce({
+      runId: RUN_ID,
+      results: [
+        { id: PROPOSAL_BATCH_1, outcome: 'approved' },
+        { id: PROPOSAL_BATCH_2, outcome: 'approved' },
+      ],
+    });
+    mockState.inboxApproveHandler.mockResolvedValueOnce({});
+
+    const container = await mountNode(
+      <VyRoutineBatchCard
+        runId={RUN_ID}
+        slug="test-org"
+        canReject={false}
+        coworkerNames={COWORKER_ROSTER}
+      />,
+    );
+
+    // 1. Batch approve stays disabled until BOTH unverified items are individually acknowledged.
+    const batchBtn = container.querySelector(`[data-testid="vy-batch-approve-btn-${RUN_ID}"]`)!;
+    expect(batchBtn.disabled).toBe(true);
+
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="vy-batch-item-signature-confirm-${PROPOSAL_BATCH_1}"]`)!);
+    });
+    expect(batchBtn.disabled).toBe(true);
+
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="vy-batch-item-signature-confirm-${PROPOSAL_BATCH_2}"]`)!);
+    });
+    expect(batchBtn.disabled).toBe(false);
+
+    // 2. canReject={false} hides single-item reject button even when item.canApprove is true.
+    expect(container.querySelector(`[data-testid="vy-single-reject-btn-${outboundId}"]`)).toBeNull();
+
+    // 3. Outbound single-review item without inline summary disables Approve until Quick preview loads content.
+    const singleApproveBtn = container.querySelector(`[data-testid="vy-single-approve-btn-${outboundId}"]`)!;
+    expect(singleApproveBtn.disabled).toBe(true);
+    expect(container.querySelector(`[data-testid="vy-single-preview-required-${outboundId}"]`)).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="vy-single-preview-toggle-${outboundId}"]`)!);
+    });
+    await flush();
+
+    const previewBody = container.querySelector(`[data-testid="vy-single-preview-body-${outboundId}"]`)!;
+    expect(previewBody.textContent).toContain('Nguyễn Văn A');
+    expect(previewBody.textContent).toContain('nhắc lịch thanh toán');
+    expect(singleApproveBtn.disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(singleApproveBtn);
+    });
+    await flush();
+    expect(mockState.inboxApproveHandler).toHaveBeenCalledWith(
+      expect.objectContaining({ id: outboundId, revision: 1 }),
     );
   });
 });

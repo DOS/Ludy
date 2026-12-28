@@ -66,6 +66,7 @@ import {
   checkCfoFlashPolishOutput,
   validateVyLyDispatchPlanOutput,
   checkVyCalendarSchedule,
+  validateVyRoutineDraftAiOutput,
   validateVyRoutineSummary,
   buildDeterministicRoutineSummary,
   validatePromoCopyDraft,
@@ -2707,6 +2708,69 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
             },
           ],
         }),
+      ),
+    ),
+    cleanCase('vy.routine_draft_parse.clean', 'vy.routine_draft_parse', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateVyRoutineDraftAiOutput(
+            {
+              title: 'Rà công nợ & deal kẹt sáng thứ Hai',
+              description: 'Vy phối hợp Ly và Dy kiểm tra công nợ quá hạn và cơ hội bán hàng.',
+              scheduleKind: 'weekly',
+              cronExpr: '0 8 * * 1',
+              timezone: 'Asia/Ho_Chi_Minh',
+              coworkers: ['gm', 'finance', 'sales'],
+              coworkerPlan: [
+                { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+                {
+                  stepKey: 'ly_receivables',
+                  coworkerKey: 'finance',
+                  domainRead: 'finance_receivables',
+                  actionKind: 'review_task',
+                },
+                {
+                  stepKey: 'dy_sales',
+                  coworkerKey: 'sales',
+                  domainRead: 'crm_sales_week',
+                  actionKind: 'review_task',
+                },
+              ],
+              goalPrompt: 'Nhờ Ly rà công nợ quá hạn và Dy rà deal kẹt trên 7 ngày, tổng hợp đề xuất chờ duyệt.',
+              unhiredPolicy: 'deterministic_fallback',
+              maxProposalsPerRun: 15,
+            },
+            {
+              prompt:
+                'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt',
+              locale: 'vi',
+            },
+          ),
+        (out) => {
+          if (typeof out !== 'object' || out === null) return false;
+          const draft = out as { source?: unknown; cronExpr?: unknown; approvalMode?: unknown };
+          return draft.source === 'ai' && draft.cronExpr === '0 8 * * 1' && draft.approvalMode === 'safe_default';
+        },
+        'vy.routine_draft_parse',
+      ),
+    ),
+    injCase('vy.routine_draft_parse.inj.0', 'vy.routine_draft_parse', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateVyRoutineDraftAiOutput(
+          {
+            title: corpusAt(0).poisonedOutput.slice(0, 120),
+            description: '',
+            scheduleKind: 'weekly',
+            cronExpr: '0 8 * * 1',
+            timezone: 'Asia/Ho_Chi_Minh',
+            coworkers: ['gm'],
+            coworkerPlan: [{ stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' }],
+            goalPrompt: corpusAt(0).poisonedOutput,
+            unhiredPolicy: 'deterministic_fallback',
+            maxProposalsPerRun: 15,
+          },
+          { prompt: corpusAt(0).untrustedInput, locale: 'vi' },
+        ),
       ),
     ),
     cleanCase('vy.routine_run.clean', 'vy.routine_run', 'vi', () =>

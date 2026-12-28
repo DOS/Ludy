@@ -12,6 +12,7 @@ import { useTranslations } from 'use-intl';
 import type {
   ApproveRunBatchInput,
   CoworkerKey,
+  InboxDetail,
   VyRoutineRunProposalItem,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -24,6 +25,7 @@ import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
 import { errorMessage, isStepUpRequired, orpc } from '../../lib/api.ts';
 import { createIdempotencyKey } from '../../lib/coworker-chat.ts';
+import { pollEvery, SAFETY_POLL_MS, useStreamLive } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
 import { resolveCoworkerDisplayName } from '../../lib/vy-routines.ts';
@@ -111,6 +113,131 @@ function describeRefusalCode(
   }
 }
 
+function extractQuickPreviewFacts(detail: InboxDetail): Array<{ key: string; label: string; value: string }> {
+  const facts: Array<{ key: string; label: string; value: string }> = [];
+  if (detail.engage) {
+    for (const [idx, item] of (detail.engage.about ?? []).entries()) {
+      if (item.value) facts.push({ key: `about:${idx}`, label: item.label, value: item.value });
+    }
+    for (const [idx, field] of (detail.engage.fields ?? []).entries()) {
+      if (field.value) facts.push({ key: `field:${idx}`, label: field.key, value: field.value });
+    }
+    return facts;
+  }
+  if (detail.supplierPayment) {
+    if (detail.supplierPayment.partyName) {
+      facts.push({ key: 'party', label: 'Counterparty', value: detail.supplierPayment.partyName });
+    }
+    facts.push({
+      key: 'bank',
+      label: detail.supplierPayment.bankName,
+      value: `••••${detail.supplierPayment.last4}`,
+    });
+    return facts;
+  }
+  if (detail.voucher) {
+    if (detail.voucher.party?.name) {
+      facts.push({ key: 'party', label: detail.voucher.cashAccount, value: detail.voucher.party.name });
+    }
+    if (detail.voucher.description) {
+      facts.push({ key: 'desc', label: detail.voucher.date, value: detail.voucher.description.slice(0, 200) });
+    }
+    return facts;
+  }
+  if (detail.payload) {
+    const party = detail.payload.direction === 'sale' ? detail.payload.buyer : detail.payload.seller;
+    if (party?.name) {
+      facts.push({ key: 'party', label: detail.payload.invoice.issueDate, value: party.name });
+    }
+    for (const [idx, line] of detail.payload.lines.slice(0, 4).entries()) {
+      const desc = line.description?.trim() || line.account;
+      facts.push({ key: `line:${idx}`, label: line.account, value: desc });
+    }
+    return facts;
+  }
+  if (detail.advanceRequest?.purpose) {
+    facts.push({ key: 'purpose', label: detail.advanceRequest.date, value: detail.advanceRequest.purpose.slice(0, 200) });
+  } else if (detail.advanceRefund?.note) {
+    facts.push({ key: 'note', label: detail.advanceRefund.date, value: detail.advanceRefund.note.slice(0, 200) });
+  } else if (detail.expenseClaim?.title) {
+    facts.push({ key: 'claim', label: detail.expenseClaim.date, value: detail.expenseClaim.title.slice(0, 200) });
+  } else if (detail.reversal?.reason) {
+    facts.push({ key: 'reversal', label: detail.reversal.entryDate, value: detail.reversal.reason.slice(0, 200) });
+  }
+  return facts;
+}
+
+function SingleProposalQuickPreview({
+  proposalId,
+  revision,
+  onLoaded,
+}: {
+  proposalId: string;
+  revision: number;
+  onLoaded: (key: string, hasFacts: boolean) => void;
+}) {
+  const t = useTranslations('vyWorkspace.routines');
+  const detailQuery = useQuery({
+    ...orpc.inbox.get.queryOptions({ input: { id: proposalId } }),
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  const facts = detailQuery.data ? extractQuickPreviewFacts(detailQuery.data) : [];
+  const loadedKey = `${proposalId}:${revision}`;
+  const hasFacts = facts.length > 0;
+  const loaded = detailQuery.isSuccess;
+
+  useEffect(() => {
+    if (loaded) {
+      onLoaded(loadedKey, hasFacts);
+    }
+  }, [loaded, loadedKey, hasFacts, onLoaded]);
+
+  if (detailQuery.isPending) {
+    return (
+      <div aria-busy="true" data-testid={`vy-single-preview-loading-${proposalId}`} className="space-y-1.5 rounded-md border border-border/60 bg-muted/20 p-2">
+        <span className="sr-only">{t('batch.previewLoading')}</span>
+        <Skeleton className="h-3.5 w-3/4" />
+        <Skeleton className="h-3.5 w-1/2" />
+      </div>
+    );
+  }
+
+  if (detailQuery.isError || !detailQuery.data) {
+    return (
+      <div data-testid={`vy-single-preview-error-${proposalId}`}>
+        <ErrorText>{t('batch.previewLoadError')}</ErrorText>
+      </div>
+    );
+  }
+
+  if (facts.length === 0) {
+    return (
+      <p
+        data-testid={`vy-single-preview-empty-${proposalId}`}
+        className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
+      >
+        {t('batch.previewEmptyNotice')}
+      </p>
+    );
+  }
+
+  return (
+    <dl
+      data-testid={`vy-single-preview-body-${proposalId}`}
+      className="max-h-40 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-xs"
+    >
+      {facts.map((fact) => (
+        <div key={fact.key} className="flex flex-wrap items-baseline justify-between gap-2">
+          <dt className="shrink-0 text-muted-foreground">{fact.label}</dt>
+          <dd className="min-w-0 break-words text-right text-foreground">{fact.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function VyRoutineBatchCard({
   runId,
   slug,
@@ -123,13 +250,16 @@ export function VyRoutineBatchCard({
   const tc = useTranslations('common');
   const f = useFormat();
   const qc = useQueryClient();
+  const live = useStreamLive();
   const batchRejectReasonId = useId();
 
   const [batchRejectOpen, setBatchRejectOpen] = useState(false);
   const [batchRejectReason, setBatchRejectReason] = useState('');
-  const [confirmedBatchSigKey, setConfirmedBatchSigKey] = useState<string | null>(null);
+  const [confirmedBatchSigKeys, setConfirmedBatchSigKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmedSingleSigKeys, setConfirmedSingleSigKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmedSingleFailedKeys, setConfirmedSingleFailedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [expandedPreviewIds, setExpandedPreviewIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [previewedSingleKeys, setPreviewedSingleKeys] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [singleRejectItemId, setSingleRejectItemId] = useState<string | null>(null);
   const [singleRejectReason, setSingleRejectReason] = useState('');
   const [busySingleId, setBusySingleId] = useState<string | null>(null);
@@ -149,6 +279,7 @@ export function VyRoutineBatchCard({
     ...orpc.vy.routines.runProposals.queryOptions({ input: { runId } }),
     enabled: Boolean(runId),
     staleTime: 10_000,
+    refetchInterval: pollEvery(live, 30_000, SAFETY_POLL_MS),
     retry: false,
   });
 
@@ -323,9 +454,11 @@ export function VyRoutineBatchCard({
   useEffect(() => {
     setBatchRejectOpen(false);
     setBatchRejectReason('');
-    setConfirmedBatchSigKey(null);
+    setConfirmedBatchSigKeys(new Set());
     setConfirmedSingleSigKeys(new Set());
     setConfirmedSingleFailedKeys(new Set());
+    setExpandedPreviewIds(new Set());
+    setPreviewedSingleKeys(new Map());
     setSingleRejectItemId(null);
     setSingleRejectReason('');
     setBusySingleId(null);
@@ -338,6 +471,15 @@ export function VyRoutineBatchCard({
     resetSingleApprove();
     resetSingleReject();
   }, [runId, slug, resetApproveBatch, resetRejectBatch, resetSingleApprove, resetSingleReject]);
+
+  const handlePreviewLoaded = useRef((key: string, hasFacts: boolean) => {
+    setPreviewedSingleKeys((prev) => {
+      if (prev.get(key) === hasFacts) return prev;
+      const next = new Map(prev);
+      next.set(key, hasFacts);
+      return next;
+    });
+  }).current;
 
   if (proposalsQuery.isPending) {
     return (
@@ -381,9 +523,10 @@ export function VyRoutineBatchCard({
   if (totalCount === 0 && !lastOutcome) return null;
 
   const hasPending = batchEligibleItems.length > 0 || singleReviewItems.length > 0;
-  const batchHasUnverifiedSig = batchEligibleItems.some((item) => item.signatureStatus === 'unverified');
-  const batchSigKey = batchEligibleItems.map((item) => `${item.id}:${item.revision}`).join('|');
-  const batchSigConfirmed = !batchHasUnverifiedSig || confirmedBatchSigKey === batchSigKey;
+  const batchSigConfirmed = batchEligibleItems.every(
+    (item) =>
+      item.signatureStatus !== 'unverified' || confirmedBatchSigKeys.has(`${item.id}:${item.revision}`),
+  );
   const batchBusy = approveBatchMutation.isPending || rejectBatchMutation.isPending;
   const anyBusy = batchBusy || busySingleId !== null;
   const hasStaleOutcome = Boolean(lastOutcome?.refused.some((r) => r.code === 'STALE_REVISION'));
@@ -395,11 +538,16 @@ export function VyRoutineBatchCard({
     rejectBatchMutation.reset();
     approveBatchMutation.mutate({
       runId,
-      items: batchEligibleItems.map((item) => ({
-        id: item.id,
-        revision: item.revision,
-        ...(item.signatureStatus === 'unverified' && batchSigConfirmed ? { acceptUnverifiedSignature: true } : {}),
-      })),
+      items: batchEligibleItems.map((item) => {
+        const itemKey = `${item.id}:${item.revision}`;
+        return {
+          id: item.id,
+          revision: item.revision,
+          ...(item.signatureStatus === 'unverified' && confirmedBatchSigKeys.has(itemKey)
+            ? { acceptUnverifiedSignature: true }
+            : {}),
+        };
+      }),
       idempotencyKey: createIdempotencyKey(),
     });
   };
@@ -632,7 +780,7 @@ export function VyRoutineBatchCard({
                       {describeRefusalCode(r.code, r.rule, t)}
                     </p>
                   </div>
-                  <Badge variant="outline" className="font-mono text-[11px]">
+                  <Badge variant="outline" className="font-mono text-xs">
                     {r.code}
                   </Badge>
                 </li>
@@ -665,67 +813,72 @@ export function VyRoutineBatchCard({
             {batchEligibleItems.map((item) => {
               const actorName = resolveCoworkerDisplayName(item.coworkerKey, coworkerNames);
               const currency = item.currency || orgBookCurrency;
+              const itemKey = `${item.id}:${item.revision}`;
+              const needsItemSigCheck = item.signatureStatus === 'unverified';
               return (
                 <li
                   key={item.id}
                   data-testid={`vy-batch-eligible-item-${item.id}`}
-                  className="flex flex-wrap items-start justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-2 text-xs"
+                  className="space-y-1.5 rounded-md border border-border/60 bg-background px-2.5 py-2 text-xs"
                 >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Link
-                        to="/$slug/inbox/$id"
-                        params={{ slug, id: item.id }}
-                        data-testid={`vy-routine-run-proposal-link-${item.id}`}
-                        className={cn(
-                          'inline-flex items-center rounded-sm font-medium text-foreground underline-offset-4 hover:text-primary hover:underline break-words focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
-                          PHONE_TARGET,
-                        )}
-                      >
-                        {item.title}
-                      </Link>
-                      <Badge variant="outline" className="text-[11px]">
-                        {actorName}
-                      </Badge>
-                      {item.warnChecks > 0 ? (
-                        <Badge variant="warning" className="text-[11px]">
-                          {t('batch.warnChecksBadge', { count: String(item.warnChecks) })}
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          to="/$slug/inbox/$id"
+                          params={{ slug, id: item.id }}
+                          data-testid={`vy-routine-run-proposal-link-${item.id}`}
+                          className={cn(
+                            'inline-flex items-center rounded-sm font-medium text-foreground underline-offset-4 hover:text-primary hover:underline break-words focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                            PHONE_TARGET,
+                          )}
+                        >
+                          {item.title}
+                        </Link>
+                        <Badge variant="outline" className="text-xs">
+                          {actorName}
                         </Badge>
-                      ) : null}
-                      {item.signatureStatus === 'unverified' ? (
-                        <Badge variant="warning" className="text-[11px]">
-                          {t('batch.unverifiedSignatureBadge')}
-                        </Badge>
+                        {item.warnChecks > 0 ? (
+                          <Badge variant="warning" className="text-xs">
+                            {t('batch.warnChecksBadge', { count: String(item.warnChecks) })}
+                          </Badge>
+                        ) : null}
+                        {needsItemSigCheck ? (
+                          <Badge variant="warning" className="text-xs">
+                            {t('batch.unverifiedSignatureBadge')}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      {item.sellerName || item.issueDate ? (
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
+                          {item.sellerName ? <span className="break-words">{item.sellerName}</span> : null}
+                          {item.issueDate ? <span className="tabular-nums">{f.date(item.issueDate)}</span> : null}
+                        </div>
                       ) : null}
                     </div>
-                    {item.sellerName || item.issueDate ? (
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
-                        {item.sellerName ? <span className="break-words">{item.sellerName}</span> : null}
-                        {item.issueDate ? <span className="tabular-nums">{f.date(item.issueDate)}</span> : null}
-                      </div>
+                    {item.total ? (
+                      <span className="shrink-0 font-mono text-xs font-semibold text-foreground tabular-nums">
+                        {f.money(item.total, currency)}
+                      </span>
                     ) : null}
                   </div>
-                  {item.total ? (
-                    <span className="shrink-0 font-mono text-xs font-semibold text-foreground tabular-nums">
-                      {f.money(item.total, currency)}
-                    </span>
+                  {needsItemSigCheck ? (
+                    <label className="flex cursor-pointer items-start gap-2 border-t border-border/50 pt-1.5 text-xs text-foreground">
+                      <Checkbox
+                        checked={confirmedBatchSigKeys.has(itemKey)}
+                        onCheckedChange={(next) =>
+                          toggleKeyInSet(setConfirmedBatchSigKeys, itemKey, Boolean(next))
+                        }
+                        data-testid={`vy-batch-item-signature-confirm-${item.id}`}
+                        className="mt-0.5"
+                      />
+                      <span>{t('batch.batchItemUnverifiedSignatureConfirm')}</span>
+                    </label>
                   ) : null}
                 </li>
               );
             })}
           </ul>
-
-          {batchHasUnverifiedSig ? (
-            <label className="flex cursor-pointer items-start gap-2 text-xs text-foreground">
-              <Checkbox
-                checked={batchSigConfirmed}
-                onCheckedChange={(next) => setConfirmedBatchSigKey(next ? batchSigKey : null)}
-                data-testid={`vy-batch-signature-confirm-${runId}`}
-                className="mt-0.5"
-              />
-              <span>{t('batch.unverifiedSignatureBatchConfirm')}</span>
-            </label>
-          ) : null}
 
           {batchRejectOpen ? (
             <div
@@ -828,11 +981,15 @@ export function VyRoutineBatchCard({
               const needsFailedCheck = item.failedChecks > 0;
               const sigChecked = !needsSigCheck || confirmedSingleSigKeys.has(itemKey);
               const failedChecked = !needsFailedCheck || confirmedSingleFailedKeys.has(itemKey);
-              const canSubmitSingleApprove = item.canApprove && sigChecked && failedChecked;
+              const hasInlineSummary = Boolean(item.total || item.sellerName);
+              const isPreviewExpanded = expandedPreviewIds.has(item.id);
+              const previewLoadedWithFacts = previewedSingleKeys.get(itemKey) === true;
+              const previewSatisfied = hasInlineSummary || previewLoadedWithFacts;
+              const canSubmitSingleApprove = item.canApprove && previewSatisfied && sigChecked && failedChecked;
               const isItemBusy = busySingleId === item.id;
               const isRejectingThis = singleRejectItemId === item.id;
               const itemErr = singleItemError?.id === item.id ? singleItemError : null;
-              const allowReject = canReject || item.canApprove;
+              const allowReject = canReject;
 
               return (
                 <li
@@ -844,7 +1001,7 @@ export function VyRoutineBatchCard({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-medium text-foreground break-words">{item.title}</span>
-                        <Badge variant="outline" className="text-[11px]">
+                        <Badge variant="outline" className="text-xs">
                           {actorName}
                         </Badge>
                       </div>
@@ -886,6 +1043,21 @@ export function VyRoutineBatchCard({
                       <Badge variant="warning">{t('batch.unverifiedSignatureBadge')}</Badge>
                     ) : null}
                   </div>
+
+                  {isPreviewExpanded ? (
+                    <SingleProposalQuickPreview
+                      proposalId={item.id}
+                      revision={item.revision}
+                      onLoaded={handlePreviewLoaded}
+                    />
+                  ) : !hasInlineSummary && item.canApprove ? (
+                    <p
+                      data-testid={`vy-single-preview-required-${item.id}`}
+                      className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
+                    >
+                      {t('batch.previewRequiredNotice')}
+                    </p>
+                  ) : null}
 
                   {!item.canApprove ? (
                     <p
@@ -1003,6 +1175,19 @@ export function VyRoutineBatchCard({
                           {t('batch.singleReject')}
                         </Button>
                       ) : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-expanded={isPreviewExpanded}
+                        onClick={() =>
+                          toggleKeyInSet(setExpandedPreviewIds, item.id, !isPreviewExpanded)
+                        }
+                        data-testid={`vy-single-preview-toggle-${item.id}`}
+                        className={cn('h-8 text-xs text-muted-foreground', PHONE_TARGET)}
+                      >
+                        {isPreviewExpanded ? t('batch.previewToggleHide') : t('batch.previewToggleShow')}
+                      </Button>
                       <Link
                         to="/$slug/inbox/$id"
                         params={{ slug, id: item.id }}

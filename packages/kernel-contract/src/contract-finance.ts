@@ -279,6 +279,16 @@ import {
   zExportTemplateSuggestResult,
   zExportTemplateUpdate,
 } from './finance-export-templates.ts';
+import {
+  zMisaCatalogClearInput,
+  zMisaCatalogClearResult,
+  zMisaCatalogGetInput,
+  zMisaCatalogListInput,
+  zMisaCatalogSlotSummary,
+  zMisaCatalogSlotView,
+  zMisaCatalogUploadAndSyncInput,
+  zMisaCatalogUploadAndSyncResult,
+} from './misa-master-catalog.ts';
 import { zIntegrationProbeInput, zIntegrationProbeResult } from './finance-integration-probe.ts';
 import {
   zMarketplaceBalance,
@@ -2209,6 +2219,14 @@ export const financeContractParts = {
     update: oc.input(zExportTemplateUpdate).output(zExportTemplate),
     delete: oc.input(zExportTemplateDelete).output(z.object({ removed: z.boolean() })),
     suggest: oc.input(zExportTemplateSuggestInput).output(zExportTemplateSuggestResult),
+  },
+  // MISA 5-catalog master sync (Wave 33-1, Refs #13538; backend #13401): lightweight summaries, bounded preview,
+  // verified purpose='import' .xlsx upload -> ludy-extract sandbox -> Runtime.execute, and per-slot clear.
+  financeMisaCatalog: {
+    list: oc.input(zMisaCatalogListInput.optional()).output(z.array(zMisaCatalogSlotSummary)),
+    get: oc.input(zMisaCatalogGetInput).output(zMisaCatalogSlotView.nullable()),
+    uploadAndSync: oc.input(zMisaCatalogUploadAndSyncInput).output(zMisaCatalogUploadAndSyncResult),
+    clear: oc.input(zMisaCatalogClearInput).output(zMisaCatalogClearResult),
   },
   // Stateless 1-click Test-Before-Save integration probes (Wave 66c, #7990): owners and admins test credentials in memory before saving.
   integrationProbes: {

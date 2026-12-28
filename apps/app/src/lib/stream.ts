@@ -89,6 +89,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'today.contactAttention' ||
         path === 'vy.activity.list' ||
         path === 'vy.activity.detail' ||
+        path === 'vy.routines.runProposals' ||
+        path === 'vy.routines.runsList' ||
+        path === 'vy.routines.runDetail' ||
         path === 'files.recent' ||
         path === 'files.batch' ||
         (path === 'inbox.get' && inputId(query) === id) ||

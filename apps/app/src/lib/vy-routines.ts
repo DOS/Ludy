@@ -168,9 +168,9 @@ export function resolveLiveCoworkerReadinessState(
   provisioningEnabled: boolean,
 ): CoworkerReadinessState | null {
   if (coworkerKey === 'analytics') return null;
-  if (liveItems) {
+  if (liveItems !== undefined) {
     const match = liveItems.find((item) => item.coworkerKey === coworkerKey);
-    if (match) return match.state;
+    return match ? match.state : null;
   }
   const legacy = resolveCoworkerReadiness(coworkerKey, fallbackEntitlements, provisioningEnabled);
   if (legacy === 'active') return 'active_ready';
