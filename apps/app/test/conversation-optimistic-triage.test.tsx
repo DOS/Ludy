@@ -1806,6 +1806,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
     testState.qc.setQueryData(facetsKey, {
       byStatus: { new: 5, pending: 0, resolved: 0 },
       byAssignee: { me: 2, unassigned: 3 },
+      byKind: { comment_thread: 5, direct: 0, email: 0, lead: 0 },
       byChannel: [],
     });
 
@@ -1891,6 +1892,7 @@ describe('mounted optimistic triage and UI primitives (#9224)', () => {
         deferredFacets.resolve({
           byStatus: { new: 7, pending: 0, resolved: 0 },
           byAssignee: { me: 3, unassigned: 4 },
+          byKind: { comment_thread: 7, direct: 0, email: 0, lead: 0 },
           byChannel: [],
         });
         deferredDetail.resolve(freshDetail);
