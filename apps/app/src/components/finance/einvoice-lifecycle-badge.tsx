@@ -14,7 +14,7 @@ interface LifecycleBadgeMeta {
 
 const LIFECYCLE_BADGE_META: Readonly<Record<EInvoicePullPreviewLifecycleStatus, LifecycleBadgeMeta>> = {
   active: { variant: 'success', icon: 'check' },
-  adjusted_original: { variant: 'warning', icon: 'edit' },
+  adjusted_original: { variant: 'warning', icon: 'flag' },
   adjusted: { variant: 'brand', icon: 'edit' },
   replaced: { variant: 'destructive', icon: 'repeat' },
   cancelled: { variant: 'destructive', icon: 'remove' },

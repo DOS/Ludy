@@ -10,6 +10,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   EINVOICE_PULL_PREVIEW_LIFECYCLE_STATUSES,
   EINVOICE_PULL_PREVIEW_PROVIDER_IDS,
+  zEInvoiceLifecycleCheckExportInput,
+  zEInvoicePullPreviewInput,
   type EInvoiceLifecycleCheckExportResult,
   type EInvoicePullPreviewResult,
   type EInvoicePullProviderState,
@@ -201,7 +203,7 @@ describe('Wave 33-3 export lifecycle guard banner (#13540)', () => {
     expect(html).not.toMatch(/Hỏi Ly|Ask Ly|Nhờ Ly/i);
   });
 
-  it('renders actionable generic fallback when checkResult is null', () => {
+  it('renders actionable generic fallback when checkResult is null and hides decimal zero total', () => {
     const html = render(
       <ExportLifecycleGuardBannerView slug="acme" checkResult={null} showJournalLink={false} />,
       'en',
@@ -210,6 +212,52 @@ describe('Wave 33-3 export lifecycle guard banner (#13540)', () => {
     expect(html).toContain(en.exportLifecycleGuard.descriptionGeneric);
     expect(html).toContain('href="/acme/portal-invoices"');
     expect(html).not.toContain('data-testid="export-lifecycle-guard-journal-link"');
+
+    const zeroTotalHtml = render(
+      <ExportLifecycleGuardBannerView
+        slug="acme"
+        checkResult={{
+          blocked: true,
+          checkedVoucherCount: 1,
+          blockedTotalAmount: '0.00',
+          code: 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED',
+          findingsCount: 1,
+          statuses: ['cancelled'],
+          documentIds: ['doc-1'],
+          blockedItems: [],
+          truncated: false,
+          message: 'Blocked',
+        }}
+      />,
+      'vi',
+    );
+    expect(zeroTotalHtml).not.toContain('data-testid="export-lifecycle-guard-total"');
+  });
+
+  it('rejects invalid calendar dates and reversed ranges in pull/lifecycle input schemas', () => {
+    expect(
+      zEInvoicePullPreviewInput.safeParse({
+        direction: 'purchase',
+        fromDate: '2026-02-31',
+        toDate: '2026-03-01',
+      }).success,
+    ).toBe(false);
+    expect(
+      zEInvoiceLifecycleCheckExportInput.safeParse({
+        direction: 'purchase',
+        from: '2026-12-31',
+        to: '2026-12-01',
+        useRange: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      zEInvoiceLifecycleCheckExportInput.safeParse({
+        direction: 'sale',
+        from: '2026-12-01',
+        to: '2026-12-31',
+        useRange: true,
+      }).success,
+    ).toBe(true);
   });
 });
 
@@ -321,6 +369,36 @@ describe('Wave 33-3 read-only VN e-invoice pull preview panel (#13540)', () => {
       'en',
     );
     expect(emptyHtml).toContain('data-testid="einvoice-pull-empty"');
+
+    const unsafeCodeHtml = render(
+      <EinvoicePullPreviewView
+        slug="acme"
+        canManage
+        provider="vnpt_invoice"
+        direction="purchase"
+        fromDate="2026-12-01"
+        toDate="2026-12-31"
+        transportErrorCode="secret leaked from https://internal.example"
+      />,
+      'en',
+    );
+    expect(unsafeCodeHtml).toContain('data-testid="einvoice-pull-error"');
+    expect(unsafeCodeHtml).not.toContain('secret leaked');
+    expect(unsafeCodeHtml).toContain('unavailable');
+
+    const preloadedHtml = render(
+      <EinvoicePullPreviewView
+        slug="acme"
+        canManage
+        provider="viettel_sinvoice"
+        direction="purchase"
+        fromDate="2026-12-01"
+        toDate="2026-12-31"
+        initialProviders={makeProviders(['viettel_sinvoice'])}
+      />,
+      'en',
+    );
+    expect(preloadedHtml).toContain(en.einvoicePull.connectionState.active);
   });
 
   it('renders responsive desktop table and mobile stacked cards with lifecycle badges and truncation note', () => {

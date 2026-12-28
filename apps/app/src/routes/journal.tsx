@@ -643,10 +643,6 @@ export function JournalPage() {
           (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error));
         if (isEinvoiceLifecycleExportBlockedError(activeExportError)) {
           const blockedDirection = exportMisaSales.error ? 'sale' : 'purchase';
-          const candidateDocIds = rows
-            .filter((entry) => entry.sourceType === 'finance.purchase_document')
-            .map((entry) => entry.sourceId)
-            .filter((id): id is string => typeof id === 'string' && id.length > 0);
           return (
             <div className="accounting-panel-reveal mb-4">
               <ExportLifecycleGuardBanner
@@ -654,7 +650,9 @@ export function JournalPage() {
                 error={activeExportError}
                 direction={blockedDirection}
                 legalEntityId={entity.legalEntityId}
-                documentIds={candidateDocIds}
+                from={from || undefined}
+                to={to || undefined}
+                useRange
                 showJournalLink={false}
               />
             </div>

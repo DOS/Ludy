@@ -42,7 +42,16 @@ export type EInvoicePullProviderState = z.infer<typeof zEInvoicePullProviderStat
 export const EINVOICE_PULL_PREVIEW_DIRECTIONS = ['purchase', 'sale'] as const;
 export type EInvoicePullPreviewDirection = (typeof EINVOICE_PULL_PREVIEW_DIRECTIONS)[number];
 
-const zIsoDateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
+function isValidIsoCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+const zIsoDateStr = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
+  .refine(isValidIsoCalendarDate, 'Invalid calendar date');
 
 export const zEInvoicePullPreviewInput = z.object({
   legalEntityId: zId.optional(),
@@ -93,11 +102,16 @@ export type EInvoicePullPreviewResult = z.infer<typeof zEInvoicePullPreviewResul
 
 export const EINVOICE_LIFECYCLE_CHECK_MAX_DOCS = 20_000;
 
-export const zEInvoiceLifecycleCheckExportInput = z.object({
-  legalEntityId: zId.optional(),
-  direction: z.enum(EINVOICE_PULL_PREVIEW_DIRECTIONS),
-  documentIds: z.array(zId).max(EINVOICE_LIFECYCLE_CHECK_MAX_DOCS),
-});
+export const zEInvoiceLifecycleCheckExportInput = z
+  .object({
+    legalEntityId: zId.optional(),
+    direction: z.enum(EINVOICE_PULL_PREVIEW_DIRECTIONS),
+    documentIds: z.array(zId).max(EINVOICE_LIFECYCLE_CHECK_MAX_DOCS).optional(),
+    from: zIsoDateStr.optional(),
+    to: zIsoDateStr.optional(),
+    useRange: z.boolean().optional(),
+  })
+  .refine((v) => !v.from || !v.to || v.from <= v.to, 'Expected from <= to');
 export type EInvoiceLifecycleCheckExportInput = z.infer<typeof zEInvoiceLifecycleCheckExportInput>;
 
 export const zEInvoiceLifecycleBlockedItem = z.object({

@@ -206,8 +206,12 @@ export function ExportTemplateDrawer({
     );
   };
 
+  const [lastDownloadKind, setLastDownloadKind] = useState<ExportTemplateVoucherKind>(voucherKind);
+
   const downloadFile = useMutation({
     mutationFn: async (target: { preset?: ExportTemplatePreset; template?: ExportTemplate }) => {
+      const actualKind = target.template?.voucherKind ?? target.preset?.voucherKind ?? voucherKind;
+      setLastDownloadKind(actualKind);
       const baseParams = exportQuery(
         { ...(from ? { from } : {}), ...(to ? { to } : {}) },
         legalEntityId,
@@ -341,8 +345,11 @@ export function ExportTemplateDrawer({
               <ExportLifecycleGuardBanner
                 slug={getCurrentOrg() ?? ''}
                 error={downloadFile.error}
-                direction={voucherKind === 'sale' ? 'sale' : 'purchase'}
+                direction={lastDownloadKind === 'sale' ? 'sale' : 'purchase'}
                 legalEntityId={legalEntityId}
+                from={from}
+                to={to}
+                useRange
               />
             ) : (
               <ErrorText>{errorMessage(downloadFile.error)}</ErrorText>

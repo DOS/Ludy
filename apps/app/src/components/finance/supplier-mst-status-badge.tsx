@@ -47,8 +47,8 @@ const MST_BADGE_META: Readonly<Record<SupplierMstBadgeStatus, BadgeMeta>> = {
   inactive: { variant: 'destructive', projectIcon: 'remove' },
   closed: { variant: 'destructive', projectIcon: 'archive' },
   abandoned: { variant: 'destructive', projectIcon: 'alertTriangle' },
-  not_found: { variant: 'destructive', projectIcon: 'flag' },
-  missing_source: { variant: 'outline', navIcon: 'info' },
+  not_found: { variant: 'destructive', projectIcon: 'unlink' },
+  missing_source: { variant: 'outline', projectIcon: 'file' },
   unknown: { variant: 'outline', navIcon: 'info' },
 };
 

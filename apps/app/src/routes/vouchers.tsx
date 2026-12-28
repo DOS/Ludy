@@ -1506,6 +1506,9 @@ export function VouchersPage() {
               error={exportMisa.error}
               direction="purchase"
               legalEntityId={entity.legalEntityId}
+              from={from || undefined}
+              to={to || undefined}
+              useRange
             />
           ) : (
             <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>

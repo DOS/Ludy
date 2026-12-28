@@ -3,12 +3,13 @@
 // Strictly preview-only: zero auto-write, zero auto-post, zero credential exposure.
 // Desktop (>= md / 1440px): semantic sticky-header <table> inside a keyboard-scrollable named region.
 // Mobile (< md / 375px): stacked accessible cards with zero horizontal overflow.
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EINVOICE_PULL_PREVIEW_PROVIDER_IDS,
+  type EInvoiceConnection,
   type EInvoicePullPreviewDirection,
   type EInvoicePullPreviewProviderId,
   type EInvoicePullPreviewResult,
@@ -33,9 +34,34 @@ import {
   TableHeader,
   TableRow,
 } from '@ludy/ui/components/table';
-import { client } from '../../lib/api.ts';
+import { client, orpc } from '../../lib/api.ts';
 import { formatMoney } from '../../lib/format.ts';
 import { EinvoiceLifecycleBadge } from './einvoice-lifecycle-badge.tsx';
+
+function safeErrorCode(raw: string | null | undefined): string {
+  if (!raw) return 'unavailable';
+  const trimmed = raw.trim();
+  return /^[A-Za-z0-9_]{1,64}$/.test(trimmed) ? trimmed : 'unavailable';
+}
+
+function providersFromConnections(
+  connections: readonly EInvoiceConnection[] | undefined,
+  legalEntityId: string | undefined,
+): EInvoicePullProviderState[] {
+  const scoped = connections
+    ? connections.filter((c) => !legalEntityId || c.legalEntityId === legalEntityId)
+    : [];
+  return EINVOICE_PULL_PREVIEW_PROVIDER_IDS.map((id) => {
+    const matches = scoped.filter((c) => c.provider === id);
+    const conn = matches.find((c) => c.status === 'active') ?? matches[0];
+    return {
+      id,
+      configured: conn?.status === 'active',
+      connectionStatus: conn?.status ?? 'unconfigured',
+      lastTestedAt: conn?.lastTestedAt ?? null,
+    };
+  });
+}
 
 function formatInvoiceDisplay(symbol: string, number: string): string {
   const parts = [symbol.trim(), number.trim()].filter((p) => p.length > 0);
@@ -77,6 +103,7 @@ export interface EinvoicePullPreviewViewProps {
   onFromDateChange?: ((next: string) => void) | undefined;
   onToDateChange?: ((next: string) => void) | undefined;
   onSubmitPreview?: (() => void) | undefined;
+  initialProviders?: readonly EInvoicePullProviderState[] | undefined;
   result?: EInvoicePullPreviewResult | null | undefined;
   loading?: boolean | undefined;
   invalidRange?: boolean | undefined;
@@ -95,6 +122,7 @@ export function EinvoicePullPreviewView({
   onFromDateChange,
   onToDateChange,
   onSubmitPreview,
+  initialProviders,
   result = null,
   loading = false,
   invalidRange = false,
@@ -108,7 +136,12 @@ export function EinvoicePullPreviewView({
   const toInputId = useId();
   const captionId = useId();
 
-  const providers = result?.providers && result.providers.length > 0 ? result.providers : defaultProviderList();
+  const providers =
+    result?.providers && result.providers.length > 0
+      ? result.providers
+      : initialProviders && initialProviders.length > 0
+        ? initialProviders
+        : defaultProviderList();
   const selectedMeta =
     providers.find((p) => p.id === provider) ?? {
       id: provider,
@@ -291,7 +324,7 @@ export function EinvoicePullPreviewView({
         <Alert variant="destructive" data-testid="einvoice-pull-error">
           <ProjectIcon name="alertTriangle" className="size-4 shrink-0" />
           <AlertTitle>{t('states.errorTitle')}</AlertTitle>
-          <AlertDescription>{t('states.errorBody', { code: transportErrorCode })}</AlertDescription>
+          <AlertDescription>{t('states.errorBody', { code: safeErrorCode(transportErrorCode) })}</AlertDescription>
         </Alert>
       )}
 
@@ -300,7 +333,7 @@ export function EinvoicePullPreviewView({
           <ProjectIcon name="alertTriangle" className="size-4 shrink-0" />
           <AlertTitle>{t('states.errorTitle')}</AlertTitle>
           <AlertDescription>
-            {t('states.errorBody', { code: result.errorCode ?? 'unavailable' })}
+            {t('states.errorBody', { code: safeErrorCode(result.errorCode) })}
           </AlertDescription>
         </Alert>
       )}
@@ -446,10 +479,24 @@ export function EinvoicePullPreviewPanel({
   defaultToDate,
   canManage,
 }: EinvoicePullPreviewPanelProps) {
+  const connectionsQuery = useQuery(orpc.einvoice.connections.list.queryOptions());
+  const initialProviders = useMemo(
+    () => providersFromConnections(connectionsQuery.data, legalEntityId),
+    [connectionsQuery.data, legalEntityId],
+  );
   const [provider, setProvider] = useState<EInvoicePullPreviewProviderId>(EINVOICE_PULL_PREVIEW_PROVIDER_IDS[0]);
+  const [userPickedProvider, setUserPickedProvider] = useState(false);
   const [direction, setDirection] = useState<EInvoicePullPreviewDirection>(defaultDirection);
   const [fromDate, setFromDate] = useState(defaultFromDate);
   const [toDate, setToDate] = useState(defaultToDate);
+
+  useEffect(() => {
+    if (userPickedProvider) return;
+    const firstActive = initialProviders.find((p) => p.configured);
+    if (firstActive && firstActive.id !== provider) {
+      setProvider(firstActive.id);
+    }
+  }, [initialProviders, provider, userPickedProvider]);
 
   const invalidRange = Boolean(fromDate && toDate && fromDate > toDate);
 
@@ -472,7 +519,9 @@ export function EinvoicePullPreviewPanel({
       direction={direction}
       fromDate={fromDate}
       toDate={toDate}
+      initialProviders={initialProviders}
       onProviderChange={(next) => {
+        setUserPickedProvider(true);
         setProvider(next);
         previewMutation.reset();
       }}
@@ -496,9 +545,11 @@ export function EinvoicePullPreviewPanel({
       invalidRange={invalidRange}
       transportErrorCode={
         previewMutation.error
-          ? (typeof (previewMutation.error as { code?: unknown }).code === 'string'
-              ? String((previewMutation.error as { code: string }).code)
-              : 'unavailable')
+          ? safeErrorCode(
+              typeof (previewMutation.error as { code?: unknown }).code === 'string'
+                ? String((previewMutation.error as { code: string }).code)
+                : null,
+            )
           : null
       }
     />

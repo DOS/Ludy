@@ -39,6 +39,13 @@ function formatInvoiceRef(item: EInvoiceLifecycleBlockedItem): string {
 const ACTION_LINK_CLASS =
   'inline-flex min-h-11 max-w-full items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-link whitespace-normal break-words transition-colors motion-reduce:transition-none hover:bg-muted/60 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
+function isPositiveDecimalString(value: string | null): value is string {
+  if (!value) return false;
+  const trimmed = value.trim();
+  if (trimmed === '' || trimmed.startsWith('-')) return false;
+  return !/^0(?:\.0+)?$/.test(trimmed);
+}
+
 export interface ExportLifecycleGuardBannerViewProps {
   slug: string;
   checkResult?: EInvoiceLifecycleCheckExportResult | null | undefined;
@@ -59,7 +66,7 @@ export function ExportLifecycleGuardBannerView({
   const findingsCount = checkResult?.findingsCount ?? 0;
   const blockedItems = checkResult?.blockedItems ?? [];
   const blockedTotal = checkResult?.blockedTotalAmount ?? null;
-  const hasPositiveTotal = blockedTotal !== null && blockedTotal !== '0' && blockedTotal !== '';
+  const hasPositiveTotal = isPositiveDecimalString(blockedTotal);
 
   return (
     <Alert
@@ -167,6 +174,9 @@ export interface ExportLifecycleGuardBannerProps {
   direction?: EInvoicePullPreviewDirection | undefined;
   legalEntityId?: string | undefined;
   documentIds?: readonly string[] | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+  useRange?: boolean | undefined;
   showJournalLink?: boolean | undefined;
   className?: string | undefined;
 }
@@ -177,21 +187,29 @@ export function ExportLifecycleGuardBanner({
   direction = 'purchase',
   legalEntityId,
   documentIds,
+  from,
+  to,
+  useRange = false,
   showJournalLink = true,
   className,
 }: ExportLifecycleGuardBannerProps) {
   const isBlocked = isEinvoiceLifecycleExportBlockedError(error);
   const uniqueDocIds = isBlocked && documentIds ? [...new Set(documentIds.filter(Boolean))] : [];
+  const hasDocIds = uniqueDocIds.length > 0;
+  const shouldCheck = isBlocked && (hasDocIds || useRange || Boolean(from) || Boolean(to));
 
   const checkQuery = useQuery({
     ...orpc.financeEinvoiceLifecycle.checkExport.queryOptions({
       input: {
         direction,
-        documentIds: uniqueDocIds,
         ...(legalEntityId ? { legalEntityId } : {}),
+        ...(hasDocIds ? { documentIds: uniqueDocIds } : {}),
+        ...(!hasDocIds && from ? { from } : {}),
+        ...(!hasDocIds && to ? { to } : {}),
+        ...(!hasDocIds && (useRange || from || to) ? { useRange: true } : {}),
       },
     }),
-    enabled: isBlocked && uniqueDocIds.length > 0,
+    enabled: shouldCheck,
     retry: false,
     staleTime: 30_000,
   });
@@ -202,7 +220,7 @@ export function ExportLifecycleGuardBanner({
     <ExportLifecycleGuardBannerView
       slug={slug}
       checkResult={checkQuery.data?.blocked ? checkQuery.data : null}
-      checking={checkQuery.isPending && uniqueDocIds.length > 0}
+      checking={checkQuery.isPending && shouldCheck}
       showJournalLink={showJournalLink}
       className={className}
     />

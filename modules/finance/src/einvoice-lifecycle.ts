@@ -234,7 +234,7 @@ export async function assertLifecycleExportAllowed(
         documentIds: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => f.documentId),
         blockedItems: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => ({
           documentId: f.documentId,
-          voucherNo: f.voucherNo,
+          voucherNo: f.voucherNo === f.invoiceNumber ? null : f.voucherNo,
           invoiceSeries: f.invoiceSeries,
           invoiceNumber: f.invoiceNumber,
           lifecycleStatus: f.lifecycleStatus,
@@ -276,13 +276,17 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
   input: z.object({
     legalEntityId: zId.optional(),
     direction: z.enum(['purchase', 'sale']),
-    documentIds: z.array(zId).max(JOURNAL_EXPORT_LIMIT),
+    documentIds: z.array(zId).max(JOURNAL_EXPORT_LIMIT).optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    useRange: z.boolean().optional(),
   }),
   access: ALL,
   handler: async (ctx, input): Promise<LifecycleExportGateResult> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const uniqueDocIds = [...new Set(input.documentIds)];
-    if (uniqueDocIds.length === 0) {
+    const uniqueDocIds = [...new Set(input.documentIds ?? [])];
+    const checkByRange = uniqueDocIds.length === 0 && (input.useRange === true || input.from !== undefined || input.to !== undefined);
+    if (uniqueDocIds.length === 0 && !checkByRange) {
       return {
         blocked: false,
         checkedVoucherCount: 0,
@@ -291,7 +295,7 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       };
     }
 
-    const rows = await ctx.trx
+    let query = ctx.trx
       .selectFrom('ludy_finance.purchase_document as d')
       .innerJoin('ludy_kernel.party as p', (join) =>
         join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
@@ -305,9 +309,29 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       ])
       .where('d.org_id', '=', ctx.orgId)
       .where('d.legal_entity_id', '=', legalEntityId)
-      .where('d.direction', '=', input.direction)
-      .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
-      .execute();
+      .where('d.direction', '=', input.direction);
+
+    if (uniqueDocIds.length > 0) {
+      query = query.where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`);
+    } else {
+      if (input.from) {
+        query = query.where('d.invoice_date', '>=', input.from);
+      }
+      if (input.to) {
+        query = query.where('d.invoice_date', '<=', input.to);
+      }
+      query = query.orderBy('d.invoice_date', 'desc').orderBy('d.id', 'desc').limit(JOURNAL_EXPORT_LIMIT + 1);
+    }
+
+    const rows = await query.execute();
+    if (checkByRange && rows.length > JOURNAL_EXPORT_LIMIT) {
+      throw new DomainError(
+        'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',
+        503,
+        'Quá nhiều chứng từ trong khoảng ngày để kiểm tra trạng thái hủy/thay thế; hãy thu hẹp khoảng ngày xuất',
+        { limit: JOURNAL_EXPORT_LIMIT },
+      );
+    }
 
     // Match portal-list.ts:586 for sale documents: leave sellerTaxCode null so a branch's
     // 13-digit MST cancelled invoice still matches when uniquely identified by (entity, series, number).

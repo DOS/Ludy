@@ -3337,6 +3337,26 @@ export function createRpcHandler(
       return fn(orgId, actor, portalSync);
     });
 
+  // Bounded per-org rate limiter for live read-only VN e-invoice provider pull previews (Wave 33-3, Refs #13540).
+  const einvoicePullRateWindowMs = 60_000;
+  const einvoicePullRateMax = 12;
+  const einvoicePullBuckets = new Map<string, number[]>();
+  const allowEinvoicePull = (orgId: string, nowMs = Date.now()): boolean => {
+    const recent = (einvoicePullBuckets.get(orgId) ?? []).filter((ts) => nowMs - ts < einvoicePullRateWindowMs);
+    if (recent.length >= einvoicePullRateMax) {
+      einvoicePullBuckets.set(orgId, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    einvoicePullBuckets.delete(orgId);
+    if (einvoicePullBuckets.size >= 1_000) {
+      const oldest = einvoicePullBuckets.keys().next();
+      if (!oldest.done) einvoicePullBuckets.delete(oldest.value);
+    }
+    einvoicePullBuckets.set(orgId, recent);
+    return true;
+  };
+
   // The multi-client home screen reads up to four orgs at once, a transaction each, on the API's pool of ten
   // connections (#495): one screen per user at a time and two per process; another is refused at once (OVERLOADED).
   const clientScreens = new ConcurrencyLimiter({ total: 2, perKey: 1 });
@@ -12393,7 +12413,7 @@ export function createRpcHandler(
             throw new DomainError('INVALID_DATE_RANGE', 422, 'Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc');
           }
           const entities = await runtime.query<Array<{ id: string; isDefault: boolean }>>(
-            'kernel.legal_entity.list',
+            'finance.legal_entities.list',
             {},
             { actor, orgId },
           );
@@ -12447,6 +12467,19 @@ export function createRpcHandler(
             return { ...base, state: 'unavailable', errorCode: 'PROVIDER_PULL_NOT_READY' };
           }
 
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role === 'viewer') {
+            throw new DomainError(
+              'FORBIDDEN',
+              403,
+              'Người xem không thể tải dữ liệu trực tiếp từ nhà cung cấp hóa đơn điện tử',
+            );
+          }
+
+          if (!allowEinvoicePull(orgId)) {
+            return { ...base, state: 'error', errorCode: 'RATE_LIMITED' };
+          }
+
           let credential: EInvoicePullCredentialInput | null;
           try {
             credential = await channels.einvoicePullCredential({ orgId, legalEntityId, provider: selectedProvider });
@@ -12493,7 +12526,10 @@ export function createRpcHandler(
               {
                 ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
                 direction: input.direction,
-                documentIds: input.documentIds,
+                ...(input.documentIds && input.documentIds.length > 0 ? { documentIds: input.documentIds } : {}),
+                ...(input.from ? { from: input.from } : {}),
+                ...(input.to ? { to: input.to } : {}),
+                ...(input.useRange ? { useRange: input.useRange } : {}),
               },
               { actor, orgId },
             );
