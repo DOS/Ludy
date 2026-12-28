@@ -581,7 +581,9 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_help_center_web_inquiry.sql',
       // #13357 (Wave 30-2 costing targets): org_purge restates the full table list adding ludy_finance.cost_object_target beside ludy_finance.expense_budget, preserving the meetings translation policy intact.
       'ludy_finance_cost_object_targets.sql',
-      // #13401 (Wave 32-3 MISA 5-catalog master store): org_purge restates the full table list verbatim from 20270611250000_ludy_finance_cost_object_targets.sql adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection, preserving the meetings translation policy intact.
+      // #13375 (Wave 31-2 Ly self-learning expense categorization & costObject rules): org_purge restates the full table list adding ludy_finance.expense_categorization_rule ahead of ludy_finance.categorization_rule, preserving the meetings translation policy intact.
+      'ludy_finance_expense_categorization_rules.sql',
+      // #13401 (Wave 32-3 MISA 5-catalog master store): org_purge restates the full table list verbatim from 20270611280000_ludy_finance_expense_categorization_rules.sql adding ludy_finance.misa_master_catalog after ludy_finance.misa_amis_connection (keeping cost_object_target and expense_categorization_rule), preserving the meetings translation policy intact.
       'ludy_finance_misa_master_catalog.sql',
     ]);
   });
