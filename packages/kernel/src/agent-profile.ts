@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // AI Coworker 6-Section Employee Profile read query and per-org Company Playbook/SOP command (#13441, Refs #13379).
 // One write path: playbook mutations run through Runtime.execute() with owner/admin RBAC, DB RLS, and ID/length-only audit rows.
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import {
+  ANOMALY_CHECK_PREFIX,
   COWORKER_ROSTER,
+  JOURNAL_VOUCHER_KIND,
+  UNCLASSIFIED_ACCOUNT_CODE,
+  VOUCHER_KIND,
   zAgentPlaybookUpsertCommandInput,
   zAgentProfileInput,
   zSignatureStatus,
@@ -13,20 +17,30 @@ import {
   type AgentProfileEntitlementStatus,
   type AgentProfileLiveStatus,
   type AgentProfilePendingProposal,
+  type AgentProfileStopState,
   type AiPriceCurrency,
   type CoworkerKey,
   type SignatureStatus,
 } from '@ludy/kernel-contract';
-import type { AgentRisk, AgentScope, MemberRole, OrgCoworkerKey } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import type { AgentRisk, AgentScope, Database, MemberRole, OrgCoworkerKey } from '@ludy/db';
+import { DomainError, defineCommand, defineQuery, type Actor, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { readAiMeterStatus, type BillingSnapshotPort } from './ai-budget.ts';
-import { decideApproval } from './approval.ts';
+import {
+  approvalPolicies,
+  liveApprovalCommands,
+  orgApprovalPolicy,
+  parseAuthors,
+  type ApprovalDecision,
+  type ApproveReason,
+  type ProposalPolicyInput,
+} from './approval.ts';
 import { memberProfiles } from './profiles.ts';
 import { SINGLE_APPROVAL_COMMANDS } from './single-approval-commands.ts';
 
 const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
 const SINGLE_APPROVAL_SET: ReadonlySet<string> = new Set(SINGLE_APPROVAL_COMMANDS);
+const PURCHASE_KIND = 'finance.purchase';
 
 const MODULES_BY_COWORKER: Readonly<Record<CoworkerKey, readonly string[]>> = {
   gm: ['kernel', 'notes', 'meetings', 'projects', 'sign'],
@@ -46,6 +60,16 @@ const PRIMARY_MODULE_BY_COWORKER: Readonly<Record<CoworkerKey, string | null>> =
   system: null,
 };
 
+// Conversations features meter under 'conversation' (packages/agent/src/meter.ts), while the UI/module id is 'conversations'.
+const METER_MODULE_BY_COWORKER: Readonly<Record<CoworkerKey, string | null>> = {
+  gm: 'kernel',
+  finance: 'finance',
+  sales: 'conversation',
+  marketing: 'social',
+  analytics: 'analytics',
+  system: null,
+};
+
 const PROPOSAL_COMMAND_PREFIXES_BY_COWORKER: Readonly<Record<CoworkerKey, readonly string[]>> = {
   gm: ['notes.', 'meetings.', 'projects.', 'sign.'],
   finance: ['finance.', 'hr.'],
@@ -58,6 +82,20 @@ const PROPOSAL_COMMAND_PREFIXES_BY_COWORKER: Readonly<Record<CoworkerKey, readon
 const PENDING_PROPOSALS_LIMIT = 20;
 const ACTIVITY_LIMIT = 30;
 
+function killSwitchTargets(mod: string): readonly string[] {
+  return mod === 'conversations' ? ['conversations', 'conversation'] : [mod];
+}
+
+function budgetTargets(mod: string): readonly string[] {
+  if (mod === 'conversations') return ['conversations', 'conversation'];
+  if (mod === 'hr') return ['hr', 'finance'];
+  return [mod];
+}
+
+function moduleKillTarget(mod: string): string {
+  return mod === 'conversations' ? 'conversation' : mod;
+}
+
 function requireUser(ctx: CommandContext): string {
   if (ctx.actor.type !== 'user') {
     throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới cập nhật được quy chuẩn làm việc');
@@ -69,34 +107,91 @@ function isOrgCoworkerKey(key: CoworkerKey): key is OrgCoworkerKey {
   return key === 'gm' || key === 'finance' || key === 'sales' || key === 'marketing' || key === 'system';
 }
 
-function extractProposalChecks(raw: unknown): { failedChecks: number; warnChecks: number; signatureStatus: SignatureStatus | null } {
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    return { failedChecks: 0, warnChecks: 0, signatureStatus: null };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+interface ProposalReviewMeta {
+  failedChecks: number;
+  warnChecks: number;
+  anomalyChecks: number;
+  unclassifiedLines: number;
+  costObjectsCount: number;
+  signatureStatus: SignatureStatus | null;
+}
+
+// Mirrors kernel.inbox.list and kernel.proposal.approve so profile quick-approve safety matches the Inbox.
+function extractProposalReviewMeta(kind: string, raw: unknown): ProposalReviewMeta {
+  if (!isRecord(raw)) {
+    return {
+      failedChecks: 0,
+      warnChecks: 0,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      costObjectsCount: 0,
+      signatureStatus: null,
+    };
   }
-  const obj = raw as { checks?: unknown; signature?: { status?: unknown } };
   let failedChecks = 0;
   let warnChecks = 0;
-  if (Array.isArray(obj.checks)) {
-    for (const item of obj.checks) {
-      if (typeof item === 'object' && item !== null) {
-        const st = (item as { status?: unknown }).status;
-        if (st === 'fail') failedChecks += 1;
-        else if (st === 'warn') warnChecks += 1;
+  let anomalyChecks = 0;
+  if (Array.isArray(raw.checks)) {
+    for (const item of raw.checks) {
+      if (isRecord(item)) {
+        if (item.status === 'fail') failedChecks += 1;
+        else if (item.status === 'warn') warnChecks += 1;
+        if (typeof item.id === 'string' && item.id.startsWith(ANOMALY_CHECK_PREFIX)) {
+          anomalyChecks += 1;
+        }
       }
     }
   }
-  const sigParsed = zSignatureStatus.safeParse(obj.signature?.status);
+
+  let unclassifiedLines = 0;
+  const costObjectKeys = new Set<string>();
+  const lines = Array.isArray(raw.lines) ? raw.lines : [];
+  if (kind === PURCHASE_KIND) {
+    for (const line of lines) {
+      if (!isRecord(line)) continue;
+      const rule = isRecord(line.accountRule) ? line.accountRule : null;
+      const account = typeof line.account === 'string' ? line.account : typeof line.debitAccount === 'string' ? line.debitAccount : null;
+      if (rule?.source === 'unclassified' || account === UNCLASSIFIED_ACCOUNT_CODE) {
+        unclassifiedLines += 1;
+      }
+    }
+  }
+  if (kind === PURCHASE_KIND || kind === VOUCHER_KIND || kind === JOURNAL_VOUCHER_KIND) {
+    const headerTag = isRecord(raw.costObject) ? raw.costObject : null;
+    for (const line of lines) {
+      if (!isRecord(line)) continue;
+      const rawTag = kind === VOUCHER_KIND && !Object.hasOwn(line, 'costObject') ? headerTag : line.costObject;
+      if (isRecord(rawTag)) {
+        const tagKind = typeof rawTag.kind === 'string' ? rawTag.kind : '';
+        const tagCode = typeof rawTag.code === 'string' ? rawTag.code.slice(0, 200) : '';
+        costObjectKeys.add(`${tagKind}\0${tagCode}`);
+      }
+    }
+  }
+
+  const sigObj = isRecord(raw.signature) ? raw.signature : null;
+  const sigParsed = zSignatureStatus.safeParse(sigObj?.status);
+  let signatureStatus: SignatureStatus | null = sigParsed.success ? sigParsed.data : null;
+  // Matches signatureOf() in commands.ts and kernel.inbox.list: XML invoices without verified signature require confirmation.
+  if (raw.extractionMethod === 'einvoice_xml' && signatureStatus !== 'verified') {
+    signatureStatus = 'unverified';
+  }
+
   return {
     failedChecks,
     warnChecks,
-    signatureStatus: sigParsed.success ? sigParsed.data : null,
+    anomalyChecks,
+    unclassifiedLines,
+    costObjectsCount: costObjectKeys.size,
+    signatureStatus,
   };
 }
 
-function proposalMatchesCoworkerSql(
-  coworkerKey: CoworkerKey,
-  agentIds: readonly string[],
-) {
+function proposalMatchesCoworkerSql(coworkerKey: CoworkerKey, agentIds: readonly string[]) {
   const prefixes = PROPOSAL_COMMAND_PREFIXES_BY_COWORKER[coworkerKey];
   const conditions = [
     sql<boolean>`p.mcp_coworker = ${coworkerKey}`,
@@ -109,6 +204,108 @@ function proposalMatchesCoworkerSql(
     conditions.push(sql<boolean>`p.command LIKE ${prefix + '%'}`);
   }
   return sql<boolean>`(${sql.join(conditions, sql` OR `)})`;
+}
+
+function proposalAppEnabledSql(appsOff: readonly string[]) {
+  if (appsOff.length === 0) return sql<boolean>`true`;
+  return sql<boolean>`NOT (pg_catalog.split_part(p.command, '.', 1) = ANY(${appsOff}::text[]))`;
+}
+
+// Batch evaluator matching decideApproval() in approval.ts without per-proposal N+1 queries.
+async function evaluateApprovalBatch(
+  trx: Transaction<Database>,
+  orgId: string,
+  actor: Actor,
+  proposals: readonly ProposalPolicyInput[],
+): Promise<ApprovalDecision[]> {
+  if (proposals.length === 0) return [];
+  const org = await orgApprovalPolicy(trx, orgId);
+  const orgPolicy = { preset: org.preset, version: org.version };
+  const deny = (reason: ApproveReason, eligibleCount = 0): ApprovalDecision => ({
+    reason,
+    eligibleCount,
+    selfApproved: false,
+    fourEyes: 'pass',
+    orgPolicy,
+  });
+  if (actor.type !== 'user') {
+    return proposals.map((p) => deny(p.status !== 'pending' ? 'not_pending' : 'not_eligible'));
+  }
+
+  const policyByCommand = new Map(approvalPolicies().map((p) => [p.command, p]));
+  const liveSet = new Set(liveApprovalCommands());
+
+  const members = await trx
+    .selectFrom('ludy_kernel.tenant_member')
+    .select(['user_id', 'role'])
+    .where('org_id', '=', orgId)
+    .orderBy('user_id')
+    .execute();
+
+  const neededPermissions = new Set<string>();
+  for (const p of proposals) {
+    if (p.status !== 'pending') continue;
+    const pol = policyByCommand.get(p.command);
+    if (pol?.permission) neededPermissions.add(pol.permission);
+  }
+
+  const holdersByPerm = new Map<string, Set<string>>();
+  for (const perm of neededPermissions) {
+    const rows = await trx
+      .selectFrom('ludy_kernel.role_assignment as a')
+      .innerJoin('ludy_kernel.role_permission as p', 'p.role_key', 'a.role_key')
+      .innerJoin('ludy_kernel.tenant_member as m', (join) =>
+        join.onRef('m.org_id', '=', 'a.org_id').onRef('m.user_id', '=', 'a.user_id'),
+      )
+      .select('a.user_id')
+      .where('a.org_id', '=', orgId)
+      .where('a.legal_entity_id', 'is', null)
+      .where('p.permission', '=', perm)
+      .where('m.role', '<>', 'viewer')
+      .execute();
+    holdersByPerm.set(perm, new Set(rows.map((r) => r.user_id)));
+  }
+
+  return proposals.map((proposal) => {
+    if (proposal.status !== 'pending') return deny('not_pending');
+    const basePolicy = policyByCommand.get(proposal.command);
+    if (!basePolicy) return deny('not_eligible');
+    const roles = basePolicy.ledger && org.ledgerChiefAccountantOnly ? [] : basePolicy.roles;
+    const isLive = liveSet.has(proposal.command);
+    const snapshot = proposal.eligible_approvers ?? [];
+    const authors = parseAuthors(proposal.authors);
+    if ((snapshot.length === 0 && !isLive) || authors === null) return deny('not_eligible');
+    if (roles.length === 0 && basePolicy.permission === null) return deny('not_eligible');
+
+    const snapshotSet = isLive ? null : new Set(snapshot);
+    const live = snapshotSet ? members.filter((m) => snapshotSet.has(m.user_id)) : members;
+    const holders =
+      basePolicy.permission === null ? new Set<string>() : (holdersByPerm.get(basePolicy.permission) ?? new Set<string>());
+    const eligible = new Set(live.filter((m) => roles.includes(m.role) || holders.has(m.user_id)).map((m) => m.user_id));
+    if (!eligible.has(actor.userId)) return deny('not_eligible', eligible.size);
+
+    const userAuthors = new Set(authors.flatMap((a) => (a.type === 'user' ? [a.id] : [])));
+    if (!userAuthors.has(actor.userId)) {
+      const coAuthors = new Set(proposal.co_authors ?? []);
+      if (coAuthors.has(actor.userId)) {
+        if (org.ledgerChiefAccountantOnly && basePolicy.ledger) return deny('four_eyes', eligible.size);
+        if (basePolicy.fourEyes && [...eligible].some((id) => !userAuthors.has(id) && !coAuthors.has(id))) {
+          return deny('four_eyes', eligible.size);
+        }
+      }
+      return { reason: 'ok', eligibleCount: eligible.size, selfApproved: false, fourEyes: 'pass', orgPolicy };
+    }
+    if (org.ledgerChiefAccountantOnly && basePolicy.ledger) return deny('four_eyes', eligible.size);
+    if (!basePolicy.fourEyes || eligible.size < 2) {
+      return { reason: 'ok', eligibleCount: eligible.size, selfApproved: true, fourEyes: 'self_approved', orgPolicy };
+    }
+    const allAuthors = [...eligible].every((id) => userAuthors.has(id));
+    const actorRole = live.find((m) => m.user_id === actor.userId)?.role;
+    if (allAuthors && actorRole === 'owner') {
+      return { reason: 'ok', eligibleCount: eligible.size, selfApproved: true, fourEyes: 'owner_override', orgPolicy };
+    }
+    return deny('four_eyes', eligible.size);
+  });
 }
 
 // Owners and admins create or update the per-org Company Playbook / SOP for an AI coworker.
@@ -203,9 +400,22 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       const coworkerKey = input.coworkerKey;
       const modules = [...MODULES_BY_COWORKER[coworkerKey]];
       const primaryModule = PRIMARY_MODULE_BY_COWORKER[coworkerKey];
+      const meterModule = METER_MODULE_BY_COWORKER[coworkerKey];
       const defaultName = COWORKER_ROSTER[coworkerKey];
       const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
       const isOwner = ctx.role === 'owner';
+
+      // 0. Org disabled apps (ADR-0053) for entitlement parity and proposal filtering.
+      const tenant = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['apps_off'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const appsOff = tenant?.apps_off ?? [];
+      const appsOffSet = new Set(appsOff);
+      const activeModules = modules.filter((m) => m === 'kernel' || (ctx.installed(m) && !appsOffSet.has(m)));
+      const killModuleTargets = [...new Set(modules.flatMap(killSwitchTargets))];
+      const budgetModuleTargets = [...new Set(modules.flatMap(budgetTargets))];
 
       // 1. Installed org-chart agents & positions for this coworker's modules.
       const agentRows = await ctx.trx
@@ -287,28 +497,34 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         .execute();
       const visibleEntityMap = new Map(visibleEntities.map((e) => [e.id, e.name]));
 
-      // 5. Entitlement status.
+      // 5. Entitlement status aligned with Ludy Chat (loadMessengerCoworkers in modules/messenger/src/messages.ts).
       const entitlementRow = isOrgCoworkerKey(coworkerKey)
         ? await ctx.trx
             .selectFrom('ludy_kernel.org_coworker_entitlement')
-            .select(['status'])
+            .select(['status', 'billing_entitled'])
             .where('org_id', '=', ctx.orgId)
             .where('coworker_key', '=', coworkerKey)
             .executeTakeFirst()
         : undefined;
 
       let entitlementStatus: AgentProfileEntitlementStatus;
-      if (entitlementRow) {
-        entitlementStatus = entitlementRow.status;
-      } else if (coworkerKey === 'gm') {
-        entitlementStatus = 'included';
-      } else if (agentRows.length > 0) {
-        entitlementStatus = 'active';
+      if (coworkerKey === 'gm') {
+        entitlementStatus = entitlementRow && entitlementRow.status !== 'active' ? entitlementRow.status : 'included';
+      } else if (isOrgCoworkerKey(coworkerKey)) {
+        if (!entitlementRow || !entitlementRow.billing_entitled) {
+          entitlementStatus = 'not_hired';
+        } else if (entitlementRow.status !== 'active') {
+          entitlementStatus = entitlementRow.status;
+        } else if (coworkerKey !== 'system' && activeModules.length === 0) {
+          entitlementStatus = 'disabled';
+        } else {
+          entitlementStatus = 'active';
+        }
       } else {
-        entitlementStatus = 'not_hired';
+        entitlementStatus = activeModules.length > 0 ? 'active' : 'not_hired';
       }
 
-      // 6. Active kill switches covering org, this coworker's modules, or its installed agents.
+      // 6. Active kill switches covering org, this coworker's modules (including 'conversation'), or its installed agents.
       const { rows: killSwitchRows } = await sql<{
         id: string;
         scope: AgentScope;
@@ -322,7 +538,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           AND k.released_at IS NULL
           AND (
             k.scope = 'org'
-            OR (k.scope = 'module' AND k.target = ANY(${modules}::text[]))
+            OR (k.scope = 'module' AND k.target = ANY(${killModuleTargets}::text[]))
             OR (k.scope = 'agent' AND k.target = ANY(${agentIds}::text[]))
           )
         ORDER BY k.engaged_at DESC`.execute(ctx.trx);
@@ -343,14 +559,17 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       ];
       const profiles = profileUserIds.length > 0 ? await memberProfiles(ctx.trx, profileUserIds) : new Map();
 
-      // 8. Pending proposals + total count for this coworker.
+      // 8. Pending proposals + total count for this coworker (respecting tenant.apps_off).
       const proposalMatch = proposalMatchesCoworkerSql(coworkerKey, agentIds);
+      const proposalAppFilter = proposalAppEnabledSql(appsOff);
+
       const { rows: pendingCountRows } = await sql<{ n: number }>`
         SELECT pg_catalog.count(*)::int AS n
         FROM ludy_kernel.proposal p
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.status = 'pending'
-          AND ${proposalMatch}`.execute(ctx.trx);
+          AND ${proposalMatch}
+          AND ${proposalAppFilter}`.execute(ctx.trx);
       const pendingApprovalsCount = Number(pendingCountRows[0]?.n ?? 0);
 
       const { rows: pendingProposalRows } = await sql<{
@@ -360,6 +579,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         status: 'pending' | 'approved' | 'rejected' | 'executed' | 'expired';
         title: string;
         payload: unknown;
+        duplicate_of: string | null;
         revision: number;
         legal_entity_id: string | null;
         created_at: Date;
@@ -369,7 +589,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         requested_by_agent: string | null;
         agent_name: string | null;
       }>`
-        SELECT p.id, p.kind, p.command, p.status, p.title, p.payload, p.revision,
+        SELECT p.id, p.kind, p.command, p.status, p.title, p.payload, p.duplicate_of, p.revision,
                p.legal_entity_id, p.created_at, p.eligible_approvers, p.authors, p.co_authors,
                p.requested_by_agent, a.display_name AS agent_name
         FROM ludy_kernel.proposal p
@@ -377,26 +597,27 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.status = 'pending'
           AND ${proposalMatch}
+          AND ${proposalAppFilter}
         ORDER BY p.created_at DESC
         LIMIT ${PENDING_PROPOSALS_LIMIT}`.execute(ctx.trx);
 
-      const pendingProposals: AgentProfilePendingProposal[] = [];
-      for (const p of pendingProposalRows) {
-        const decision = await decideApproval(
-          ctx.trx,
-          ctx.orgId,
-          ctx.actor,
-          {
-            command: p.command,
-            status: p.status,
-            eligible_approvers: p.eligible_approvers,
-            authors: p.authors,
-            co_authors: p.co_authors,
-          },
-          { lock: false },
-        );
-        const checks = extractProposalChecks(p.payload);
-        pendingProposals.push({
+      const approvalDecisions = await evaluateApprovalBatch(
+        ctx.trx,
+        ctx.orgId,
+        ctx.actor,
+        pendingProposalRows.map((p) => ({
+          command: p.command,
+          status: p.status,
+          eligible_approvers: p.eligible_approvers,
+          authors: p.authors,
+          co_authors: p.co_authors,
+        })),
+      );
+
+      const pendingProposals: AgentProfilePendingProposal[] = pendingProposalRows.map((p, idx) => {
+        const decision = approvalDecisions[idx];
+        const reviewMeta = extractProposalReviewMeta(p.kind, p.payload);
+        return {
           id: p.id,
           kind: p.kind,
           command: p.command,
@@ -405,22 +626,26 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           status: p.status,
           legalEntityId: p.legal_entity_id,
           createdAt: p.created_at.toISOString(),
-          failedChecks: checks.failedChecks,
-          warnChecks: checks.warnChecks,
-          signatureStatus: checks.signatureStatus,
+          failedChecks: reviewMeta.failedChecks,
+          warnChecks: reviewMeta.warnChecks,
+          anomalyChecks: reviewMeta.anomalyChecks,
+          unclassifiedLines: reviewMeta.unclassifiedLines,
+          duplicateOf: p.duplicate_of,
+          costObjectsCount: reviewMeta.costObjectsCount,
+          signatureStatus: reviewMeta.signatureStatus,
           singleApprovalOnly: SINGLE_APPROVAL_SET.has(p.command),
-          canApprove: decision.reason === 'ok',
-          approvalBlockReason: decision.reason,
-          selfApproved: decision.selfApproved,
+          canApprove: decision?.reason === 'ok',
+          approvalBlockReason: decision?.reason ?? 'not_eligible',
+          selfApproved: decision?.selfApproved ?? false,
           requestedByAgentName: p.agent_name,
-        });
-      }
+        };
+      });
 
       // 9. 7d / 30d KPIs.
       const runFilterSql =
         agentIds.length > 0
-          ? sql<boolean>`(r.module = ANY(${modules}::text[]) OR r.agent_id = ANY(${agentIds}::uuid[]))`
-          : sql<boolean>`r.module = ANY(${modules}::text[])`;
+          ? sql<boolean>`(r.module = ANY(${killModuleTargets}::text[]) OR r.agent_id = ANY(${agentIds}::uuid[]))`
+          : sql<boolean>`r.module = ANY(${killModuleTargets}::text[])`;
 
       const { rows: runKpiRows } = await sql<{ runs_7d: number; runs_30d: number }>`
         SELECT
@@ -439,7 +664,8 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND p.status IN ('approved', 'executed', 'rejected')
           AND p.decided_at >= pg_catalog.now() - pg_catalog.make_interval(days => 30)
-          AND ${proposalMatch}`.execute(ctx.trx);
+          AND ${proposalMatch}
+          AND ${proposalAppFilter}`.execute(ctx.trx);
 
       let tasksDone7d = 0;
       let tasksDone30d = 0;
@@ -460,14 +686,45 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       // 10. Transparent Activity Audit Log (merged vy_activity_step + proposals + ai_runs + playbook activity).
       const activityItems: AgentProfileActivityItem[] = [];
 
-      const stepRows = await ctx.trx
-        .selectFrom('ludy_kernel.vy_activity_step')
-        .select(['id', 'subject_type', 'subject_id', 'kind', 'status', 'summary', 'occurred_at'])
-        .where('org_id', '=', ctx.orgId)
-        .where('coworker_key', '=', coworkerKey)
-        .orderBy('occurred_at', 'desc')
-        .limit(20)
-        .execute();
+      const stepNullFallbackConditions = [
+        sql<boolean>`(s.subject_type = 'proposal' AND EXISTS (
+          SELECT 1 FROM ludy_kernel.proposal p
+          WHERE p.org_id = s.org_id
+            AND p.id = s.subject_id
+            AND ${proposalMatch}
+            AND ${proposalAppFilter}
+        ))`,
+      ];
+      if (positionIds.length > 0) {
+        stepNullFallbackConditions.push(
+          sql<boolean>`(s.subject_type = 'task' AND EXISTS (
+            SELECT 1 FROM ludy_kernel.task t
+            WHERE t.org_id = s.org_id
+              AND t.id = s.subject_id
+              AND t.assignee_position_id = ANY(${positionIds}::uuid[])
+          ))`,
+        );
+      }
+
+      const { rows: stepRows } = await sql<{
+        id: string;
+        subject_type: string;
+        subject_id: string;
+        kind: string;
+        status: string;
+        summary: string;
+        occurred_at: Date;
+      }>`
+        SELECT s.id, s.subject_type, s.subject_id, s.kind, s.status, s.summary, s.occurred_at
+        FROM ludy_kernel.vy_activity_step s
+        WHERE s.org_id = ${ctx.orgId}::uuid
+          AND (
+            s.coworker_key = ${coworkerKey}
+            OR (s.coworker_key IS NULL AND (${sql.join(stepNullFallbackConditions, sql` OR `)}))
+          )
+        ORDER BY s.occurred_at DESC
+        LIMIT 20`.execute(ctx.trx);
+
       for (const s of stepRows) {
         activityItems.push({
           id: `step:${s.id}`,
@@ -492,6 +749,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         FROM ludy_kernel.proposal p
         WHERE p.org_id = ${ctx.orgId}::uuid
           AND ${proposalMatch}
+          AND ${proposalAppFilter}
         ORDER BY COALESCE(p.decided_at, p.created_at) DESC
         LIMIT 15`.execute(ctx.trx);
       for (const p of recentProposalRows) {
@@ -561,7 +819,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
       const trimmedActivity = activityItems.slice(0, ACTIVITY_LIMIT);
 
       // 11. AI Budget Meter (all roles) & Detailed Budget Rows (owner/admin only).
-      const meterCore = await readAiMeterStatus(ctx, primaryModule ?? undefined, options.billingSnapshot);
+      const meterCore = await readAiMeterStatus(ctx, meterModule ?? undefined, options.billingSnapshot);
       let budgets: AgentProfile['budgets'] = null;
       if (isAdmin) {
         const { rows: budgetRows } = await sql<{
@@ -580,7 +838,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           WHERE b.org_id = ${ctx.orgId}::uuid
             AND (
               b.scope = 'org'
-              OR (b.scope = 'module' AND b.target = ANY(${modules}::text[]))
+              OR (b.scope = 'module' AND b.target = ANY(${budgetModuleTargets}::text[]))
               OR (b.scope = 'agent' AND b.target = ANY(${agentIds}::text[]))
             )
           ORDER BY b.scope, b.target`.execute(ctx.trx);
@@ -597,7 +855,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         }));
       }
 
-      // 12. Aggregate scope & live status.
+      // 12. Aggregate scope, stopState (running / partial / stopped), safe pauseTarget, and live status.
       const primaryAgent = agentRows[0] ?? null;
       const displayName = primaryAgent?.display_name ?? defaultName;
 
@@ -625,12 +883,47 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         ? visibleEntities.map((e) => ({ id: e.id, name: e.name }))
         : visibleEntities.filter((e) => scopedEntityIds.has(e.id)).map((e) => ({ id: e.id, name: e.name }));
 
-      const allInstalledPaused = agentRows.length > 0 && agentRows.every((a) => a.status === 'paused');
+      const activeModuleSet = new Set(activeModules);
+      const activeAgents = agentRows.filter((a) => activeModuleSet.has(a.module));
+      const orgStopped = killSwitchRows.some((k) => k.scope === 'org');
+      const isModuleStopped = (mod: string) =>
+        orgStopped || killSwitchRows.some((k) => k.scope === 'module' && killSwitchTargets(mod).includes(k.target));
+      const isAgentStopped = (a: (typeof agentRows)[number]) =>
+        a.status === 'paused' ||
+        isModuleStopped(a.module) ||
+        killSwitchRows.some((k) => k.scope === 'agent' && k.target === a.id);
+
+      const stoppedModules = activeModules.filter(isModuleStopped);
+      const stoppedAgentCount = activeAgents.filter(isAgentStopped).length;
+      const allModulesStopped = activeModules.length > 0 && stoppedModules.length === activeModules.length;
+      const allActiveAgentsStopped =
+        activeAgents.length > 0 &&
+        stoppedAgentCount === activeAgents.length &&
+        activeModules.every((m) => activeAgents.some((a) => a.module === m));
+      const allStopped = orgStopped || allModulesStopped || allActiveAgentsStopped;
+      const anyStopped =
+        allStopped || stoppedModules.length > 0 || stoppedAgentCount > 0 || killSwitchRows.length > 0;
+      const stopState: AgentProfileStopState = allStopped ? 'stopped' : anyStopped ? 'partial' : 'running';
+
+      // Never fall back silently to an org-wide kill switch from an individual coworker profile.
+      let pauseTarget: AgentProfile['pauseTarget'] = null;
+      if (!allStopped) {
+        const nextUnpausedAgent = activeAgents.find((a) => !isAgentStopped(a));
+        if (nextUnpausedAgent) {
+          pauseTarget = { scope: 'agent', target: nextUnpausedAgent.id, label: nextUnpausedAgent.display_name };
+        } else {
+          const nextUnpausedModule = activeModules.find((m) => !isModuleStopped(m));
+          if (nextUnpausedModule) {
+            pauseTarget = { scope: 'module', target: moduleKillTarget(nextUnpausedModule), label: null };
+          }
+        }
+      }
+
       let liveStatus: AgentProfileLiveStatus;
-      if (killSwitchRows.length > 0 || entitlementStatus === 'disabled' || entitlementStatus === 'suspended' || allInstalledPaused) {
-        liveStatus = 'paused';
-      } else if (entitlementStatus === 'not_hired') {
+      if (entitlementStatus === 'not_hired') {
         liveStatus = 'not_hired';
+      } else if (stopState === 'stopped' || entitlementStatus === 'disabled' || entitlementStatus === 'suspended') {
+        liveStatus = 'paused';
       } else if (pendingApprovalsCount > 0) {
         liveStatus = 'waiting_approval';
       } else {
@@ -646,6 +939,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         displayName,
         primaryAgentId: primaryAgent?.id ?? null,
         primaryModule,
+        meterModule,
         modules,
         reportsToCoordinator: coworkerKey !== 'gm',
         owners: ownerRows.map((o) => {
@@ -658,6 +952,8 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
         }),
         entitlementStatus,
         liveStatus,
+        stopState,
+        pauseTarget,
         canManage: isOwner,
         canPause: isAdmin,
         canEditPlaybook: isAdmin,

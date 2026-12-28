@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS ludy_kernel.agent_playbook (
   coworker_key text NOT NULL CHECK (
     coworker_key IN ('gm', 'finance', 'sales', 'marketing', 'analytics', 'system')
   ),
-  title text NOT NULL CHECK (pg_catalog.char_length(pg_catalog.btrim(title)) BETWEEN 1 AND 120),
+  title text NOT NULL CHECK (
+    pg_catalog.char_length(title) <= 120
+    AND pg_catalog.char_length(pg_catalog.btrim(title)) BETWEEN 1 AND 120
+  ),
   instructions text NOT NULL CHECK (pg_catalog.char_length(instructions) <= 4000),
   version integer NOT NULL DEFAULT 1 CHECK (version >= 1),
   updated_by uuid NULL,
@@ -135,7 +138,6 @@ CREATE POLICY agent_playbook_delete ON ludy_kernel.agent_playbook
 -- ============================================================================
 -- 2. Restate ludy_kernel.org_purge(integer) adding ludy_kernel.agent_playbook
 -- ============================================================================
--- migration-lint: cross-module #13441 org_purge restates the full cross-module table list from 20270611180000_ludy_crm_help_center_web_inquiry.sql verbatim, adding ludy_kernel.agent_playbook ahead of ludy_kernel.org_coworker_entitlement
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -803,9 +805,7 @@ BEGIN
   RETURN NEXT;
 END $$;
 
--- migration-lint: cross-module #13441 restated org_purge EXECUTE matrix: revoke from PUBLIC
 REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM PUBLIC;
--- migration-lint: cross-module #13441 restated org_purge EXECUTE matrix: revoke from non-owner roles
 DO $$
 DECLARE
   v_role name;
@@ -814,9 +814,7 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    -- migration-lint: cross-module #13441 restated org_purge EXECUTE matrix: revoke from non-owner roles
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.org_purge(integer) FROM %I', v_role);
   END LOOP;
 END $$;
--- migration-lint: cross-module #13441 restated org_purge EXECUTE matrix: grant to ludy_worker only
 GRANT EXECUTE ON FUNCTION ludy_kernel.org_purge(integer) TO ludy_worker;

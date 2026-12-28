@@ -23,7 +23,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { Textarea } from '@ludy/ui/components/textarea';
-import { AiMeter } from '../components/ai-meter.tsx';
+import { cn } from '@ludy/ui/lib/utils';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { Empty, ErrorText, ListSkeleton, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -35,6 +35,8 @@ import {
   type PlaybookPreset,
 } from '../lib/agent-playbook-presets.ts';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { REVERSAL_KIND } from '../lib/reversal.ts';
+import { bulkExclusion } from '../lib/review.ts';
 
 type ActivityFilter = 'all' | AgentProfileActivityCategory;
 
@@ -60,8 +62,55 @@ function activityStatusVariant(status: string): 'success' | 'warning' | 'destruc
   return 'secondary';
 }
 
+const METER_TONE = { ok: 'text-muted-foreground', warn: 'text-warning', stop: 'text-destructive' } as const;
+const METER_BAR = { ok: 'bg-primary', warn: 'bg-warning', stop: 'bg-destructive' } as const;
+
+function ProfileAiMeter({ meter }: { meter: AgentProfile['meter'] }) {
+  const t = useTranslations('aiMeter');
+  const f = useFormat();
+  if (!meter.aiOn) {
+    return (
+      <p className="text-xs text-muted-foreground" data-testid="ai-meter" data-state="off">
+        {t('off')}
+      </p>
+    );
+  }
+  if (meter.state === 'none' || meter.percent === null) return null;
+  const state = meter.state;
+  return (
+    <div className="space-y-1" data-testid="ai-meter" data-state={state}>
+      <div
+        className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-muted"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={meter.percent}
+        aria-label={t(state, { percent: String(meter.percent) })}
+      >
+        <div className={cn('h-full', METER_BAR[state])} style={{ width: `${meter.percent}%` }} />
+      </div>
+      <p className={cn('text-xs', METER_TONE[state])}>
+        {t(state, { percent: String(meter.percent) })}
+        {state !== 'ok' ? <span className="text-subtle-foreground"> {t('resets', { date: f.date(meter.resetAt) })}</span> : null}
+      </p>
+    </div>
+  );
+}
+
 function canQuickApprove(p: AgentProfilePendingProposal): boolean {
-  return p.canApprove && !p.singleApprovalOnly && p.failedChecks === 0 && p.signatureStatus !== 'unverified';
+  if (!p.canApprove || p.singleApprovalOnly || p.signatureStatus === 'unverified') return false;
+  const exclusion = bulkExclusion(
+    {
+      failedChecks: p.failedChecks,
+      kind: p.kind,
+      duplicateOf: p.duplicateOf,
+      unclassifiedLines: p.unclassifiedLines,
+      anomalyChecks: p.anomalyChecks,
+      costObjects: p.costObjectsCount > 0 ? Array.from({ length: p.costObjectsCount }) : undefined,
+    },
+    REVERSAL_KIND,
+  );
+  return exclusion === null;
 }
 
 function StepUpRefusal<V>({
@@ -203,13 +252,15 @@ function PendingProposalRow({
                 : t('approvals.blockedNotEligible')}
             </Badge>
           )}
-          <Link
-            to="/$slug/inbox/$id"
-            params={{ slug, id: proposal.id }}
-            className={`${buttonVariants({ variant: 'ghost', size: 'sm' })} min-h-11 md:min-h-8`}
-          >
-            {t('approvals.viewDetail')}
-          </Link>
+          {(quickOk || !proposal.canApprove) && (
+            <Link
+              to="/$slug/inbox/$id"
+              params={{ slug, id: proposal.id }}
+              className={`${buttonVariants({ variant: 'ghost', size: 'sm' })} min-h-11 md:min-h-8`}
+            >
+              {t('approvals.viewDetail')}
+            </Link>
+          )}
         </div>
       </div>
 
@@ -307,22 +358,31 @@ export function AgentProfilePage() {
 
   const profile = profileQuery.data;
 
-  // Sync form defaults when profile loads or coworkerKey switches.
+  // Reset transient UI state only when switching coworkers so saving a playbook keeps the saved confirmation visible.
   useEffect(() => {
     setRenaming(false);
     setPauseOpen(false);
     setPauseReason('');
     setPlaybookSaved(false);
     setActivityFilter('all');
-    if (profile) {
-      setNextDisplayName(profile.displayName);
-      setPlaybookTitle(profile.playbook?.title ?? '');
-      setPlaybookInstructions(profile.playbook?.instructions ?? '');
-      setPlaybookKey(crypto.randomUUID());
-    }
+  }, [coworkerKey]);
+
+  // Hydrate editable fields whenever profile data loads or playbook version / display name changes.
+  useEffect(() => {
+    if (!profile) return;
+    setNextDisplayName(profile.displayName);
+    setPlaybookTitle(profile.playbook?.title ?? '');
+    setPlaybookInstructions(profile.playbook?.instructions ?? '');
+    setPlaybookKey(crypto.randomUUID());
   }, [coworkerKey, profile?.playbook?.version, profile?.displayName]);
 
-  const moduleName = (id: string) => (isKnownModule(id) ? tModules(id) : id);
+  const moduleName = (id: string) => {
+    if (isKnownModule(id)) return tModules(id);
+    if (id === 'kernel' || id === 'conversations' || id === 'conversation' || id === 'system') {
+      return t(`modules.${id}`);
+    }
+    return id;
+  };
 
   const filteredActivity = useMemo(() => {
     if (!profile) return [];
@@ -394,11 +454,7 @@ export function AgentProfilePage() {
     });
   };
 
-  const pauseTarget = profile.primaryAgentId
-    ? ({ scope: 'agent' as const, target: profile.primaryAgentId })
-    : profile.primaryModule
-      ? ({ scope: 'module' as const, target: profile.primaryModule })
-      : ({ scope: 'org' as const, target: '*' });
+  const pauseTarget = profile.pauseTarget;
 
   const ownerNames = profile.owners
     .map((o) => o.displayName || o.email)
@@ -477,6 +533,11 @@ export function AgentProfilePage() {
                 <Badge variant={statusBadgeVariant(profile.liveStatus)} data-testid="profile-live-status">
                   {t(`status.${profile.liveStatus}`)}
                 </Badge>
+                {profile.stopState === 'partial' && (
+                  <Badge variant="warning" data-testid="profile-partial-pause-badge">
+                    {t('identity.partialPauseBadge')}
+                  </Badge>
+                )}
                 {profile.canManage && profile.primaryAgentId && !renaming && (
                   <Button
                     type="button"
@@ -529,7 +590,7 @@ export function AgentProfilePage() {
             >
               {t('identity.openInChat')}
             </Link>
-            {profile.canPause && profile.killSwitches.length === 0 && (
+            {profile.canPause && pauseTarget !== null && (
               <Button
                 type="button"
                 variant="destructive"
@@ -544,14 +605,21 @@ export function AgentProfilePage() {
           </div>
         </div>
 
-        {pauseOpen && (
+        {pauseOpen && pauseTarget !== null && (
           <div
             className="mt-4 space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
-            role="alertdialog"
+            role="region"
             aria-label={t('identity.pauseTitle', { name: profile.displayName })}
           >
             <p className="font-medium text-foreground">{t('identity.pauseTitle', { name: profile.displayName })}</p>
             <p className="text-xs text-muted-foreground">{t('identity.pauseBody')}</p>
+            <p className="text-xs font-medium text-foreground" data-testid="profile-pause-scope-notice">
+              {pauseTarget.scope === 'agent'
+                ? t('identity.pauseTargetAgent', { name: pauseTarget.label ?? profile.displayName })
+                : pauseTarget.scope === 'module'
+                  ? t('identity.pauseTargetModule', { module: moduleName(pauseTarget.target) })
+                  : t('identity.pauseTargetOrg')}
+            </p>
             <div>
               <Label htmlFor={`${idBase}-pause-reason`} className="text-xs text-subtle-foreground">
                 {tAgents('stopReason')}
@@ -577,7 +645,8 @@ export function AgentProfilePage() {
                 data-testid="profile-emergency-pause-confirm"
                 onClick={() =>
                   stopAgent.mutate({
-                    ...pauseTarget,
+                    scope: pauseTarget.scope,
+                    target: pauseTarget.target,
                     ...(pauseReason.trim() ? { reason: pauseReason.trim() } : {}),
                     idempotencyKey: pauseKey,
                   })
@@ -604,6 +673,9 @@ export function AgentProfilePage() {
           <Alert variant="destructive" className="mt-4 border-destructive/30 bg-destructive/10" role="status">
             <AlertTitle>{t('identity.killSwitchActive')}</AlertTitle>
             <AlertDescription>
+              {profile.stopState === 'partial' && (
+                <p className="mt-1 text-xs">{t('identity.partialPauseHint')}</p>
+              )}
               <ul className="mt-2 space-y-2">
                 {profile.killSwitches.map((ks) => (
                   <li key={ks.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -667,12 +739,14 @@ export function AgentProfilePage() {
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {profile.scope.wholeOrgScope ? (
                   <Badge variant="secondary">{tAgents('leScopeEvery')}</Badge>
-                ) : (
+                ) : profile.scope.legalEntities.length > 0 ? (
                   profile.scope.legalEntities.map((le) => (
                     <Badge key={le.id} variant="secondary">
                       {le.name}
                     </Badge>
                   ))
+                ) : (
+                  <Badge variant="secondary">{t('guardrails.entitiesRestricted')}</Badge>
                 )}
               </div>
             </div>
@@ -709,7 +783,7 @@ export function AgentProfilePage() {
             </div>
 
             <div className="space-y-2 pt-1">
-              <AiMeter module={profile.primaryModule ?? undefined} />
+              <ProfileAiMeter meter={profile.meter} />
               {profile.budgets !== null && profile.budgets.length > 0 && (
                 <ul className="space-y-2" data-testid="profile-budget-details">
                   {profile.budgets.map((b) => {

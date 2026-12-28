@@ -13,15 +13,23 @@ import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { AgentPlaybookView, AgentProfile } from '@ludy/kernel-contract';
-import { Runtime, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, type BlobStore, type SystemActor, type UserActor } from '@ludy/kernel-runtime';
 import { orgPurgeCommand, purgeOrg } from '../../src/org-purge.ts';
 import { enterUser } from './fixtures/context-token.ts';
-import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './fixtures/db-identifiers.ts';
+import {
+  createDbClient,
+  createDbPool,
+  dropTestDatabase,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
+const SYSTEM: SystemActor = { type: 'system', component: 'agent-playbook-test' };
 
 const noBlobs: BlobStore = {
   put: async () => {
@@ -169,24 +177,22 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     base.pathname = `/${dbName}`;
     adminUrl = base.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
-    const adminClient = new pg.Client({ connectionString: adminUrl });
-    await adminClient.connect();
-    try {
-      dbIds = await resolveDbIdentifiers(adminClient);
-      await setActiveRolePasswords(adminClient, dbIds, { app: 'ludy_app_pw', worker: 'ludy_worker_pw' });
-    } finally {
-      await adminClient.end();
-    }
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(
+      adminUrl,
+      { ludy_app: 'ludy_app_pw', ludy_worker: 'ludy_worker_pw' },
+      dbIds,
+    );
 
-    const mkUrl = (user: string, password: string) => {
+    const mkUrl = (role: 'ludy_app' | 'ludy_worker', password: string) => {
       const u = new URL(adminUrl);
-      u.username = user;
+      u.username = dbIds ? dbIds.roleName(role) : role;
       u.password = password;
       return u.toString();
     };
-    appUrl = mkUrl(dbIds.appRole, 'ludy_app_pw');
-    workerUrl = mkUrl(dbIds.workerRole, 'ludy_worker_pw');
+    appUrl = mkUrl('ludy_app', 'ludy_app_pw');
+    workerUrl = mkUrl('ludy_worker', 'ludy_worker_pw');
 
     const appPool = createDbPool({ connectionString: appUrl, max: 6 }, dbIds);
     const workerPool = createDbPool({ connectionString: workerUrl, max: 6 }, dbIds);
@@ -195,23 +201,29 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     const appDb = createDb(appPool);
     const workerDb = createDb(workerPool);
 
-    const commands = [...kernelCommands, orgPurgeCommand];
     const queries = kernelQueries({ inboundDomain: null });
 
-    appRt = new Runtime(appDb, noBlobs, { manifests: TEST_MANIFESTS });
-    appRt.register({ commands, queries });
+    appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: kernelCommands,
+      queries,
+    });
 
-    workerRt = new Runtime(workerDb, noBlobs, { manifests: TEST_MANIFESTS });
-    workerRt.register({ commands, queries });
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, orgPurgeCommand({ store: noBlobs })],
+      queries,
+    });
 
-    ownerA = await upsertIdentity(appDb, { email: 'owner-a@playbook.test', displayName: 'Owner A' });
-    adminA = await upsertIdentity(appDb, { email: 'admin-a@playbook.test', displayName: 'Admin A' });
-    memberA = await upsertIdentity(appDb, { email: 'member-a@playbook.test', displayName: 'Member A' });
-    viewerA = await upsertIdentity(appDb, { email: 'viewer-a@playbook.test', displayName: 'Viewer A' });
-    ownerB = await upsertIdentity(appDb, { email: 'owner-b@playbook.test', displayName: 'Owner B' });
+    const mkUser = (email: string, name: string) =>
+      upsertIdentity(appDb, { issuer: 'test-iss', subject: randomUUID(), email, name });
 
-    orgA = (await createOrg(appDb, { slug: 'playbook-org-a', name: 'Playbook Org A', ownerId: ownerA })).orgId;
-    orgB = (await createOrg(appDb, { slug: 'playbook-org-b', name: 'Playbook Org B', ownerId: ownerB })).orgId;
+    ownerA = await mkUser('owner-a@playbook.test', 'Owner A');
+    adminA = await mkUser('admin-a@playbook.test', 'Admin A');
+    memberA = await mkUser('member-a@playbook.test', 'Member A');
+    viewerA = await mkUser('viewer-a@playbook.test', 'Viewer A');
+    ownerB = await mkUser('owner-b@playbook.test', 'Owner B');
+
+    orgA = (await createOrg(appRt, asUser(ownerA), 'Playbook Org A')).orgId;
+    orgB = (await createOrg(appRt, asUser(ownerB), 'Playbook Org B')).orgId;
 
     await admin(async (c) => {
       await c.query(
@@ -221,44 +233,45 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
          ($1::uuid, $4::uuid, 'viewer')`,
         [orgA, adminA, memberA, viewerA],
       );
+    });
 
-      // Provision one org-chart agent + running ai_run and one member_vy agent + running ai_run for context tests.
-      const tpl = await c.query<{ key: string; module: string; role_key: string }>(
-        `SELECT key, module, role_key FROM ludy_kernel.agent_template WHERE key <> 'kernel.member_vy' ORDER BY key LIMIT 1`,
-      );
-      const t = tpl.rows[0];
-      if (!t) throw new Error('expected at least one non-vy agent_template');
+    // Provision one org-chart agent + running ai_run through standard Runtime commands.
+    const installed = await appRt.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant' },
+      { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await appRt.execute<{ taskId: string }>(
+      'kernel.task.create',
+      { title: 'Wake agent', assigneePositionId: installed.positionId },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const started = await workerRt.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: SYSTEM, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    if (!started.runId) throw new Error('expected org-chart agent run');
+    orgAgentId = installed.agentId;
+    orgRunId = started.runId;
 
-      const ag = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, status, max_risk, daily_run_cap, kind)
-         VALUES ($1::uuid, $2, 'Ly Test', 'active', 'R1', 100, 'org_chart') RETURNING id`,
-        [orgA, t.key],
-      );
-      orgAgentId = ag.rows[0]!.id;
+    // Provision one member_vy agent + running ai_run for context tests.
+    vyAgentId = randomUUID();
+    vyRunId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
-        `INSERT INTO ludy_kernel.position (org_id, title, module, role_key, holder_agent_id, status)
-         VALUES ($1::uuid, 'Bookkeeper', $2, $3, $4::uuid, 'active')`,
-        [orgA, t.module, t.role_key, orgAgentId],
+        `INSERT INTO ludy_kernel.agent (org_id, id, template_key, display_name, kind, member_user_id, created_by)
+         VALUES ($1::uuid, $2::uuid, 'kernel.member_vy', 'Vy', 'member_vy', $3::uuid, $3::uuid)`,
+        [orgA, vyAgentId, ownerA],
       );
-      const r1 = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, expires_at)
-         VALUES ($1::uuid, $2::uuid, $3, 'running', now() + interval '10 minutes') RETURNING id`,
-        [orgA, orgAgentId, t.module],
+      await c.query(
+        `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, feature, status, started_at, expires_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'notes', 'notes.summary', 'running', now(), now() + interval '2 hours')`,
+        [orgA, vyRunId, vyAgentId],
       );
-      orgRunId = r1.rows[0]!.id;
-
-      const vyAg = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, status, max_risk, daily_run_cap, kind, member_user_id)
-         VALUES ($1::uuid, 'kernel.member_vy', 'Vy Member', 'active', 'R0', 100, 'member_vy', $2::uuid) RETURNING id`,
-        [orgA, ownerA],
-      );
-      vyAgentId = vyAg.rows[0]!.id;
-      const r2 = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.ai_run (org_id, agent_id, module, status, expires_at)
-         VALUES ($1::uuid, $2::uuid, 'kernel', 'running', now() + interval '10 minutes') RETURNING id`,
-        [orgA, vyAgentId],
-      );
-      vyRunId = r2.rows[0]!.id;
+      await c.query('COMMIT');
     });
 
     // Seed an org-level AI budget so profile secrecy test verifies owner/admin sees it while member/viewer gets null.
@@ -271,16 +284,8 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
 
   afterAll(async () => {
     for (const p of pools) await p.end().catch(() => {});
-    const maint = new pg.Client({ connectionString: ADMIN });
-    await maint.connect();
-    try {
-      await maint.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [dbName],
-      );
-      await maint.query(`DROP DATABASE IF EXISTS ${dbName}`);
-    } finally {
-      await maint.end();
+    if (ADMIN) {
+      await dropTestDatabase(ADMIN, dbName).catch(() => {});
     }
   });
 
@@ -444,7 +449,7 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     expect(imm.ok).toBe(false);
     if (!imm.ok) expect(imm.message).toContain('PLAYBOOK_IMMUTABLE');
 
-    // CHECK constraints enforce length caps.
+    // CHECK constraints enforce length caps (including whitespace-padded raw length).
     const tooLongTitle = await attemptUserSql(
       orgA,
       ownerA,
@@ -452,6 +457,14 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
       [orgA, 'x'.repeat(121)],
     );
     expect(tooLongTitle.ok).toBe(false);
+
+    const paddedTitle = await attemptUserSql(
+      orgA,
+      ownerA,
+      `INSERT INTO ludy_kernel.agent_playbook (org_id, coworker_key, title, instructions) VALUES ($1::uuid, 'marketing', $2, 'ok')`,
+      [orgA, `${' '.repeat(120)}x`],
+    );
+    expect(paddedTitle.ok).toBe(false);
 
     const tooLongInstructions = await attemptUserSql(
       orgA,

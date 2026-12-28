@@ -20,6 +20,10 @@ export const AGENT_PROFILE_LIVE_STATUSES = ['active', 'waiting_approval', 'pause
 export type AgentProfileLiveStatus = (typeof AGENT_PROFILE_LIVE_STATUSES)[number];
 export const zAgentProfileLiveStatus = z.enum(AGENT_PROFILE_LIVE_STATUSES);
 
+export const AGENT_PROFILE_STOP_STATES = ['running', 'partial', 'stopped'] as const;
+export type AgentProfileStopState = (typeof AGENT_PROFILE_STOP_STATES)[number];
+export const zAgentProfileStopState = z.enum(AGENT_PROFILE_STOP_STATES);
+
 export const AGENT_PROFILE_ENTITLEMENT_STATUSES = ['active', 'disabled', 'suspended', 'included', 'not_hired'] as const;
 export type AgentProfileEntitlementStatus = (typeof AGENT_PROFILE_ENTITLEMENT_STATUSES)[number];
 export const zAgentProfileEntitlementStatus = z.enum(AGENT_PROFILE_ENTITLEMENT_STATUSES);
@@ -115,6 +119,10 @@ export const zAgentProfilePendingProposal = z.object({
   createdAt: z.string(),
   failedChecks: z.number().int().nonnegative(),
   warnChecks: z.number().int().nonnegative(),
+  anomalyChecks: z.number().int().nonnegative(),
+  unclassifiedLines: z.number().int().nonnegative(),
+  duplicateOf: zId.nullable(),
+  costObjectsCount: z.number().int().nonnegative(),
   signatureStatus: zSignatureStatus.nullable(),
   singleApprovalOnly: z.boolean(),
   canApprove: z.boolean(),
@@ -143,6 +151,7 @@ export const zAgentProfile = z.object({
   displayName: z.string(),
   primaryAgentId: zId.nullable(),
   primaryModule: z.string().nullable(),
+  meterModule: z.string().nullable(),
   modules: z.array(z.string()),
   reportsToCoordinator: z.boolean(),
   owners: z.array(
@@ -154,6 +163,14 @@ export const zAgentProfile = z.object({
   ),
   entitlementStatus: zAgentProfileEntitlementStatus,
   liveStatus: zAgentProfileLiveStatus,
+  stopState: zAgentProfileStopState,
+  pauseTarget: z
+    .object({
+      scope: zAgentScope,
+      target: z.string(),
+      label: z.string().nullable(),
+    })
+    .nullable(),
   canManage: z.boolean(),
   canPause: z.boolean(),
   canEditPlaybook: z.boolean(),

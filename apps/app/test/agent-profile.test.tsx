@@ -57,11 +57,14 @@ const BASE_PROFILE: AgentProfile = {
   displayName: 'Ly',
   primaryAgentId: '00000000-0000-7000-8000-000000000010',
   primaryModule: 'finance',
+  meterModule: 'finance',
   modules: ['finance', 'hr'],
   reportsToCoordinator: true,
   owners: [{ userId: '00000000-0000-7000-8000-000000000001', displayName: 'Minh', email: 'minh@example.com' }],
   entitlementStatus: 'active',
   liveStatus: 'waiting_approval',
+  stopState: 'running',
+  pauseTarget: { scope: 'agent', target: '00000000-0000-7000-8000-000000000010', label: 'Ly' },
   canManage: true,
   canPause: true,
   canEditPlaybook: true,
@@ -145,6 +148,10 @@ const BASE_PROFILE: AgentProfile = {
       createdAt: '2026-11-12T09:00:00.000Z',
       failedChecks: 0,
       warnChecks: 0,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      duplicateOf: null,
+      costObjectsCount: 1,
       signatureStatus: 'verified',
       singleApprovalOnly: false,
       canApprove: true,
@@ -163,6 +170,10 @@ const BASE_PROFILE: AgentProfile = {
       createdAt: '2026-11-12T09:15:00.000Z',
       failedChecks: 0,
       warnChecks: 0,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      duplicateOf: null,
+      costObjectsCount: 0,
       signatureStatus: null,
       singleApprovalOnly: true,
       canApprove: true,
@@ -181,10 +192,36 @@ const BASE_PROFILE: AgentProfile = {
       createdAt: '2026-11-12T09:30:00.000Z',
       failedChecks: 0,
       warnChecks: 1,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      duplicateOf: null,
+      costObjectsCount: 0,
       signatureStatus: null,
       singleApprovalOnly: false,
       canApprove: false,
       approvalBlockReason: 'four_eyes',
+      selfApproved: false,
+      requestedByAgentName: 'Ly',
+    },
+    {
+      id: '00000000-0000-7000-8000-000000000104',
+      kind: 'finance.journal_reversal',
+      command: 'finance.journal.reverse',
+      title: 'Dao but toan #88',
+      revision: 1,
+      status: 'pending',
+      legalEntityId: '00000000-0000-7000-8000-000000000030',
+      createdAt: '2026-11-12T09:40:00.000Z',
+      failedChecks: 0,
+      warnChecks: 0,
+      anomalyChecks: 0,
+      unclassifiedLines: 0,
+      duplicateOf: null,
+      costObjectsCount: 0,
+      signatureStatus: null,
+      singleApprovalOnly: false,
+      canApprove: true,
+      approvalBlockReason: 'ok',
       selfApproved: false,
       requestedByAgentName: 'Ly',
     },
@@ -218,7 +255,6 @@ function renderProfile(profile: AgentProfile, locale: 'vi' | 'en' = 'vi', agentK
   const qc = client.current;
   qc.clear();
   qc.setQueryData(['agents', 'profile', { coworkerKey: profile.coworkerKey }], profile);
-  qc.setQueryData(['ai', 'meter', { module: profile.primaryModule ?? undefined }], profile.meter);
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
@@ -272,12 +308,36 @@ describe('AgentProfilePage (#13441)', () => {
     expect(html).not.toContain('Hỏi Uy');
     expect(html).not.toContain('Hỏi Dy');
 
-    // Pending approvals respect singleApprovalOnly and four-eyes rules.
+    // Pending approvals respect singleApprovalOnly, reversal/review exclusions, and four-eyes rules.
     expect(html).toContain('profile-approve-00000000-0000-7000-8000-000000000101');
     expect(html).toContain('profile-review-detail-00000000-0000-7000-8000-000000000102');
     expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000102');
     expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000103');
+    expect(html).toContain('profile-review-detail-00000000-0000-7000-8000-000000000104');
+    expect(html).not.toContain('profile-approve-00000000-0000-7000-8000-000000000104');
     expect(html).toContain('4 mắt');
+    expect(html).toContain('ai-meter');
+  });
+
+  it('shows partial pause badge and keeps emergency pause available when another agent or module is still running', () => {
+    const partialProfile: AgentProfile = {
+      ...BASE_PROFILE,
+      liveStatus: 'active',
+      stopState: 'partial',
+      pauseTarget: { scope: 'module', target: 'hr', label: null },
+      killSwitches: [
+        {
+          id: '00000000-0000-7000-8000-000000000201',
+          scope: 'agent',
+          target: '00000000-0000-7000-8000-000000000010',
+          reason: 'Maintenance',
+          engagedAt: '2026-11-12T09:50:00.000Z',
+        },
+      ],
+    };
+    const html = renderProfile(partialProfile, 'vi');
+    expect(html).toContain('profile-partial-pause-badge');
+    expect(html).toContain('profile-emergency-pause');
   });
 
   it('renders read-only Playbook and hides owner/admin budgets & controls for normal members', () => {
