@@ -207,6 +207,8 @@ vi.mock('@ludy/ui/components/dropdown-menu', () => {
     DropdownMenuTrigger: pass('span'),
     DropdownMenuContent: pass('div'),
     DropdownMenuItem: pass('button'),
+    DropdownMenuRadioGroup: pass('div'),
+    DropdownMenuRadioItem: pass('button'),
     DropdownMenuSeparator: () => createElement('hr'),
   };
 });

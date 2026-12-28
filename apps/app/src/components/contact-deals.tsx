@@ -15,18 +15,18 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { AiWrittenBadge } from './ai-written-badge.tsx';
 
-export function ContactDeals({ contact, canEdit, openOnly = false }: { contact: Pick<Contact, 'id' | 'name' | 'kind' | 'taxCode'>; canEdit: boolean; openOnly?: boolean }) {
+export function ContactDeals({ contact, canEdit, openOnly = false, paused = false }: { contact: Pick<Contact, 'id' | 'name' | 'kind' | 'taxCode'>; canEdit: boolean; openOnly?: boolean; paused?: boolean }) {
   const partyId = contact.id;
   const t = useTranslations('contacts');
   const { slug } = useParams({ strict: false }) as { slug: string };
   const { locale } = useLocaleSetting();
   const [createOpen, setCreateOpen] = useState(false);
-  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canEdit });
+  const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canEdit && !paused, refetchOnWindowFocus: !paused, refetchOnReconnect: !paused });
   // `byParty` answers the newest 200 deals of the customer, so the open ones are asked for as such (the list read, filtered by the server) where only they are shown.
-  const all = useQuery({ ...orpc.crm.deals.byParty.queryOptions({ input: { partyId } }), enabled: !openOnly });
-  const open = useQuery({ ...orpc.crm.deals.list.queryOptions({ input: { partyId, status: 'open' } }), enabled: openOnly });
+  const all = useQuery({ ...orpc.crm.deals.byParty.queryOptions({ input: { partyId } }), enabled: !openOnly && !paused, refetchOnWindowFocus: !paused, refetchOnReconnect: !paused });
+  const open = useQuery({ ...orpc.crm.deals.list.queryOptions({ input: { partyId, status: 'open' } }), enabled: openOnly && !paused, refetchOnWindowFocus: !paused, refetchOnReconnect: !paused });
   const deals = openOnly ? open : all;
-  const stages = useQuery(orpc.crm.pipeline.stages.queryOptions({ input: {} }));
+  const stages = useQuery({ ...orpc.crm.pipeline.stages.queryOptions({ input: {} }), enabled: !paused, refetchOnWindowFocus: !paused, refetchOnReconnect: !paused });
   const shown = openOnly ? (open.data?.items ?? []) : (all.data ?? []);
   return (
     <div data-testid="contact-deals">

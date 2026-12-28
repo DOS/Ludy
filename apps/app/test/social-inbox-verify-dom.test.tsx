@@ -443,7 +443,7 @@ describe('mounted ConversationThread and useConversationPages real-QueryClient D
     realQueryClient.clear();
   });
 
-  it('keeps cached unread thread hidden and suppresses markRead + MessageImage fetches across paused -> pending verify -> resolved', async () => {
+  it('keeps loaded unread thread visible behind Settings and during background verify while suppressing markRead + MessageImage until resolved (#13420)', async () => {
     const cached = sampleDetail('c-dom-1', 'Tin nhắn riêng tư cần xác minh', 'att-dom-1', true);
     realQueryClient.setQueryData(['conversations', 'get', { conversationId: 'c-dom-1' }], cached);
 
@@ -453,7 +453,7 @@ describe('mounted ConversationThread and useConversationPages real-QueryClient D
         resolveFresh = resolve;
       });
 
-    // Step 1: Mounted with paused={true} (?settings=true open over cached unread thread)
+    // Step 1: Mounted with paused={true} (Settings drawer open over already-loaded unread thread)
     await act(async () => {
       root.render(
         <Providers>
@@ -465,10 +465,11 @@ describe('mounted ConversationThread and useConversationPages real-QueryClient D
     expect(apiMocks.getCalls).toBe(0);
     expect(apiMocks.markReadCalls).toEqual([]);
     expect(apiMocks.fetchImageCalls).toEqual([]);
-    expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).toBe('hidden');
-    expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+    expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+    expect(container.textContent).toContain('Tin nhắn riêng tư cần xác minh');
 
-    // Step 2: Settings closes (paused: true -> false); fresh verification request is pending
+    // Step 2: Settings closes (paused: true -> false); background verification request is pending without flashing a skeleton
     await act(async () => {
       root.render(
         <Providers>
@@ -480,10 +481,11 @@ describe('mounted ConversationThread and useConversationPages real-QueryClient D
     expect(apiMocks.getCalls).toBe(1);
     expect(apiMocks.markReadCalls).toEqual([]);
     expect(apiMocks.fetchImageCalls).toEqual([]);
-    expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).toBe('hidden');
-    expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+    expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+    expect(container.textContent).toContain('Tin nhắn riêng tư cần xác minh');
 
-    // Step 3: Verification request resolves with distinct fresh snapshot -> fresh body shows, old body is gone, fresh attachment fetches
+    // Step 3: Verification request resolves with distinct fresh snapshot -> fresh body shows seamlessly, old body is replaced, fresh attachment fetches
     const fresh = sampleDetail('c-dom-1', 'Tin nhắn mới sau xác minh', 'att-dom-1-fresh', true);
     await act(async () => {
       resolveFresh(fresh);
@@ -580,8 +582,10 @@ describe('mounted ConversationThread and useConversationPages real-QueryClient D
     });
 
     expect(apiMocks.getCalls).toBe(1);
-    expect(container.querySelector('[data-testid="thread-skeleton"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="panel-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="thread-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="panel-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="conversation-thread"]')?.getAttribute('class')).not.toBe('hidden');
+    expect(container.querySelector('[data-testid="contact-panel"]')?.getAttribute('class')).not.toBe('hidden');
 
     await act(async () => {
       rejectFresh(Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN' }));

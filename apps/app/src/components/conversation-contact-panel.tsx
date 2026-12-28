@@ -41,7 +41,7 @@ import { MeetingAskThread } from './meeting-ask-customer.tsx';
 import { ConversationTasks } from './conversation-tasks.tsx';
 import { RoadmapSignalModal } from './roadmap-signal-modal.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
-import { conversationDetailQueryOptions, isConversationAccessDenied, OfflineVerifyNotice, POLL_MS, useContactName, useMe, usePreserveParentScroll, useVerifyUnpauseState, verifySharedRefetch } from './conversation-inbox.tsx';
+import { conversationDetailQueryOptions, isConversationAccessDenied, OfflineVerifyNotice, POLL_MS, shouldMaskLoadedPane, useContactName, useMe, usePreserveParentScroll, useVerifyUnpauseState, verifySharedRefetch } from './conversation-inbox.tsx';
 import { conversationPollInterval } from '../lib/conversation-detail-incremental.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
@@ -608,8 +608,8 @@ export function ContactPanel({
     refetchOnWindowFocus: active,
     refetchOnReconnect: active,
   });
-  // Hide stale contact/task data behind PanelSkeleton while verifying or PaneError while retaining tasks/NewTask state across transient errors,
-  // sharing a single fresh post-unpause verification request with ConversationThread.
+  // Run a fresh post-unpause verification request (shared with ConversationThread) in the background while keeping already-loaded contact details visible (#13420),
+  // masking only on initial deferred verification (?settings=true cold entry) or errors while retaining tasks/NewTask state across transient errors.
   const { verifying: verifyingAccess, offline: verifyingOffline } = useVerifyUnpauseState(
     paused || Boolean(currentDenied),
     (cancelExisting) => verifySharedRefetch(detailOptions.queryKey, () => detail.refetch({ cancelRefetch: false }), cancelExisting),
@@ -619,6 +619,19 @@ export function ContactPanel({
     undefined,
     detail.data !== undefined,
   );
+  const [initialVerifyState, setInitialVerifyState] = useState(() => ({
+    id: conversationId,
+    pending: verifyOnMount && detail.data !== undefined,
+  }));
+  if (initialVerifyState.id !== conversationId) {
+    setInitialVerifyState({
+      id: conversationId,
+      pending: verifyOnMount && detail.data !== undefined,
+    });
+  } else if (initialVerifyState.pending && !verifyingAccess && !paused) {
+    setInitialVerifyState({ id: conversationId, pending: false });
+  }
+  const initialVerifyPending = initialVerifyState.id === conversationId ? initialVerifyState.pending : verifyOnMount && detail.data !== undefined;
   const effectiveError = detail.error ?? (detail.data ? null : currentDenied);
   const accessDenied = isConversationAccessDenied(effectiveError);
   useEffect(() => {
@@ -636,7 +649,12 @@ export function ContactPanel({
       setDenied({ id: conversationId, error: detail.error });
     }
   }, [conversationId, detail.data, currentDenied, detail.error]); // eslint-disable-line react-hooks/exhaustive-deps
-  const hidePanelContent = paused || verifyingAccess || Boolean(effectiveError);
+  const pausePanelEffects = paused || verifyingAccess || Boolean(effectiveError);
+  const { showVerifyMask, hideContent: hidePanelContent } = shouldMaskLoadedPane({
+    initialVerifyPending,
+    verifyingAccess,
+    error: effectiveError,
+  });
   const panelRef = useRef<HTMLElement>(null);
   usePreserveParentScroll(panelRef, hidePanelContent, detail.data !== undefined && !accessDenied, false);
   const crmInstalled = installedModules().includes('crm');
@@ -647,8 +665,8 @@ export function ContactPanel({
   const tasksKey = !accessDenied && !effectiveError && !hidePanelContent && detail.data ? orpc.conversations.tasks.queryOptions({ input: { conversationId } }).queryKey : null;
   const openDealsCount = useCachedCount(openDealsKey, (data) => (data as { items?: unknown[] } | undefined)?.items?.length ?? 0);
   const tasksCount = useCachedCount(tasksKey, (data) => (data as { tasks?: unknown[] } | undefined)?.tasks?.length ?? 0);
-  if (hidePanelContent && roadmapSignalOpen) setRoadmapSignalOpen(false);
-  if (!accessDenied && (detail.isPending || ((paused || verifyingAccess) && !detail.data))) {
+  if ((hidePanelContent || paused) && roadmapSignalOpen) setRoadmapSignalOpen(false);
+  if (!accessDenied && (detail.isPending || (((paused && !effectiveError) || verifyingAccess) && !detail.data))) {
     return <div className="p-4">{!paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />}</div>;
   }
   if (!detail.data || accessDenied) {
@@ -680,12 +698,12 @@ export function ContactPanel({
   }
   return (
     <>
-      {(paused || verifyingAccess) && (
+      {showVerifyMask && (
         <div className="p-4">
-          {verifyingAccess && !paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />}
+          {!paused && verifyingOffline ? <OfflineVerifyNotice testId="panel-offline" /> : <PanelSkeleton />}
         </div>
       )}
-      {!paused && !verifyingAccess && Boolean(effectiveError) && (
+      {!showVerifyMask && Boolean(effectiveError) && (
         <div className="p-4">
           <PaneError message={errorMessage(effectiveError)} onRetry={() => void detail.refetch()} testId="panel-error" />
         </div>
@@ -766,9 +784,9 @@ export function ContactPanel({
             {canWriteThread && (
               <DisclosureCard title={t('sections.crmLink')} defaultOpen>
                 <div className="space-y-2.5">
-                  {showPrivatePanel && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!paused && !hidePanelContent} />}
+                  {showPrivatePanel && c.contact.partyId === null && <ContactSuggestions conversationId={conversationId} lastSeq={c.lastSeq} enabled={!pausePanelEffects} />}
                   {!hidePanelContent && !effectiveError && c.contact.partyId !== null && c.contact.partyLinkedBy === 'grant' && <ConfirmAppLink conversationId={conversationId} partyId={c.contact.partyId} />}
-                  <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={hidePanelContent} masked={Boolean(effectiveError)} />
+                  <LinkContact key={`${conversationId}:${c.contact.partyId ?? ''}`} conversationId={conversationId} defaultName={c.contact.displayName ?? ''} hasParty={c.contact.partyId !== null} paused={pausePanelEffects} masked={Boolean(effectiveError)} />
                 </div>
               </DisclosureCard>
             )}
@@ -781,6 +799,7 @@ export function ContactPanel({
                 canEdit={canWrite}
                 canManage={isAdmin}
                 compact
+                paused={pausePanelEffects}
               />
             )}
             {/* Customer Referral code, advocate status & Dy thank-you/voucher draft (#12507, Wave G3): AI-off parity. */}
@@ -792,6 +811,7 @@ export function ContactPanel({
                 canEdit={canWrite}
                 canManage={isAdmin}
                 compact
+                paused={pausePanelEffects}
               />
             )}
             {/* Direct Sales Orders from Inbox (Chat Commerce, #12121): works with or without a linked contact and with AI off. */}
@@ -802,13 +822,13 @@ export function ContactPanel({
                 partyId={c.contact.partyId}
                 defaultBuyerName={c.contact.partyName ?? c.contact.displayName ?? ''}
                 canWrite={canWrite}
-                paused={paused || hidePanelContent}
+                paused={pausePanelEffects}
               />
             )}
             {/* The customer's open deals and "Thêm cơ hội" (#3648): where the chat turns into a sale. Everyone who can read the thread reads the deals; only those who may write add one. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && (
               <div className="border-b border-border/60 py-2.5">
-                <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? name, kind: 'person', taxCode: null }} canEdit={canWrite} openOnly />
+                <ContactDeals key={`deals:${c.contact.partyId}`} contact={{ id: c.contact.partyId, name: c.contact.partyName ?? name, kind: 'person', taxCode: null }} canEdit={canWrite} openOnly paused={pausePanelEffects} />
               </div>
             )}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && projectsDeployed && (
@@ -818,7 +838,7 @@ export function ContactPanel({
                 slug={slug}
                 compact
                 canWrite={canWrite}
-                paused={paused || hidePanelContent}
+                paused={pausePanelEffects}
                 className="border-b border-border/60 py-2.5"
               />
             )}
@@ -843,12 +863,12 @@ export function ContactPanel({
                   canWrite={canWrite}
                   canWriteThread={canWriteThread}
                   canReply={detail.data.reply.allowed}
-                  paused={paused}
+                  paused={pausePanelEffects}
                 />
               )}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && crmInstalled && canWrite && (
               <div className="border-b border-border/60 py-2.5">
-                <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} />
+                <ContactProfileSuggestions key={`profile-suggestions:${conversationId}:${c.contact.partyId}`} partyId={c.contact.partyId} conversationId={conversationId} canEdit={canWrite} paused={pausePanelEffects} />
               </div>
             )}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && canWrite && installedModules().includes('email') && (
@@ -857,20 +877,20 @@ export function ContactPanel({
                   key={`email-consent:${conversationId}:${c.contact.partyId}`}
                   partyId={c.contact.partyId}
                   latestInboundMessageId={latestInboundMessageId}
-                  paused={paused}
+                  paused={pausePanelEffects}
                 />
               </div>
             )}
             {showPrivatePanel && isAdmin && !hidePanelContent && <PersonalDataSection detail={detail.data} contactName={name} onErased={onErased} />}
           </TabsContent>
           <TabsContent value="work" keepMounted className="space-y-3 p-3">
-            <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={paused || hidePanelContent} />
+            <ConversationTasks key={`tasks:${conversationId}`} conversationId={conversationId} channelName={c.channel.displayName} canWrite={canWriteThread} paused={pausePanelEffects} />
             {/* Vy about this customer's meetings (#5980 step 2, #8164): a thread with a linked contact and a verified sender (never unverified email, bio inquiry, or lead); the server decides again from the thread. */}
             {showPrivatePanel && !hidePanelContent && c.contact.partyId !== null && meetingsInstalled() && c.kind !== 'lead' && c.senderUnverified !== true && (c.kind !== 'email' || c.senderUnverified === false) && (
-              <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} />
+              <MeetingAskThread key={`ask:${conversationId}:${c.contact.partyId}`} conversationId={conversationId} partyId={c.contact.partyId} paused={pausePanelEffects} />
             )}
-            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
-            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={hidePanelContent} />}
+            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <QuoteReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={pausePanelEffects} />}
+            {canWriteThread && c.contact.partyId !== null && canInsertQuoteLink(c.kind) && <FollowupReplyInsert conversationId={conversationId} partyId={c.contact.partyId} canReply={detail.data.reply.allowed} paused={pausePanelEffects} />}
             {showPrivatePanel && canWrite && installedModules().includes('projects') && (
               <div>
                 <Button
@@ -883,7 +903,7 @@ export function ContactPanel({
                 >
                   {tRoadmap('linkToRoadmapBtn')}
                 </Button>
-                {!hidePanelContent && (
+                {!hidePanelContent && !paused && (
                   <RoadmapSignalModal
                     open={roadmapSignalOpen}
                     onOpenChange={setRoadmapSignalOpen}

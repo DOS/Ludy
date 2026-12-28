@@ -45,8 +45,10 @@ vi.mock('../src/lib/auth.ts', () => ({
 
 const {
   hasVerifySettled,
+  isConversationAccessDenied,
   isThreadContentVisible,
   readVerifyQueryState,
+  shouldMaskLoadedPane,
   shouldTrimPausedPages,
   trimInfinitePagesToFirst,
   useConversationPages,
@@ -592,5 +594,65 @@ describe('Inbox Settings unpause verification with real QueryClient (#3673)', ()
     resolveEpoch2('fresh-epoch2');
     expect(await p2).toBe('fresh-epoch2');
     cancelSpy.mockRestore();
+  });
+
+  it('keeps loaded panes unmasked while paused or revalidating in background, yet blocks markRead and purges cache on 403/404 (#13420)', async () => {
+    for (const deniedError of [
+      Object.assign(new Error('Forbidden'), { code: 'FORBIDDEN', status: 403 }),
+      Object.assign(new Error('Not found'), { code: 'CONVERSATION_NOT_FOUND', status: 404 }),
+    ]) {
+      const queryKey = ['conversations', 'get', { conversationId: `c-silent-${deniedError.status}` }] as const;
+      let failNext = false;
+      const observer = new QueryObserver(realQueryClient, {
+        queryKey,
+        queryFn: async () => {
+          if (failNext) throw deniedError;
+          return { conversation: { id: `c-silent-${deniedError.status}`, lastSeq: 2, unread: true } };
+        },
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+
+      await observer.refetch({ cancelRefetch: false });
+      expect(realQueryClient.getQueryData(queryKey)).toBeDefined();
+
+      // While Settings is open (paused) or closing (verifyingAccess=true on an already-loaded pane),
+      // content stays unmasked (no skeleton flash) while markRead remains suppressed.
+      expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: false, error: null })).toEqual({
+        showVerifyMask: false,
+        hideContent: false,
+      });
+      expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: true, error: null })).toEqual({
+        showVerifyMask: false,
+        hideContent: false,
+      });
+      expect(isThreadContentVisible({ paused: true, verifyingAccess: false, isPending: false, error: null, hasData: true })).toBe(false);
+      expect(isThreadContentVisible({ paused: false, verifyingAccess: true, isPending: false, error: null, hasData: true })).toBe(false);
+
+      // Background revalidation returning 403/404 immediately triggers access denial, hides content, and purges cached data.
+      failNext = true;
+      const res = (await verifySharedRefetch(queryKey, () => observer.refetch({ cancelRefetch: false }), false)) as {
+        error?: unknown;
+        isPending?: boolean;
+        data?: unknown;
+      };
+      expect(isConversationAccessDenied(res.error)).toBe(true);
+      expect(shouldMaskLoadedPane({ initialVerifyPending: false, verifyingAccess: false, error: res.error })).toEqual({
+        showVerifyMask: false,
+        hideContent: true,
+      });
+      expect(
+        isThreadContentVisible({
+          paused: false,
+          verifyingAccess: false,
+          isPending: Boolean(res.isPending),
+          error: res.error,
+          hasData: res.data !== undefined,
+        }),
+      ).toBe(false);
+
+      realQueryClient.removeQueries({ queryKey, exact: true });
+      expect(realQueryClient.getQueryData(queryKey)).toBeUndefined();
+      unsubscribe();
+    }
   });
 });

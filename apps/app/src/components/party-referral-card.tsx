@@ -35,12 +35,14 @@ export function PartyReferralCard({
   canEdit,
   canManage,
   compact = false,
+  paused = false,
 }: {
   partyId: string;
   conversationId?: string;
   canEdit: boolean;
   canManage: boolean;
   compact?: boolean;
+  paused?: boolean;
 }) {
   const t = useTranslations('contacts.referrals');
   const locale = useLocale();
@@ -53,6 +55,9 @@ export function PartyReferralCard({
 
   const summaryQuery = useQuery({
     ...orpc.crm.referrals.getParty.queryOptions({ input: { partyId } }),
+    enabled: !paused,
+    refetchOnWindowFocus: !paused,
+    refetchOnReconnect: !paused,
     retry: false,
     staleTime: 30_000,
   });

@@ -314,6 +314,16 @@ import {
   type HelpArticleDraftFromConversationInput,
 } from './help-article-draft.ts';
 import {
+  draftHelpCenterReplyWithDy,
+  type HelpCenterReplyDraftCheckResult,
+  type HelpCenterReplyDraftInput,
+} from './help-center-reply-draft.ts';
+import {
+  classifyLeadTriageWithDy,
+  type LeadTriageCheckResult,
+  type LeadTriageInput,
+} from './lead-triage.ts';
+import {
   createProjectCustomFieldFillGenerator,
   createProjectCustomFieldSchemaGenerator,
   suggestProjectCustomFieldSchema,
@@ -4736,6 +4746,24 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<HelpArticleDraftFromConversationCheckResult> {
     return draftHelpArticleFromConversationWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's Help Center RAG cited reply draft for Inbox (#13371, Dy CSKH & Sales Slice 1):
+   * metered under crm.help_center_reply_draft, fenced messages and org-scoped excerpts, strict citation ID allowlist, zero auto-send. */
+  draftHelpCenterReply(
+    input: HelpCenterReplyDraftInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<HelpCenterReplyDraftCheckResult> {
+    return draftHelpCenterReplyWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's automatic safe internal lead intent classification, fit score (0-100), rationale, and tagging (#13371, Dy CSKH & Sales Slice 1):
+   * metered under crm.lead_triage, fenced customer messages, closed intent/tag enums, PII-free rationale, zero outbound sends. */
+  classifyLeadTriage(
+    input: LeadTriageInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<LeadTriageCheckResult> {
+    return classifyLeadTriageWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   /** Dy's polite lead-in and closing for suggesting a customer's active self-service portal hub link in Inbox (Wave F3, #12389):

@@ -1,5 +1,6 @@
 import { cn } from "cn"
 import {
+  AtSignIcon,
   BanknoteIcon,
   BellDotIcon,
   BellIcon,
@@ -135,6 +136,7 @@ const ICONS = {
   sidebarCollapse: PanelLeftCloseIcon,
   sidebarExpand: PanelLeftOpenIcon,
   add: PlusIcon,
+  atSign: AtSignIcon,
   info: InfoIcon,
   themeLight: SunIcon,
   themeDark: MoonIcon,

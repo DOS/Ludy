@@ -2183,9 +2183,12 @@ const emailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'email', 
 const messengerRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'messenger',
-  validateSearch: (search: Record<string, unknown>): { channel?: string; thread?: string; objectType?: MessengerObjectType; objectId?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { channel?: string; thread?: string; message?: string; objectType?: MessengerObjectType; objectId?: string } => ({
     ...(typeof search.channel === 'string' && UUID.test(search.channel.trim()) ? { channel: search.channel.trim().toLowerCase() } : {}),
     ...(typeof search.thread === 'string' && UUID.test(search.thread.trim()) ? { thread: search.thread.trim().toLowerCase() } : {}),
+    ...(typeof search.message === 'string' && UUID.test(search.message.trim()) ? { message: search.message.trim().toLowerCase() } : {}),
     ...(typeof search.objectType === 'string' && (MESSENGER_OBJECT_TYPES as readonly string[]).includes(search.objectType)
       ? { objectType: search.objectType as MessengerObjectType }
       : {}),

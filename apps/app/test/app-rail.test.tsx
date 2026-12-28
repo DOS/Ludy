@@ -227,11 +227,19 @@ vi.mock('@ludy/ui/components/sheet', async () => {
 });
 
 let mockCollapsed = false;
+let mockExpandedWidth = 200;
+const mockSetCollapsed = vi.fn((next: boolean | ((prev: boolean) => boolean)) => {
+  mockCollapsed = typeof next === 'function' ? next(mockCollapsed) : next;
+});
+const mockSetExpandedWidth = vi.fn((next: number | ((prev: number) => number)) => {
+  mockExpandedWidth = typeof next === 'function' ? next(mockExpandedWidth) : next;
+});
 vi.mock('../src/lib/app-rail-prefs.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/app-rail-prefs.ts')>();
   return {
     ...actual,
-    useAppRailCollapsed: () => [mockCollapsed, vi.fn()] as const,
+    useAppRailCollapsed: () => [mockCollapsed, mockSetCollapsed] as const,
+    useAppRailWidth: () => [mockExpandedWidth, mockSetExpandedWidth] as const,
   };
 });
 
@@ -239,6 +247,9 @@ const domHarness = createScopedDomHarness();
 
 beforeEach(() => {
   mockNavigate.mockReset();
+  mockExpandedWidth = 200;
+  mockSetCollapsed.mockClear();
+  mockSetExpandedWidth.mockClear();
   resetAppRailOrder();
   resetAppRailHidden();
 });
@@ -435,7 +446,13 @@ describe('AppRail', () => {
     expect(html).not.toContain('<div data-testid="tooltip-content">bell</div>');
     expect(html).toContain('<div data-testid="tooltip-content">settings</div>');
     expect(html).toContain('<div data-testid="tooltip-content">acme</div>');
-    expect(html).toContain('<div data-testid="tooltip-content">expandAppRail</div>');
+    // Bottom collapse/expand toggle is removed in favor of the desktop right-edge drag-resize handle (#13395).
+    expect(html).not.toContain('expandAppRail');
+    expect(html).not.toContain('collapseAppRail');
+    expect(html).toContain('data-testid="app-rail-resize-handle"');
+    expect(html).toContain('role="separator"');
+    expect(html).toContain('aria-orientation="vertical"');
+    expect(html).toContain('cursor-col-resize');
 
     // Vy is pinned (not draggable) while apps below Vy are draggable when multiple apps exist.
     expect(html).toMatch(/<a[^>]*draggable="false"[^>]*data-testid="rail-vy-link"/);
@@ -477,7 +494,7 @@ describe('AppRail', () => {
     }
   });
 
-  it('lines the expanded Collapse button up with Settings and shows its label (#11755)', () => {
+  it('renders right-edge drag-resize handle on desktop and omits bottom Collapse button (#13395)', () => {
     mockCollapsed = false;
     mockPathname = '/acme/tasks';
     const html = renderToStaticMarkup(
@@ -491,17 +508,21 @@ describe('AppRail', () => {
         gmName="Vy"
       />
     );
-    const button = html.match(/<button[^>]*aria-label="collapseAppRail"[^>]*>.*?<\/button>/s)?.[0] ?? '';
+    expect(html).not.toContain('aria-label="collapseAppRail"');
+    expect(html).not.toContain('aria-label="expandAppRail"');
+    expect(html).toContain('data-testid="app-rail-resize-handle"');
+    expect(html).toContain('aria-valuenow="200"');
     const settings = html.match(/<a[^>]*data-testid="rail-settings-link"[^>]*>/)?.[0] ?? '';
-    for (const item of [button, settings]) expect(item).toContain('h-10 w-full gap-3 px-2.5');
-    expect(button).not.toContain('justify-center');
-    expect(button).toContain('<span class="truncate text-sm font-medium">collapseAppRailShort</span>');
+    expect(settings).toContain('h-10 w-full gap-3 px-2.5');
   });
 
-  it('keeps the visible toggle word inside its spoken name in both languages (#11755)', () => {
+  it('keeps resize handle accessibility strings localized in both languages (#13395)', () => {
     for (const { nav } of [viMessages, en]) {
-      expect(nav.expandAppRail.startsWith(nav.expandAppRailShort)).toBe(true);
-      expect(nav.collapseAppRail.startsWith(nav.collapseAppRailShort)).toBe(true);
+      expect(nav.railResize.label.length).toBeGreaterThan(5);
+      expect(nav.railResize.compact).toContain('{width}');
+      expect(nav.railResize.expanded).toContain('{width}');
+      expect(nav.railResize.expandedAnnouncement.length).toBeGreaterThan(5);
+      expect(nav.railResize.collapsedAnnouncement.length).toBeGreaterThan(5);
     }
   });
 
@@ -526,6 +547,7 @@ describe('AppRail', () => {
     expect(html).not.toContain('max-md:fixed');
     expect(html).not.toContain('>apps.teamwork</span>');
     expect(html).not.toContain('expandAppRail');
+    expect(html).not.toContain('data-testid="app-rail-resize-handle"');
     expect(html).toContain('aria-label="apps.teamwork (2)"');
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
@@ -1416,5 +1438,103 @@ describe('AppRail', () => {
       setAppRailHidden('acme', []);
     });
     expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
+  });
+
+  it('supports drag-to-resize snapping, double-click toggle, and keyboard Arrow/Enter/Home/End on the resize handle (#13395)', async () => {
+    const body = domHarness.installScopedDom();
+    mockCollapsed = true;
+    mockExpandedWidth = 200;
+    mockPathname = '/acme/tasks';
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    const renderRail = async () => {
+      await act(async () => {
+        root.render(
+          <AppRail
+            slug="acme"
+            apps={mockApps}
+            currentAppId={'teamwork' as AppId}
+            badges={{}}
+            appDots={{}}
+            canUseVy={true}
+            gmName="Vy"
+          />,
+        );
+      });
+    };
+
+    await renderRail();
+
+    const handle = body.querySelector('[data-testid="app-rail-resize-handle"]')!;
+    expect(handle).toBeTruthy();
+    expect(handle.getAttribute('role')).toBe('separator');
+    expect(handle.getAttribute('tabindex')).toBe('0');
+
+    // Keyboard ArrowRight from compact expands the rail cleanly.
+    await act(async () => {
+      handle.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, cancelable: true });
+    });
+    expect(mockSetCollapsed).toHaveBeenCalledWith(false);
+    expect(mockCollapsed).toBe(false);
+    await renderRail();
+
+    // Keyboard ArrowRight while expanded grows width in 12px steps (clamped <= 224).
+    await act(async () => {
+      handle.dispatchEvent({ type: 'keydown', key: 'ArrowRight', bubbles: true, cancelable: true });
+    });
+    expect(mockExpandedWidth).toBe(212);
+    await renderRail();
+
+    // Keyboard Home snaps back to compact.
+    await act(async () => {
+      handle.dispatchEvent({ type: 'keydown', key: 'Home', bubbles: true, cancelable: true });
+    });
+    expect(mockCollapsed).toBe(true);
+    await renderRail();
+
+    // Keyboard End snaps to expanded max width (224px).
+    await act(async () => {
+      handle.dispatchEvent({ type: 'keydown', key: 'End', bubbles: true, cancelable: true });
+    });
+    expect(mockCollapsed).toBe(false);
+    expect(mockExpandedWidth).toBe(224);
+    await renderRail();
+
+    // Double-click toggles cleanly from expanded back to compact.
+    await act(async () => {
+      handle.dispatchEvent({ type: 'dblclick', bubbles: true, cancelable: true });
+    });
+    expect(mockCollapsed).toBe(true);
+    await renderRail();
+
+    // Pointer drag wider (>= 116px) snaps to expanded and stores clamped width (186px).
+    await act(async () => {
+      handle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 76, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      window.dispatchEvent({ type: 'pointermove', clientX: 186 } as unknown as Event);
+    });
+    await act(async () => {
+      window.dispatchEvent({ type: 'pointerup', clientX: 186 } as unknown as Event);
+    });
+    expect(mockCollapsed).toBe(false);
+    expect(mockExpandedWidth).toBe(186);
+    await renderRail();
+
+    // Pointer drag narrower (< 116px) snaps back to compact.
+    await act(async () => {
+      handle.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 186, bubbles: true, cancelable: true });
+    });
+    await act(async () => {
+      window.dispatchEvent({ type: 'pointermove', clientX: 92 } as unknown as Event);
+    });
+    await act(async () => {
+      window.dispatchEvent({ type: 'pointerup', clientX: 92 } as unknown as Event);
+    });
+    expect(mockCollapsed).toBe(true);
   });
 });

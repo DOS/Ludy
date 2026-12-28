@@ -21,6 +21,8 @@ import {
   zMessengerMessageGetInput,
   zMessengerMessageListInput,
   zMessengerMessageListResult,
+  zMessengerMessageSearchInput,
+  zMessengerMessageSearchResult,
   zMessengerMessageSendRpcInput,
   zMessengerMessageSendResult,
   zMessengerMessageView,
@@ -80,6 +82,7 @@ export const messengerContract = {
     .output(zMessengerMentionCandidatesResult),
   messageList: oc.input(zMessengerMessageListInput).output(zMessengerMessageListResult),
   messageGet: oc.input(zMessengerMessageGetInput).output(zMessengerMessageView),
+  messageSearch: oc.input(zMessengerMessageSearchInput).output(zMessengerMessageSearchResult),
   messageSend: oc.input(zMessengerMessageSendRpcInput).output(zMessengerMessageSendResult),
   messageEdit: oc
     .input(zMessengerMessageEditInput.extend({ idempotencyKey: zIdempotencyKey }))
