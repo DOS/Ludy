@@ -179,12 +179,14 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
           console.error('[credential-reseal] mail mailbox pass', error instanceof Error ? error.name : typeof error);
         });
       }
+      const openable = openableKeysOf(deps.broker);
+      const openableList = openable ? [...openable] : null;
       const sign = deps.runtime.installed('sign');
       if (sign) {
-        await resealSignCaConnections(deps, db, current, outcome).catch((error: unknown) => {
+        await resealSignCaConnections(deps, db, current, openableList, outcome).catch((error: unknown) => {
           console.error('[credential-reseal] sign ca pass', error instanceof Error ? error.name : typeof error);
         });
-        await resealSignMemberCaConnections(deps, db, current, outcome).catch((error: unknown) => {
+        await resealSignMemberCaConnections(deps, db, current, openableList, outcome).catch((error: unknown) => {
           console.error('[credential-reseal] sign member ca pass', error instanceof Error ? error.name : typeof error);
         });
       }
@@ -209,7 +211,6 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
       const { rows: signCaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_sign.ca_connection_key_counts()`.execute(db);
       const { rows: signMemberCaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_sign.member_ca_connection_key_counts()`.execute(db);
       const { rows: externalMcpCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.external_mcp_secret_key_counts()`.execute(db);
-      const openable = openableKeysOf(deps.broker);
       const unopenable = new Map<string, UnopenableKey>();
       const lost = (keyId: string, active: number, waiting: number) => {
         if (!openable || openable.has(keyId) || active + waiting === 0) return;
@@ -770,15 +771,21 @@ async function resealMailMailboxCredential(deps: ResealDeps, row: { org_id: stri
 
 // eSign org CA connections (#12565) still under an older key, via worker-only definers
 // so rotation reaches active and offboarding orgs without needing a user actor or touching test state.
-async function resealSignCaConnections(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
-  let after = null as { sealed: Date; id: string } | null;
+async function resealSignCaConnections(
+  deps: ResealDeps,
+  db: Db,
+  current: string,
+  openable: readonly string[] | null,
+  outcome: ResealOutcome,
+): Promise<void> {
+  let after = null as { sealed: string; id: string } | null;
   for (let page = 0; page < RESEAL_PAGES; page += 1) {
-    const { rows } = await sql<{ org_id: string; connection_id: string; key_id: string; sealed_at: Date }>`
-      SELECT org_id, connection_id, key_id, sealed_at
-      FROM ludy_sign.ca_connection_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    const { rows } = await sql<{ org_id: string; connection_id: string; key_id: string; sealed_at: string }>`
+      SELECT org_id, connection_id, key_id, sealed_at::text AS sealed_at
+      FROM ludy_sign.ca_connection_reseal_due(${current}, ${openable}::text[], ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
     `.execute(db);
     for (const row of rows) {
-      const done = await resealSignCaConnection(deps, row).catch((error: unknown) => {
+      const done = await resealSignCaConnection(deps, current, row).catch((error: unknown) => {
         // The connection id prefix only: never the envelope or what it holds.
         console.error(`[credential-reseal] sign ca ${row.connection_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
         return false;
@@ -792,23 +799,29 @@ async function resealSignCaConnections(deps: ResealDeps, db: Db, current: string
   }
 }
 
-async function resealSignCaConnection(deps: ResealDeps, row: { org_id: string; connection_id: string }): Promise<boolean> {
+async function resealSignCaConnection(
+  deps: ResealDeps,
+  current: string,
+  row: { org_id: string; connection_id: string },
+): Promise<boolean> {
   const { rows } = await sql<{ connection_id: string; provider: string; key_id: string; secret_envelope: string }>`
     SELECT connection_id, provider, key_id, secret_envelope
     FROM ludy_sign.ca_connection_reseal_get(${row.org_id}::uuid, ${row.connection_id}::uuid)
   `.execute(deps.workerDb);
   const sealed = rows[0];
-  if (!sealed) return false;
+  if (!sealed || sealed.key_id === current) return false;
   const binding = {
     orgId: row.org_id,
     provider: `sign_ca:${sealed.provider}`,
     externalAccountId: sealed.connection_id,
   };
   const envelope = Buffer.from(sealed.secret_envelope, 'base64');
+  let nextEnvelope: Buffer | null = null;
   let secret: string | null = null;
   try {
     secret = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
     const next = deps.broker.seal(secret, binding);
+    nextEnvelope = next.envelope;
     const { rows: stored } = await sql<{ resealed: boolean }>`
       SELECT ludy_sign.ca_connection_reseal(
         ${row.org_id}::uuid,
@@ -823,20 +836,27 @@ async function resealSignCaConnection(deps: ResealDeps, row: { org_id: string; c
   } finally {
     secret = null;
     envelope.fill(0);
+    nextEnvelope?.fill(0);
   }
 }
 
 // eSign personal member CA connections (#12565) still under an older key, via worker-only definers
 // preserving author-only isolation (no user/admin ever reads plaintext or envelopes).
-async function resealSignMemberCaConnections(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
-  let after = null as { sealed: Date; id: string } | null;
+async function resealSignMemberCaConnections(
+  deps: ResealDeps,
+  db: Db,
+  current: string,
+  openable: readonly string[] | null,
+  outcome: ResealOutcome,
+): Promise<void> {
+  let after = null as { sealed: string; id: string } | null;
   for (let page = 0; page < RESEAL_PAGES; page += 1) {
-    const { rows } = await sql<{ org_id: string; connection_id: string; key_id: string; sealed_at: Date }>`
-      SELECT org_id, connection_id, key_id, sealed_at
-      FROM ludy_sign.member_ca_connection_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    const { rows } = await sql<{ org_id: string; connection_id: string; key_id: string; sealed_at: string }>`
+      SELECT org_id, connection_id, key_id, sealed_at::text AS sealed_at
+      FROM ludy_sign.member_ca_connection_reseal_due(${current}, ${openable}::text[], ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
     `.execute(db);
     for (const row of rows) {
-      const done = await resealSignMemberCaConnection(deps, row).catch((error: unknown) => {
+      const done = await resealSignMemberCaConnection(deps, current, row).catch((error: unknown) => {
         // The connection id prefix only: never the envelope or what it holds.
         console.error(`[credential-reseal] sign member ca ${row.connection_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
         return false;
@@ -850,23 +870,29 @@ async function resealSignMemberCaConnections(deps: ResealDeps, db: Db, current: 
   }
 }
 
-async function resealSignMemberCaConnection(deps: ResealDeps, row: { org_id: string; connection_id: string }): Promise<boolean> {
+async function resealSignMemberCaConnection(
+  deps: ResealDeps,
+  current: string,
+  row: { org_id: string; connection_id: string },
+): Promise<boolean> {
   const { rows } = await sql<{ connection_id: string; provider: string; key_id: string; secret_envelope: string }>`
     SELECT connection_id, provider, key_id, secret_envelope
     FROM ludy_sign.member_ca_connection_reseal_get(${row.org_id}::uuid, ${row.connection_id}::uuid)
   `.execute(deps.workerDb);
   const sealed = rows[0];
-  if (!sealed) return false;
+  if (!sealed || sealed.key_id === current) return false;
   const binding = {
     orgId: row.org_id,
     provider: `sign_member_ca:${sealed.provider}`,
     externalAccountId: sealed.connection_id,
   };
   const envelope = Buffer.from(sealed.secret_envelope, 'base64');
+  let nextEnvelope: Buffer | null = null;
   let secret: string | null = null;
   try {
     secret = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
     const next = deps.broker.seal(secret, binding);
+    nextEnvelope = next.envelope;
     const { rows: stored } = await sql<{ resealed: boolean }>`
       SELECT ludy_sign.member_ca_connection_reseal(
         ${row.org_id}::uuid,
@@ -881,6 +907,7 @@ async function resealSignMemberCaConnection(deps: ResealDeps, row: { org_id: str
   } finally {
     secret = null;
     envelope.fill(0);
+    nextEnvelope?.fill(0);
   }
 }
 

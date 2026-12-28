@@ -19,6 +19,7 @@ SET LOCAL lock_timeout = '2s';
 -- migration-lint: cross-module #12565 ca_connection_reseal_due reads ludy_kernel.tenant, ludy_kernel.tenant_member, and ludy_kernel.user_account to match ca_connection_secret_get eligibility
 CREATE OR REPLACE FUNCTION ludy_sign.ca_connection_reseal_due(
   p_key_id text,
+  p_openable text[],
   p_limit integer,
   p_after_sealed timestamptz,
   p_after_id uuid
@@ -32,6 +33,11 @@ AS $$
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   IF p_key_id IS NULL OR pg_catalog.length(p_key_id) = 0 THEN
     RAISE EXCEPTION 'CA_RESEAL_INVALID_KEY' USING ERRCODE = '22023';
@@ -50,6 +56,7 @@ BEGIN
     AND c.key_id <> 'disabled'
     AND c.secret_envelope <> 'disabled'
     AND c.key_id <> p_key_id
+    AND (p_openable IS NULL OR c.key_id = ANY(p_openable))
     AND (
       c.created_by IS NULL
       OR EXISTS (
@@ -78,6 +85,11 @@ AS $$
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
   SELECT c.key_id,
@@ -136,6 +148,11 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
+  END IF;
   RETURN QUERY
   SELECT c.id AS connection_id, c.provider, c.key_id, c.secret_envelope
   FROM ludy_sign.ca_connection c
@@ -182,6 +199,11 @@ DECLARE
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   IF p_org IS NULL
      OR p_connection_id IS NULL
@@ -262,6 +284,7 @@ END $$;
 -- migration-lint: cross-module #12565 member_ca_connection_reseal_due reads ludy_kernel.tenant, ludy_kernel.tenant_member, and ludy_kernel.user_account to match member_ca_connection_secret_get eligibility
 CREATE OR REPLACE FUNCTION ludy_sign.member_ca_connection_reseal_due(
   p_key_id text,
+  p_openable text[],
   p_limit integer,
   p_after_sealed timestamptz,
   p_after_id uuid
@@ -275,6 +298,11 @@ AS $$
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   IF p_key_id IS NULL OR pg_catalog.length(p_key_id) = 0 THEN
     RAISE EXCEPTION 'CA_RESEAL_INVALID_KEY' USING ERRCODE = '22023';
@@ -293,6 +321,7 @@ BEGIN
     AND c.key_id <> 'disabled'
     AND c.secret_envelope <> 'disabled'
     AND c.key_id <> p_key_id
+    AND (p_openable IS NULL OR c.key_id = ANY(p_openable))
     AND EXISTS (
       SELECT 1
       FROM ludy_kernel.tenant_member m
@@ -318,6 +347,11 @@ AS $$
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   RETURN QUERY
   SELECT c.key_id,
@@ -370,6 +404,11 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
+  END IF;
   RETURN QUERY
   SELECT c.id AS connection_id, c.provider, c.key_id, c.secret_envelope
   FROM ludy_sign.member_ca_connection c
@@ -414,6 +453,11 @@ DECLARE
 BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'CA_SECRET_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF ludy_kernel.ctx_org_id() IS NOT NULL
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL
+     OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'CA_RESEAL_NO_CONTEXT_ALLOWED' USING ERRCODE = '42501';
   END IF;
   IF p_org IS NULL
      OR p_connection_id IS NULL
@@ -489,11 +533,11 @@ END $$;
 -- ---------------------------------------------------------------------------
 
 REVOKE ALL ON FUNCTION
-  ludy_sign.ca_connection_reseal_due(text, integer, timestamptz, uuid),
+  ludy_sign.ca_connection_reseal_due(text, text[], integer, timestamptz, uuid),
   ludy_sign.ca_connection_key_counts(),
   ludy_sign.ca_connection_reseal_get(uuid, uuid),
   ludy_sign.ca_connection_reseal(uuid, uuid, text, text, text, text),
-  ludy_sign.member_ca_connection_reseal_due(text, integer, timestamptz, uuid),
+  ludy_sign.member_ca_connection_reseal_due(text, text[], integer, timestamptz, uuid),
   ludy_sign.member_ca_connection_key_counts(),
   ludy_sign.member_ca_connection_reseal_get(uuid, uuid),
   ludy_sign.member_ca_connection_reseal(uuid, uuid, text, text, text, text)
@@ -510,11 +554,11 @@ BEGIN
   LOOP
     EXECUTE pg_catalog.format(
       'REVOKE ALL ON FUNCTION '
-      'ludy_sign.ca_connection_reseal_due(text, integer, timestamptz, uuid), '
+      'ludy_sign.ca_connection_reseal_due(text, text[], integer, timestamptz, uuid), '
       'ludy_sign.ca_connection_key_counts(), '
       'ludy_sign.ca_connection_reseal_get(uuid, uuid), '
       'ludy_sign.ca_connection_reseal(uuid, uuid, text, text, text, text), '
-      'ludy_sign.member_ca_connection_reseal_due(text, integer, timestamptz, uuid), '
+      'ludy_sign.member_ca_connection_reseal_due(text, text[], integer, timestamptz, uuid), '
       'ludy_sign.member_ca_connection_key_counts(), '
       'ludy_sign.member_ca_connection_reseal_get(uuid, uuid), '
       'ludy_sign.member_ca_connection_reseal(uuid, uuid, text, text, text, text) '
@@ -525,11 +569,11 @@ BEGIN
 END $$;
 
 GRANT EXECUTE ON FUNCTION
-  ludy_sign.ca_connection_reseal_due(text, integer, timestamptz, uuid),
+  ludy_sign.ca_connection_reseal_due(text, text[], integer, timestamptz, uuid),
   ludy_sign.ca_connection_key_counts(),
   ludy_sign.ca_connection_reseal_get(uuid, uuid),
   ludy_sign.ca_connection_reseal(uuid, uuid, text, text, text, text),
-  ludy_sign.member_ca_connection_reseal_due(text, integer, timestamptz, uuid),
+  ludy_sign.member_ca_connection_reseal_due(text, text[], integer, timestamptz, uuid),
   ludy_sign.member_ca_connection_key_counts(),
   ludy_sign.member_ca_connection_reseal_get(uuid, uuid),
   ludy_sign.member_ca_connection_reseal(uuid, uuid, text, text, text, text)

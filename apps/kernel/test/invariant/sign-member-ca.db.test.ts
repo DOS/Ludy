@@ -666,11 +666,11 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
     setSignCaBrokerAvailable(true);
 
     const resealFns = [
-      'ludy_sign.ca_connection_reseal_due(text, integer, timestamp with time zone, uuid)',
+      'ludy_sign.ca_connection_reseal_due(text, text[], integer, timestamp with time zone, uuid)',
       'ludy_sign.ca_connection_key_counts()',
       'ludy_sign.ca_connection_reseal_get(uuid, uuid)',
       'ludy_sign.ca_connection_reseal(uuid, uuid, text, text, text, text)',
-      'ludy_sign.member_ca_connection_reseal_due(text, integer, timestamp with time zone, uuid)',
+      'ludy_sign.member_ca_connection_reseal_due(text, text[], integer, timestamp with time zone, uuid)',
       'ludy_sign.member_ca_connection_key_counts()',
       'ludy_sign.member_ca_connection_reseal_get(uuid, uuid)',
       'ludy_sign.member_ca_connection_reseal(uuid, uuid, text, text, text, text)',
@@ -692,11 +692,49 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
       await expect(pool.query('SELECT * FROM ludy_sign.ca_connection_key_counts()')).rejects.toMatchObject({ code: '42501' });
       await expect(pool.query('SELECT * FROM ludy_sign.member_ca_connection_key_counts()')).rejects.toMatchObject({ code: '42501' });
       await expect(
-        pool.query('SELECT * FROM ludy_sign.ca_connection_reseal_due($1, 10, NULL, NULL)', [primaryKey.id]),
+        pool.query('SELECT * FROM ludy_sign.ca_connection_reseal_due($1, NULL, 10, NULL, NULL)', [primaryKey.id]),
       ).rejects.toMatchObject({ code: '42501' });
       await expect(
-        pool.query('SELECT * FROM ludy_sign.member_ca_connection_reseal_due($1, 10, NULL, NULL)', [primaryKey.id]),
+        pool.query('SELECT * FROM ludy_sign.member_ca_connection_reseal_due($1, NULL, 10, NULL, NULL)', [primaryKey.id]),
       ).rejects.toMatchObject({ code: '42501' });
+
+      // 1b. ludy_worker inside an active org/system context is rejected (CA_RESEAL_NO_CONTEXT_ALLOWED).
+      const ctxClient = await workerPool.connect();
+      try {
+        await ctxClient.query('BEGIN');
+        await ctxClient.query(`SELECT ludy_kernel.enter_system_context($1::uuid, 'sign.test')`, [org.orgId]);
+        await expect(ctxClient.query('SELECT * FROM ludy_sign.ca_connection_key_counts()')).rejects.toThrow(
+          /CA_RESEAL_NO_CONTEXT_ALLOWED/,
+        );
+        await expect(
+          ctxClient.query('SELECT * FROM ludy_sign.member_ca_connection_reseal_due($1, NULL, 10, NULL, NULL)', [primaryKey.id]),
+        ).rejects.toThrow(/CA_RESEAL_NO_CONTEXT_ALLOWED/);
+      } finally {
+        await ctxClient.query('ROLLBACK').catch(() => undefined);
+        ctxClient.release();
+      }
+
+      // Measure any pre-existing live CA connections under primaryKey so assertions stay order-independent.
+      const nextKey = parseVaultKey(generateVaultKey());
+      const rotatedBroker = new CredentialVault([nextKey, primaryKey]);
+      const nextOnlyBroker = new CredentialVault([nextKey]);
+
+      const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });
+      const kernelQrys = kernelQueries({
+        inboundDomain: null,
+        apps: { shipped: AVAILABLE_MODULES, deployment: AVAILABLE_MODULES, entitlements: async () => AVAILABLE_MODULES },
+      });
+      const runtimeWithoutSign = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+        commands: kernelCmds,
+        queries: kernelQrys,
+      });
+
+      const baselineOutcome = await resealCredentials({
+        runtime: runtimeWithoutSign,
+        broker: rotatedBroker,
+        workerDb,
+      });
+      const expectedPending = baselineOutcome.leftWaiting + 2;
 
       // 2. Seed an active live org CA (with recorded test state) and an active live member CA sealed under primaryKey.
       const orgCaSave = await rpc<SignCaConnectionRecord>('sign/ca/save_connection', owner, {
@@ -737,20 +775,6 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
       );
 
       // 3. Rotate to nextKey: with sign disabled, active envelopes are reported as leftWaiting (never resealed).
-      const nextKey = parseVaultKey(generateVaultKey());
-      const rotatedBroker = new CredentialVault([nextKey, primaryKey]);
-      const nextOnlyBroker = new CredentialVault([nextKey]);
-
-      const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });
-      const kernelQrys = kernelQueries({
-        inboundDomain: null,
-        apps: { shipped: AVAILABLE_MODULES, deployment: AVAILABLE_MODULES, entitlements: async () => AVAILABLE_MODULES },
-      });
-      const runtimeWithoutSign = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-        commands: kernelCmds,
-        queries: kernelQrys,
-      });
-
       const waitingOutcome = await resealCredentials({
         runtime: runtimeWithoutSign,
         broker: rotatedBroker,
@@ -759,24 +783,34 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
       expect(waitingOutcome.skipped).toBe(false);
       expect(waitingOutcome.resealed).toBe(0);
       expect(waitingOutcome.leftActive).toBe(0);
-      expect(waitingOutcome.leftWaiting).toBe(3);
+      expect(waitingOutcome.leftWaiting).toBe(expectedPending);
 
-      // 4. With nextOnlyBroker (previous key missing), unopenable reports primaryKey without leaking secrets.
+      // 4. With nextOnlyBroker (previous key missing), unopenable reports primaryKey without leaking secrets,
+      // and with sign installed the due scan filters out unopenable keys instead of starving later pages.
       const unopenableOff = await resealCredentials({
         runtime: runtimeWithoutSign,
         broker: nextOnlyBroker,
         workerDb,
       });
-      expect(unopenableOff.unopenable).toEqual([{ keyId: primaryKey.id, active: 0, waiting: 3 }]);
+      expect(unopenableOff.unopenable).toEqual([{ keyId: primaryKey.id, active: 0, waiting: expectedPending }]);
 
-      // 5. With sign installed and rotatedBroker, all 3 active live CA connections reseal cleanly to nextKey.
+      const unopenableOn = await resealCredentials({
+        runtime: workerRuntime,
+        broker: nextOnlyBroker,
+        workerDb,
+      });
+      expect(unopenableOn.resealed).toBe(0);
+      expect(unopenableOn.failed).toBe(0);
+      expect(unopenableOn.unopenable).toEqual([{ keyId: primaryKey.id, active: expectedPending, waiting: 0 }]);
+
+      // 5. With sign installed and rotatedBroker, all active live CA connections reseal cleanly to nextKey.
       const rotatedOutcome = await resealCredentials({
         runtime: workerRuntime,
         broker: rotatedBroker,
         workerDb,
       });
       expect(rotatedOutcome.skipped).toBe(false);
-      expect(rotatedOutcome.resealed).toBe(3);
+      expect(rotatedOutcome.resealed).toBe(expectedPending);
       expect(rotatedOutcome.failed).toBe(0);
       expect(rotatedOutcome.leftActive).toBe(0);
       expect(rotatedOutcome.leftWaiting).toBe(0);
@@ -887,6 +921,14 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
         );
         expect(memberRes.rows[0]?.ok).toBe(false);
       }
+
+      // Cross-org mismatch returns false.
+      const crossOrgId = randomUUID();
+      const crossOrgRes = await workerPool.query<{ ok: boolean }>(
+        'SELECT ludy_sign.ca_connection_reseal($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text) AS ok',
+        [crossOrgId, orgCaSave.body.id, nextKey.id, orgEnvSha, thirdKey.id, 'bmV3'],
+      );
+      expect(crossOrgRes.rows[0]?.ok).toBe(false);
 
       // 8. Disabled owner account is counted as inactive and skipped by reseal.
       const memberVnptSave = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberA, {
