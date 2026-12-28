@@ -5,7 +5,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CalendarAdapter, CalendarWriteResult } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
@@ -1354,7 +1354,7 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
 
     // Runtime wrapper that crashes right after Google Calendar accepts writeEvent and before link.record commits.
     const crashingWorker = new Proxy(worker, {
-      get(target, prop, receiver) {
+      get(target, prop) {
         if (prop === 'execute') {
           return async (name: string, input: unknown, opts: unknown) => {
             if (name === 'kernel.calendar.link.record') {
@@ -1363,125 +1363,131 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
             return target.execute(name, input as never, opts as never);
           };
         }
-        return Reflect.get(target, prop, receiver);
+        const value = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
       },
     });
 
-    // Scenario 1: Crash between Google create and link.record, then user disables sync_external -> remote copy is deleted.
-    const evCrashOptOut = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
-      startsAt: at(day, 540),
-      endsAt: at(day, 600),
-      timeZone: VN,
-      title: 'Crash Then Opt Out',
-      kind: 'manual',
-      syncExternal: true,
-    });
-    const extCrashOptOut = writeBackEventId(o.orgId, evCrashOptOut.id, c.connectionId);
-    // Mismatched externalId on an eligible event is rejected with 422 VALIDATION.
-    await expect(
-      o.sys('kernel.calendar.link.prepare', { connectionId: c.connectionId, eventId: evCrashOptOut.id, externalId: 'wrongexternalid' }),
-    ).rejects.toMatchObject({ status: 422 });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      // Scenario 1: Crash between Google create and link.record, then user disables sync_external -> remote copy is deleted.
+      const evCrashOptOut = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+        startsAt: at(day, 540),
+        endsAt: at(day, 600),
+        timeZone: VN,
+        title: 'Crash Then Opt Out',
+        kind: 'manual',
+        syncExternal: true,
+      });
+      const extCrashOptOut = writeBackEventId(o.orgId, evCrashOptOut.id, c.connectionId);
+      // Mismatched externalId on an eligible event is rejected with 422 VALIDATION.
+      await expect(
+        o.sys('kernel.calendar.link.prepare', { connectionId: c.connectionId, eventId: evCrashOptOut.id, externalId: 'wrongexternalid' }),
+      ).rejects.toMatchObject({ status: 422 });
 
-    await runCalendarWriteBack(
-      { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    // Google Calendar has the created copy, and calendar_event_link already persisted 'pending' before the crash.
-    expect(remoteEvents.has(extCrashOptOut)).toBe(true);
-    const pendingRow = await admin((cl) =>
-      cl.query<{ state: string; external_id: string; synced_hash: string }>(
-        'SELECT state, external_id, synced_hash FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
-        [o.orgId, c.connectionId, evCrashOptOut.id],
-      ),
-    );
-    expect(pendingRow.rows).toEqual([{ state: 'pending', external_id: extCrashOptOut, synced_hash: 'pending' }]);
+      await runCalendarWriteBack(
+        { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      // Google Calendar has the created copy, and calendar_event_link already persisted 'pending' before the crash.
+      expect(remoteEvents.has(extCrashOptOut)).toBe(true);
+      const pendingRow = await admin((cl) =>
+        cl.query<{ state: string; external_id: string; synced_hash: string }>(
+          'SELECT state, external_id, synced_hash FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
+          [o.orgId, c.connectionId, evCrashOptOut.id],
+        ),
+      );
+      expect(pendingRow.rows).toEqual([{ state: 'pending', external_id: extCrashOptOut, synced_hash: 'pending' }]);
 
-    // User disables sync_external AND even turns connection write_back off: cleanup must still discover and delete it.
-    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: false });
-    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: false });
+      // User disables sync_external AND even turns connection write_back off: cleanup must still discover and delete it.
+      await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: false });
+      await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: false });
 
-    expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([c.connectionId]);
-    expect(
-      await o.sysQuery<{ hasOwedManualDeletes: boolean; hasWriteBackWork: boolean }>('kernel.calendar.connection_state', {
-        connectionId: c.connectionId,
-      }),
-    ).toMatchObject({ hasOwedManualDeletes: true, hasWriteBackWork: true });
-    expect(await plan(o, c.connectionId)).toEqual([
-      expect.objectContaining({ eventId: evCrashOptOut.id, externalId: extCrashOptOut, kind: 'delete', hash: 'deleted' }),
-    ]);
+      expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([c.connectionId]);
+      expect(
+        await o.sysQuery<{ hasOwedManualDeletes: boolean; hasWriteBackWork: boolean }>('kernel.calendar.connection_state', {
+          connectionId: c.connectionId,
+        }),
+      ).toMatchObject({ hasOwedManualDeletes: true, hasWriteBackWork: true });
+      expect(await plan(o, c.connectionId)).toEqual([
+        expect.objectContaining({ eventId: evCrashOptOut.id, externalId: extCrashOptOut, kind: 'delete', hash: 'deleted' }),
+      ]);
 
-    const cleanupRes = await runCalendarWriteBack(
-      { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    expect(cleanupRes).toEqual({ connections: 1, ran: 1, busy: 0, expiring: 0 });
-    expect(remoteEvents.size).toBe(0);
-    const removedRow = await admin((cl) =>
-      cl.query<{ state: string; synced_hash: string }>(
-        'SELECT state, synced_hash FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
-        [o.orgId, c.connectionId, evCrashOptOut.id],
-      ),
-    );
-    expect(removedRow.rows).toEqual([{ state: 'removed', synced_hash: 'deleted' }]);
-    expect(await plan(o, c.connectionId)).toEqual([]);
-    expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
+      const cleanupRes = await runCalendarWriteBack(
+        { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      expect(cleanupRes).toEqual({ connections: 1, ran: 1, busy: 0, expiring: 0 });
+      expect(remoteEvents.size).toBe(0);
+      const removedRow = await admin((cl) =>
+        cl.query<{ state: string; synced_hash: string }>(
+          'SELECT state, synced_hash FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
+          [o.orgId, c.connectionId, evCrashOptOut.id],
+        ),
+      );
+      expect(removedRow.rows).toEqual([{ state: 'removed', synced_hash: 'deleted' }]);
+      expect(await plan(o, c.connectionId)).toEqual([]);
+      expect(await o.sysQuery<string[]>('kernel.calendar.writeback_connections', {})).toEqual([]);
 
-    // Scenario 2: Re-enabling sync_external on the previously 'removed' link, crashing before link.record, then disabling
-    // sync_external again must transition 'removed' -> 'pending' before writeEvent and cleanly delete the remote copy.
-    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
-    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: true });
-    await runCalendarWriteBack(
-      { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    expect(remoteEvents.has(extCrashOptOut)).toBe(true);
-    const rePendingRow = await admin((cl) =>
-      cl.query<{ state: string }>(
-        'SELECT state FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
-        [o.orgId, c.connectionId, evCrashOptOut.id],
-      ),
-    );
-    expect(rePendingRow.rows).toEqual([{ state: 'pending' }]);
-    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: false });
-    await runCalendarWriteBack(
-      { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    expect(remoteEvents.size).toBe(0);
-    expect(await plan(o, c.connectionId)).toEqual([]);
+      // Scenario 2: Re-enabling sync_external on the previously 'removed' link, crashing before link.record, then disabling
+      // sync_external again must transition 'removed' -> 'pending' before writeEvent and cleanly delete the remote copy.
+      await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
+      await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: true });
+      await runCalendarWriteBack(
+        { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      expect(remoteEvents.has(extCrashOptOut)).toBe(true);
+      const rePendingRow = await admin((cl) =>
+        cl.query<{ state: string }>(
+          'SELECT state FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
+          [o.orgId, c.connectionId, evCrashOptOut.id],
+        ),
+      );
+      expect(rePendingRow.rows).toEqual([{ state: 'pending' }]);
+      await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evCrashOptOut.id, syncExternal: false });
+      await runCalendarWriteBack(
+        { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      expect(remoteEvents.size).toBe(0);
+      expect(await plan(o, c.connectionId)).toEqual([]);
 
-    // Scenario 3: Crash before link.record while sync_external stays true -> retry uses the same deterministic externalId
-    // (zero duplicate copies), settles link to 'written', and leaves plan empty.
-    const evCrashRetry = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
-      startsAt: at(day, 660),
-      endsAt: at(day, 720),
-      timeZone: VN,
-      title: 'Crash Then Retry',
-      kind: 'manual',
-      syncExternal: true,
-    });
-    const extCrashRetry = writeBackEventId(o.orgId, evCrashRetry.id, c.connectionId);
-    await runCalendarWriteBack(
-      { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    expect(remoteEvents.size).toBe(1);
-    expect(remoteEvents.get(extCrashRetry)).toEqual({ summary: 'Crash Then Retry', writes: 1 });
+      // Scenario 3: Crash before link.record while sync_external stays true -> retry uses the same deterministic externalId
+      // (zero duplicate copies), settles link to 'written', and leaves plan empty.
+      const evCrashRetry = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+        startsAt: at(day, 660),
+        endsAt: at(day, 720),
+        timeZone: VN,
+        title: 'Crash Then Retry',
+        kind: 'manual',
+        syncExternal: true,
+      });
+      const extCrashRetry = writeBackEventId(o.orgId, evCrashRetry.id, c.connectionId);
+      await runCalendarWriteBack(
+        { runtime: crashingWorker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      expect(remoteEvents.size).toBe(1);
+      expect(remoteEvents.get(extCrashRetry)).toEqual({ summary: 'Crash Then Retry', writes: 1 });
 
-    await runCalendarWriteBack(
-      { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
-      { orgId: o.orgId },
-    );
-    // Exact same deterministic externalId updated in place -> still 1 remote event (zero duplicates).
-    expect(remoteEvents.size).toBe(1);
-    expect(remoteEvents.get(extCrashRetry)).toEqual({ summary: 'Crash Then Retry', writes: 2 });
-    const writtenRow = await admin((cl) =>
-      cl.query<{ state: string }>(
-        'SELECT state FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
-        [o.orgId, c.connectionId, evCrashRetry.id],
-      ),
-    );
-    expect(writtenRow.rows).toEqual([{ state: 'written' }]);
-    expect(await plan(o, c.connectionId)).toEqual([]);
+      await runCalendarWriteBack(
+        { runtime: worker, broker: vault, adapters: { google_calendar: fakeGoogle } },
+        { orgId: o.orgId },
+      );
+      // Exact same deterministic externalId updated in place -> still 1 remote event (zero duplicates).
+      expect(remoteEvents.size).toBe(1);
+      expect(remoteEvents.get(extCrashRetry)).toEqual({ summary: 'Crash Then Retry', writes: 2 });
+      const writtenRow = await admin((cl) =>
+        cl.query<{ state: string }>(
+          'SELECT state FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 AND event_id = $3',
+          [o.orgId, c.connectionId, evCrashRetry.id],
+        ),
+      );
+      expect(writtenRow.rows).toEqual([{ state: 'written' }]);
+      expect(await plan(o, c.connectionId)).toEqual([]);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

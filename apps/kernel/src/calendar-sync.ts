@@ -215,11 +215,12 @@ type WriteBackState = {
   writeBack?: boolean;
   writeBackTodos?: boolean;
   hasOwedTodoDeletes?: boolean;
+  hasOwedManualDeletes?: boolean;
   hasWriteBackWork?: boolean;
 };
 
 const hasWriteBackWork = (state: WriteBackState): boolean =>
-  Boolean(state.hasWriteBackWork ?? (state.writeBack || state.writeBackTodos || state.hasOwedTodoDeletes));
+  Boolean(state.hasWriteBackWork ?? (state.writeBack || state.writeBackTodos || state.hasOwedTodoDeletes || state.hasOwedManualDeletes));
 
 export async function runCalendarSync(deps: CalendarSyncDeps, job: CalendarSyncJob): Promise<CalendarSyncOutcome> {
   const options = { actor: ACTOR, orgId: job.orgId };
@@ -800,9 +801,16 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     }
     // Persist durable 'pending' link intent before calling the external provider (#13427) so a crash before link.record
     // followed by sync_external = false or cancellation still has a deterministic external_id row for remote cleanup.
+    // Re-check immediately after prepare so a concurrent revocation (e.g. todo_write_back_titles or sync_external) while
+    // prepare waited on locks never leaks stale private data to the provider.
     if (action.kind === 'upsert') {
       const prep = await prepare(action);
       if (prep?.prepared === false) {
+        b.onIncomplete?.();
+        continue;
+      }
+      action = await recheckAction(a);
+      if (!action) {
         b.onIncomplete?.();
         continue;
       }
@@ -819,6 +827,11 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       if (action.kind === 'upsert') {
         const prep = await prepare(action);
         if (prep?.prepared === false) {
+          b.onIncomplete?.();
+          continue;
+        }
+        action = await recheckAction(a);
+        if (!action) {
           b.onIncomplete?.();
           continue;
         }

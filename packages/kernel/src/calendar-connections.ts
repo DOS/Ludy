@@ -949,7 +949,7 @@ export const calendarConnectionState = defineQuery({
         .executeTakeFirst();
       hasOwedTodoDeletes = Boolean(owedTodo);
     }
-    if (canWrite && !row.write_back) {
+    if (canWrite && !row.write_back && row.provider === 'google') {
       const owedManual = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event_link as l')
         .innerJoin('ludy_kernel.calendar_event as e', (join) => join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.event_id'))
