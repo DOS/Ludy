@@ -8372,6 +8372,7 @@ export interface KernelConversationTable {
   campaign_mail_message_id: string | null;
   assignment_manual: Generated<boolean>;
   attribution: ColumnType<unknown, string | null | undefined, string | null>;
+  dy_triage: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_kernel.currency */
