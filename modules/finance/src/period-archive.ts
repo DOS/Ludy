@@ -496,23 +496,42 @@ export const closingDossierRequest = defineCommand({
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới tạo được hồ sơ khóa sổ PDF');
     }
+    const jobId = input.jobId.toLowerCase();
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     await assertMonthLocked(ctx, legalEntityId, input.period);
 
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.closing_dossier:${ctx.orgId}:${jobId}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    // A jobId UUID is single-use: refuse reuse across requests (unbounded in time).
+    const existing = await sql<{ id: string }>`
+      SELECT id::text AS id
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command = 'finance.closing_dossier.request'
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (existing.rows.length > 0) {
+      throw new DomainError('CONFLICT', 409, 'Yêu cầu tạo hồ sơ khóa sổ PDF này đã tồn tại; hãy thử lại');
+    }
+
     await ctx.emit('finance.closing_dossier.render_queued', {
-      jobId: input.jobId,
+      jobId,
       period: input.period,
       legalEntityId,
     });
 
     ctx.audit({
-      jobId: input.jobId,
+      jobId,
       period: input.period,
       legalEntityId,
       requestedBy: ctx.actor.userId,
     });
 
-    return { jobId: input.jobId, period: input.period, legalEntityId };
+    return { jobId, period: input.period, legalEntityId };
   },
 });
 
@@ -537,6 +556,7 @@ export const closingDossierComplete = defineCommand({
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ nền hệ thống mới được hoàn tất hồ sơ khóa sổ PDF');
     }
+    const jobId = input.jobId.toLowerCase();
     if (input.ok) {
       if (!input.sha256 || !input.storageKey || !input.generation || !input.pageCount || !input.bytes || !input.payloadSha256) {
         throw new DomainError('CLOSING_DOSSIER_PDF_INVALID', 422, 'Thiếu thông tin tệp PDF hồ sơ khóa sổ đã tạo');
@@ -546,7 +566,7 @@ export const closingDossierComplete = defineCommand({
       }
     }
 
-    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.closing_dossier:${ctx.orgId}:${input.jobId}`}, 0))`.execute(
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.closing_dossier:${ctx.orgId}:${jobId}`}, 0))`.execute(
       ctx.trx,
     );
 
@@ -556,16 +576,32 @@ export const closingDossierComplete = defineCommand({
       FROM ludy_kernel.audit_event
       WHERE org_id = ${ctx.orgId}::uuid
         AND command = 'finance.closing_dossier.complete'
-        AND detail ->> 'jobId' = ${input.jobId}
         AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
         AND occurred_at >= pg_catalog.now() - interval '24 hours'
       ORDER BY id DESC
       LIMIT 1
     `.execute(ctx.trx);
     if (existing.rows.length > 0) return { ok: true };
 
+    // Refuse orphan completions that have no matching request in the active 24h window.
+    const request = await sql<{ id: string }>`
+      SELECT id::text AS id
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command = 'finance.closing_dossier.request'
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+        AND occurred_at >= pg_catalog.now() - interval '24 hours'
+      ORDER BY id ASC
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (request.rows.length === 0) {
+      throw new DomainError('CLOSING_DOSSIER_PDF_FAILED', 404, 'Không tìm thấy yêu cầu tạo hồ sơ khóa sổ PDF này hoặc đã hết hạn');
+    }
+
     ctx.audit({
-      jobId: input.jobId,
+      jobId,
       ok: input.ok,
       storageKey: input.storageKey,
       generation: input.generation,
@@ -599,13 +635,14 @@ export const closingDossierStatus = defineQuery({
   input: z.object({ jobId: zId }),
   access: OWNERS,
   handler: async (ctx, input): Promise<ClosingDossierJobStatus> => {
+    const jobId = input.jobId.toLowerCase();
     const { rows } = await sql<{ command: string; detail: Record<string, unknown> }>`
       SELECT command, detail
       FROM ludy_kernel.audit_event
       WHERE org_id = ${ctx.orgId}::uuid
         AND command IN ('finance.closing_dossier.request', 'finance.closing_dossier.complete')
         AND outcome = 'ok'
-        AND detail ->> 'jobId' = ${input.jobId}
+        AND (detail ->> 'jobId') = ${jobId}
         AND occurred_at >= pg_catalog.now() - interval '24 hours'
       ORDER BY id DESC
     `.execute(ctx.trx);
@@ -621,7 +658,7 @@ export const closingDossierStatus = defineQuery({
     const period = typeof req.detail.period === 'string' ? req.detail.period : 'period';
     const done = rows.find((r) => r.command === 'finance.closing_dossier.complete');
     if (!done) {
-      return { status: 'pending', jobId: input.jobId, period };
+      return { status: 'pending', jobId, period };
     }
     if (done.detail.ok === true) {
       const storageKey = String(done.detail.storageKey ?? '');
@@ -633,7 +670,7 @@ export const closingDossierStatus = defineQuery({
       if (storageKey && generation && sha256 && pageCount >= 1 && bytes >= 1 && payloadSha256) {
         return {
           status: 'ready',
-          jobId: input.jobId,
+          jobId,
           period,
           storageKey,
           generation,
@@ -643,11 +680,11 @@ export const closingDossierStatus = defineQuery({
           payloadSha256,
         };
       }
-      return { status: 'failed', jobId: input.jobId, period, errorCode: 'CLOSING_DOSSIER_PDF_INVALID' };
+      return { status: 'failed', jobId, period, errorCode: 'CLOSING_DOSSIER_PDF_INVALID' };
     }
     return {
       status: 'failed',
-      jobId: input.jobId,
+      jobId,
       period,
       errorCode: typeof done.detail.errorCode === 'string' ? done.detail.errorCode : 'CLOSING_DOSSIER_PDF_FAILED',
     };

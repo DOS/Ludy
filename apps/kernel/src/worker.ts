@@ -292,7 +292,6 @@ import {
 } from './period-balance.ts';
 import {
   CLOSING_DOSSIER_RETRY_LIMIT,
-  isClosingDossierPdfJob,
   runClosingDossierPdfJob,
   type ClosingDossierPdfJob,
 } from './finance-closing-dossier-worker.ts';
@@ -2275,16 +2274,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Fiscal year archive packages (#922). A build that keeps failing is logged after its last attempt, as for the org
   // export; the owner sees the request as still in progress until it is recorded, and may ask again an hour later.
-  if (finance) await background.add(QUEUES.yearArchive, () => boss.work<YearArchiveJob | ClosingDossierPdfJob>(QUEUES.yearArchive, { batchSize: 1 }, async ([job]) => {
+  if (finance) await background.add(QUEUES.yearArchive, () => boss.work<YearArchiveJob>(QUEUES.yearArchive, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
-    if (isClosingDossierPdfJob(job.data)) {
-      await runClosingDossierPdfJob(
-        { runtime: deps.runtime, store: deps.store, extract: deps.extract },
-        job.data,
-        job.retryCount,
-      );
-      return;
-    }
     const { orgId, year, requestCommandId } = job.data;
     try {
       const done = await runYearArchive({ runtime: deps.runtime, store: deps.store, ...(deps.brand ? { brand: deps.brand } : {}) }, orgId, year, { requestCommandId });
@@ -2294,6 +2285,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       opsAlert(`[year-archive] ALERT archive of org ${orgId} year ${year} failed after ${job.retryCount + 1} attempts`, error);
     }
   }));
+
+  if (finance) {
+    await boss.work<ClosingDossierPdfJob>(
+      QUEUES.closingDossierPdf,
+      { batchSize: 1, localConcurrency: extractWorkers(deps.extract), pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runClosingDossierPdfJob(
+          { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+          job.data,
+          job.retryCount ?? 0,
+        );
+      },
+    );
+  }
 
   // The raw message is deleted once it is filed or dropped; after the last failed attempt it is kept for
   // investigation (each delivery owns its blob, so no other job can still need it), and the daily retention job
@@ -6794,10 +6800,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const period = String(row.payload.period);
                 const legalEntityId = String(row.payload.legalEntityId);
                 return boss.send(
-                  QUEUES.yearArchive,
+                  QUEUES.closingDossierPdf,
                   { orgId: row.org_id, targetKind: 'closing_dossier_pdf', jobId, period, legalEntityId } satisfies ClosingDossierPdfJob,
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.yearArchive, `dossier-${jobId}`),
+                    singletonKey: jobKey(row.org_id, QUEUES.closingDossierPdf, jobId),
                     retryLimit: CLOSING_DOSSIER_RETRY_LIMIT,
                     retryDelay: 10,
                     retryBackoff: true,

@@ -170,6 +170,36 @@ describe('takeDeadLetter for meetings-transcript-extract (#7688)', () => {
   });
 });
 
+describe('takeDeadLetter for finance-closing-dossier-pdf (#13539)', () => {
+  const dossierJobId = randomUUID();
+  const dossierLetter = (): DeadLetter =>
+    letter({
+      sourceName: QUEUES.closingDossierPdf,
+      singletonKey: jobKey(orgA, QUEUES.closingDossierPdf, dossierJobId),
+      data: { orgId: orgA, targetKind: 'closing_dossier_pdf', jobId: dossierJobId, period: '2026-11', legalEntityId: orgA },
+    });
+
+  it('marks the dead-lettered dossier job failed with CLOSING_DOSSIER_PDF_FAILED', async () => {
+    const execute = vi.fn(async (command: string, input?: unknown) => {
+      if (command === 'kernel.job.dead_letter') return { raised: true, failures: 1 };
+      expect(command).toBe('finance.closing_dossier.complete');
+      expect(input).toEqual({
+        jobId: dossierJobId,
+        ok: false,
+        storageKey: null,
+        generation: null,
+        sha256: null,
+        pageCount: null,
+        bytes: null,
+        payloadSha256: null,
+        errorCode: 'CLOSING_DOSSIER_PDF_FAILED',
+      });
+      return { ok: true };
+    });
+    await expect(takeDeadLetter({ execute } as unknown as Runtime, dossierLetter())).resolves.toBe('raised');
+  });
+});
+
 describe('takeDeadLetter for conversation hide (#2331 item 6)', () => {
   const messageId = randomUUID();
   const connectionId = randomUUID();
