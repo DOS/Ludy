@@ -763,16 +763,46 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
     await admin((c) => c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '2 minutes' WHERE id = $1`, [routine.id]));
     const claimUnderKernelModuleKill = await workerRt.execute<{
       claimed: boolean;
-      executionOwner?: string;
-      killedModules?: string[];
+      routineRun?: { executionOwner: string };
+      runtimeContext?: { modeBGrantId: string | null; killedModules: string[] };
     }>(
       'kernel.vy.routine.claim_tick',
       { routineId: routine.id, modeBEligible: true },
       { actor: SYSTEM, orgId: orgA },
     );
     expect(claimUnderKernelModuleKill.claimed).toBe(true);
-    expect(claimUnderKernelModuleKill.executionOwner).toBe('worker');
-    expect(claimUnderKernelModuleKill.killedModules).toContain('kernel');
+    expect(claimUnderKernelModuleKill.routineRun?.executionOwner).toBe('worker');
+    expect(claimUnderKernelModuleKill.runtimeContext?.modeBGrantId).toBeNull();
+    expect(claimUnderKernelModuleKill.runtimeContext?.killedModules).toContain('kernel');
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine_run SET status = 'completed', finished_at = now() WHERE org_id = $1 AND routine_id = $2 AND status = 'running'`, [
+        orgA,
+        routine.id,
+      ]),
+    );
+    await admin((c) => c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgA, ownerA]));
+
+    // 2c. Agent-scope kill switch ON for gm external grant -> skips Mode B wake and runs deterministic Mode A fallback.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'agent', $2, 'External gm grant pause test', $3)`,
+        [orgA, grantId, ownerA],
+      ),
+    );
+    await admin((c) => c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '3 minutes' WHERE id = $1`, [routine.id]));
+    const claimUnderAgentKill = await workerRt.execute<{
+      claimed: boolean;
+      routineRun?: { executionOwner: string };
+      runtimeContext?: { modeBGrantId: string | null };
+    }>(
+      'kernel.vy.routine.claim_tick',
+      { routineId: routine.id, modeBEligible: true },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(claimUnderAgentKill.claimed).toBe(true);
+    expect(claimUnderAgentKill.routineRun?.executionOwner).toBe('worker');
+    expect(claimUnderAgentKill.runtimeContext?.modeBGrantId).toBeNull();
     await admin((c) =>
       c.query(`UPDATE ludy_kernel.vy_routine_run SET status = 'completed', finished_at = now() WHERE org_id = $1 AND routine_id = $2 AND status = 'running'`, [
         orgA,
@@ -975,7 +1005,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
     );
     expect(afterDemoteRoutine.rows[0]).toEqual({
       status: 'halted_permission',
-      halt_reason: 'owner_lost_vy_use',
+      halt_reason: 'owner_role_downgraded',
       next_run_at: null,
     });
     const afterDemoteRun = await admin((c) =>

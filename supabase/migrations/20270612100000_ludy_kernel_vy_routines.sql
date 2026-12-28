@@ -505,7 +505,7 @@ BEGIN
   IF OLD.role IS DISTINCT FROM 'viewer' AND NEW.role = 'viewer' THEN
     UPDATE ludy_kernel.vy_routine
        SET status = 'halted_permission',
-           halt_reason = 'owner_lost_vy_use',
+           halt_reason = 'owner_role_downgraded',
            next_run_at = NULL,
            updated_at = pg_catalog.now()
      WHERE org_id = NEW.org_id
@@ -515,6 +515,7 @@ BEGIN
     UPDATE ludy_kernel.vy_routine_run
        SET status = 'halted',
            error_code = 'OWNER_ROLE_CHANGED',
+           lease_expires_at = NULL,
            wake_deadline_at = NULL,
            finished_at = pg_catalog.now(),
            updated_at = pg_catalog.now()
@@ -534,6 +535,7 @@ BEGIN
     UPDATE ludy_kernel.vy_routine_run
        SET status = 'halted',
            error_code = 'OWNER_ROLE_CHANGED',
+           lease_expires_at = NULL,
            wake_deadline_at = NULL,
            finished_at = pg_catalog.now(),
            updated_at = pg_catalog.now()

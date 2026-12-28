@@ -418,7 +418,7 @@ function parseCronField(field: string, min: number, max: number, normalizeSevenT
     } else {
       if (!/^\d+$/.test(rangeExpr)) return null;
       start = Number(rangeExpr);
-      end = start;
+      end = stepParts.length === 2 ? max : start;
       if (start < min || start > max) return null;
     }
 

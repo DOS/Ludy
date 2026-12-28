@@ -315,14 +315,14 @@ async function resolveRoutineRuntimeContext(
     legalEntityId: string | null;
   },
 ): Promise<VyRoutineRunRuntimeContext> {
-  const [{ rows: globalRows }, { rows: moduleRows }, entitlements] = await Promise.all([
+  const [{ rows: globalRows }, { rows: switchRows }, entitlements] = await Promise.all([
     sql<{ killed: boolean }>`SELECT ludy_kernel.global_kill_switch_on('ai') AS killed`.execute(ctx.trx),
-    sql<{ target: string }>`
-      SELECT target
+    sql<{ scope: string; target: string }>`
+      SELECT scope, target
         FROM ludy_kernel.kill_switch
        WHERE org_id = ${ctx.orgId}::uuid
          AND released_at IS NULL
-         AND scope = 'module'`.execute(ctx.trx),
+         AND scope IN ('module', 'agent')`.execute(ctx.trx),
     ctx.trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
       .select(['coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_grant_id'])
@@ -331,7 +331,10 @@ async function resolveRoutineRuntimeContext(
   ]);
 
   const globalAiKilled = globalRows[0]?.killed === true;
-  const killedModules = moduleRows.map((r) => r.target);
+  const killedModules = switchRows.filter((r) => r.scope === 'module').map((r) => r.target);
+  const killedAgents = new Set(
+    switchRows.filter((r) => r.scope === 'agent').map((r) => r.target.toLowerCase()),
+  );
   const hiredCoworkers = entitlements
     .filter((e) => e.status === 'active' && e.billing_entitled && !e.billing_disabled)
     .map((e) => e.coworker_key);
@@ -349,7 +352,8 @@ async function resolveRoutineRuntimeContext(
       gmEnt !== undefined &&
       gmEnt.status === 'active' &&
       !gmEnt.billing_disabled &&
-      gmEnt.external_grant_id !== null;
+      gmEnt.external_grant_id !== null &&
+      !killedAgents.has(gmEnt.external_grant_id.toLowerCase());
     if (gmActive && gmEnt.external_grant_id) {
       const { rows: targetRows } = await sql<{ grant_id: string }>`
         SELECT grant_id FROM ludy_kernel.mcp_wake_company_targets(${ctx.orgId}::uuid, 20)`.execute(ctx.trx);
