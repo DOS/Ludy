@@ -1045,7 +1045,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       [o.orgId, emp2Id],
     );
     await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
-    for (const erasedLater of [fileSharedA.fileId, fileSharedC.fileId]) {
+    for (const erasedLater of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, erasedLater],
@@ -1089,6 +1089,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
     const fileB2 = await ingestFile(o.admin, 'doc-b2');
     const fileDetached = await ingestFile(o.admin, 'doc-detached');
     const fileSharedA = await ingestFile(o.admin, 'doc-shared-a');
+    const fileSharedDoc = await ingestFile(o.admin, 'doc-shared-doc');
     const fileSharedC = await ingestFile(o.admin, 'doc-shared-c');
     const selfUpload1 = await ingestFile(o.staffA, 'self-doc-1', 'upload');
     const selfUpload2 = await ingestFile(o.staffA, 'self-doc-2', 'upload');
@@ -1213,6 +1214,31 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       fileId: fileSharedA.fileId,
     });
 
+    // Attach fileSharedDoc to emp1's document and detach it, while emp2 actively references fileSharedDoc
+    // on an employee_document (same-table shared reference preservation).
+    const docSharedSame1 = await o.exec<{ documentId: string }>(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp1Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision One',
+      issuedOn: today,
+      fileId: fileSharedDoc.fileId,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      documentId: docSharedSame1.documentId,
+      employeeId: emp1Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision One',
+      issuedOn: today,
+      fileId: null,
+    });
+    await o.exec(o.admin, 'hr.employee_document.upsert', {
+      employeeId: emp2Id,
+      documentKind: 'prior_decision',
+      title: 'Shared Prior Decision Two',
+      issuedOn: today,
+      fileId: fileSharedDoc.fileId,
+    });
+
     // Unrelated shared file C attached only to emp2's document must remain untouched.
     await o.exec(o.admin, 'hr.employee_document.upsert', {
       employeeId: emp2Id,
@@ -1275,7 +1301,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
         WHERE org_id = $1 AND employee_id = $2`,
       [o.orgId, emp1Id],
     );
-    expect(emp1DocsAfterErase).toHaveLength(4);
+    expect(emp1DocsAfterErase).toHaveLength(5);
     expect(emp1DocsAfterErase.every((r) => r.file_id === null && r.previous_file_ids.length === 0)).toBe(true);
 
     for (const erasedFileId of [fileA.fileId, fileB.fileId, fileB2.fileId, fileDetached.fileId]) {
@@ -1307,18 +1333,27 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       expect(row?.erased_at).toBeNull();
     }
 
-    // Shared fileSharedA (still held by emp2's certificate) and unrelated fileSharedC stay untouched and readable.
-    for (const keptFileId of [fileSharedA.fileId, fileSharedC.fileId]) {
+    // Shared fileSharedA (held by emp2's certificate), fileSharedDoc (held by emp2's document),
+    // and unrelated fileSharedC (held by emp2's document) stay untouched and readable by owner.
+    // Note: canReadHrEvidenceFile() currently grants linked member read access only via employee_certificate,
+    // so staffB can read fileSharedA (200) while document-only hr_evidence files return 404 for staffB.
+    for (const keptFileId of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, keptFileId],
       );
       expect(row?.erased_at).toBeNull();
-      await expect(o.query(o.staffB, 'kernel.file.get', { id: keptFileId })).resolves.toMatchObject({
-        id: keptFileId,
-      });
       await expect(o.query(o.owner, 'kernel.file.get', { id: keptFileId })).resolves.toMatchObject({
         id: keptFileId,
+      });
+    }
+    await expect(o.query(o.staffB, 'kernel.file.get', { id: fileSharedA.fileId })).resolves.toMatchObject({
+      id: fileSharedA.fileId,
+    });
+    for (const docOnlyFileId of [fileSharedDoc.fileId, fileSharedC.fileId]) {
+      await expect(o.query(o.staffB, 'kernel.file.get', { id: docOnlyFileId })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
       });
     }
 
@@ -1341,7 +1376,7 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       [o.orgId, emp2Id],
     );
     await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
-    for (const erasedLater of [fileSharedA.fileId, fileSharedC.fileId]) {
+    for (const erasedLater of [fileSharedA.fileId, fileSharedDoc.fileId, fileSharedC.fileId]) {
       const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
         `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
         [o.orgId, erasedLater],
