@@ -63,6 +63,17 @@ export const EXPORT_TABLES = {
   'kernel.inbound_message': { from: 'ludy_kernel.inbound_message', omit: [] },
   'kernel.extraction': { from: 'ludy_kernel.extraction', omit: [] },
   'kernel.proposal': { from: 'ludy_kernel.proposal', omit: [] },
+  // Ludy Flows (#13408, Refs #13365): declarative automation flows and non-confidential execution traces.
+  // Runs triggered by confidential eSign/meeting events stay out of org exports (docs/plan/ludy-flows.md §2.6).
+  'kernel.automation_flow': { from: 'ludy_kernel.automation_flow', omit: [] },
+  'kernel.automation_flow_run': {
+    from: "(SELECT r.* FROM ludy_kernel.automation_flow_run r WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    omit: [],
+  },
+  'kernel.automation_flow_step_run': {
+    from: "(SELECT s.* FROM ludy_kernel.automation_flow_step_run s JOIN ludy_kernel.automation_flow_run r ON r.org_id = s.org_id AND r.id = s.run_id WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    omit: [],
+  },
   'kernel.activity': { from: 'ludy_kernel.activity', omit: [] },
   'kernel.audit_event': { from: 'ludy_kernel.audit_event', omit: [] },
   // The org chart and its work (ADR-0029). Runs and wake-ups are machinery and stay out; the budgets and kill switches the org's people set are exported further down (#3367).

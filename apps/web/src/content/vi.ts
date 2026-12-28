@@ -1,6 +1,7 @@
 import { pricingVi } from './pricing';
 import { N, team } from './roster';
 import { GITHUB_URL } from './site';
+import { STATS } from './stats';
 // Vietnamese copy of the landing page (the default language). en.ts mirrors this shape; the Dictionary type keeps
 // them in step. Company names, amounts and document numbers are example data and stay the same in both languages.
 export type Tone = 'ok' | 'warn' | 'accent' | 'neutral';
@@ -284,7 +285,7 @@ export const vi = {
   },
   appCards: {
     title: '9 ứng dụng cốt lõi. Một nguồn dữ liệu duy nhất.',
-    desc: 'Vận hành trọn bộ 9 ứng dụng cốt lõi qua 13 phân hệ trên một gốc dữ liệu duy nhất, không phải nhập lại chứng từ, khách hàng hay bảng lương.',
+    desc: `Vận hành trọn bộ 9 ứng dụng cốt lõi qua ${STATS.modules} phân hệ trên một gốc dữ liệu duy nhất, không phải nhập lại chứng từ, khách hàng hay bảng lương.`,
     details: 'Tìm hiểu thêm',
     tryCta: 'Dùng thử miễn phí',
     coworkerPrefix: 'Đồng nghiệp AI:',

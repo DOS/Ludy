@@ -3,16 +3,16 @@
 // `--check` fails when it is out of date. Large counts are rounded down (test cases to the thousand, lines to the ten thousand), so the page
 // never claims more than the repository holds; the README's "How these numbers are counted" says how each one is taken.
 export const STATS = {
-  modules: 10,
-  operations: 3032,
-  commands: 1782,
-  queries: 1250,
-  migrations: 1551,
-  testCases: 31000,
-  invariantSuites: 360,
-  adrs: 57,
+  modules: 13,
+  operations: 4498,
+  commands: 2603,
+  queries: 1895,
+  migrations: 1831,
+  testCases: 50000,
+  invariantSuites: 652,
+  adrs: 54,
   languages: 2,
   coworkers: 4,
-  mcpTools: 130,
-  typescriptLines: 2930000,
+  mcpTools: 179,
+  typescriptLines: 6210000,
 } as const;

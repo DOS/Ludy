@@ -382,6 +382,10 @@ export interface LudyKernelSchema {
   'ludy_kernel.ai_step': KernelAiStepTable;
   'ludy_kernel.approval_preset': KernelApprovalPresetTable;
   'ludy_kernel.audit_event': KernelAuditEventTable;
+  'ludy_kernel.automation_flow': KernelAutomationFlowTable;
+  'ludy_kernel.automation_flow_emitted_event': KernelAutomationFlowEmittedEventTable;
+  'ludy_kernel.automation_flow_run': KernelAutomationFlowRunTable;
+  'ludy_kernel.automation_flow_step_run': KernelAutomationFlowStepRunTable;
   'ludy_kernel.availability_rule': KernelAvailabilityRuleTable;
   'ludy_kernel.budget_policy': KernelBudgetPolicyTable;
   'ludy_kernel.calendar_connection': KernelCalendarConnectionTable;
@@ -7851,6 +7855,91 @@ export interface KernelAuditEventTable {
   detail: ColumnType<unknown, string | null | undefined, NotGranted>;
 }
 
+/** ludy_kernel.automation_flow_emitted_event */
+export interface KernelAutomationFlowEmittedEventTable {
+  org_id: string;
+  event_id: string;
+  run_id: string;
+  step_run_id: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_kernel.automation_flow_run */
+export interface KernelAutomationFlowRunTable {
+  org_id: string;
+  id: Generated<string>;
+  flow_id: string;
+  flow_version: number;
+  trigger_event_id: string;
+  trigger_event_type: string;
+  idempotency_key: string;
+  causation_root_event_id: string;
+  causation_parent_run_id: string | null;
+  recursion_depth: Generated<number>;
+  acting_user_id: string;
+  next_step_index: Generated<number>;
+  lease_expires_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  status: string;
+  reason_code: string | null;
+  ai_tokens_in: Generated<number>;
+  ai_tokens_out: Generated<number>;
+  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_kernel.automation_flow_step_run */
+export interface KernelAutomationFlowStepRunTable {
+  org_id: string;
+  id: Generated<string>;
+  run_id: string;
+  step_index: number;
+  step_id: string;
+  step_kind: string;
+  action_type: string;
+  risk_tier: string;
+  execution_mode: string;
+  status: string;
+  tainted_output: Generated<boolean>;
+  target_command: string | null;
+  step_idempotency_key: string;
+  proposal_id: string | null;
+  ai_step_id: string | null;
+  input_summary: ColumnType<unknown, string | undefined, string>;
+  output_summary: ColumnType<unknown, string | undefined, string>;
+  error_code: string | null;
+  started_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  finished_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_kernel.automation_flow */
+export interface KernelAutomationFlowTable {
+  org_id: string;
+  id: Generated<string>;
+  name: string;
+  description: string | null;
+  template_key: string | null;
+  status: Generated<string>;
+  trigger_type: string;
+  trigger_event: string;
+  trigger_config: ColumnType<unknown, string | undefined, string>;
+  conditions: ColumnType<unknown, string | undefined, string>;
+  steps: ColumnType<unknown, string | undefined, string>;
+  required_modules: Generated<string[]>;
+  max_risk: string;
+  legal_entity_id: string | null;
+  paused_reason: string | null;
+  consecutive_fails: Generated<number>;
+  version: Generated<number>;
+  created_by: string;
+  updated_by: string;
+  logic_author_ids: Generated<string[]>;
+  enabled_by: string | null;
+  enabled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.availability_rule */
 export interface KernelAvailabilityRuleTable {
   org_id: string;
@@ -9242,6 +9331,8 @@ export interface KernelProposalTable {
   approvers_told_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   superseded_by: string | null;
   mcp_coworker: string | null;
+  source_flow_id: string | null;
+  source_flow_run_id: string | null;
 }
 
 /** ludy_kernel.push_subscription */

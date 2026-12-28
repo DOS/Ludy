@@ -43,7 +43,7 @@ function stats() {
   const commands = rows.reduce((n, r) => n + r[1], 0);
   const queries = rows.reduce((n, r) => n + r[2], 0);
   const migrations = tracked.filter((f) => /^supabase\/migrations\/.+\.sql$/.test(f)).length;
-  const adrs = tracked.filter((f) => /^docs\/adr\/\d{4}-.+\.md$/.test(f)).length;
+  const adrs = tracked.filter((f) => /^docs\/adr\/\d{4}-.+\.md$/.test(f) && !f.endsWith('.vi.md')).length;
   // Every file of an invariant directory that holds tests, plus the pgTAP gate files (`_*.test.sql`).
   const invariantSuites = tracked.filter((f) => /\/test\/invariant\/[^/]+\.test\.tsx?$/.test(f) || /^supabase\/tests\/database\/_[^/]*\.test\.sql$/.test(f)).length;
   // One `it(` or `test(` per case; a table-driven case (`it.each`) counts once, so the real number of runs is higher.
@@ -195,7 +195,7 @@ function numbers(t, s) {
     [String(s.languages), 'app languages', 'Vietnamese and English'],
     [String(s.coworkers.length), 'AI coworkers', s.coworkers.join(', ')],
     [String(s.mcpTools), 'MCP tools', `${s.mcpReadTools} read, ${s.mcpTools - s.mcpReadTools} scoped`],
-    [`${round(s.tsLines, 10000) / 1000}k+`, 'lines of TypeScript', 'tests included'],
+    [`${fmt(round(s.tsLines, 10000) / 1000)}k+`, 'lines of TypeScript', 'tests included'],
   ];
   const tw = (W - 56 - 4 * 14) / 5;
   const parts = [text(W / 2, 38, 'What is in the box, counted from the repository', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' })];
@@ -220,6 +220,8 @@ const ICONS = {
   megaphone: 'M3 11v2a1 1 0 0 0 1 1h2l4 4v-4h1l7 3V7l-7 3H4a1 1 0 0 0-1 1z',
   users: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19a6 6 0 0 1 12 0M16 7a2.5 2.5 0 0 1 0 5M18 19a5 5 0 0 0-3-4.6',
   pen: 'M16 3l5 5-11 11H5v-5zM13 6l5 5',
+  messages: 'M4 5h12v9H8l-4 3zM16 9h4v9l-3-2h-5',
+  chart: 'M4 19h16M7 16v-5M12 16V8M17 16v-8',
   spark: 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M18 6l-2.5 2.5M8.5 15.5L6 18',
   plug: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
@@ -227,21 +229,23 @@ const ICONS = {
 };
 function features(t) {
   const W = 880;
-  const H = 376;
+  const H = 482;
   const cards = [
-    ['note', 'Teamwork', 'Projects, tasks, notes and AI meeting minutes.'],
+    ['note', 'Teamwork', 'Projects, tasks, notes, mail and AI minutes.'],
     ['ledger', 'Finance', 'TT133 books, e-invoices, bank matching and tax.'],
     ['chat', 'CRM', 'Unified inbox, contacts, deals, quotes, bookings.'],
     ['megaphone', 'Marketing', 'Social posts, ad spend and email campaigns.'],
     ['users', 'HR & Payroll', 'Employees, contracts, leave and payroll runs.'],
     ['pen', 'eSign', 'Sign PDF/.docx via link or QR, verify offline.'],
+    ['messages', 'Messenger', 'Team channels, DMs and record-linked threads.'],
+    ['chart', 'Analytics', 'Cross-app KPIs, external sources and CSV metrics.'],
     ['spark', 'AI Coworkers', 'Vy, Ly, Dy and Uy propose; you decide.'],
     ['plug', 'MCP Ready', 'Connect Claude and ChatGPT with scoped OAuth.'],
     ['shield', 'Private by design', 'Row-level tenancy and tamper-evident audit.'],
     ['server', 'Yours to run', 'AGPL-3.0 open source. One docker compose up.'],
   ];
-  const cw = (W - 56 - 4 * 14) / 5;
-  const parts = [text(W / 2, 38, 'Seven integrated apps on one open-source kernel', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' })];
+  const cw = (W - 56 - 3 * 14) / 4;
+  const parts = [text(W / 2, 38, 'Nine integrated apps on one open-source kernel', { size: 20, weight: 700, fill: t.fg, anchor: 'middle' })];
   const wrap = (s, n) => {
     const out = [];
     let cur = '';
@@ -252,15 +256,15 @@ function features(t) {
     return out;
   };
   cards.forEach(([icon, title, desc], i) => {
-    const x = 28 + (i % 5) * (cw + 14);
-    const y = 62 + Math.floor(i / 5) * 156;
-    parts.push(box(x, y, cw, 144, { fill: t.surface, stroke: t.line }));
+    const x = 28 + (i % 4) * (cw + 14);
+    const y = 62 + Math.floor(i / 4) * 136;
+    parts.push(box(x, y, cw, 124, { fill: t.surface, stroke: t.line }));
     parts.push(box(x + 14, y + 14, 36, 36, { fill: i % 2 === 0 ? t.accentSoft : t.okSoft, r: 10 }));
     parts.push(`<g transform="translate(${x + 20} ${y + 20})">${line(ICONS[icon], i % 2 === 0 ? t.accent : t.ok, { sw: 1.7 })}</g>`);
     parts.push(text(x + 14, y + 72, title, { size: 13.5, weight: 700, fill: t.fg }));
-    wrap(desc, 21).forEach((l, k) => parts.push(text(x + 14, y + 90 + k * 15, l, { size: 11.5, fill: t.muted })));
+    wrap(desc, 26).forEach((l, k) => parts.push(text(x + 14, y + 90 + k * 15, l, { size: 11.5, fill: t.muted })));
   });
-  return svg(W, H, 'The 7-app Ludy suite', 'Teamwork, Finance, CRM, Marketing, HR and Payroll, eSign, AI Coworkers, MCP Ready, private by design, yours to run.', parts.join('\n'), t);
+  return svg(W, H, 'The 9-app Ludy suite', 'Teamwork, Finance, CRM, Marketing, HR and Payroll, eSign, Messenger, Analytics, AI Coworkers, MCP Ready, private by design, yours to run.', parts.join('\n'), t);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 // top-ups, Founding SME Offer, and AGPL-3.0 Self-Host) for ludy.vn (VND) and ludy.so (USD).
 import type { Edition } from '../lib/edition';
 import { N } from './roster';
+import { STATS } from './stats';
 
 export type BillingCycle = 'monthly' | 'annual';
 
@@ -98,7 +99,7 @@ export interface PricingCopy {
 
 export const pricingVi: PricingCopy = {
   title: 'Bảng giá trọn gói theo doanh nghiệp, không tính phí từng ghế',
-  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi qua 13 phân hệ, gồm cả Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
+  lead: `Một gói duy nhất gồm đủ 9 ứng dụng cốt lõi qua ${STATS.modules} phân hệ, gồm cả Ludy AI (${N.gm} đi kèm theo hạn mức AI của gói). Thuê thêm đồng nghiệp AI vận hành khi đội ngũ cần, hoặc tự host mã nguồn mở miễn phí mãi mãi.`,
   platformStrip: {
     label: 'Mọi gói Cloud đều bao gồm đủ 9 ứng dụng cốt lõi, gồm cả Ludy AI',
     apps: [
@@ -288,7 +289,7 @@ export const pricingVi: PricingCopy = {
 
 export const pricingEn: PricingCopy = {
   title: 'Flat per-organization pricing, zero per-seat penalty',
-  lead: `Every Ludy Cloud plan includes all 9 core apps across 13 modules, including Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
+  lead: `Every Ludy Cloud plan includes all 9 core apps across ${STATS.modules} modules, including Ludy AI (${N.gm} included within your plan AI cap). Hire monthly operational AI coworkers when you need extra capacity, or self-host free forever under AGPL-3.0.`,
   platformStrip: {
     label: 'Every Cloud plan includes all 9 core apps, including Ludy AI',
     apps: [

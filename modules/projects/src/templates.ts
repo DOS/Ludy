@@ -14,6 +14,7 @@ import {
   tableWrite,
   todoDueInstant,
   zonedDate,
+  zId,
   zProjectCreateFromTemplateInput,
   zProjectTemplateArchiveInput,
   zProjectTemplateCreateInput,
@@ -30,6 +31,7 @@ import {
   type ProjectTemplateTaskItem,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
+import { assertAutomationActor } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { insertProjectColumns, resolveTaskColumnId, type DefaultColumnSpec } from './columns.ts';
 import { projectsManifest } from './manifest.ts';
@@ -459,6 +461,7 @@ export const projectCreateFromTemplate = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.templateId!)
         .where('is_template', '=', true)
+        .where('visibility', '=', 'org')
         .executeTakeFirst();
       if (!row) {
         throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
@@ -596,6 +599,201 @@ export const projectCreateFromTemplate = defineCommand({
     });
     await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
     await ctx.activity('projects.project', created.id, 'projects.project.created', 'Tạo dự án từ mẫu');
+    return { projectId: created.id, taskIds, createdMilestonesCount };
+  },
+});
+
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): instantiates a project from a built-in
+// or custom org template on behalf of a live verified owner/admin actingUserId, propagating tainted and legalEntityId
+// onto every created task via kernel.flow.create_task.
+export const flowProjectCreateFromTemplate = defineCommand({
+  name: 'projects.flow.create_project_from_template',
+  input: z
+    .strictObject({
+      actingUserId: zId,
+      flowId: zId,
+      flowRunId: zId,
+      templateId: zId.optional(),
+      builtinKey: z.string().trim().min(1).max(64).optional(),
+      name: z.string().trim().min(1).max(200).optional(),
+      description: z.string().max(4000).nullable().optional(),
+      ownerUserId: zId.optional(),
+      legalEntityId: zId.nullable().optional(),
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      timeZone: z.string().trim().min(1).max(64).optional(),
+      language: z.enum(['vi', 'en']).optional(),
+      tainted: z.boolean(),
+    })
+    .refine((v) => (v.templateId !== undefined) !== (v.builtinKey !== undefined), {
+      message: 'Cần chọn đúng một mẫu dự án (templateId hoặc builtinKey)',
+    }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<ProjectCreateFromTemplateResult> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin'], input.legalEntityId ?? null);
+    const tz = input.timeZone ?? DEFAULT_TIME_ZONE;
+    const language = input.language ?? 'vi';
+
+    let templateName: string;
+    let templateDescription: string | null;
+    let templateItems: ProjectTemplateTaskItem[];
+    let starterColumnSpecs: ReadonlyArray<DefaultColumnSpec> | undefined;
+    let starterMilestones: ReadonlyArray<ProjectTemplateMilestoneSpec> = [];
+
+    if (input.builtinKey !== undefined) {
+      const entry = STARTER_TEMPLATES.find((t) => t.key === input.builtinKey);
+      const starter = starterProjectTemplates(language).find((t) => t.builtinKey === input.builtinKey);
+      if (!starter || !entry) {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
+      }
+      templateName = starter.name;
+      templateDescription = starter.description;
+      templateItems = starter.tasks;
+      starterColumnSpecs = entry.defaultColumns;
+      starterMilestones = starter.defaultMilestones ?? [];
+    } else {
+      const row = await ctx.trx
+        .selectFrom('ludy_projects.project')
+        .select(['id', 'name', 'description', 'status', 'template_tasks'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.templateId!)
+        .where('is_template', '=', true)
+        .where('visibility', '=', 'org')
+        .executeTakeFirst();
+      if (!row) {
+        throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
+      }
+      if (row.status === 'archived') {
+        throw new DomainError('PROJECT_TEMPLATE_ARCHIVED', 409, 'Mẫu dự án này đã được lưu trữ');
+      }
+      templateName = row.name;
+      templateDescription = row.description;
+      templateItems = parseStoredTemplateTasks(row.template_tasks);
+    }
+
+    const ownerUserId = input.ownerUserId ?? input.actingUserId;
+    const orgRoles = await assertOrgMembers(ctx.trx, ctx.orgId, [ownerUserId]);
+    if (orgRoles.get(ownerUserId) === 'viewer') {
+      throw new DomainError('PROJECT_OWNER_FORBIDDEN', 422, 'Người chỉ có quyền xem không thể phụ trách dự án');
+    }
+
+    const projectName = input.name ?? templateName;
+    const projectDescription =
+      input.description !== undefined ? descriptionOf(input.description) : descriptionOf(templateDescription);
+    const startDate = input.startDate ?? zonedDate(tz, ctx.now.getTime());
+
+    const taskIds: string[] = [];
+    for (const item of templateItems) {
+      const dueDate =
+        item.dueOffsetDays !== undefined && item.dueOffsetDays !== null
+          ? addLocalDays(startDate, item.dueOffsetDays)
+          : null;
+      const due = dueDate ? new Date(todoDueInstant(dueDate, '23:59', tz)).toISOString() : null;
+      const { taskId } = await ctx.run<{ taskId: string }>('kernel.flow.create_task', {
+        actingUserId: input.actingUserId,
+        flowId: input.flowId,
+        flowRunId: input.flowRunId,
+        title: item.title,
+        description: item.description ?? null,
+        assigneePositionId: null,
+        due,
+        status: 'todo',
+        legalEntityId: input.legalEntityId ?? null,
+        sourceRef: input.templateId ? { type: 'projects.template', id: input.templateId } : null,
+        tainted: input.tainted || item.tainted === true,
+      });
+      taskIds.push(taskId);
+    }
+
+    const created = await ctx.trx
+      .insertInto('ludy_projects.project')
+      .values({
+        org_id: ctx.orgId,
+        name: projectName,
+        description: projectDescription,
+        owner_user_id: ownerUserId,
+        status: 'active',
+        visibility: 'org',
+        is_template: false,
+        template_tasks: '[]',
+        created_by: input.actingUserId,
+        created_at: ctx.now,
+        updated_at: ctx.now,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    await ctx.trx
+      .insertInto('ludy_projects.project_member')
+      .values({
+        org_id: ctx.orgId,
+        project_id: created.id,
+        user_id: ownerUserId,
+        created_at: ctx.now,
+      })
+      .execute();
+
+    const createdColumns =
+      starterColumnSpecs && starterColumnSpecs.length > 0
+        ? await insertProjectColumns(ctx, created.id, starterColumnSpecs, language)
+        : [];
+    const defaultTodoColumnId = resolveTaskColumnId(createdColumns, null, 'todo');
+
+    let createdMilestonesCount = 0;
+    if (starterMilestones.length > 0) {
+      const milestoneKeys = spreadKeys(starterMilestones.length);
+      await ctx.trx
+        .insertInto('ludy_projects.project_milestone')
+        .values(
+          starterMilestones.map((ms, i) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            name: ms.name.trim(),
+            description: null,
+            target_on: addLocalDays(startDate, ms.dueOffsetDays),
+            status: 'open',
+            sort_key: milestoneKeys[i]!,
+            created_by: input.actingUserId,
+            created_at: ctx.now,
+            updated_at: ctx.now,
+          })),
+        )
+        .execute();
+      createdMilestonesCount = starterMilestones.length;
+    }
+
+    if (taskIds.length > 0) {
+      const keys = spreadKeys(taskIds.length);
+      await ctx.trx
+        .insertInto('ludy_projects.project_task')
+        .values(
+          taskIds.map((taskId, i) => ({
+            org_id: ctx.orgId,
+            project_id: created.id,
+            task_id: taskId,
+            column_id: defaultTodoColumnId,
+            sort_key: keys[i] ?? null,
+            added_by: input.actingUserId,
+            created_at: ctx.now,
+          })),
+        )
+        .execute();
+    }
+
+    ctx.audit({
+      projectId: created.id,
+      name: auditValue(PROJECT, 'name', projectName),
+      description: auditValue(PROJECT, 'description', projectDescription),
+      templateId: input.templateId ?? null,
+      builtinKey: input.builtinKey ?? null,
+      taskCount: taskIds.length,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+    });
+    await ctx.emit('projects.project.created', { projectId: created.id, ownerUserId });
+    await ctx.activity('projects.project', created.id, 'projects.project.created', 'Tạo dự án từ mẫu qua quy trình tự động');
     return { projectId: created.id, taskIds, createdMilestonesCount };
   },
 });
