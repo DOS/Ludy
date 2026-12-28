@@ -424,10 +424,10 @@ export const inboxContractParts = {
     pick: oc
       .input(z.object({ q: z.string().max(100).optional(), all: z.boolean().optional(), include: z.array(zId).max(5).optional() }))
       .output(z.object({ items: z.array(zParty), truncated: z.boolean() })),
-    // Owners and admins (R1, #319): the debit account proposed first for a vendor's invoices, a TT133 account or an
-    // active sub-account; null clears it (the keyword rules apply again).
+    // Owners and admins (R1, #319, #12850): the debit account proposed first for a vendor's invoices, validated
+    // against the legal entity's active books regime (TT133 + active sub-account, TT99, or Global); null clears it.
     setDefaultAccount: oc
-      .input(z.object({ partyId: zId, accountCode: zAccountCode.nullable() }))
+      .input(z.object({ partyId: zId, accountCode: zAccountCode.nullable(), legalEntityId: zId.optional() }))
       .output(z.object({ partyId: zId, accountCode: zAccountCode.nullable() })),
     // Every role (#670): the customers, by name, a page at a time (after: the last customer shown; more: others
     // follow), each with its receivable on 131 and its last invoice date. q searches the name and the tax code.

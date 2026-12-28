@@ -14,6 +14,8 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, type QueryContext } from '@ludy/kernel-runtime';
 import { booksOn, isTt133Books, regimeLabel, type BooksScope } from './books.ts';
 import type { OpeningChartAccount } from './domain/opening-balance.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+import { databaseToday } from './period-lock.ts';
 
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const zName = z.string().trim().min(1).max(200);
@@ -286,11 +288,11 @@ export const updateAccount = defineCommand({
 
 export const setVendorDefaultAccount = defineCommand({
   name: 'finance.vendor.set_default_account',
-  input: z.object({ partyId: zId, accountCode: zAccountCode.nullable() }),
+  input: z.object({ partyId: zId, accountCode: zAccountCode.nullable(), legalEntityId: zId.optional() }),
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  handler: async (ctx, { partyId, accountCode }) => {
+  handler: async (ctx, { partyId, accountCode, legalEntityId }) => {
     const party = await ctx.trx
       .selectFrom('ludy_kernel.party')
       .select(['id', 'name'])
@@ -298,6 +300,9 @@ export const setVendorDefaultAccount = defineCommand({
       .where('id', '=', partyId)
       .executeTakeFirst();
     if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy nhà cung cấp');
+    // Authorize an explicit legalEntityId up front even when clearing or unchanged; when setting an account,
+    // resolve the target entity (default when omitted) to validate against its active books regime (#12850).
+    const entity = legalEntityId !== undefined || accountCode !== null ? await resolveLegalEntity(ctx, legalEntityId) : undefined;
     // The current default, locked: two changes for one vendor wait for each other, so each audit row records the
     // account it replaced. Approving an invoice (finance.purchase.record) writes the same row and waits too.
     const current = async () =>
@@ -311,17 +316,22 @@ export const setVendorDefaultAccount = defineCommand({
           .executeTakeFirst()
       )?.debit_account ?? null;
     let before = await current();
-    if (before === accountCode) return { partyId, accountCode };
     const by = ctx.actor.type === 'user' ? ctx.actor.userId : null;
     const inactive = (error: unknown) => {
       // The sub-account was deactivated meanwhile (the database checks it under a lock).
       if (isInactiveDefaultRefusal(error)) throw new DomainError('ACCOUNT_INACTIVE', 422, `Tài khoản ${accountCode} đã ngừng sử dụng; hãy chọn tài khoản khác`);
       throw error;
     };
+    if (accountCode !== null) {
+      // Validate against the selected entity's active regime even when before === accountCode, so a code
+      // saved under another regime in a mixed-regime org is never accepted silently here.
+      const today = await databaseToday(ctx.trx);
+      await assertUsableAccounts(ctx, [accountCode], { legalEntityId: entity!, date: today });
+    }
+    if (before === accountCode) return { partyId, accountCode };
     if (accountCode === null) {
       await ctx.trx.deleteFrom('ludy_finance.vendor_account_rule').where('org_id', '=', ctx.orgId).where('party_id', '=', partyId).execute();
     } else {
-      await assertUsableAccounts(ctx, [accountCode]);
       // With no default there was no row to lock. The insert claims it; if another change inserted one first, the
       // insert waits for it, does nothing, and that default is read back (locked) and replaced like any other.
       const inserted =

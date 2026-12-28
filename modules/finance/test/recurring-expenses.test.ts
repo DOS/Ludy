@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for pure recurring fixed-expense domain helpers (Wave 65b; Refs #7892).
 import { describe, expect, it } from 'vitest';
+import { zFinanceRecurringExpenseTemplateSetInput, zRecurringExpenseTemplateView } from '@ludy/kernel-contract';
 import {
   RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES,
   RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES,
@@ -301,5 +302,87 @@ describe('recurring operating expense variance detection & CSV export (Wave 28-5
     expect(lines[1]).toContain('"\'=1+1 Office, ""HQ"""');
     expect(lines[1]).toContain("'+BadVendor");
     expect(lines[1]).toContain(',-15000000,-100.0,missing_bill,not_generated,');
+  });
+});
+
+describe('recurring expense template costObject contract (Wave 30-1, #13356)', () => {
+  const baseInput = {
+    label: 'Office rent',
+    category: 'rent' as const,
+    voucherType: 'bank_debit' as const,
+    amount: '15000000',
+    expenseAccount: '6422',
+    cashAccount: '1121',
+    dayOfMonth: 5,
+  };
+
+  it('accepts and normalizes optional costObject, allows null clear, and rejects invalid/reserved tags', () => {
+    const tagged = zFinanceRecurringExpenseTemplateSetInput.parse({
+      ...baseInput,
+      costObject: { kind: 'project', code: '  prj-alpha ' },
+    });
+    expect(tagged.costObject).toEqual({ kind: 'project', code: 'PRJ-ALPHA' });
+
+    const cleared = zFinanceRecurringExpenseTemplateSetInput.parse({
+      ...baseInput,
+      costObject: null,
+    });
+    expect(cleared.costObject).toBeNull();
+
+    const untagged = zFinanceRecurringExpenseTemplateSetInput.parse(baseInput);
+    expect('costObject' in untagged).toBe(false);
+
+    expect(
+      zFinanceRecurringExpenseTemplateSetInput.safeParse({
+        ...baseInput,
+        costObject: { kind: 'department', code: 'UNASSIGNED' },
+      }).success,
+    ).toBe(false);
+    expect(
+      zFinanceRecurringExpenseTemplateSetInput.safeParse({
+        ...baseInput,
+        costObject: { kind: 'contract', code: 'OTHER_ASSIGNED' },
+      }).success,
+    ).toBe(false);
+    expect(
+      zFinanceRecurringExpenseTemplateSetInput.safeParse({
+        ...baseInput,
+        costObject: { kind: 'region', code: 'NORTH' },
+      }).success,
+    ).toBe(false);
+    expect(
+      zFinanceRecurringExpenseTemplateSetInput.safeParse({
+        ...baseInput,
+        costObject: { kind: 'project', code: 'BAD\nCODE' },
+      }).success,
+    ).toBe(false);
+    expect(
+      zFinanceRecurringExpenseTemplateSetInput.safeParse({
+        ...baseInput,
+        costObject: { kind: 'project', code: 'PRJ-1', id: '0195d000-0000-7000-8000-000000000001' },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('validates costObject on template view output', () => {
+    const view = zRecurringExpenseTemplateView.parse({
+      id: '0195d000-0000-7000-8000-000000000001',
+      legalEntityId: '0195d000-0000-7000-8000-000000000002',
+      label: 'SaaS retainer',
+      category: 'saas_software',
+      voucherType: 'bank_debit',
+      amount: '2000000',
+      partyId: null,
+      partyName: null,
+      expenseAccount: '6422',
+      cashAccount: '1121',
+      dayOfMonth: 10,
+      active: true,
+      costObject: { kind: 'contract', code: 'ctr-01' },
+      generationStatus: 'not_generated',
+      proposalId: null,
+      voucherDate: '2026-10-10',
+    });
+    expect(view.costObject).toEqual({ kind: 'contract', code: 'CTR-01' });
   });
 });

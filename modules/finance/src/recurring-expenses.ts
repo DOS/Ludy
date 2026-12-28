@@ -33,6 +33,7 @@ import {
   type FinanceRecurringExpenseTemplateSetInput,
   type FinanceRecurringExpenseTemplatesList,
   type FinanceRecurringExpenseTemplatesListInput,
+  type CostObjectKind,
   type RecurringExpenseFailedItem,
   type RecurringExpenseGeneratedItem,
   type RecurringExpenseSkippedItem,
@@ -90,6 +91,8 @@ const COLUMNS = [
   'cash_account',
   'day_of_month',
   'active',
+  'cost_object_kind',
+  'cost_object_code',
 ] as const;
 
 interface TemplateRow {
@@ -104,9 +107,16 @@ interface TemplateRow {
   cash_account: string;
   day_of_month: number;
   active: boolean;
+  cost_object_kind: CostObjectKind | null;
+  cost_object_code: string | null;
 }
 
 const canonicalMoney = (value: string): string => new Decimal(value).toFixed();
+
+const costObjectOf = (row: Pick<TemplateRow, 'cost_object_kind' | 'cost_object_code'>) =>
+  row.cost_object_kind && row.cost_object_code
+    ? { kind: row.cost_object_kind, code: row.cost_object_code }
+    : undefined;
 
 // Structural audit payload only: NEVER includes `label` (PII, #5333).
 const auditOf = (row: TemplateRow, prefix = ''): Record<string, unknown> => ({
@@ -118,6 +128,8 @@ const auditOf = (row: TemplateRow, prefix = ''): Record<string, unknown> => ({
   [`${prefix}cash_account`]: row.cash_account,
   [`${prefix}day_of_month`]: row.day_of_month,
   [`${prefix}active`]: row.active,
+  [`${prefix}cost_object_kind`]: row.cost_object_kind,
+  [`${prefix}cost_object_code`]: row.cost_object_code,
 });
 
 const lockTemplates = (ctx: CommandContext, entity: string) =>
@@ -167,6 +179,8 @@ export const financeRecurringExpenseTemplatesListQuery = defineQuery({
       cash_account: string;
       day_of_month: number;
       active: boolean;
+      cost_object_kind: CostObjectKind | null;
+      cost_object_code: string | null;
       proposal_id: string | null;
       proposal_status: string | null;
     }>`
@@ -183,6 +197,8 @@ export const financeRecurringExpenseTemplatesListQuery = defineQuery({
         t.cash_account,
         t.day_of_month,
         t.active,
+        t.cost_object_kind,
+        t.cost_object_code,
         latest.proposal_id,
         latest.proposal_status
       FROM ludy_finance.recurring_expense_template t
@@ -206,23 +222,27 @@ export const financeRecurringExpenseTemplatesListQuery = defineQuery({
       ORDER BY t.active DESC, t.day_of_month ASC, t.id ASC
       LIMIT ${RECURRING_EXPENSE_TEMPLATES_MAX}`.execute(ctx.trx);
 
-    const templates = rows.map((row) => ({
-      id: row.id,
-      legalEntityId: row.legal_entity_id,
-      label: row.label,
-      category: row.category,
-      voucherType: row.voucher_type,
-      amount: canonicalMoney(row.amount),
-      partyId: row.party_id,
-      partyName: row.party_name,
-      expenseAccount: row.expense_account,
-      cashAccount: row.cash_account,
-      dayOfMonth: Number(row.day_of_month),
-      active: row.active,
-      generationStatus: mapProposalStatusToGenerationStatus(row.proposal_status),
-      proposalId: row.proposal_id,
-      voucherDate: clampDayToMonth(input.month, Number(row.day_of_month)),
-    }));
+    const templates = rows.map((row) => {
+      const costObject = costObjectOf(row);
+      return {
+        id: row.id,
+        legalEntityId: row.legal_entity_id,
+        label: row.label,
+        category: row.category,
+        voucherType: row.voucher_type,
+        amount: canonicalMoney(row.amount),
+        partyId: row.party_id,
+        partyName: row.party_name,
+        expenseAccount: row.expense_account,
+        cashAccount: row.cash_account,
+        dayOfMonth: Number(row.day_of_month),
+        active: row.active,
+        ...(costObject ? { costObject } : {}),
+        generationStatus: mapProposalStatusToGenerationStatus(row.proposal_status),
+        proposalId: row.proposal_id,
+        voucherDate: clampDayToMonth(input.month, Number(row.day_of_month)),
+      };
+    });
 
     // Read-only posted-bill comparison scoped strictly by (org_id, legal_entity_id) in ONE bounded query.
     let postedLines: RecurringExpensePostedLine[] = [];
@@ -338,6 +358,11 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
       const current = await templateById(ctx, input.id);
       if (!current) throw templateNotFound();
 
+      const nextCostObjectKind =
+        input.costObject !== undefined ? (input.costObject?.kind ?? null) : current.cost_object_kind;
+      const nextCostObjectCode =
+        input.costObject !== undefined ? (input.costObject?.code ?? null) : current.cost_object_code;
+
       const updated = (await ctx.trx
         .updateTable('ludy_finance.recurring_expense_template')
         .set({
@@ -350,6 +375,8 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
           cash_account: input.cashAccount,
           day_of_month: input.dayOfMonth,
           active: input.active ?? current.active,
+          cost_object_kind: nextCostObjectKind,
+          cost_object_code: nextCostObjectCode,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -400,6 +427,8 @@ export const financeRecurringExpenseTemplateSetCommand = defineCommand({
         cash_account: input.cashAccount,
         day_of_month: input.dayOfMonth,
         active: input.active ?? true,
+        cost_object_kind: input.costObject?.kind ?? null,
+        cost_object_code: input.costObject?.code ?? null,
         created_by: ctx.actor.userId,
       })
       .returning([...COLUMNS])
@@ -528,6 +557,7 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
       const voucherDate = clampDayToMonth(input.month, Number(template.day_of_month));
       const amount = canonicalMoney(template.amount);
       const description = buildRecurringVoucherDescription(template.label, input.month);
+      const costObject = costObjectOf(template);
 
       await sql`SAVEPOINT sp_recurring_draft`.execute(ctx.trx);
       try {
@@ -538,8 +568,9 @@ export const financeRecurringExpenseGenerateDraftsCommand = defineCommand({
             date: voucherDate,
             cashAccount: template.cash_account,
             ...(template.party_id ? { partyId: template.party_id } : {}),
+            ...(costObject ? { costObject } : {}),
             description,
-            lines: [{ account: template.expense_account, amount }],
+            lines: [{ account: template.expense_account, amount, ...(costObject ? { costObject } : {}) }],
             legalEntityId: entity,
           },
         });

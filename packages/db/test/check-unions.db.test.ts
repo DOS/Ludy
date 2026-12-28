@@ -1762,6 +1762,7 @@ const UNIONS = unions({
   'ludy_finance.expense_budget.category': BUDGET_LINE_CATEGORIES,
   'ludy_finance.recurring_expense_template.category': EXPENSE_BUDGET_CATEGORIES,
   'ludy_finance.recurring_expense_template.voucher_type': RECURRING_EXPENSE_VOUCHER_TYPES,
+  'ludy_finance.recurring_expense_template.cost_object_kind': COST_OBJECT_KINDS,
   'ludy_finance.recurring_invoice_template.frequency': RECURRING_INVOICE_FREQUENCIES,
   'ludy_finance.recurring_sales_invoice.buyer_kind': EINVOICE_BUYER_KINDS,
   'ludy_finance.recurring_sales_invoice.cadence': RECURRING_SALES_INVOICE_CADENCES,
