@@ -768,6 +768,7 @@ export const vi = {
     untitledThread: 'Cuộc trò chuyện {index}',
     loadingThreads: 'Đang tải danh sách cuộc trò chuyện...',
     loadingHistory: 'Đang tải lịch sử trao đổi...',
+    syncingHistory: 'Đang cập nhật tin nhắn mới...',
     emptyHistory: 'Hãy đặt câu hỏi cho {name}. Mọi nội dung chỉ để tham khảo và không tự thay đổi dữ liệu.',
     disclaimer: 'Câu trả lời của đồng nghiệp AI chỉ để tham khảo; thao tác chi tiền, gửi tin hoặc ký số đều qua Chứng từ chờ duyệt.',
     openApprovalInbox: 'Mở Chứng từ chờ duyệt',
