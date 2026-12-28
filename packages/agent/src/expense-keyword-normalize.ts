@@ -22,8 +22,75 @@ const HTML_TAG_RE = /<[^>]*>/g;
 const HANDLE_RE = /@[\p{L}\p{N}_]+/gu;
 const MARKUP_RE = /[<>`{}[\]\\|@]/g;
 const DIGIT_RUN_RE = /\p{Nd}+/gu;
-const VN_NAME_PHRASE_RE = /\b(?:anh|chi|ong|ba|mr|mrs|ms)\s+\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){0,3}\b/gu;
-const PERSONAL_RECIPIENT_RE = /\b(?:[Hh]oan tien cho|[Cc]huyen cho|[Gg]ui cho|[Tt]ra cho|[Tt]hanh toan cho|[Ll]uong cho|[Tt]am ung cho)\s+\p{Lu}\p{Ll}*(?:\s+\p{Lu}\p{Ll}*){0,3}\b/gu;
+
+const TITLE_TOKEN_RE = /^\p{Lu}\p{Ll}*$/u;
+const ALLCAPS_TOKEN_RE = /^\p{Lu}{2,}$/u;
+const SALUTATION_TOKENS = new Set(['anh', 'chi', 'ong', 'ba', 'mr', 'mrs', 'ms']);
+const RECIPIENT_PREFIXES: readonly (readonly string[])[] = [
+  ['hoan', 'tien', 'cho'],
+  ['thanh', 'toan', 'cho'],
+  ['tam', 'ung', 'cho'],
+  ['chuyen', 'cho'],
+  ['gui', 'cho'],
+  ['tra', 'cho'],
+  ['luong', 'cho'],
+  ['ck', 'cho'],
+  ['tt', 'cho'],
+];
+const PRESERVED_UPPER_ACRONYMS = new Set(['EVN', 'AWS', 'GCP', 'VPN', 'VPS', 'API', 'VAT', 'VND', 'USD', 'SMS', 'SSL', 'DNS', 'ERP', 'CRM', 'ICT', 'IT', 'PR', 'HR']);
+
+function isNameLikeToken(token: string, allowAllCaps: boolean): boolean {
+  if (PRESERVED_UPPER_ACRONYMS.has(token)) return false;
+  if (TITLE_TOKEN_RE.test(token)) return true;
+  if (allowAllCaps && ALLCAPS_TOKEN_RE.test(token)) return true;
+  return false;
+}
+
+/** Strips accented, unaccented, Title Case, and ALL-CAPS Vietnamese personal name runs after salutations or recipient prefixes. */
+function stripPersonalNameRuns(text: string): string {
+  const words = text.normalize('NFC').split(/\s+/).filter(Boolean);
+  const folded = words.map((w) => foldAsciiLower(w).replace(/[^\p{L}]/gu, ''));
+  const keep = Array.from({ length: words.length }, () => true);
+
+  const dropNameRun = (start: number, allowAllCaps: boolean) => {
+    let idx = start;
+    // Allow an optional salutation token immediately after a recipient prefix (e.g. "chuyen cho chi Lan").
+    if (idx < words.length && SALUTATION_TOKENS.has(folded[idx] ?? '')) {
+      keep[idx] = false;
+      idx += 1;
+    }
+    let dropped = 0;
+    while (idx < words.length && dropped < 4) {
+      const tok = (words[idx] ?? '').replace(/[^\p{L}]/gu, '');
+      if (!tok || !isNameLikeToken(tok, allowAllCaps)) break;
+      keep[idx] = false;
+      idx += 1;
+      dropped += 1;
+    }
+    return idx;
+  };
+
+  for (let i = 0; i < words.length; ) {
+    const prefix = RECIPIENT_PREFIXES.find((p) => p.every((w, k) => folded[i + k] === w));
+    if (prefix) {
+      const after = i + prefix.length;
+      const afterDrop = dropNameRun(after, true);
+      i = afterDrop > after ? afterDrop : i + 1;
+      continue;
+    }
+    if (SALUTATION_TOKENS.has(folded[i] ?? '')) {
+      const next = (words[i + 1] ?? '').replace(/[^\p{L}]/gu, '');
+      if (next && isNameLikeToken(next, true)) {
+        keep[i] = false;
+        i = dropNameRun(i + 1, true);
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  return words.filter((_, idx) => keep[idx]).join(' ');
+}
 
 const NOISE_WORDS = new Set([
   'ck', 'tt', 'nd', 'ibft', 'napas', 'ft', 'trace', 'ref', 'ib', 'qr', 'vietqr',
@@ -73,15 +140,14 @@ export function sanitizeMemoForKeywordAi(rawMemo: string, knownPartyNames: reado
   const redacted = shield
     .maskText(plainLine(rawMemo, 1000).normalize('NFKC'))
     .replace(/\[(?:PARTY|TAX|PHONE|EMAIL|BANK)_\d+\]/g, ' ');
-  const cleaned = redacted
+  const stripped = redacted
     .replace(HTML_TAG_RE, ' ')
     .replace(EMAIL_RE, ' ')
     .replace(URL_RE, ' ')
     .replace(HANDLE_RE, ' ')
-    .replace(VN_NAME_PHRASE_RE, ' ')
-    .replace(PERSONAL_RECIPIENT_RE, ' ')
     .replace(MARKUP_RE, ' ')
-    .replace(DIGIT_RUN_RE, ' ')
+    .replace(DIGIT_RUN_RE, ' ');
+  const cleaned = stripPersonalNameRuns(stripped)
     .replace(/\s+/g, ' ')
     .trim();
   return Array.from(cleaned).slice(0, EXPENSE_KEYWORD_MEMO_MAX).join('').trim();

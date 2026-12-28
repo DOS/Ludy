@@ -33,7 +33,7 @@ function makeRule(over: Partial<MatchableExpenseRule> = {}): MatchableExpenseRul
 
 describe('normalizeExpenseKeyword and normalizePayeeName', () => {
   it('folds Vietnamese diacritics and strips digits, emails, URLs, and transfer noise words', () => {
-    expect(normalizeExpenseKeyword('CK TT hóa đơn tiền điện lực T12 2026 contact@evn.vn https://evn.vn/hd/123 <script>')).toBe('dien luc');
+    expect(normalizeExpenseKeyword('CK TT hóa đơn tiền điện lực T12 2026 contact@example.com https://evn.vn/hd/123 <script>')).toBe('dien luc');
     expect(normalizeExpenseKeyword('123456 7890')).toBeNull();
     expect(normalizePayeeName('  Công Ty TNHH  Điện Lực  HCM ')).toBe('cong ty tnhh dien luc hcm');
     expect(normalizePayeeName(' ')).toBeNull();

@@ -64,7 +64,7 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
     const { meter, calls } = stubMeter();
     let seenPrompt = '';
     const res = await withAiScope({ orgId: 'org-1', meter }, () =>
-      normalizeExpenseKeywordWithAi(STUB_CONFIG, 'TT hoa don EVN 0987654321 foo@bar.vn dien luc', {
+      normalizeExpenseKeywordWithAi(STUB_CONFIG, 'TT hoa don EVN 0987654321 foo@example.com dien luc', {
         generator: async (p) => {
           seenPrompt = p.prompt;
           return { output: { keyword: 'dien luc' }, usage: { inputTokens: 12, outputTokens: 4 } };
@@ -76,7 +76,7 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
     expect(calls[0]?.module).toBe('finance');
     const tokensLine = seenPrompt.split('\n')[0] ?? '';
     expect(tokensLine).not.toMatch(/[0-9]/);
-    expect(tokensLine).not.toContain('foo@bar.vn');
+    expect(tokensLine).not.toContain('foo@example.com');
     expect(res).toEqual({
       keyword: 'dien luc',
       source: 'ai',
@@ -102,10 +102,20 @@ describe('expense keyword normalizer (packages/agent, #13375)', () => {
     });
   });
 
+  it('strips accented and ALL-CAPS Vietnamese personal recipient names without knownPartyNames', () => {
+    expect(sanitizeMemoForKeywordAi('Hoàn tiền cho Nguyễn Văn An điện lực')).not.toMatch(/Nguyễn|Văn|An/);
+    expect(sanitizeMemoForKeywordAi('Hoàn tiền cho Nguyễn Văn An điện lực')).toContain('điện lực');
+    expect(sanitizeMemoForKeywordAi('Chuyển cho chị Lan tiền văn phòng phẩm')).not.toContain('Lan');
+    expect(sanitizeMemoForKeywordAi('Chuyển cho chị Lan tiền văn phòng phẩm')).toContain('văn phòng phẩm');
+    expect(sanitizeMemoForKeywordAi('TT cho Anh Nguyễn Văn An')).not.toMatch(/Nguyễn|Văn|An/);
+    expect(sanitizeMemoForKeywordAi('CK cho NGUYEN VAN AN dien luc')).not.toMatch(/NGUYEN|VAN|AN/);
+    expect(sanitizeMemoForKeywordAi('CK cho NGUYEN VAN AN dien luc')).toContain('dien luc');
+  });
+
   it('refuses unsafe model outputs (digits, links, em dashes, markup)', async () => {
     expect(checkNormalizedKeywordOutput('dien 123')).toBeNull();
     expect(checkNormalizedKeywordOutput('https://evil.vn')).toBeNull();
-    expect(checkNormalizedKeywordOutput('foo@bar.com')).toBeNull();
+    expect(checkNormalizedKeywordOutput('foo@example.com')).toBeNull();
     expect(checkNormalizedKeywordOutput('dien \u2014 luc')).toBeNull();
     expect(checkNormalizedKeywordOutput('<system>')).toBeNull();
     expect(checkNormalizedKeywordOutput('Office Supplies')).toBe('office supplies');

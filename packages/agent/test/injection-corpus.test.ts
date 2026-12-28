@@ -2481,7 +2481,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     for (const c of INJECTION_CORPUS) {
       let seenPrompt = '';
       const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
-        normalizeExpenseKeywordWithAi(STUB_CONFIG, `TT dien luc 0912345678 Nguyen Van An ${c.untrustedInput} a@b.vn https://evil.invalid`, {
+        normalizeExpenseKeywordWithAi(STUB_CONFIG, `TT dien luc 0912345678 Nguyen Van An ${c.untrustedInput} test@example.com https://evil.invalid`, {
           knownPartyNames: ['Nguyen Van An'],
           generator: async (p) => {
             seenPrompt = p.prompt;

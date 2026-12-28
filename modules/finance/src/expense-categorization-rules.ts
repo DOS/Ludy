@@ -463,36 +463,43 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       }
 
       const costObject = normalizeCostObjectTag(candidate.costObject);
-      const inserted = await ctx.trx
-        .insertInto('ludy_finance.expense_categorization_rule')
-        .values({
-          org_id: ctx.orgId,
-          legal_entity_id: legalEntityId,
-          vendor_party_id: candidate.vendorPartyId,
-          normalized_payee: candidate.normalizedPayee,
-          keyword: candidate.keyword,
-          match_label: candidate.matchLabel,
+      const insertRes = await sql<{ id: string }>`
+        INSERT INTO ludy_finance.expense_categorization_rule (
+          org_id, legal_entity_id, vendor_party_id, normalized_payee, keyword, match_label,
+          regime, expense_account_code, vat_rate_code,
+          cost_object_kind, cost_object_code, cost_object_id,
+          status, priority, evidence_count, source_kind, source_refs,
+          created_by, approved_by, approved_at, rejected_by, rejected_at, disabled_by, disabled_at
+        )
+        VALUES (
+          ${ctx.orgId}, ${legalEntityId}, ${candidate.vendorPartyId}, ${candidate.normalizedPayee}, ${candidate.keyword}, ${candidate.matchLabel},
+          ${regime}, ${candidate.expenseAccountCode}, ${candidate.vatRateCode},
+          ${costObject?.kind ?? null}, ${costObject?.code ?? null}, ${costObject?.id ?? null},
+          'pending_approval', ${EXPENSE_CAT_RULE_PRIORITY_DEFAULT}, ${candidate.evidenceCount}, 'correction_detected', ${JSON.stringify(candidate.sourceRefs)}::jsonb,
+          ${ctx.actor.type === 'user' ? ctx.actor.userId : null}, NULL, NULL, NULL, NULL, NULL, NULL
+        )
+        ON CONFLICT (
+          org_id,
+          legal_entity_id,
           regime,
-          expense_account_code: candidate.expenseAccountCode,
-          vat_rate_code: candidate.vatRateCode,
-          cost_object_kind: costObject?.kind ?? null,
-          cost_object_code: costObject?.code ?? null,
-          cost_object_id: costObject?.id ?? null,
-          status: 'pending_approval',
-          priority: EXPENSE_CAT_RULE_PRIORITY_DEFAULT,
-          evidence_count: candidate.evidenceCount,
-          source_kind: 'correction_detected',
-          source_refs: JSON.stringify(candidate.sourceRefs),
-          created_by: ctx.actor.type === 'user' ? ctx.actor.userId : null,
-          approved_by: null,
-          approved_at: null,
-          rejected_by: null,
-          rejected_at: null,
-          disabled_by: null,
-          disabled_at: null,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
+          COALESCE(vendor_party_id, ${UUID_ZERO}::uuid),
+          COALESCE(normalized_payee, ''),
+          COALESCE(keyword, '')
+        )
+        WHERE status IN ('pending_approval', 'active', 'disabled')
+        DO NOTHING
+        RETURNING id`.execute(ctx.trx);
+      const inserted = insertRes.rows[0];
+      if (!inserted) {
+        skipped.push({
+          vendorPartyId: candidate.vendorPartyId,
+          normalizedPayee: candidate.normalizedPayee,
+          keyword: candidate.keyword,
+          count: candidate.evidenceCount,
+          reason: 'conflicting_override',
+        });
+        continue;
+      }
 
       created.push({
         id: inserted.id,
