@@ -11,6 +11,7 @@ import {
 } from '@ludy/agent';
 import {
   EXTRACT_LIMITS,
+  ExtractServiceError,
   type ClosingDossierPdfInput,
   type ExtractClient,
 } from '@ludy/extract-contract';
@@ -21,6 +22,8 @@ import type {
   FinanceClosingDossierRenderPdfOut,
 } from '@ludy/kernel-contract';
 import {
+  BlobIntegrityError,
+  BlobNotFoundError,
   DomainError,
   readVerified,
   sha256Hex,
@@ -31,6 +34,7 @@ import {
 import type { CfoFlashReportDraft, ClosingDossierJobStatus } from '@ludy/mod-finance';
 import { randomUUID } from 'node:crypto';
 import type { DraftBudget } from './ai-draft-limit.ts';
+import { hasPdfMagic } from './finance-closing-dossier-worker.ts';
 
 export interface CfoFlashAi {
   reader: {
@@ -266,7 +270,19 @@ export async function renderClosingDossierPdfWithExtract(
     );
   }
 
-  const result = await extractClient.extract('closing_dossier_pdf', requestBytes);
+  let result: Awaited<ReturnType<ExtractClient['extract']>>;
+  try {
+    result = await extractClient.extract('closing_dossier_pdf', requestBytes);
+  } catch (error) {
+    if (error instanceof ExtractServiceError) {
+      throw new DomainError(
+        'CLOSING_DOSSIER_PDF_BUSY',
+        503,
+        'Dịch vụ tạo tệp PDF hồ sơ khóa sổ đang bận hoặc tạm ngắt kết nối, vui lòng thử lại',
+      );
+    }
+    throw error;
+  }
   if (!result.ok) {
     if (result.code === 'too_large') {
       throw new DomainError('CLOSING_DOSSIER_TOO_LARGE', 413, result.message);
@@ -286,6 +302,20 @@ export async function renderClosingDossierPdfWithExtract(
   }
 
   const outBytes = new Uint8Array(Buffer.from(result.pdfBase64, 'base64'));
+  if (outBytes.byteLength > EXTRACT_LIMITS.maxClosingDossierPdfBytes) {
+    throw new DomainError(
+      'CLOSING_DOSSIER_TOO_LARGE',
+      413,
+      'Tệp PDF hồ sơ khóa sổ vượt quá giới hạn dung lượng cho phép',
+    );
+  }
+  if (!hasPdfMagic(outBytes)) {
+    throw new DomainError(
+      'CLOSING_DOSSIER_PDF_INVALID',
+      422,
+      'Tệp PDF hồ sơ khóa sổ tạo ra không đúng định dạng PDF',
+    );
+  }
   const computedSha256 = sha256Hex(outBytes);
   if (computedSha256 !== result.sha256 || outBytes.byteLength !== result.bytes) {
     throw new DomainError(
@@ -324,11 +354,30 @@ export async function readClosingDossierJobResult(
   if (status.status === 'failed') {
     throw closingDossierErrorFromCode(status.errorCode);
   }
-  const bytes = await readVerified(
-    deps.store,
-    { key: status.storageKey, sha256: status.sha256, generation: status.generation },
-    EXTRACT_LIMITS.maxClosingDossierPdfBytes,
-  );
+  let bytes: Uint8Array;
+  try {
+    bytes = await readVerified(
+      deps.store,
+      { key: status.storageKey, sha256: status.sha256, generation: status.generation },
+      EXTRACT_LIMITS.maxClosingDossierPdfBytes,
+    );
+  } catch (error) {
+    if (error instanceof BlobNotFoundError) {
+      throw new DomainError(
+        'CLOSING_DOSSIER_PDF_FAILED',
+        404,
+        'Tệp PDF hồ sơ khóa sổ đã hết hạn lưu trữ tạm, vui lòng tải lại',
+      );
+    }
+    if (error instanceof BlobIntegrityError) {
+      throw new DomainError(
+        'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH',
+        500,
+        'Tệp PDF hồ sơ khóa sổ không khớp mã kiểm tra toàn vẹn SHA-256',
+      );
+    }
+    throw error;
+  }
   return {
     status: 'ready',
     filename: closingDossierFilename(status.period),

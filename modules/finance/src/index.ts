@@ -837,9 +837,15 @@ export { FINANCE_NOTIFYING_EVENTS, PERIOD_CLOSING_SWEEP_MS, sweepPeriodClosing }
 export { SEARCH_LIMIT, searchAmount, type SearchResult } from './search.ts';
 export { ARCHIVE_FORMAT, type ArchiveSource, type ArchiveSourceFile, type ArchiveSourceTaxFilingReceipt, type RecordedArchive } from './year-archive.ts';
 export {
+  closingDossierComplete,
+  closingDossierRequest,
+  closingDossierSource,
+  closingDossierSourceSystem,
+  closingDossierStatus,
   periodArchiveBuild,
   periodArchiveGet,
   periodArchiveSource,
+  type ClosingDossierJobStatus,
   type PeriodArchiveBuildInput,
   type PeriodArchiveSource,
   type RecordedPeriodArchive,

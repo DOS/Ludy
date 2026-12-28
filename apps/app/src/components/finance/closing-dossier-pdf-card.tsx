@@ -6,7 +6,7 @@
 // state reset on period/entity change, and zero chat buttons per DESIGN.md 1.1.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   FinanceClosingDossierPreviewOut,
@@ -19,6 +19,7 @@ import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc } from '../../lib/api.ts';
+import { ApiError } from '../../lib/errors.ts';
 import {
   closingDossierRiskBadgeVariant,
   closingDossierWarningCount,
@@ -182,6 +183,7 @@ export function ClosingDossierPdfCardContent({
                 <Link
                   to="/$slug/accounting/month-end"
                   params={{ slug: monthEndHrefSlug }}
+                  search={{ month: period }}
                   className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'min-h-11')}
                 >
                   {t('unlocked.openMonthEnd')}
@@ -261,25 +263,31 @@ export function ClosingDossierPdfCardContent({
           </div>
         )}
 
-        {downloaded && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="space-y-1 rounded-lg border border-success/30 bg-success/10 px-3 py-2.5 text-xs text-foreground"
-            data-testid="closing-dossier-download-success"
-          >
-            <p className="font-medium text-success">
-              {t('download.success', {
-                filename: downloaded.filename,
-                pages: downloaded.pageCount,
-                size: formatFileSize(downloaded.bytes, locale),
-              })}
-            </p>
-            <p className="break-all font-mono text-muted-foreground" data-testid="closing-dossier-sha256">
-              SHA-256: {downloaded.sha256}
-            </p>
-          </div>
-        )}
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="closing-dossier-download-success"
+          className={
+            downloaded
+              ? 'space-y-1 rounded-lg border border-success/30 bg-success/10 px-3 py-2.5 text-xs text-foreground'
+              : 'sr-only'
+          }
+        >
+          {downloaded && (
+            <>
+              <p className="font-medium text-success">
+                {t('download.success', {
+                  filename: downloaded.filename,
+                  pages: downloaded.pageCount,
+                  size: formatFileSize(downloaded.bytes, locale),
+                })}
+              </p>
+              <p className="break-all font-mono text-muted-foreground" data-testid="closing-dossier-sha256">
+                SHA-256: {downloaded.sha256}
+              </p>
+            </>
+          )}
+        </div>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-3">
           <div className="min-w-0 text-xs text-muted-foreground">
@@ -321,7 +329,7 @@ async function resolvePdfResultWithPolling(
     const polled = await client.financeClosingDossier.poll({ jobId: initial.jobId });
     if (polled.status === 'ready') return polled;
   }
-  throw new Error('CLOSING_DOSSIER_PDF_BUSY');
+  throw new ApiError('CLOSING_DOSSIER_PDF_BUSY', 503, null);
 }
 
 export function ClosingDossierPdfCard({
@@ -348,6 +356,13 @@ export function ClosingDossierPdfCard({
   const scopeKey = `${slug}\n${legalEntityId ?? ''}\n${period}`;
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [downloadedState, setDownloadedState] = useState<{
     scopeKey: string;
@@ -376,18 +391,20 @@ export function ClosingDossierPdfCard({
 
   const downloadMutation = useMutation({
     mutationFn: async (capturedScope: string) => {
+      const isStale = () => !mountedRef.current || scopeKeyRef.current !== capturedScope;
       const initial = await client.financeClosingDossier.renderPdf(input);
-      const res = await resolvePdfResultWithPolling(
-        initial,
-        () => scopeKeyRef.current !== capturedScope,
-      );
-      if (!res) return null;
+      if (isStale()) return null;
+      const res = await resolvePdfResultWithPolling(initial, isStale);
+      if (!res || isStale()) return null;
+      if (previewQuery.data && res.payloadSha256 !== previewQuery.data.payloadSha256) {
+        void previewQuery.refetch();
+      }
       const blob = decodeBase64ToBlob(res.pdfBase64, res.contentType);
       const computedSha = await computeFileSha256Hex(blob);
       if (computedSha !== res.sha256.toLowerCase()) {
-        throw new Error('CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH');
+        throw new ApiError('CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH', 500, null);
       }
-      if (scopeKeyRef.current !== capturedScope) return null;
+      if (isStale()) return null;
       triggerBlobDownload(blob, res.filename);
       return {
         scopeKey: capturedScope,
@@ -400,13 +417,13 @@ export function ClosingDossierPdfCard({
       };
     },
     onSuccess: (result) => {
-      if (result && result.scopeKey === scopeKeyRef.current) {
+      if (result && mountedRef.current && result.scopeKey === scopeKeyRef.current) {
         setDownloadedState(result);
         setDownloadErrorState(null);
       }
     },
     onError: (err, capturedScope) => {
-      if (capturedScope === scopeKeyRef.current) {
+      if (mountedRef.current && capturedScope === scopeKeyRef.current) {
         setDownloadErrorState({ scopeKey: capturedScope, message: errorMessage(err) });
       }
     },
@@ -499,7 +516,7 @@ export function ClosingDossierPdfCard({
       {...pickerProps}
       preview={previewQuery.data}
       state="ready"
-      downloadPending={downloadMutation.isPending}
+      downloadPending={downloadMutation.isPending && downloadMutation.variables === scopeKey}
       downloadError={activeDownloadError}
       downloaded={activeDownloaded}
       onDownload={() => {

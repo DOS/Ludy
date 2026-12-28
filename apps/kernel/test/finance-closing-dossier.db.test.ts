@@ -156,8 +156,17 @@ suite('closing dossier PDF split API/worker relay (#13539)', () => {
     const createdB = await rpc('org/create', await tokenFor(ownerB), { name: 'Org B Dossier', idempotencyKey: randomUUID() }, null);
     orgB = { slug: String(createdB.body?.slug), orgId: String(createdB.body?.orgId) };
 
-    const invCoOwner = await rpc('org/invite', await tokenFor(ownerA, { mfa: true }), { email: coOwnerA.email, role: 'owner' });
+    const invCoOwner = await rpc('org/invite', await tokenFor(ownerA, { mfa: true }), { email: coOwnerA.email, role: 'admin' });
     expect((await rpc('invites/accept', await tokenFor(coOwnerA), { token: String(invCoOwner.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);
+    expect(
+      (
+        await rpc(
+          'org/changeMemberRole',
+          await tokenFor(ownerA, { mfa: true }),
+          { userId: coOwnerA.userId, role: 'owner', idempotencyKey: randomUUID() },
+        )
+      ).status,
+    ).toBe(200);
 
     const invAdmin = await rpc('org/invite', await tokenFor(ownerA, { mfa: true }), { email: adminA.email, role: 'admin' });
     expect((await rpc('invites/accept', await tokenFor(adminA), { token: String(invAdmin.body?.acceptPath).split('#')[1] }, null)).status).toBe(200);

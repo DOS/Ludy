@@ -247,7 +247,7 @@ export function filterManagerialPnlRows<T extends ManagerialPnlChannelRow | Mana
   });
 }
 
-export async function computeFileSha256Hex(file: File): Promise<string> {
+export async function computeFileSha256Hex(file: Blob): Promise<string> {
   const buffer = await file.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', buffer);
   return Array.from(new Uint8Array(digest))

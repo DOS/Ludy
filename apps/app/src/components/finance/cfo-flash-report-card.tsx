@@ -26,6 +26,7 @@ import { formatMoney } from '../../lib/format.ts';
 import { orpc } from '../../lib/api.ts';
 import { closeMonths, defaultCloseMonth } from '../../lib/month-close.ts';
 import { shortSha256 } from '../../lib/month-end-hub.ts';
+import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../../lib/stream-hook.ts';
 import { CoworkerAttribution, ProposalSurface } from '../proposal-surface.tsx';
 import { CardSkeleton, LoadError, MoneyText } from '../ui.tsx';
 
@@ -396,10 +397,12 @@ export function CfoFlashReportCard({
     includeAiNote: true,
   };
 
+  const live = useStreamLive();
   const query = useQuery({
     ...orpc.financeCfoFlash.draft.queryOptions({ input }),
     enabled: ready,
     staleTime: 60_000,
+    refetchInterval: pollEvery(live, SAFETY_POLL_MS),
   });
 
   const handleCopy = async () => {

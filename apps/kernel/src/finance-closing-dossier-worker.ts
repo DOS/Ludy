@@ -36,7 +36,7 @@ export function isClosingDossierPdfJob(job: unknown): job is ClosingDossierPdfJo
   );
 }
 
-function hasPdfMagic(bytes: Uint8Array): boolean {
+export function hasPdfMagic(bytes: Uint8Array): boolean {
   return bytes.byteLength >= PDF_MAGIC.length && PDF_MAGIC.every((b, idx) => bytes[idx] === b);
 }
 
@@ -63,14 +63,21 @@ async function recordFailureBestEffort(
       { actor: SYSTEM, orgId },
     );
   } catch (err) {
-    console.error('[closing-dossier-worker] failed to record failure', err instanceof Error ? err.name : typeof err);
+    // Only swallow permanent terminal errors when the org/module/request is gone; rethrow transient failures so pg-boss retries and dead-letters.
+    if (
+      err instanceof DomainError &&
+      (err.code === 'MODULE_OFF' || err.code === 'FORBIDDEN' || err.status === 404)
+    ) {
+      return;
+    }
+    throw err;
   }
 }
 
 export async function runClosingDossierPdfJob(
   deps: {
     runtime: Pick<Runtime, 'query' | 'execute'>;
-    store: Pick<BlobStore, 'put'>;
+    store: BlobStore;
     extract: ExtractClient;
   },
   job: ClosingDossierPdfJob,
@@ -134,6 +141,10 @@ export async function runClosingDossierPdfJob(
   }
 
   const pdfBytes = new Uint8Array(Buffer.from(result.pdfBase64, 'base64'));
+  if (pdfBytes.byteLength > EXTRACT_LIMITS.maxClosingDossierPdfBytes) {
+    await recordFailureBestEffort(runtime, job.orgId, job.jobId, 'CLOSING_DOSSIER_TOO_LARGE');
+    return;
+  }
   if (!hasPdfMagic(pdfBytes)) {
     await recordFailureBestEffort(runtime, job.orgId, job.jobId, 'CLOSING_DOSSIER_PDF_INVALID');
     return;

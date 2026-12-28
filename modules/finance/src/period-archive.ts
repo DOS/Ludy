@@ -570,7 +570,7 @@ export const closingDossierComplete = defineCommand({
       ctx.trx,
     );
 
-    // Write-once terminal completion per jobId inside 24h window.
+    // Write-once terminal completion per jobId inside active 4h window (< TMP_BLOB_MAX_AGE_HOURS = 6).
     const existing = await sql<{ id: string }>`
       SELECT id::text AS id
       FROM ludy_kernel.audit_event
@@ -578,13 +578,13 @@ export const closingDossierComplete = defineCommand({
         AND command = 'finance.closing_dossier.complete'
         AND outcome = 'ok'
         AND (detail ->> 'jobId') = ${jobId}
-        AND occurred_at >= pg_catalog.now() - interval '24 hours'
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
       ORDER BY id DESC
       LIMIT 1
     `.execute(ctx.trx);
     if (existing.rows.length > 0) return { ok: true };
 
-    // Refuse orphan completions that have no matching request in the active 24h window.
+    // Refuse orphan completions that have no matching request in the active 4h window.
     const request = await sql<{ id: string }>`
       SELECT id::text AS id
       FROM ludy_kernel.audit_event
@@ -592,7 +592,7 @@ export const closingDossierComplete = defineCommand({
         AND command = 'finance.closing_dossier.request'
         AND outcome = 'ok'
         AND (detail ->> 'jobId') = ${jobId}
-        AND occurred_at >= pg_catalog.now() - interval '24 hours'
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
       ORDER BY id ASC
       LIMIT 1
     `.execute(ctx.trx);
@@ -643,8 +643,9 @@ export const closingDossierStatus = defineQuery({
         AND command IN ('finance.closing_dossier.request', 'finance.closing_dossier.complete')
         AND outcome = 'ok'
         AND (detail ->> 'jobId') = ${jobId}
-        AND occurred_at >= pg_catalog.now() - interval '24 hours'
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
       ORDER BY id DESC
+      LIMIT 10
     `.execute(ctx.trx);
 
     const req = rows.find((r) => r.command === 'finance.closing_dossier.request');
@@ -652,7 +653,7 @@ export const closingDossierStatus = defineQuery({
       throw new DomainError('CLOSING_DOSSIER_PDF_FAILED', 404, 'Không tìm thấy yêu cầu tạo hồ sơ khóa sổ PDF');
     }
     const requestedBy = typeof req.detail.requestedBy === 'string' ? req.detail.requestedBy : null;
-    if (ctx.actor.type === 'user' && requestedBy && requestedBy !== ctx.actor.userId) {
+    if (ctx.actor.type === 'user' && (!requestedBy || requestedBy !== ctx.actor.userId)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người yêu cầu mới được đọc trạng thái hồ sơ khóa sổ PDF');
     }
     const period = typeof req.detail.period === 'string' ? req.detail.period : 'period';

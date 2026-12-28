@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Real unit tests for runClosingDossierPdfJob (worker-side Closing Dossier PDF rendering, #13539).
 // Exercises success, busy retry vs final attempt, too_large, invalid PDF magic, SHA-256 mismatch,
-// wrong response kind, and permanent source DomainError.
+// ExtractServiceError, transient failure rethrow vs permanent swallow, and source DomainError.
 import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ExtractServiceError, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { DomainError, contentGeneration, sha256Hex, tmpKey, type BlobStore } from '@ludy/kernel-runtime';
+import { DomainError, contentGeneration, sha256Hex, tmpKey, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import {
   CLOSING_DOSSIER_RETRY_LIMIT,
   runClosingDossierPdfJob,
@@ -71,24 +71,30 @@ function memoryStore(): BlobStore & { blobs: Map<string, Uint8Array> } {
   };
 }
 
+function asRuntime(query: ReturnType<typeof vi.fn>, execute: ReturnType<typeof vi.fn>): Pick<Runtime, 'query' | 'execute'> {
+  return { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>;
+}
+
+function asExtract(extract: ReturnType<typeof vi.fn>): ExtractClient {
+  return { extract } as unknown as ExtractClient;
+}
+
 describe('runClosingDossierPdfJob (#13539)', () => {
   it('renders PDF via ludy-extract, stores verified bytes in tmp/<orgId>/<sha256>, and completes with system actor', async () => {
     const job = makeJob();
     const store = memoryStore();
     const query = vi.fn(async () => makeSource());
     const execute = vi.fn(async () => ({ ok: true }));
-    const extract: ExtractClient = {
-      extract: vi.fn(async () => ({
-        ok: true as const,
-        kind: 'closing_dossier_pdf' as const,
-        pdfBase64: Buffer.from(PDF_BYTES).toString('base64'),
-        sha256: PDF_SHA,
-        pageCount: 2,
-        bytes: PDF_BYTES.byteLength,
-      })),
-    };
+    const extractFn = vi.fn(async () => ({
+      ok: true as const,
+      kind: 'closing_dossier_pdf' as const,
+      pdfBase64: Buffer.from(PDF_BYTES).toString('base64'),
+      sha256: PDF_SHA,
+      pageCount: 2,
+      bytes: PDF_BYTES.byteLength,
+    }));
 
-    await runClosingDossierPdfJob({ runtime: { query, execute }, store, extract }, job, 0);
+    await runClosingDossierPdfJob({ runtime: asRuntime(query, execute), store, extract: asExtract(extractFn) }, job, 0);
 
     const expectedKey = tmpKey(ORG_ID, PDF_SHA);
     expect(store.blobs.get(expectedKey)).toEqual(PDF_BYTES);
@@ -119,17 +125,17 @@ describe('runClosingDossierPdfJob (#13539)', () => {
     const store = memoryStore();
     const query = vi.fn(async () => makeSource());
     const execute = vi.fn(async () => ({ ok: true }));
-    const busyExtract: ExtractClient = {
-      extract: vi.fn(async () => ({ ok: false as const, code: 'busy' as const, message: 'busy' })),
-    };
+    const busyExtract = asExtract(
+      vi.fn(async () => ({ ok: false as const, code: 'busy' as const, message: 'busy' })),
+    );
 
     await expect(
-      runClosingDossierPdfJob({ runtime: { query, execute }, store, extract: busyExtract }, job, 0),
+      runClosingDossierPdfJob({ runtime: asRuntime(query, execute), store, extract: busyExtract }, job, 0),
     ).rejects.toThrow(/busy/);
     expect(execute).not.toHaveBeenCalled();
 
     await runClosingDossierPdfJob(
-      { runtime: { query, execute }, store, extract: busyExtract },
+      { runtime: asRuntime(query, execute), store, extract: busyExtract },
       job,
       CLOSING_DOSSIER_RETRY_LIMIT,
     );
@@ -140,55 +146,88 @@ describe('runClosingDossierPdfJob (#13539)', () => {
     );
   });
 
+  it('rethrows transient DB errors when recording failure, but swallows MODULE_OFF/FORBIDDEN/404', async () => {
+    const job = makeJob();
+    const store = memoryStore();
+    const query = vi.fn(async () => makeSource());
+    const tooLarge = asExtract(
+      vi.fn(async () => ({ ok: false as const, code: 'too_large' as const, message: 'too large' })),
+    );
+
+    const transientExec = vi.fn(async () => {
+      throw new Error('db connection reset');
+    });
+    await expect(
+      runClosingDossierPdfJob(
+        { runtime: asRuntime(query, transientExec), store, extract: tooLarge },
+        job,
+        CLOSING_DOSSIER_RETRY_LIMIT,
+      ),
+    ).rejects.toThrow('db connection reset');
+
+    for (const err of [
+      new DomainError('MODULE_OFF', 404, 'Module off'),
+      new DomainError('FORBIDDEN', 403, 'Org closed'),
+      new DomainError('CLOSING_DOSSIER_PDF_FAILED', 404, 'Missing request'),
+    ]) {
+      const swallowExec = vi.fn(async () => {
+        throw err;
+      });
+      await expect(
+        runClosingDossierPdfJob(
+          { runtime: asRuntime(query, swallowExec), store, extract: tooLarge },
+          job,
+          CLOSING_DOSSIER_RETRY_LIMIT,
+        ),
+      ).resolves.toBeUndefined();
+    }
+  });
+
   it('records typed failures for ExtractServiceError, too_large, invalid PDF magic, SHA mismatch, and source DomainError', async () => {
     const cases: Array<{
       name: string;
       query?: () => Promise<ClosingDossierPdfInput>;
-      extract: ExtractClient;
+      extractFn: ReturnType<typeof vi.fn>;
       expectedCode: string;
     }> = [
       {
         name: 'ExtractServiceError on final attempt',
-        extract: { extract: async () => { throw new ExtractServiceError('down'); } },
+        extractFn: vi.fn(async () => { throw new ExtractServiceError('unreachable', 'down'); }),
         expectedCode: 'CLOSING_DOSSIER_PDF_BUSY',
       },
       {
         name: 'too_large',
-        extract: { extract: async () => ({ ok: false as const, code: 'too_large' as const, message: 'too large' }) },
+        extractFn: vi.fn(async () => ({ ok: false as const, code: 'too_large' as const, message: 'too large' })),
         expectedCode: 'CLOSING_DOSSIER_TOO_LARGE',
       },
       {
         name: 'invalid magic bytes',
-        extract: {
-          extract: async () => ({
-            ok: true as const,
-            kind: 'closing_dossier_pdf' as const,
-            pdfBase64: Buffer.from('not-a-pdf').toString('base64'),
-            sha256: sha256Hex('not-a-pdf'),
-            pageCount: 1,
-            bytes: 9,
-          }),
-        },
+        extractFn: vi.fn(async () => ({
+          ok: true as const,
+          kind: 'closing_dossier_pdf' as const,
+          pdfBase64: Buffer.from('not-a-pdf').toString('base64'),
+          sha256: sha256Hex('not-a-pdf'),
+          pageCount: 1,
+          bytes: 9,
+        })),
         expectedCode: 'CLOSING_DOSSIER_PDF_INVALID',
       },
       {
         name: 'sha256 mismatch',
-        extract: {
-          extract: async () => ({
-            ok: true as const,
-            kind: 'closing_dossier_pdf' as const,
-            pdfBase64: Buffer.from(PDF_BYTES).toString('base64'),
-            sha256: 'b'.repeat(64),
-            pageCount: 1,
-            bytes: PDF_BYTES.byteLength,
-          }),
-        },
+        extractFn: vi.fn(async () => ({
+          ok: true as const,
+          kind: 'closing_dossier_pdf' as const,
+          pdfBase64: Buffer.from(PDF_BYTES).toString('base64'),
+          sha256: 'b'.repeat(64),
+          pageCount: 1,
+          bytes: PDF_BYTES.byteLength,
+        })),
         expectedCode: 'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH',
       },
       {
         name: 'source DomainError',
         query: async () => { throw new DomainError('ARCHIVE_PERIOD_OPEN', 422, 'open'); },
-        extract: { extract: vi.fn() },
+        extractFn: vi.fn(),
         expectedCode: 'CLOSING_DOSSIER_PDF_FAILED',
       },
     ];
@@ -199,7 +238,7 @@ describe('runClosingDossierPdfJob (#13539)', () => {
       const query = vi.fn(c.query ?? (async () => makeSource()));
       const execute = vi.fn(async () => ({ ok: true }));
       await runClosingDossierPdfJob(
-        { runtime: { query, execute }, store, extract: c.extract },
+        { runtime: asRuntime(query, execute), store, extract: asExtract(c.extractFn) },
         job,
         CLOSING_DOSSIER_RETRY_LIMIT,
       );

@@ -3,15 +3,15 @@
 // download card (Refs #13539). Verifies AI-off/AI-on/busy/budget/failed badges, non-VND currency
 // formatting, copy live region, PDF download success/error/unlocked/forbidden/load-error states,
 // DESIGN.md 1.1 zero chat buttons, and EN/VI copy parity.
-import { describe, expect, it } from 'vitest';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   FinanceCfoFlashDraftOut,
   FinanceClosingDossierPreviewOut,
 } from '@ludy/kernel-contract';
-import { CfoFlashReportCardContent } from '../src/components/finance/cfo-flash-report-card.tsx';
-import { ClosingDossierPdfCardContent } from '../src/components/finance/closing-dossier-pdf-card.tsx';
+import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildCfoFlashCopyText,
   cfoHardBlockerCountFromLine5,
@@ -20,7 +20,38 @@ import {
   isClosingDossierPeriodOpenError,
   nextAnnouncementMessage,
 } from '../src/lib/cfo-dossier.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+
+const cache = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  cache.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => Promise.reject(new Error('not fetched')),
+            retryOnMount: false,
+          });
+        }
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    orpc: node([]),
+    client: node([]),
+    queryClient: cache.current,
+    apiFetch: vi.fn(),
+    errorMessage: String,
+    uploadFiles: vi.fn(),
+  };
+});
+
+const { CfoFlashReportCardContent } = await import('../src/components/finance/cfo-flash-report-card.tsx');
+const { ClosingDossierPdfCardContent } = await import('../src/components/finance/closing-dossier-pdf-card.tsx');
 
 const SAMPLE_SHA = 'a'.repeat(64);
 const ENTITY_ID = '00000000-0000-4000-8000-000000000002';
@@ -94,10 +125,13 @@ function makePreview(
 }
 
 function renderWithIntl(locale: 'vi' | 'en', node: React.ReactNode): string {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
-      {node}
-    </IntlProvider>,
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 
@@ -224,8 +258,8 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
     expect(readyHtml).toContain('closing-dossier-explanations');
     expect(readyHtml).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
 
-    // Controlled period change drops stale downloaded metadata when parent passes null
-    const switchedPeriodHtml = renderWithIntl(
+    // Always-mounted role="status" even before first download
+    const idleHtml = renderWithIntl(
       'vi',
       <ClosingDossierPdfCardContent
         period="2026-10"
@@ -234,7 +268,8 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
         downloaded={null}
       />,
     );
-    expect(switchedPeriodHtml).not.toContain('bao-cao-khoa-ky-2026-11.pdf');
+    expect(idleHtml).toContain('role="status"');
+    expect(idleHtml).not.toContain('bao-cao-khoa-ky-2026-11.pdf');
 
     const errHtml = renderWithIntl(
       'vi',

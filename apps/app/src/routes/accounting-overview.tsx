@@ -653,8 +653,8 @@ export function AccountingOverviewPage() {
                   <ClosingDossierPdfCard
                     slug={slug}
                     legalEntityId={entity.legalEntityId}
-                    ready={entity.ready && orgMatchesSlug}
-                    isOwner={orgMatchesSlug && org.data?.role === 'owner'}
+                    ready={entity.ready && orgMatchesSlug && Boolean(org.data)}
+                    isOwner={org.data ? orgMatchesSlug && org.data.role === 'owner' : true}
                     showMonthEndLink
                     className="mb-4"
                   />
