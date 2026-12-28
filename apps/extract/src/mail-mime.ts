@@ -18,7 +18,10 @@ const MiB = 1024 * 1024;
 const MAX_MIME_NESTING_DEPTH = 20;
 const MAX_MIME_HEADERS_BYTES = 1 * MiB;
 const MAX_MIME_PART_COUNT = 256;
+const MAX_MIME_RFC822_NESTING_DEPTH = 3;
+const MAX_MIME_FORWARDED_ADDRESSES = 200;
 const MAX_RAW_HTML_INPUT_CHARS = 2_000_000;
+const MAX_RAW_PLAIN_INPUT_CHARS = 1_000_000;
 const MAX_HTML_NESTING_LIMIT = 64;
 const MAX_STYLE_LENGTH = 2048;
 const MAX_STYLE_DECLARATIONS = 40;
@@ -72,19 +75,45 @@ function cleanSingleLine(value: string | null | undefined, max: number): string 
 }
 
 function sanitizePlainText(text: string | undefined, max: number): string | null {
-  if (!text || !text.trim()) return null;
-  const lines = text
-    .replace(/\r\n?/g, '\n')
-    .replace(BIDI_CONTROL_RE, '')
-    .replace(NON_TEXT_CONTROL_RE, '')
-    .split('\n')
-    .map((line) => line.replace(/[ \t]+/g, ' ').trimEnd());
-  const collapsed = lines
-    .filter((line, i) => line !== '' || (i > 0 && lines[i - 1] !== ''))
-    .join('\n')
-    .trim();
-  if (!collapsed) return null;
-  return cutSafe(collapsed, max).trim() || null;
+  if (!text) return null;
+  const bounded = cutSafe(text, Math.max(max * 4, MAX_RAW_PLAIN_INPUT_CHARS));
+  const out: string[] = [];
+  let totalLen = 0;
+  let prevBlank = true;
+  let start = 0;
+
+  while (start <= bounded.length && totalLen <= max) {
+    let nl = bounded.indexOf('\n', start);
+    if (nl < 0) nl = bounded.length;
+    let rawLine = bounded.slice(start, nl);
+    if (rawLine.endsWith('\r')) rawLine = rawLine.slice(0, -1);
+    start = nl + 1;
+
+    const line = rawLine
+      .replace(BIDI_CONTROL_RE, '')
+      .replace(NON_TEXT_CONTROL_RE, '')
+      .replace(/[ \t]+/g, ' ')
+      .trimEnd();
+
+    if (line === '') {
+      if (!prevBlank) {
+        out.push('');
+        totalLen += 1;
+        prevBlank = true;
+      }
+      continue;
+    }
+
+    out.push(line);
+    totalLen += line.length + 1;
+    prevBlank = false;
+  }
+
+  while (out.length > 0 && out[out.length - 1] === '') out.pop();
+  if (out.length === 0) return null;
+  const joined = out.join('\n').trim();
+  if (!joined) return null;
+  return cutSafe(joined, max).trim() || null;
 }
 
 // Strict allowlist of HTML tags suitable for reading business emails.
@@ -181,7 +210,6 @@ const NON_TEXT_TAGS: string[] = [
   'template',
   'svg',
   'math',
-  'head',
   'meta',
   'link',
   'base',
@@ -330,6 +358,7 @@ function sanitizeInlineStyle(rawStyle: string | undefined): string | null {
     if (!val || HAS_CONTROL_RE.test(val) || FORBIDDEN_CSS_RE.test(prop) || FORBIDDEN_CSS_RE.test(val)) {
       continue;
     }
+    if (!Object.hasOwn(ALLOWED_CSS_PROPERTIES, prop)) continue;
     const pattern = ALLOWED_CSS_PROPERTIES[prop];
     if (!pattern || !pattern.test(val)) continue;
     kept.push(`${prop}: ${val}`);
@@ -358,7 +387,8 @@ function sanitizeLinkHref(rawHref: string | undefined): string | null {
 }
 
 // Strict raster-only data URI allowlist for inline images (matches docs/plan/ludy-mail.md Section 7: never SVG).
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]{1,2000000}$/i;
+// Capped at 256k base64 chars (~192 KiB decoded) so a single inline data URI cannot crowd out the rest of the HTML cap.
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]{1,256000}$/i;
 // Strict cid: URI pattern for inline MIME Content-ID references resolved by Slice 2b.
 const SAFE_CID_URI_RE = /^cid:[A-Za-z0-9._@+%=-]{1,255}$/i;
 
@@ -398,10 +428,17 @@ function classifyImageSrc(rawSrc: string | undefined): ClassifiedImageSrc {
 function parseTinyPixelDimension(raw: string | undefined): boolean {
   if (!raw) return false;
   const trimmed = raw.trim().toLowerCase();
-  const match = /^(\d+(?:\.\d+)?)(?:px|pt)?$/.exec(trimmed);
+  const match = /^(\d+(?:\.\d+)?|\.\d+)(px|pt|em|rem|ex|ch|%|cm|mm|in|pc|vw|vh|vmin|vmax)?$/.exec(trimmed);
   if (!match || !match[1]) return false;
   const value = Number.parseFloat(match[1]);
-  return Number.isFinite(value) && value >= 0 && value <= MAX_TRACKING_PIXEL_DIM_PX;
+  if (!Number.isFinite(value) || value < 0) return false;
+  const unit = match[2] ?? 'px';
+  if (value === 0) return true;
+  if (unit === 'px' || unit === 'pt') return value <= MAX_TRACKING_PIXEL_DIM_PX;
+  if (unit === 'em' || unit === 'rem') return value <= 0.15;
+  if (unit === 'mm') return value <= 0.8;
+  if (unit === 'cm') return value <= 0.08;
+  return false;
 }
 
 function isTrackingPixelImg(attribs: Record<string, string>): boolean {
@@ -410,7 +447,9 @@ function isTrackingPixelImg(attribs: Record<string, string>): boolean {
   }
   const rawStyle = attribs.style;
   if (!rawStyle) return false;
-  for (const part of rawStyle.slice(0, MAX_STYLE_LENGTH).split(';')) {
+  // Strip CSS comments before checking tracking-pixel hiding declarations so /*a*/width:1px cannot bypass detection.
+  const uncommented = rawStyle.slice(0, MAX_STYLE_LENGTH).replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const part of uncommented.split(';')) {
     const colon = part.indexOf(':');
     if (colon <= 0) continue;
     const prop = part.slice(0, colon).trim().toLowerCase();
@@ -421,7 +460,7 @@ function isTrackingPixelImg(attribs: Record<string, string>): boolean {
       .toLowerCase();
     if (prop === 'display' && val === 'none') return true;
     if (prop === 'visibility' && val === 'hidden') return true;
-    if (prop === 'opacity' && /^0(?:\.0+)?$/.test(val)) return true;
+    if (prop === 'opacity' && /^(?:0(?:\.0+)?|\.0+)$/.test(val)) return true;
     if (
       (prop === 'width' || prop === 'height' || prop === 'max-width' || prop === 'max-height') &&
       parseTinyPixelDimension(val)
@@ -454,8 +493,8 @@ function sanitizeDimensionAttr(value: string | undefined): string | undefined {
  * with target="_blank" rel="noopener noreferrer".
  */
 export function sanitizeMailHtml(rawHtml: string): SanitizedMailHtmlResult {
-  const boundedInput = cutSafe(rawHtml, MAX_RAW_HTML_INPUT_CHARS);
-  let hasRemoteImages = false;
+  // Strip NUL and non-text C0/C1 control characters before parsing so Postgres UTF-8 storage never fails with 22021.
+  const boundedInput = cutSafe(rawHtml, MAX_RAW_HTML_INPUT_CHARS).replace(NON_TEXT_CONTROL_RE, '');
   let strippedTrackingPixels = 0;
 
   const buildOptions = (trackMetrics: boolean): sanitizeHtml.IOptions => ({
@@ -502,7 +541,6 @@ export function sanitizeMailHtml(rawHtml: string): SanitizedMailHtmlResult {
           if (classified.kind === 'http') {
             return { tagName: 'img', attribs: {} };
           }
-          if (trackMetrics) hasRemoteImages = true;
         } else if (classified.kind === 'invalid') {
           return { tagName: 'img', attribs: {} };
         }
@@ -579,16 +617,31 @@ export function sanitizeMailHtml(rawHtml: string): SanitizedMailHtmlResult {
     },
   });
 
-  const cleaned = sanitizeHtml(boundedInput, buildOptions(true));
+  const maxChars = EXTRACT_LIMITS.maxMailHtmlChars;
+  // Strip any NUL/control characters introduced via decoded numeric HTML entities (e.g. &#0;).
+  const cleaned = sanitizeHtml(boundedInput, buildOptions(true)).replace(NON_TEXT_CONTROL_RE, '').trim();
 
-  // Never exceed the contract's sanitized HTML cap; re-sanitize after cutting so truncated tags close cleanly.
-  const trimmed = cleaned.trim();
-  const capped =
-    trimmed.length <= EXTRACT_LIMITS.maxMailHtmlChars
-      ? trimmed
-      : sanitizeHtml(cutSafe(trimmed, EXTRACT_LIMITS.maxMailHtmlChars), buildOptions(false))
-          .slice(0, EXTRACT_LIMITS.maxMailHtmlChars)
-          .trim();
+  // Never exceed the contract's sanitized HTML cap and never slice serialized HTML after sanitizeHtml
+  // (slicing can cut closing tags or surrogates). Shrink the cut budget in a bounded loop until valid HTML fits.
+  let capped = cleaned;
+  if (capped.length > maxChars) {
+    let budget = Math.max(1024, maxChars - 2048);
+    capped = '';
+    for (let attempt = 0; attempt < 6 && budget > 0; attempt++) {
+      const candidate = sanitizeHtml(cutSafe(cleaned, budget), buildOptions(false))
+        .replace(NON_TEXT_CONTROL_RE, '')
+        .trim();
+      if (candidate.length <= maxChars) {
+        capped = candidate;
+        break;
+      }
+      const overshoot = candidate.length - maxChars;
+      budget = Math.max(0, budget - Math.max(2048, overshoot * 2));
+    }
+  }
+
+  // Compute hasRemoteImages strictly from the final kept HTML (after depth limits and maxMailHtmlChars truncation).
+  const hasRemoteImages = /<img\b[^>]*\bsrc="https:\/\//i.test(capped);
 
   return {
     html: capped,
@@ -606,22 +659,38 @@ function escapeHtmlText(text: string): string {
     .replaceAll("'", '&#39;');
 }
 
+function formatInlineTextChunk(escapedText: string): string {
+  // Inline code, bold, italic (linear non-backtracking patterns) applied strictly to text, never to href URLs.
+  let text = escapedText.replace(/`([^`]{1,200})`/g, '<code>$1</code>');
+  text = text.replace(/\*\*([^*]{1,300})\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/(^|[^*])\*([^*]{1,300})\*(?!\*)/g, '$1<em>$2</em>');
+  return text;
+}
+
 // Linear paren-balanced scanner for Markdown links [label](url) and images ![alt](url).
-// Strips images completely (keeping escaped alt text) and allows only https:/http:/mailto: links.
-function renderMarkdownLinksAndImages(line: string): string {
+// Strips images completely (keeping formatted alt text), allows only https:/http:/mailto: links,
+// and applies inline Markdown emphasis strictly to text segments and link labels (never mutating href URLs).
+function renderSafeSignatureInline(line: string): string {
   let out = '';
+  let textBuf = '';
+  const flushText = () => {
+    if (!textBuf) return;
+    out += formatInlineTextChunk(textBuf);
+    textBuf = '';
+  };
+
   let i = 0;
   while (i < line.length) {
     const isImage = line[i] === '!' && line[i + 1] === '[';
     const bracketStart = isImage ? i + 1 : line[i] === '[' ? i : -1;
     if (bracketStart < 0) {
-      out += line[i] as string;
+      textBuf += line[i] as string;
       i += 1;
       continue;
     }
     const bracketEnd = line.indexOf(']', bracketStart + 1);
     if (bracketEnd < 0 || line[bracketEnd + 1] !== '(') {
-      out += line[i] as string;
+      textBuf += line[i] as string;
       i += 1;
       continue;
     }
@@ -636,11 +705,12 @@ function renderMarkdownLinksAndImages(line: string): string {
       j += 1;
     }
     if (depth !== 0) {
-      out += line[i] as string;
+      textBuf += line[i] as string;
       i += 1;
       continue;
     }
-    const label = line.slice(bracketStart + 1, bracketEnd);
+    flushText();
+    const label = formatInlineTextChunk(line.slice(bracketStart + 1, bracketEnd));
     const rawUrl = line.slice(bracketEnd + 2, j - 1);
     if (isImage) {
       // Never emit remote <img> tags in Markdown signatures (blocks tracking pixels).
@@ -657,17 +727,8 @@ function renderMarkdownLinksAndImages(line: string): string {
     }
     i = j;
   }
+  flushText();
   return out;
-}
-
-// Renders bounded inline Markdown safely on already HTML-stripped/escaped text.
-function renderSafeSignatureInline(escapedLine: string): string {
-  let text = renderMarkdownLinksAndImages(escapedLine);
-  // Inline code, bold, italic (linear non-backtracking patterns).
-  text = text.replace(/`([^`]{1,200})`/g, '<code>$1</code>');
-  text = text.replace(/\*\*([^*]{1,300})\*\*/g, '<strong>$1</strong>');
-  text = text.replace(/(^|[^*])\*([^*]{1,300})\*(?!\*)/g, '$1<em>$2</em>');
-  return text;
 }
 
 /**
@@ -802,14 +863,21 @@ export function sanitizeAttachmentFilename(
   name = name.replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
   if (!name) return fallback;
 
+  // Neutralize Windows reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9) with or without extension.
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
+    name = `_${name}`;
+  }
+
   const maxLen = EXTRACT_LIMITS.maxMailFilenameChars;
   if (name.length > maxLen) {
     const dot = name.lastIndexOf('.');
     const ext = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
+    const stem = ext ? name.slice(0, dot) : name;
     const stemMax = Math.max(1, maxLen - ext.length);
-    name = `${cutSafe(name.slice(0, dot > 0 ? dot : name.length), stemMax)}${ext}`;
+    const truncatedStem = cutSafe(stem, stemMax).replace(/[.\s]+$/, '') || 'file';
+    name = `${truncatedStem}${ext}`;
   }
-  return name || fallback;
+  return name.replace(/[.\s]+$/, '') || fallback;
 }
 
 function sanitizeContentId(raw: string | undefined): string | null {
@@ -828,7 +896,7 @@ function sanitizeContentId(raw: string | undefined): string | null {
 function toBuffer(content: Attachment['content']): Buffer {
   if (typeof content === 'string') return Buffer.from(content, 'utf8');
   if (content instanceof Uint8Array) return Buffer.from(content.buffer, content.byteOffset, content.byteLength);
-  return Buffer.from(new Uint8Array(content));
+  return Buffer.from(content);
 }
 
 function normalizeAddress(addr: Address | undefined): ExtractedMailAddress | null {
@@ -860,7 +928,9 @@ function normalizeAddressList(list: Address[] | undefined): ExtractedMailAddress
 
 function extractMessageIds(value: string | undefined): string[] {
   if (!value) return [];
-  const found = value.match(/<[^<>\s]{1,300}>/g) ?? [];
+  const cleaned = value.replace(BIDI_CONTROL_RE, '').replace(ALL_CONTROL_RE, ' ');
+  // Printable ASCII only inside angle brackets, excluding '<', '>', and whitespace.
+  const found = cleaned.match(/<[\x21-\x3b\x3d\x3f-\x7e]{1,300}>/g) ?? [];
   return [...new Set(found)].slice(-EXTRACT_LIMITS.maxMailRefs);
 }
 
@@ -900,7 +970,11 @@ function extractAuthResults(headers: ReadonlyArray<{ key: string; value: string 
     .filter((h) => h.key.toLowerCase() === 'authentication-results')
     .slice(0, EXTRACT_LIMITS.maxAuthResults)
     .map((h) => {
-      const value = h.value.replace(/\s+/g, ' ').trim();
+      const value = h.value
+        .replace(BIDI_CONTROL_RE, '')
+        .replace(ALL_CONTROL_RE, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (value.length <= EXTRACT_LIMITS.maxAuthResultChars) return value;
       return `${(value.split(/[;\s]/)[0] ?? '').slice(0, 255)}; none`;
     });
@@ -909,7 +983,20 @@ function extractAuthResults(headers: ReadonlyArray<{ key: string; value: string 
 function parseSentAt(date: string | undefined): string | null {
   if (!date) return null;
   const time = Date.parse(date);
-  return Number.isNaN(time) ? null : new Date(time).toISOString();
+  if (Number.isNaN(time)) return null;
+  const iso = new Date(time).toISOString();
+  // Reject extended ISO years (+010000-...) that fail z.iso.datetime({ offset: true }).
+  return /^\d{4}-\d{2}-\d{2}T/.test(iso) ? iso : null;
+}
+
+function collectReferencedCids(html: string | null): Set<string> {
+  const cids = new Set<string>();
+  if (!html) return cids;
+  for (const match of html.matchAll(/\bsrc="cid:([^"]+)"/gi)) {
+    const cid = match[1]?.trim().toLowerCase();
+    if (cid) cids.add(cid);
+  }
+  return cids;
 }
 
 /**
@@ -931,13 +1018,15 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
       maxNestingDepth: MAX_MIME_NESTING_DEPTH,
       maxHeadersSize: MAX_MIME_HEADERS_BYTES,
       maxPartCount: MAX_MIME_PART_COUNT,
+      maxRfc822NestingDepth: MAX_MIME_RFC822_NESTING_DEPTH,
+      maxForwardedAddresses: MAX_MIME_FORWARDED_ADDRESSES,
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : '';
     if (/nesting|depth/i.test(msg)) {
       throw new MailMimeError('Cấu trúc MIME lồng nhau vượt quá giới hạn cho phép');
     }
-    if (/part|header|size|limit/i.test(msg)) {
+    if (/part|header|size|limit|address/i.test(msg)) {
       throw new MailMimeError('Thư vượt quá giới hạn số phần hoặc kích thước tiêu đề MIME');
     }
     throw new MailMimeError('Không đọc được nội dung MIME của thư');
@@ -955,11 +1044,17 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
   }
 
   const plainFromPart = sanitizePlainText(email.text, EXTRACT_LIMITS.maxMailPlainTextChars);
-  const bodyText =
-    plainFromPart ??
-    (sanitizedHtml ? htmlText(sanitizedHtml, EXTRACT_LIMITS.maxMailPlainTextChars) : null) ??
-    (typeof email.html === 'string' ? htmlText(email.html, EXTRACT_LIMITS.maxMailPlainTextChars) : null);
+  // Derive fallback text strictly from sanitizedHtml (never raw email.html) and pass through sanitizePlainText
+  // so stripped tags (<form>, <iframe>, <svg>) and BiDi controls never leak into bodyText.
+  const plainFromSanitizedHtml = sanitizedHtml
+    ? sanitizePlainText(
+        htmlText(sanitizedHtml, EXTRACT_LIMITS.maxMailPlainTextChars) ?? undefined,
+        EXTRACT_LIMITS.maxMailPlainTextChars,
+      )
+    : null;
+  const bodyText = plainFromPart ?? plainFromSanitizedHtml;
 
+  const referencedCids = collectReferencedCids(sanitizedHtml);
   const allAttachments = email.attachments ?? [];
   const keptCount = Math.min(allAttachments.length, EXTRACT_LIMITS.maxMailAttachments);
   const truncatedAttachments = Math.min(Math.max(0, allAttachments.length - keptCount), 10_000);
@@ -972,7 +1067,12 @@ export async function readMailMime(bytes: Uint8Array): Promise<ExtractedMailMime
     const contentType = sanitizeContentType(rawAttachment.mimeType);
     const filename = sanitizeAttachmentFilename(rawAttachment.filename, contentType, i);
     const contentId = sanitizeContentId(rawAttachment.contentId);
-    const isInline = rawAttachment.disposition === 'inline' || contentId !== null;
+    const isInline =
+      rawAttachment.disposition === 'inline'
+        ? true
+        : rawAttachment.disposition === 'attachment'
+          ? false
+          : rawAttachment.related === true || (contentId !== null && referencedCids.has(contentId.toLowerCase()));
     const rawBuf = toBuffer(rawAttachment.content);
     const sizeBytes = Math.min(rawBuf.byteLength, EXTRACT_LIMITS.maxEmailBytes);
     const sha256 = createHash('sha256').update(rawBuf).digest('hex');

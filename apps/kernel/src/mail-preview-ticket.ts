@@ -28,19 +28,23 @@ const SHAPE = /^v2\.([A-Za-z0-9_-]{1,1400})\.([A-Za-z0-9_-]{43})$/;
 const CSP_FORBIDDEN_CHARS = /[\u0000-\u001f\u007f\s;,]/;
 
 function validateFrameAncestor(ancestor: string): string {
-  const trimmed = ancestor.trim();
-  if (!trimmed || CSP_FORBIDDEN_CHARS.test(trimmed)) {
+  if (!ancestor || CSP_FORBIDDEN_CHARS.test(ancestor)) {
     throw new RangeError('Invalid frame-ancestors entry for mail preview CSP');
   }
-  if (trimmed === "'self'" || trimmed === "'none'") return trimmed;
+  if (ancestor === "'self'" || ancestor === "'none'") return ancestor;
   let parsed: URL;
   try {
-    parsed = new URL(trimmed);
+    parsed = new URL(ancestor);
   } catch {
     throw new RangeError('frame-ancestors entry must be a valid origin or keyword');
   }
-  if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.origin !== trimmed) {
-    throw new RangeError('frame-ancestors origin must be an exact http(s) origin without path or query');
+  if (
+    (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+    parsed.origin !== ancestor ||
+    !parsed.hostname ||
+    parsed.hostname.includes('*')
+  ) {
+    throw new RangeError('frame-ancestors origin must be an exact non-wildcard http(s) origin without path or query');
   }
   return parsed.origin;
 }
@@ -52,6 +56,9 @@ function validateFrameAncestor(ancestor: string): string {
  */
 export function mailPreviewCsp(frameAncestors: readonly string[], allowRemoteImages = false): string {
   const ancestors = frameAncestors.length > 0 ? frameAncestors.map(validateFrameAncestor) : ["'none'"];
+  if (ancestors.includes("'none'") && ancestors.length > 1) {
+    throw new RangeError("frame-ancestors cannot combine 'none' with other origins");
+  }
   const imgSrc = allowRemoteImages === true ? 'https: data:' : 'data:';
   return `sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src ${imgSrc}; base-uri 'none'; form-action 'none'; frame-ancestors ${ancestors.join(' ')}`;
 }
@@ -124,12 +131,12 @@ export function verifyMailPreviewTicket(
   if (typeof p.userId !== 'string' || !UUID.test(p.userId)) return null;
   if (typeof p.sessionId !== 'string' || p.sessionId.length === 0 || p.sessionId.length > 256) return null;
   if (p.aal !== 'aal1' && p.aal !== 'aal2') return null;
-  if (p.mfaAt !== null && (typeof p.mfaAt !== 'number' || !Number.isInteger(p.mfaAt) || p.mfaAt < 0)) return null;
+  if (p.mfaAt !== null && (typeof p.mfaAt !== 'number' || !Number.isSafeInteger(p.mfaAt) || p.mfaAt < 0)) return null;
   if (typeof p.messageId !== 'string' || !UUID.test(p.messageId)) return null;
   if (typeof p.allowRemoteImages !== 'boolean') return null;
   if (p.purpose !== MAIL_PREVIEW_TICKET_PURPOSE) return null;
-  if (typeof p.iat !== 'number' || !Number.isInteger(p.iat) || p.iat <= 0) return null;
-  if (typeof p.exp !== 'number' || !Number.isInteger(p.exp) || p.exp <= p.iat) return null;
+  if (typeof p.iat !== 'number' || !Number.isSafeInteger(p.iat) || p.iat <= 0) return null;
+  if (typeof p.exp !== 'number' || !Number.isSafeInteger(p.exp) || p.exp <= p.iat) return null;
 
   const candidate: MailPreviewTicketPayload = {
     orgId: p.orgId,

@@ -429,4 +429,115 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
     expect(parsed.message.sanitizedHtml).not.toContain('<svg');
     expect(parsed.message.hasRemoteImages).toBe(true);
   }, 15_000);
+
+  it('handles prototype CSS properties, unclosed head, comment/unit tracking pixels, NUL bytes, and raw HTML fallback safely', async () => {
+    // Prototype-chain CSS properties must never crash extraction.
+    const protoRes = sanitizeMailHtml('<div style="constructor: 1; __proto__: 1; toString: 1; color: #111">Safe</div>');
+    expect(protoRes.html).toMatch(/color:\s*#111/);
+    expect(protoRes.html).not.toContain('constructor');
+    expect(protoRes.html).not.toContain('__proto__');
+
+    // Malformed HTML missing </head> keeps body content while dropping head-level tags.
+    const unclosedHead = sanitizeMailHtml('<head><meta charset="utf-8"><title>Secret</title><p>Invoice #123</p>');
+    expect(unclosedHead.html).toContain('<p>Invoice #123</p>');
+    expect(unclosedHead.html).not.toContain('Secret');
+
+    // Tracking pixels hidden via 0em, 0%, .5px, .0 opacity, or CSS comments are stripped.
+    const sneakyTrackers = sanitizeMailHtml([
+      '<img src="https://track.evil.test/a.gif" style="width: 0em; height: 0em" />',
+      '<img src="https://track.evil.test/b.gif" width="0%" height="0%" />',
+      '<img src="https://track.evil.test/c.gif" style="/*bypass*/width: .5px; height: 1px" />',
+      '<img src="https://track.evil.test/d.gif" style="opacity: .0" />',
+      '<p>Body</p>',
+    ].join(''));
+    expect(sneakyTrackers.strippedTrackingPixels).toBe(4);
+    expect(sneakyTrackers.hasRemoteImages).toBe(false);
+    expect(sneakyTrackers.html).not.toContain('track.evil.test');
+
+    // HTML-only email whose tags are entirely stripped must NOT leak raw form/iframe/svg text into bodyText.
+    const strippedOnlyMime = buildMime([
+      'From: attacker@example.test',
+      'To: user@example.test',
+      'Subject: Stripped HTML',
+      'Date: 01 Jan 10000 00:00:00 GMT',
+      'References: <bad\u0000id@evil.test> <good-id@example.test>',
+      'Authentication-Results: mx.example.test; dkim=pass\u0000tail',
+      'MIME-Version: 1.0',
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      '<form><input value="phish" />Enter password</form><iframe src="https://evil.test">Hidden iframe</iframe>',
+      '',
+    ]);
+    const parsedStripped = await readMailMime(strippedOnlyMime);
+    expect(parsedStripped.sanitizedHtml).toBeNull();
+    expect(parsedStripped.bodyText).toBeNull();
+    expect(parsedStripped.sentAt).toBeNull();
+    expect(parsedStripped.references).toEqual(['<good-id@example.test>']);
+    expect(parsedStripped.authResults[0]).not.toContain('\u0000');
+
+    // HTML-only fallback strips BiDi controls and NUL bytes.
+    const bidiHtmlMime = buildMime([
+      'From: sender@example.test',
+      'To: user@example.test',
+      'Subject: BiDi HTML',
+      'MIME-Version: 1.0',
+      'Content-Type: text/html; charset=utf-8',
+      '',
+      '<p>Hello \u202eWorld&#0;!</p>',
+      '',
+    ]);
+    const parsedBidi = await readMailMime(bidiHtmlMime);
+    expect(parsedBidi.sanitizedHtml).not.toContain('\u0000');
+    expect(parsedBidi.bodyText).toBe('Hello World!');
+  });
+
+  it('closes tags cleanly on oversized HTML, recomputes hasRemoteImages after truncation, preserves attachment disposition, and keeps URLs intact in Markdown signatures', async () => {
+    // Oversized HTML closes open tags cleanly within maxMailHtmlChars and drops hasRemoteImages if image was past the cap.
+    const huge = `<div><p><b>${'x'.repeat(EXTRACT_LIMITS.maxMailHtmlChars + 500)}</b></p><img src="https://cdn.example.test/tail.png" width="400" height="300" /></div>`;
+    const capped = sanitizeMailHtml(huge);
+    expect(capped.html.length).toBeLessThanOrEqual(EXTRACT_LIMITS.maxMailHtmlChars);
+    expect(capped.html.endsWith('</b></p></div>')).toBe(true);
+    expect(capped.hasRemoteImages).toBe(false);
+
+    // Markdown signature URLs with '*' must not be corrupted into %3Cem%3E.
+    const sig = sanitizeMailSignatureMarkdown('[Docs](https://example.com/abc*def*ghi) and [A](https://a.test/*) and [B](https://b.test/*)');
+    expect(sig.html).toContain('href="https://example.com/abc*def*ghi"');
+    expect(sig.html).toContain('href="https://a.test/*"');
+    expect(sig.html).toContain('href="https://b.test/*"');
+    expect(sig.html).not.toContain('%3Cem%3E');
+
+    // Windows reserved device names and early-dot long filenames.
+    expect(sanitizeAttachmentFilename('CON.pdf', 'application/pdf', 0)).toBe('_CON.pdf');
+    expect(sanitizeAttachmentFilename('nul', 'text/plain', 0)).toBe('_nul');
+    const longEarlyDot = sanitizeAttachmentFilename(`a.${'b'.repeat(300)}`, 'text/plain', 0);
+    expect(longEarlyDot.length).toBe(EXTRACT_LIMITS.maxMailFilenameChars);
+    expect(longEarlyDot.startsWith('a.bbb')).toBe(true);
+
+    // Explicit Content-Disposition: attachment with Content-ID stays isInline: false.
+    const raw = buildMime([
+      'From: billing@example.test',
+      'To: ap@example.test',
+      'Subject: Invoice with CID',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="mix-cid"',
+      '',
+      '--mix-cid',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Attached PDF invoice.',
+      '--mix-cid',
+      'Content-Type: application/pdf; name="invoice.pdf"',
+      'Content-Disposition: attachment; filename="invoice.pdf"',
+      'Content-ID: <inv-1@example.test>',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Buffer.from('%PDF-1.4\n').toString('base64'),
+      '--mix-cid--',
+      '',
+    ]);
+    const msg = await readMailMime(raw);
+    expect(msg.attachments).toHaveLength(1);
+    expect(msg.attachments[0]?.isInline).toBe(false);
+    expect(msg.attachments[0]?.contentId).toBe('inv-1@example.test');
+  });
 });

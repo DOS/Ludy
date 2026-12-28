@@ -355,16 +355,20 @@ export const zExtractedMailAddress = z.strictObject({
 });
 export type ExtractedMailAddress = z.infer<typeof zExtractedMailAddress>;
 
-export const zExtractedMailAttachment = z.strictObject({
-  filename: z.string().min(1).max(EXTRACT_LIMITS.maxMailFilenameChars),
-  contentType: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentTypeChars),
-  sizeBytes: z.number().int().min(0).max(EXTRACT_LIMITS.maxEmailBytes),
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
-  isInline: z.boolean(),
-  contentId: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentIdChars).nullable(),
-  contentBase64: z.base64().nullable(),
-  truncated: z.boolean(),
-});
+export const zExtractedMailAttachment = z
+  .strictObject({
+    filename: z.string().min(1).max(EXTRACT_LIMITS.maxMailFilenameChars),
+    contentType: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentTypeChars),
+    sizeBytes: z.number().int().min(0).max(EXTRACT_LIMITS.maxEmailBytes),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    isInline: z.boolean(),
+    contentId: z.string().min(1).max(EXTRACT_LIMITS.maxMailContentIdChars).nullable(),
+    contentBase64: z.base64().max(Math.ceil(EXTRACT_LIMITS.maxMailAttachmentBytes / 3) * 4).nullable(),
+    truncated: z.boolean(),
+  })
+  .refine((a) => (a.contentBase64 === null) === a.truncated, {
+    message: 'contentBase64 must be null if and only if truncated is true',
+  });
 export type ExtractedMailAttachment = z.infer<typeof zExtractedMailAttachment>;
 
 export const zExtractedMailMime = z.strictObject({

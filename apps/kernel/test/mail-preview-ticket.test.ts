@@ -233,6 +233,10 @@ describe('mailPreviewCsp strict CSP header builder', () => {
     expect(mailPreviewCsp([], false)).toContain("frame-ancestors 'none'");
     for (const bad of [
       '*',
+      'https://*',
+      'https://*.example.test',
+      ' https://app.ludy.vn',
+      'https://app.ludy.vn\r\n',
       'https://app.ludy.vn; script-src *',
       'https://app.ludy.vn/path',
       'https://app.ludy.vn\r\nX-Injected: 1',
@@ -241,5 +245,7 @@ describe('mailPreviewCsp strict CSP header builder', () => {
     ]) {
       expect(() => mailPreviewCsp([bad], false), bad).toThrow(RangeError);
     }
+    expect(() => mailPreviewCsp(["'none'", 'https://app.ludy.vn'], false)).toThrow(RangeError);
+    expect(verifyMailPreviewTicket(signMailPreviewTicket(KEY, makePayload({ mfaAt: 1e20 })), KEY, NOW)).toBeNull();
   });
 });
