@@ -2301,6 +2301,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         },
         { actor: { type: 'system', component: 'finance.misa_catalog' }, orgId: job.data.orgId },
       );
+      throw error;
     }
   });
 

@@ -117,15 +117,22 @@ export function MisaCatalogSyncPanel({
   const previewVersionKey = previewRowVersion
     ? `${previewRowVersion.catalogSlot}:${previewRowVersion.syncStatus}:${previewRowVersion.updatedAt}:${previewRowVersion.entryCount}`
     : '';
+  const prevPreviewSlotRef = useRef<MisaCatalogSlot | null>(null);
   const prevPreviewVersionRef = useRef<string>('');
   useEffect(() => {
     if (!previewSlot || !previewVersionKey) {
+      prevPreviewSlotRef.current = previewSlot;
       prevPreviewVersionRef.current = previewVersionKey;
       return;
     }
-    if (prevPreviewVersionRef.current && prevPreviewVersionRef.current !== previewVersionKey) {
+    if (
+      prevPreviewSlotRef.current === previewSlot &&
+      prevPreviewVersionRef.current &&
+      prevPreviewVersionRef.current !== previewVersionKey
+    ) {
       void queryClient.invalidateQueries({ queryKey: orpc.financeMisaCatalog.get.key() });
     }
+    prevPreviewSlotRef.current = previewSlot;
     prevPreviewVersionRef.current = previewVersionKey;
   }, [previewSlot, previewVersionKey]);
 
