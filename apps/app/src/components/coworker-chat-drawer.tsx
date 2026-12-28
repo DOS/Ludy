@@ -756,15 +756,15 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (threads.some((th) => th.id === effectiveActiveThreadId)) return;
     const fallbackId = threads[0]?.id ?? null;
     writeLastActiveVyThreadId(orgId, fallbackId);
-    if (fallbackId === activeThreadId) {
-      setEventsResyncTick((n) => n + 1);
-      return;
-    }
+    if (fallbackId === effectiveActiveThreadId) return;
     lastSyncedThreadIdRef.current = fallbackId;
     if (isControlledThread) {
       onSelectThreadRef.current?.(fallbackId);
     } else {
       setInternalActiveThreadId(fallbackId);
+    }
+    if (fallbackId === activeThreadId) {
+      setEventsResyncTick((n) => n + 1);
     }
   }, [eventsQuery.isError, eventsQuery.error, effectiveActiveThreadId, draftNewThread, threads, orgId, activeThreadId, isControlledThread]);
 

@@ -18,7 +18,14 @@ export const VY_ACTIVE_THREADS_TTL_MS = 24 * 60 * 60 * 1000;
 export const VY_CACHED_EVENT_THREADS_MAX_PER_ORG = 20;
 
 const VY_THREAD_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const HEX16_RE = /^[0-9a-f]{16}$/;
 const SCOPE_KEY_RE = /^[0-9a-f]{16}:[0-9a-f]{16}$/;
+
+function normalizeUserFingerprint(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? '';
+  if (!trimmed) return null;
+  return HEX16_RE.test(trimmed) ? trimmed : fingerprintVyScopeSegment(trimmed);
+}
 
 export type VyStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -93,8 +100,7 @@ function isCeremonyBlocked(deps?: VyActiveThreadCacheDeps): boolean {
 
 function readAuthFingerprint(deps?: VyActiveThreadCacheDeps): string | null {
   if (deps?.userFingerprint !== undefined) {
-    const explicit = deps.userFingerprint?.trim() ?? '';
-    return explicit || null;
+    return normalizeUserFingerprint(deps.userFingerprint);
   }
   const authStorage = deps?.authStorage !== undefined ? deps.authStorage : defaultLocalStorage();
   if (!authStorage) return null;
@@ -291,7 +297,7 @@ export function clearLastActiveVyThreadIds(
   } = {},
 ): void {
   const orgFp = options.orgId?.trim() ? fingerprintVyScopeSegment(options.orgId.trim()) : null;
-  const userFp = options.userFingerprint?.trim() || null;
+  const userFp = normalizeUserFingerprint(options.userFingerprint);
 
   const matchesTarget = (scopeKey: string): boolean => {
     if (!orgFp) return true;
@@ -349,7 +355,7 @@ export function purgeOtherUsersLastActiveVyThreadIds(options: {
   keepUserFingerprint?: string | null | undefined;
   storage?: VyStorageLike | null | undefined;
 }): void {
-  const keepFp = options.keepUserFingerprint?.trim() || null;
+  const keepFp = normalizeUserFingerprint(options.keepUserFingerprint);
   if (!keepFp) {
     clearLastActiveVyThreadIds({ storage: options.storage });
     return;

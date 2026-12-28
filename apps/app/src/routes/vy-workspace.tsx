@@ -334,7 +334,7 @@ export function VyWorkspacePage() {
   }
 
   // Hydrate remembered activeThreadId & cached threads on cold mount as soon as me.get resolves orgId,
-  // and clear sidebar thread state immediately if orgId clears (e.g. logout or org revocation) (#13507).
+  // and reset tenant-specific sidebar thread state unconditionally whenever orgId changes (#13507).
   const [prevHydratedOrgId, setPrevHydratedOrgId] = useState(orgId);
   if (orgId !== prevHydratedOrgId) {
     setPrevHydratedOrgId(orgId);
@@ -342,21 +342,17 @@ export function VyWorkspacePage() {
       setActiveThreadId(null);
       setDraftNewThread(false);
       setThreadsSnapshot(EMPTY_THREADS_SNAPSHOT);
-    } else if (canSeedCachedVyThreads) {
-      const nextCachedThreads = readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads;
-      if (!draftNewThread && activeThreadId === null) {
-        const initialId = readInitialActiveThreadId(orgId);
-        if (initialId !== null) setActiveThreadId(initialId);
-      }
-      if (nextCachedThreads.length > 0 && threadsSnapshot.threads.length === 0) {
-        setThreadsSnapshot({
-          threads: nextCachedThreads,
-          isLoading: false,
-          isError: false,
-          error: null,
-          canCreate: false,
-        });
-      }
+    } else {
+      const nextCachedThreads = canSeedCachedVyThreads
+        ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads)
+        : EMPTY_THREADS_SNAPSHOT.threads;
+      setDraftNewThread(false);
+      setActiveThreadId(canSeedCachedVyThreads ? readInitialActiveThreadId(orgId) : null);
+      setThreadsSnapshot(
+        nextCachedThreads.length > 0
+          ? { threads: nextCachedThreads, isLoading: false, isError: false, error: null, canCreate: false }
+          : EMPTY_THREADS_SNAPSHOT,
+      );
     }
   }
 

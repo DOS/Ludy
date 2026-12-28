@@ -186,14 +186,15 @@ function textContentOf(node: FakeDomNode): string {
   return node.childNodes.map((child) => textContentOf(child)).join('');
 }
 
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
 function clickNode(node: FakeDomNode): void {
   node.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
 }
 
 function typeInput(node: FakeDomNode, value: string): void {
-  node.value = value;
-  node.dispatchEvent({ type: 'input', bubbles: true, target: node });
-  node.dispatchEvent({ type: 'change', bubbles: true, target: node });
+  valueSetter.call(node, value);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
 }
 
 async function waitUntil(predicate: () => boolean, label: string, attempts = 60): Promise<void> {
@@ -251,12 +252,15 @@ describe('coworker-chat-cache scoped isolation and lifecycle (#13507)', () => {
         storage,
         authStorage: authUserA,
         isIsolated: () => false,
-        pathname: () => '/sign/abc',
+        pathname: () => '/-/sign',
       }),
     ).toBeNull();
 
-    // Org revocation wipes only the revoked org for that user.
-    clearLastActiveVyThreadIds({ orgId: ORG_ID, userFingerprint: fingerprintVyScopeSegment('user-alpha-secret'), storage });
+    // Explicit raw userId normalizes to the same 16-hex fingerprint as authStorage and hashed inputs.
+    expect(readLastActiveVyThreadId(ORG_ID, { ...common, userFingerprint: 'user-alpha-secret' })).toBe(THREAD_A_ID);
+
+    // Org revocation wipes only the revoked org for that user (accepting either raw userId or 16-hex fingerprint).
+    clearLastActiveVyThreadIds({ orgId: ORG_ID, userFingerprint: 'user-alpha-secret', storage });
     expect(readLastActiveVyThreadId(ORG_ID, { ...common, authStorage: authUserA })).toBeNull();
     expect(readLastActiveVyThreadId(ORG_B_ID, { ...common, authStorage: authUserA })).toBe(THREAD_B_ID);
     expect(readLastActiveVyThreadId(ORG_ID, { ...common, authStorage: authUserB })).toBe('thread-user-b');
@@ -381,7 +385,7 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
 
   function mountIntoBody(container: FakeDomNode) {
     const root = createRoot(container as unknown as Element);
-    domHarness.trackRoot(root);
+    domHarness.setMountedRoot(root);
     return root;
   }
 
@@ -798,7 +802,9 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
     const body = domHarness.installScopedDom();
     installWindowStorages('user-fail-closed');
 
-    let latestSnapshot: { threads: readonly unknown[]; isError: boolean; canCreate: boolean } | null = null;
+    const latestSnapshot: { current: { threads: readonly unknown[]; isError: boolean; canCreate: boolean } | null } = {
+      current: null,
+    };
     let resolveCoworkers!: (res: Response) => void;
 
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -833,7 +839,7 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
               permissionsLoaded
               aiMeter={METER_OK}
               onThreadsChange={(snap) => {
-                latestSnapshot = snap;
+                latestSnapshot.current = snap;
               }}
             />
           </I18nProvider>
@@ -843,15 +849,15 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
 
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-loading')), 'loading while coworkers pending');
     // Parallel 503 error on /threads must NOT leak into sidebar while coworkers is still loading.
-    expect(latestSnapshot?.isError).toBe(false);
+    expect(latestSnapshot.current?.isError).toBe(false);
 
     await act(async () => {
       resolveCoworkers(new Response(JSON.stringify({ enabled: false, coworkers: [] }), { status: 200 }));
     });
     await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-status')), 'unconfigured state rendered');
-    expect(latestSnapshot?.threads).toEqual([]);
-    expect(latestSnapshot?.isError).toBe(false);
-    expect(latestSnapshot?.canCreate).toBe(false);
+    expect(latestSnapshot.current?.threads).toEqual([]);
+    expect(latestSnapshot.current?.isError).toBe(false);
+    expect(latestSnapshot.current?.canCreate).toBe(false);
   });
 
   it('preserves remembered active thread when mounted closed (open=false) and restores it upon opening', async () => {
@@ -976,6 +982,13 @@ describe('CoworkerChatPanel parallel queries and zero-skeleton instant thread sw
                 'event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-a","messageId":"a-r-abort","delta":"Dang xu ly..."}\n\n',
               ),
             );
+            init?.signal?.addEventListener('abort', () => {
+              try {
+                controller.error(new DOMException('Aborted', 'AbortError'));
+              } catch {
+                // Already closed.
+              }
+            });
           },
         });
         return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } }));

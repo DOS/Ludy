@@ -2054,7 +2054,7 @@ describe('query-cache-idb security hardening (#13315)', () => {
   it('enforces a bounded 20-thread LRU cap on coworker-chat.events per org without evicting core org queries (#13507)', async () => {
     const fakeIdb = createFakeIndexedDB();
     const storage = makeAuthStorage('user-vy-lru');
-    let now = 1_767_000_000_000;
+    let now = Date.now();
     const deps = {
       indexedDB: fakeIdb.factory,
       storage,
