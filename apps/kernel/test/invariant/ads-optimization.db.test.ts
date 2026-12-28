@@ -115,6 +115,8 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     )[0]?.id as string;
 
     const connId = randomUUID();
+    const writeConnId = randomUUID();
+    const extAccountId = `act-${randomUUID().slice(0, 8)}`;
     const pageConnId = randomUUID();
     const accountId = randomUUID();
     const today = todayIn(ZONE, new Date());
@@ -122,14 +124,15 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     await rows(
       `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
        VALUES ($1, $2, 'sandbox_ads', $3, 'Sandbox Ads', $5),
-              ($1, $4, 'facebook_page', $6, 'Trang Ca Phe Moc', $5)`,
-      [orgId, connId, `act-${randomUUID().slice(0, 8)}`, pageConnId, owner, `page-${randomUUID().slice(0, 8)}`],
+              ($1, $4, 'facebook_page', $6, 'Trang Ca Phe Moc', $5),
+              ($1, $7, 'sandboxwrite_ads', $3, 'Sandbox Ads Write', $5)`,
+      [orgId, connId, extAccountId, pageConnId, owner, `page-${randomUUID().slice(0, 8)}`, writeConnId],
     );
     await rows(
       `INSERT INTO ludy_ads.ad_account
          (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind)
        VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tai khoan Ca Phe Moc', '2026-01-01', $6::date, 'VND', $7, 'purchase')`,
-      [orgId, accountId, entityId, connId, `act-${randomUUID().slice(0, 8)}`, today, ZONE],
+      [orgId, accountId, entityId, connId, extAccountId, today, ZONE],
     );
     await rows(
       `INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by)
@@ -139,13 +142,20 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     );
     await admin(async (c) => {
       await c.query('BEGIN');
-      await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
-      await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
-      await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
-      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true, write_connection_id = $3 WHERE org_id = $1 AND id = $2', [orgId, accountId, connId]);
-      await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
-      await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
-      await c.query('COMMIT');
+      try {
+        await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER write_connection_guard');
+        await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
+        await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true, write_connection_id = $3 WHERE org_id = $1 AND id = $2', [orgId, accountId, writeConnId]);
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER write_connection_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
+        await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     return { orgId, entityId, owner, admin: adm, member, viewer, accountId };

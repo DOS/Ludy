@@ -633,6 +633,7 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     // 5. Stale sync data suppresses proposals and surfaces stale-data summary.
     const staleSyncRes = evaluateAdsOptimizationMetrics(
       makeEvalInput({
+        language: 'en',
         syncStale: true,
         campaigns: [
           {

@@ -212,10 +212,10 @@ export function AdsOptimizationPanel({
         setEphemeralSnapshot(null);
         await invalidate();
       }
-      toast.success(t('optimization.evaluateSuccess'));
+      toast(t('optimization.evaluateSuccess'), 'success');
     },
     onError: (err) => {
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -235,7 +235,7 @@ export function AdsOptimizationPanel({
       setGuardrailsError(null);
       setShowGuardrails(false);
       await invalidate();
-      toast.success(t('optimization.guardrails.saved'));
+      toast(t('optimization.guardrails.saved'), 'success');
     },
     onError: (err) => {
       setGuardrailsError(errorMessage(err));
@@ -268,7 +268,7 @@ export function AdsOptimizationPanel({
       setGuardrailsError(null);
       setGuardrailsForm(defaultGuardrailsForm());
       await invalidate();
-      toast.success(t('optimization.guardrails.resetDone'));
+      toast(t('optimization.guardrails.resetDone'), 'success');
     },
     onError: (err) => {
       setGuardrailsError(errorMessage(err));
@@ -292,15 +292,16 @@ export function AdsOptimizationPanel({
       setSubmittingKey(null);
       await invalidate();
       await queryClient.invalidateQueries({ queryKey: orpc.ads.campaignDrafts.queryKey({ input: {} }) });
-      toast.success(
+      toast(
         res.status === 'already_pending'
           ? t('optimization.submitAlreadyPending')
           : t('optimization.submitSuccess'),
+        'success',
       );
     },
     onError: (err) => {
       setSubmittingKey(null);
-      toast.error(errorMessage(err));
+      toast(errorMessage(err), 'error');
     },
   });
 
@@ -546,7 +547,7 @@ export function AdsOptimizationPanel({
                 {f.money(snapshot.summary.totalWindowSpend, snapshot.currency ?? currency)}
               </p>
               <p className="text-xs text-muted-foreground tabular-nums">
-                {t('optimization.kpi.campaignsCount', { count: snapshot.summary.campaignsEvaluated })}
+                {t('optimization.kpi.campaignsCount', { count: String(snapshot.summary.campaignsEvaluated) })}
               </p>
             </Card>
             <Card className="p-3 space-y-1">
@@ -577,19 +578,19 @@ export function AdsOptimizationPanel({
               <p className="text-xs text-muted-foreground">{t('optimization.kpi.signals')}</p>
               <p className="text-base font-semibold text-foreground tabular-nums">
                 {t('optimization.kpi.signalsValue', {
-                  bleeders: snapshot.summary.bleederCount,
-                  fatigued: snapshot.summary.fatiguedCount,
-                  winners: snapshot.summary.winnerCount,
+                  bleeders: String(snapshot.summary.bleederCount),
+                  fatigued: String(snapshot.summary.fatiguedCount),
+                  winners: String(snapshot.summary.winnerCount),
                 })}
               </p>
               <p className="text-xs text-muted-foreground tabular-nums">
-                {t('optimization.kpi.proposalsCount', { count: snapshot.summary.proposalCount })}
+                {t('optimization.kpi.proposalsCount', { count: String(snapshot.summary.proposalCount) })}
               </p>
             </Card>
           </div>
 
           {snapshot.summary.untrackedCount > 0 && (
-            <Alert>{t('optimization.untrackedNotice', { count: snapshot.summary.untrackedCount })}</Alert>
+            <Alert>{t('optimization.untrackedNotice', { count: String(snapshot.summary.untrackedCount) })}</Alert>
           )}
 
           {snapshot.proposals.length === 0 ? (

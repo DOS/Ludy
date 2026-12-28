@@ -1284,7 +1284,7 @@ export async function analyzeAdsOptimizationWithUy(
   if (input.proposals.length === 0) return { kind: 'refused', code: 'EMPTY' };
   const system = buildAiSystemPrompt(input);
   const prompt = buildAiUserPrompt(input);
-  const promptHash = hashPrompt(system, prompt);
+  const promptHash = hashPrompt({ system, prompt });
   const timeoutMs = config.timeoutMs ?? 60_000;
 
   const generate: AdsOptimizationGenerator =

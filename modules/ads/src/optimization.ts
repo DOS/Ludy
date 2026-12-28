@@ -957,19 +957,20 @@ export const adsOptimizationGuardrailsSet = defineCommand({
     }
     const effective = resolveEffectiveGuardrails(cleanedOverrides);
     const storedJson = Object.keys(cleanedOverrides).length > 0 ? JSON.stringify(cleanedOverrides) : null;
+    const actorUserId = ctx.actor.userId;
 
     await ctx.trx
       .insertInto('ludy_ads.ad_flag_setting')
       .values({
         org_id: ctx.orgId,
         optimization_guardrails: storedJson,
-        set_by: ctx.actor.userId,
+        set_by: actorUserId,
         updated_at: ctx.now,
       })
       .onConflict((oc) =>
         oc.column('org_id').doUpdateSet({
           optimization_guardrails: storedJson,
-          set_by: ctx.actor.userId,
+          set_by: actorUserId,
           updated_at: ctx.now,
         }),
       )
