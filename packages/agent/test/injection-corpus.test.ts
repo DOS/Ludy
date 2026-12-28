@@ -4212,6 +4212,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             bleederCount: 1,
             fatiguedCount: 0,
             winnerCount: 0,
+            untrackedCount: 0,
             proposalCount: 1,
             totalWindowSpend: '350000',
             totalWindowRevenue: null,

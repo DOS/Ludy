@@ -155,7 +155,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     o: OrgFixture,
     tag: string,
     dailyBudget: string,
-    objective: 'engagement' | 'traffic' = 'engagement',
+    objective: 'engagement' | 'traffic' | 'messenger' = 'engagement',
     forcedLaunchId?: string,
   ): Promise<{ launchId: string; campaignExtId: string }> {
     const draftId = randomUUID();
@@ -582,6 +582,58 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
     );
     expect(clicksOnlyEval.proposals).toHaveLength(0);
+    expect(clicksOnlyEval.summary.untrackedCount).toBe(1);
+    expect(clicksOnlyEval.campaigns[0]?.status).toBe('tracking_unset');
+
+    // result_kind = NULL with results: {} (as real adapters emit on zero-conversion days):
+    // - non-conversion launch stays tracking_unset (never false all-clear)
+    // - messenger objective launch resolves 'message' and fires Rule 1 zero_result_bleeder!
+    const msgLaunch = await seedLiveLaunch(o, 'msgzero', '200000', 'messenger');
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign unset empty results',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 25,
+      reach: 3500,
+      results: {},
+    });
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign messenger empty results',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 25,
+      reach: 3500,
+      results: {},
+    });
+    const emptyResultsEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(emptyResultsEval.summary.untrackedCount).toBe(1);
+    expect(emptyResultsEval.campaigns.find((c) => c.externalObjectId === winner.campaignExtId)?.status).toBe('tracking_unset');
+    expect(emptyResultsEval.proposals.find((p) => p.launchId === msgLaunch.launchId)).toMatchObject({
+      actionKind: 'pause_bleeder',
+      reasonCode: 'zero_result_bleeder',
+    });
+
+    // Clean up msgLaunch spend before explicit clicks test
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: winner.campaignExtId,
+      objectName: 'Campaign winner',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 5000,
+      clicks: 50,
+      reach: 3500,
+      results: { clicks: '50' },
+    });
 
     // Explicit result_kind = 'clicks' must also refuse treating CPC as conversion CPA
     await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'clicks' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
@@ -591,6 +643,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
     );
     expect(explicitClicksEval.proposals).toHaveLength(0);
+    expect(explicitClicksEval.summary.untrackedCount).toBe(1);
 
     // 7. Ended live launch (end_on < today) must not emit proposals even with conversion bleeders in window
     await rows(`UPDATE ludy_ads.ad_account SET result_kind = 'purchase' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);

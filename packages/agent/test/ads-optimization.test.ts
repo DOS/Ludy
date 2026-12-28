@@ -464,6 +464,9 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       }),
     );
     expect(unsetRes.proposals).toHaveLength(0);
+    expect(unsetRes.summary.untrackedCount).toBe(1);
+    expect(unsetRes.campaigns[0]?.status).toBe('tracking_unset');
+    expect(unsetRes.uySummary).not.toContain('within your CPA/ROAS');
 
     const pausedRes = evaluateAdsOptimizationMetrics(
       makeEvalInput({

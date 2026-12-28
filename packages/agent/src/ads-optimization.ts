@@ -170,7 +170,7 @@ export interface AdsOptimizationCampaignEval {
   launchId: string | null;
   externalObjectId: string;
   campaignName: string;
-  status: 'healthy' | 'bleeder' | 'fatigued' | 'winner';
+  status: 'healthy' | 'bleeder' | 'fatigued' | 'winner' | 'tracking_unset';
   fatigueSeverity: OptimizationFatigueSeverity;
   currentDailyBudget: string | null;
   metrics: AdsOptimizationMetricsResult;
@@ -207,6 +207,7 @@ export interface AdsOptimizationSummaryResult {
   bleederCount: number;
   fatiguedCount: number;
   winnerCount: number;
+  untrackedCount: number;
   proposalCount: number;
   totalWindowSpend: string;
   totalWindowRevenue: string | null;
@@ -449,20 +450,38 @@ function buildDeterministicSummary(params: {
 }): string {
   const { language, currency, windowDays, summary } = params;
   const cur = currency ?? 'VND';
+  const isVnd = cur.trim().toUpperCase() === 'VND';
+  const hasRoas = summary.totalWindowRevenue !== null;
   if (summary.campaignsEvaluated === 0) {
     return language === 'en'
       ? `No active campaign spend data found in the last ${windowDays} days. Sync your ad account to run optimization checks.`
       : `Chưa có dữ liệu chi tiêu chiến dịch trong ${windowDays} ngày gần nhất. Hãy đồng bộ tài khoản quảng cáo để Uy đánh giá.`;
   }
   if (summary.proposalCount === 0) {
+    if (summary.untrackedCount > 0) {
+      return language === 'en'
+        ? `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days): ${summary.untrackedCount} lack a configured conversion result kind, so CPA and zero-result checks were skipped. Choose a conversion result kind in account settings.`
+        : `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày): ${summary.untrackedCount} chiến dịch chưa xác định loại kết quả chuyển đổi nên chưa kiểm tra CPA/cắt lỗ 0 kết quả. Hãy chọn loại kết quả trong cài đặt tài khoản.`;
+    }
+    if (!isVnd) {
+      return language === 'en'
+        ? `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days). No creative fatigue${hasRoas ? ' or ROAS' : ''} issues found (VND CPA guardrails apply only to VND accounts).`
+        : `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày). Không phát hiện bão hòa sáng tạo${hasRoas ? ' hay vi phạm ROAS' : ''} (ngưỡng CPA VND chỉ áp dụng cho tài khoản VND).`;
+    }
     return language === 'en'
-      ? `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days). All campaigns are within your CPA/ROAS and fatigue guardrails.`
-      : `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày). Tất cả đang nằm trong ngưỡng CPA/ROAS và tần suất an toàn.`;
+      ? `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days). No CPA${hasRoas ? ', ROAS,' : ''} or creative-fatigue alerts triggered.${hasRoas ? '' : ' ROAS checks require synced revenue data.'}`
+      : `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày). Không phát hiện cảnh báo CPA${hasRoas ? ', ROAS' : ''} hoặc bão hòa sáng tạo.${hasRoas ? '' : ' Chưa có dữ liệu doanh thu để kiểm tra ROAS.'}`;
   }
+  const untrackedNote =
+    summary.untrackedCount > 0
+      ? language === 'en'
+        ? ` (${summary.untrackedCount} campaigns need a conversion result kind configured for CPA/stop-loss checks.)`
+        : ` (${summary.untrackedCount} chiến dịch cần chọn loại kết quả chuyển đổi để bật kiểm tra CPA/cắt lỗ.)`
+      : '';
   if (language === 'en') {
-    return `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days): ${summary.proposalCount} proposals ready for approval (${summary.bleederCount} bleeders, ${summary.fatiguedCount} fatigued, ${summary.winnerCount} winners), est. ${summary.projectedSevenDaySavings} ${cur} 7-day savings.`;
+    return `Evaluated ${summary.campaignsEvaluated} campaigns (${summary.totalWindowSpend} ${cur} over ${windowDays} days): ${summary.proposalCount} proposals ready for approval (${summary.bleederCount} bleeders, ${summary.fatiguedCount} fatigued, ${summary.winnerCount} winners), est. ${summary.projectedSevenDaySavings} ${cur} 7-day savings.${untrackedNote}`;
   }
-  return `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày): ${summary.proposalCount} đề xuất chờ duyệt (${summary.bleederCount} đốt ngân sách, ${summary.fatiguedCount} bão hòa nội dung, ${summary.winnerCount} hiệu suất cao), ước tiết kiệm ${summary.projectedSevenDaySavings} ${cur}/7 ngày.`;
+  return `Đã đánh giá ${summary.campaignsEvaluated} chiến dịch (tổng chi ${summary.totalWindowSpend} ${cur} trong ${windowDays} ngày): ${summary.proposalCount} đề xuất chờ duyệt (${summary.bleederCount} đốt ngân sách, ${summary.fatiguedCount} bão hòa nội dung, ${summary.winnerCount} hiệu suất cao), ước tiết kiệm ${summary.projectedSevenDaySavings} ${cur}/7 ngày.${untrackedNote}`;
 }
 
 function computeBlockedReason(params: {
@@ -541,6 +560,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   let bleederCount = 0;
   let fatiguedCount = 0;
   let winnerCount = 0;
+  let untrackedCount = 0;
   let projectedDailySavings = ZERO;
   let projectedDailyReinvest = ZERO;
 
@@ -647,7 +667,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     const currentBudgetDec = parsePositiveDecimal(camp.currentDailyBudget);
     const currentBudgetStr = currentBudgetDec ? formatMoney(currentBudgetDec, decimals) : null;
 
-    let campaignStatus: 'healthy' | 'bleeder' | 'fatigued' | 'winner' = 'healthy';
+    let campaignStatus: 'healthy' | 'bleeder' | 'fatigued' | 'winner' | 'tracking_unset' = 'healthy';
     let isZeroResultBleeder = false;
     let isBleeder = false;
 
@@ -878,6 +898,10 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           }
         }
       }
+      if (!campHasConversionTracking) {
+        untrackedCount++;
+        if (campaignStatus === 'healthy') campaignStatus = 'tracking_unset';
+      }
     }
 
     evaluatedCampaigns.push({
@@ -920,6 +944,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     bleederCount,
     fatiguedCount,
     winnerCount,
+    untrackedCount,
     proposalCount: proposals.length,
     totalWindowSpend: formatMoney(totalWindowSpend, decimals),
     totalWindowRevenue: hasAnyRevenue ? formatMoney(totalWindowRevenue, decimals) : null,
@@ -1072,6 +1097,7 @@ function buildTrustedSummaryNumbers(input: AdsOptimizationAgentInput): string[] 
     String(s.bleederCount),
     String(s.fatiguedCount),
     String(s.winnerCount),
+    String(s.untrackedCount),
     String(s.proposalCount),
   ];
   addTrustedMoney(trusted, s.totalWindowSpend, cur);

@@ -188,36 +188,48 @@ function parseNonNegResultValue(value: unknown): Decimal | null {
   }
 }
 
-// Resolves a single conversion key for one campaign across its window/baseline rows:
-// - If the account explicitly configured `result_kind`, accept it ONLY when it is a conversion key
-//   (rejecting `clicks` / `engagements` so CPC never masquerades as CPA).
-// - If `result_kind` is unset, resolve per campaign: succeed only when exactly one real conversion
-//   key is present for that campaign (prevents mixed-objective Meta accounts from zeroing out
-//   messaging campaigns because another campaign logged leads).
-function resolveCampaignResultKind(
-  preferredResultKind: string | null,
-  campaignRows: ReadonlyArray<{ results: unknown }>,
-): string | null {
-  if (preferredResultKind) {
-    const normalized = preferredResultKind.trim().toLowerCase();
-    return CONVERSION_RESULT_KEY_SET.has(normalized) ? preferredResultKind : null;
-  }
-  const positiveKeys = new Set<string>();
-  const presentKeys = new Set<string>();
-  for (const row of campaignRows) {
+// Resolves a single conversion key using fixed precedence across CONVERSION_RESULT_KEYS:
+// 1. Account-configured `result_kind`: accepted ONLY when it is a conversion key (rejects `clicks` / `engagements`).
+// 2. Highest-precedence conversion key present in the campaign's own rows (handles multi-key TikTok rows like `complete_payment` + `conversion`).
+// 3. Highest-precedence conversion key observed anywhere on the account's spend history (so zero-conversion campaigns with `results: {}` still trigger Rule 1 stop-loss).
+// 4. Launch objective fallback (`messenger` -> `message`) or single-conversion provider (`google_ads` -> `conversion`).
+// Returns `null` when conversion tracking truly cannot be determined (never misreports as healthy).
+function findPrecedenceConversionKey(rows: ReadonlyArray<{ results: unknown }>): string | null {
+  let bestIdx = Number.POSITIVE_INFINITY;
+  let bestPositiveIdx = Number.POSITIVE_INFINITY;
+  for (const row of rows) {
     if (!row.results || typeof row.results !== 'object' || Array.isArray(row.results)) continue;
     const obj = row.results as Record<string, unknown>;
-    for (const key of CONVERSION_RESULT_KEYS) {
+    for (let i = 0; i < CONVERSION_RESULT_KEYS.length; i++) {
+      const key = CONVERSION_RESULT_KEYS[i]!;
       if (!Object.hasOwn(obj, key)) continue;
       const parsed = parseNonNegResultValue(obj[key]);
       if (parsed === null) continue;
-      presentKeys.add(key);
-      if (parsed.gt(0)) positiveKeys.add(key);
+      if (i < bestIdx) bestIdx = i;
+      if (parsed.gt(0) && i < bestPositiveIdx) bestPositiveIdx = i;
     }
   }
-  if (positiveKeys.size === 1) return [...positiveKeys][0] ?? null;
-  if (positiveKeys.size > 1) return null;
-  if (presentKeys.size === 1) return [...presentKeys][0] ?? null;
+  if (Number.isFinite(bestPositiveIdx)) return CONVERSION_RESULT_KEYS[bestPositiveIdx] ?? null;
+  if (Number.isFinite(bestIdx)) return CONVERSION_RESULT_KEYS[bestIdx] ?? null;
+  return null;
+}
+
+function resolveCampaignResultKind(params: {
+  preferredResultKind: string | null;
+  provider: string;
+  launchObjective: string | null;
+  accountFallbackKey: string | null;
+  campaignRows: ReadonlyArray<{ results: unknown }>;
+}): string | null {
+  if (params.preferredResultKind) {
+    const normalized = params.preferredResultKind.trim().toLowerCase();
+    return CONVERSION_RESULT_KEY_SET.has(normalized) ? params.preferredResultKind : null;
+  }
+  const campaignKey = findPrecedenceConversionKey(params.campaignRows);
+  if (campaignKey) return campaignKey;
+  if (params.accountFallbackKey) return params.accountFallbackKey;
+  if (params.launchObjective === 'messenger') return 'message';
+  if (params.provider === 'google_ads') return 'conversion';
   return null;
 }
 
@@ -606,6 +618,7 @@ export const adsOptimizationSource = defineQuery({
       {
         launchId: string;
         campaignName: string;
+        objective: string | null;
         currentDailyBudget: string;
         hasManageableObject: boolean;
         canRotateCreative: boolean;
@@ -654,6 +667,7 @@ export const adsOptimizationSource = defineQuery({
       launchByExternalId.set(campaignObj.externalId, {
         launchId: launch.id,
         campaignName: campaignObj.name || draftRow?.name || campaignObj.externalId,
+        objective: draftRow?.objective ?? null,
         currentDailyBudget: held.dailyBudget,
         hasManageableObject: Boolean(adSetObj || campaignObj),
         canRotateCreative,
@@ -742,10 +756,20 @@ export const adsOptimizationSource = defineQuery({
       bucket.rows.push(row);
     }
 
+    // Account-wide highest-precedence conversion key observed across spendRows when result_kind is unset.
+    const accountFallbackKey = account.resultKind ? null : findPrecedenceConversionKey(spendRows);
+
     let anyCampaignHasConversionTracking = false;
     const campaigns: AdsOptimizationCampaignSource[] = [];
     for (const [externalId, rawBucket] of rawByExternal.entries()) {
-      const resolvedKind = resolveCampaignResultKind(account.resultKind, rawBucket.rows);
+      const live = launchByExternalId.get(externalId);
+      const resolvedKind = resolveCampaignResultKind({
+        preferredResultKind: account.resultKind,
+        provider: account.provider,
+        launchObjective: live?.objective ?? null,
+        accountFallbackKey,
+        campaignRows: rawBucket.rows,
+      });
       const campaignHasConversionTracking = resolvedKind !== null;
       if (campaignHasConversionTracking) anyCampaignHasConversionTracking = true;
 
@@ -770,7 +794,6 @@ export const adsOptimizationSource = defineQuery({
       }
       if (windowDayRows.length === 0) continue;
 
-      const live = launchByExternalId.get(externalId);
       const targetKey = live?.launchId ?? externalId;
       const campaignName = plainLine(live?.campaignName || rawBucket.name || externalId, 200);
       const refreshTag = refreshDraftTagFor(targetKey);
@@ -1178,16 +1201,53 @@ export const adsOptimizationSubmitProposal = defineCommand({
       const startOn = addDays(today, 1);
       const endOn = addDays(startOn, 6);
 
-      // Reuse source campaign draft settings when available so targeting, destination URL, and Page stay intact.
+      // Reuse source campaign draft settings and verify live launch delivery & budget freshness.
       let sourcePlan: AdsCampaignPlanDraft | null = null;
+      let liveHeldBudget: string | null = null;
       if (proposal.launchId) {
-        const launchRow = await ctx.trx
-          .selectFrom('ludy_ads.ad_launch')
-          .select(['draft_id'])
-          .where('org_id', '=', ctx.orgId)
+        const rotateLaunch = await launchSelect(ctx)
           .where('id', '=', proposal.launchId)
+          .where('ad_account_id', '=', adAccountId)
+          .forUpdate()
           .executeTakeFirst();
-        if (launchRow?.draft_id) {
+        if (!rotateLaunch || rotateLaunch.state !== 'live') {
+          throw new DomainError('ADS_MANAGE_NOT_LIVE', 409, 'Chỉ gửi duyệt làm mới sáng tạo cho lần chạy quảng cáo đang hoạt động');
+        }
+        const [rotateObjs, rotateChanges] = await Promise.all([
+          objectsOf(ctx, rotateLaunch.id),
+          changesOf(ctx, rotateLaunch.id),
+        ]);
+        const rotateHeld = heldValues(
+          { dailyBudget: rotateLaunch.daily_budget, endOn: rotateLaunch.end_text },
+          rotateChanges,
+        );
+        const rotateCampState = objectStatusOf('campaign', rotateChanges);
+        const rotateAdSetState = rotateObjs.some((o) => o.slot === 'ad_set')
+          ? objectStatusOf('ad_set', rotateChanges)
+          : null;
+        const rotateInactive =
+          rotateHeld.endOn < today ||
+          rotateCampState.status === 'paused' ||
+          rotateCampState.status === 'archived' ||
+          rotateCampState.pending === 'pause' ||
+          rotateAdSetState?.status === 'paused' ||
+          rotateAdSetState?.status === 'archived' ||
+          rotateAdSetState?.pending === 'pause';
+        if (rotateInactive) {
+          throw new DomainError('ADS_MANAGE_NOT_LIVE', 409, 'Chiến dịch này đã dừng, kết thúc hoặc đang tạm dừng; hãy chạy đánh giá lại');
+        }
+        if (
+          proposal.currentDailyBudget &&
+          !new Decimal(rotateHeld.dailyBudget).eq(new Decimal(proposal.currentDailyBudget))
+        ) {
+          throw new DomainError(
+            'ADS_OPTIMIZATION_STALE_SNAPSHOT',
+            409,
+            'Ngân sách hiện tại của chiến dịch đã thay đổi so với bản đánh giá; hãy chạy đánh giá lại trước khi gửi duyệt',
+          );
+        }
+        liveHeldBudget = rotateHeld.dailyBudget;
+        if (rotateLaunch.draft_id) {
           const draftRow = await ctx.trx
             .selectFrom('ludy_ads.ad_campaign_draft as d')
             .innerJoin('ludy_ads.ad_account as a', (j) =>
@@ -1221,7 +1281,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
               sql<string | null>`d.max_spend::text`.as('max_spend'),
             ])
             .where('d.org_id', '=', ctx.orgId)
-            .where('d.id', '=', launchRow.draft_id)
+            .where('d.id', '=', rotateLaunch.draft_id)
             .executeTakeFirst();
           if (draftRow) sourcePlan = planOf(draftRow);
         }
@@ -1245,7 +1305,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
       if (refreshVariants.length === 0) {
         throw new DomainError('ADS_OPTIMIZATION_NO_VARIANTS', 422, 'Không có mẫu nội dung làm mới để tạo bản nháp');
       }
-      const dailyBudget = proposal.currentDailyBudget ?? sourcePlan?.dailyBudget ?? (cur === 'VND' ? '100000' : '10.00');
+      const dailyBudget = liveHeldBudget ?? proposal.currentDailyBudget ?? sourcePlan?.dailyBudget ?? (cur === 'VND' ? '100000' : '10.00');
       const rawLink = sourcePlan?.linkUrl ?? null;
       const linkUrl = rawLink && isSafeAdsHttpsUrl(rawLink) ? rawLink : null;
       if (!linkUrl) {
@@ -1281,6 +1341,25 @@ export const adsOptimizationSubmitProposal = defineCommand({
       }
 
       const sourceVariants = sourcePlan?.variants ?? [];
+      // Filter out archived creative assets (draft_save rejects archived assets) while keeping mediaFileId intact.
+      const candidateAssetIds = Array.from(
+        new Set(
+          sourceVariants
+            .map((v) => v.creativeAssetId?.toLowerCase() ?? null)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      );
+      const activeAssetIds = new Set<string>();
+      if (candidateAssetIds.length > 0) {
+        const activeRows = await ctx.trx
+          .selectFrom('ludy_ads.ad_creative_asset')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', candidateAssetIds)
+          .where('status', '<>', 'archived')
+          .execute();
+        for (const r of activeRows) activeAssetIds.add(r.id.toLowerCase());
+      }
       const plan: AdsCampaignPlanDraft = {
         name: refreshDraftName,
         objective,
@@ -1300,12 +1379,14 @@ export const adsOptimizationSubmitProposal = defineCommand({
         mediaFileId: sourcePlan?.mediaFileId ?? null,
         variants: refreshVariants.map((v, idx) => {
           const srcVariant = sourceVariants[idx] ?? sourceVariants[0];
+          const srcAssetId = srcVariant?.creativeAssetId?.toLowerCase() ?? null;
+          const keepAssetId = srcAssetId && activeAssetIds.has(srcAssetId) ? srcVariant!.creativeAssetId : undefined;
           return {
             headline: v.headline,
             primaryText: v.primaryText,
             callToAction: v.callToAction,
             ...(srcVariant?.mediaFileId !== undefined ? { mediaFileId: srcVariant.mediaFileId } : {}),
-            ...(srcVariant?.creativeAssetId !== undefined ? { creativeAssetId: srcVariant.creativeAssetId } : {}),
+            ...(keepAssetId !== undefined ? { creativeAssetId: keepAssetId } : {}),
           };
         }),
       };

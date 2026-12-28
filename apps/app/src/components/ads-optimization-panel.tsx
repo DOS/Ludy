@@ -588,8 +588,19 @@ export function AdsOptimizationPanel({
             </Card>
           </div>
 
+          {snapshot.summary.untrackedCount > 0 && (
+            <Alert>{t('optimization.untrackedNotice', { count: snapshot.summary.untrackedCount })}</Alert>
+          )}
+
           {snapshot.proposals.length === 0 ? (
-            <Empty compact title={t('optimization.noProposals')} />
+            <Empty
+              compact
+              title={
+                snapshot.summary.untrackedCount > 0
+                  ? t('optimization.noProposalsWithUntracked')
+                  : t('optimization.noProposals')
+              }
+            />
           ) : (
             <ul className="space-y-3" data-testid="ads-optimization-proposals">
               {snapshot.proposals.map((p) => {
