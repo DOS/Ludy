@@ -1088,4 +1088,98 @@ suite('eSign Slice 4e post-signature obligations, renewals, and Vy Home alerts (
     expect(proposedCompeting.proposal?.depositProposal?.amount).toBe('6000000');
     expect(proposedCompeting.proposal?.depositProposal?.depositPercent).toBeUndefined();
   });
+
+  it('rejects secondary % tokens in the same deposit clause without a competing keyword (#13159)', async () => {
+    const multiPercentQuote = 'Đặt cọc 30% và 70% khi bàn giao (tương đương 6.000.000 VND).';
+    const fullwidthQuote = 'Đặt cọc 30％ và 70％ khi bàn giao (tương đương 6.000.000 VND).';
+    const repeatedClauseQuote = 'Đặt cọc 30%; nếu chậm thì đặt cọc 50% (tương đương 6.000.000 VND).';
+    const leadingMultiQuote = '30% và 70% đặt cọc khi bàn giao (tương đương 6.000.000 VND).';
+
+    const proposeDepositPercent = async (title: string, text: string, depositPercent: number) => {
+      const envId = await createEnvelopeFor(member, { title, completed: true });
+      const res = await runtime.execute<{
+        proposal: { depositProposal?: { amount: string; depositPercent?: number | null } } | null;
+      }>(
+        'sign.obligation.propose',
+        {
+          envelopeId: envId,
+          promptVersion: 'v1',
+          extractedPages: [{ page: 1, text }],
+          proposal: {
+            counterpartyName: null,
+            effectiveDate: null,
+            expiryDate: null,
+            renewalNoticeDays: null,
+            autoRenew: false,
+            contractValue: null,
+            currency: 'VND',
+            citations: [],
+            obligations: [],
+            depositProposal: {
+              amount: '6000000',
+              currency: 'VND',
+              dueDays: null,
+              depositPercent,
+              pageNumber: 1,
+              quoteExcerpt: text,
+              proposedByAi: true,
+            },
+            proposedByAi: true,
+          },
+        },
+        { actor: asUser(member), orgId: org.orgId },
+      );
+      return res.proposal?.depositProposal;
+    };
+
+    const acceptedFirst = await proposeDepositPercent('Deposit Multi Percent Accept 30', multiPercentQuote, 30);
+    expect(acceptedFirst?.amount).toBe('6000000');
+    expect(acceptedFirst?.depositPercent).toBe(30);
+
+    const rejectedSecond = await proposeDepositPercent('Deposit Multi Percent Reject 70', multiPercentQuote, 70);
+    expect(rejectedSecond?.amount).toBe('6000000');
+    expect(rejectedSecond?.depositPercent).toBeUndefined();
+
+    const acceptedFullwidthFirst = await proposeDepositPercent(
+      'Deposit Fullwidth Percent Accept 30',
+      fullwidthQuote,
+      30,
+    );
+    expect(acceptedFullwidthFirst?.depositPercent).toBe(30);
+
+    const rejectedFullwidthSecond = await proposeDepositPercent(
+      'Deposit Fullwidth Percent Reject 70',
+      fullwidthQuote,
+      70,
+    );
+    expect(rejectedFullwidthSecond?.depositPercent).toBeUndefined();
+
+    const acceptedRepeatedFirst = await proposeDepositPercent(
+      'Deposit Repeated Clause Accept 30',
+      repeatedClauseQuote,
+      30,
+    );
+    expect(acceptedRepeatedFirst?.depositPercent).toBe(30);
+
+    const acceptedRepeatedSecond = await proposeDepositPercent(
+      'Deposit Repeated Clause Accept 50',
+      repeatedClauseQuote,
+      50,
+    );
+    expect(acceptedRepeatedSecond?.depositPercent).toBe(50);
+
+    const rejectedLeadingFirst = await proposeDepositPercent(
+      'Deposit Leading Multi Percent Reject 30',
+      leadingMultiQuote,
+      30,
+    );
+    expect(rejectedLeadingFirst?.depositPercent).toBeUndefined();
+
+    const acceptedLeadingSecond = await proposeDepositPercent(
+      'Deposit Leading Multi Percent Accept 70',
+      leadingMultiQuote,
+      70,
+    );
+    expect(acceptedLeadingSecond?.depositPercent).toBe(70);
+  });
 });
