@@ -12,6 +12,9 @@ import {
   type CostingProjectPnlBucketOut,
   type CostingProjectPnlPeriodKind,
   type CostingProjectPnlReportOut,
+  type CostingProjectTargetAlertCountsOut,
+  type CostingProjectTargetFlag,
+  type CostingProjectTargetStatus,
 } from '@ludy/kernel-contract';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { accountFor } from './account-map.ts';
@@ -27,8 +30,118 @@ export const OTHER_ASSIGNED_COST_OBJECT_CODE = 'OTHER_ASSIGNED';
 type DecimalNum = InstanceType<typeof Decimal>;
 
 const ZERO: DecimalNum = money('0');
+const HUNDRED: DecimalNum = money('100');
 const TT99_OPEX_PREFIXES = ['641', '642'] as const;
 const TT133_OPEX_PREFIXES = ['642'] as const;
+
+function toFixedPct(value: DecimalNum): string {
+  const rounded = value.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  return rounded.isZero() ? '0.00' : rounded.toFixed(2);
+}
+
+export interface CostObjectTargetThreshold {
+  readonly costObjectKind: CostObjectKind;
+  readonly costObjectCode: string;
+  readonly targetBudget: string | null;
+  readonly minGrossMarginPct: string | null;
+}
+
+export interface ProjectTargetEvaluation {
+  readonly targetBudget: string | null;
+  readonly minGrossMarginPct: string | null;
+  readonly budgetVariance: string | null;
+  readonly budgetUsedPct: string | null;
+  readonly marginVariancePct: string | null;
+  readonly overBudget: boolean;
+  readonly lowMargin: boolean;
+  readonly targetFlags: CostingProjectTargetFlag[];
+  readonly targetStatus: CostingProjectTargetStatus;
+}
+
+/**
+ * Evaluates optional per-project target budget and minimum gross-margin% thresholds
+ * strictly with decimal.js (zero JS Number money math).
+ * - over_budget: (directCost + opex) > targetBudget (equal to budget is ok)
+ * - low_margin: exact unrounded grossProfit / revenue * 100 < minGrossMarginPct (checked via cross-multiplication)
+ * - unconfigured: both targetBudget and minGrossMarginPct are null
+ * - Dual breaches keep both flags in `targetFlags` and booleans; `targetStatus` prioritizes `over_budget`.
+ */
+export function evaluateProjectTargetThresholds(input: {
+  readonly revenue: string;
+  readonly directCost: string;
+  readonly opex: string;
+  readonly target?: Pick<CostObjectTargetThreshold, 'targetBudget' | 'minGrossMarginPct'> | null | undefined;
+}): ProjectTargetEvaluation {
+  const rawBudget = input.target?.targetBudget ?? null;
+  const rawMinMargin = input.target?.minGrossMarginPct ?? null;
+  if (rawBudget === null && rawMinMargin === null) {
+    return {
+      targetBudget: null,
+      minGrossMarginPct: null,
+      budgetVariance: null,
+      budgetUsedPct: null,
+      marginVariancePct: null,
+      overBudget: false,
+      lowMargin: false,
+      targetFlags: [],
+      targetStatus: 'unconfigured',
+    };
+  }
+
+  const rev = money(input.revenue);
+  const direct = money(input.directCost);
+  const opex = money(input.opex);
+  const grossProfit = rev.minus(direct);
+  const totalCost = direct.plus(opex);
+
+  let targetBudget: string | null = null;
+  let budgetVariance: string | null = null;
+  let budgetUsedPct: string | null = null;
+  let overBudget = false;
+  if (rawBudget !== null) {
+    const budgetDec = money(rawBudget);
+    targetBudget = canonical(budgetDec);
+    budgetVariance = canonical(totalCost.minus(budgetDec));
+    overBudget = totalCost.gt(budgetDec);
+    budgetUsedPct = budgetDec.gt(ZERO) ? toFixedPct(totalCost.div(budgetDec).times(HUNDRED)) : null;
+  }
+
+  let minGrossMarginPct: string | null = null;
+  let marginVariancePct: string | null = null;
+  let lowMargin = false;
+  if (rawMinMargin !== null) {
+    const minMarginDec = money(rawMinMargin);
+    minGrossMarginPct = toFixedPct(minMarginDec);
+    if (rev.gt(ZERO)) {
+      const actualMarginDec = grossProfit.div(rev).times(HUNDRED);
+      marginVariancePct = toFixedPct(actualMarginDec.minus(minMarginDec));
+      // Exact cross-multiplication avoids rounding borderline values like 19.999% up to 20.00%.
+      lowMargin = grossProfit.times(HUNDRED).lt(minMarginDec.times(rev));
+    }
+  }
+
+  const targetFlags: CostingProjectTargetFlag[] = [];
+  if (overBudget) targetFlags.push('over_budget');
+  if (lowMargin) targetFlags.push('low_margin');
+
+  const targetStatus: CostingProjectTargetStatus = overBudget
+    ? 'over_budget'
+    : lowMargin
+      ? 'low_margin'
+      : 'ok';
+
+  return {
+    targetBudget,
+    minGrossMarginPct,
+    budgetVariance,
+    budgetUsedPct,
+    marginVariancePct,
+    overBudget,
+    lowMargin,
+    targetFlags,
+    targetStatus,
+  };
+}
 
 export interface ProjectPnlAccountPrefixes {
   readonly revenue: readonly string[];
@@ -123,12 +236,14 @@ export interface BuildProjectPnlInput {
   readonly to: string;
   readonly legalEntityId: string;
   readonly regime: AccountingRegime;
+  readonly currency?: string | undefined;
   readonly projectsLookupAvailable: boolean;
   readonly projectNamesById?: ReadonlyMap<string, string>;
   readonly limit?: number | undefined;
   readonly filterKind?: CostObjectKind | undefined;
   readonly filterCode?: string | undefined;
   readonly rows: readonly RawProjectPnlRow[];
+  readonly targets?: readonly CostObjectTargetThreshold[] | undefined;
   readonly periodTotals: ProjectPnlPeriodTotals;
 }
 
@@ -158,6 +273,7 @@ function finalizeBucket(
   directCost: DecimalNum,
   opex: DecimalNum,
   entryCount: number,
+  target?: CostObjectTargetThreshold | null,
 ): CostingProjectPnlBucketOut {
   const grossProfit = revenue.minus(directCost);
   const netProfit = grossProfit.minus(opex);
@@ -166,8 +282,15 @@ function finalizeBucket(
   const gpStr = canonical(grossProfit);
   const opexStr = canonical(opex);
   const netStr = canonical(netProfit);
+  const grossMarginPct = computeGrossMarginPct(revStr, gpStr);
   const netMarginPct = computeGrossMarginPct(revStr, netStr);
   const status = classifyCostingMarginStatus(revStr, netStr, netMarginPct);
+  const evalResult = evaluateProjectTargetThresholds({
+    revenue: revStr,
+    directCost: directStr,
+    opex: opexStr,
+    target,
+  });
   return {
     costObjectKind: kind,
     costObjectCode: code,
@@ -176,11 +299,21 @@ function finalizeBucket(
     revenue: revStr,
     directCost: directStr,
     grossProfit: gpStr,
+    grossMarginPct,
     opex: opexStr,
     netProfit: netStr,
     netMarginPct,
     status,
     entryCount,
+    targetBudget: evalResult.targetBudget,
+    minGrossMarginPct: evalResult.minGrossMarginPct,
+    budgetVariance: evalResult.budgetVariance,
+    budgetUsedPct: evalResult.budgetUsedPct,
+    marginVariancePct: evalResult.marginVariancePct,
+    overBudget: evalResult.overBudget,
+    lowMargin: evalResult.lowMargin,
+    targetFlags: evalResult.targetFlags,
+    targetStatus: evalResult.targetStatus,
   };
 }
 
@@ -239,12 +372,25 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
     }
   }
 
+  const targetsByKey = new Map<string, CostObjectTargetThreshold>();
+  for (const t of input.targets ?? []) {
+    const code = normalizeCode(t.costObjectCode);
+    if (code === null) continue;
+    targetsByKey.set(JSON.stringify([t.costObjectKind, code]), {
+      costObjectKind: t.costObjectKind,
+      costObjectCode: code,
+      targetBudget: t.targetBudget,
+      minGrossMarginPct: t.minGrossMarginPct,
+    });
+  }
+
   const allAssigned = [...assignedMap.values()].map((b) => {
     const label =
       b.kind === 'project' && b.id !== null && projectNames?.has(b.id)
         ? (projectNames.get(b.id) as string)
         : b.code;
-    return finalizeBucket(b.kind, b.code, b.id, label, b.revenue, b.cogs.plus(b.wip), b.opex, b.entryCount);
+    const target = b.kind !== null ? (targetsByKey.get(JSON.stringify([b.kind, b.code])) ?? null) : null;
+    return finalizeBucket(b.kind, b.code, b.id, label, b.revenue, b.cogs.plus(b.wip), b.opex, b.entryCount, target);
   });
 
   allAssigned.sort((a, b) => {
@@ -261,6 +407,19 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
     if (normalizedFilterCode !== null && b.costObjectCode !== normalizedFilterCode) return false;
     return true;
   });
+
+  const targetAlertCounts: CostingProjectTargetAlertCountsOut = {
+    overBudgetCount: 0,
+    lowMarginCount: 0,
+    okCount: 0,
+    unconfiguredCount: 0,
+  };
+  for (const item of filteredAssigned) {
+    if (item.overBudget) targetAlertCounts.overBudgetCount += 1;
+    if (item.lowMargin) targetAlertCounts.lowMarginCount += 1;
+    if (item.targetStatus === 'ok') targetAlertCounts.okCount += 1;
+    else if (item.targetStatus === 'unconfigured') targetAlertCounts.unconfiguredCount += 1;
+  }
 
   const totalAssignedCount = allAssigned.length;
   const visibleProjects = filteredAssigned.slice(0, limit);
@@ -339,6 +498,7 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
     to: input.to,
     legalEntityId: input.legalEntityId,
     regime: input.regime,
+    ...(input.currency !== undefined ? { currency: input.currency } : {}),
     projectsLookupAvailable: input.projectsLookupAvailable,
     projects: visibleProjects,
     otherAssigned,
@@ -366,6 +526,7 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
       b02Opex: canonical(periodOpex),
       wipMovement: canonical(periodWip),
     },
+    targetAlertCounts,
     totalAssignedCount,
     truncated,
   };

@@ -181,6 +181,10 @@ import {
   zCostingProfitabilityReport,
   zCostingProjectPnlInput,
   zCostingProjectPnlReport,
+  zCostingTargetListInput,
+  zCostingTargetListOutput,
+  zCostingTargetSetInput,
+  zCostingTargetSetOutput,
 } from './finance-costing.ts';
 import { zFinancePeriodicChecklist, zFinancePeriodicChecklistInput } from './finance-periodic-ops.ts';
 import { zFinanceRiskControlSummary, zFinanceRiskControlSummaryInput } from './finance-risk-control.ts';
@@ -1787,12 +1791,17 @@ export const financeContractParts = {
   // Wave 70b (Refs #8126): SME Costing & Profitability Hub (read-only gross margin by SKU, customer, and channel).
   // Wave 29-2 (Refs #13187): GL-reconciled Project/Contract/Department P&L engine.
   // Wave 30-3 (Refs #13358): Overhead allocation preview, draft PKT proposal, and metered zero-PII AI note.
+  // Wave 30-2 (Refs #13357): optional per-project target budget and minimum gross-margin% thresholds.
   financeCosting: {
     profitability: oc.input(zCostingProfitabilityInput).output(zCostingProfitabilityReport),
     projectPnl: oc.input(zCostingProjectPnlInput).output(zCostingProjectPnlReport),
     overheadPreview: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadPreviewOut),
     overheadPropose: oc.input(zCostingOverheadPreviewInput).output(zCostingOverheadProposeOut),
     overheadNote: oc.input(zCostingOverheadNoteAsk).output(zCostingOverheadNoteOut),
+    targets: {
+      list: oc.input(zCostingTargetListInput).output(zCostingTargetListOutput),
+      set: oc.input(zCostingTargetSetInput).output(zCostingTargetSetOutput),
+    },
   },
   // Wave 7C-2A (Refs #10960): Working Capital (DSO/DPO), Live AR/AP Aging, Party Concentration & Credit-Risk Watchlist.
   financeWorkingCapital: {

@@ -62701,6 +62701,10 @@ export const en = {
         project_pnl: 'Read project, contract, and department P&L (month, quarter, YTD) reconciled to the Income Statement',
         overhead_preview: 'Preview unassigned operating overhead allocation across projects, contracts, or departments',
         overhead_propose: 'Create a draft PKT journal voucher proposal to allocate unassigned operating overhead',
+        target: {
+          list: 'List project, contract, and department target budget and minimum gross-margin thresholds',
+          set: 'Set, update, or clear a project, contract, or department target budget and minimum gross-margin threshold',
+        },
       },
       tax_filing_receipt: {
         record: 'Archive an electronic tax filing receipt (PDF/XML) with SHA-256 verification',
