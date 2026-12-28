@@ -3,12 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
+  BUILTIN_PROJECT_TEMPLATE_KEYS,
   FLOW_AI_ACTIONS,
   FLOW_AI_UNAVAILABLE_MODES,
   FLOW_AUTO_RUN_ACTIONS,
   FLOW_EVENT_TRIGGER_EVENTS,
   FLOW_LIMITS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  zBuiltinProjectTemplateKey,
   type FlowAiUnavailableMode,
   type FlowAllowedAction,
   type FlowConditionLeaf,
@@ -256,8 +258,10 @@ export function validateStepConfig(step: FlowStep): boolean {
       return nonEmptyStr(cfg.title);
     case 'projects.flow.create_task':
       return uuidOrTokenStr(cfg.projectId) && nonEmptyStr(cfg.title);
-    case 'projects.flow.create_project_from_template':
-      return uuidOrTokenStr(cfg.templateId) || nonEmptyStr(cfg.builtinKey);
+    case 'projects.flow.create_project_from_template': {
+      const trimmedBuiltinKey = typeof cfg.builtinKey === 'string' ? cfg.builtinKey.trim() : cfg.builtinKey;
+      return uuidOrTokenStr(cfg.templateId) || zBuiltinProjectTemplateKey.safeParse(trimmedBuiltinKey).success;
+    }
     case 'crm.flow.move_deal':
       return uuidOrTokenStr(cfg.stageId);
     case 'kernel.flow.assign_conversation':
@@ -299,15 +303,57 @@ export function validateStepConfig(step: FlowStep): boolean {
   }
 }
 
+const TOP_LEVEL_ID_KEYS = [
+  'projectId',
+  'templateId',
+  'builtinKey',
+  'dealId',
+  'stageId',
+  'assigneeUserId',
+  'conversationId',
+  'channelId',
+  'legalEntityId',
+] as const;
+
+const PAYLOAD_ID_KEYS = [
+  'conversationId',
+  'quoteId',
+  'id',
+  'bookingId',
+  'orderId',
+  'campaignId',
+  'draftId',
+] as const;
+
 export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] {
   return steps.map((step) => {
+    const cfg: Record<string, unknown> = { ...step.config };
+    for (const key of TOP_LEVEL_ID_KEYS) {
+      if (typeof cfg[key] === 'string') {
+        const trimmed = (cfg[key] as string).trim();
+        if (key === 'legalEntityId' && trimmed.length === 0) {
+          delete cfg[key];
+        } else {
+          cfg[key] = trimmed;
+        }
+      }
+    }
     const meta = FLOW_ACTION_CATALOG[step.actionType];
-    if (meta?.mode !== 'proposal') return step;
-    const cfg = { ...step.config };
-    if (typeof cfg.title === 'string') {
-      const trimmed = cfg.title.trim();
-      if (trimmed.length > 0) cfg.title = trimmed;
-      else delete cfg.title;
+    if (meta?.mode === 'proposal') {
+      if (typeof cfg.title === 'string') {
+        const trimmed = cfg.title.trim();
+        if (trimmed.length > 0) cfg.title = trimmed;
+        else delete cfg.title;
+      }
+      if (cfg.payload && typeof cfg.payload === 'object' && !Array.isArray(cfg.payload)) {
+        const nextPayload: Record<string, unknown> = { ...(cfg.payload as Record<string, unknown>) };
+        for (const key of PAYLOAD_ID_KEYS) {
+          if (typeof nextPayload[key] === 'string') {
+            nextPayload[key] = (nextPayload[key] as string).trim();
+          }
+        }
+        cfg.payload = nextPayload;
+      }
     }
     return { ...step, config: cfg };
   });
@@ -379,17 +425,28 @@ function StepConfigFields({
         </div>
       );
 
-    case 'projects.flow.create_project_from_template':
+    case 'projects.flow.create_project_from_template': {
+      const currentBuiltinKey = readStr('builtinKey').trim();
+      const isValidBuiltinKey = zBuiltinProjectTemplateKey.safeParse(currentBuiltinKey).success;
       return (
         <div className="grid gap-3 sm:grid-cols-2">
           <Field id={`step-${index}-builtinKey`} label={t('builder.fields.templateKey')}>
             {(ctrl) => (
-              <Input
+              <NativeSelect
                 {...ctrl}
-                value={readStr('builtinKey')}
-                placeholder="client_onboarding"
+                className="w-full"
+                value={isValidBuiltinKey ? currentBuiltinKey : ''}
                 onChange={(e) => setStr('builtinKey', e.target.value)}
-              />
+              >
+                {!isValidBuiltinKey && (
+                  <NativeSelectOption value="">{t('builder.fields.selectTemplate')}</NativeSelectOption>
+                )}
+                {BUILTIN_PROJECT_TEMPLATE_KEYS.map((key) => (
+                  <NativeSelectOption key={key} value={key}>
+                    {t(`builder.fields.builtinTemplates.${key.replaceAll('-', '_')}` as never)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
             )}
           </Field>
           <Field id={`step-${index}-name`} label={t('builder.fields.projectName')}>
@@ -404,6 +461,7 @@ function StepConfigFields({
           </Field>
         </div>
       );
+    }
 
     case 'messenger.message.system_post':
       return (

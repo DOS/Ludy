@@ -582,6 +582,7 @@ export function InboxPage() {
           setTab(value as InboxTab);
           setSelected(new Set());
           setConfidenceFilter('all');
+          setFlowOnly(false);
         }}
       >
         {/* On a narrow screen the tabs scroll inside their row (#1270), as the ledger's do (#615). */}
@@ -662,7 +663,7 @@ export function InboxPage() {
               <p>{t('signatureAll', { count: listed.length })}</p>
             </CollapsibleAlertBar>
           )}
-          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow)) && (
+          {((bulkEnabled && selectable.length > 0) || (tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
             <div className="accounting-panel-reveal mb-3 overflow-hidden rounded-xl border border-border bg-card">
               <FilterBar
                 variant="embedded"
@@ -695,7 +696,7 @@ export function InboxPage() {
                         )}
                       </div>
                     )}
-                    {((tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow)) && (
+                    {((tab === 'pending' && financeInstalled) || flowCount > 0 || Boolean(search.flow) || flowOnly) && (
                       <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('filter.label')}>
                         {tab === 'pending' && financeInstalled && (
                           <>
@@ -755,7 +756,7 @@ export function InboxPage() {
                             </Button>
                           </>
                         )}
-                        {(flowCount > 0 || Boolean(search.flow)) && (
+                        {(flowCount > 0 || Boolean(search.flow) || flowOnly) && (
                           <Button
                             type="button"
                             variant={activeFlowFilter !== 'all' ? 'secondary' : 'outline'}

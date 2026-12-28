@@ -8,7 +8,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BUILTIN_PROJECT_TEMPLATE_KEYS,
   FLOW_EVENT_TRIGGER_EVENTS,
+  zBuiltinProjectTemplateKey,
   zFlowCreateInput,
   type FlowDryRunResult,
   type FlowRunView,
@@ -159,6 +161,7 @@ const { FlowTemplatesGallery } = await import('../src/components/flows/flow-temp
 const { FlowDryRunPanel } = await import('../src/components/flows/flow-dry-run-panel.tsx');
 const { FlowRunsDrawer } = await import('../src/components/flows/flow-runs-drawer.tsx');
 const { ProposalBadges } = await import('../src/components/proposal-badges.tsx');
+const { NotificationDetailPane } = await import('../src/components/notification-detail.tsx');
 const { InboxPage } = await import('../src/routes/inbox.tsx');
 
 function renderNode(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
@@ -648,21 +651,117 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       expect((cfg.payload as Record<string, unknown>).title, action).toBeUndefined();
     }
 
-    // Step validation blocks blank required fields and normalizes proposal titles cleanly on submit.
+    // Built-in project template action defaultConfig must match BUILTIN_PROJECT_TEMPLATE_KEYS (hyphenated).
+    const projectTemplateDefault = FLOW_ACTION_CATALOG['projects.flow.create_project_from_template'].defaultConfig;
+    expect(zBuiltinProjectTemplateKey.safeParse(projectTemplateDefault.builtinKey).success).toBe(true);
+    expect((BUILTIN_PROJECT_TEMPLATE_KEYS as readonly string[]).includes(String(projectTemplateDefault.builtinKey))).toBe(true);
+    expect(
+      validateStepConfig({
+        id: 's1',
+        kind: 'action',
+        actionType: 'projects.flow.create_project_from_template',
+        config: { builtinKey: 'client_onboarding' },
+      }),
+    ).toBe(false);
+    expect(
+      validateStepConfig({
+        id: 's1',
+        kind: 'action',
+        actionType: 'projects.flow.create_project_from_template',
+        config: { builtinKey: 'client-onboarding' },
+      }),
+    ).toBe(true);
+
+    // Step validation blocks blank required fields and normalizes proposal titles & all IDs cleanly on submit.
     expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: '' } })).toBe(false);
     expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up' } })).toBe(true);
     expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } } })).toBe(false);
     expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: 'Hello' } } })).toBe(true);
     const normalized = normalizeStepsForSubmit([
       {
+        id: 's1',
+        kind: 'action',
+        actionType: 'projects.flow.create_task',
+        config: { projectId: `  ${FLOW_A_ID}  `, title: 'Kickoff' },
+      },
+      {
         id: 's2',
         kind: 'action',
         actionType: 'crm.quote.send_approved',
-        config: { title: '   ', legalEntityId: FLOW_A_ID, payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } },
+        config: {
+          title: '   ',
+          legalEntityId: ` ${FLOW_A_ID} `,
+          payload: { quoteId: `  {{trigger.quote.id}}  `, via: 'link' },
+        },
       },
     ]);
-    expect(normalized[0]?.config.title).toBeUndefined();
-    expect(normalized[0]?.config.legalEntityId).toBe(FLOW_A_ID);
+    expect(normalized[0]?.config.projectId).toBe(FLOW_A_ID);
+    expect(normalized[1]?.config.title).toBeUndefined();
+    expect(normalized[1]?.config.legalEntityId).toBe(FLOW_A_ID);
+    expect((normalized[1]?.config.payload as Record<string, unknown> | undefined)?.quoteId).toBe('{{trigger.quote.id}}');
+
+    // Flow notifications (kernel.flow_notice and kernel.flow_paused) render cleanly and link to /$slug/ai-flows.
+    const noticeHtml = renderNode(
+      <NotificationDetailPane
+        slug="demo"
+        row={{
+          type: 'one',
+          item: {
+            id: '01900000-0000-7000-8000-000000000701',
+            kind: 'kernel.flow_notice',
+            subjectType: 'kernel.automation_flow',
+            subjectId: FLOW_A_ID,
+            detail: { flowId: FLOW_A_ID, runId: RUN_A_ID },
+            read: false,
+            tainted: false,
+            createdAt: '2026-12-28T09:00:00Z',
+          },
+        }}
+        onMarkSingleRead={vi.fn()}
+        onMarkGroupRead={vi.fn()}
+        markPending={false}
+      />,
+      'vi',
+    );
+    expect(noticeHtml).toContain(viMessages.notifications.detail.titles.kernel_flow_notice);
+    expect(noticeHtml).toContain(viMessages.notifications.text.flow_notice);
+    expect(noticeHtml).toContain('href="/demo/ai-flows"');
+
+    const pausedHtml = renderNode(
+      <NotificationDetailPane
+        slug="demo"
+        row={{
+          type: 'one',
+          item: {
+            id: '01900000-0000-7000-8000-000000000702',
+            kind: 'kernel.flow_paused',
+            subjectType: 'kernel.automation_flow',
+            subjectId: FLOW_C_ID,
+            detail: { reason: 'consecutive_failures' },
+            read: false,
+            tainted: false,
+            createdAt: '2026-12-28T09:05:00Z',
+          },
+        }}
+        onMarkSingleRead={vi.fn()}
+        onMarkGroupRead={vi.fn()}
+        markPending={false}
+      />,
+      'en',
+    );
+    expect(pausedHtml).toContain(en.notifications.detail.titles.kernel_flow_paused);
+    expect(pausedHtml).toContain(en.notifications.text.flow_paused_consecutive_failures);
+    expect(pausedHtml).toContain('href="/demo/ai-flows"');
+
+    // Deep-linked flow filter remains clearable even when Finance is uninstalled and zero flow items match.
+    state.modules = ['kernel', 'crm'];
+    state.search = { flow: FLOW_C_ID };
+    state.qc.setQueryData(['org', 'get'], { role: 'owner', permissions: [], inboundAddress: null });
+    state.qc.setQueryData(['files', 'recent'], []);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], []);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending', sourceFlowId: FLOW_C_ID }], []);
+    const emptyFlowInboxHtml = renderNode(<InboxPage />, 'vi');
+    expect(emptyFlowInboxHtml).toContain('data-testid="filter-flow-originated"');
 
     // Unsupported dry-run triggers show honest unsupported-preview copy rather than misleading zero-records error.
     expect(DRY_RUN_SUPPORTED_TRIGGERS.has('crm.deal.won')).toBe(true);

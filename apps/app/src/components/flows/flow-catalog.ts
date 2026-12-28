@@ -357,7 +357,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R1',
     module: 'projects',
     batchEligible: false,
-    defaultConfig: { builtinKey: 'client_onboarding', name: '' },
+    defaultConfig: { builtinKey: 'client-onboarding', name: '' },
   },
   'crm.flow.move_deal': {
     actionType: 'crm.flow.move_deal',
