@@ -3334,7 +3334,7 @@ export function MonthEndHubView({
         period={month}
         legalEntityId={entity.legalEntityId}
         ready={entity.ready && orgMatchesSlug && Boolean(orgQuery.data)}
-        isOwner={orgQuery.data ? orgMatchesSlug && orgQuery.data.role === 'owner' : true}
+        isOwner={orgMatchesSlug && orgQuery.data ? orgQuery.data.role === 'owner' : true}
         className="mb-4"
       />
 

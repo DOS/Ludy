@@ -19,6 +19,7 @@ import {
   isClosingDossierForbiddenError,
   isClosingDossierPeriodOpenError,
   nextAnnouncementMessage,
+  normalizeCfoRiskBand,
 } from '../src/lib/cfo-dossier.ts';
 
 const cache = vi.hoisted(() => ({ current: null as unknown as QueryClient }));
@@ -51,7 +52,11 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { CfoFlashReportCardContent } = await import('../src/components/finance/cfo-flash-report-card.tsx');
-const { ClosingDossierPdfCardContent } = await import('../src/components/finance/closing-dossier-pdf-card.tsx');
+const {
+  ClosingDossierPdfCardContent,
+  ClosingDossierPollTimeoutError,
+  runClosingDossierPdfPollOrRender,
+} = await import('../src/components/finance/closing-dossier-pdf-card.tsx');
 
 const SAMPLE_SHA = 'a'.repeat(64);
 const ENTITY_ID = '00000000-0000-4000-8000-000000000002';
@@ -314,6 +319,11 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
     expect(isClosingDossierPeriodOpenError({ data: { code: 'ARCHIVE_PERIOD_OPEN' } })).toBe(true);
     expect(isClosingDossierForbiddenError({ code: 'FORBIDDEN' })).toBe(true);
     expect(cfoHardBlockerCountFromLine5('5. ... (3 cảnh báo chặn).')).toBe(3);
+    expect(cfoHardBlockerCountFromLine5('5. ... (4 CẢNH BÁO CHẶN).')).toBe(4);
+    expect(normalizeCfoRiskBand('5. Trạng thái: RỦI RO CAO.')).toBe('high_risk');
+    expect(normalizeCfoRiskBand('5. Trạng thái: Cần Rà Soát.')).toBe('needs_review');
+    expect(normalizeCfoRiskBand('5. Trạng thái: Rủi Ro Thấp.')).toBe('low_risk');
+    expect(normalizeCfoRiskBand('5. Không xác định.')).toBe('unknown');
     expect(buildCfoFlashCopyText(makeDraft())).toContain('1. Doanh thu kỳ 2026-11');
     expect(nextAnnouncementMessage('Đã sao chép', 'Đã sao chép')).toBe('Đã sao chép\u00a0');
 
@@ -325,5 +335,110 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
     expect(collectLeafKeys(enCatalog.financeClosingDossier)).toEqual(
       collectLeafKeys(viCatalog.financeClosingDossier),
     );
+  });
+
+  it('cancels stale PDF download runs across rapid 2026-11 -> 2026-10 -> 2026-11 switches via runIdRef', async () => {
+    const scopeNov = 'acme\ne1\n2026-11';
+    const scopeOct = 'acme\ne1\n2026-10';
+    let currentScope = scopeNov;
+    let currentRunId = 1;
+    const activeJobRef: { current: { scopeKey: string; jobId: string } | null } = { current: null };
+
+    let resolveInitial!: (value: { status: 'pending'; jobId: string; period: string }) => void;
+    const renderPdf = vi.fn(
+      () =>
+        new Promise<{ status: 'pending'; jobId: string; period: string }>((resolve) => {
+          resolveInitial = resolve;
+        }),
+    );
+    const poll = vi.fn(async () => ({ status: 'pending' as const, jobId: 'job-stale', period: '2026-11' }));
+
+    const run1RunId = currentRunId;
+    const run1Promise = runClosingDossierPdfPollOrRender(
+      {
+        capturedScope: scopeNov,
+        activeJobRef,
+        isStale: () => currentRunId !== run1RunId || currentScope !== scopeNov,
+      },
+      { renderPdf, poll, sleep: async () => {}, pollMaxAttempts: 2 },
+    );
+
+    // Rapid switch: 2026-11 -> 2026-10 -> 2026-11
+    currentScope = scopeOct;
+    currentRunId += 1;
+    activeJobRef.current = null;
+
+    currentScope = scopeNov;
+    currentRunId += 1;
+    activeJobRef.current = null;
+
+    // Even though currentScope is back to scopeNov, run1's monotonic runId is stale.
+    resolveInitial({ status: 'pending', jobId: 'job-stale', period: '2026-11' });
+    await expect(run1Promise).resolves.toBeNull();
+    expect(poll).not.toHaveBeenCalled();
+    expect(activeJobRef.current).toBeNull();
+  });
+
+  it('preserves activeJobId on poll timeout so retry resumes polling instead of enqueuing a duplicate', async () => {
+    const scope = 'acme\ne1\n2026-11';
+    const activeJobRef: { current: { scopeKey: string; jobId: string } | null } = { current: null };
+    const readyPayload = {
+      status: 'ready' as const,
+      filename: 'bao-cao-khoa-ky-2026-11.pdf',
+      contentType: 'application/pdf' as const,
+      pdfBase64: Buffer.from('%PDF-1.7\nok').toString('base64'),
+      sha256: SAMPLE_SHA,
+      pageCount: 1,
+      bytes: 11,
+      payloadSha256: SAMPLE_SHA,
+    };
+
+    const renderPdf = vi.fn(async () => ({ status: 'pending' as const, jobId: 'job-1', period: '2026-11' }));
+    let pollCalls = 0;
+    const poll = vi.fn(async () => {
+      pollCalls += 1;
+      if (pollCalls <= 2) {
+        return { status: 'pending' as const, jobId: 'job-1', period: '2026-11' };
+      }
+      return readyPayload;
+    });
+
+    await expect(
+      runClosingDossierPdfPollOrRender(
+        { capturedScope: scope, activeJobRef, isStale: () => false },
+        { renderPdf, poll, sleep: async () => {}, pollMaxAttempts: 2 },
+      ),
+    ).rejects.toBeInstanceOf(ClosingDossierPollTimeoutError);
+
+    expect(renderPdf).toHaveBeenCalledTimes(1);
+    expect(activeJobRef.current).toEqual({ scopeKey: scope, jobId: 'job-1' });
+
+    // Retry resumes polling job-1 immediately without calling renderPdf again.
+    const resumed = await runClosingDossierPdfPollOrRender(
+      { capturedScope: scope, activeJobRef, isStale: () => false },
+      { renderPdf, poll, sleep: async () => {}, pollMaxAttempts: 2 },
+    );
+
+    expect(renderPdf).toHaveBeenCalledTimes(1);
+    expect(poll).toHaveBeenLastCalledWith('job-1');
+    expect(resumed).toEqual(readyPayload);
+    expect(activeJobRef.current).toBeNull();
+  });
+
+  it('clears activeJobId when polling fails with a non-timeout error so next retry starts fresh', async () => {
+    const scope = 'acme\ne1\n2026-11';
+    const activeJobRef: { current: { scopeKey: string; jobId: string } | null } = { current: null };
+    const renderPdf = vi.fn(async () => ({ status: 'pending' as const, jobId: 'job-dead', period: '2026-11' }));
+    const poll = vi.fn(async () => {
+      throw new Error('CLOSING_DOSSIER_PDF_FAILED');
+    });
+
+    await expect(
+      runClosingDossierPdfPollOrRender(
+        { capturedScope: scope, activeJobRef, isStale: () => false },
+        { renderPdf, poll, sleep: async () => {}, pollMaxAttempts: 2 },
+      ),
+    ).rejects.toThrow('CLOSING_DOSSIER_PDF_FAILED');
+    expect(activeJobRef.current).toBeNull();
   });
 });

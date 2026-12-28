@@ -47,7 +47,7 @@ export interface CfoFlashAi {
 export const CFO_FLASH_AI_KEEP_MS = 30 * 60 * 1000;
 export const CFO_FLASH_AI_KEEP_MAX = 200;
 export const CLOSING_DOSSIER_RELAY_WAIT_MS = 6_000;
-const CLOSING_DOSSIER_POLL_INTERVAL_MS = 150;
+export const CLOSING_DOSSIER_POLL_INTERVAL_MS = 400;
 
 export function cfoFlashAi(
   reader: CfoFlashAi['reader'],
@@ -57,9 +57,10 @@ export function cfoFlashAi(
 }
 
 function inferRiskBand(line5: string): CfoFlashPolishFacts['riskBand'] {
-  if (line5.includes('rủi ro cao')) return 'high_risk';
-  if (line5.includes('cần rà soát')) return 'needs_review';
-  if (line5.includes('rủi ro thấp')) return 'low_risk';
+  const normalized = line5.toLocaleLowerCase('vi');
+  if (normalized.includes('rủi ro cao')) return 'high_risk';
+  if (normalized.includes('cần rà soát')) return 'needs_review';
+  if (normalized.includes('rủi ro thấp')) return 'low_risk';
   return 'unknown';
 }
 
@@ -80,7 +81,7 @@ export function buildCfoFlashPolishFacts(
     hasTaxPayable: draft.normalizedAmounts.taxPayable !== null,
     missingSourceCount: draft.missingSources.length,
     riskBand: inferRiskBand(line5),
-    hasHardBlockers: line5.includes('cảnh báo chặn'),
+    hasHardBlockers: line5.toLocaleLowerCase('vi').includes('cảnh báo chặn'),
   };
 }
 

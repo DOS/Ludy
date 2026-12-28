@@ -250,4 +250,69 @@ describe('runClosingDossierPdfJob (#13539)', () => {
       expect(store.blobs.size, c.name).toBe(0);
     }
   });
+
+  it('rethrows transient DomainError codes on retryable attempt and records failure on final attempt', async () => {
+    const transientErrors = [
+      new DomainError('OVERLOADED', 503, 'overloaded'),
+      new DomainError('RETRY', 409, 'serialization failure'),
+      new DomainError('INTERNAL', 500, 'internal db error'),
+      new DomainError('AUTH_NOT_READY', 503, 'auth grants missing'),
+      new DomainError('RATE_LIMITED', 429, 'rate limited'),
+    ];
+
+    for (const transientErr of transientErrors) {
+      const job = makeJob();
+      const store = memoryStore();
+      const query = vi.fn(async () => { throw transientErr; });
+      const execute = vi.fn(async () => ({ ok: true }));
+      const extractFn = vi.fn();
+
+      await expect(
+        runClosingDossierPdfJob({ runtime: asRuntime(query, execute), store, extract: asExtract(extractFn) }, job, 0),
+        transientErr.code,
+      ).rejects.toBe(transientErr);
+      expect(execute, transientErr.code).not.toHaveBeenCalled();
+
+      await runClosingDossierPdfJob(
+        { runtime: asRuntime(query, execute), store, extract: asExtract(extractFn) },
+        job,
+        CLOSING_DOSSIER_RETRY_LIMIT,
+      );
+      expect(execute, transientErr.code).toHaveBeenCalledWith(
+        'finance.closing_dossier.complete',
+        expect.objectContaining({ jobId: job.jobId, ok: false, errorCode: 'CLOSING_DOSSIER_PDF_FAILED' }),
+        expect.any(Object),
+      );
+      expect(store.blobs.size, transientErr.code).toBe(0);
+    }
+  });
+
+  it('keeps deterministic 4xx DomainError codes terminal without retrying on first attempt', async () => {
+    const terminalErrors = [
+      new DomainError('FORBIDDEN', 403, 'forbidden'),
+      new DomainError('NOT_FOUND', 404, 'missing'),
+      new DomainError('INVALID', 422, 'invalid input'),
+      new DomainError('MODULE_OFF', 404, 'module off'),
+      new DomainError('ARCHIVE_PERIOD_OPEN', 422, 'period open'),
+    ];
+
+    for (const terminalErr of terminalErrors) {
+      const job = makeJob();
+      const store = memoryStore();
+      const query = vi.fn(async () => { throw terminalErr; });
+      const execute = vi.fn(async () => ({ ok: true }));
+      const extractFn = vi.fn();
+
+      await expect(
+        runClosingDossierPdfJob({ runtime: asRuntime(query, execute), store, extract: asExtract(extractFn) }, job, 0),
+        terminalErr.code,
+      ).resolves.toBeUndefined();
+      expect(execute, terminalErr.code).toHaveBeenCalledWith(
+        'finance.closing_dossier.complete',
+        expect.objectContaining({ jobId: job.jobId, ok: false, errorCode: 'CLOSING_DOSSIER_PDF_FAILED' }),
+        expect.any(Object),
+      );
+      expect(store.blobs.size, terminalErr.code).toBe(0);
+    }
+  });
 });

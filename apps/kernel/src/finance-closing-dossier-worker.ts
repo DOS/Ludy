@@ -19,6 +19,21 @@ const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d] as const;
 
 export const CLOSING_DOSSIER_RETRY_LIMIT = 1;
 
+// Transient DomainError codes produced by toDomainError (packages/kernel-runtime/src/errors.ts)
+// that warrant a pg-boss retry when !isFinal. Deterministic 4xx codes (403/404/422/MODULE_OFF/
+// ARCHIVE_PERIOD_OPEN/CONFLICT/etc.) stay terminal to avoid wasted retries.
+const TRANSIENT_DOMAIN_ERROR_CODES = new Set([
+  'OVERLOADED', // 503 (53400)
+  'RETRY', // 409 (40001 / 40P01)
+  'INTERNAL', // 500 (default / 55000 / 25006 / etc.)
+  'AUTH_NOT_READY', // 503 (55000 AUTH_GRANTS_MISSING)
+  'RATE_LIMITED', // 429 (P0001 rate limits)
+]);
+
+function isTransientDomainError(error: unknown): boolean {
+  return error instanceof DomainError && TRANSIENT_DOMAIN_ERROR_CODES.has(error.code);
+}
+
 export interface ClosingDossierPdfJob {
   orgId: string;
   targetKind: 'closing_dossier_pdf';
@@ -85,7 +100,7 @@ export async function runClosingDossierPdfJob(
       { actor: SYSTEM, orgId: job.orgId },
     );
   } catch (error) {
-    if (error instanceof DomainError || isFinal) {
+    if ((error instanceof DomainError && !isTransientDomainError(error)) || isFinal) {
       await recordFailureBestEffort(runtime, job.orgId, job.jobId, 'CLOSING_DOSSIER_PDF_FAILED');
       return;
     }

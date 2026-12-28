@@ -317,19 +317,99 @@ export function ClosingDossierPdfCardContent({
   );
 }
 
-async function resolvePdfResultWithPolling(
-  initial: Awaited<ReturnType<typeof client.financeClosingDossier.renderPdf>>,
-  isStale: () => boolean,
-): Promise<FinanceClosingDossierReadyOut | null> {
-  if (initial.status === 'ready') return initial;
-  for (let attempt = 0; attempt < POLL_MAX_ATTEMPTS; attempt += 1) {
-    if (isStale()) return null;
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    if (isStale()) return null;
-    const polled = await client.financeClosingDossier.poll({ jobId: initial.jobId });
-    if (polled.status === 'ready') return polled;
+export class ClosingDossierPollTimeoutError extends ApiError {
+  readonly jobId: string;
+
+  constructor(jobId: string) {
+    super('CLOSING_DOSSIER_PDF_BUSY', 503, null);
+    this.name = 'ClosingDossierPollTimeoutError';
+    this.jobId = jobId;
   }
-  throw new ApiError('CLOSING_DOSSIER_PDF_BUSY', 503, null);
+}
+
+interface ClosingDossierActiveJob {
+  scopeKey: string;
+  jobId: string;
+}
+
+interface ClosingDossierPdfDownloadDeps {
+  renderPdf: () => Promise<Awaited<ReturnType<typeof client.financeClosingDossier.renderPdf>>>;
+  poll: (jobId: string) => Promise<Awaited<ReturnType<typeof client.financeClosingDossier.poll>>>;
+  sleep?: ((ms: number) => Promise<void>) | undefined;
+  pollIntervalMs?: number | undefined;
+  pollMaxAttempts?: number | undefined;
+}
+
+export async function runClosingDossierPdfPollOrRender(
+  state: {
+    capturedScope: string;
+    activeJobRef: { current: ClosingDossierActiveJob | null };
+    isStale: () => boolean;
+  },
+  deps: ClosingDossierPdfDownloadDeps,
+): Promise<FinanceClosingDossierReadyOut | null> {
+  const { capturedScope, activeJobRef, isStale } = state;
+  if (isStale()) return null;
+
+  const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
+  const pollMaxAttempts = deps.pollMaxAttempts ?? POLL_MAX_ATTEMPTS;
+
+  const resumedJobId =
+    activeJobRef.current && activeJobRef.current.scopeKey === capturedScope
+      ? activeJobRef.current.jobId
+      : null;
+
+  let jobId: string;
+  let checkImmediately = false;
+
+  if (resumedJobId) {
+    jobId = resumedJobId;
+    checkImmediately = true;
+  } else {
+    const initial = await deps.renderPdf();
+    if (isStale()) return null;
+    if (initial.status === 'ready') {
+      if (activeJobRef.current?.scopeKey === capturedScope) {
+        activeJobRef.current = null;
+      }
+      return initial;
+    }
+    jobId = initial.jobId;
+    activeJobRef.current = { scopeKey: capturedScope, jobId };
+  }
+
+  const clearIfSameJob = () => {
+    if (
+      !isStale() &&
+      activeJobRef.current?.scopeKey === capturedScope &&
+      activeJobRef.current.jobId === jobId
+    ) {
+      activeJobRef.current = null;
+    }
+  };
+
+  try {
+    for (let attempt = 0; attempt < pollMaxAttempts; attempt += 1) {
+      if (isStale()) return null;
+      if (!(checkImmediately && attempt === 0)) {
+        await sleep(pollIntervalMs);
+        if (isStale()) return null;
+      }
+      const polled = await deps.poll(jobId);
+      if (isStale()) return null;
+      if (polled.status === 'ready') {
+        clearIfSameJob();
+        return polled;
+      }
+    }
+    throw new ClosingDossierPollTimeoutError(jobId);
+  } catch (error) {
+    if (!(error instanceof ClosingDossierPollTimeoutError)) {
+      clearIfSameJob();
+    }
+    throw error;
+  }
 }
 
 export function ClosingDossierPdfCard({
@@ -355,14 +435,26 @@ export function ClosingDossierPdfCard({
   const period = controlledPeriod ?? internalPeriod;
   const scopeKey = `${slug}\n${legalEntityId ?? ''}\n${period}`;
   const scopeKeyRef = useRef(scopeKey);
-  scopeKeyRef.current = scopeKey;
+  const runIdRef = useRef(0);
+  const activeJobRef = useRef<ClosingDossierActiveJob | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      runIdRef.current += 1;
     };
   }, []);
+  useEffect(() => {
+    if (scopeKeyRef.current !== scopeKey) {
+      scopeKeyRef.current = scopeKey;
+      runIdRef.current += 1;
+      activeJobRef.current = null;
+    }
+    return () => {
+      runIdRef.current += 1;
+    };
+  }, [scopeKey]);
 
   const [downloadedState, setDownloadedState] = useState<{
     scopeKey: string;
@@ -390,21 +482,34 @@ export function ClosingDossierPdfCard({
   });
 
   const downloadMutation = useMutation({
-    mutationFn: async (capturedScope: string) => {
-      const isStale = () => !mountedRef.current || scopeKeyRef.current !== capturedScope;
-      const initial = await client.financeClosingDossier.renderPdf(input);
-      if (isStale()) return null;
-      const res = await resolvePdfResultWithPolling(initial, isStale);
+    mutationFn: async ({
+      scopeKey: capturedScope,
+      runId: capturedRunId,
+    }: {
+      scopeKey: string;
+      runId: number;
+    }) => {
+      const isStale = () =>
+        !mountedRef.current ||
+        runIdRef.current !== capturedRunId ||
+        scopeKeyRef.current !== capturedScope;
+      const res = await runClosingDossierPdfPollOrRender(
+        { capturedScope, activeJobRef, isStale },
+        {
+          renderPdf: () => client.financeClosingDossier.renderPdf(input),
+          poll: (jobId) => client.financeClosingDossier.poll({ jobId }),
+        },
+      );
       if (!res || isStale()) return null;
       if (previewQuery.data && res.payloadSha256 !== previewQuery.data.payloadSha256) {
         void previewQuery.refetch();
       }
       const blob = decodeBase64ToBlob(res.pdfBase64, res.contentType);
       const computedSha = await computeFileSha256Hex(blob);
+      if (isStale()) return null;
       if (computedSha !== res.sha256.toLowerCase()) {
         throw new ApiError('CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH', 500, null);
       }
-      if (isStale()) return null;
       triggerBlobDownload(blob, res.filename);
       return {
         scopeKey: capturedScope,
@@ -416,20 +521,32 @@ export function ClosingDossierPdfCard({
         },
       };
     },
-    onSuccess: (result) => {
-      if (result && mountedRef.current && result.scopeKey === scopeKeyRef.current) {
+    onSuccess: (result, { scopeKey: capturedScope, runId: capturedRunId }) => {
+      if (
+        result &&
+        mountedRef.current &&
+        runIdRef.current === capturedRunId &&
+        result.scopeKey === scopeKeyRef.current &&
+        capturedScope === scopeKeyRef.current
+      ) {
         setDownloadedState(result);
         setDownloadErrorState(null);
       }
     },
-    onError: (err, capturedScope) => {
-      if (mountedRef.current && capturedScope === scopeKeyRef.current) {
+    onError: (err, { scopeKey: capturedScope, runId: capturedRunId }) => {
+      if (
+        mountedRef.current &&
+        runIdRef.current === capturedRunId &&
+        capturedScope === scopeKeyRef.current
+      ) {
         setDownloadErrorState({ scopeKey: capturedScope, message: errorMessage(err) });
       }
     },
   });
 
   const handlePeriodChange = (next: string) => {
+    runIdRef.current += 1;
+    activeJobRef.current = null;
     setInternalPeriod(next);
     setDownloadedState(null);
     setDownloadErrorState(null);
@@ -516,12 +633,17 @@ export function ClosingDossierPdfCard({
       {...pickerProps}
       preview={previewQuery.data}
       state="ready"
-      downloadPending={downloadMutation.isPending && downloadMutation.variables === scopeKey}
+      downloadPending={
+        downloadMutation.isPending &&
+        downloadMutation.variables?.scopeKey === scopeKey &&
+        downloadMutation.variables?.runId === runIdRef.current
+      }
       downloadError={activeDownloadError}
       downloaded={activeDownloaded}
       onDownload={() => {
         setDownloadErrorState(null);
-        downloadMutation.mutate(scopeKey);
+        const runId = ++runIdRef.current;
+        downloadMutation.mutate({ scopeKey, runId });
       }}
       monthEndHrefSlug={showMonthEndLink ? slug : undefined}
       {...(className !== undefined ? { className } : {})}
