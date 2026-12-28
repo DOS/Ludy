@@ -16,6 +16,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { AdsAutopilotDraftBuilder } from '../components/ads-autopilot-draft-builder.tsx';
+import { AdsOptimizationPanel } from '../components/ads-optimization-panel.tsx';
 import { BoostSuggestions } from '../components/ads-boost.tsx';
 import { CampaignAsk, hasWaitingRequest } from '../components/ads-campaign-ask.tsx';
 import { ManageSuggestions } from '../components/ads-manage.tsx';
@@ -222,6 +223,12 @@ export function AdsCampaignsPage() {
             canManage={canManage}
             pages={pages}
             onOpenDraft={openThe}
+          />
+          <AdsOptimizationPanel
+            key={`optimization:${account.id}`}
+            account={account}
+            aiOn={aiOn}
+            canManage={canManage}
           />
           {aiOn && <CampaignAsk key={account.id} account={account} focusBrief={search.ask === true && !search.draft} brief={brief} onBrief={setBrief} sourcePostId={start?.sourcePostId ?? null} requests={requests.data ?? []} onOpenDraft={openThe} />}
           {/* The posts the marketing coworker suggests boosting (W3, #3834): a suggestion only. */}

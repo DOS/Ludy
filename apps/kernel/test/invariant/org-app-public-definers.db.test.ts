@@ -218,6 +218,21 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context settlement definer (requires ctx_org_id, ctx_actor_type IN (user, system) bound to p_actor_type/p_actor_id, system-only expiry, and matching terminal proposal status/decided_by); appends human_decision/completed vy_activity_step and settles waiting_approval runs once zero pending proposals remain without widening user write RLS on vy_routine tables (#13531)',
     { reason: '#13531 (Vy Routines Slice 2 Step 0: unified routine run proposal settlement definer, Step 1 PR pending)', expires: '2027-07-31' },
   ],
+  [
+    'ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)',
+    'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13495, Refs #13355)',
+    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_mail.hosted_dkim_key_drop(uuid)',
+    'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13495, Refs #13355)',
+    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
+  ],
+  [
+    'ludy_mail.hosted_domain_held_elsewhere(text)',
+    'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13495, Refs #13355)',
+    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [

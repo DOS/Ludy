@@ -1133,6 +1133,16 @@ import {
   zAdsAutopilotStateView,
 } from './ads-autopilot.ts';
 import {
+  ADS_OPTIMIZATION_ROAS_RANGE_ISSUE,
+  validAdsOptimizationGuardrails,
+  zAdsOptimizationEvaluateInput,
+  zAdsOptimizationEvaluationView,
+  zAdsOptimizationGuardrailsOverrides,
+  zAdsOptimizationStateView,
+  zAdsOptimizationSubmitProposalInput,
+  zAdsOptimizationSubmitProposalResult,
+} from './ads-optimization.ts';
+import {
   ADS_SANDBOX_CURRENCIES,
   zAdAccountLiveView,
   zAdAccountView,
@@ -1619,6 +1629,20 @@ export const adsContract = {
   autopilotRevokePolicy: oc
     .input(zAdsAutopilotPolicyRevokeInput.extend({ idempotencyKey: zId }))
     .output(z.object({ policyId: zId, status: z.literal('revoked') })),
+  // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection,
+  // and 1-tap human-in-the-loop VND proposals (Owner Decision A2).
+  optimizationState: oc.input(z.strictObject({ adAccountId: zId })).output(zAdsOptimizationStateView),
+  optimizationGuardrailsSet: oc
+    .input(
+      zAdsOptimizationGuardrailsOverrides
+        .extend({ adAccountId: zId, idempotencyKey: zId })
+        .refine(validAdsOptimizationGuardrails, ADS_OPTIMIZATION_ROAS_RANGE_ISSUE),
+    )
+    .output(zAdsOptimizationStateView),
+  optimizationEvaluate: oc.input(zAdsOptimizationEvaluateInput).output(zAdsOptimizationEvaluationView),
+  optimizationSubmitProposal: oc
+    .input(zAdsOptimizationSubmitProposalInput)
+    .output(zAdsOptimizationSubmitProposalResult),
 };
 
   // Projects and a task board on kernel tasks (#2591, ADR-0048). Off-switchable via LUDY_MODULES.
