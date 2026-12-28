@@ -1722,6 +1722,7 @@ export interface CrmDealSettingTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   booking_prep_on: Generated<boolean>;
   quiet_customer_days: Generated<number>;
+  dy_stale_followup_days: number | null;
 }
 
 /** ludy_crm.deal_stage_history */
@@ -1761,6 +1762,7 @@ export interface CrmDealTable {
   referred_by_party_id: string | null;
   referred_by_origin: ColumnType<string, string | undefined, NotGranted>;
   referral_won_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dy_stale_triage: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_crm.dy_action_bundle */
