@@ -81537,6 +81537,7 @@ export const en = {
       pauseTargetOrg: 'Warning: this pauses all AI coworkers across the organization.',
       pauseConfirm: 'Confirm pause',
       killSwitchActive: 'This AI coworker has an active emergency pause',
+      killSwitchSharedScopeHint: 'Note: releasing this switch resumes AI across its entire shared scope, not only this coworker.',
       partialPauseBadge: 'Partially paused',
       partialPauseHint: 'Some agents or modules for this coworker are still running.',
     },

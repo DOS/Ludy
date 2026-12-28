@@ -18,6 +18,8 @@ import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole, VyActivitySubjectType } from '@ludy/db';
 import { lockVyActivityParent } from './vy-activity.ts';
 import {
+  AGENT_PLAYBOOK_INSTRUCTIONS_MAX,
+  AGENT_PLAYBOOK_TITLE_MAX,
   bankAccountRuleKey,
   CASH_FORECAST_ITEM_LABEL_MAX,
   CRM_ACTIVITY_ATTENDEE_NAME_MAX,
@@ -904,6 +906,16 @@ export const PERSONAL_DATA_COLUMNS = {
   },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
+  'ludy_kernel.agent_playbook.title': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Title of a coworker Company Playbook / SOP (#13441); matching personal data is redacted in place while keeping the playbook usable',
+  },
+  'ludy_kernel.agent_playbook.instructions': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Operating instructions prose of a coworker Company Playbook / SOP (#13441); matching personal data is redacted in place on erasure',
+  },
   'ludy_kernel.channel_connection.display_name': {
     kind: 'name',
     handling: 'erase',
@@ -9738,6 +9750,43 @@ export const personalDataErase = defineCommand({
     add('ludy_notes.sop_onboarding_pack.title', sopOnboardingPacks.filter((p) => p.title).length);
     add('ludy_notes.sop_onboarding_pack.description', sopOnboardingPacks.filter((p) => p.description).length);
     add('ludy_notes.sop_onboarding_pack.role_label', sopOnboardingPacks.filter((p) => p.role_label).length);
+    // Coworker Company Playbooks / SOPs (#13441): redact matching personal data in place while preserving title non-empty and length constraints.
+    const { rows: agentPlaybooks } = await sql<{ title: boolean; instructions: boolean }>`
+      UPDATE ludy_kernel.agent_playbook t
+         SET title = CASE
+               WHEN ${mentions('t.title')} THEN COALESCE(
+                 NULLIF(
+                   pg_catalog.btrim(
+                     CASE
+                       WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}) > ${AGENT_PLAYBOOK_TITLE_MAX}::int
+                         THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}, ${AGENT_PLAYBOOK_TITLE_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                       ELSE ${freeTextRedact(probe, sql.ref('t.title'), ERASED_TEXT_MARK)}
+                     END
+                   ),
+                   ''
+                 ),
+                 ${ERASED_TEXT_MARK}
+               )
+               ELSE t.title
+             END,
+             instructions = CASE
+               WHEN ${mentions('t.instructions')} THEN
+                 CASE
+                   WHEN pg_catalog.char_length(${freeTextRedact(probe, sql.ref('t.instructions'), ERASED_TEXT_MARK)}) > ${AGENT_PLAYBOOK_INSTRUCTIONS_MAX}::int
+                     THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.instructions'), ERASED_TEXT_MARK)}, ${AGENT_PLAYBOOK_INSTRUCTIONS_MAX - ERASED_TEXT_MARK.length}::int) || ${ERASED_TEXT_MARK}
+                   ELSE ${freeTextRedact(probe, sql.ref('t.instructions'), ERASED_TEXT_MARK)}
+                 END
+               ELSE t.instructions
+             END,
+             version = t.version + 1,
+             updated_by = COALESCE(${ctx.actor.type === 'user' ? ctx.actor.userId : null}::uuid, t.updated_by),
+             updated_at = GREATEST(t.updated_at, pg_catalog.clock_timestamp(), ${ctx.now})
+        FROM ludy_kernel.agent_playbook o
+       WHERE o.org_id = t.org_id AND o.id = t.id AND t.org_id = ${ctx.orgId}::uuid
+         AND (${mentions('t.title')} OR ${mentions('t.instructions')})
+       RETURNING ${mentions('o.title')} AS title, ${mentions('o.instructions')} AS instructions`.execute(ctx.trx);
+    add('ludy_kernel.agent_playbook.title', agentPlaybooks.filter((p) => p.title).length);
+    add('ludy_kernel.agent_playbook.instructions', agentPlaybooks.filter((p) => p.instructions).length);
     const { rows: sharedNoteAttachments } =
       lockedSharedNoteIds.length === 0
         ? { rows: [] }

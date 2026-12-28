@@ -81543,6 +81543,7 @@ export const vi = {
       pauseTargetOrg: 'Cảnh báo: thao tác này sẽ tạm dừng toàn bộ AI của tổ chức.',
       pauseConfirm: 'Xác nhận tạm dừng',
       killSwitchActive: 'Đồng nghiệp AI này đang có công tắc tạm dừng',
+      killSwitchSharedScopeHint: 'Lưu ý: mở lại công tắc này sẽ bật lại AI trên toàn phạm vi dùng chung, không chỉ riêng đồng nghiệp đang xem.',
       partialPauseBadge: 'Tạm dừng một phần',
       partialPauseHint: 'Một phần tác tử hoặc phân hệ của đồng nghiệp này vẫn đang chạy.',
     },

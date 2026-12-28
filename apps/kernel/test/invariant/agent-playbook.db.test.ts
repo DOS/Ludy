@@ -511,6 +511,54 @@ suite('AI Coworker agent_playbook RLS, write guards, immutability, profile secre
     expect(memberProfile.canEditPlaybook).toBe(false);
     expect(memberProfile.budgets).toBeNull();
 
+    // PDPL find + erase redacts personal data stored in agent_playbook.title and instructions
+    // so erased data is no longer returned by kernel.agent.profile.get to any role.
+    const pdplEmail = 'pdpl.sop.subject@example.invalid';
+    await appRt.execute<AgentPlaybookView>(
+      'kernel.agent.playbook.upsert',
+      {
+        coworkerKey: 'sales',
+        title: `SOP lien he ${pdplEmail}`,
+        instructions: `Gui bao gia cho ${pdplEmail} truoc 17h.`,
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const found = await appRt.execute<{ matches: Array<{ column: string }> }>(
+      'kernel.personal_data.find',
+      { value: pdplEmail },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const matchedCols = new Set(found.matches.map((m) => m.column));
+    expect(matchedCols.has('ludy_kernel.agent_playbook.title')).toBe(true);
+    expect(matchedCols.has('ludy_kernel.agent_playbook.instructions')).toBe(true);
+
+    const ownerMfa: UserActor = {
+      type: 'user',
+      userId: ownerA,
+      aal: 'aal2',
+      sessionId: randomUUID(),
+      mfaAt: Math.floor(Date.now() / 1000),
+    };
+    const erased = await appRt.execute<{ erased: Array<{ column: string; rows: number }> }>(
+      'kernel.personal_data.erase',
+      { value: pdplEmail },
+      { actor: ownerMfa, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(erased.erased).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ column: 'ludy_kernel.agent_playbook.title', rows: 1 }),
+        expect.objectContaining({ column: 'ludy_kernel.agent_playbook.instructions', rows: 1 }),
+      ]),
+    );
+
+    const salesAfterErase = await appRt.query<AgentProfile>(
+      'kernel.agent.profile.get',
+      { coworkerKey: 'sales' },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(salesAfterErase.playbook?.title).not.toContain(pdplEmail);
+    expect(salesAfterErase.playbook?.instructions).not.toContain(pdplEmail);
+
     // org_purge deletes Org A's playbooks while preserving Org B's playbooks.
     const dayMs = 86_400_000;
     await admin(async (c) => {

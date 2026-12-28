@@ -343,7 +343,7 @@ describe('AgentProfilePage (#13441)', () => {
     expect(html).toContain('ai-meter');
   });
 
-  it('shows partial pause badge and keeps emergency pause available when another agent or module is still running', () => {
+  it('shows partial pause badge, kill-switch scope labels, and shared-scope warning for org/shared switches', () => {
     const partialProfile: AgentProfile = {
       ...BASE_PROFILE,
       liveStatus: 'active',
@@ -357,11 +357,22 @@ describe('AgentProfilePage (#13441)', () => {
           reason: 'Maintenance',
           engagedAt: '2026-11-12T09:50:00.000Z',
         },
+        {
+          id: '00000000-0000-7000-8000-000000000202',
+          scope: 'module',
+          target: 'messenger',
+          reason: 'Chat pause',
+          engagedAt: '2026-11-12T09:55:00.000Z',
+        },
       ],
     };
     const html = renderProfile(partialProfile, 'vi');
     expect(html).toContain('profile-partial-pause-badge');
     expect(html).toContain('profile-emergency-pause');
+    expect(html).toContain('profile-kill-switch-scope-00000000-0000-7000-8000-000000000201');
+    expect(html).not.toContain('profile-kill-switch-shared-warn-00000000-0000-7000-8000-000000000201');
+    expect(html).toContain('profile-kill-switch-scope-00000000-0000-7000-8000-000000000202');
+    expect(html).toContain('profile-kill-switch-shared-warn-00000000-0000-7000-8000-000000000202');
   });
 
   it('renders read-only Playbook and hides owner/admin budgets & controls for normal members', () => {

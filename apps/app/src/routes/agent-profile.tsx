@@ -692,32 +692,54 @@ export function AgentProfilePage() {
                 <p className="mt-1 text-xs">{t('identity.partialPauseHint')}</p>
               )}
               <ul className="mt-2 space-y-2">
-                {profile.killSwitches.map((ks) => (
-                  <li key={ks.id} className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs">
-                      {tAgents('killSwitchSince', { when: f.dateTime(ks.engagedAt) })}
-                      {ks.reason ? ` · ${tAgents('killSwitchReason', { reason: ks.reason })}` : ''}
-                    </span>
-                    {profile.canManage && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={releaseSwitch.isPending}
-                        className="min-h-11 md:min-h-8"
-                        data-testid={`profile-release-switch-${ks.id}`}
-                        onClick={() =>
-                          releaseSwitch.mutate({
-                            id: ks.id,
-                            idempotencyKey: crypto.randomUUID(),
-                          })
-                        }
-                      >
-                        {tAgents('release')}
-                      </Button>
-                    )}
-                  </li>
-                ))}
+                {profile.killSwitches.map((ks) => {
+                  const scopeLabel =
+                    ks.scope === 'org'
+                      ? tAgents('scope.org')
+                      : ks.scope === 'module'
+                        ? tAgents('scopeModule', { module: moduleName(ks.target) })
+                        : tAgents('scopeAgent', {
+                            name: profile.agents.find((a) => a.id === ks.target)?.displayName ?? ks.target,
+                          });
+                  const targetMod = ks.target === 'conversation' ? 'conversations' : ks.target;
+                  const affectsOthers =
+                    ks.scope === 'org' || (ks.scope === 'module' && !profile.modules.includes(targetMod));
+                  return (
+                    <li key={ks.id} className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5 text-xs">
+                        <p data-testid={`profile-kill-switch-scope-${ks.id}`}>
+                          <strong className="font-semibold">{scopeLabel}</strong>
+                          {' · '}
+                          {tAgents('killSwitchSince', { when: f.dateTime(ks.engagedAt) })}
+                          {ks.reason ? ` · ${tAgents('killSwitchReason', { reason: ks.reason })}` : ''}
+                        </p>
+                        {affectsOthers && (
+                          <p className="font-medium text-destructive" data-testid={`profile-kill-switch-shared-warn-${ks.id}`}>
+                            {t('identity.killSwitchSharedScopeHint')}
+                          </p>
+                        )}
+                      </div>
+                      {profile.canManage && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={releaseSwitch.isPending}
+                          className="min-h-11 md:min-h-8"
+                          data-testid={`profile-release-switch-${ks.id}`}
+                          onClick={() =>
+                            releaseSwitch.mutate({
+                              id: ks.id,
+                              idempotencyKey: crypto.randomUUID(),
+                            })
+                          }
+                        >
+                          {tAgents('release')}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
               <StepUpRefusal
                 error={releaseSwitch.error}
