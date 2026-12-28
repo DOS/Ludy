@@ -17,6 +17,7 @@ export * from './ads-campaign-draft.ts';
 export * from './ads-creative.ts';
 export * from './ads-conversion-health.ts';
 export * from './ads-autopilot-note.ts';
+export * from './expense-keyword-normalize.ts';
 export * from './conversation.ts';
 export * from './inbox-faq-mining.ts';
 export * from './inbox-comment-mining.ts';
