@@ -686,6 +686,7 @@ export function SocialCampaignsPage() {
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={t('filters.searchPlaceholder')}
+          maxLength={120}
           className="pl-8"
           data-testid="campaigns-search-input"
         />
@@ -801,11 +802,11 @@ export function SocialCampaignsPage() {
 
       {actionError && <ErrorText>{actionError}</ErrorText>}
 
-      {viewMode === 'loading' ? (
+      {viewMode === 'loading' && !hasActiveFilters ? (
         <div className="flex justify-center py-12" data-testid="campaigns-loading">
           <Spinner />
         </div>
-      ) : viewMode === 'error' ? (
+      ) : viewMode === 'error' && !hasActiveFilters ? (
         <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
       ) : viewMode === 'unfiltered-empty' ? (
         /* Unified zero-campaign empty state: single focused card with primary CTA + 1-click occasion presets */
@@ -879,43 +880,48 @@ export function SocialCampaignsPage() {
             </Button>
           </div>
         </Card>
-      ) : viewMode === 'filtered-empty' ? (
-        <div className="space-y-3" data-testid="campaigns-filtered-empty-view">
-          {renderFilterBar('max-w-lg')}
-          {listQuery.isPlaceholderData && listQuery.isFetching ? (
-            <div className="flex justify-center py-8">
-              <Spinner />
-            </div>
-          ) : (
-            <Empty className="border border-border bg-card" data-testid="campaigns-filtered-empty">
-              <EmptyHeader>
-                <EmptyTitle>{t('filters.noMatchTitle')}</EmptyTitle>
-                <EmptyDescription>{t('filters.noMatchDescription')}</EmptyDescription>
-              </EmptyHeader>
-              <EmptyContent>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="min-h-11 md:min-h-9"
-                  onClick={clearFilters}
-                  data-testid="campaigns-clear-filters-button"
-                >
-                  {t('filters.clearFilters')}
-                </Button>
-              </EmptyContent>
-            </Empty>
-          )}
-        </div>
       ) : (
-        /* Main 2-column workspace starting immediately below the compact toolbar */
+        /* Stable workspace tree: keeps the filter bar mounted across list, empty-filter, and filtered-error states so search never loses focus. */
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12" data-testid="campaigns-workspace">
-          {/* Left rail: Compact single-row filter bar + Campaign list */}
-          <section className="space-y-3 lg:col-span-4" aria-label={t('listSectionLabel')}>
-            {renderFilterBar()}
+          {/* Left rail (or full-width panel when no detail pane is open): Compact single-row filter bar + Campaign list */}
+          <section
+            className={
+              viewMode === 'workspace' ? 'space-y-3 lg:col-span-4' : 'space-y-3 lg:col-span-12'
+            }
+            aria-label={t('listSectionLabel')}
+          >
+            {renderFilterBar(viewMode === 'workspace' ? undefined : 'max-w-lg')}
 
-            {items.length === 0 ? (
-              <Empty className="border border-border bg-card py-6" data-testid="campaigns-list-empty">
+            {listQuery.isError && items.length === 0 ? (
+              <div className="space-y-3" data-testid="campaigns-filtered-error">
+                <ErrorText>{errorMessage(listQuery.error)}</ErrorText>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 md:min-h-9"
+                    onClick={clearFilters}
+                    data-testid="campaigns-clear-filters-button"
+                  >
+                    {t('filters.clearFilters')}
+                  </Button>
+                )}
+              </div>
+            ) : (listQuery.isPending || (listQuery.isPlaceholderData && listQuery.isFetching)) &&
+              items.length === 0 ? (
+              <div className="flex justify-center py-8" data-testid="campaigns-loading">
+                <Spinner />
+              </div>
+            ) : items.length === 0 ? (
+              <Empty
+                className="border border-border bg-card py-6"
+                data-testid={
+                  viewMode === 'filtered-empty'
+                    ? 'campaigns-filtered-empty'
+                    : 'campaigns-list-empty'
+                }
+              >
                 <EmptyHeader>
                   <EmptyTitle>
                     {hasActiveFilters ? t('filters.noMatchTitle') : t('empty.title')}
@@ -998,7 +1004,8 @@ export function SocialCampaignsPage() {
             )}
           </section>
 
-          {/* Right pane: Selected campaign detail workspace */}
+          {/* Right pane: Selected campaign detail workspace (rendered only in workspace view) */}
+          {viewMode === 'workspace' && (
           <section className="space-y-4 lg:col-span-8" aria-label={t('detailSectionLabel')}>
           {!activeSelectedId ? (
             <Empty className="border border-border bg-card">
@@ -1580,6 +1587,7 @@ export function SocialCampaignsPage() {
             </>
           ) : null}
           </section>
+          )}
         </div>
       )}
 

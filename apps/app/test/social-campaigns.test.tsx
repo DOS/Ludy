@@ -430,6 +430,7 @@ describe('Unified Multi-Channel Campaign Workspace helpers and compliance (#1284
     expect(html).toContain('Dùng mẫu dịp');
     expect(html).toContain('data-testid="campaigns-workspace"');
     expect(html).toContain('data-testid="campaigns-filter-bar"');
+    expect(html).toContain('maxlength="120"');
     expect(html).toContain('aria-label="Tìm chiến dịch"');
     expect(html).toContain('aria-label="Trạng thái"');
     expect(html).toContain('data-testid="campaigns-list"');
