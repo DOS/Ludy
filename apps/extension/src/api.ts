@@ -16,7 +16,7 @@ import {
   type MeetingVisibility,
 } from './consent.ts';
 import type { MeetingServerStatus } from './recent-meetings.ts';
-import type { RecordingStopReason } from '@ludy/meeting-recorder';
+import { isRecordingStopReason, type RecordingStopReason } from '@ludy/meeting-recorder';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -675,6 +675,14 @@ export interface Uploaded {
   fileId: string;
 }
 
+export interface LiveAssembled {
+  meetingId: string;
+  fileId: string;
+  pieces: number;
+  missing: number[];
+  lengthSeconds: number;
+}
+
 export interface NoteClipInput {
   title: string;
   body?: string;
@@ -882,6 +890,8 @@ export interface Client {
   createMeeting(input: MeetingCreate): Promise<{ meetingId: string }>;
   // One piece of the audio of a live-notes meeting; throws LudyError with the HTTP status (the live sender retries or gives up by it).
   sendLiveChunk(input: { meetingId: string; seq: number; lengthSeconds: number; blob: Blob }): Promise<void>;
+  // Finalizes streamed live audio pieces on the server into the meeting's sealed recording without re-uploading a full blob (#13450).
+  assembleLive?(input: { meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason; signal?: AbortSignal }): Promise<LiveAssembled>;
   // The capture is alive (every 30 seconds), or over when `end` is set because the member stopped (ADR-0055 slice 1, #4123). Callers never fail on it.
   captureHeartbeat(input: { meetingId: string; end?: boolean }): Promise<CaptureBeat>;
   // Reads the live server processing status of a meeting recorded by this extension token (#8684).
@@ -1209,6 +1219,65 @@ export function createClient(
       const type = /^audio\/[\w.+-]+$/.test(base) ? base : 'application/octet-stream';
       const res = await call(`/api/meetings/${encodeURIComponent(safeMeetingId)}/live-chunk?${query.toString()}`, { method: 'POST', headers: { 'content-type': type }, body: blob });
       await cancelBody(res);
+    },
+    async assembleLive({ meetingId, finalize, stopReason, signal }) {
+      const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');
+      if (stopReason !== undefined && !isRecordingStopReason(stopReason)) {
+        throw invalidInput('Invalid stopReason');
+      }
+      const payload = {
+        ...(finalize === true ? { finalize: true } : {}),
+        ...(stopReason ? { stopReason } : {}),
+      };
+      const doneRes = await retryUploadStep(
+        () =>
+          call(
+            `/api/meetings/${encodeURIComponent(safeMeetingId)}/live-assemble`,
+            {
+              ...json(payload),
+              ...(signal ? { signal } : {}),
+            },
+            true,
+            uploadTimeoutMs,
+          ),
+        signal,
+      );
+      const raw = await readJsonBody(doneRes);
+      const outMeetingIdProp = readOwnProp(raw, 'meetingId');
+      const fileIdProp = readOwnProp(raw, 'fileId');
+      const piecesProp = readOwnProp(raw, 'pieces');
+      const missingProp = readOwnProp(raw, 'missing');
+      const lengthSecondsProp = readOwnProp(raw, 'lengthSeconds');
+      if (
+        !outMeetingIdProp.ok ||
+        !fileIdProp.ok ||
+        !piecesProp.ok ||
+        !missingProp.ok ||
+        !lengthSecondsProp.ok ||
+        !isCanonicalUuid(outMeetingIdProp.value) ||
+        outMeetingIdProp.value.toLowerCase() !== safeMeetingId.toLowerCase() ||
+        !isCanonicalUuid(fileIdProp.value) ||
+        !isNonNegativeSafeInt(piecesProp.value) ||
+        !isNonNegativeSafeInt(lengthSecondsProp.value)
+      ) {
+        throw badResponse();
+      }
+      const missingLen = safeArrayLength(missingProp.value);
+      if (missingLen === null || missingLen > 1000) throw badResponse();
+      const rawMissing = missingProp.value as readonly unknown[];
+      const missing: number[] = [];
+      for (let i = 0; i < missingLen; i += 1) {
+        const item = readOwnArrayElement(rawMissing, i);
+        if (!item.ok || !item.present || !isNonNegativeSafeInt(item.value)) throw badResponse();
+        missing.push(item.value);
+      }
+      return {
+        meetingId: safeMeetingId,
+        fileId: fileIdProp.value,
+        pieces: piecesProp.value,
+        missing,
+        lengthSeconds: lengthSecondsProp.value,
+      };
     },
     async captureHeartbeat({ meetingId, end }) {
       const safeMeetingId = assertCanonicalUuid(meetingId, 'meetingId');

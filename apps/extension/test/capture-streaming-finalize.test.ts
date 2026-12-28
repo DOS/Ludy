@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Extension Slice 2 default-on chunked streaming upload & fast auto-finalize (#13450, Epic #13392):
+// verifies audio-only captures stream chunks by default, finalize immediately via POST /api/meetings/:id/live-assemble
+// without re-uploading a monolithic blob when all pieces landed, preserve stopReason on tab_closed, fall back cleanly
+// to uploadSaved on any chunk drop / assemble error / keepVideo capture, and validate assembleLive client responses.
+import type { ChunkStore, RecordingMeta } from '@ludy/meeting-recorder';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LudyError, createClient, type Client } from '../src/api.ts';
+import { startCapture, type CaptureDeps, type CaptureParams } from '../src/capture-run.ts';
+
+class FakeRecorder {
+  static instances: FakeRecorder[] = [];
+  static isTypeSupported = () => true;
+  state = 'inactive';
+  mimeType = 'audio/webm';
+  ondataavailable: ((event: { data: Blob }) => void) | null = null;
+  private listeners = new Map<string, Array<(event: unknown) => void>>();
+  slice: number | undefined;
+  constructor() {
+    FakeRecorder.instances.push(this);
+  }
+  start(slice?: number) {
+    this.state = 'recording';
+    this.slice = slice;
+  }
+  stop() {
+    this.state = 'inactive';
+    queueMicrotask(() => {
+      this.piece('last');
+      this.emit('stop');
+    });
+  }
+  pause() {
+    this.state = 'paused';
+  }
+  resume() {
+    this.state = 'recording';
+  }
+  addEventListener(type: string, listener: (event: unknown) => void) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  piece(text: string) {
+    const event = { data: new Blob([text]) };
+    this.ondataavailable?.(event);
+    this.emit('dataavailable', event);
+  }
+  emit(type: string, event: unknown = {}) {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+}
+
+class FakeStream {
+  tracks: Array<{ stop(): void }>;
+  constructor(tracks: Array<{ stop(): void }> = [{ stop() {} }]) {
+    this.tracks = tracks;
+  }
+  getTracks = () => this.tracks;
+  getAudioTracks = () => this.tracks;
+  getVideoTracks = () => [];
+}
+
+class FakeAudioContext {
+  destination = {};
+  createMediaStreamDestination = () => ({ stream: new FakeStream() });
+  createMediaStreamSource = () => ({ connect() {} });
+  close = () => Promise.resolve();
+}
+
+function memoryStore() {
+  const metas = new Map<string, RecordingMeta>();
+  const chunks = new Map<string, Blob[]>();
+  const store: ChunkStore = {
+    put: (m) => Promise.resolve(void metas.set(m.id, m)),
+    append: (id, seq, chunk) => Promise.resolve(void chunks.set(id, Object.assign(chunks.get(id) ?? [], { [seq]: chunk }))),
+    list: () => Promise.resolve([...metas.values()]),
+    chunks: (id) => Promise.resolve(chunks.get(id) ?? []),
+    remove: (id) => Promise.resolve(void (metas.delete(id), chunks.delete(id))),
+  };
+  return { store, metas, chunks };
+}
+
+const makeParams = (over: Partial<CaptureParams> = {}): CaptureParams => ({
+  address: 'https://app.ludy.vn',
+  token: 'crx_test',
+  orgId: 'org-1',
+  uploads: 'direct',
+  title: 'Hop nhom',
+  consentMethod: 'told_at_start',
+  consentAgreed: true,
+  keepVideo: false,
+  liveNotes: false,
+  streamId: 'stream-1',
+  ...over,
+});
+
+function setupStreaming(opts: {
+  sendLiveChunk?: Client['sendLiveChunk'];
+  assembleLive?: NonNullable<Client['assembleLive']>;
+} = {}) {
+  const mem = memoryStore();
+  const calls: string[] = [];
+  const client = {
+    createMeeting: vi.fn(async () => ({ meetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b' })),
+    captureHeartbeat: vi.fn(async () => ({ open: true })),
+    sendLiveChunk: vi.fn(async (input: Parameters<Client['sendLiveChunk']>[0]) => {
+      calls.push(`live ${input.seq}`);
+      if (opts.sendLiveChunk) await opts.sendLiveChunk(input);
+    }),
+    assembleLive: vi.fn(async (input: Parameters<NonNullable<Client['assembleLive']>>[0]) => {
+      calls.push(`assemble ${input.stopReason ?? 'manual'}`);
+      if (opts.assembleLive) return opts.assembleLive(input);
+      return {
+        meetingId: input.meetingId,
+        pieces: 2,
+        missing: [],
+        lengthSeconds: 20,
+        assembled: true,
+      };
+    }),
+    uploadMedia: vi.fn(async () => {
+      calls.push('full upload');
+      return { fileId: 'file-1' };
+    }),
+    recordingStopped: vi.fn(async () => undefined),
+  };
+  const deps: CaptureDeps = {
+    store: mem.store,
+    client: () => client as unknown as Client,
+    getTabStream: () => Promise.resolve(new FakeStream() as unknown as MediaStream),
+    getMicStream: () => Promise.resolve(null),
+    now: () => Date.now(),
+  };
+  return { client, deps, calls, mem };
+}
+
+beforeEach(() => {
+  FakeRecorder.instances = [];
+  vi.stubGlobal('MediaRecorder', FakeRecorder);
+  vi.stubGlobal('MediaStream', FakeStream);
+  vi.stubGlobal('AudioContext', FakeAudioContext);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('default-on streaming & fast auto-finalize (#13450)', () => {
+  it('streams audio chunks by default (liveNotes=false) and finalizes via assembleLive without re-uploading the full blob', async () => {
+    const { client, deps, calls, mem } = setupStreaming();
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    expect(client.createMeeting).toHaveBeenCalledWith(expect.objectContaining({ liveNotes: true }));
+    expect(FakeRecorder.instances).toHaveLength(2);
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    main.piece('local-safety-backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped).toMatchObject({ uploaded: true, meetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b' });
+    expect(calls).toEqual(['live 0', 'live 1', 'assemble manual']);
+    expect(client.assembleLive).toHaveBeenCalledWith({
+      meetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b',
+      finalize: true,
+    });
+    expect(client.uploadMedia).not.toHaveBeenCalled();
+    expect(mem.metas.size).toBe(0);
+  });
+
+  it('forwards stopReason=tab_closed on fast assembleLive when the recorded tab closes', async () => {
+    const { client, deps, calls } = setupStreaming();
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    main.piece('backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop({ stopReason: 'tab_closed' });
+    expect(stopped.uploaded).toBe(true);
+    expect(calls).toEqual(['live 0', 'live 1', 'assemble tab_closed']);
+    expect(client.assembleLive).toHaveBeenCalledWith({
+      meetingId: '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b',
+      finalize: true,
+      stopReason: 'tab_closed',
+    });
+    expect(client.uploadMedia).not.toHaveBeenCalled();
+  });
+
+  it('falls back to full uploadMedia when any live chunk fails or drops, preserving zero-loss audio', async () => {
+    const { client, deps, calls } = setupStreaming({
+      sendLiveChunk: () => Promise.reject(new LudyError('LIVE_CLOSED', 409, 'closed')),
+    });
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    main.piece('backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped.uploaded).toBe(true);
+    expect(client.assembleLive).not.toHaveBeenCalled();
+    expect(client.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(calls.at(-1)).toBe('full upload');
+  });
+
+  it('falls back to full uploadMedia when assembleLive rejects', async () => {
+    const { client, deps, calls } = setupStreaming({
+      assembleLive: () => Promise.reject(new LudyError('LIVE_ASSEMBLE_TIMEOUT', 504, 'timeout')),
+    });
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    main.piece('backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped.uploaded).toBe(true);
+    expect(client.assembleLive).toHaveBeenCalledTimes(1);
+    expect(client.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(calls).toEqual(['live 0', 'live 1', 'assemble manual', 'full upload']);
+  });
+
+  it('keeps local recording in IndexedDB when both assembleLive and fallback uploadMedia fail offline', async () => {
+    const { client, deps, mem } = setupStreaming({
+      assembleLive: () => Promise.reject(new LudyError('OFFLINE', 0, 'offline')),
+    });
+    client.uploadMedia.mockRejectedValueOnce(new LudyError('OFFLINE', 0, 'offline'));
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    main.piece('backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped.uploaded).toBe(false);
+    expect(mem.metas.size).toBe(1);
+  });
+
+  it('does not auto-stream video captures (keepVideo=true, liveNotes=false) and uploads normally', async () => {
+    const { client, deps, calls } = setupStreaming();
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: true }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(client.createMeeting).toHaveBeenCalledWith(expect.objectContaining({ liveNotes: false }));
+    expect(FakeRecorder.instances).toHaveLength(1);
+    FakeRecorder.instances[0]!.piece('video-chunk');
+
+    const stopped = await started.running.stop();
+    expect(stopped.uploaded).toBe(true);
+    expect(client.sendLiveChunk).not.toHaveBeenCalled();
+    expect(client.assembleLive).not.toHaveBeenCalled();
+    expect(calls).toEqual(['full upload']);
+  });
+});
+
+describe('createClient().assembleLive (#13450)', () => {
+  it('posts bounded JSON to /api/meetings/:id/live-assemble and validates UUID and response shape', async () => {
+    const validId = '0198a0b4-3c5d-7e6f-8a9b-0c1d2e3f4a5b';
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ meetingId: validId, pieces: 3, missing: [], lengthSeconds: 45, assembled: true }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const client = createClient({
+      address: 'https://app.ludy.vn',
+      token: 'crx_test',
+      orgId: 'org-1',
+    });
+
+    await expect(client.assembleLive!({ meetingId: 'not-a-uuid', finalize: true })).rejects.toMatchObject({
+      code: 'VALIDATION',
+      status: 400,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const res = await client.assembleLive!({ meetingId: validId, finalize: true, stopReason: 'tab_closed' });
+    expect(res).toEqual({ meetingId: validId, pieces: 3, missing: [], lengthSeconds: 45, assembled: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://app.ludy.vn/api/meetings/${validId}/live-assemble`,
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ finalize: true, stopReason: 'tab_closed' }),
+      }),
+    );
+  });
+});

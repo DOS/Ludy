@@ -5640,15 +5640,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Step 0 (#13385, Refs #13366; #13450, Epic #13392, ADR-0049 2026-12-28 amendment): allow vy.routine_run and
-      // recorder-initiated post-call meetings.transcribe / meetings.summary once their Step 1 PRs register them in both
-      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
-      const requiredSystemFeatures = [{ feature: "meetings.brief_daily", module: "meetings" }];
-      const pendingSystemFeatures = [
+      // Step 0 (#13385, Refs #13366): allow vy.routine_run once its Step 1 PR registers it.
+      // #13450 (Epic #13392, ADR-0049 2026-12-28 amendment; graduated from Step 0 #13461): meetings.summary and
+      // meetings.transcribe are now required dual-mode entries alongside system-only meetings.brief_daily.
+      const requiredSystemFeatures = [
+        { feature: "meetings.brief_daily", module: "meetings" },
         { feature: "meetings.summary", module: "meetings" },
         { feature: "meetings.transcribe", module: "meetings" },
-        { feature: "vy.routine_run", module: "kernel" },
       ];
+      const pendingSystemFeatures = [{ feature: "vy.routine_run", module: "kernel" }];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
       expect(
@@ -6389,6 +6389,196 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             dailyRunId,
           ]),
         );
+      }
+    });
+
+    it("enforces dual-mode triggers, private non-counts storage, subject_type=meeting, and redaction/delete cancellation (#13450)", async () => {
+      if (!memberEntryPresent) return;
+      const appPool = createDbPool({ connectionString: appUrl, max: 2 }, dbIds);
+      const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
+      pools.push(appPool, workerPool);
+      const register = {
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: "in.test" }), ...financeQueries],
+      };
+      const appRt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(register);
+      const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(register);
+
+      const agentId = await ensureAgent("vyUser");
+      const clearFeatureRuns = (features: readonly string[]) =>
+        admin((c) =>
+          c.query(
+            `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now()
+             WHERE org_id = $1 AND agent_id = $2 AND status = 'running' AND feature = ANY($3::text[])`,
+            [orgId, agentId, [...features]],
+          ),
+        );
+
+      await clearFeatureRuns(["meetings.transcribe", "meetings.summary", "meetings.brief_daily"]);
+
+      // 1. User actor can start dual-mode meetings.transcribe / meetings.summary (allow_user_start = true),
+      //    but stays blocked on system-only meetings.brief_daily (allow_user_start = false).
+      for (const feat of ["meetings.transcribe", "meetings.summary"] as const) {
+        const userRunId = randomUUID();
+        const inserted = await outcome(
+          inContext(appUrl, userEnter(users.vyUser), (c) =>
+            c.query(
+              `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+               VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', $4)`,
+              [orgId, userRunId, agentId, feat],
+            ),
+          ),
+        );
+        expect(inserted.ok, `user can insert dual-mode ${feat}`).toBe(true);
+      }
+      const userBriefBlocked = await outcome(
+        inContext(appUrl, userEnter(users.vyUser), (c) =>
+          c.query(
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+             VALUES ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.brief_daily')`,
+            [orgId, randomUUID(), agentId],
+          ),
+        ),
+      );
+      expect(userBriefBlocked, "user stays blocked on system-only meetings.brief_daily").toMatchObject({ ok: false, code: "42501" });
+      await clearFeatureRuns(["meetings.transcribe", "meetings.summary"]);
+
+      // 2. System start_daily requires subjectId for meetings.transcribe and meetings.summary, and sets subject_type = 'meeting'.
+      for (const feat of ["meetings.transcribe", "meetings.summary"] as const) {
+        await expect(
+          workerRt.execute("kernel.member_vy.run.start_daily", { userId: users.vyUser, feature: feat }, { actor: SYSTEM, orgId }),
+          `${feat} without subjectId is rejected`,
+        ).rejects.toMatchObject({ code: "VALIDATION", status: 422 });
+      }
+
+      const meetingForRedact = randomUUID();
+      const startedTranscribe = await workerRt.execute<{ runId: string; resultId: string; agentId: string }>(
+        "kernel.member_vy.run.start_daily",
+        { userId: users.vyUser, feature: "meetings.transcribe", subjectId: meetingForRedact },
+        { actor: SYSTEM, orgId },
+      );
+      const startedSummary = await workerRt.execute<{ runId: string; resultId: string; agentId: string }>(
+        "kernel.member_vy.run.start_daily",
+        { userId: users.vyUser, feature: "meetings.summary", subjectId: meetingForRedact },
+        { actor: SYSTEM, orgId },
+      );
+
+      const seededResults = (
+        await admin((c) =>
+          c.query<{ run_id: string; feature: string; subject_type: string; subject_id: string; status: string; body: string | null }>(
+            `SELECT run_id, feature, subject_type, subject_id, status, body
+             FROM ludy_kernel.member_vy_result
+             WHERE org_id = $1 AND run_id = ANY($2::uuid[])
+             ORDER BY feature`,
+            [orgId, [startedTranscribe.runId, startedSummary.runId]],
+          ),
+        )
+      ).rows;
+      expect(seededResults).toEqual([
+        { run_id: startedSummary.runId, feature: "meetings.summary", subject_type: "meeting", subject_id: meetingForRedact, status: "running", body: null },
+        { run_id: startedTranscribe.runId, feature: "meetings.transcribe", subject_type: "meeting", subject_id: meetingForRedact, status: "running", body: null },
+      ]);
+
+      // 3. System actor still cannot insert ready/body/failed rows or SELECT/UPDATE/DELETE member_vy_result
+      //    for dual-mode features even with counts_only = false.
+      await inContext(workerUrl, systemEnter, async (c) => {
+        for (const [label, status, body] of [
+          ["ready with json body", "ready", JSON.stringify({ summary: "Bi mat" })],
+          ["running with body", "running", "leak"],
+          ["failed", "failed", null],
+        ] as const) {
+          await c.query("SAVEPOINT sp_dual_sys");
+          const res = await outcome(
+            c.query(
+              `INSERT INTO ludy_kernel.member_vy_result
+               (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
+               VALUES ($1, $2, $3, $4, 'meetings.summary', 'meeting', $5, $6, $7, true, true, now() + interval '30 minutes')`,
+              [orgId, randomUUID(), users.vyUser, startedSummary.runId, meetingForRedact, status, body],
+            ),
+          );
+          await c.query("ROLLBACK TO SAVEPOINT sp_dual_sys");
+          expect(res, `system cannot insert dual-mode result (${label})`).toMatchObject({ ok: false, code: "42501" });
+        }
+        const sysSelect = await c.query(
+          "SELECT id FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND run_id = $2",
+          [orgId, startedSummary.runId],
+        );
+        expect(sysSelect.rowCount, "system cannot SELECT dual-mode member_vy_result").toBe(0);
+      });
+
+      // 4. Member's own member_vy context CAN store full private JSON body for dual-mode features (counts_only = false).
+      await inContext(workerUrl, memberEnter(startedSummary.agentId, startedSummary.runId), async (c) => {
+        const stored = await c.query(
+          `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
+          [orgId, startedSummary.resultId, JSON.stringify({ summary: "Tom tat rieng tu", decisions: [], actionItems: [] })],
+        );
+        expect(stored.rowCount, "member_vy context stores full private JSON body for meetings.summary").toBe(1);
+      });
+
+      // 5. Redaction path: kernel.member_vy.subject_results.drop cancels in-flight system-started transcribe
+      //    and drops both ready and running private results for that meeting.
+      const dropped = await appRt.execute<{ cancelled: number; removed: number }>(
+        "kernel.member_vy.subject_results.drop",
+        { subjectType: "meeting", subjectId: meetingForRedact },
+        { actor: asUser(users.vyUser), orgId },
+      );
+      expect(dropped.cancelled, "in-flight system-started transcribe run cancelled on redaction").toBe(1);
+      expect(dropped.removed, "both meeting private results dropped on redaction").toBe(2);
+      const afterDropRuns = (
+        await admin((c) =>
+          c.query<{ id: string; status: string; error: string | null }>(
+            "SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = ANY($2::uuid[])",
+            [orgId, [startedTranscribe.runId, startedSummary.runId]],
+          ),
+        )
+      ).rows;
+      expect(afterDropRuns.find((r) => r.id === startedTranscribe.runId)).toMatchObject({ status: "cancelled", error: "SUBJECT_REDACTED" });
+
+      // 6. Meeting delete path: DELETE FROM ludy_meetings.meeting fires meeting_discard_transcribe() and cancels
+      //    in-flight system-started meetings.transcribe and meetings.summary runs.
+      const hasMeetingTable = Boolean(
+        (await admin((c) => c.query<{ ok: string | null }>("SELECT to_regclass('ludy_meetings.meeting')::text AS ok"))).rows[0]?.ok,
+      );
+      if (hasMeetingTable) {
+        const meetingForDelete = randomUUID();
+        await admin((c) =>
+          c.query(
+            `INSERT INTO ludy_meetings.meeting
+             (org_id, id, title, language, started_at, recorder_user_id, visibility, status, consent_method, consent_confirmed_by, consent_confirmed_at, consent_notice_version, audio_retention_date, text_retention_date)
+             VALUES ($1, $2, 'Hop xoa thu', 'vi', now(), $3, 'attendees', 'ready', 'told_at_start', $3, now(), '2026-11-v1', current_date + 30, current_date + 365)`,
+            [orgId, meetingForDelete, users.vyUser],
+          ),
+        );
+        const delTranscribe = await workerRt.execute<{ runId: string }>(
+          "kernel.member_vy.run.start_daily",
+          { userId: users.vyUser, feature: "meetings.transcribe", subjectId: meetingForDelete },
+          { actor: SYSTEM, orgId },
+        );
+        const delSummary = await workerRt.execute<{ runId: string }>(
+          "kernel.member_vy.run.start_daily",
+          { userId: users.vyUser, feature: "meetings.summary", subjectId: meetingForDelete },
+          { actor: SYSTEM, orgId },
+        );
+        await admin((c) => c.query("DELETE FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2", [orgId, meetingForDelete]));
+        const afterDeleteRuns = (
+          await admin((c) =>
+            c.query<{ id: string; status: string; error: string | null }>(
+              "SELECT id, status, error FROM ludy_kernel.ai_run WHERE org_id = $1 AND id = ANY($2::uuid[])",
+              [orgId, [delTranscribe.runId, delSummary.runId]],
+            ),
+          )
+        ).rows;
+        expect(afterDeleteRuns.find((r) => r.id === delTranscribe.runId)).toMatchObject({ status: "cancelled", error: "MEETING_REMOVED" });
+        expect(afterDeleteRuns.find((r) => r.id === delSummary.runId)).toMatchObject({ status: "cancelled", error: "MEETING_REMOVED" });
+        const remainingResults = (
+          await admin((c) =>
+            c.query<{ id: string }>(
+              "SELECT id FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2",
+              [orgId, meetingForDelete],
+            ),
+          )
+        ).rows;
+        expect(remainingResults).toEqual([]);
       }
     });
   });

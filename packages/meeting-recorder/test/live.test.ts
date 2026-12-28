@@ -496,3 +496,71 @@ describe('uploadAfterLive', () => {
     await expect(uploadAfterLive(null, () => Promise.resolve(7))).resolves.toBe(7);
   });
 });
+
+describe('deliveryStatus (#13450)', () => {
+  it('reports allDelivered=true, hasPieceZero=true, and exact lastSeq when every pushed piece succeeds', async () => {
+    const sender = createLiveSender({ send: () => Promise.resolve() });
+    sender.push(blob('header'), 15_000);
+    sender.push(blob('mid'), 15_000);
+    sender.push(blob('tail'), 5_000);
+    await sender.finish();
+    expect(sender.deliveryStatus()).toEqual({
+      sent: 3,
+      dropped: 0,
+      stopped: true,
+      pushed: 3,
+      hasPieceZero: true,
+      allDelivered: true,
+      lastSeq: 2,
+    });
+  });
+
+  it('marks allDelivered=false when piece 0 fails, a piece drops, or finish times out before draining', async () => {
+    const failedZero = createLiveSender({
+      sleep: noSleep,
+      send: (p) => (p.seq === 0 ? Promise.reject(new TypeError('offline')) : Promise.resolve()),
+    });
+    failedZero.push(blob('header'), 1000);
+    failedZero.push(blob('next'), 1000);
+    await failedZero.finish();
+    expect(failedZero.deliveryStatus()).toMatchObject({
+      pushed: 2,
+      sent: 1,
+      dropped: 1,
+      hasPieceZero: false,
+      allDelivered: false,
+      lastSeq: 1,
+    });
+
+    const latePush = createLiveSender({ send: () => Promise.resolve() });
+    latePush.push(blob('header'), 1000);
+    await latePush.finish();
+    latePush.push(blob('after-stop'), 1000);
+    expect(latePush.deliveryStatus()).toMatchObject({
+      pushed: 2,
+      sent: 1,
+      hasPieceZero: true,
+      allDelivered: false,
+    });
+  });
+
+  it('exposes deliveryStatus through startLiveCapture', async () => {
+    const recorder = fakeRecorder();
+    const live = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => recorder,
+      send: () => Promise.resolve(),
+      now: () => 0,
+    })!;
+    recorder.emit('dataavailable', { data: new Blob(['first']) });
+    await live.stopAndFinish();
+    expect(live.deliveryStatus()).toMatchObject({
+      pushed: 2,
+      sent: 2,
+      dropped: 0,
+      hasPieceZero: true,
+      allDelivered: true,
+      lastSeq: 1,
+    });
+  });
+});

@@ -261,8 +261,16 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
   };
 
   const windowPassed = (meetingId: string) => rows("UPDATE ludy_meetings.meeting SET started_at = now() - interval '5 hours' WHERE id = $1", [meetingId]);
-  const click = async (name: string, meetingId: string, bearer?: string) => {
-    const res = await app.request(`/api/meetings/${meetingId}/live-assemble`, { method: 'POST', headers: { authorization: `Bearer ${bearer ?? (await token(name))}`, 'x-ludy-org': slug } });
+  const click = async (name: string, meetingId: string, bearer?: string, body?: Record<string, unknown>) => {
+    const res = await app.request(`/api/meetings/${meetingId}/live-assemble`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${bearer ?? (await token(name))}`,
+        'x-ludy-org': slug,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
     return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
   const liveStatus = async (name: string, meetingId: string) => (await rpc('meetings/liveStatus', name, { meetingId })).body as { assemble: { available: boolean; reason: string | null; pieces: number; missing: number[] } };
@@ -403,14 +411,15 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       const seen = (await liveStatus(who, meetingId)).assemble;
       if (seen !== undefined) expect(seen).toEqual({ available: false, reason: 'no_pieces', pieces: 0, missing: [] });
     }
-    // An extension token reaches only the routes of its scope list, and this is not one.
+    // An extension token reaches only meetings its own extension_token_id created: a web-created meeting returns 404.
     const bearer = `crx_${randomBytes(32).toString('base64url')}`;
     await rows(
       `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
        VALUES ($1, $2, $3, $4, 'Test device', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
       [orgId, randomUUID(), userIds.get('recorder'), hashExtensionSecret(bearer)],
     );
-    expect((await click('recorder', meetingId, bearer)).status).toBeGreaterThanOrEqual(400);
+    const foreignExt = await click('recorder', meetingId, bearer, { finalize: true });
+    expect([foreignExt.status, foreignExt.body.code]).toEqual([404, 'MEETING_NOT_FOUND']);
     // The command refuses a caller that did not record the meeting: told it does not exist when they cannot read it, told no when they can.
     const refused = await appRuntime.execute('meetings.live.assemble_record', assembleInput(meetingId, { pieces: 2, lastSeq: 1 }), { actor: userActor('attendee'), orgId }).then(
       () => null,
@@ -423,6 +432,59 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     expect(await audioRows(meetingId)).toBe(0);
     expect(store.storage.size).toBe(stored);
     expect(await chunkCount(meetingId)).toBe(2);
+  });
+
+  it('lets the creating extension token finalize immediately with stopReason, persists recording_stop_reason, and never returns wrapped keys (#13450)', async () => {
+    const extBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    const otherBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    await rows(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Ext Primary', ARRAY['meetings'], now(), now() + interval '30 days', $3),
+              ($1, $5, $3, $6, 'Ext Other', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
+      [orgId, randomUUID(), userIds.get('recorder'), hashExtensionSecret(extBearer), randomUUID(), hashExtensionSecret(otherBearer)],
+    );
+    const createdRes = await app.request('/api/rpc/meetings/create', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { title: 'Hop extension stream', visibility: 'attendees', consentMethod: 'told_at_start', keepVideo: false, liveNotes: true } }),
+    });
+    expect(createdRes.status).toBe(200);
+    const createdJson = (await createdRes.json()) as { json?: { meetingId?: string } };
+    const extMeetingId = String(createdJson.json?.meetingId);
+    expect(extMeetingId).toBeTruthy();
+
+    expect((await sendChunk('recorder', extMeetingId, 0, piece('ext0', 0), { bearer: extBearer })).status).toBe(200);
+    expect((await sendChunk('recorder', extMeetingId, 1, piece('ext1', 1), { bearer: extBearer })).status).toBe(200);
+
+    // Another extension token of the same recorder cannot finalize this meeting.
+    const wrongTokenRes = await click('recorder', extMeetingId, otherBearer, { finalize: true, stopReason: 'tab_closed' });
+    expect([wrongTokenRes.status, wrongTokenRes.body.code]).toEqual([404, 'MEETING_NOT_FOUND']);
+
+    // The creating token finalizes immediately (window NOT passed) with finalize: true and stopReason: 'tab_closed'.
+    sandbox.seconds = 32;
+    const finalized = await click('recorder', extMeetingId, extBearer, { finalize: true, stopReason: 'tab_closed' });
+    expect(finalized.status).toBe(200);
+    expect(finalized.body).toMatchObject({ meetingId: extMeetingId, pieces: 2, missing: [], lengthSeconds: 32, assembled: true });
+    // Wrapped piece keys must NEVER leave the server handler.
+    const serialized = JSON.stringify(finalized.body);
+    expect(serialized).not.toMatch(/wrappedKey|wrapped_key|keyId|key_id/i);
+
+    const row = (
+      await rows<{ recording_stop_reason: string | null }>(
+        'SELECT recording_stop_reason FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2',
+        [orgId, extMeetingId],
+      )
+    )[0];
+    expect(row?.recording_stop_reason).toBe('tab_closed');
+    expect(await audioRows(extMeetingId)).toBe(1);
+    expect(await chunkCount(extMeetingId)).toBe(0);
+    // Outbox carries zero-PII meetings.media.recorded event for audio.
+    const recordedEvents = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2",
+      [orgId, extMeetingId],
+    );
+    expect(recordedEvents).toHaveLength(1);
+    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', source: 'live_assemble' });
   });
 
   it('reports a piece whose key is gone as missing, joins the rest, and says so in the answer and the audit', async () => {

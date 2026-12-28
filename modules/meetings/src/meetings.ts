@@ -437,8 +437,9 @@ export const meetingCreate = defineCommand({
 export const meetingMediaRecord = defineCommand({
   name: 'meetings.media.record',
   input: zMeetingMediaRecord,
-  risk: 'R1',
-  sideEffect: 'internal',
+  // Emits meetings.media.recorded for audio recordings, feeding the post-call private transcription queue (#13450).
+  risk: 'R2',
+  sideEffect: 'external',
   access: WRITERS,
   // The extension's meetings scope finishes the upload of a meeting its own token created, and no other (#2582).
   extension: { scope: 'meetings' },

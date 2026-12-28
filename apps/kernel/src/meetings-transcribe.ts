@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The worker's side of transcription as the recorder's own Vy (issue #2578, M4b, ADR-0049 stage B). One job per run the recorder started:
-//   1. the run is the recorder's member-scoped agent context (memberVyRuntime): each call below enters it afresh, so the member being active, vy.use, the
-//      org, module and agent kill switches, the global `ai` switch, a spent hard-stop budget and the run being live are re-checked at every step;
-//   2. kernel.member_vy.meeting_audio.open answers the audio's ids and the wrapped key (never plaintext), and it is called again before EACH chunk, so a meeting
-//      deleted, shredded or taken from the recorder mid-run stops the run before the next chunk; the worker fetches that chunk's ciphertext, checks its hash and
-//      decrypts it with the meeting's key, which it wipes at once. (A deleted meeting also cancels its live run and deletes its result: a database trigger.)
-//   3. transcribeChunks sends the chunks to the provider, each admitted first by RunMeter.admit, which enters the member context again (the admit of
-//      ADR-0049 decision 6) and refuses on a switch or a spent budget; the call is recorded by its measured audio seconds;
-//   4. kernel.member_vy.result.store writes the transcript as the run's own result (the only thing a member-scoped context writes);
-//   5. kernel.member_vy.run.finish, the system command of this worker login, closes the run.
-// The job writes no meeting table: the recorder's own action copies the result into the draft (meetings.transcript.copy_result). A failed run stores a fixed
-// code, never a message. Logs carry ids and codes. A job is never retried by the queue: another try would send the audio to the provider again; the recorder
-// starts it again if they want to.
-import { AiBudgetExhaustedError, mergeChunkTranscripts, transcribeChunks, withAiScope, TranscriptionError, type TranscribeConfig, type TranscribeInput, type TranscriptSegment } from '@ludy/agent';
+// The worker's side of transcription as the recorder's own Vy (issue #2578, M4b, ADR-0049 stage B; extended in #13450 for post-call
+// private auto-transcribe + auto-summary chaining). One job per run:
+//   - Manual click (`autoStart` absent/false): carries `{ orgId, meetingId, runId, agentId }` from meetings.transcript.requested.
+//   - Post-call automated (`autoStart: true`): triggered by `meetings.media.recorded` (audio). Resolves `recorder_user_id` and template
+//     metadata authoritatively from `ludy_meetings.meeting` via `meetings.post_call.owner` (never trusting event payloads), opens a
+//     private `member_vy` run via `kernel.member_vy.run.start_daily` (re-checking active member, vy.use, all 4 AI kill switches, and
+//     RunMeter.admit), marks `audio_used_at` via `meetings.post_call.mark_used`, transcribes, and upon success chains `meetings.summary`
+//     strictly inside the recorder's private `member_vy` context via `MeetingsSummaryWriter` (never writing org-visible meeting tables).
+// A job is never retried by the queue: another try would send the audio to the provider again; the recorder can start it again manually.
+import { AiBudgetExhaustedError, mergeChunkTranscripts, transcribeChunks, withAiScope, TranscriptionError, type AiMeter, type TranscribeConfig, type TranscribeInput, type TranscriptSegment } from '@ludy/agent';
+import {
+  templateSections,
+  type MeetingLanguage,
+  type MeetingSummaryTemplate,
+  type TemplateSection,
+} from '@ludy/kernel-contract';
 import {
   DomainError,
   decryptBlobBuffer,
@@ -31,12 +33,35 @@ import { decodeTranscriptResult, encodeTranscriptResult, TRANSCRIPT_RESULT_MAX }
 import type { BillingSnapshotPort } from '@ludy/kernel';
 import { memberVyRunMeter } from './ai-meter.ts';
 
-export interface MeetingsTranscribeJob {
+export interface MeetingsSummaryWriteInput {
   orgId: string;
-  meetingId: string;
-  runId: string;
+  memberUserId: string;
   agentId: string;
+  memberRunId: string;
+  meter: AiMeter;
+  segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>;
+  language: MeetingLanguage;
+  template: { code: MeetingSummaryTemplate; sections: readonly TemplateSection[]; hash?: string | null };
+  glossary: readonly string[];
 }
+
+export interface MeetingsSummaryWriter {
+  writePostCallSummary(input: MeetingsSummaryWriteInput): Promise<{ body: string } | { errorCode: string }>;
+}
+
+export type MeetingsTranscribeJob =
+  | {
+      orgId: string;
+      meetingId: string;
+      runId: string;
+      agentId: string;
+      autoStart?: false;
+    }
+  | {
+      orgId: string;
+      meetingId: string;
+      autoStart: true;
+    };
 
 export interface MeetingsTranscribeDeps {
   runtime: Runtime;
@@ -45,9 +70,22 @@ export interface MeetingsTranscribeDeps {
   // Measures every chunk it decrypts in crove-media before the meter sees it (#2985): the stored length is never what is charged.
   measurer: MediaMeasurer;
   provider: TranscribeConfig;
+  // Optional post-call private Vy summary writer (#13450); null skips auto-summary while keeping transcription active.
+  summaryWriter?: MeetingsSummaryWriter | null | undefined;
   // The deployment's prices (AI_PRICE_*): a transcription call is priced by its audio minutes.
   price: { inputPerMTok: string; outputPerMTok: string; audioPerMinute: string };
   billingSnapshot?: BillingSnapshotPort | undefined;
+}
+
+interface PostCallMeetingOwner {
+  meetingId: string;
+  recorderUserId: string;
+}
+
+interface PostCallSummaryTemplateMeta {
+  summaryTemplate: MeetingSummaryTemplate;
+  minutesTemplateSections: TemplateSection[] | null;
+  minutesTemplateHash: string | null;
 }
 
 const SYSTEM: SystemActor = { type: 'system', component: 'meetings.transcribe' };
@@ -56,10 +94,23 @@ const SEGMENT_CIPHERTEXT_MAX = 64 * 1024 * 1024;
 // About what a 100000 character result row holds (an hour and a half of speech); longer meetings are refused before any call.
 export const TRANSCRIPT_MAX_SECONDS = 90 * 60;
 
+const EXPECTED_AUTO_SKIP_CODES = new Set<string>([
+  'AI_BUDGET_EXHAUSTED',
+  'VY_NOT_ALLOWED',
+  'VY_RUN_BUSY',
+  'MODULE_OFF',
+  'TENANT_NOT_ACTIVE',
+  'FORBIDDEN',
+  'KILL_SWITCH_ON',
+]);
+
 interface RunAudio {
   language: string;
   // Names that may be spoken in the meeting (#3499), as the door read them for the recorder; the transcription client cuts and cleans them before they leave.
   terms?: string[];
+  summaryTemplate?: MeetingSummaryTemplate;
+  minutesTemplateSections?: TemplateSection[] | null;
+  minutesTemplateHash?: string | null;
   keyId: string;
   wrappedKey: Buffer | Uint8Array;
   segments: Array<{ order: number; startOffsetSeconds: number; lengthSeconds: number; fileId: string; storageKey: string; generation: string | null; sizeBytes: number; sha256: string; contentType: string }>;
@@ -81,18 +132,27 @@ export function failureCode(error: unknown): MemberVyRunErrorCode {
   return (MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code) ? (code as MemberVyRunErrorCode) : 'TRANSCRIBE_FAILED';
 }
 
+function summaryFailureCode(code: string): MemberVyRunErrorCode {
+  return (MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code) ? (code as MemberVyRunErrorCode) : 'SUMMARY_FAILED';
+}
+
 // One chunk of the recording, fetched and decrypted. The audio door is opened again for every chunk: it re-checks the whole gate (the meeting still exists, its key is
 // not shredded, the recorder still reads it, the run is live), so a meeting deleted, shredded or taken from the recorder mid-run stops the run before the next chunk
 // is read, let alone sent. The key and the plaintext live only as long as this call.
-async function openChunk(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob, vy: MemberVyRuntime, order: number): Promise<{ input: TranscribeInput; chunks: number }> {
-  const audio = await vy.execute<RunAudio>('kernel.member_vy.meeting_audio.open', { meetingId: job.meetingId });
+async function openChunk(
+  deps: MeetingsTranscribeDeps,
+  target: { orgId: string; meetingId: string },
+  vy: MemberVyRuntime,
+  order: number,
+): Promise<{ input: TranscribeInput; chunks: number }> {
+  const audio = await vy.execute<RunAudio>('kernel.member_vy.meeting_audio.open', { meetingId: target.meetingId });
   const segment = audio.segments.find((s) => s.order === order);
   if (!segment) throw new DomainError('AUDIO_NOT_FOUND', 404, 'Meeting audio not found');
   const info = 'crove.meetings.v1|wrap';
   const { broker } = deps;
   const subkey = broker.deriveKey ? broker.deriveKey(audio.keyId, info) : broker.derive && broker.keyId === audio.keyId ? broker.derive(info) : null;
   if (!subkey) throw new DomainError('MEDIA_KEY_UNAVAILABLE', 503, 'Media decryption key unavailable');
-  const binding = { orgId: job.orgId, meetingId: job.meetingId, kind: 'audio' as const };
+  const binding = { orgId: target.orgId, meetingId: target.meetingId, kind: 'audio' as const };
   let dataKey: Buffer | null = null;
   try {
     dataKey = unwrapMediaKeyWithSubkey(Buffer.from(audio.wrappedKey), { ...binding, keyId: audio.keyId }, subkey);
@@ -116,25 +176,180 @@ async function openChunk(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJo
   }
 }
 
-// One run, start to end. Returns the state it left the run in; never throws for a failed run (the failure is stored), only for a lost database.
-export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob): Promise<'succeeded' | 'failed'> {
-  const vy = memberVyRuntime(deps.runtime, job.orgId, { agentId: job.agentId, runId: job.runId });
+async function chainPostCallSummary(
+  deps: MeetingsTranscribeDeps,
+  owner: PostCallMeetingOwner,
+  templateMeta: PostCallSummaryTemplateMeta,
+  orgId: string,
+  meetingId: string,
+  segments: ReadonlyArray<TranscriptSegment>,
+  language: MeetingLanguage,
+  glossary: readonly string[],
+): Promise<void> {
+  const writer = deps.summaryWriter;
+  if (!writer || segments.length === 0) return;
+  if (templateMeta.summaryTemplate === 'custom' && (!templateMeta.minutesTemplateSections || !templateMeta.minutesTemplateHash)) {
+    return;
+  }
+  const template =
+    templateMeta.summaryTemplate === 'custom' && templateMeta.minutesTemplateSections && templateMeta.minutesTemplateHash
+      ? {
+          code: templateMeta.summaryTemplate,
+          sections: templateSections(templateMeta.summaryTemplate, templateMeta.minutesTemplateSections),
+          hash: templateMeta.minutesTemplateHash,
+        }
+      : {
+          code: templateMeta.summaryTemplate,
+          sections: templateSections(templateMeta.summaryTemplate),
+        };
+  let started: { runId: string; resultId: string; agentId: string };
+  try {
+    started = await deps.runtime.execute<{ runId: string; resultId: string; agentId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: owner.recorderUserId, feature: 'meetings.summary', subjectId: meetingId },
+      { actor: SYSTEM, orgId },
+    );
+  } catch (error: unknown) {
+    if (error instanceof DomainError && EXPECTED_AUTO_SKIP_CODES.has(error.code)) {
+      console.log(`[meetings-transcribe] org ${orgId.slice(0, 8)} auto-summary skipped ${error.code}`);
+      return;
+    }
+    console.error(
+      `[meetings-transcribe] org ${orgId.slice(0, 8)} auto-summary start failed`,
+      error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+    );
+    return;
+  }
+
+  const summaryVy = memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId });
+  const summaryMeter = memberVyRunMeter({
+    runtime: deps.runtime,
+    vy: summaryVy,
+    actor: SYSTEM,
+    orgId,
+    agentId: started.agentId,
+    price: deps.price,
+    billingSnapshot: deps.billingSnapshot,
+  });
+  let summaryCode: MemberVyRunErrorCode | null = null;
+  try {
+    const written = await writer.writePostCallSummary({
+      orgId,
+      memberUserId: owner.recorderUserId,
+      agentId: started.agentId,
+      memberRunId: started.runId,
+      meter: summaryMeter,
+      segments,
+      language,
+      template,
+      glossary,
+    });
+    if ('body' in written) {
+      const stored = await summaryVy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', {
+        runId: started.runId,
+        outcome: { status: 'ready', body: written.body },
+      });
+      if (!stored.stored) summaryCode = 'AI_STOPPED';
+    } else {
+      summaryCode = summaryFailureCode(written.errorCode);
+      await summaryVy
+        .execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: summaryCode } })
+        .catch(() => undefined);
+    }
+  } catch (error: unknown) {
+    summaryCode = summaryFailureCode(failureCode(error));
+    await summaryVy
+      .execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: summaryCode } })
+      .catch(() => undefined);
+  } finally {
+    await deps.runtime
+      .execute('kernel.member_vy.run.finish', { runId: started.runId, errorCode: summaryCode }, { actor: SYSTEM, orgId })
+      .catch((error: unknown) => {
+        console.error(
+          `[meetings-transcribe] org ${orgId.slice(0, 8)} could not close auto-summary run ${started.runId.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      });
+  }
+  console.log(
+    `[meetings-transcribe] org ${orgId.slice(0, 8)} auto-summary run ${started.runId.slice(0, 8)} ${summaryCode === null ? 'succeeded' : `failed ${summaryCode}`}`,
+  );
+}
+
+// One run, start to end. Returns the state it left the run in; never throws for a failed or skipped run, only for a lost database.
+export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: MeetingsTranscribeJob): Promise<'succeeded' | 'failed' | 'skipped'> {
+  let runId: string;
+  let agentId: string;
+  let owner: PostCallMeetingOwner | null = null;
+
+  if (job.autoStart === true) {
+    owner = await deps.runtime.query<PostCallMeetingOwner | null>(
+      'meetings.post_call.owner',
+      { meetingId: job.meetingId },
+      { actor: SYSTEM, orgId: job.orgId },
+    );
+    if (!owner) {
+      return 'skipped';
+    }
+    try {
+      const started = await deps.runtime.execute<{ runId: string; resultId: string; agentId: string }>(
+        'kernel.member_vy.run.start_daily',
+        { userId: owner.recorderUserId, feature: 'meetings.transcribe', subjectId: job.meetingId },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      runId = started.runId;
+      agentId = started.agentId;
+    } catch (error: unknown) {
+      if (error instanceof DomainError && EXPECTED_AUTO_SKIP_CODES.has(error.code)) {
+        console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} auto-transcribe skipped ${error.code}`);
+        return 'skipped';
+      }
+      console.error(
+        `[meetings-transcribe] org ${job.orgId.slice(0, 8)} auto-transcribe start failed`,
+        error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+      );
+      return 'failed';
+    }
+    await deps.runtime
+      .execute('meetings.post_call.mark_used', { meetingId: job.meetingId }, { actor: SYSTEM, orgId: job.orgId })
+      .catch(() => undefined);
+  } else {
+    runId = job.runId;
+    agentId = job.agentId;
+  }
+
+  const vy = memberVyRuntime(deps.runtime, job.orgId, { agentId, runId });
   let code: string | null = null;
+  let transcribedSegments: TranscriptSegment[] = [];
+  let transcribedLanguage: MeetingLanguage = 'vi';
+  let transcribedTerms: string[] = [];
+  let templateMeta: PostCallSummaryTemplateMeta = {
+    summaryTemplate: 'general',
+    minutesTemplateSections: null,
+    minutesTemplateHash: null,
+  };
   try {
     const audio = await vy.execute<RunAudio>('kernel.member_vy.meeting_audio.open', { meetingId: job.meetingId });
+    transcribedLanguage = audio.language === 'en' ? 'en' : 'vi';
+    transcribedTerms = audio.terms ?? [];
+    templateMeta = {
+      summaryTemplate: audio.summaryTemplate ?? 'general',
+      minutesTemplateSections: audio.minutesTemplateSections ?? null,
+      minutesTemplateHash: audio.minutesTemplateHash ?? null,
+    };
     // A transcript past what one result row holds fails whatever is done, so it is refused before any chunk is sent and charged.
     if (audio.segments.reduce((n, seg) => n + seg.lengthSeconds, 0) > TRANSCRIPT_MAX_SECONDS) throw new DomainError('TRANSCRIPT_TOO_LONG', 422, 'The meeting is too long to transcribe in one go');
     const scope = {
       orgId: job.orgId,
-      agentId: job.agentId,
-      memberRunId: job.runId,
-      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId: job.agentId, price: deps.price, billingSnapshot: deps.billingSnapshot }),
+      agentId,
+      memberRunId: runId,
+      meter: memberVyRunMeter({ runtime: deps.runtime, vy, actor: SYSTEM, orgId: job.orgId, agentId, price: deps.price, billingSnapshot: deps.billingSnapshot }),
     };
     // One chunk at a time, the gate of the audio door passed again before each one (openChunk), then the chunk behind the meter (its admit enters the context once more).
     const done: TranscriptSegment[][] = [];
     let measuredTotal = 0;
     for (const { order } of [...audio.segments].sort((a, b) => a.order - b.order)) {
-      const { input } = await openChunk(deps, job, vy, order);
+      const { input } = await openChunk(deps, { orgId: job.orgId, meetingId: job.meetingId }, vy, order);
       try {
         // The same limit as above, on the measured seconds, before the chunk is sent and charged.
         measuredTotal += input.lengthSeconds;
@@ -151,17 +366,31 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
     if (body.length > TRANSCRIPT_RESULT_MAX) throw new DomainError('TRANSCRIPT_TOO_LONG', 422, 'The transcript is longer than a result holds');
     // What is stored is exactly what the recorder's copy accepts: a result that would fail the copy fails the run here, with a fixed code.
     decodeTranscriptResult(body);
-    const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId: job.runId, outcome: { status: 'ready', body } });
+    const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } });
     // A kill switch or a spent budget that appeared since the last admit makes the store keep a failed result, not the text: the run is failed too.
     if (!stored.stored) code = 'AI_STOPPED';
+    else if (job.autoStart === true) transcribedSegments = segments;
   } catch (error: unknown) {
     code = failureCode(error);
     // Best effort: when the context itself is refused (the member left, a switch is on) there is nothing to write and the finish below fails the result.
-    await vy.execute('kernel.member_vy.result.store', { runId: job.runId, outcome: { status: 'failed', errorCode: code } }).catch(() => undefined);
+    await vy.execute('kernel.member_vy.result.store', { runId, outcome: { status: 'failed', errorCode: code } }).catch(() => undefined);
   }
-  await deps.runtime.execute('kernel.member_vy.run.finish', { runId: job.runId, errorCode: code }, { actor: SYSTEM, orgId: job.orgId }).catch((error: unknown) => {
-    console.error(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} could not close run ${job.runId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
+  await deps.runtime.execute('kernel.member_vy.run.finish', { runId, errorCode: code }, { actor: SYSTEM, orgId: job.orgId }).catch((error: unknown) => {
+    console.error(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} could not close run ${runId.slice(0, 8)}`, error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error');
   });
-  console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} run ${job.runId.slice(0, 8)} ${code === null ? 'succeeded' : `failed ${code}`}`);
+  console.log(`[meetings-transcribe] org ${job.orgId.slice(0, 8)} run ${runId.slice(0, 8)} ${code === null ? 'succeeded' : `failed ${code}`}`);
+
+  if (code === null && job.autoStart === true && owner !== null && transcribedSegments.length > 0) {
+    try {
+      await chainPostCallSummary(deps, owner, templateMeta, job.orgId, job.meetingId, transcribedSegments, transcribedLanguage, transcribedTerms);
+    } finally {
+      transcribedSegments.length = 0;
+      transcribedTerms.length = 0;
+    }
+  } else {
+    transcribedSegments.length = 0;
+    transcribedTerms.length = 0;
+  }
+
   return code === null ? 'succeeded' : 'failed';
 }

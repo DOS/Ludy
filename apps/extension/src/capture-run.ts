@@ -668,6 +668,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
   if (!isRecordObject(client)) {
     return { ok: false, reason: 'setup' };
   }
+  const assembleLiveProp = readOwnProp(client as unknown as Record<string, unknown>, 'assembleLive');
+  const assembleLiveFn =
+    assembleLiveProp.ok && typeof assembleLiveProp.value === 'function'
+      ? (assembleLiveProp.value as NonNullable<Client['assembleLive']>)
+      : null;
   const clock = createClock();
   const stopTimeoutMs =
     typeof rawDeps.stopTimeoutMs === 'number' && Number.isFinite(rawDeps.stopTimeoutMs)
@@ -696,6 +701,8 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
     micTracks = [];
   };
   let effectiveKind: RecordingKind = plan.kind;
+  // Default-on chunked streaming for audio-only captures when the client supports fast server-side assembly (#13450).
+  const shouldStreamAudio = (): boolean => liveNotes || (effectiveKind === 'audio' && assembleLiveFn !== null);
   let attempts: RecorderAttempt[] = buildRecorderAttempts(plan.mimeCandidates, effectiveKind);
   let selectedAttemptIndex = 0;
   let micMissing = false;
@@ -863,7 +870,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           keepVideo: effectiveKind === 'video',
           consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
-          liveNotes,
+          liveNotes: shouldStreamAudio(),
           ...(summaryTemplate ? { summaryTemplate } : {}),
           ...(language ? { language } : {}),
           ...(visibility ? { visibility } : {}),
@@ -1263,11 +1270,11 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
       // Ignore best-effort heartbeat errors so a missed beat never crashes the recording.
     }
   }, HEARTBEAT_MS);
-  // Live notes: never fails the recording; null when not ticked or when the live recorder cannot start.
+  // Live chunk streaming: enabled by default for audio-only captures (or when liveNotes is ticked); never fails the recording.
   let live: ReturnType<typeof startLiveCapture> = null;
   try {
     live = startLiveCapture({
-      enabled: liveNotes,
+      enabled: shouldStreamAudio(),
       makeRecorder: () => createBrowserLiveRecorder(stream),
       send: (piece) => client.sendLiveChunk({ meetingId, ...piece }),
       now: () => readNow(),
@@ -1476,10 +1483,32 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             await pendingWrites.catch(() => undefined);
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
-            // The live pieces are refused once the final recording is stored, so they finish (or give up) first.
-            const uploaded = await uploadAfterLive(live, () => uploadSaved({ store }, client, uploads, activeWriter.meta())).catch(
-              (err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }),
-            );
+            // Drain streamed pieces first, then fast-finalize on the server when every piece (including piece 0) landed cleanly.
+            // Any drop, timeout, video recording, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
+            const uploaded = await uploadAfterLive(
+              live,
+              async () => {
+                const meta = activeWriter.meta();
+                if (effectiveKind === 'audio' && live !== null && assembleLiveFn !== null) {
+                  const delivery = live.deliveryStatus();
+                  if (delivery.allDelivered && delivery.hasPieceZero && delivery.sent > 0) {
+                    try {
+                      await assembleLiveFn.call(client, {
+                        meetingId,
+                        finalize: true,
+                        ...stopReasonOf(meta),
+                      });
+                      await store.remove(meta.id).catch(() => undefined);
+                      return { ok: true as const };
+                    } catch {
+                      // Fall through to full locally buffered upload so zero audio is lost.
+                    }
+                  }
+                }
+                return uploadSaved({ store }, client, uploads, meta);
+              },
+              { timeoutMs: 15_000 },
+            ).catch((err) => ({ ok: false as const, message: formatUploadErrorMessage(err) }));
             return {
               uploaded: uploaded.ok,
               meetingId,

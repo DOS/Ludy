@@ -105,6 +105,17 @@ export interface LiveSenderStatus {
   stopped: boolean;
 }
 
+export interface LiveDeliveryStatus extends LiveSenderStatus {
+  // Total valid pieces accepted into the sender before any queue eviction or send failure.
+  pushed: number;
+  // True once piece 0 (carrying the container header) was delivered to the server.
+  hasPieceZero: boolean;
+  // True when at least one piece was pushed, piece 0 was delivered, zero pieces were dropped/ignored, and none were aborted in flight.
+  allDelivered: boolean;
+  // Highest seq successfully delivered to the server, or null if none succeeded.
+  lastSeq: number | null;
+}
+
 export interface LiveSenderOptions {
   send(piece: LivePiece, signal?: AbortSignal): Promise<void>;
   // Retries after the first attempt (default 3: waits of 1 s, 2 s and 4 s).
@@ -123,6 +134,7 @@ export interface LiveSender {
   // Waits for the queue to drain or the time to run out, then closes the sender. Always resolves.
   finish(options?: { timeoutMs?: number }): Promise<void>;
   status(): LiveSenderStatus;
+  deliveryStatus(): LiveDeliveryStatus;
 }
 
 export function createLiveSender(options: LiveSenderOptions): LiveSender {
@@ -184,8 +196,13 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   };
   const queue: LivePiece[] = [];
   let nextSeq = 0;
+  let pushed = 0;
   let sent = 0;
   let dropped = 0;
+  let pieceZeroDelivered = false;
+  let lastSentSeq: number | null = null;
+  let lateIgnored = false;
+  let abortedInFlight = false;
   let stopped = false;
   let finishing = false;
   let running = false;
@@ -198,6 +215,7 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   const stopForGood = () => {
     finishing = true;
     stopped = true;
+    if (running) abortedInFlight = true;
     dropped += queue.length;
     queue.length = 0;
     if (!abortController.signal.aborted) abortController.abort();
@@ -213,6 +231,8 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
       try {
         await options.send(piece, abortController.signal);
         sent += 1;
+        if (piece.seq === 0) pieceZeroDelivered = true;
+        lastSentSeq = lastSentSeq === null ? piece.seq : Math.max(lastSentSeq, piece.seq);
         return;
       } catch (error) {
         if (stopped) {
@@ -257,13 +277,18 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
   return {
     push(blob, durationMs) {
       try {
-        if (stopped || finishing || !hasValidBlob(blob)) return;
+        if (!hasValidBlob(blob)) return;
+        if (stopped || finishing) {
+          lateIgnored = true;
+          return;
+        }
         if (nextSeq > LIVE_MAX_SEQ) {
           dropped += 1;
           return;
         }
         queue.push({ seq: nextSeq, lengthSeconds: liveLengthSeconds(durationMs), blob });
         nextSeq += 1;
+        pushed += 1;
         // The oldest waiting pieces go first, but never piece 0: it carries the container header, and without it no later piece can be read.
         while (queue.length > maxQueue) {
           const at = queue.findIndex((p) => p.seq !== 0);
@@ -309,6 +334,15 @@ export function createLiveSender(options: LiveSenderOptions): LiveSender {
       stopForGood();
     },
     status: () => ({ sent, dropped, stopped }),
+    deliveryStatus: () => ({
+      sent,
+      dropped,
+      stopped,
+      pushed,
+      hasPieceZero: pieceZeroDelivered,
+      allDelivered: !lateIgnored && !abortedInFlight && pushed > 0 && sent === pushed && dropped === 0 && pieceZeroDelivered,
+      lastSeq: lastSentSeq,
+    }),
   };
 }
 
@@ -333,6 +367,7 @@ export interface LiveCapture {
   // Stops everything without waiting (the screen was left).
   abandon(): void;
   status(): LiveSenderStatus;
+  deliveryStatus(): LiveDeliveryStatus;
 }
 
 export interface LiveCaptureOptions {
@@ -487,6 +522,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
       }
     },
     status: () => sender.status(),
+    deliveryStatus: () => sender.deliveryStatus(),
   };
 }
 

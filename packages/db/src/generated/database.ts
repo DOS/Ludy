@@ -8865,6 +8865,8 @@ export interface KernelMemberVySystemFeatureTable {
   module: ColumnType<string, NotGranted, NotGranted>;
   adr: ColumnType<string, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  allow_user_start: ColumnType<boolean, NotGranted, NotGranted>;
+  counts_only: ColumnType<boolean, NotGranted, NotGranted>;
 }
 
 /** ludy_kernel.member_vy_table */

@@ -162,6 +162,11 @@ export async function recordSealedMedia(ctx: CommandContext, p: RecordSealedMedi
     WHERE org_id = ${ctx.orgId}::uuid AND id = ${meetingId}::uuid AND ended_at IS NULL AND started_at IS NOT NULL`.execute(ctx.trx);
   // Its media reached the server, so the capture of the call is over (ADR-0055 slice 1, #4123).
   await endCapture(ctx, meetingId, 'media');
+  // Signal the worker that sealed audio is ready for optional private post-call transcription and summary (#13450).
+  // Carries ids and flags only: never text, filenames, keys, or member ids (worker resolves recorder authoritatively from DB).
+  if (input.kind === 'audio') {
+    await ctx.emit('meetings.media.recorded', { meetingId, kind: 'audio', joinedFromPieces: p.joinedFromPieces });
+  }
   return { fileId, liveChunksDiscarded, replaced };
 }
 

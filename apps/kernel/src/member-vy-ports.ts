@@ -2892,6 +2892,60 @@ export type MeetingsBriefWriteResult =
   | { sentences: readonly string[]; dropped: number; errorCode?: undefined }
   | { errorCode: string };
 
+export interface MeetingsSummaryWriteInput {
+  orgId: string;
+  memberUserId: string;
+  agentId: string;
+  memberRunId: string;
+  meter: AiMeter;
+  segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>;
+  language: 'vi' | 'en';
+  template: { code: MeetingSummaryTemplate; sections: readonly { key: string; heading: string; hint: string }[]; hash?: string | null };
+  glossary: readonly string[];
+}
+
+export interface MeetingsSummaryWriter {
+  writePostCallSummary(input: MeetingsSummaryWriteInput): Promise<{ body: string } | { errorCode: string }>;
+}
+
+/** Member-Vy port wrapper for post-call private Vy summary (#13450): keeps @ludy/agent/member-vy isolated to member-vy-ports.ts. */
+export function createMeetingsSummaryWriter(model: ModelPort): MeetingsSummaryWriter {
+  return {
+    async writePostCallSummary(input) {
+      try {
+        const ports: Ports = { model, memory: nothingToRemember, knowledge: noKnowledge };
+        const bound = bindPorts({ orgId: input.orgId, memberUserId: input.memberUserId }, ports);
+        const result = await withDeadline(
+          (signal) =>
+            withAiScope({ orgId: input.orgId, agentId: input.agentId, memberRunId: input.memberRunId, meter: input.meter }, async () => ({
+              body: (
+                await summarizeMeeting(
+                  {
+                    segments: input.segments,
+                    language: input.language,
+                    template: {
+                      code: input.template.code,
+                      sections: [...input.template.sections],
+                      ...(input.template.hash ? { hash: input.template.hash } : {}),
+                    },
+                    attendees: [],
+                    glossary: input.glossary,
+                  },
+                  bound,
+                  { signal },
+                )
+              ).body,
+            })),
+          SUMMARY_TIMEOUT_MS,
+        );
+        return { body: withSourceKey(revealPrivateText(result.body), sourceKeyOf(input.segments, null)) };
+      } catch (error: unknown) {
+        return { errorCode: codeOf(error) };
+      }
+    },
+  };
+}
+
 export interface MeetingsBriefWriter {
   writeDailyBrief(
     member: MemberRef,

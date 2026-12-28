@@ -14,7 +14,12 @@
 // with TRANSCRIBE_OFF. A kill switch or a spent budget refuses with the kernel's AI_BUDGET_EXHAUSTED, as for every use of Vy. The audit rows and the
 // event carry ids and counts, never text.
 import { sql } from 'kysely';
-import { zTranscribeCancel, zTranscribeRunRef, zTranscribeStart, type TranscribeStatus } from '@ludy/kernel-contract';
+import {
+  zTranscribeCancel,
+  zTranscribeRunRef,
+  zTranscribeStart,
+  type TranscribeStatus,
+} from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { lockMeetingMedia, markAudioUsed } from './media-record.ts';
 import { dayText, vnDay } from './retention.ts';
@@ -224,5 +229,55 @@ export const transcriptStatus = defineQuery({
   },
 });
 
-export const transcribeRunCommands = [transcriptStart, transcriptCancel];
-export const transcribeRunQueries = [transcriptStatus];
+export interface PostCallMeetingOwner {
+  meetingId: string;
+  recorderUserId: string;
+}
+
+// Worker-only authoritative lookup of the meeting's recorder (#13450): resolves recorder_user_id
+// directly from ludy_meetings.meeting via scalar-only SECURITY DEFINER meeting_post_call_owner (never trusting event payloads).
+export const postCallOwner = defineQuery({
+  name: 'meetings.post_call.owner',
+  input: zTranscribeRunRef,
+  access: 'system',
+  handler: async (ctx, input): Promise<PostCallMeetingOwner | null> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only a system actor may resolve post-call meeting ownership');
+    }
+    const { rows } = await sql<{ recorder_user_id: string }>`
+      SELECT recorder_user_id
+      FROM ludy_meetings.meeting_post_call_owner(${ctx.orgId}::uuid, ${input.meetingId}::uuid)
+    `.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      meetingId: input.meetingId,
+      recorderUserId: row.recorder_user_id,
+    };
+  },
+});
+
+// Worker-only stamp of audio_used_at once an automated post-call transcription run starts (#13450):
+// serializes with late complete-upload replacement under the meeting's live media advisory lock.
+export const postCallMarkUsed = defineCommand({
+  name: 'meetings.post_call.mark_used',
+  input: zTranscribeRunRef,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  handler: async (ctx, input): Promise<{ meetingId: string; marked: boolean }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only a system actor may mark post-call audio used');
+    }
+    const { rows } = await sql<{ marked: boolean }>`
+      SELECT ludy_meetings.meeting_post_call_mark_used(${ctx.orgId}::uuid, ${input.meetingId}::uuid) AS marked
+    `.execute(ctx.trx);
+    const marked = rows[0]?.marked === true;
+    ctx.audit({ meetingId: input.meetingId, marked });
+    return { meetingId: input.meetingId, marked };
+  },
+});
+
+export const transcribeRunCommands = [transcriptStart, transcriptCancel, postCallMarkUsed];
+export const transcribeRunQueries = [transcriptStatus, postCallOwner];

@@ -106,7 +106,7 @@ export const summaryStart = defineCommand({
   },
 });
 
-// Whether this deployment lets the recorder's Vy summarize, for the button.
+// Whether this deployment lets the recorder's Vy summarize, and the latest private summary run state (#13450).
 export const summaryStatus = defineQuery({
   name: 'meetings.summary.status',
   input: zSummaryRef,
@@ -116,7 +116,33 @@ export const summaryStatus = defineQuery({
     const now = clockNow(ctx);
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const reason = !summaryEnabled ? ('off' as const) : meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase() ? ('not_recorder' as const) : null;
-    return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: reason === null, reason });
+    if (reason !== null) {
+      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: false, reason, state: 'none', runId: null, errorCode: null });
+    }
+    // Expose only run state and ids from the kernel (never reading private result body rows here).
+    const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null; expiresAt?: unknown } | null>('kernel.member_vy.run.latest', {
+      feature: FEATURE,
+      subjectType: 'meeting',
+      subjectId: input.meetingId,
+    });
+    if (latest.status !== 'ok' || latest.value === null) {
+      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null });
+    }
+    if (latest.value.state === 'ready') {
+      const expiresMs = typeof latest.value.expiresAt === 'string' ? Date.parse(latest.value.expiresAt) : Number.NaN;
+      const nowMs = now.getTime();
+      if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs <= nowMs) {
+        return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null });
+      }
+    }
+    return zSummaryStatus.parse({
+      meetingId: input.meetingId,
+      enabled: true,
+      reason: null,
+      state: latest.value.state,
+      runId: latest.value.runId,
+      errorCode: latest.value.errorCode,
+    });
   },
 });
 
