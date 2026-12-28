@@ -142,9 +142,73 @@ async function callerCanWriteMailbox(
   return role === 'manager' || role === 'sender';
 }
 
-function digestVisibleMessages(rows: ReadonlyArray<{ id: string; updated_at: Date | string }>): string {
-  const payload = rows.map((r) => `${r.id}:${isoOf(r.updated_at)}`).join('|');
-  return createHash('sha256').update(payload, 'utf8').digest('hex');
+type DigestMessageRow = {
+  id: string;
+  updated_at: Date | string;
+  from_address: string;
+  from_name: string | null;
+  subject: string;
+  body_text: string;
+};
+
+type DigestAttachmentRow = {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+};
+
+function digestVisibleMessages(
+  rows: ReadonlyArray<DigestMessageRow>,
+  attDigestMap: ReadonlyMap<string, ReadonlyArray<DigestAttachmentRow>>,
+): string {
+  const hash = createHash('sha256');
+  for (const r of rows) {
+    const atts = attDigestMap.get(r.id) ?? [];
+    hash.update(
+      JSON.stringify([
+        r.id,
+        isoOf(r.updated_at),
+        r.from_address,
+        r.from_name ?? null,
+        r.subject,
+        r.body_text,
+        atts.map((a) => [a.id, a.filename, a.contentType, a.sizeBytes]),
+      ]),
+      'utf8',
+    );
+    hash.update('\n', 'utf8');
+  }
+  return hash.digest('hex');
+}
+
+async function loadDigestAttachments(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  mailboxId: string,
+  messageIds: readonly string[],
+): Promise<Map<string, DigestAttachmentRow[]>> {
+  const attMap = new Map<string, DigestAttachmentRow[]>();
+  if (messageIds.length === 0) return attMap;
+  const attRows = await ctx.trx
+    .selectFrom('ludy_mail.message_attachment')
+    .select(['id', 'message_id', 'filename', 'content_type', 'size_bytes'])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('message_id', 'in', [...messageIds])
+    .orderBy('created_at', 'asc')
+    .orderBy('id', 'asc')
+    .execute();
+  for (const att of attRows) {
+    const list = attMap.get(att.message_id) ?? [];
+    list.push({
+      id: att.id,
+      filename: att.filename,
+      contentType: att.content_type,
+      sizeBytes: Number(att.size_bytes),
+    });
+    attMap.set(att.message_id, list);
+  }
+  return attMap;
 }
 
 async function computeVisibleThreadDigest(
@@ -155,7 +219,7 @@ async function computeVisibleThreadDigest(
 ): Promise<string> {
   const rows = await ctx.trx
     .selectFrom('ludy_mail.message')
-    .select(['id', 'updated_at'])
+    .select(['id', 'updated_at', 'from_address', 'from_name', 'subject', 'body_text'])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
     .where('thread_id', '=', threadId)
@@ -165,7 +229,13 @@ async function computeVisibleThreadDigest(
     .orderBy('id', 'desc')
     .limit(limit)
     .execute();
-  return digestVisibleMessages(rows.reverse());
+  const ordered = rows.reverse();
+  const attMap = await loadDigestAttachments(
+    ctx,
+    mailboxId,
+    ordered.map((r) => r.id),
+  );
+  return digestVisibleMessages(ordered, attMap);
 }
 
 async function loadNonDraftThreadMessages(
@@ -203,29 +273,12 @@ async function loadNonDraftThreadMessages(
 
   const latestMessageId = rows[0]?.id ?? null;
   const ordered = rows.reverse();
-  const sourceDigest = digestVisibleMessages(ordered);
-  const ids = ordered.map((r) => r.id);
-  const attMap = new Map<string, Array<{ filename: string; contentType: string; sizeBytes: number }>>();
-  if (ids.length > 0) {
-    const attRows = await ctx.trx
-      .selectFrom('ludy_mail.message_attachment')
-      .select(['message_id', 'filename', 'content_type', 'size_bytes'])
-      .where('org_id', '=', ctx.orgId)
-      .where('mailbox_id', '=', mailboxId)
-      .where('message_id', 'in', ids)
-      .orderBy('created_at', 'asc')
-      .orderBy('id', 'asc')
-      .execute();
-    for (const att of attRows) {
-      const list = attMap.get(att.message_id) ?? [];
-      list.push({
-        filename: att.filename,
-        contentType: att.content_type,
-        sizeBytes: Number(att.size_bytes),
-      });
-      attMap.set(att.message_id, list);
-    }
-  }
+  const attMap = await loadDigestAttachments(
+    ctx,
+    mailboxId,
+    ordered.map((r) => r.id),
+  );
+  const sourceDigest = digestVisibleMessages(ordered, attMap);
 
   return {
     latestMessageId,
@@ -238,7 +291,11 @@ async function loadNonDraftThreadMessages(
       cc: parseAddressList(m.cc_addresses),
       subject: m.subject,
       bodyText: m.body_text,
-      attachments: attMap.get(m.id) ?? [],
+      attachments: (attMap.get(m.id) ?? []).map(({ filename, contentType, sizeBytes }) => ({
+        filename,
+        contentType,
+        sizeBytes,
+      })),
     })),
   };
 }
