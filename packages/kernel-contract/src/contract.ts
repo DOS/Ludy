@@ -127,6 +127,8 @@ export type ContractRouter = {
   exportTemplates: typeof financeContractParts.exportTemplates;
   integrationProbes: typeof financeContractParts.integrationProbes;
   financePartnerConnect: typeof financeContractParts.financePartnerConnect;
+  financeEinvoicePull: typeof financeContractParts.financeEinvoicePull;
+  financeEinvoiceLifecycle: typeof financeContractParts.financeEinvoiceLifecycle;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -249,6 +251,8 @@ export const contract: ContractRouter = {
   exportTemplates: financeContractParts.exportTemplates,
   integrationProbes: financeContractParts.integrationProbes,
   financePartnerConnect: financeContractParts.financePartnerConnect,
+  financeEinvoicePull: financeContractParts.financeEinvoicePull,
+  financeEinvoiceLifecycle: financeContractParts.financeEinvoiceLifecycle,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,

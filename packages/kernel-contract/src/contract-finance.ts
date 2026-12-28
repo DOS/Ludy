@@ -11,6 +11,12 @@ import {
   zPartnerInboxInput,
   zPartnerInboxResponse,
 } from './accounting-partner-connect.ts';
+import {
+  zEInvoiceLifecycleCheckExportInput,
+  zEInvoiceLifecycleCheckExportResult,
+  zEInvoicePullPreviewInput,
+  zEInvoicePullPreviewResult,
+} from './finance-einvoice-pull.ts';
 import { zBooksConfigureGlobalInput, zBooksConfigureGlobalResult, zBooksEffective, zBooksEffectiveInput } from './finance-books.ts';
 import { zFinanceBooksHealthInput, zFinanceBooksHealthResult } from './finance-books-health.ts';
 import {
@@ -2245,5 +2251,12 @@ export const financeContractParts = {
     partnerAuditList: oc.input(zPartnerAuditListInput.optional()).output(z.array(zPartnerAuditListItem)),
     partnerInbox: oc.input(zPartnerInboxInput.optional()).output(zPartnerInboxResponse),
     partnerDocumentRequestFulfill: oc.input(zPartnerDocumentRequestFulfillInput).output(zPartnerDocumentRequestFulfillResult),
+  },
+  // Wave 33-3 (Refs #13540): read-only VN e-invoice pull preview & export lifecycle guard check.
+  financeEinvoicePull: {
+    preview: oc.input(zEInvoicePullPreviewInput).output(zEInvoicePullPreviewResult),
+  },
+  financeEinvoiceLifecycle: {
+    checkExport: oc.input(zEInvoiceLifecycleCheckExportInput).output(zEInvoiceLifecycleCheckExportResult),
   },
 };
