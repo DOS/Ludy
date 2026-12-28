@@ -38,12 +38,14 @@ import { StickyActionBar } from '@ludy/ui/components/sticky-action-bar';
 import { Switch } from '@ludy/ui/components/switch';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { CostObjectTagBadge, CostObjectTagInput, useOptionalActiveProjects } from './finance/cost-object-tag-input.tsx';
 import { PartyCombobox } from './party-combobox.tsx';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, MoneyText, PeekSheet, focusFirstInvalid } from './ui.tsx';
 import { normalizeOrgCurrency, useFormat, useOrgCurrency } from '../i18n/provider.tsx';
 import { useAiAvailability, type AiAvailabilityStatus } from '../lib/ai-availability.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { validateCostObjectDraft } from '../lib/costing-project-pnl.ts';
 import {
   DEFAULT_EXPENSE_ACCOUNT_BY_CATEGORY,
   blankRecurringTemplateDraft,
@@ -659,10 +661,18 @@ export function RecurringTemplateSheet({
   }, [open, template, regime]);
 
   const errors = tried ? validateRecurringTemplateDraft(draft, regime) : {};
+  const costObjectValidation = validateCostObjectDraft(draft.costObjectDraft);
+  const costObjectError = tried && !costObjectValidation.ok ? costObjectValidation.error : null;
+  const activeProjects = useOptionalActiveProjects(open);
 
   const save = useMutation({
-    mutationFn: () =>
-      orpc.financeExpenseBudgets.templateSet.call({
+    mutationFn: () => {
+      const checkedCostObject = validateCostObjectDraft(draft.costObjectDraft);
+      const costObject =
+        checkedCostObject.ok && checkedCostObject.value
+          ? { kind: checkedCostObject.value.kind, code: checkedCostObject.value.code }
+          : null;
+      return orpc.financeExpenseBudgets.templateSet.call({
         ...(template ? { id: template.id } : {}),
         legalEntityId,
         label: draft.label.trim(),
@@ -674,7 +684,9 @@ export function RecurringTemplateSheet({
         cashAccount: draft.cashAccount.trim(),
         dayOfMonth: Number.parseInt(draft.dayOfMonth.trim(), 10),
         active: draft.active,
-      }),
+        costObject,
+      });
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: orpc.financeExpenseBudgets.key() });
       toast(t('recurring.sheet.saved'), 'success');
@@ -871,6 +883,16 @@ export function RecurringTemplateSheet({
             ) : null
           }
         </Field>
+
+        <CostObjectTagInput
+          idPrefix={`${baseId}-cost-object`}
+          testIdPrefix="recurring-cost-object"
+          label={t('recurring.sheet.costObjectLabel')}
+          value={draft.costObjectDraft}
+          projects={activeProjects}
+          error={costObjectError}
+          onChange={(next) => patch({ costObjectDraft: next })}
+        />
 
         {template ? (
           <div className="flex items-center justify-between rounded-lg border border-border px-3 py-2.5">
@@ -1296,6 +1318,14 @@ export function RecurringExpensesPanel({
                 <span className="block text-xs text-muted-foreground">
                   {t(`recurring.voucherTypes.${item.voucherType}`)}
                 </span>
+                {item.costObject ? (
+                  <div className="mt-1">
+                    <CostObjectTagBadge
+                      tag={item.costObject}
+                      testId={`recurring-cost-object-badge-${item.id}`}
+                    />
+                  </div>
+                ) : null}
               </TableCell>
               <TableCell>
                 <Badge variant="outline">{t(`categories.${item.category}`)}</Badge>
