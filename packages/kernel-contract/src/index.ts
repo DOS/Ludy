@@ -1,4 +1,5 @@
 export * from './schemas.ts';
+export * from './automation-flows.ts';
 export * from './vy-activity.ts';
 export * from './ads-creative.ts';
 export * from './viettel-post-provinces.ts';

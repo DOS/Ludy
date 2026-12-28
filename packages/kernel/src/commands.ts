@@ -139,6 +139,7 @@ import {
 } from './coworker-chat.ts';
 import { externalConnectorCommands } from './external-connectors.ts';
 import { externalMcpCommands } from './external-mcp.ts';
+import { automationFlowCommands } from './automation-flows.ts';
 import { emitProposalDecided } from './proposal-decided.ts';
 import { appendVyActivityStepIfAvailable } from './vy-activity.ts';
 
@@ -1725,6 +1726,7 @@ const otherKernelCommands = [
   ...partnerConnectCommands,
   ...externalConnectorCommands,
   ...externalMcpCommands,
+  ...automationFlowCommands,
   syncExternalOrgCommand,
   syncExternalOrgSystemCommand,
 ];

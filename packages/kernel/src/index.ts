@@ -60,10 +60,52 @@ export { isArchiveType } from './files.ts';
 export * from './proposal-resubmit.ts';
 export { normalizeEntityName } from './legal-entities.ts';
 export {
+  actorHasEntityAccess,
+  assertAutomationActor,
+  loadAutomationActorContext,
+  type AutomationActorContext,
+} from './automation-flow-actor.ts';
+export {
+  evaluateFlowConditions,
+  interpolateFlowTemplate,
+  type FlowFieldAllowlist,
+  type FlowFieldKind,
+  type FlowFieldSpec,
+  type FlowSnapshotContext,
+  type InterpolateResult,
+} from './automation-flow-dsl.ts';
+export {
+  FLOW_TRIGGER_SPECS,
+  normalizeTriggerEvent,
+  type NormalizedTriggerRef,
+  type TriggerSpec,
+} from './automation-flow-triggers.ts';
+export {
+  FLOW_ACTION_REGISTRY,
+  FLOW_PROPOSAL_PREPARERS,
+  automationFlowCommands,
+  automationFlowQueries,
+  computeFlowDerivedMeta,
+  flowArchive,
+  flowCreate,
+  flowDispatch,
+  flowDryRun,
+  flowEnable,
+  flowGet,
+  flowList,
+  flowPause,
+  flowProposalRequest,
+  flowRunsList,
+  flowUpdate,
+  type FlowActionMeta,
+  type FlowDispatchResult,
+} from './automation-flows.ts';
+export {
   buildCalendarCommands,
   buildCalendarQueries,
   buildCalendarUnifiedRangeQuery,
   busyOf,
+  calendarLeaveBlockAdd,
   insertInternalCalendarEvent,
   workingHoursOf,
   type CalendarCommandsOptions,

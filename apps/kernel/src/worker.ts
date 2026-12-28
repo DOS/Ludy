@@ -4,7 +4,7 @@ import { CompiledQuery, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { PgBoss, type Db as BossDb, type SendOptions } from 'pg-boss';
 import type { Database, Db } from '@ludy/db';
-import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent } from '@ludy/kernel-contract';
+import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, FLOW_EVENT_TRIGGER_EVENTS, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent, type FlowEventTriggerEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader } from '@ludy/agent';
@@ -76,6 +76,10 @@ import {
   type ProjectsAutomationDispatchJob,
   type ProjectsAutomationWebhookJob,
 } from './projects-automations-worker.ts';
+import {
+  runAutomationFlowJob,
+  type AutomationFlowRunJob,
+} from './automation-flows-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -371,6 +375,7 @@ const NOTIFY_RETRY_LIMIT = 3;
 // A booking's confirmation (#1318): a failure retries soon, since the visitor's page is waiting on it.
 const BOOKING_RETRY_LIMIT = 3;
 const HR_NOTIFYING_SET: ReadonlySet<string> = new Set(HR_NOTIFYING_EVENTS);
+const FLOW_EVENT_TRIGGER_SET: ReadonlySet<string> = new Set(FLOW_EVENT_TRIGGER_EVENTS);
 const NOTIFYING: ReadonlySet<string> = new Set(NOTIFYING_EVENTS);
 // Team chat alerts (#863): one job per alerting event, never retried. pg-boss refuses a second job with the same
 // singleton key in the same slot of this many seconds, even once the first is done, so a relay batch sent again after a
@@ -4285,6 +4290,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.projectsGithubSweep);
   }
 
+  // Ludy Flows deterministic event-driven runner (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  await boss.work<AutomationFlowRunJob>(
+    QUEUES.automationFlowRun,
+    { batchSize: 1 },
+    async ([job]) => {
+      if (!job) return;
+      await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+    },
+  );
+
   // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
   // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.
   // - projects-automation-overdue (egress: 'none'): 15m sweep of overdue project tasks (<= 200/pass).
@@ -6667,11 +6682,46 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           const rows = plan.rest;
           const priorities = finance ? await extractPriorities(trx, rows) : new Map<OutboxRow, number>();
+          // Ludy Flows (#13408): look up enabled matching flows per trigger event inside the relay transaction before dispatching jobs.
+          const matchingFlowsByEvent = new Map<string, string[]>();
+          for (const row of rows) {
+            if (!FLOW_EVENT_TRIGGER_SET.has(row.type)) continue;
+            const { rows: matchedFlows } = await sql<{ flow_id: string }>`
+              SELECT flow_id
+              FROM ludy_kernel.automation_matching_flows(${row.org_id}::uuid, ${row.type}::text)`.execute(trx);
+            if (matchedFlows.length > 0) {
+              matchingFlowsByEvent.set(
+                row.event_id,
+                matchedFlows.map((m) => m.flow_id),
+              );
+            }
+          }
           // A failed send rolls back the claim and the batch is relayed again. Each row's step gets `boss` on the claim's
           // transaction (relayBatch, #1705), shadowing the worker's own on purpose, so every job it sends rolls back with
           // the claim and none is queued twice.
           return rows.map(
             (row) => relayStep(row, async (boss: JobSender) => {
+              const matchedFlowIds = matchingFlowsByEvent.get(row.event_id);
+              if (matchedFlowIds && matchedFlowIds.length > 0) {
+                for (const flowId of matchedFlowIds) {
+                  await boss.send(
+                    QUEUES.automationFlowRun,
+                    {
+                      orgId: row.org_id,
+                      flowId,
+                      triggerEventId: row.event_id,
+                      triggerEventType: row.type as FlowEventTriggerEvent,
+                      rawPayload: row.payload,
+                    } satisfies AutomationFlowRunJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),
+                      retryLimit: AGENT_RETRY_LIMIT,
+                      retryDelay: 10,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               if (
                 !finance &&
                 (row.type === 'kernel.file.ingested' ||

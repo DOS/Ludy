@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Invariant suite for Ludy Flows risk gate, proposal bridge, SINGLE_APPROVAL_COMMANDS, AI-off tainting,
+// and pure DSL/template security (#13408, Refs #13365).
+// Self-contained: imports only workspace packages and ./fixtures/** helpers.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import {
+  createOrg,
+  evaluateFlowConditions,
+  interpolateFlowTemplate,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+  type FlowDispatchResult,
+} from '@ludy/kernel';
+import type { FlowView } from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import { crmCommands, crmQueries } from '@ludy/mod-crm';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { TEST_MANIFESTS } from './fixtures/manifests.ts';
+import {
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './fixtures/db-identifiers.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
+const SYSTEM_FLOW = { type: 'system' as const, component: 'kernel.flows' };
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#13408)', () => {
+  const dbName = `ludy_test_flows_risk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  const pools: pg.Pool[] = [];
+  let app: Runtime;
+  let worker: Runtime;
+  let owner = '';
+  let secondAdmin = '';
+  let orgId = '';
+  let defaultEntityId = '';
+  let partyId = '';
+  let dealId = '';
+  let conversationId = '';
+
+  const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
+  const asMfa = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    sessionId: randomUUID(),
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(
+      adminUrl,
+      { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' },
+      dbIds,
+    );
+
+    const login = (user: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = dbIds ? dbIds.roleName(user) : user;
+      url.password = password;
+      return url.toString();
+    };
+    const appUrl = login('ludy_app', 'test-app-pw');
+    const workerUrl = login('ludy_worker', 'test-worker-pw');
+
+    const buildRuntime = (url: string) => {
+      const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
+      pools.push(pool);
+      return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...crmCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries],
+      });
+    };
+    app = buildRuntime(appUrl);
+    worker = buildRuntime(workerUrl);
+
+    const db = createDb(pools[0] as pg.Pool);
+    owner = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'owner@flows-risk.test',
+      name: 'Owner',
+    });
+    secondAdmin = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'admin2@flows-risk.test',
+      name: 'Admin Two',
+    });
+
+    ({ orgId } = await createOrg(app, asUser(owner), 'Flows Risk Org'));
+
+    await admin(async (c) => {
+      defaultEntityId = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [orgId],
+        )
+      ).rows[0]!.id;
+
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, secondAdmin],
+      );
+
+      partyId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
+           VALUES ($1, 'customer', 'Acme Co', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+
+      const pipelineId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
+           VALUES ($1, 'supplier', 'Dummy', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+      expect(pipelineId).toBeTruthy();
+
+      const realPipeline = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+           VALUES ($1, 'Sales', true, 0) RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      const stageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+          [orgId, realPipeline],
+        )
+      ).rows[0]!.id;
+
+      dealId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+           VALUES ($1, $2, 'Big Deal', '50000000', 'VND', $3, 'a0', $4) RETURNING id`,
+          [orgId, partyId, stageId, owner],
+        )
+      ).rows[0]!.id;
+
+      const channelConnId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.channel_connection (org_id, kind, external_id, display_name, status, connected_by)
+           VALUES ($1, 'zalo_oa', 'oa-1', 'Main OA', 'active', $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+
+      conversationId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.conversation (
+             org_id, channel_connection_id, kind, external_thread_id, party_id, last_seq
+           ) VALUES ($1, $2, 'zalo_oa', 'thread-1', $3, 1) RETURNING id`,
+          [orgId, channelConnId, partyId],
+        )
+      ).rows[0]!.id;
+    });
+  }, 300_000);
+
+  afterAll(async () => {
+    for (const pool of pools) await pool.end();
+    if (!ADMIN) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+    await root.end();
+  });
+
+  it('never auto-executes R2/R3 actions, enforces SINGLE_APPROVAL_COMMANDS, and stamps AI-off taint', async () => {
+    const createRes = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'AI Draft + Reply Proposal + Tainted Task',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gte', value: '10000000' }],
+        },
+        steps: [
+          {
+            id: 'ai_step',
+            kind: 'ai',
+            actionType: 'ai.draft',
+            config: { fallbackText: 'Cam on quy khach da xac nhan don hang.' },
+            onAiUnavailable: 'use_deterministic_fallback',
+          },
+          {
+            id: 'reply_step',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: {
+              title: 'Send thank-you reply',
+              payload: {
+                conversationId,
+                body: '{{steps.ai_step.body}}',
+              },
+            },
+          },
+          {
+            id: 'voucher_step',
+            kind: 'action',
+            actionType: 'finance.voucher.record',
+            config: {
+              title: 'Draft receipt voucher',
+              payload: {
+                type: 'receipt',
+                voucherDate: '2026-12-28',
+                cashAccount: '1111',
+                description: 'Deposit for deal {{trigger.deal.id}}',
+                amount: '50000000',
+              },
+            },
+          },
+          {
+            id: 'task_step',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Review draft: {{steps.ai_step.body}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(createRes.status).toBe('ok');
+    if (createRes.status !== 'ok') throw new Error('expected ok');
+    const flowId = createRes.value.id;
+    expect(createRes.value.maxRisk).toBe('R3');
+
+    const enableRes = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(enableRes.status).toBe('ok');
+
+    // Direct user call to system-only commands must be refused with FORBIDDEN.
+    const directDispatch = await app.execute(
+      'kernel.flow.dispatch',
+      {
+        flowId,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(directDispatch.status).toBe('refused');
+    if (directDispatch.status === 'refused') {
+      expect(directDispatch.refusal.code).toBe('FORBIDDEN');
+    }
+
+    const directProposalReq = await app.execute(
+      'kernel.proposal.request_from_flow',
+      {
+        flowId,
+        flowRunId: randomUUID(),
+        actingUserId: owner,
+        command: 'kernel.conversation.reply_approved',
+        payload: { conversationId, body: 'Bypass attempt' },
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(directProposalReq.status).toBe('refused');
+    if (directProposalReq.status === 'refused') {
+      expect(directProposalReq.refusal.code).toBe('FORBIDDEN');
+    }
+
+    // Dispatch as system actor.
+    const dispatchRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(dispatchRes.status).toBe('ok');
+    if (dispatchRes.status !== 'ok') throw new Error('expected ok');
+
+    expect(dispatchRes.value.status).toBe('waiting_approval');
+    expect(dispatchRes.value.proposalsEnqueued).toHaveLength(2);
+    const [replyProposalId, voucherProposalId] = dispatchRes.value.proposalsEnqueued;
+    expect(replyProposalId).toBeTruthy();
+    expect(voucherProposalId).toBeTruthy();
+
+    // Verify neither R2 reply nor R3 cash voucher auto-executed!
+    await admin(async (c) => {
+      const outboundMsgs = (
+        await c.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.conversation_message
+           WHERE org_id = $1 AND conversation_id = $2 AND direction = 'outbound'`,
+          [orgId, conversationId],
+        )
+      ).rows[0]!.n;
+      expect(outboundMsgs).toBe(0);
+
+      const vouchers = (
+        await c.query<{ n: number }>(
+          'SELECT count(*)::int AS n FROM ludy_finance.cash_voucher WHERE org_id = $1',
+          [orgId],
+        )
+      ).rows[0]!.n;
+      expect(vouchers).toBe(0);
+
+      // Verify both proposals are pending, linked to flow & run, have NOT NULL legal_entity_id,
+      // tainted = true (propagated from AI fallback), and authors = system kernel.flows.
+      const props = (
+        await c.query<{
+          id: string;
+          status: string;
+          command: string;
+          tainted: boolean;
+          legal_entity_id: string | null;
+          source_flow_id: string | null;
+          source_flow_run_id: string | null;
+          authors: unknown;
+        }>(
+          `SELECT id, status, command, tainted, legal_entity_id, source_flow_id, source_flow_run_id, authors
+           FROM ludy_kernel.proposal
+           WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+          [orgId, [replyProposalId, voucherProposalId]],
+        )
+      ).rows;
+      expect(props).toHaveLength(2);
+      for (const p of props) {
+        expect(p.status).toBe('pending');
+        expect(p.tainted).toBe(true);
+        expect(p.legal_entity_id).toBe(defaultEntityId);
+        expect(p.source_flow_id).toBe(flowId);
+        expect(p.source_flow_run_id).toBe(dispatchRes.value.runId);
+        expect(p.authors).toEqual([{ type: 'system', component: 'kernel.flows' }]);
+      }
+
+      // Verify auto-created task received tainted = true from AI fallback template.
+      const tasks = (
+        await c.query<{ title: string; tainted: boolean }>(
+          `SELECT title, tainted FROM ludy_kernel.task WHERE org_id = $1`,
+          [orgId],
+        )
+      ).rows;
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]!.tainted).toBe(true);
+      expect(tasks[0]!.title).toContain('Cam on quy khach');
+
+      // Verify step run audit records.
+      const steps = (
+        await c.query<{
+          step_id: string;
+          execution_mode: string;
+          status: string;
+          tainted_output: boolean;
+          proposal_id: string | null;
+        }>(
+          `SELECT step_id, execution_mode, status, tainted_output, proposal_id
+           FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2
+           ORDER BY step_index ASC`,
+          [orgId, dispatchRes.value.runId],
+        )
+      ).rows;
+      expect(steps).toEqual([
+        {
+          step_id: 'ai_step',
+          execution_mode: 'ai_fallback',
+          status: 'succeeded',
+          tainted_output: true,
+          proposal_id: null,
+        },
+        {
+          step_id: 'reply_step',
+          execution_mode: 'proposal_enqueued',
+          status: 'waiting_approval',
+          tainted_output: true,
+          proposal_id: replyProposalId,
+        },
+        {
+          step_id: 'voucher_step',
+          execution_mode: 'proposal_enqueued',
+          status: 'waiting_approval',
+          tainted_output: true,
+          proposal_id: voucherProposalId,
+        },
+        {
+          step_id: 'task_step',
+          execution_mode: 'auto_executed',
+          status: 'succeeded',
+          tainted_output: true,
+          proposal_id: null,
+        },
+      ]);
+    });
+
+    // SINGLE_APPROVAL_COMMANDS invariant: approve_many MUST refuse flow-created kernel.conversation.reply_approved!
+    const bulkApprove = await app.execute(
+      'kernel.proposal.approve_many',
+      { proposalIds: [replyProposalId] },
+      { orgId, actor: asMfa(secondAdmin) },
+    );
+    expect(bulkApprove.status).toBe('refused');
+    if (bulkApprove.status === 'refused') {
+      expect(bulkApprove.refusal.code).toBe('BULK_NOT_ALLOWED');
+    }
+
+    // Single human approval with AAL2 MFA executes the flow-created proposal cleanly.
+    const singleApprove = await app.execute(
+      'kernel.proposal.approve',
+      { proposalId: replyProposalId, revision: 1 },
+      { orgId, actor: asMfa(secondAdmin) },
+    );
+    expect(singleApprove.status).toBe('ok');
+  });
+
+  it('evaluates conditions with exact Decimal money arithmetic and blocks prototype pollution in templates', () => {
+    const allowlist = {
+      'deal.amount': 'money' as const,
+      'deal.title': 'string' as const,
+    };
+
+    // Exact decimal money comparison (0.1 + 0.2 style precision edge case).
+    expect(
+      evaluateFlowConditions(
+        {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gt', value: '10000000.00' }],
+        },
+        { 'deal.amount': '10000000.01' },
+        allowlist,
+      ),
+    ).toBe(true);
+
+    expect(
+      evaluateFlowConditions(
+        {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gt', value: '10000000.01' }],
+        },
+        { 'deal.amount': '10000000.01' },
+        allowlist,
+      ),
+    ).toBe(false);
+
+    // Unknown field fails closed.
+    expect(
+      evaluateFlowConditions(
+        {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.secretField', op: 'is_set' }],
+        },
+        { 'deal.secretField': 'leak' },
+        allowlist,
+      ),
+    ).toBe(false);
+
+    // Single-pass template interpolation blocks prototype paths and nested template injection.
+    const rendered = interpolateFlowTemplate(
+      'A={{trigger.__proto__.polluted}} B={{trigger.constructor.name}} C={{trigger.deal.title}} D={{steps.ai.body}}',
+      {
+        trigger: { 'deal.title': '{{steps.ai.secret}}' },
+        steps: { ai: { body: 'Draft', secret: 'LEAKED' } },
+      },
+      new Set(['ai']),
+      500,
+    );
+    expect(rendered.value).toBe('A= B= C={{steps.ai.secret}} D=Draft');
+    expect(rendered.tainted).toBe(true);
+  });
+});

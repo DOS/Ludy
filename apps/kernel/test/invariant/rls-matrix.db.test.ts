@@ -313,11 +313,7 @@ const PENDING_TABLES = new Set<string>([
   // #13257 (Unified Calendar Slice 2, graduated from Step 0 #13260): ludy_kernel.calendar_event_attendee graduated to active RLS checks.
   // #13432 (AI Coworker Profile Step 0, Refs #13379): per-org per-coworker Playbook / SOP instructions (PRIMARY KEY (org_id, id), UNIQUE (org_id, coworker_key), apply_tenant_rls, user/system SELECT, owner/admin or system writes). Lands in PENDING_TABLES before its Slice 1b migration; graduate out of PENDING_TABLES in Slice 1b.
   'ludy_kernel.agent_playbook',
-  // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): declarative automation flows, run/step audit traces, and emitted-event lineage. Land in PENDING_TABLES before their Slice 1b migration.
-  'ludy_kernel.automation_flow',
-  'ludy_kernel.automation_flow_emitted_event',
-  'ludy_kernel.automation_flow_run',
-  'ludy_kernel.automation_flow_step_run',
+  // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #13385 (Vy Routines Slice 1 Step 0, Refs #13366): recurring Vy routine definitions, execution runs, and run-proposal links. Land before their migration.
@@ -1050,9 +1046,7 @@ const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture, defaultEntity: st
 // NULLABLE_ENTITY_SCOPED tables whose nullable legal_entity_id is still on its way (two-step rule, AGENTS.md): until the
 // column exists the table is left out of the nullable list check and its le_scope case does not run; once it exists,
 // every case runs as for any other entry. Remove an entry once its column is on main. Sorted, one table per line.
-const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([
-  'ludy_kernel.automation_flow',
-]);
+const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([]);
 // Tables with a nullable legal_entity_id that is not such a scope, and why. Sorted, one table per line.
 const NULLABLE_ENTITY_UNSCOPED = new Map<string, string>([
   // The entity an assignment is limited to; role_assignment_scope lets every member read the org-wide ones.

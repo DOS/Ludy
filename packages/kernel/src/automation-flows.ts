@@ -1,0 +1,3008 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Core Ludy Flows engine: action registry, flow CRUD/queries, proposal bridge,
+// and deterministic R0/R1 dispatch with live actor/entity/confidentiality guards,
+// loop detection, crash-safe lease resumption, rate caps, and circuit breaker
+// (#13408, Refs #13365, docs/plan/ludy-flows.md §§2, 3, 4, 5.3, 6).
+import { sql, type Transaction } from 'kysely';
+import { z } from 'zod';
+import type { Database, MemberRole } from '@ludy/db';
+import {
+  ADS_CAMPAIGN_LAUNCH_KIND,
+  EINVOICE_ISSUE_KIND,
+  FLOW_LIMITS,
+  FLOW_PROPOSAL_ACTIONS,
+  FLOW_SCHEDULE_TRIGGER_EVENTS,
+  VOUCHER_KIND,
+  hasNamePlaceholder,
+  zAdsCampaignLaunchPayload,
+  zCashVoucherProposal,
+  zEInvoiceIssuePayload,
+  zFlowConditions,
+  zFlowCreateInput,
+  zFlowDispatchInput,
+  zFlowDryRunInput,
+  zFlowIdInput,
+  zFlowListInput,
+  zFlowPauseInput,
+  zFlowRunsListInput,
+  zFlowSteps,
+  zFlowUpdateInput,
+  zId,
+  type FlowAllowedAction,
+  type FlowConditions,
+  type FlowDryRunResult,
+  type FlowProposalAction,
+  type FlowRisk,
+  type FlowRunStatus,
+  type FlowRunView,
+  type FlowStatus,
+  type FlowStep,
+  type FlowStepExecutionMode,
+  type FlowStepKind,
+  type FlowStepRunView,
+  type FlowStepStatus,
+  type FlowTriggerEvent,
+  type FlowTriggerType,
+  type FlowView,
+} from '@ludy/kernel-contract';
+import {
+  DomainError,
+  defineCommand,
+  defineQuery,
+  type CommandContext,
+  type CommandDef,
+  type QueryContext,
+  type QueryDef,
+} from '@ludy/kernel-runtime';
+import { actorRef, eligibleApprovers, hasApprovalPolicy } from './approval.ts';
+import {
+  actorHasEntityAccess,
+  assertAutomationActor,
+  loadAutomationActorContext,
+  type AutomationActorContext,
+} from './automation-flow-actor.ts';
+import {
+  evaluateFlowConditions,
+  interpolateFlowTemplate,
+  type FlowSnapshotContext,
+} from './automation-flow-dsl.ts';
+import {
+  FLOW_TRIGGER_SPECS,
+  normalizeTriggerEvent,
+  type NormalizedTriggerRef,
+} from './automation-flow-triggers.ts';
+import { notifyMembers, ownersAndAdmins } from './notifications.ts';
+import { offAppsOf } from './org-apps.ts';
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
+
+const RISK_ORDER: Readonly<Record<FlowRisk, number>> = {
+  R0: 0,
+  R1: 1,
+  R2: 2,
+  R3: 3,
+};
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+  'succeeded',
+  'partial',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'blocked',
+]);
+
+const TERMINAL_STEP_STATUSES: ReadonlySet<string> = new Set([
+  'succeeded',
+  'waiting_approval',
+  'skipped',
+  'failed',
+  'refused',
+]);
+
+export interface FlowActionMeta {
+  readonly module: string;
+  readonly risk: FlowRisk;
+  readonly mode: 'auto' | 'proposal' | 'ai';
+  readonly proposalKind?: string;
+}
+
+export const FLOW_ACTION_REGISTRY: Readonly<Record<FlowAllowedAction, FlowActionMeta>> = {
+  // Auto-run R0/R1 internal actions (access: 'system', live actingUserId authorization)
+  'projects.flow.create_project_from_template': { module: 'projects', risk: 'R1', mode: 'auto' },
+  'projects.flow.create_task': { module: 'projects', risk: 'R1', mode: 'auto' },
+  'kernel.flow.create_task': { module: 'kernel', risk: 'R1', mode: 'auto' },
+  'crm.flow.move_deal': { module: 'crm', risk: 'R1', mode: 'auto' },
+  'kernel.flow.assign_conversation': { module: 'crm', risk: 'R1', mode: 'auto' },
+  'kernel.flow.add_conversation_note': { module: 'crm', risk: 'R1', mode: 'auto' },
+  'kernel.calendar.leave_block_add': { module: 'kernel', risk: 'R1', mode: 'auto' },
+  'messenger.message.system_post': { module: 'messenger', risk: 'R1', mode: 'auto' },
+  'kernel.notification.dispatch': { module: 'kernel', risk: 'R1', mode: 'auto' },
+
+  // Proposal-only actions (ALL R2/R3 and external/financial/legal actions; NEVER auto-executed)
+  'finance.voucher.record': { module: 'finance', risk: 'R3', mode: 'proposal', proposalKind: VOUCHER_KIND },
+  'finance.einvoice.issue': { module: 'finance', risk: 'R3', mode: 'proposal', proposalKind: EINVOICE_ISSUE_KIND },
+  'finance.einvoice_draft.create_approved': {
+    module: 'finance',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'finance.einvoice_draft_create',
+  },
+  'finance.payment_reminder.send_approved': {
+    module: 'finance',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'finance.payment_reminder_send',
+  },
+  'kernel.conversation.reply_approved': {
+    module: 'crm',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'kernel.conversation_reply',
+  },
+  'crm.quote.send_approved': { module: 'crm', risk: 'R2', mode: 'proposal', proposalKind: 'crm.quote_send' },
+  'crm.booking.zns_remind_approved': {
+    module: 'crm',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'crm.booking_zns_remind',
+  },
+  'crm.order.zns_notify_approved': {
+    module: 'crm',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'crm.order_zns_notify',
+  },
+  'ads.campaign.launch': { module: 'ads', risk: 'R3', mode: 'proposal', proposalKind: ADS_CAMPAIGN_LAUNCH_KIND },
+  'email.campaign.schedule_approved': {
+    module: 'email',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: 'email.campaign_schedule',
+  },
+
+  // Metered zero-tool AI steps (Slice 2 worker; deterministic fallback in Slice 1b)
+  'ai.classify': { module: 'kernel', risk: 'R0', mode: 'ai' },
+  'ai.extract': { module: 'kernel', risk: 'R0', mode: 'ai' },
+  'ai.summarize': { module: 'kernel', risk: 'R0', mode: 'ai' },
+  'ai.draft': { module: 'kernel', risk: 'R0', mode: 'ai' },
+};
+
+const PROPOSAL_ACTION_SET: ReadonlySet<string> = new Set(FLOW_PROPOSAL_ACTIONS);
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+function toIsoNullable(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return value instanceof Date ? value.toISOString() : value;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return {};
+}
+
+function isUuid(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+  );
+}
+
+export function computeFlowDerivedMeta(
+  triggerEvent: FlowTriggerEvent,
+  steps: readonly FlowStep[],
+): { requiredModules: string[]; maxRisk: FlowRisk } {
+  const modules = new Set<string>();
+  const triggerSpec = FLOW_TRIGGER_SPECS[triggerEvent];
+  if (triggerSpec.module !== 'kernel') {
+    modules.add(triggerSpec.module);
+  }
+  let maxRisk: FlowRisk = 'R0';
+  for (const step of steps) {
+    const meta = FLOW_ACTION_REGISTRY[step.actionType];
+    if (!meta) {
+      throw new DomainError('ACTION_NOT_ALLOWED', 422, `Unsupported flow action: ${step.actionType}`);
+    }
+    if (meta.module !== 'kernel') {
+      modules.add(meta.module);
+    }
+    if (RISK_ORDER[meta.risk] > RISK_ORDER[maxRisk]) {
+      maxRisk = meta.risk;
+    }
+  }
+  return {
+    requiredModules: [...modules].sort(),
+    maxRisk,
+  };
+}
+
+function validateConditionFields(triggerEvent: FlowTriggerEvent, conditions: FlowConditions): void {
+  const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
+  for (const item of conditions.rules) {
+    if (item.kind === 'rule') {
+      if (!Object.hasOwn(allowlist, item.field)) {
+        throw new DomainError(
+          'UNKNOWN_CONDITION_FIELD',
+          422,
+          `Condition field '${item.field}' is not allowed for trigger '${triggerEvent}'`,
+        );
+      }
+    } else {
+      for (const leaf of item.rules) {
+        if (!Object.hasOwn(allowlist, leaf.field)) {
+          throw new DomainError(
+            'UNKNOWN_CONDITION_FIELD',
+            422,
+            `Condition field '${leaf.field}' is not allowed for trigger '${triggerEvent}'`,
+          );
+        }
+      }
+    }
+  }
+}
+
+async function resolveDefaultLegalEntityId(trx: Transaction<Database>, orgId: string): Promise<string> {
+  const row = await trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .orderBy('is_default', 'desc')
+    .orderBy('created_at', 'asc')
+    .executeTakeFirst();
+  if (!row) {
+    throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Organization default legal entity not found');
+  }
+  return row.id;
+}
+
+async function assertLegalEntityExistsAndAccessible(
+  trx: Transaction<Database>,
+  orgId: string,
+  userId: string,
+  legalEntityId: string,
+): Promise<void> {
+  const entity = await trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entity) {
+    throw new DomainError('LEGAL_ENTITY_NOT_FOUND', 404, 'Legal entity not found in organization');
+  }
+  const actorCtx = await loadAutomationActorContext(trx, orgId, userId);
+  if (!actorHasEntityAccess(actorCtx, legalEntityId)) {
+    throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Actor does not have access to this legal entity');
+  }
+}
+
+function mapFlowRow(row: {
+  id: string;
+  name: string;
+  description: string | null;
+  template_key: string | null;
+  status: string;
+  trigger_type: string;
+  trigger_event: string;
+  trigger_config: unknown;
+  conditions: unknown;
+  steps: unknown;
+  required_modules: string[];
+  max_risk: string;
+  legal_entity_id: string | null;
+  paused_reason: string | null;
+  consecutive_fails: number;
+  version: number;
+  created_by: string;
+  updated_by: string;
+  enabled_by: string | null;
+  enabled_at: Date | string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}): FlowView {
+  const parsedSteps = zFlowSteps.safeParse(row.steps);
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    templateKey: row.template_key,
+    status: row.status as FlowStatus,
+    triggerType: row.trigger_type as FlowTriggerType,
+    triggerEvent: row.trigger_event,
+    triggerConfig: asRecord(row.trigger_config),
+    conditions: asRecord(row.conditions),
+    steps: parsedSteps.success ? parsedSteps.data : [],
+    requiredModules: [...row.required_modules],
+    maxRisk: row.max_risk as FlowRisk,
+    legalEntityId: row.legal_entity_id,
+    pausedReason: row.paused_reason,
+    consecutiveFails: row.consecutive_fails,
+    version: row.version,
+    createdBy: row.created_by,
+    updatedBy: row.updated_by,
+    enabledBy: row.enabled_by,
+    enabledAt: toIsoNullable(row.enabled_at),
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  };
+}
+
+function mapStepRunRow(row: {
+  id: string;
+  run_id: string;
+  step_index: number;
+  step_id: string;
+  step_kind: string;
+  action_type: string;
+  risk_tier: string;
+  execution_mode: string;
+  status: string;
+  tainted_output: boolean;
+  target_command: string | null;
+  proposal_id: string | null;
+  ai_step_id: string | null;
+  input_summary: unknown;
+  output_summary: unknown;
+  error_code: string | null;
+  started_at: Date | string;
+  finished_at: Date | string | null;
+}): FlowStepRunView {
+  return {
+    id: row.id,
+    runId: row.run_id,
+    stepIndex: row.step_index,
+    stepId: row.step_id,
+    stepKind: row.step_kind as FlowStepKind,
+    actionType: row.action_type,
+    riskTier: row.risk_tier as FlowRisk,
+    executionMode: row.execution_mode as FlowStepExecutionMode,
+    status: row.status as FlowStepStatus,
+    taintedOutput: row.tainted_output,
+    targetCommand: row.target_command,
+    proposalId: row.proposal_id,
+    aiStepId: row.ai_step_id,
+    inputSummary: asRecord(row.input_summary),
+    outputSummary: asRecord(row.output_summary),
+    errorCode: row.error_code,
+    startedAt: toIso(row.started_at),
+    finishedAt: toIsoNullable(row.finished_at),
+  };
+}
+
+// --- Proposal bridge (FLOW_PROPOSAL_PREPARERS + kernel.proposal.request_from_flow) ---
+
+interface FlowPreparedProposal {
+  readonly kind: string;
+  readonly title: string;
+  readonly payload: Record<string, unknown>;
+  readonly legalEntityId: string;
+}
+
+type FlowProposalPreparer = (
+  ctx: CommandContext,
+  input: {
+    flowId: string;
+    flowRunId: string;
+    actingUserId: string;
+    command: FlowProposalAction;
+    title?: string | undefined;
+    payload: Record<string, unknown>;
+    legalEntityId?: string | null | undefined;
+    tainted: boolean;
+  },
+  actorCtx: AutomationActorContext,
+) => Promise<FlowPreparedProposal>;
+
+async function resolveProposalLegalEntity(
+  ctx: CommandContext,
+  preferredEntityId: string | null | undefined,
+  actorCtx: AutomationActorContext,
+): Promise<string> {
+  const entityId = preferredEntityId ?? (await resolveDefaultLegalEntityId(ctx.trx, ctx.orgId));
+  if (!actorHasEntityAccess(actorCtx, entityId)) {
+    throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Acting user cannot propose into this legal entity');
+  }
+  return entityId;
+}
+
+const zFlowConversationReplyPayload = z.strictObject({
+  conversationId: zId,
+  body: z.string().trim().min(1).max(4000),
+  savedReplyId: zId.optional(),
+  citedItemIds: z.array(zId).max(20).optional(),
+});
+
+const zFlowQuoteSendPayload = z.strictObject({
+  id: zId,
+  via: z.enum(['email', 'link', 'zalo']).optional(),
+  message: z.string().max(1000).optional(),
+});
+
+const zFlowBookingZnsPayload = z.strictObject({
+  bookingId: zId,
+  templateId: zId.optional(),
+});
+
+const zFlowOrderZnsPayload = z.strictObject({
+  orderId: zId,
+  noticeType: z.enum(['order_confirmed', 'order_shipped', 'order_delivered']),
+  shipmentId: zId.nullable().optional(),
+});
+
+const zFlowEmailSchedulePayload = z.strictObject({
+  campaignId: zId,
+  scheduledAt: z.string().min(1).max(64),
+});
+
+export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction, FlowProposalPreparer>>> = {
+  'kernel.conversation.reply_approved': async (ctx, input, actorCtx) => {
+    const parsed = zFlowConversationReplyPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid conversation reply proposal payload');
+    }
+    if (hasNamePlaceholder(parsed.data.body)) {
+      throw new DomainError('REPLY_PLACEHOLDER', 422, 'Reply body contains an unexpanded name placeholder');
+    }
+    const conv = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.conversationId)
+      .executeTakeFirst();
+    if (!conv) {
+      throw new DomainError('NOT_FOUND', 404, 'Target conversation not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    return {
+      kind: 'kernel.conversation_reply',
+      title: input.title ?? 'Flow: Reply to customer conversation',
+      payload: {
+        ...parsed.data,
+        conversationId: parsed.data.conversationId.toLowerCase(),
+      },
+      legalEntityId,
+    };
+  },
+
+  'crm.quote.send_approved': async (ctx, input, actorCtx) => {
+    const parsed = zFlowQuoteSendPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid quote send proposal payload');
+    }
+    const quote = await ctx.trx
+      .selectFrom('ludy_crm.quote')
+      .select(['id', 'issuer_entity_id', 'number'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.id)
+      .executeTakeFirst();
+    if (!quote) {
+      throw new DomainError('NOT_FOUND', 404, 'Target quote not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(
+      ctx,
+      quote.issuer_entity_id ?? input.legalEntityId,
+      actorCtx,
+    );
+    return {
+      kind: 'crm.quote_send',
+      title: input.title ?? `Flow: Send quote ${quote.number}`,
+      payload: {
+        ...parsed.data,
+        id: quote.id.toLowerCase(),
+      },
+      legalEntityId,
+    };
+  },
+
+  'crm.booking.zns_remind_approved': async (ctx, input, actorCtx) => {
+    const parsed = zFlowBookingZnsPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid booking ZNS proposal payload');
+    }
+    const booking = await ctx.trx
+      .selectFrom('ludy_crm.booking')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.bookingId)
+      .executeTakeFirst();
+    if (!booking) {
+      throw new DomainError('NOT_FOUND', 404, 'Target booking not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    return {
+      kind: 'crm.booking_zns_remind',
+      title: input.title ?? 'Flow: Send booking ZNS reminder',
+      payload: {
+        ...parsed.data,
+        bookingId: booking.id.toLowerCase(),
+      },
+      legalEntityId,
+    };
+  },
+
+  'crm.order.zns_notify_approved': async (ctx, input, actorCtx) => {
+    const parsed = zFlowOrderZnsPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid order ZNS proposal payload');
+    }
+    const order = await ctx.trx
+      .selectFrom('ludy_crm.sales_order')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.orderId)
+      .executeTakeFirst();
+    if (!order) {
+      throw new DomainError('NOT_FOUND', 404, 'Target sales order not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    return {
+      kind: 'crm.order_zns_notify',
+      title: input.title ?? 'Flow: Send order ZNS notification',
+      payload: {
+        ...parsed.data,
+        orderId: order.id.toLowerCase(),
+      },
+      legalEntityId,
+    };
+  },
+
+  'email.campaign.schedule_approved': async (ctx, input, actorCtx) => {
+    const parsed = zFlowEmailSchedulePayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid email campaign schedule proposal payload');
+    }
+    const campaign = await ctx.trx
+      .selectFrom('ludy_email.campaign')
+      .select(['id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.campaignId)
+      .executeTakeFirst();
+    if (!campaign) {
+      throw new DomainError('NOT_FOUND', 404, 'Target email campaign not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, input.legalEntityId, actorCtx);
+    return {
+      kind: 'email.campaign_schedule',
+      title: input.title ?? `Flow: Schedule email campaign ${campaign.name}`,
+      payload: {
+        ...parsed.data,
+        campaignId: campaign.id.toLowerCase(),
+      },
+      legalEntityId,
+    };
+  },
+
+  'finance.voucher.record': async (ctx, input, actorCtx) => {
+    const payloadEntity = isUuid(input.payload.legalEntityId) ? input.payload.legalEntityId : null;
+    const legalEntityId = await resolveProposalLegalEntity(
+      ctx,
+      payloadEntity ?? input.legalEntityId,
+      actorCtx,
+    );
+    const candidate = { ...input.payload, legalEntityId };
+    const parsed = zCashVoucherProposal.safeParse(candidate);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid finance voucher proposal payload');
+    }
+    return {
+      kind: VOUCHER_KIND,
+      title: input.title ?? `Flow: Record voucher (${parsed.data.type})`,
+      payload: parsed.data as Record<string, unknown>,
+      legalEntityId,
+    };
+  },
+
+  'finance.einvoice.issue': async (ctx, input, actorCtx) => {
+    const parsed = zEInvoiceIssuePayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid e-invoice issue proposal payload');
+    }
+    const draft = await ctx.trx
+      .selectFrom('ludy_finance.einvoice_draft')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.draftId)
+      .executeTakeFirst();
+    if (!draft) {
+      throw new DomainError('NOT_FOUND', 404, 'Target e-invoice draft not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, draft.legal_entity_id, actorCtx);
+    return {
+      kind: EINVOICE_ISSUE_KIND,
+      title: input.title ?? 'Flow: Issue sales e-invoice',
+      payload: parsed.data as Record<string, unknown>,
+      legalEntityId,
+    };
+  },
+
+  'ads.campaign.launch': async (ctx, input, actorCtx) => {
+    const parsed = zAdsCampaignLaunchPayload.safeParse(input.payload);
+    if (!parsed.success) {
+      throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
+    }
+    const draft = await ctx.trx
+      .selectFrom('ludy_ads.ad_campaign_draft')
+      .select(['id', 'legal_entity_id', 'name'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.draftId)
+      .executeTakeFirst();
+    if (!draft) {
+      throw new DomainError('NOT_FOUND', 404, 'Target ad campaign draft not found');
+    }
+    const legalEntityId = await resolveProposalLegalEntity(ctx, draft.legal_entity_id, actorCtx);
+    return {
+      kind: ADS_CAMPAIGN_LAUNCH_KIND,
+      title: input.title ?? `Flow: Launch ad campaign ${draft.name}`,
+      payload: parsed.data as Record<string, unknown>,
+      legalEntityId,
+    };
+  },
+};
+
+const zFlowProposalRequestInput = z.strictObject({
+  flowId: zId,
+  flowRunId: zId,
+  actingUserId: zId,
+  command: z.enum(FLOW_PROPOSAL_ACTIONS),
+  title: z.string().trim().min(1).max(200).optional(),
+  payload: z.record(z.string(), z.unknown()),
+  legalEntityId: zId.nullable().optional(),
+  tainted: z.boolean().default(false),
+});
+
+export const flowProposalRequest = defineCommand({
+  name: 'kernel.proposal.request_from_flow',
+  input: zFlowProposalRequestInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only the system actor may request flow proposals');
+    }
+    const actorCtx = await assertAutomationActor(ctx, input.actingUserId, { requireAdmin: true });
+    if (!PROPOSAL_ACTION_SET.has(input.command) || !hasApprovalPolicy(input.command)) {
+      throw new DomainError(
+        'ACTION_NOT_ALLOWED',
+        422,
+        `Proposal command '${input.command}' has no active approval policy`,
+      );
+    }
+    const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
+    if (!preparer) {
+      throw new DomainError(
+        'ACTION_NOT_ALLOWED',
+        422,
+        `Proposal preparer for '${input.command}' is not available`,
+      );
+    }
+    const prepared = await preparer(ctx, input, actorCtx);
+    const eligible = await eligibleApprovers(ctx.trx, ctx.orgId, input.command);
+    const proposal = await ctx.trx
+      .insertInto('ludy_kernel.proposal')
+      .values({
+        org_id: ctx.orgId,
+        kind: prepared.kind,
+        command: input.command,
+        title: prepared.title,
+        payload: JSON.stringify(prepared.payload),
+        eligible_approvers: eligible,
+        authors: JSON.stringify([actorRef(ctx.actor)]),
+        legal_entity_id: prepared.legalEntityId,
+        tainted: input.tainted,
+        source_flow_id: input.flowId,
+        source_flow_run_id: input.flowRunId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      proposal_id: proposal.id,
+      proposal_command: input.command,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      tainted: input.tainted,
+    });
+    await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Ludy Flow queued a proposal');
+    await ctx.emit('kernel.proposal.created', { proposalId: proposal.id, kind: prepared.kind });
+    return { proposalId: proposal.id, kind: prepared.kind };
+  },
+});
+
+// --- Trigger Hydration & Confidentiality / Legal-Entity Guards ---
+
+interface HydratedTriggerOk {
+  readonly ok: true;
+  readonly values: Readonly<Record<string, unknown>>;
+  readonly recordEntityId: string | null;
+  readonly confidential: boolean;
+}
+
+interface HydratedTriggerBlocked {
+  readonly ok: false;
+  readonly reasonCode: string;
+}
+
+type HydratedTriggerResult = HydratedTriggerOk | HydratedTriggerBlocked;
+
+function entityAllowed(
+  recordEntityId: string | null,
+  flowLegalEntityId: string | null,
+  actorCtx: AutomationActorContext,
+): boolean {
+  if (!recordEntityId) return true;
+  if (flowLegalEntityId && recordEntityId.toLowerCase() !== flowLegalEntityId.toLowerCase()) {
+    return false;
+  }
+  return actorHasEntityAccess(actorCtx, recordEntityId);
+}
+
+async function hydrateTriggerSnapshot(
+  trx: Transaction<Database>,
+  orgId: string,
+  triggerEvent: FlowTriggerEvent,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<HydratedTriggerResult> {
+  const values: Record<string, unknown> = { ...ref.scalars };
+  for (const [k, v] of Object.entries(ref.ids)) {
+    if (v !== null) values[k] = v;
+  }
+
+  switch (triggerEvent) {
+    case 'crm.deal.won':
+    case 'crm.deal.stage_changed':
+    case 'crm.deal.stale': {
+      const dealId = ref.ids['deal.id'] ?? ref.recordId;
+      if (!dealId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const deal = await trx
+        .selectFrom('ludy_crm.deal')
+        .select(['id', 'amount', 'currency', 'stage_id', 'owner_user_id', 'party_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', dealId)
+        .executeTakeFirst();
+      if (!deal) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const stage = await trx
+        .selectFrom('ludy_crm.pipeline_stage')
+        .select(['id', 'kind'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', deal.stage_id)
+        .executeTakeFirst();
+      const party = deal.party_id
+        ? await trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'kind', 'tax_code'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', deal.party_id)
+            .executeTakeFirst()
+        : undefined;
+      values['deal.id'] = deal.id;
+      values['deal.amount'] = deal.amount ?? '0';
+      values['deal.currency'] = deal.currency ?? 'VND';
+      values['deal.stageId'] = deal.stage_id;
+      values['deal.stageKind'] = stage?.kind ?? null;
+      values['deal.ownerUserId'] = deal.owner_user_id;
+      if (party) {
+        values['party.id'] = party.id;
+        values['party.kind'] = party.kind;
+        values['party.hasTaxCode'] = Boolean(party.tax_code && party.tax_code.trim().length > 0);
+      }
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'crm.quote.accepted': {
+      const quoteId = ref.ids['quote.id'] ?? ref.recordId;
+      if (!quoteId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const quote = await trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'total', 'currency', 'deal_id', 'party_id', 'issuer_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', quoteId)
+        .executeTakeFirst();
+      if (!quote) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(quote.issuer_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const party = quote.party_id
+        ? await trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'kind'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', quote.party_id)
+            .executeTakeFirst()
+        : undefined;
+      values['quote.id'] = quote.id;
+      values['quote.total'] = quote.total;
+      values['quote.currency'] = quote.currency;
+      values['deal.id'] = quote.deal_id;
+      if (party) {
+        values['party.id'] = party.id;
+        values['party.kind'] = party.kind;
+      }
+      return { ok: true, values, recordEntityId: quote.issuer_entity_id, confidential: false };
+    }
+
+    case 'crm.booking.scheduled':
+    case 'crm.booking.cancelled': {
+      const bookingId = ref.ids['booking.id'] ?? ref.recordId;
+      if (!bookingId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const booking = await trx
+        .selectFrom('ludy_crm.booking')
+        .select(['id', 'event_type_id', 'deal_id', 'party_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', bookingId)
+        .executeTakeFirst();
+      if (!booking) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const party = booking.party_id
+        ? await trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'kind'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', booking.party_id)
+            .executeTakeFirst()
+        : undefined;
+      values['booking.id'] = booking.id;
+      values['booking.eventTypeId'] = booking.event_type_id;
+      values['booking.hasDeal'] = booking.deal_id !== null;
+      if (party) {
+        values['party.id'] = party.id;
+        values['party.kind'] = party.kind;
+      }
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'sign.envelope.completed':
+    case 'sign.envelope.expiring_soon': {
+      const envelopeId = ref.ids['envelope.id'] ?? ref.recordId;
+      if (!envelopeId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const env = await trx
+        .selectFrom('ludy_sign.envelope')
+        .select([
+          'id',
+          'source_kind',
+          'source_id',
+          'created_by',
+          'retained_org_visible',
+          'retained_reader_ids',
+        ])
+        .where('org_id', '=', orgId)
+        .where('id', '=', envelopeId)
+        .executeTakeFirst();
+      if (!env) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const isConfidential =
+        env.source_kind === 'hr_contract' ||
+        env.source_kind === 'meeting_minutes' ||
+        env.retained_org_visible === false;
+      if (isConfidential) {
+        const readerIds = env.retained_reader_ids ?? [];
+        const canRead =
+          env.created_by === actorCtx.userId || readerIds.includes(actorCtx.userId);
+        if (!canRead) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+      }
+      values['envelope.id'] = env.id;
+      values['envelope.sourceKind'] = env.source_kind;
+      values['envelope.confidential'] = isConfidential;
+      values['envelope.hasDeal'] = env.source_kind === 'crm_quote' || env.source_kind === 'crm_deal';
+      values['envelope.hasDeposit'] = Boolean(values['envelope.hasDeposit'] ?? false);
+      return { ok: true, values, recordEntityId: null, confidential: isConfidential };
+    }
+
+    case 'finance.payment_collection.received': {
+      const intentId = ref.ids['collection.intentId'] ?? ref.recordId;
+      if (!intentId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const intent = await trx
+        .selectFrom('ludy_finance.payment_collection_intent')
+        .select(['id', 'amount', 'currency', 'provider', 'legal_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', intentId)
+        .executeTakeFirst();
+      if (!intent) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(intent.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['collection.intentId'] = intent.id;
+      values['collection.amount'] = intent.amount;
+      values['collection.currency'] = intent.currency;
+      values['collection.provider'] = intent.provider;
+      values['collection.legalEntityId'] = intent.legal_entity_id;
+      return { ok: true, values, recordEntityId: intent.legal_entity_id, confidential: false };
+    }
+
+    case 'finance.voucher.recorded': {
+      const voucherId = ref.ids['voucher.id'] ?? ref.recordId;
+      if (!voucherId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const voucher = await trx
+        .selectFrom('ludy_finance.cash_voucher')
+        .select(['id', 'voucher_type', 'amount', 'legal_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', voucherId)
+        .executeTakeFirst();
+      if (!voucher) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(voucher.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['voucher.id'] = voucher.id;
+      values['voucher.type'] = voucher.voucher_type;
+      values['voucher.amount'] = voucher.amount;
+      values['voucher.legalEntityId'] = voucher.legal_entity_id;
+      return { ok: true, values, recordEntityId: voucher.legal_entity_id, confidential: false };
+    }
+
+    case 'finance.invoice.overdue': {
+      const entityId =
+        typeof values['invoice.legalEntityId'] === 'string'
+          ? (values['invoice.legalEntityId'] as string)
+          : null;
+      if (!entityAllowed(entityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      return { ok: true, values, recordEntityId: entityId, confidential: false };
+    }
+
+    case 'projects.task.created': {
+      const taskId = ref.ids['task.id'] ?? ref.recordId;
+      if (!taskId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const task = await trx
+        .selectFrom('ludy_kernel.task')
+        .select(['id', 'status', 'legal_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', taskId)
+        .executeTakeFirst();
+      if (!task) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(task.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const projTask = await trx
+        .selectFrom('ludy_projects.project_task')
+        .select(['project_id', 'priority', 'issue_type'])
+        .where('org_id', '=', orgId)
+        .where('task_id', '=', task.id)
+        .executeTakeFirst();
+      values['task.id'] = task.id;
+      values['task.status'] = task.status;
+      if (projTask) {
+        values['task.projectId'] = projTask.project_id;
+        values['task.priority'] = projTask.priority;
+        values['task.issueType'] = projTask.issue_type;
+      }
+      return { ok: true, values, recordEntityId: task.legal_entity_id, confidential: false };
+    }
+
+    case 'projects.cycle.completed': {
+      const cycleId = ref.ids['cycle.id'] ?? ref.recordId;
+      if (!cycleId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const cycle = await trx
+        .selectFrom('ludy_projects.project_cycle')
+        .select(['id', 'project_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', cycleId)
+        .executeTakeFirst();
+      if (!cycle) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      values['cycle.id'] = cycle.id;
+      values['cycle.projectId'] = cycle.project_id;
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'projects.budget.threshold_crossed': {
+      const projectId = ref.ids['budget.projectId'] ?? ref.recordId;
+      if (!projectId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const project = await trx
+        .selectFrom('ludy_projects.project')
+        .select(['id', 'cost_alert_tier', 'budget_currency'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', projectId)
+        .executeTakeFirst();
+      if (!project) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      values['budget.projectId'] = project.id;
+      values['budget.costAlertTier'] = project.cost_alert_tier;
+      values['budget.currency'] = project.budget_currency;
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'meetings.minutes.published': {
+      const meetingId = ref.ids['meeting.id'] ?? ref.recordId;
+      if (!meetingId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const meeting = await trx
+        .selectFrom('ludy_meetings.meeting')
+        .select(['id', 'visibility', 'recorder_user_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', meetingId)
+        .executeTakeFirst();
+      if (!meeting) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const isPrivate = meeting.visibility === 'private';
+      if (isPrivate && meeting.recorder_user_id !== actorCtx.userId) {
+        const reader = await trx
+          .selectFrom('ludy_meetings.meeting_reader')
+          .select('id')
+          .where('org_id', '=', orgId)
+          .where('meeting_id', '=', meeting.id)
+          .where('user_id', '=', actorCtx.userId)
+          .executeTakeFirst();
+        if (!reader) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+      }
+      const actionItems = await trx
+        .selectFrom('ludy_meetings.action_item')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('org_id', '=', orgId)
+        .where('meeting_id', '=', meeting.id)
+        .executeTakeFirst();
+      values['meeting.id'] = meeting.id;
+      values['meeting.visibility'] = meeting.visibility;
+      values['meeting.actionItemCount'] = actionItems?.n ?? 0;
+      return { ok: true, values, recordEntityId: null, confidential: isPrivate };
+    }
+
+    case 'hr.leave.approved': {
+      const leaveId = ref.ids['leave.id'] ?? ref.recordId;
+      if (!leaveId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const leave = await trx
+        .selectFrom('ludy_hr.leave_request')
+        .select(['id', 'employee_id', 'days', 'kind', 'department_id', 'legal_entity_id', 'start_on', 'end_on'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', leaveId)
+        .executeTakeFirst();
+      if (!leave) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(leave.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['leave.id'] = leave.id;
+      values['leave.employeeId'] = leave.employee_id;
+      values['leave.daysCount'] = Number(leave.days);
+      values['leave.kind'] = leave.kind;
+      values['leave.departmentId'] = leave.department_id;
+      values['leave.legalEntityId'] = leave.legal_entity_id;
+      values['leave.startOn'] =
+        typeof leave.start_on === 'string'
+          ? leave.start_on.slice(0, 10)
+          : new Date(leave.start_on).toISOString().slice(0, 10);
+      values['leave.endOn'] =
+        typeof leave.end_on === 'string'
+          ? leave.end_on.slice(0, 10)
+          : new Date(leave.end_on).toISOString().slice(0, 10);
+      return { ok: true, values, recordEntityId: leave.legal_entity_id, confidential: false };
+    }
+
+    case 'hr.payslip.published': {
+      const runId = ref.ids['payroll.runId'] ?? ref.recordId;
+      if (!runId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const run = await trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'month', 'legal_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', runId)
+        .executeTakeFirst();
+      if (!run) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(run.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['payroll.runId'] = run.id;
+      values['payroll.period'] = run.month;
+      values['payroll.legalEntityId'] = run.legal_entity_id;
+      return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: false };
+    }
+
+    case 'kernel.conversation.inbound_recorded': {
+      const convId = ref.ids['conversation.id'] ?? ref.recordId;
+      if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const conv = await trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'kind', 'assignee_user_id', 'party_id', 'last_seq'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', convId)
+        .executeTakeFirst();
+      if (!conv) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const party = conv.party_id
+        ? await trx
+            .selectFrom('ludy_kernel.party')
+            .select(['id', 'kind'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', conv.party_id)
+            .executeTakeFirst()
+        : undefined;
+      values['conversation.id'] = conv.id;
+      values['conversation.kind'] = conv.kind;
+      values['conversation.isUnassigned'] = conv.assignee_user_id === null;
+      values['conversation.isFirstMessage'] = conv.last_seq <= 1;
+      if (party) {
+        values['party.id'] = party.id;
+        values['party.kind'] = party.kind;
+      }
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'social.variant.outperforming': {
+      const variantId = ref.ids['variant.id'] ?? ref.recordId;
+      if (!variantId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const variant = await trx
+        .selectFrom('ludy_social.post_variant')
+        .select(['id', 'provider', 'post_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', variantId)
+        .executeTakeFirst();
+      if (!variant) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      values['variant.id'] = variant.id;
+      values['variant.provider'] = variant.provider;
+      values['variant.postId'] = variant.post_id;
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+
+    case 'schedule.cron': {
+      return { ok: true, values, recordEntityId: null, confidential: false };
+    }
+  }
+}
+
+// --- Template resolution helper ---
+
+function resolveStepString(
+  raw: unknown,
+  snapshot: FlowSnapshotContext,
+  taintedSteps: ReadonlySet<string>,
+  maxLength: number,
+): { value: string; tainted: boolean } {
+  const input = typeof raw === 'string' ? raw : '';
+  const result = interpolateFlowTemplate(input, snapshot, taintedSteps, maxLength);
+  return { value: result.value, tainted: result.tainted };
+}
+
+function resolveStepPayloadTemplates(
+  raw: Record<string, unknown>,
+  snapshot: FlowSnapshotContext,
+  taintedSteps: ReadonlySet<string>,
+): { payload: Record<string, unknown>; tainted: boolean } {
+  let tainted = false;
+  const resolveVal = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const res = interpolateFlowTemplate(v, snapshot, taintedSteps, 2000);
+      if (res.tainted) tainted = true;
+      return res.value;
+    }
+    if (Array.isArray(v)) {
+      return v.map(resolveVal);
+    }
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        out[k] = resolveVal(child);
+      }
+      return out;
+    }
+    return v;
+  };
+  const payload = resolveVal(raw) as Record<string, unknown>;
+  return { payload, tainted };
+}
+
+function redactSummary(
+  summary: Record<string, unknown>,
+  confidential: boolean,
+): Record<string, unknown> {
+  if (!confidential) return summary;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(summary)) {
+    if (
+      k === 'id' ||
+      k === 'status' ||
+      k === 'errorCode' ||
+      k === 'proposalId' ||
+      k === 'taskId' ||
+      k === 'projectId' ||
+      k === 'dealId' ||
+      k === 'conversationId' ||
+      k === 'eventId' ||
+      k === 'messageId' ||
+      k === 'channelId' ||
+      k === 'command'
+    ) {
+      out[k] = v;
+    }
+  }
+  out.redacted = true;
+  return out;
+}
+
+// --- CRUD Commands ---
+
+export const flowCreate = defineCommand({
+  name: 'kernel.flow.create',
+  input: zFlowCreateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  handler: async (ctx, input): Promise<FlowView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may create a flow');
+    }
+    const conditions: FlowConditions = input.conditions ?? { combinator: 'and', rules: [] };
+    validateConditionFields(input.triggerEvent, conditions);
+    const derived = computeFlowDerivedMeta(input.triggerEvent, input.steps);
+    const legalEntityId = input.legalEntityId ?? null;
+    if (legalEntityId) {
+      await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, ctx.actor.userId, legalEntityId);
+    }
+    const inserted = await ctx.trx
+      .insertInto('ludy_kernel.automation_flow')
+      .values({
+        org_id: ctx.orgId,
+        name: input.name,
+        description: input.description ?? null,
+        template_key: input.templateKey ?? null,
+        status: 'draft',
+        trigger_type: input.triggerType,
+        trigger_event: input.triggerEvent,
+        trigger_config: JSON.stringify(input.triggerConfig ?? {}),
+        conditions: JSON.stringify(conditions),
+        steps: JSON.stringify(input.steps),
+        required_modules: derived.requiredModules,
+        max_risk: derived.maxRisk,
+        legal_entity_id: legalEntityId,
+        created_by: ctx.actor.userId,
+        updated_by: ctx.actor.userId,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({
+      flow_id: inserted.id,
+      trigger_event: inserted.trigger_event,
+      max_risk: inserted.max_risk,
+      required_modules: inserted.required_modules,
+    });
+    await ctx.activity('kernel.automation_flow', inserted.id, 'flow.created', `Created flow ${inserted.name}`);
+    return mapFlowRow(inserted);
+  },
+});
+
+export const flowUpdate = defineCommand({
+  name: 'kernel.flow.update',
+  input: zFlowUpdateInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may update a flow');
+    }
+    const current = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+    }
+    if (current.status === 'archived') {
+      throw new DomainError('FLOW_ARCHIVED', 409, 'Archived flows cannot be edited');
+    }
+
+    const triggerType = (input.triggerType ?? current.trigger_type) as FlowTriggerType;
+    const triggerEvent = (input.triggerEvent ?? current.trigger_event) as FlowTriggerEvent;
+    const isSchedule = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent);
+    if (triggerType === 'schedule' && !isSchedule) {
+      throw new DomainError('VALIDATION', 422, 'Schedule flow requires a schedule trigger event');
+    }
+    if (triggerType === 'event' && isSchedule) {
+      throw new DomainError('VALIDATION', 422, 'Event flow requires an event trigger');
+    }
+
+    const conditions =
+      input.conditions ??
+      (zFlowConditions.safeParse(current.conditions).success
+        ? (zFlowConditions.parse(current.conditions) as FlowConditions)
+        : { combinator: 'and' as const, rules: [] });
+    validateConditionFields(triggerEvent, conditions);
+
+    const steps = input.steps ?? zFlowSteps.parse(current.steps);
+    const derived = computeFlowDerivedMeta(triggerEvent, steps);
+
+    const legalEntityId =
+      input.legalEntityId !== undefined ? input.legalEntityId : current.legal_entity_id;
+    if (legalEntityId) {
+      await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, ctx.actor.userId, legalEntityId);
+    }
+
+    if (current.status === 'enabled' && triggerType === 'schedule' && current.trigger_type !== 'schedule') {
+      const schedCount = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('org_id', '=', ctx.orgId)
+        .where('status', '=', 'enabled')
+        .where('trigger_type', '=', 'schedule')
+        .where('id', '!=', current.id)
+        .executeTakeFirst();
+      if ((schedCount?.n ?? 0) >= FLOW_LIMITS.MAX_SCHEDULED_FLOWS_PER_ORG) {
+        throw new DomainError(
+          'FLOW_LIMIT_REACHED',
+          422,
+          `At most ${FLOW_LIMITS.MAX_SCHEDULED_FLOWS_PER_ORG} scheduled flows may be enabled per organization`,
+        );
+      }
+    }
+
+    const nextVersion = current.version + 1;
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({
+        name: input.name ?? current.name,
+        description: input.description !== undefined ? input.description : current.description,
+        trigger_type: triggerType,
+        trigger_event: triggerEvent,
+        trigger_config:
+          input.triggerConfig !== undefined
+            ? JSON.stringify(input.triggerConfig)
+            : JSON.stringify(asRecord(current.trigger_config)),
+        conditions: JSON.stringify(conditions),
+        steps: JSON.stringify(steps),
+        required_modules: derived.requiredModules,
+        max_risk: derived.maxRisk,
+        legal_entity_id: legalEntityId,
+        version: nextVersion,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+        ...(current.status === 'enabled' ? { enabled_by: ctx.actor.userId } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', current.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ flow_id: updated.id, version: nextVersion, max_risk: updated.max_risk });
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.updated', `Updated flow ${updated.name}`);
+    return mapFlowRow(updated);
+  },
+});
+
+export const flowEnable = defineCommand({
+  name: 'kernel.flow.enable',
+  input: zFlowIdInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may enable a flow');
+    }
+    const current = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+    }
+    if (current.status === 'archived') {
+      throw new DomainError('FLOW_ARCHIVED', 409, 'Archived flows cannot be enabled');
+    }
+    if (current.legal_entity_id) {
+      await assertLegalEntityExistsAndAccessible(
+        ctx.trx,
+        ctx.orgId,
+        ctx.actor.userId,
+        current.legal_entity_id,
+      );
+    }
+
+    const enabledCounts = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .select([
+        sql<number>`count(*)::int`.as('total'),
+        sql<number>`count(*) FILTER (WHERE trigger_type = 'schedule')::int`.as('scheduled'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('status', '=', 'enabled')
+      .where('id', '!=', current.id)
+      .executeTakeFirst();
+
+    if ((enabledCounts?.total ?? 0) >= FLOW_LIMITS.MAX_ENABLED_FLOWS_PER_ORG) {
+      throw new DomainError(
+        'FLOW_LIMIT_REACHED',
+        422,
+        `At most ${FLOW_LIMITS.MAX_ENABLED_FLOWS_PER_ORG} flows may be enabled per organization`,
+      );
+    }
+    if (
+      current.trigger_type === 'schedule' &&
+      (enabledCounts?.scheduled ?? 0) >= FLOW_LIMITS.MAX_SCHEDULED_FLOWS_PER_ORG
+    ) {
+      throw new DomainError(
+        'FLOW_LIMIT_REACHED',
+        422,
+        `At most ${FLOW_LIMITS.MAX_SCHEDULED_FLOWS_PER_ORG} scheduled flows may be enabled per organization`,
+      );
+    }
+
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({
+        status: 'enabled',
+        enabled_by: ctx.actor.userId,
+        enabled_at: ctx.now,
+        paused_reason: null,
+        consecutive_fails: 0,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', current.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ flow_id: updated.id, enabled_by: ctx.actor.userId });
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.enabled', `Enabled flow ${updated.name}`);
+    return mapFlowRow(updated);
+  },
+});
+
+export const flowPause = defineCommand({
+  name: 'kernel.flow.pause',
+  input: zFlowPauseInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may pause a flow');
+    }
+    const current = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+    }
+    if (current.status === 'archived') {
+      throw new DomainError('FLOW_ARCHIVED', 409, 'Archived flows cannot be paused');
+    }
+    const reason = input.reason ?? 'manual';
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({
+        status: 'paused',
+        paused_reason: reason,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', current.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ flow_id: updated.id, paused_reason: reason });
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.paused', `Paused flow ${updated.name}`);
+    return mapFlowRow(updated);
+  },
+});
+
+export const flowArchive = defineCommand({
+  name: 'kernel.flow.archive',
+  input: zFlowIdInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowView> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may archive a flow');
+    }
+    const current = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current) {
+      throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+    }
+    const updated = await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({
+        status: 'archived',
+        paused_reason: null,
+        updated_by: ctx.actor.userId,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', current.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ flow_id: updated.id });
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.archived', `Archived flow ${updated.name}`);
+    return mapFlowRow(updated);
+  },
+});
+
+// --- Execution Engine (kernel.flow.dispatch) ---
+
+export interface FlowDispatchResult {
+  readonly runId: string | null;
+  readonly status: FlowRunStatus;
+  readonly reasonCode: string | null;
+  readonly deduplicated: boolean;
+  readonly stepsExecuted: number;
+  readonly proposalsEnqueued: string[];
+}
+
+async function autoPauseAndAlert(
+  ctx: CommandContext,
+  flowId: string,
+  runId: string,
+  reason: 'actor_permission_lost' | 'consecutive_failures',
+): Promise<void> {
+  await ctx.trx
+    .updateTable('ludy_kernel.automation_flow')
+    .set({
+      status: 'paused',
+      paused_reason: reason,
+      updated_at: ctx.now,
+    })
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', flowId)
+    .execute();
+  const recipients = await ownersAndAdmins(ctx);
+  if (recipients.length > 0) {
+    await notifyMembers(ctx, {
+      kind: 'kernel.flow_paused',
+      users: recipients,
+      key: `flow_paused:${flowId}:${reason}:${runId}`,
+      subject: { type: 'kernel.automation_flow', id: flowId },
+      detail: { reason },
+      required: true,
+    });
+  }
+}
+
+async function resolveLineage(
+  trx: Transaction<Database>,
+  orgId: string,
+  flowId: string,
+  triggerEventId: string,
+): Promise<{
+  causationRootEventId: string;
+  causationParentRunId: string | null;
+  recursionDepth: number;
+  loopBlock: 'LOOP_SELF_BLOCKED' | 'LOOP_DEPTH_EXCEEDED' | null;
+}> {
+  const emitted = await trx
+    .selectFrom('ludy_kernel.automation_flow_emitted_event')
+    .select(['run_id'])
+    .where('org_id', '=', orgId)
+    .where('event_id', '=', triggerEventId)
+    .executeTakeFirst();
+  if (!emitted) {
+    return {
+      causationRootEventId: triggerEventId,
+      causationParentRunId: null,
+      recursionDepth: 0,
+      loopBlock: null,
+    };
+  }
+  const { rows: ancestors } = await sql<{
+    id: string;
+    flow_id: string;
+    causation_root_event_id: string;
+    recursion_depth: number;
+    hop: number;
+  }>`
+    WITH RECURSIVE chain AS (
+      SELECT r.id, r.flow_id, r.causation_root_event_id, r.causation_parent_run_id, r.recursion_depth, 0 AS hop
+      FROM ludy_kernel.automation_flow_run r
+      WHERE r.org_id = ${orgId}::uuid AND r.id = ${emitted.run_id}::uuid
+      UNION ALL
+      SELECT p.id, p.flow_id, p.causation_root_event_id, p.causation_parent_run_id, p.recursion_depth, c.hop + 1
+      FROM ludy_kernel.automation_flow_run p
+      JOIN chain c ON p.org_id = ${orgId}::uuid AND p.id = c.causation_parent_run_id
+      WHERE c.hop < 10
+    )
+    SELECT id, flow_id, causation_root_event_id, recursion_depth, hop
+    FROM chain
+    ORDER BY hop ASC`.execute(trx);
+
+  const parent = ancestors[0];
+  if (!parent) {
+    return {
+      causationRootEventId: triggerEventId,
+      causationParentRunId: null,
+      recursionDepth: 0,
+      loopBlock: null,
+    };
+  }
+  const nextDepth = parent.recursion_depth + 1;
+  const selfLoop = ancestors.some((a) => a.flow_id === flowId);
+  if (selfLoop) {
+    return {
+      causationRootEventId: parent.causation_root_event_id,
+      causationParentRunId: parent.id,
+      recursionDepth: nextDepth,
+      loopBlock: 'LOOP_SELF_BLOCKED',
+    };
+  }
+  if (nextDepth > FLOW_LIMITS.MAX_RECURSION_DEPTH) {
+    return {
+      causationRootEventId: parent.causation_root_event_id,
+      causationParentRunId: parent.id,
+      recursionDepth: nextDepth,
+      loopBlock: 'LOOP_DEPTH_EXCEEDED',
+    };
+  }
+  return {
+    causationRootEventId: parent.causation_root_event_id,
+    causationParentRunId: parent.id,
+    recursionDepth: nextDepth,
+    loopBlock: null,
+  };
+}
+
+async function checkRateCaps(
+  trx: Transaction<Database>,
+  orgId: string,
+  flowId: string,
+  currentRunId: string,
+  now: Date,
+): Promise<boolean> {
+  const oneHourAgo = new Date(now.getTime() - 3_600_000);
+  const oneDayAgo = new Date(now.getTime() - 86_400_000);
+  const { rows } = await sql<{
+    flow_hour: number;
+    flow_day: number;
+    org_hour: number;
+    org_day: number;
+    org_active: number;
+  }>`
+    SELECT
+      count(*) FILTER (WHERE flow_id = ${flowId}::uuid AND started_at >= ${oneHourAgo}::timestamptz)::int AS flow_hour,
+      count(*) FILTER (WHERE flow_id = ${flowId}::uuid AND started_at >= ${oneDayAgo}::timestamptz)::int AS flow_day,
+      count(*) FILTER (WHERE started_at >= ${oneHourAgo}::timestamptz)::int AS org_hour,
+      count(*) FILTER (WHERE started_at >= ${oneDayAgo}::timestamptz)::int AS org_day,
+      count(*) FILTER (WHERE status IN ('queued', 'running', 'waiting_ai') AND lease_expires_at > ${now}::timestamptz)::int AS org_active
+    FROM ludy_kernel.automation_flow_run
+    WHERE org_id = ${orgId}::uuid
+      AND id <> ${currentRunId}::uuid
+      AND started_at >= ${oneDayAgo}::timestamptz`.execute(trx);
+  const c = rows[0];
+  if (!c) return true;
+  if (c.flow_hour >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_HOUR) return false;
+  if (c.flow_day >= FLOW_LIMITS.MAX_RUNS_PER_FLOW_DAY) return false;
+  if (c.org_hour >= FLOW_LIMITS.MAX_RUNS_PER_ORG_HOUR) return false;
+  if (c.org_day >= FLOW_LIMITS.MAX_RUNS_PER_ORG_DAY) return false;
+  if (c.org_active >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) return false;
+  return true;
+}
+
+export const flowDispatch = defineCommand({
+  name: 'kernel.flow.dispatch',
+  input: zFlowDispatchInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowDispatchResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only the system actor may dispatch flows');
+    }
+
+    const flow = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .executeTakeFirst();
+
+    if (!flow || flow.status !== 'enabled' || flow.trigger_event !== input.triggerEventType) {
+      return {
+        runId: null,
+        status: 'skipped',
+        reasonCode: 'FLOW_NOT_ENABLED',
+        deduplicated: false,
+        stepsExecuted: 0,
+        proposalsEnqueued: [],
+      };
+    }
+
+    const actingUserId = flow.enabled_by;
+    if (!actingUserId) {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow')
+        .set({ status: 'paused', paused_reason: 'actor_permission_lost', updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .execute();
+      return {
+        runId: null,
+        status: 'blocked',
+        reasonCode: 'ACTOR_REVOKED',
+        deduplicated: false,
+        stepsExecuted: 0,
+        proposalsEnqueued: [],
+      };
+    }
+
+    const idempotencyKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
+    const leaseExpiresAt = new Date(ctx.now.getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000);
+
+    // Crash-safe deduplication and lease claim/reclaim (FOR UPDATE SKIP LOCKED).
+    const existingLocked = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow_run')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('flow_id', '=', flow.id)
+      .where('idempotency_key', '=', idempotencyKey)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+
+    let runId: string;
+    let startStepIndex = 0;
+    let resumed = false;
+    let loopBlock: 'LOOP_SELF_BLOCKED' | 'LOOP_DEPTH_EXCEEDED' | null = null;
+    const stepOutputs: Record<string, Record<string, unknown>> = {};
+    const taintedStepIds = new Set<string>();
+    const proposalsEnqueued: string[] = [];
+
+    if (existingLocked) {
+      if (TERMINAL_RUN_STATUSES.has(existingLocked.status)) {
+        return {
+          runId: existingLocked.id,
+          status: existingLocked.status as FlowRunStatus,
+          reasonCode: existingLocked.reason_code,
+          deduplicated: true,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+      const existingLease = existingLocked.lease_expires_at
+        ? new Date(existingLocked.lease_expires_at)
+        : null;
+      if (existingLease && existingLease > ctx.now) {
+        return {
+          runId: existingLocked.id,
+          status: existingLocked.status as FlowRunStatus,
+          reasonCode: 'LEASE_ACTIVE',
+          deduplicated: true,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+      // Lease expired: reclaim atomically and resume from next_step_index.
+      runId = existingLocked.id;
+      startStepIndex = existingLocked.next_step_index;
+      resumed = true;
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow_run')
+        .set({
+          status: 'running',
+          lease_expires_at: leaseExpiresAt,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', runId)
+        .execute();
+
+      const priorSteps = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow_step_run')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', runId)
+        .orderBy('step_index', 'asc')
+        .execute();
+      for (const ps of priorSteps) {
+        stepOutputs[ps.step_id] = asRecord(ps.output_summary);
+        if (ps.tainted_output) taintedStepIds.add(ps.step_id);
+        if (ps.proposal_id) proposalsEnqueued.push(ps.proposal_id);
+      }
+    } else {
+      // Check if another worker currently holds the lock on an existing row.
+      const lockedElsewhere = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow_run')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('flow_id', '=', flow.id)
+        .where('idempotency_key', '=', idempotencyKey)
+        .executeTakeFirst();
+      if (lockedElsewhere) {
+        return {
+          runId: lockedElsewhere.id,
+          status: lockedElsewhere.status as FlowRunStatus,
+          reasonCode: 'LEASE_ACTIVE',
+          deduplicated: true,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+
+      const lineage = await resolveLineage(ctx.trx, ctx.orgId, flow.id, input.triggerEventId);
+      loopBlock = lineage.loopBlock;
+
+      const createdRun = await ctx.trx
+        .insertInto('ludy_kernel.automation_flow_run')
+        .values({
+          org_id: ctx.orgId,
+          flow_id: flow.id,
+          flow_version: flow.version,
+          trigger_event_id: input.triggerEventId,
+          trigger_event_type: input.triggerEventType,
+          idempotency_key: idempotencyKey,
+          causation_root_event_id: lineage.causationRootEventId,
+          causation_parent_run_id: lineage.causationParentRunId,
+          recursion_depth: lineage.recursionDepth,
+          acting_user_id: actingUserId,
+          next_step_index: 0,
+          status: 'running',
+          lease_expires_at: leaseExpiresAt,
+          started_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'flow_id', 'idempotency_key']).doNothing())
+        .returning('id')
+        .executeTakeFirst();
+
+      if (!createdRun) {
+        return {
+          runId: null,
+          status: 'skipped',
+          reasonCode: 'DUPLICATE_RUN',
+          deduplicated: true,
+          stepsExecuted: 0,
+          proposalsEnqueued: [],
+        };
+      }
+      runId = createdRun.id;
+    }
+
+    const finalizeRun = async (
+      status: FlowRunStatus,
+      reasonCode: string | null,
+      nextStepIndex: number,
+    ): Promise<FlowDispatchResult> => {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow_run')
+        .set({
+          status,
+          reason_code: reasonCode,
+          next_step_index: nextStepIndex,
+          lease_expires_at: null,
+          updated_at: ctx.now,
+          finished_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', runId)
+        .execute();
+
+      ctx.audit({
+        flow_id: flow.id,
+        run_id: runId,
+        status,
+        reason_code: reasonCode,
+        acting_user_id: actingUserId,
+        proposals_enqueued: proposalsEnqueued.length,
+      });
+
+      return {
+        runId,
+        status,
+        reasonCode,
+        deduplicated: false,
+        stepsExecuted: Math.max(0, nextStepIndex - startStepIndex),
+        proposalsEnqueued,
+      };
+    };
+
+    // 1. Loop / recursion guard.
+    if (loopBlock) {
+      return finalizeRun('blocked', loopBlock, startStepIndex);
+    }
+
+    // 2. Live acting_user_id authorization check.
+    const actorCtx = await loadAutomationActorContext(ctx.trx, ctx.orgId, actingUserId);
+    const actorValid =
+      actorCtx.activeMember &&
+      actorCtx.accountActive &&
+      (actorCtx.role === 'owner' || actorCtx.role === 'admin') &&
+      (flow.legal_entity_id === null || actorHasEntityAccess(actorCtx, flow.legal_entity_id));
+    if (!actorValid) {
+      await autoPauseAndAlert(ctx, flow.id, runId, 'actor_permission_lost');
+      return finalizeRun('blocked', 'ACTOR_REVOKED', startStepIndex);
+    }
+
+    // 3. Required modules enabled check.
+    const offApps = await offAppsOf(ctx.trx, ctx.orgId);
+    for (const mod of flow.required_modules) {
+      if (mod !== 'kernel' && (!ctx.installed(mod) || offApps.includes(mod))) {
+        return finalizeRun('skipped', 'MODULE_DISABLED', startStepIndex);
+      }
+    }
+
+    // 4. Rate caps (applied to new runs).
+    if (!resumed) {
+      const withinCaps = await checkRateCaps(ctx.trx, ctx.orgId, flow.id, runId, ctx.now);
+      if (!withinCaps) {
+        return finalizeRun('blocked', 'RATE_LIMITED', startStepIndex);
+      }
+    }
+
+    // 5. Hydrate authoritative trigger record & enforce entity / confidentiality guards.
+    const normalizedRef = normalizeTriggerEvent(input.triggerEventType, input.rawPayload);
+    const hydrated = await hydrateTriggerSnapshot(
+      ctx.trx,
+      ctx.orgId,
+      input.triggerEventType,
+      normalizedRef,
+      actorCtx,
+      flow.legal_entity_id,
+    );
+    if (!hydrated.ok) {
+      return finalizeRun('blocked', hydrated.reasonCode, startStepIndex);
+    }
+
+    // 6. Evaluate deterministic conditions on fresh runs.
+    if (startStepIndex === 0) {
+      const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+      const conditions: FlowConditions = parsedConditions.success
+        ? parsedConditions.data
+        : { combinator: 'and', rules: [] };
+      const matched = evaluateFlowConditions(
+        conditions,
+        hydrated.values,
+        FLOW_TRIGGER_SPECS[input.triggerEventType].fields,
+      );
+      if (!matched) {
+        if (flow.consecutive_fails > 0) {
+          await ctx.trx
+            .updateTable('ludy_kernel.automation_flow')
+            .set({ consecutive_fails: 0, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', flow.id)
+            .execute();
+        }
+        return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0);
+      }
+    }
+
+    // 7. Sequential step execution from startStepIndex.
+    const parsedSteps = zFlowSteps.safeParse(flow.steps);
+    if (!parsedSteps.success) {
+      return finalizeRun('failed', 'INVALID_FLOW_STEPS', startStepIndex);
+    }
+    const steps = parsedSteps.data;
+    const snapshot: FlowSnapshotContext = {
+      trigger: hydrated.values,
+      steps: stepOutputs,
+    };
+
+    let nextStepIndex = startStepIndex;
+    let hasWaitingApproval = proposalsEnqueued.length > 0;
+    let hasFailure = false;
+    let lastErrorCode: string | null = null;
+    let stoppedEarly = false;
+
+    const recordEmittedSince = async (emittedBefore: number, stepRunId: string): Promise<void> => {
+      const allEmitted = ctx.emittedEventIds ? ctx.emittedEventIds() : [];
+      if (allEmitted.length <= emittedBefore) return;
+      const newIds = allEmitted.slice(emittedBefore);
+      for (const eventId of newIds) {
+        if (!isUuid(eventId)) continue;
+        await ctx.trx
+          .insertInto('ludy_kernel.automation_flow_emitted_event')
+          .values({
+            org_id: ctx.orgId,
+            event_id: eventId,
+            run_id: runId,
+            step_run_id: stepRunId,
+          })
+          .onConflict((oc) => oc.columns(['org_id', 'event_id']).doNothing())
+          .execute();
+      }
+    };
+
+    const insertStepRun = async (row: {
+      stepIndex: number;
+      step: FlowStep;
+      riskTier: FlowRisk;
+      executionMode: FlowStepExecutionMode;
+      status: FlowStepStatus;
+      taintedOutput: boolean;
+      targetCommand: string | null;
+      proposalId: string | null;
+      inputSummary: Record<string, unknown>;
+      outputSummary: Record<string, unknown>;
+      errorCode: string | null;
+    }): Promise<string> => {
+      const inserted = await ctx.trx
+        .insertInto('ludy_kernel.automation_flow_step_run')
+        .values({
+          org_id: ctx.orgId,
+          run_id: runId,
+          step_index: row.stepIndex,
+          step_id: row.step.id,
+          step_kind: row.step.kind,
+          action_type: row.step.actionType,
+          risk_tier: row.riskTier,
+          execution_mode: row.executionMode,
+          status: row.status,
+          tainted_output: row.taintedOutput,
+          target_command: row.targetCommand,
+          proposal_id: row.proposalId,
+          ai_step_id: null,
+          input_summary: JSON.stringify(redactSummary(row.inputSummary, hydrated.confidential)),
+          output_summary: JSON.stringify(redactSummary(row.outputSummary, hydrated.confidential)),
+          error_code: row.errorCode,
+          started_at: ctx.now,
+          finished_at: ctx.now,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'run_id', 'step_index']).doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      if (inserted) return inserted.id;
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow_step_run')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', runId)
+        .where('step_index', '=', row.stepIndex)
+        .executeTakeFirstOrThrow();
+      return existing.id;
+    };
+
+    for (let stepIndex = startStepIndex; stepIndex < steps.length; stepIndex += 1) {
+      const step = steps[stepIndex]!;
+      const stepIdempotencyKey = `flow:${runId}:step:${stepIndex}`;
+
+      // Defense-in-depth: skip already-recorded terminal step on lease resume.
+      const existingStep = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow_step_run')
+        .selectAll()
+        .where('org_id', '=', ctx.orgId)
+        .where('run_id', '=', runId)
+        .where('step_index', '=', stepIndex)
+        .executeTakeFirst();
+      if (existingStep && TERMINAL_STEP_STATUSES.has(existingStep.status)) {
+        stepOutputs[step.id] = asRecord(existingStep.output_summary);
+        if (existingStep.tainted_output) taintedStepIds.add(step.id);
+        nextStepIndex = stepIndex + 1;
+        continue;
+      }
+
+      const meta = FLOW_ACTION_REGISTRY[step.actionType];
+      if (!meta) {
+        hasFailure = true;
+        lastErrorCode = 'ACTION_NOT_ALLOWED';
+        await insertStepRun({
+          stepIndex,
+          step,
+          riskTier: 'R3',
+          executionMode: 'skipped',
+          status: 'refused',
+          taintedOutput: false,
+          targetCommand: step.actionType,
+          proposalId: null,
+          inputSummary: { actionType: step.actionType },
+          outputSummary: {},
+          errorCode: 'ACTION_NOT_ALLOWED',
+        });
+        break;
+      }
+
+      const emittedBefore = ctx.emittedEventIds ? ctx.emittedEventIds().length : 0;
+
+      // Branch 1: AI step (deterministic AI-off degradation in Slice 1b; metered AI worker arrives in Slice 2).
+      if (meta.mode === 'ai') {
+        const mode = step.onAiUnavailable ?? 'use_deterministic_fallback';
+        if (mode === 'use_deterministic_fallback') {
+          const fallbackText =
+            typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
+              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value
+              : 'Ludy Flow deterministic fallback';
+          const fallbackOutput: Record<string, unknown> =
+            step.actionType === 'ai.classify'
+              ? { label: 'other', urgency: 'normal', reason: fallbackText }
+              : step.actionType === 'ai.summarize'
+                ? { summary: fallbackText }
+                : step.actionType === 'ai.draft'
+                  ? { subject: 'Ludy Flow', body: fallbackText }
+                  : { fields: {} };
+          stepOutputs[step.id] = fallbackOutput;
+          taintedStepIds.add(step.id);
+          await insertStepRun({
+            stepIndex,
+            step,
+            riskTier: 'R0',
+            executionMode: 'ai_fallback',
+            status: 'succeeded',
+            taintedOutput: true,
+            targetCommand: null,
+            proposalId: null,
+            inputSummary: { actionType: step.actionType },
+            outputSummary: fallbackOutput,
+            errorCode: 'AI_OFF',
+          });
+          nextStepIndex = stepIndex + 1;
+        } else if (mode === 'skip_step') {
+          await insertStepRun({
+            stepIndex,
+            step,
+            riskTier: 'R0',
+            executionMode: 'skipped',
+            status: 'skipped',
+            taintedOutput: false,
+            targetCommand: null,
+            proposalId: null,
+            inputSummary: { actionType: step.actionType },
+            outputSummary: {},
+            errorCode: 'AI_OFF',
+          });
+          nextStepIndex = stepIndex + 1;
+        } else {
+          await insertStepRun({
+            stepIndex,
+            step,
+            riskTier: 'R0',
+            executionMode: 'skipped',
+            status: 'skipped',
+            taintedOutput: false,
+            targetCommand: null,
+            proposalId: null,
+            inputSummary: { actionType: step.actionType },
+            outputSummary: {},
+            errorCode: 'AI_OFF',
+          });
+          stoppedEarly = true;
+          nextStepIndex = stepIndex + 1;
+          break;
+        }
+        await ctx.trx
+          .updateTable('ludy_kernel.automation_flow_run')
+          .set({ next_step_index: nextStepIndex, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', runId)
+          .execute();
+        continue;
+      }
+
+      // Branch 2: Proposal-only tier (ALL R2/R3, non-internal side effects, or any command with an approval policy).
+      const runtimeCmdInfo = ctx.command(step.actionType);
+      const mustPropose =
+        meta.mode === 'proposal' ||
+        hasApprovalPolicy(step.actionType) ||
+        (runtimeCmdInfo !== null && (runtimeCmdInfo.risk === 'R2' || runtimeCmdInfo.risk === 'R3'));
+
+      if (mustPropose) {
+        const rawProposalPayload = asRecord(step.config.payload ?? step.config);
+        const resolved = resolveStepPayloadTemplates(rawProposalPayload, snapshot, taintedStepIds);
+        const rawTitle =
+          typeof step.config.title === 'string'
+            ? resolveStepString(step.config.title, snapshot, taintedStepIds, 200)
+            : null;
+        const stepTainted = resolved.tainted || (rawTitle?.tainted ?? false) || taintedStepIds.size > 0;
+        const entityFromConfig = isUuid(step.config.legalEntityId)
+          ? step.config.legalEntityId
+          : (flow.legal_entity_id ?? hydrated.recordEntityId);
+
+        const attempt = await ctx.tryRun<{ proposalId: string; kind: string }>(
+          'kernel.proposal.request_from_flow',
+          {
+            flowId: flow.id,
+            flowRunId: runId,
+            actingUserId,
+            command: step.actionType,
+            ...(rawTitle ? { title: rawTitle.value } : {}),
+            payload: resolved.payload,
+            legalEntityId: entityFromConfig,
+            tainted: stepTainted,
+          },
+          { recover: (err) => err instanceof DomainError },
+        );
+
+        if (attempt.status === 'ok') {
+          const stepOut = { proposalId: attempt.value.proposalId, kind: attempt.value.kind };
+          stepOutputs[step.id] = stepOut;
+          if (stepTainted) taintedStepIds.add(step.id);
+          proposalsEnqueued.push(attempt.value.proposalId);
+          hasWaitingApproval = true;
+          const stepRunId = await insertStepRun({
+            stepIndex,
+            step,
+            riskTier: meta.risk,
+            executionMode: 'proposal_enqueued',
+            status: 'waiting_approval',
+            taintedOutput: stepTainted,
+            targetCommand: step.actionType,
+            proposalId: attempt.value.proposalId,
+            inputSummary: { command: step.actionType },
+            outputSummary: stepOut,
+            errorCode: null,
+          });
+          await recordEmittedSince(emittedBefore, stepRunId);
+          nextStepIndex = stepIndex + 1;
+        } else {
+          hasFailure = true;
+          lastErrorCode = attempt.refusal.code;
+          await insertStepRun({
+            stepIndex,
+            step,
+            riskTier: meta.risk,
+            executionMode: 'proposal_enqueued',
+            status: 'refused',
+            taintedOutput: stepTainted,
+            targetCommand: step.actionType,
+            proposalId: null,
+            inputSummary: { command: step.actionType },
+            outputSummary: {},
+            errorCode: attempt.refusal.code,
+          });
+          break;
+        }
+
+        await ctx.trx
+          .updateTable('ludy_kernel.automation_flow_run')
+          .set({ next_step_index: nextStepIndex, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', runId)
+          .execute();
+        continue;
+      }
+
+      // Branch 3: Auto-run R0/R1 internal actions (explicit static command names only).
+      let autoResult:
+        | { ok: true; output: Record<string, unknown>; tainted: boolean }
+        | { ok: false; errorCode: string };
+
+      const recoverDomain = { recover: (err: unknown) => err instanceof DomainError };
+
+      switch (step.actionType) {
+        case 'projects.flow.create_project_from_template': {
+          const templateId =
+            typeof step.config.templateId === 'string' && step.config.templateId.trim().length > 0
+              ? resolveStepString(step.config.templateId, snapshot, taintedStepIds, 64)
+              : null;
+          const builtinKey =
+            typeof step.config.builtinKey === 'string' && step.config.builtinKey.trim().length > 0
+              ? resolveStepString(step.config.builtinKey, snapshot, taintedStepIds, 64)
+              : null;
+          const name =
+            typeof step.config.name === 'string' && step.config.name.trim().length > 0
+              ? resolveStepString(step.config.name, snapshot, taintedStepIds, 200)
+              : null;
+          const desc =
+            typeof step.config.description === 'string'
+              ? resolveStepString(step.config.description, snapshot, taintedStepIds, 4000)
+              : null;
+          const tainted =
+            (templateId?.tainted ?? false) ||
+            (builtinKey?.tainted ?? false) ||
+            (name?.tainted ?? false) ||
+            (desc?.tainted ?? false);
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'projects.flow.create_project_from_template',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              ...(templateId ? { templateId: templateId.value } : {}),
+              ...(builtinKey ? { builtinKey: builtinKey.value } : {}),
+              ...(name ? { name: name.value } : {}),
+              ...(desc ? { description: desc.value } : {}),
+              ...(isUuid(step.config.ownerUserId) ? { ownerUserId: step.config.ownerUserId } : {}),
+              ...(typeof step.config.startDate === 'string' ? { startDate: step.config.startDate } : {}),
+              ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
+              ...(step.config.language === 'vi' || step.config.language === 'en'
+                ? { language: step.config.language }
+                : {}),
+              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+              tainted,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'projects.flow.create_task': {
+          const projectId = resolveStepString(step.config.projectId, snapshot, taintedStepIds, 64);
+          const title = resolveStepString(step.config.title, snapshot, taintedStepIds, 200);
+          const desc =
+            typeof step.config.description === 'string'
+              ? resolveStepString(step.config.description, snapshot, taintedStepIds, 2000)
+              : null;
+          const tainted = projectId.tainted || title.tainted || (desc?.tainted ?? false);
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'projects.flow.create_task',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              projectId: projectId.value,
+              title: title.value,
+              ...(desc ? { description: desc.value } : {}),
+              ...(typeof step.config.priority === 'string' ? { priority: step.config.priority } : {}),
+              ...(typeof step.config.issueType === 'string' ? { issueType: step.config.issueType } : {}),
+              ...(isUuid(step.config.assigneePositionId)
+                ? { assigneePositionId: step.config.assigneePositionId }
+                : {}),
+              ...(isUuid(step.config.cycleId) ? { cycleId: step.config.cycleId } : {}),
+              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+              tainted,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'kernel.flow.create_task': {
+          const title = resolveStepString(step.config.title, snapshot, taintedStepIds, 200);
+          const desc =
+            typeof step.config.description === 'string'
+              ? resolveStepString(step.config.description, snapshot, taintedStepIds, 2000)
+              : null;
+          const tainted = title.tainted || (desc?.tainted ?? false);
+          const sourceRefObj =
+            step.config.sourceRef && typeof step.config.sourceRef === 'object' && !Array.isArray(step.config.sourceRef)
+              ? (step.config.sourceRef as Record<string, unknown>)
+              : null;
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'kernel.flow.create_task',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              title: title.value,
+              ...(desc ? { description: desc.value } : {}),
+              ...(isUuid(step.config.assigneePositionId)
+                ? { assigneePositionId: step.config.assigneePositionId }
+                : {}),
+              ...(typeof step.config.due === 'string' ? { due: step.config.due } : {}),
+              ...(typeof step.config.status === 'string' ? { status: step.config.status } : {}),
+              ...(sourceRefObj ? { sourceRef: sourceRefObj } : {}),
+              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+              tainted,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'crm.flow.move_deal': {
+          const dealId = resolveStepString(
+            step.config.dealId ?? '{{trigger.deal.id}}',
+            snapshot,
+            taintedStepIds,
+            64,
+          );
+          const stageId = resolveStepString(step.config.stageId, snapshot, taintedStepIds, 64);
+          const tainted = dealId.tainted || stageId.tainted;
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'crm.flow.move_deal',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              dealId: dealId.value,
+              stageId: stageId.value,
+              ...(typeof step.config.lostReason === 'string' ? { lostReason: step.config.lostReason } : {}),
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'kernel.flow.assign_conversation': {
+          const conversationId = resolveStepString(
+            step.config.conversationId ?? '{{trigger.conversation.id}}',
+            snapshot,
+            taintedStepIds,
+            64,
+          );
+          const assigneeUserId =
+            step.config.assigneeUserId === null
+              ? null
+              : resolveStepString(step.config.assigneeUserId, snapshot, taintedStepIds, 64).value;
+          const tainted = conversationId.tainted;
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'kernel.flow.assign_conversation',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              conversationId: conversationId.value,
+              assigneeUserId: assigneeUserId || null,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'kernel.flow.add_conversation_note': {
+          const conversationId = resolveStepString(
+            step.config.conversationId ?? '{{trigger.conversation.id}}',
+            snapshot,
+            taintedStepIds,
+            64,
+          );
+          const body = resolveStepString(step.config.body, snapshot, taintedStepIds, 2000);
+          const tainted = conversationId.tainted || body.tainted;
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'kernel.flow.add_conversation_note',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              conversationId: conversationId.value,
+              body: body.value,
+              tainted,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'kernel.calendar.leave_block_add': {
+          let employeeUserId =
+            typeof step.config.userId === 'string'
+              ? resolveStepString(step.config.userId, snapshot, taintedStepIds, 64).value
+              : typeof step.config.employeeUserId === 'string'
+                ? resolveStepString(step.config.employeeUserId, snapshot, taintedStepIds, 64).value
+                : '';
+          if (!isUuid(employeeUserId)) {
+            const employeeId =
+              typeof step.config.employeeId === 'string'
+                ? resolveStepString(step.config.employeeId, snapshot, taintedStepIds, 64).value
+                : typeof hydrated.values['leave.employeeId'] === 'string'
+                  ? (hydrated.values['leave.employeeId'] as string)
+                  : '';
+            if (isUuid(employeeId)) {
+              const emp = await ctx.trx
+                .selectFrom('ludy_hr.payroll_employee')
+                .select('user_id')
+                .where('org_id', '=', ctx.orgId)
+                .where('id', '=', employeeId)
+                .executeTakeFirst();
+              employeeUserId = emp?.user_id ?? '';
+            }
+          }
+          const rawStartOn =
+            typeof step.config.startOn === 'string'
+              ? resolveStepString(step.config.startOn, snapshot, taintedStepIds, 32).value
+              : typeof hydrated.values['leave.startOn'] === 'string'
+                ? (hydrated.values['leave.startOn'] as string)
+                : '';
+          const rawEndOn =
+            typeof step.config.endOn === 'string'
+              ? resolveStepString(step.config.endOn, snapshot, taintedStepIds, 32).value
+              : typeof hydrated.values['leave.endOn'] === 'string'
+                ? (hydrated.values['leave.endOn'] as string)
+                : rawStartOn;
+          const startsAt =
+            typeof step.config.startsAt === 'string'
+              ? resolveStepString(step.config.startsAt, snapshot, taintedStepIds, 64).value
+              : /^\d{4}-\d{2}-\d{2}$/.test(rawStartOn)
+                ? `${rawStartOn}T00:00:00+07:00`
+                : rawStartOn;
+          const endsAt =
+            typeof step.config.endsAt === 'string'
+              ? resolveStepString(step.config.endsAt, snapshot, taintedStepIds, 64).value
+              : /^\d{4}-\d{2}-\d{2}$/.test(rawEndOn)
+                ? `${rawEndOn}T23:59:59+07:00`
+                : rawEndOn;
+          const title = resolveStepString(
+            step.config.title ?? 'Nghi phep (OOO)',
+            snapshot,
+            taintedStepIds,
+            200,
+          );
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'kernel.calendar.leave_block_add',
+            {
+              actingUserId,
+              flowId: flow.id,
+              flowRunId: runId,
+              userId: employeeUserId,
+              startsAt,
+              endsAt,
+              title: title.value,
+              ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
+              allDay: typeof step.config.allDay === 'boolean' ? step.config.allDay : true,
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted: title.tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'messenger.message.system_post': {
+          const channelId = resolveStepString(step.config.channelId, snapshot, taintedStepIds, 64);
+          const body = resolveStepString(step.config.body, snapshot, taintedStepIds, 2000);
+          const tainted = channelId.tainted || body.tainted;
+          if (!isUuid(channelId.value)) {
+            autoResult = { ok: false, errorCode: 'VALIDATION' };
+            break;
+          }
+          // Verify actingUserId is an active member of the target Messenger channel (prevents private-channel injection).
+          const channelMember = await ctx.trx
+            .selectFrom('ludy_messenger.channel_member')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('channel_id', '=', channelId.value)
+            .where('user_id', '=', actingUserId)
+            .executeTakeFirst();
+          if (!channelMember) {
+            autoResult = { ok: false, errorCode: 'CHANNEL_ACCESS_DENIED' };
+            break;
+          }
+          const res = await ctx.tryRun<Record<string, unknown>>(
+            'messenger.message.system_post',
+            {
+              channelId: channelId.value,
+              body: body.value,
+              clientIdempotencyKey: stepIdempotencyKey,
+              ...(typeof step.config.objectType === 'string' ? { objectType: step.config.objectType } : {}),
+              ...(isUuid(step.config.objectId) ? { objectId: step.config.objectId } : {}),
+            },
+            recoverDomain,
+          );
+          autoResult =
+            res.status === 'ok'
+              ? { ok: true, output: res.value, tainted }
+              : { ok: false, errorCode: res.refusal.code };
+          break;
+        }
+
+        case 'kernel.notification.dispatch': {
+          const rawUsers = Array.isArray(step.config.users)
+            ? step.config.users.filter((u): u is string => isUuid(u))
+            : await ownersAndAdmins(ctx);
+          const kind =
+            typeof step.config.kind === 'string' && /^[a-z]+\.[a-z0-9_]+$/.test(step.config.kind)
+              ? step.config.kind
+              : 'kernel.flow_notice';
+          const sent = await notifyMembers(ctx, {
+            kind,
+            users: rawUsers,
+            key: stepIdempotencyKey,
+            subject: { type: 'kernel.automation_flow', id: flow.id },
+            legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+            detail: { flowId: flow.id, runId },
+          });
+          autoResult = { ok: true, output: { sent }, tainted: false };
+          break;
+        }
+
+        default: {
+          autoResult = { ok: false, errorCode: 'ACTION_NOT_ALLOWED' };
+        }
+      }
+
+      if (autoResult.ok) {
+        stepOutputs[step.id] = autoResult.output;
+        if (autoResult.tainted) taintedStepIds.add(step.id);
+        const stepRunId = await insertStepRun({
+          stepIndex,
+          step,
+          riskTier: meta.risk,
+          executionMode: 'auto_executed',
+          status: 'succeeded',
+          taintedOutput: autoResult.tainted,
+          targetCommand: step.actionType,
+          proposalId: null,
+          inputSummary: { command: step.actionType },
+          outputSummary: autoResult.output,
+          errorCode: null,
+        });
+        await recordEmittedSince(emittedBefore, stepRunId);
+        nextStepIndex = stepIndex + 1;
+        await ctx.trx
+          .updateTable('ludy_kernel.automation_flow_run')
+          .set({ next_step_index: nextStepIndex, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', runId)
+          .execute();
+      } else {
+        hasFailure = true;
+        lastErrorCode = autoResult.errorCode;
+        await insertStepRun({
+          stepIndex,
+          step,
+          riskTier: meta.risk,
+          executionMode: 'auto_executed',
+          status: 'refused',
+          taintedOutput: false,
+          targetCommand: step.actionType,
+          proposalId: null,
+          inputSummary: { command: step.actionType },
+          outputSummary: {},
+          errorCode: autoResult.errorCode,
+        });
+        break;
+      }
+    }
+
+    if (hasFailure) {
+      const nextFails = flow.consecutive_fails + 1;
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow')
+        .set({ consecutive_fails: nextFails, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .execute();
+      if (nextFails >= FLOW_LIMITS.CIRCUIT_BREAKER_CONSECUTIVE_FAILS) {
+        await autoPauseAndAlert(ctx, flow.id, runId, 'consecutive_failures');
+      }
+      const status: FlowRunStatus = nextStepIndex > startStepIndex ? 'partial' : 'failed';
+      return finalizeRun(status, lastErrorCode ?? 'STEP_FAILED', nextStepIndex);
+    }
+
+    if (flow.consecutive_fails > 0) {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow')
+        .set({ consecutive_fails: 0, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .execute();
+    }
+
+    if (hasWaitingApproval) {
+      return finalizeRun('waiting_approval', null, nextStepIndex);
+    }
+    if (stoppedEarly) {
+      return finalizeRun(nextStepIndex > 1 ? 'partial' : 'skipped', 'AI_OFF', nextStepIndex);
+    }
+    return finalizeRun('succeeded', null, nextStepIndex);
+  },
+});
+
+// --- Read-Only Queries ---
+
+export const flowList = defineQuery({
+  name: 'kernel.flow.list',
+  input: zFlowListInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<FlowView[]> => {
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId);
+    if (input.status) q = q.where('status', '=', input.status);
+    if (input.triggerEvent) q = q.where('trigger_event', '=', input.triggerEvent);
+    const rows = await q
+      .orderBy('created_at', 'desc')
+      .limit(input.limit ?? 50)
+      .execute();
+    return rows.map(mapFlowRow);
+  },
+});
+
+export const flowGet = defineQuery({
+  name: 'kernel.flow.get',
+  input: zFlowIdInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<FlowView> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+    return mapFlowRow(row);
+  },
+});
+
+export const flowRunsList = defineQuery({
+  name: 'kernel.flow.runs.list',
+  input: zFlowRunsListInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<FlowRunView[]> => {
+    // Join automation_flow so le_scope on automation_flow governs run visibility too.
+    let q = ctx.trx
+      .selectFrom('ludy_kernel.automation_flow_run as r')
+      .innerJoin('ludy_kernel.automation_flow as f', (join) =>
+        join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.flow_id'),
+      )
+      .select([
+        'r.id',
+        'r.flow_id',
+        'r.flow_version',
+        'r.trigger_event_id',
+        'r.trigger_event_type',
+        'r.idempotency_key',
+        'r.causation_root_event_id',
+        'r.causation_parent_run_id',
+        'r.recursion_depth',
+        'r.acting_user_id',
+        'r.next_step_index',
+        'r.status',
+        'r.reason_code',
+        'r.ai_tokens_in',
+        'r.ai_tokens_out',
+        'r.started_at',
+        'r.updated_at',
+        'r.finished_at',
+      ])
+      .where('r.org_id', '=', ctx.orgId);
+    if (input.flowId) q = q.where('r.flow_id', '=', input.flowId);
+    if (input.status) q = q.where('r.status', '=', input.status);
+    const runs = await q
+      .orderBy('r.started_at', 'desc')
+      .limit(input.limit ?? 30)
+      .execute();
+
+    if (runs.length === 0) return [];
+    const runIds = runs.map((r) => r.id);
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow_step_run')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('run_id', 'in', runIds)
+      .orderBy('step_index', 'asc')
+      .execute();
+    const byRun = new Map<string, FlowStepRunView[]>();
+    for (const s of stepRows) {
+      const list = byRun.get(s.run_id) ?? [];
+      list.push(mapStepRunRow(s));
+      byRun.set(s.run_id, list);
+    }
+
+    return runs.map((r) => ({
+      id: r.id,
+      flowId: r.flow_id,
+      flowVersion: r.flow_version,
+      triggerEventId: r.trigger_event_id,
+      triggerEventType: r.trigger_event_type,
+      idempotencyKey: r.idempotency_key,
+      causationRootEventId: r.causation_root_event_id,
+      causationParentRunId: r.causation_parent_run_id,
+      recursionDepth: r.recursion_depth,
+      actingUserId: r.acting_user_id,
+      nextStepIndex: r.next_step_index,
+      status: r.status as FlowRunStatus,
+      reasonCode: r.reason_code,
+      aiTokensIn: r.ai_tokens_in,
+      aiTokensOut: r.ai_tokens_out,
+      startedAt: toIso(r.started_at),
+      updatedAt: toIso(r.updated_at),
+      finishedAt: toIsoNullable(r.finished_at),
+      steps: byRun.get(r.id) ?? [],
+    }));
+  },
+});
+
+async function loadDryRunSamples(
+  ctx: QueryContext,
+  triggerEvent: FlowTriggerEvent,
+  limit: number,
+  legalEntityId: string | null,
+): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
+  switch (triggerEvent) {
+    case 'crm.deal.won':
+    case 'crm.deal.stage_changed':
+    case 'crm.deal.stale': {
+      const deals = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['id', 'amount', 'currency', 'stage_id', 'owner_user_id', 'party_id'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('created_at', 'desc')
+        .limit(limit)
+        .execute();
+      return deals.map((d) => ({
+        recordId: d.id,
+        values: {
+          'deal.id': d.id,
+          'deal.amount': d.amount ?? '0',
+          'deal.currency': d.currency ?? 'VND',
+          'deal.stageId': d.stage_id,
+          'deal.ownerUserId': d.owner_user_id,
+          'party.id': d.party_id,
+        },
+        summary: { dealId: d.id, amount: d.amount ?? '0', currency: d.currency ?? 'VND' },
+      }));
+    }
+
+    case 'crm.quote.accepted': {
+      let q = ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'total', 'currency', 'deal_id', 'party_id', 'status'])
+        .where('org_id', '=', ctx.orgId);
+      if (legalEntityId) q = q.where('issuer_entity_id', '=', legalEntityId);
+      const quotes = await q.orderBy('created_at', 'desc').limit(limit).execute();
+      return quotes.map((quote) => ({
+        recordId: quote.id,
+        values: {
+          'quote.id': quote.id,
+          'quote.total': quote.total,
+          'quote.currency': quote.currency,
+          'deal.id': quote.deal_id,
+          'party.id': quote.party_id,
+        },
+        summary: { quoteId: quote.id, total: quote.total, status: quote.status },
+      }));
+    }
+
+    case 'hr.leave.approved': {
+      let q = ctx.trx
+        .selectFrom('ludy_hr.leave_request')
+        .select(['id', 'employee_id', 'days', 'kind', 'department_id', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId);
+      if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
+      const leaves = await q.orderBy('created_at', 'desc').limit(limit).execute();
+      return leaves.map((l) => ({
+        recordId: l.id,
+        values: {
+          'leave.id': l.id,
+          'leave.employeeId': l.employee_id,
+          'leave.daysCount': Number(l.days),
+          'leave.kind': l.kind,
+          'leave.departmentId': l.department_id,
+          'leave.legalEntityId': l.legal_entity_id,
+        },
+        summary: { leaveId: l.id, kind: l.kind, days: Number(l.days) },
+      }));
+    }
+
+    case 'finance.voucher.recorded': {
+      let q = ctx.trx
+        .selectFrom('ludy_finance.cash_voucher')
+        .select(['id', 'voucher_type', 'amount', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId);
+      if (legalEntityId) q = q.where('legal_entity_id', '=', legalEntityId);
+      const vouchers = await q.orderBy('created_at', 'desc').limit(limit).execute();
+      return vouchers.map((v) => ({
+        recordId: v.id,
+        values: {
+          'voucher.id': v.id,
+          'voucher.type': v.voucher_type,
+          'voucher.amount': v.amount,
+          'voucher.legalEntityId': v.legal_entity_id,
+        },
+        summary: { voucherId: v.id, type: v.voucher_type, amount: v.amount },
+      }));
+    }
+
+    case 'kernel.conversation.inbound_recorded': {
+      const convs = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'kind', 'assignee_user_id', 'party_id', 'last_seq'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('created_at', 'desc')
+        .limit(limit)
+        .execute();
+      return convs.map((c) => ({
+        recordId: c.id,
+        values: {
+          'conversation.id': c.id,
+          'conversation.kind': c.kind,
+          'conversation.isUnassigned': c.assignee_user_id === null,
+          'conversation.isFirstMessage': c.last_seq <= 1,
+          'party.id': c.party_id,
+        },
+        summary: { conversationId: c.id, kind: c.kind },
+      }));
+    }
+
+    default:
+      return [];
+  }
+}
+
+export const flowDryRun = defineQuery({
+  name: 'kernel.flow.dry_run',
+  input: zFlowDryRunInput,
+  access: ALL_ROLES,
+  handler: async (ctx, input): Promise<FlowDryRunResult> => {
+    let triggerEvent: FlowTriggerEvent;
+    let conditions: FlowConditions;
+    let legalEntityId: string | null = input.legalEntityId ?? null;
+
+    if (input.flowId) {
+      const flow = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow')
+        .select(['trigger_event', 'conditions', 'legal_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.flowId)
+        .executeTakeFirst();
+      if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
+      triggerEvent = flow.trigger_event as FlowTriggerEvent;
+      const parsed = zFlowConditions.safeParse(flow.conditions);
+      conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
+      if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
+    } else if (input.triggerEvent) {
+      triggerEvent = input.triggerEvent;
+      conditions = input.conditions ?? { combinator: 'and', rules: [] };
+    } else {
+      throw new DomainError('VALIDATION', 422, 'Either flowId or triggerEvent is required for dry run');
+    }
+
+    validateConditionFields(triggerEvent, conditions);
+    const triggerModule = FLOW_TRIGGER_SPECS[triggerEvent].module;
+    const offApps = await offAppsOf(ctx.trx, ctx.orgId);
+    if (triggerModule !== 'kernel' && (!ctx.installed(triggerModule) || offApps.includes(triggerModule))) {
+      return { triggerEvent, checked: 0, matched: 0, samples: [] };
+    }
+    const limit = Math.min(input.limit ?? FLOW_LIMITS.DRY_RUN_LIMIT, FLOW_LIMITS.DRY_RUN_LIMIT);
+    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId);
+    const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
+
+    let matched = 0;
+    const samples = rows.map((row) => {
+      const ok = evaluateFlowConditions(conditions, row.values, allowlist);
+      if (ok) matched += 1;
+      return {
+        recordId: row.recordId,
+        matched: ok,
+        summary: row.summary,
+      };
+    });
+
+    return {
+      triggerEvent,
+      checked: samples.length,
+      matched,
+      samples,
+    };
+  },
+});
+
+export const automationFlowCommands: CommandDef<any, any>[] = [
+  flowCreate,
+  flowUpdate,
+  flowEnable,
+  flowPause,
+  flowArchive,
+  flowDispatch,
+  flowProposalRequest,
+];
+
+export const automationFlowQueries: QueryDef<any, any>[] = [
+  flowList,
+  flowGet,
+  flowRunsList,
+  flowDryRun,
+];

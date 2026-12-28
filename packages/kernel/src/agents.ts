@@ -11,6 +11,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { assertAutomationActor } from './automation-flow-actor.ts';
 import {
   TASK_DONE_COUNT_READ,
   auditValue,
@@ -2878,6 +2879,77 @@ export const executeAgentApproval = defineCommand({
   },
 });
 
+// SystemActor flow action adapter (#13408, docs/plan/ludy-flows.md §6.1): creates an internal kernel task on behalf
+// of a live verified actingUserId without calling user-only kernel.task.create. Explicitly persists tainted, status,
+// legalEntityId, and sourceRef so downstream agents and RLS honor provenance and entity scope.
+export const flowCreateTask = defineCommand({
+  name: 'kernel.flow.create_task',
+  input: z.strictObject({
+    actingUserId: zId,
+    flowId: zId,
+    flowRunId: zId,
+    title: zTaskTitle,
+    description: z.string().max(10000).nullable().optional(),
+    assigneePositionId: zId.nullable().optional(),
+    due: z.iso.datetime({ offset: true }).nullable().optional(),
+    status: z.enum(['todo', 'in_progress', 'waiting', 'in_review', 'done']).optional(),
+    legalEntityId: zId.nullable().optional(),
+    sourceRef: z.record(z.string(), z.unknown()).nullable().optional(),
+    tainted: z.boolean(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<{ taskId: string }> => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin', 'member'], input.legalEntityId ?? null);
+    const assigneePositionId = input.assigneePositionId ?? null;
+    if (assigneePositionId) {
+      const position = await lockPosition(ctx.trx, ctx.orgId, assigneePositionId);
+      if (position.status === 'archived') {
+        throw new DomainError('POSITION_ARCHIVED', 409, 'Vị trí này đã ngừng sử dụng');
+      }
+    }
+    const safeSourceRef: Record<string, unknown> = {
+      type: 'kernel.automation_flow',
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      ...(input.sourceRef ? { ref: input.sourceRef } : {}),
+    };
+    const task = await ctx.trx
+      .insertInto('ludy_kernel.task')
+      .values({
+        org_id: ctx.orgId,
+        title: input.title,
+        description: input.description ?? null,
+        assignee_position_id: assigneePositionId,
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        source: 'human',
+        source_ref: JSON.stringify(safeSourceRef),
+        created_by_type: 'user',
+        created_by_id: input.actingUserId,
+        due: input.due ?? null,
+        legal_entity_id: input.legalEntityId ?? null,
+        checklist: serializeTaskChecklist([]),
+        tainted: input.tainted,
+      })
+      .returning(['id', 'tainted', 'request_depth'])
+      .executeTakeFirstOrThrow();
+    if (input.status !== 'done') {
+      await requestWakeup(ctx, assigneePositionId, { taskId: task.id, why: 'assigned' }, task.tainted, task.request_depth);
+    }
+    await ctx.emit('kernel.task.created', { taskId: task.id, positionId: assigneePositionId });
+    ctx.audit({
+      taskId: task.id,
+      flowId: input.flowId,
+      flowRunId: input.flowRunId,
+      actingUserId: input.actingUserId,
+      assigneePositionId,
+      tainted: input.tainted,
+    });
+    return { taskId: task.id };
+  },
+});
+
 export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     createPosition,
@@ -2889,6 +2961,7 @@ export function buildAgentCommands(options?: { billingSnapshot?: BillingSnapshot
     engageKillSwitch,
     releaseKillSwitch,
     createTask,
+    flowCreateTask,
     createTaskFromTodo,
     createTaskFromMeeting,
     createTaskFromConversation,

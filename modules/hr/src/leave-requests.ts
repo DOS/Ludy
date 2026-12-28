@@ -1062,6 +1062,13 @@ export const leaveRequestApproveFinal = defineCommand({
           )
         : false;
 
+    await ctx.emit('hr.leave.approved', {
+      leaveRequestId: existing.id,
+      employeeId: existing.employee_id,
+      legalEntityId: employee.legal_entity_id,
+      daysCount: toMoney(money(existing.days)),
+    });
+
     const noted = input.note !== undefined;
     ctx.audit({
       requestId: existing.id,
