@@ -511,7 +511,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       );
     });
 
-    await inMcpEngageWrite(orgA, grant1, async (attempt) => {
+    await inMcpEngageWrite(orgA, grant1, async (attempt, c) => {
       // DEFAULT VALUES must fail at agent_write_guard with AGENT_FORBIDDEN (never NOT NULL constraint).
       expect(await attempt(`INSERT INTO ludy_kernel.vy_activity_step DEFAULT VALUES`)).toMatch(/AGENT_FORBIDDEN/);
       expect(await attempt(`INSERT INTO ludy_kernel.vy_routine_run_proposal DEFAULT VALUES`)).toMatch(/AGENT_FORBIDDEN/);
@@ -589,6 +589,11 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
           [orgA, randomUUID(), terminalMcpRunId],
         ),
       ).toBeNull();
+      const finalizedRun = await c.query<{ status: string; wake_deadline_at: Date | null; tainted: boolean }>(
+        `SELECT status, wake_deadline_at, tainted FROM ludy_kernel.vy_routine_run WHERE id = $1`,
+        [terminalMcpRunId],
+      );
+      expect(finalizedRun.rows[0]).toEqual({ status: 'completed', wake_deadline_at: null, tainted: true });
       expect(
         await attempt(
           `INSERT INTO ludy_kernel.vy_activity_step (org_id, id, subject_type, subject_id, step_order, kind, status, coworker_key, actor_type, actor_id, summary, detail)
@@ -618,15 +623,6 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       ).toMatch(/AGENT_FORBIDDEN|row-level security|NO_ROW/);
     });
 
-    // Terminal Mode B run status transitioned to 'completed' with wake_deadline_at cleared.
-    const finalizedRun = await admin((c) =>
-      c.query<{ status: string; wake_deadline_at: Date | null; tainted: boolean }>(
-        `SELECT status, wake_deadline_at, tainted FROM ludy_kernel.vy_routine_run WHERE id = $1`,
-        [terminalMcpRunId],
-      ),
-    );
-    expect(finalizedRun.rows[0]).toEqual({ status: 'completed', wake_deadline_at: null, tainted: true });
-
     // Cross-grant isolation: grant2 cannot write steps or link proposals to grant1's active external_mcp run.
     await inMcpEngageWrite(orgA, grant2, async (attempt) => {
       expect(
@@ -651,7 +647,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         `UPDATE ludy_kernel.vy_routine_run
             SET status = 'completed', finished_at = now(), wake_deadline_at = NULL, lease_expires_at = NULL, updated_at = now()
           WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-        [orgA, [activeMcpRunId, expiredMcpRunId, workerRunId]],
+        [orgA, [activeMcpRunId, terminalMcpRunId, expiredMcpRunId, workerRunId]],
       ),
     );
   });
