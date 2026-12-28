@@ -212,6 +212,14 @@ describe('deterministic AI-off fallback builder (#13370)', () => {
       });
       expect(regionDraft.targeting.locations[0]?.region).toBe(expected);
     }
+
+    // Target audience location takes precedence over any city mentioned in the product brief.
+    const audiencePriorityDraft = buildDeterministicAutopilotDraft({
+      ...BASE_INPUT,
+      targetAudience: 'Khách hàng tại Đà Nẵng',
+      brief: 'Cà phê rang mộc gửi từ kho TP.HCM',
+    });
+    expect(audiencePriorityDraft.targeting.locations[0]?.region).toBe('Đà Nẵng');
   });
 });
 

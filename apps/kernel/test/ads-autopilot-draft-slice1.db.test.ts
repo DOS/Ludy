@@ -152,12 +152,12 @@ suite('Uy AI Ads Autopilot Slice 1 product flow on PostgreSQL (#13370)', () => {
         mode: 'deterministic',
       },
     );
-    expect(preview.aiState).toBe('ai_off');
+    expect(preview.aiState).toBe('deterministic');
     expect(preview.deterministicFallback).toBe(true);
     expect(preview.variants).toHaveLength(3);
     expect(preview.dailyBudget).toBe('161290');
     expect(preview.maxSpend).toBe('1129030');
-    expect(preview.plan.targeting.locations[0]?.region).toBe('Đà Nẵng');
+    expect(preview.plan.targeting?.locations[0]?.region).toBe('Đà Nẵng');
 
     const saved = await rt.execute<AdsCampaignDraftView>(
       'ads.campaign.draft_save',

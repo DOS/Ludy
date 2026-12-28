@@ -396,7 +396,7 @@ export function buildDeterministicAutopilotDraft(input: AdsAutopilotDraftAgentIn
         : spec.callsToAction.includes('contact_us')
           ? 'contact_us'
           : cta;
-  const region = extractRegionHint(`${cleanAudience}\n${cleanBrief}`);
+  const region = extractRegionHint(cleanAudience) ?? extractRegionHint(cleanBrief);
   const linkUrl = !spec.requiresLinkUrlAlways && objective === 'messenger' ? null : extractSafeUrlFromInput(input.destinationUrl, input.brief);
   const rawVariants: Array<{
     headline: string;
