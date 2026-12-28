@@ -7,6 +7,7 @@
 import type { CoworkerChatMessage, CoworkerChatState, MessageAttachmentPill } from './coworker-chat.ts';
 import { jwtClaims } from './oauth-login.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.ts';
+import { areToolStepsEqual } from './vy-tool-trace.ts';
 
 // Keep literal key local so cache helpers and shell-cache never pull auth.ts into partial auth-mock tests.
 const AUTH_SESSION_STORAGE_KEY = 'ludy-auth';
@@ -435,7 +436,8 @@ function areMessagesEqual(a: CoworkerChatMessage, b: CoworkerChatMessage): boole
     a.createdAt === b.createdAt &&
     a.runId === b.runId &&
     a.tainted === b.tainted &&
-    areAttachmentPillsEqual(a.attachments, b.attachments)
+    areAttachmentPillsEqual(a.attachments, b.attachments) &&
+    areToolStepsEqual(a.tools, b.tools)
   );
 }
 
@@ -449,7 +451,8 @@ export function areCoworkerChatStatesEquivalent(a: CoworkerChatState, b: Coworke
     a.running !== b.running ||
     a.activeRunId !== b.activeRunId ||
     a.streamingText !== b.streamingText ||
-    a.streamingMessageId !== b.streamingMessageId
+    a.streamingMessageId !== b.streamingMessageId ||
+    !areToolStepsEqual(a.streamingTools, b.streamingTools)
   ) {
     return false;
   }

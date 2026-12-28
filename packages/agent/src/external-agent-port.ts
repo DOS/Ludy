@@ -160,11 +160,52 @@ export interface ExternalAgentSessionErrorEvent {
   eventId?: string | undefined;
 }
 
+// Tool trace of a turn (#13586). Display data only: it is tainted like the reply text and gates nothing.
+export const EXTERNAL_AGENT_CONNECTORS = ['ludy_mcp', 'google_calendar', 'gmail'] as const;
+export type ExternalAgentConnector = (typeof EXTERNAL_AGENT_CONNECTORS)[number];
+export const EXTERNAL_AGENT_ENTITY_TYPES = ['task', 'proposal'] as const;
+export type ExternalAgentEntityType = (typeof EXTERNAL_AGENT_ENTITY_TYPES)[number];
+export const EXTERNAL_AGENT_TOOL_LABEL_MAX = 80;
+export const EXTERNAL_AGENT_TOOL_SUMMARY_MAX = 200;
+export const EXTERNAL_AGENT_TOOL_REFS_MAX = 5;
+
+/** A record a tool touched. The id says what to look up; the reader's own access decides what is shown. */
+export interface ExternalAgentEntityRef {
+  type: ExternalAgentEntityType;
+  id: string;
+}
+
+export interface ExternalAgentToolCallEvent {
+  type: 'agent.tool_call';
+  sessionId: string;
+  toolCallId: string;
+  tool: string;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
+export interface ExternalAgentToolResultEvent {
+  type: 'agent.tool_result';
+  sessionId: string;
+  toolCallId: string;
+  /** Absent when the gateway names the tool on the call only. */
+  tool?: string | undefined;
+  status: 'ok' | 'error';
+  durationMs?: number | undefined;
+  summary?: string | undefined;
+  missingConnector?: ExternalAgentConnector | undefined;
+  refs?: ExternalAgentEntityRef[] | undefined;
+  runId?: string | undefined;
+  eventId?: string | undefined;
+}
+
 export type ExternalAgentStreamEvent =
   | ExternalAgentSessionStatusRunningEvent
   | ExternalAgentMessageDeltaEvent
   | ExternalAgentMessageSnapshotEvent
   | ExternalAgentMessageEvent
+  | ExternalAgentToolCallEvent
+  | ExternalAgentToolResultEvent
   | ExternalAgentSessionStatusIdleEvent
   | ExternalAgentSessionErrorEvent;
 

@@ -63,8 +63,10 @@ import {
   type VyRailFilter,
   type VyRailItem,
 } from '../lib/vy-today.ts';
+import type { VyEntityRef } from '../lib/vy-tool-trace.ts';
 import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyActivityDrawer, type VySelectedActivity } from '../components/vy/vy-activity-drawer.tsx';
+import type { VyKnownEntity } from '../components/vy/vy-entity-chip.tsx';
 import { VyRoutinesPanel } from '../components/vy/vy-routines-panel.tsx';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTodayBriefCard } from '../components/vy/vy-today-brief-card.tsx';
@@ -235,6 +237,7 @@ export function VyWorkspacePage() {
   });
 
   const chatPanelRef = useRef<CoworkerChatPanelHandle>(null);
+  const chatComposerRef = useRef<HTMLTextAreaElement>(null);
   const activeOrgIdRef = useRef(orgId);
   activeOrgIdRef.current = orgId;
   const activeSlugRef = useRef(slug);
@@ -460,14 +463,9 @@ export function VyWorkspacePage() {
     setHighlightedRoutineId(null);
   }, []);
 
-  const handleInspectRoutineRun = useCallback(
-    (runId: string, requestOrgId?: string) => {
-      if (requestOrgId && activeOrgIdRef.current !== requestOrgId) return;
-      setSelectedActivity({
-        subjectType: 'routine_run',
-        subjectId: runId,
-        railItemId: `routine_run:${runId}`,
-      });
+  const openActivityPanel = useCallback(
+    (subjectType: 'routine_run' | VyEntityRef['type'], subjectId: string) => {
+      setSelectedActivity({ subjectType, subjectId, railItemId: `${subjectType}:${subjectId}` });
       if (layoutState.mode === 'mobile') {
         setMobileRailOpen(true);
       } else if (!layoutState.showDesktopRight) {
@@ -476,6 +474,19 @@ export function VyWorkspacePage() {
       }
     },
     [layoutState.mode, layoutState.showDesktopRight, setRightPrefOpen],
+  );
+
+  const handleInspectRoutineRun = useCallback(
+    (runId: string, requestOrgId?: string) => {
+      if (requestOrgId && activeOrgIdRef.current !== requestOrgId) return;
+      openActivityPanel('routine_run', runId);
+    },
+    [openActivityPanel],
+  );
+
+  const handleOpenEntity = useCallback(
+    (entity: VyEntityRef) => openActivityPanel(entity.type, entity.id),
+    [openActivityPanel],
   );
 
   const handleThreadsChange = useCallback((next: CoworkerChatThreadsSnapshot) => {
@@ -767,6 +778,30 @@ export function VyWorkspacePage() {
     tToday,
   ]);
 
+  // Titles for the chips in the chat come from the unfiltered list, so a chip does not change with the rail's filter tab.
+  // It is the rail's own query on the default tab, and has no refresh interval of its own on the others.
+  const allActivityQuery = useQuery({
+    ...orpc.vy.activity.list.queryOptions({ input: { filter: 'all', limit: 60 } }),
+    staleTime: 30_000,
+    retry: false,
+    enabled: Boolean(orgId),
+  });
+  const knownEntities = useMemo(() => {
+    const known = new Map<string, VyKnownEntity>();
+    for (const task of realTasks) known.set(`task:${task.id}`, { title: task.title });
+    const items = Array.isArray(allActivityQuery.data?.items) ? allActivityQuery.data.items : [];
+    for (const item of items) {
+      if (item.subjectType === 'task' || item.subjectType === 'proposal') {
+        known.set(`${item.subjectType}:${item.subjectId}`, { title: item.title, lifecycleStatus: item.lifecycleStatus });
+      }
+    }
+    return known;
+  }, [allActivityQuery.data, realTasks]);
+  const resolveEntity = useCallback(
+    (entity: VyEntityRef) => knownEntities.get(`${entity.type}:${entity.id}`) ?? null,
+    [knownEntities],
+  );
+
   const handleCloseActivityDrawer = useCallback(() => {
     const restoreId = selectedActivity?.railItemId;
     setSelectedActivity(null);
@@ -776,7 +811,10 @@ export function VyWorkspacePage() {
           typeof globalThis.CSS !== 'undefined' && typeof globalThis.CSS.escape === 'function'
             ? globalThis.CSS.escape(restoreId)
             : restoreId.replace(/["\\]/g, '\\$&');
-        document.querySelector<HTMLElement>(`[data-vy-rail-item-id="${escaped}"]`)?.focus();
+        const origin =
+          document.querySelector<HTMLElement>(`[data-vy-rail-item-id="${escaped}"]`) ??
+          document.querySelector<HTMLElement>(`[data-vy-entity-ref="${escaped}"]`);
+        origin?.focus();
       }, 0);
     }
   }, [selectedActivity?.railItemId]);
@@ -1004,8 +1042,10 @@ export function VyWorkspacePage() {
       setDraftNewThread(false);
       setActiveThreadId(ensured.threadId);
       setMobileRailOpen(false);
+      // On a phone the focus would raise the keyboard over the thread the person came to read.
+      if (layoutState.mode !== 'mobile') globalThis.setTimeout(() => chatComposerRef.current?.focus(), 0);
     },
-    [ensureBoundVyThread, handleChatActivity, orgId, slug],
+    [ensureBoundVyThread, handleChatActivity, layoutState.mode, orgId, slug],
   );
 
   const handleReplyWithVy = useCallback(
@@ -1127,6 +1167,7 @@ export function VyWorkspacePage() {
           openTaskCount={realTasks.length}
           financeOn={financeOn}
           resolveTodayTitle={resolveTodayTitle}
+          onOpenEntity={handleOpenEntity}
           collapsed={briefCollapsed}
           onToggleCollapsed={handleToggleBrief}
           variant="strip"
@@ -1191,6 +1232,7 @@ export function VyWorkspacePage() {
           {orgId ? (
             <CoworkerChatPanel
               ref={chatPanelRef}
+              composerRef={chatComposerRef}
               key={orgId}
               orgId={orgId}
               slug={slug}
@@ -1210,6 +1252,8 @@ export function VyWorkspacePage() {
               onNewThread={handleNewThread}
               onThreadsChange={handleThreadsChange}
               onChatActivity={handleChatActivity}
+              onOpenEntity={handleOpenEntity}
+              resolveEntity={resolveEntity}
             />
           ) : me.isPending ? (
             <div

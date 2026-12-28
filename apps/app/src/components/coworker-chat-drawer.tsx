@@ -83,6 +83,10 @@ import {
   type PendingVyAttachment,
   type VyAttachmentBridgeState,
 } from './vy-chat-attachments.tsx';
+import { entityRefsOf, missingConnectorsOf, type VyEntityRef } from '../lib/vy-tool-trace.ts';
+import { VyEntityChip, type VyKnownEntity } from './vy/vy-entity-chip.tsx';
+import { VyInlineConnectCard } from './vy/vy-inline-connect-card.tsx';
+import { VyToolTrace } from './vy/vy-tool-trace.tsx';
 
 function errorCodeOf(error: unknown): string | null {
   if (error instanceof ApiError) return error.code;
@@ -268,6 +272,10 @@ export interface CoworkerChatPanelProps {
   keepStreamAliveWhenClosed?: boolean | undefined;
   onBackgroundStatusChange?: ((status: VyBackgroundRunStatus) => void) | undefined;
   onChatActivity?: (() => void) | undefined;
+  /** Opens a task or proposal a reply refers to; without it no chips are shown (#13586). */
+  onOpenEntity?: ((entity: VyEntityRef) => void) | undefined;
+  /** Title and status of a record the member already sees, or null. */
+  resolveEntity?: ((entity: VyEntityRef) => VyKnownEntity | null) | undefined;
 }
 
 export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerChatPanelProps>(function CoworkerChatPanel({
@@ -298,6 +306,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   keepStreamAliveWhenClosed = false,
   onBackgroundStatusChange,
   onChatActivity,
+  onOpenEntity,
+  resolveEntity,
 }, ref) {
   const t = useTranslations('coworkerChat');
   const queryClient = useQueryClient();
@@ -485,7 +495,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
       setInterruptedNotice(false);
       setChatState((prev) =>
         prev.running || prev.streamingText !== '' || prev.streamingMessageId !== null || prev.streamError !== null
-          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamError: null }
+          ? { ...prev, running: false, activeRunId: null, streamingText: '', streamingMessageId: null, streamingTools: undefined, streamError: null }
           : prev,
       );
     }
@@ -1653,6 +1663,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         ...prev,
         running: true,
         streamError: null,
+        streamingTools: undefined,
         messages: [
           ...prev.messages,
           {
@@ -2037,7 +2048,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     )
   ) : (
     <>
-      {displayedChatState.messages.map((message) => {
+      {displayedChatState.messages.map((message, messageIndex) => {
         if (message.role === 'user') {
           const enrichedPills: MessageAttachmentPill[] = (message.attachments ?? []).map((pill) => {
             const persisted = threadAttachmentsById.get(pill.id);
@@ -2076,6 +2087,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             </div>
           );
         }
+        const isCoworkerReply = message.role === 'coworker';
+        const entityRefs =
+          isCoworkerReply && onOpenEntity
+            ? entityRefsOf(message, (entity) => (resolveEntity?.(entity) ?? null) !== null)
+            : [];
+        // Only the latest reply asks to connect: an older one may have been answered already.
+        const connectors =
+          isCoworkerReply && messageIndex === displayedChatState.messages.length - 1 ? missingConnectorsOf(message.tools) : [];
         return (
           <ProposalSurface
             key={message.id}
@@ -2088,6 +2107,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
                 {message.role === 'system' ? t('systemLabel') : t('aiBadge', { name: selectedName })}
               </Badge>
             </div>
+            {isCoworkerReply ? <VyToolTrace steps={message.tools} /> : null}
             {message.role === 'system' ? (
               <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
                 {message.text}
@@ -2095,6 +2115,21 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             ) : (
               <SafeChatMarkdown text={message.text} />
             )}
+            {connectors.map((connector) => (
+              <VyInlineConnectCard key={connector} connector={connector} slug={slug} onNavigate={onClose} />
+            ))}
+            {onOpenEntity && entityRefs.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5" data-testid="vy-entity-chips">
+                {entityRefs.map((entity) => (
+                  <VyEntityChip
+                    key={`${entity.type}:${entity.id}`}
+                    entity={entity}
+                    known={resolveEntity?.(entity) ?? null}
+                    onOpen={onOpenEntity}
+                  />
+                ))}
+              </div>
+            ) : null}
           </ProposalSurface>
         );
       })}
@@ -2106,6 +2141,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
             )}
           </div>
+          <VyToolTrace steps={displayedChatState.streamingTools} live={isStreaming} />
           {displayedChatState.streamingText ? (
             <SafeChatMarkdown text={displayedChatState.streamingText} />
           ) : isStreaming ? (

@@ -782,6 +782,36 @@ export const vi = {
     youLabel: 'Bạn',
     systemLabel: 'Hệ thống',
     streamingLabel: '{name} đang trả lời...',
+    toolTrace: {
+      working: 'Đang xử lý...',
+      used: 'Đã dùng {count} công cụ',
+      unnamedTool: 'Công cụ',
+      seconds: '{value} giây',
+      status: {
+        running: 'Đang chạy',
+        ok: 'Xong',
+        error: 'Lỗi',
+        unknown: 'Chưa có kết quả',
+      },
+    },
+    connectCard: {
+      message: {
+        ludy_mcp: 'Cần kết nối AI với Ludy để tiếp tục.',
+        google_calendar: 'Google Calendar chưa được kết nối.',
+        gmail: 'Gmail chưa được kết nối.',
+      },
+      action: {
+        ludy_mcp: 'Mở Kết nối AI',
+        google_calendar: 'Kết nối Google Calendar',
+        gmail: 'Kết nối Gmail',
+      },
+    },
+    entityChip: {
+      kind: {
+        task: 'Công việc',
+        proposal: 'Đề xuất',
+      },
+    },
     inputLabel: 'Tin nhắn gửi {name}',
     inputPlaceholder: 'Nhập câu hỏi cho {name}...',
     send: 'Gửi',

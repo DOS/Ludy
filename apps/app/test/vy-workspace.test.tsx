@@ -24,13 +24,7 @@ const state = vi.hoisted(() => ({
   }>,
   eventsByThread: {} as Record<
     string,
-    Array<{
-      type: 'agent.message';
-      sessionId: string;
-      messageId: string;
-      role: 'user' | 'coworker';
-      text: string;
-    }>
+    Array<Record<string, unknown>>
   >,
 }));
 
@@ -959,5 +953,61 @@ describe('VyWorkspacePage', () => {
     });
     expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-activity-drawer"]')).toBeNull();
+  });
+
+  it('shows the tool trace and opens the lifecycle drawer from a task chip in the chat (#13586)', async () => {
+    const taskId = '01950000-0000-7000-8000-0000000000aa';
+    state.threads = [
+      {
+        id: 'th-1',
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-1',
+        title: 'Thread 1',
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    ];
+    state.eventsByThread = {
+      'th-1': [
+        {
+          type: 'agent.tool_result',
+          sessionId: 'sess-1',
+          toolCallId: 'c1',
+          tool: 'tasks.create',
+          status: 'ok',
+          missingConnector: 'google_calendar',
+          refs: [{ type: 'task', id: taskId }],
+        },
+        { type: 'agent.message', sessionId: 'sess-1', messageId: 'a1', role: 'coworker', text: 'Da tao viec.' },
+      ],
+    };
+    const container = await mountPage('vi');
+    const settle = async (selector: string) => {
+      for (let i = 0; i < 30 && container.querySelector(selector) === null; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      return container.querySelector(selector);
+    };
+
+    const toggle = await settle('[data-testid="vy-tool-trace-toggle"]');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      clickNode(toggle!);
+    });
+    expect(container.querySelector('[data-testid="vy-tool-trace-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-testid="vy-connect-card"]')?.getAttribute('data-connector')).toBe('google_calendar');
+
+    const chip = container.querySelector('[data-testid="vy-entity-chip"]')!;
+    expect(chip.getAttribute('data-vy-entity-ref')).toBe(`task:${taskId}`);
+    await act(async () => {
+      clickNode(chip);
+    });
+    expect(await settle('[data-testid="vy-activity-drawer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
   });
 });

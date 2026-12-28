@@ -752,6 +752,36 @@ export const en = {
     youLabel: 'You',
     systemLabel: 'System',
     streamingLabel: '{name} is replying...',
+    toolTrace: {
+      working: 'Working...',
+      used: '{count, plural, one {Used # tool} other {Used # tools}}',
+      unnamedTool: 'Tool',
+      seconds: '{value}s',
+      status: {
+        running: 'Running',
+        ok: 'Done',
+        error: 'Failed',
+        unknown: 'No result reported',
+      },
+    },
+    connectCard: {
+      message: {
+        ludy_mcp: 'An AI connection to Ludy is needed to continue.',
+        google_calendar: 'Google Calendar is not connected yet.',
+        gmail: 'Gmail is not connected yet.',
+      },
+      action: {
+        ludy_mcp: 'Open AI connections',
+        google_calendar: 'Connect Google Calendar',
+        gmail: 'Connect Gmail',
+      },
+    },
+    entityChip: {
+      kind: {
+        task: 'Task',
+        proposal: 'Proposal',
+      },
+    },
     inputLabel: 'Message for {name}',
     inputPlaceholder: 'Ask {name} anything...',
     send: 'Send',

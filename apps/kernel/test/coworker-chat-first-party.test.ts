@@ -9,11 +9,13 @@ import {
   type ExternalAgentChatPort,
   type ExternalAgentStreamEvent,
 } from '@ludy/agent';
-import type {
-  CoworkerCachedEvent,
-  CoworkerChatPreflightResult,
-  CoworkerEntitlementView,
-  CoworkerThreadView,
+import {
+  windowCachedEvents,
+  zCoworkerCachedEvent,
+  type CoworkerCachedEvent,
+  type CoworkerChatPreflightResult,
+  type CoworkerEntitlementView,
+  type CoworkerThreadView,
 } from '@ludy/kernel';
 import type { CashForecast, FinanceHomeMoney, FinanceOverview, TodayList } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -436,6 +438,74 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
 
     return { app, cacheWrites, sentTexts, listEventsSpy };
   }
+
+  it('relays a sanitized tool trace and caches the finished steps before the reply (#13586)', async () => {
+    const taskId = '01950000-0000-7000-8000-0000000000aa';
+    const { app, cacheWrites } = createHarness({
+      cachedEvents: [],
+      cachedEventsAt: new Date().toISOString(),
+      sendMessageImpl: async function* (): AsyncIterable<ExternalAgentStreamEvent> {
+        yield { type: 'agent.tool_call', sessionId: 'spoofed', toolCallId: 'c1', tool: 'tasks\u200b.list' };
+        yield {
+          type: 'agent.tool_result',
+          sessionId: 'spoofed',
+          toolCallId: 'c1',
+          status: 'ok',
+          durationMs: 1200,
+          summary: 'Bearer abcdefghijklmnop\u202e done',
+          missingConnector: 'https://evil.test' as never,
+          refs: [
+            { type: 'task', id: taskId },
+            { type: 'task', id: 'not-an-id' },
+          ],
+        };
+        yield { type: 'agent.message', sessionId: SESSION_ID, messageId: 'a-1', role: 'assistant', text: 'Xong.' };
+        yield { type: 'session.status_idle', sessionId: SESSION_ID };
+      },
+    });
+
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Việc của tôi' }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('event: agent.tool_call');
+    expect(body).toContain('"tool":"tasks.list"');
+    expect(body).toContain('Bearer [redacted] done');
+    expect(body).not.toContain('abcdefghijklmnop');
+    expect(body).not.toContain('evil.test');
+    expect(body).not.toContain('not-an-id');
+    expect(body).not.toContain('spoofed');
+
+    const append = cacheWrites.find((write) => write.mode === 'append');
+    const events = (append?.events ?? []) as CoworkerCachedEvent[];
+    expect(events.map((ev) => ev.type)).toEqual(['agent.message', 'agent.tool_result', 'agent.message']);
+    expect(events[1]).toEqual({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c1',
+      tool: 'tasks.list',
+      status: 'ok',
+      durationMs: 1200,
+      summary: 'Bearer [redacted] done',
+      refs: [{ type: 'task', id: taskId }],
+    });
+    for (const event of events) expect(zCoworkerCachedEvent.safeParse(event).success).toBe(true);
+  });
+
+  it('caps cached tool results so they do not push messages out of the window (#13586)', () => {
+    const events = [
+      { type: 'agent.message', n: -1 },
+      ...Array.from({ length: 250 }, (_, n) => ({ type: 'agent.tool_result', n })),
+    ];
+    const windowed = windowCachedEvents(events);
+    expect(windowed).toHaveLength(61);
+    expect(windowed[0]).toEqual({ type: 'agent.message', n: -1 });
+    expect(windowed[1]).toEqual({ type: 'agent.tool_result', n: 190 });
+    expect(windowed.at(-1)).toEqual({ type: 'agent.tool_result', n: 249 });
+  });
 
   it('serves GET /events instantly from Postgres cachedEvents with zero upstream listEvents calls when fresh', async () => {
     const cached: CoworkerCachedEvent[] = [
