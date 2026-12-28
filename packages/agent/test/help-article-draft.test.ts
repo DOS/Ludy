@@ -71,6 +71,81 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     expect(policy).not.toContain('[MA_DON]');
   });
 
+  it('masks double-spaced, decomposed (NFD) and zero-width variants of known names (#13424)', () => {
+    const name = 'Nguyễn Văn An';
+    const variants = [
+      'Nguyễn  Văn An',
+      'Nguyễn\u00a0Văn\nAn',
+      name.normalize('NFD'),
+      'Nguy\u200bễn Văn An',
+      'Nguy\ufeffễn Văn\ufeffAn',
+    ];
+    for (const variant of variants) {
+      for (const known of [name, name.normalize('NFD'), 'Nguyễn   Văn An']) {
+        const scrubbed = scrubHelpFaqConversationText(`Giao cho ${variant} giúp shop`, { names: [known] });
+        expect(scrubbed).toBe('Giao cho [KHACH_HANG] giúp shop');
+      }
+    }
+  });
+
+  it('keeps invisible characters as word boundaries around and inside known names (#13424)', () => {
+    const scrub = (body: string, name: string) => scrubHelpFaqConversationText(body, { names: [name] });
+    expect(scrub('Dạ\u200bHằng\u200bơi', 'Hằng')).not.toContain('Hằng');
+    expect(scrub('Cảm ơn\u2068Hằng\u2069nhé', 'Hằng')).not.toContain('Hằng');
+    expect(scrub('Ha\u200b\u0306\u0300ng ơi', 'Hằng')).toBe('[KHACH_HANG] ơi');
+    for (const sep of ['\u200b', '\u3164']) {
+      expect(scrub(`Gửi Trần${sep}Văn${sep}An`, 'Trần Văn An')).toBe('Gửi [KHACH_HANG]');
+    }
+  });
+
+  it('keeps other tokens apart and stays fast on long invisible runs (#13424)', () => {
+    const scrubbed = scrubHelpFaqConversationText('ma 12345678\u200b0901234567, code\u200bDH12345', {
+      names: ['Trần Văn An'],
+    });
+    expect(scrubbed).not.toContain('0901234567');
+    expect(scrubbed).not.toContain('DH12345');
+
+    const started = Date.now();
+    const run = '\u200b'.repeat(20_000);
+    scrubHelpFaqConversationText(`a${run}`, { names: ['Trần Văn An'] });
+    scrubHelpFaqConversationText(`Trần${run}`, { names: ['Trần Văn An'] });
+    scrubHelpFaqConversationText(`order${'\ufeff'.repeat(19_000)}x`);
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('catches split phones, mixed-accent names and U+FEFF separators (#13424)', () => {
+    const knownPii = { names: ['Nguyễn Văn An'], phones: ['+84 912 345 678'] };
+    expect(scrubHelpFaqConversationText('gọi 0912\u200b345678', knownPii)).toBe('gọi [SDT]');
+    expect(scrubHelpFaqConversationText('anh\ufeffTuấn, mã đơn\ufeff12345')).not.toMatch(/Tuấn|12345/);
+    const built = buildHelpArticleDraftPrompt({
+      knownPii,
+      messages: [{ direction: 'in', body: 'Gửi Nguyễn\u200b Van An nhé' }],
+    });
+    expect(built.prompt).not.toContain('Van An');
+  });
+
+  it('keeps everyday words that only look like a name without accents (#13424)', () => {
+    const built = buildHelpArticleDraftPrompt({
+      knownPii: { names: ['An Đỗ', 'Anh Tu'] },
+      messages: [{ direction: 'out', body: 'Dạ shop nhận đổi trả, giao nhanh từ 2 ngày ạ.' }],
+    });
+
+    expect(built.prompt).toContain('nhận đổi trả, giao nhanh từ 2 ngày');
+  });
+
+  it('drops a line that still carries a known literal before it reaches the model (#13424)', () => {
+    const built = buildHelpArticleDraftPrompt({
+      knownPii: { names: ['Nguyễn Văn An', 'Hằng'] },
+      messages: [
+        { direction: 'in', body: 'Người nhận là Nguyễn Van An nhé' },
+        { direction: 'out', body: 'Dạ Hằng được đổi trả trong 7 ngày ạ.' },
+      ],
+    });
+
+    expect(built.prompt).not.toContain('Van An');
+    expect(built.prompt).toContain('Support: Dạ [KHACH_HANG] được đổi trả trong 7 ngày ạ.');
+  });
+
   it('fences scrubbed conversation snippets inside <<< >>> and breaks embedded fence sequences', () => {
     const built = buildHelpArticleDraftPrompt({
       language: 'vi',

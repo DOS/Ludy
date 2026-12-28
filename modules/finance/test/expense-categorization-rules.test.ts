@@ -7,6 +7,7 @@ import {
   matchExpenseCategorizationRule,
   normalizeExpenseKeyword,
   normalizePayeeName,
+  reconcileExpenseRuleEvidence,
   type MatchableExpenseRule,
 } from '../src/domain/expense-categorization-rules.ts';
 
@@ -145,6 +146,95 @@ describe('matchExpenseCategorizationRule', () => {
       makeRule({ id: 'x', keyword: 'dien luc', status: 'active', regime: 'us_gaap', expenseAccountCode: '6200' }),
     ];
     expect(matchExpenseCategorizationRule(rules, 'tt133', { description: 'Tien dien luc' })).toBeNull();
+  });
+  it('folds legacy unfolded rule keywords with Vietnamese diacritics and uppercase', () => {
+    const legacyRule = makeRule({ id: 'legacy', keyword: 'Điện   Lực', expenseAccountCode: '6422' });
+    const match = matchExpenseCategorizationRule([legacyRule], 'tt133', { description: 'Hoa don tien dien luc T12' });
+    expect(match?.rule.id).toBe('legacy');
+  });
+});
+
+describe('reconcileExpenseRuleEvidence', () => {
+  it('counts newly retained distinct refs cleanly without inflating on duplicate reruns or overlap', () => {
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 2, sourceRefs: ['b1', 'b2'] },
+        { evidenceCount: 2, sourceRefs: ['b1', 'b2'] },
+      ),
+    ).toEqual({ evidenceCount: 2, sourceRefs: ['b1', 'b2'] });
+
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 2, sourceRefs: ['b1', 'b2'] },
+        { evidenceCount: 2, sourceRefs: ['b3', 'b4'] },
+      ),
+    ).toEqual({ evidenceCount: 4, sourceRefs: ['b1', 'b2', 'b3', 'b4'] });
+
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 3, sourceRefs: ['b1', 'b2', 'b3'] },
+        { evidenceCount: 2, sourceRefs: ['b3', 'b4'] },
+      ),
+    ).toEqual({ evidenceCount: 4, sourceRefs: ['b1', 'b2', 'b3', 'b4'] });
+  });
+
+  it('never inflates evidenceCount from mergedRefs.length, saturation at 20, or oversized candidate refs', () => {
+    const fullRefs = Array.from({ length: 20 }, (_, i) => `r${i + 1}`);
+
+    // Malformed candidate with more refs than evidenceCount is clamped to candidate.evidenceCount.
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 1, sourceRefs: ['x'] },
+        { evidenceCount: 1, sourceRefs: ['x', 'y', 'z'] },
+      ),
+    ).toEqual({ evidenceCount: 2, sourceRefs: ['x', 'y', 'z'] });
+
+    // Existing row holding 20 refs with lower evidenceCount never jumps straight to 20.
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 2, sourceRefs: fullRefs },
+        { evidenceCount: 2, sourceRefs: ['r21', 'r22'] },
+      ),
+    ).toEqual({ evidenceCount: 2, sourceRefs: fullRefs });
+
+    // Saturated window stops incrementing on unretained refs so retries cannot inflate tie-breaking scores.
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 20, sourceRefs: fullRefs },
+        { evidenceCount: 2, sourceRefs: ['r21', 'r22'] },
+      ),
+    ).toEqual({ evidenceCount: 20, sourceRefs: fullRefs });
+
+    // Single run exceeding 20 preserves its full candidate.evidenceCount and stays idempotent on rerun.
+    const batch25 = Array.from({ length: 20 }, (_, i) => `n${i + 1}`);
+    const afterBatch25 = reconcileExpenseRuleEvidence(
+      { evidenceCount: 2, sourceRefs: ['a', 'b'] },
+      { evidenceCount: 25, sourceRefs: batch25 },
+    );
+    expect(afterBatch25.evidenceCount).toBe(25);
+    expect(afterBatch25.sourceRefs).toHaveLength(20);
+    expect(afterBatch25.sourceRefs.slice(0, 2)).toEqual(['a', 'b']);
+
+    const rerun25 = reconcileExpenseRuleEvidence(afterBatch25, { evidenceCount: 25, sourceRefs: batch25 });
+    expect(rerun25.evidenceCount).toBe(25);
+    expect(rerun25.sourceRefs).toHaveLength(20);
+
+    // Legacy row with >20 refs never produces a negative delta.
+    const overCap = Array.from({ length: 22 }, (_, i) => `o${i + 1}`);
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 5, sourceRefs: overCap },
+        { evidenceCount: 2, sourceRefs: ['o23', 'o24'] },
+      ),
+    ).toEqual({ evidenceCount: 5, sourceRefs: overCap.slice(0, 20) });
+
+    // Non-string and whitespace-only entries are ignored safely.
+    expect(
+      reconcileExpenseRuleEvidence(
+        { evidenceCount: 2, sourceRefs: ['b1', '  ', 123 as unknown as string] },
+        { evidenceCount: 2, sourceRefs: ['', 'b2', null as unknown as string] },
+      ),
+    ).toEqual({ evidenceCount: 3, sourceRefs: ['b1', 'b2'] });
   });
 });
 
