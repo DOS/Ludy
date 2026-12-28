@@ -31,7 +31,6 @@ describe('invariant: HR chat summary_meta PDPL guard (#13217)', () => {
       'bot12345:NV-1ACCCD07',
       'hooks.slack.com/services/NV-1ACCCD07',
       'Ludy HR: luong NV-1ACCCD07',
-      `${'a'.repeat(190)} NV-1ACCCD07`,
     ];
 
     for (const title of refused) {
@@ -47,6 +46,21 @@ describe('invariant: HR chat summary_meta PDPL guard (#13217)', () => {
         title,
       ).toBe(false);
     }
+
+    // Over-length metadata check runs on raw length before stripping NV-<8 hex>.
+    // Group message `text` is a formatted message with no 200-char cap, so assert
+    // the length limit through summaryMeta.
+    const overLength = `${'a'.repeat(190)} NV-1ACCCD07`;
+    expect(validateHrChatSummaryMeta({ title: overLength })).toMatchObject({
+      ok: false,
+      code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD',
+    });
+    expect(
+      isHrChatGroupPayloadSafe({
+        kind: 'probation_milestone_reminder',
+        summaryMeta: { title: overLength },
+      }),
+    ).toBe(false);
   });
 
   it('allows only exact uppercase NV-<8 hex> system codes including adjacent codes', () => {
