@@ -1717,8 +1717,10 @@ suite('the sealed write contexts of the Engage coworkers (#3861)', () => {
             `vy_activity_step update for legacy subject_type=${subjectType}`,
             await attempt(`UPDATE ludy_kernel.vy_activity_step SET summary = 'Tampered' WHERE org_id = $1 AND id = $2`, [orgId, stepId]),
           );
-          const delErr = await attempt(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = $2`, [orgId, stepId]);
-          if (delErr !== null) expect(delErr, `vy_activity_step delete for legacy subject_type=${subjectType}`).toMatch(REFUSED);
+          refused(
+            `vy_activity_step delete for legacy subject_type=${subjectType}`,
+            await attempt(`DELETE FROM ludy_kernel.vy_activity_step WHERE org_id = $1 AND id = $2`, [orgId, stepId]),
+          );
         }
       });
 
