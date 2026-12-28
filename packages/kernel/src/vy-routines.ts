@@ -935,16 +935,6 @@ export const vyRoutineClaimTick = defineCommand({
       return { claimed: false, reason: 'not_due' };
     }
 
-    await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_run_slot', ctx.orgId));
-    const { rows: runningRows } = await sql<{ n: string }>`
-      SELECT count(*)::text AS n
-        FROM ludy_kernel.vy_routine_run
-       WHERE org_id = ${ctx.orgId}::uuid
-         AND status = 'running'`.execute(ctx.trx);
-    if (Number(runningRows[0]?.n ?? 0) >= MAX_CONCURRENT_RUNS_PER_ORG) {
-      return { claimed: false, reason: 'org_concurrency_cap' };
-    }
-
     const ownerScope = routine.owner_user_id
       ? await resolveMemberEntityScope(ctx, routine.owner_user_id)
       : { exists: false, role: null as MemberRole | null, wholeOrg: false, entityIds: new Set<string>() };
@@ -979,6 +969,16 @@ export const vyRoutineClaimTick = defineCommand({
         .execute();
       ctx.audit({ routine_id: routine.id, halted: true, halt_reason: 'kill_switch' });
       return { claimed: false, reason: 'halted_kill_switch', haltReason: 'kill_switch' };
+    }
+
+    await acquireAdvisoryXactLock(ctx.trx, advisoryLockKey('vy_routine_run_slot', ctx.orgId));
+    const { rows: runningRows } = await sql<{ n: string }>`
+      SELECT count(*)::text AS n
+        FROM ludy_kernel.vy_routine_run
+       WHERE org_id = ${ctx.orgId}::uuid
+         AND status = 'running'`.execute(ctx.trx);
+    if (Number(runningRows[0]?.n ?? 0) >= MAX_CONCURRENT_RUNS_PER_ORG) {
+      return { claimed: false, reason: 'org_concurrency_cap' };
     }
 
     const runtimeContext = await resolveRoutineRuntimeContext(ctx, {

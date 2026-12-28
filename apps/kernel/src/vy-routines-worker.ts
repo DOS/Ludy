@@ -803,10 +803,11 @@ export async function executeVyRoutineRunModeA(
     return { status: 'failed', errorCode: code };
   } finally {
     if (vy && started) {
+      const startedRunId = started.runId;
       if (memberVyFatalCode !== null && !storedResultFailed) {
         await vy
           .execute('kernel.member_vy.result.store', {
-            runId: started.runId,
+            runId: startedRunId,
             outcome: { status: 'failed', errorCode: memberVyFatalCode },
           })
           .catch(() => undefined);
@@ -814,12 +815,12 @@ export async function executeVyRoutineRunModeA(
       await deps.runtime
         .execute(
           'kernel.member_vy.run.finish',
-          { runId: started.runId, errorCode: memberVyFatalCode },
+          { runId: startedRunId, errorCode: memberVyFatalCode },
           { actor: ACTOR, orgId },
         )
         .catch((finishError: unknown) => {
           console.error(
-            `[vy-routines] org ${orgId.slice(0, 8)} could not close run ${started.runId.slice(0, 8)}`,
+            `[vy-routines] org ${orgId.slice(0, 8)} could not close run ${startedRunId.slice(0, 8)}`,
             finishError instanceof DomainError ? finishError.code : finishError instanceof Error ? finishError.name : 'error',
           );
         });

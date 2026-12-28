@@ -597,13 +597,25 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         ),
       ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN/);
 
-      // UPDATE and DELETE on vy_activity_step and vy_routine_run_proposal are refused under mcp_engage_write.
+      // UPDATE and DELETE on vy_activity_step and vy_routine_run_proposal, plus direct UPDATE on vy_routine_run and vy_routine, are refused under mcp_engage_write.
       expect(
         await attempt(`UPDATE ludy_kernel.vy_activity_step SET summary = 'Mutated' WHERE org_id = $1 AND subject_id = $2`, [orgA, activeMcpRunId]),
       ).toMatch(/AGENT_FORBIDDEN|VY_ROUTINE_MCP_FORBIDDEN|NO_ROW/);
       expect(
         await attempt(`DELETE FROM ludy_kernel.vy_routine_run_proposal WHERE org_id = $1 AND routine_run_id = $2`, [orgA, activeMcpRunId]),
       ).toMatch(/AGENT_FORBIDDEN|VY_ROUTINE_MCP_FORBIDDEN|NO_ROW/);
+      expect(
+        await attempt(
+          `UPDATE ludy_kernel.vy_routine_run SET status = 'completed', tainted = true, wake_deadline_at = NULL, finished_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2`,
+          [orgA, activeMcpRunId],
+        ),
+      ).toMatch(/AGENT_FORBIDDEN|row-level security|NO_ROW/);
+      expect(
+        await attempt(
+          `UPDATE ludy_kernel.vy_routine SET last_run_status = 'completed', last_run_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2`,
+          [orgA, routine.id],
+        ),
+      ).toMatch(/AGENT_FORBIDDEN|row-level security|NO_ROW/);
     });
 
     // Terminal Mode B run status transitioned to 'completed' with wake_deadline_at cleared.
@@ -632,6 +644,16 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         ),
       ).toMatch(/VY_ROUTINE_MCP_FORBIDDEN|row-level security/);
     });
+
+    // Clean up running fixtures so subsequent orgA tests do not inherit occupied concurrency slots.
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.vy_routine_run
+            SET status = 'completed', finished_at = now(), wake_deadline_at = NULL, lease_expires_at = NULL, updated_at = now()
+          WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgA, [activeMcpRunId, workerRunId]],
+      ),
+    );
   });
 
   it('pins worker-only definers vy_routines_due and vy_routine_runs_reclaimable to ludy_worker with search_path', async () => {

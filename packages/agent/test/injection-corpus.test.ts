@@ -311,7 +311,9 @@ import { LABEL_RULES } from './fixtures/label-rules.ts';
 const STUB_CONFIG: AiConfig = { baseURL: 'http://127.0.0.1:1/v1', apiKey: null, model: 'stub', maxRetries: 0 };
 
 const coveredFeatures = new Set<string>();
-function cover<T extends AiFeature | 'meetings.live_notes' | 'meetings.live_summary'>(feature: T): void {
+function cover<T extends AiFeature | keyof typeof MEMBER_VY_FEATURE_TABLE | 'meetings.live_notes' | 'meetings.live_summary'>(
+  feature: T,
+): void {
   coveredFeatures.add(feature);
 }
 
