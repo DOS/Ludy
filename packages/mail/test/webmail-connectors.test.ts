@@ -504,7 +504,7 @@ describe('@ludy/mail webmail connectors', () => {
           ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'inbox-1' }), 'utf8') }
           : { status: 404, headers: {}, body: Buffer.from('{}', 'utf8') };
       }
-      if (url.includes('/me/mailFolders?$top=50')) {
+      if (url.includes('/me/mailFolders?')) {
         return {
           status: 200,
           headers: {},
