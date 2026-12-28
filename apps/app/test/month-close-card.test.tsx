@@ -99,7 +99,7 @@ describe('the month-close checklist card', () => {
     expect(rowKeys(en)).toEqual(['bank', 'advances', 'lock']);
     expect(en).toMatch(/data-testid="month-close-count-advances"[^>]*>2</);
     expect(en).toContain('2 people still have open staff advances (141) at the end of this month');
-    expect(hrefs(en)).toContain('/demo/accounting#overview-staff-advances');
+    expect(hrefs(en)).toContain('/demo/accounting?tab=books#overview-staff-advances');
     expect(en).toContain('View Staff advances');
     const vi = await render(withAdvances, NONE('off'), 'vi');
     expect(vi).toContain('2 người còn khoản tạm ứng (141) chưa hoàn đến cuối tháng này');

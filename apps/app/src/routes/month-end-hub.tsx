@@ -262,7 +262,7 @@ function ChecklistItemLink({ item, month, slug, children }: { item: MonthCloseIt
     case 'cash':
       return <Link to="/$slug/vouchers" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'advances':
-      return <Link to="/$slug/accounting" params={params} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
+      return <Link to="/$slug/accounting" params={params} search={{ tab: 'books' }} hash="overview-staff-advances" className={LINK_CLASS}>{children}</Link>;
     case 'marketplace':
       return <Link to="/$slug/marketplace" params={params} className={LINK_CLASS}>{children}</Link>;
     case 'stock':
