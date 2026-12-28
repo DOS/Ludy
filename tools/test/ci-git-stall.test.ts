@@ -26,6 +26,8 @@ describe('a stalled git fetch fails and is retried (#13592)', () => {
   for (const file of ['ci.yml', 'e2e.yml', 'protected.yml']) {
     it(`${file} sets git's low-speed limit for every job`, () => {
       expect(workflowEnv(file)).toMatchObject({ GIT_HTTP_LOW_SPEED_LIMIT: '1000', GIT_HTTP_LOW_SPEED_TIME: '60' });
+      // Set once: no job or step overrides it.
+      expect(readFileSync(`${ROOT}.github/workflows/${file}`, 'utf8').match(/GIT_HTTP_LOW_SPEED_/g)).toHaveLength(2);
     });
   }
 });
