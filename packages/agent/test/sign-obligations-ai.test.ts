@@ -2205,6 +2205,19 @@ describe('isDepositPercentGroundedInQuote and Vy depositPercent extraction (#131
     expect(isDepositPercentGroundedInQuote(30, '30% deposit within 5 days')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(true);
     expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30% và thanh toán 70% còn lại')).toBe(false);
+    // Multi-percent clauses with no competing keyword between them (#13159)
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% và 70% khi bàn giao')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30% và 70% khi bàn giao')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30％ và 70％ khi bàn giao')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30％ và 70％ khi bàn giao')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(50, 'Đặt cọc 12.5% và 50% khi bàn giao')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(100, 'Đặt cọc 30% của 100% giá trị')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30%; nếu chậm thì đặt cọc 50%')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(50, 'Đặt cọc 30%; nếu chậm thì đặt cọc 50%')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(50, 'Đặt cọc 30% và đặt cọc bổ sung 50%')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(70, 'Đặt cọc 30% và 70% hoặc đặt cọc 70%')).toBe(true);
+    expect(isDepositPercentGroundedInQuote(30, '30% và 70% đặt cọc khi ký')).toBe(false);
+    expect(isDepositPercentGroundedInQuote(70, '30% và 70% đặt cọc khi ký')).toBe(true);
     expect(isDepositPercentGroundedInQuote(30, 'Đặt cọc 30% chưa VAT')).toBe(true);
     expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND, phạt vi phạm 8%')).toBe(false);
     expect(isDepositPercentGroundedInQuote(8, 'Đặt cọc 6.000.000 VND và phạt vi phạm 8%')).toBe(false);
