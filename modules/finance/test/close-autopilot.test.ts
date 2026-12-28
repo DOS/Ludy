@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure unit tests for Wave 31-1 Ly Auto-Close Autopilot domain logic (#13374):
+// decimal arithmetic, idempotency keys, pagination, locked/closed preview flags,
+// TT133/TT99/Global COA parity, and zero auto-post invariants.
+import { describe, expect, it } from 'vitest';
+import {
+  CLOSE_AUTOPILOT_PACK_VERSION,
+  CLOSE_AUTOPILOT_STEP_KEYS,
+  closeAutopilotPackKey,
+} from '@ludy/kernel-contract';
+import {
+  accountCodesForCloseStep,
+  buildCloseAutopilotPreview,
+  isPositiveDecimal,
+  isVnOnlyCloseAutopilotStep,
+  normalizeCloseDecimal,
+  paginateCloseAutopilotSteps,
+  sumDecimalAmounts,
+} from '../src/domain/close-autopilot.ts';
+
+const ENTITY = '11111111-1111-4111-8111-111111111111';
+
+describe('close autopilot domain helpers (#13374)', () => {
+  it('sums decimal amounts with decimal.js without floating-point drift', () => {
+    expect(sumDecimalAmounts(['0.1', '0.2'])).toBe('0.3');
+    expect(sumDecimalAmounts(['123456789012345.12', '0.88', null, undefined, 'invalid'])).toBe(
+      '123456789012346',
+    );
+    expect(normalizeCloseDecimal('0.0000')).toBe('0');
+    expect(normalizeCloseDecimal('  1500000.50 ')).toBe('1500000.5');
+    expect(normalizeCloseDecimal('')).toBe('0');
+    expect(isPositiveDecimal('0.0001')).toBe(true);
+    expect(isPositiveDecimal('0')).toBe(false);
+    expect(isPositiveDecimal('-10')).toBe(false);
+  });
+
+  it('builds stable idempotency pack keys per (legalEntityId, month, version)', () => {
+    expect(closeAutopilotPackKey(ENTITY, '2026-10')).toBe(
+      `close-autopilot:${CLOSE_AUTOPILOT_PACK_VERSION}:${ENTITY}:2026-10`,
+    );
+    expect(closeAutopilotPackKey(ENTITY, '2026-10', 'v2')).toBe(
+      `close-autopilot:v2:${ENTITY}:2026-10`,
+    );
+  });
+
+  it('maps regime-aware account codes across TT133, TT99, and global COA regimes', () => {
+    expect(accountCodesForCloseStep('tt133', 'pending_overhead_allocation')).toEqual([
+      '6421',
+      '6422',
+      '642',
+    ]);
+    expect(accountCodesForCloseStep('tt99', 'pending_overhead_allocation')).toEqual(['641', '642']);
+    expect(accountCodesForCloseStep('us_gaap', 'pending_overhead_allocation')).toEqual([
+      '6100',
+      '6200',
+      '6300',
+    ]);
+    expect(accountCodesForCloseStep('uk_gaap', 'cit_proposal')).toEqual(['8000', '2210']);
+    expect(accountCodesForCloseStep('ifrs_sme', 'depreciation_allocation')).toEqual([
+      '1510',
+      '1300',
+    ]);
+    expect(accountCodesForCloseStep('tt133', 'vat_offset')).toEqual(['1331', '33311']);
+    expect(isVnOnlyCloseAutopilotStep('missing_invoices')).toBe(true);
+    expect(isVnOnlyCloseAutopilotStep('vat_offset')).toBe(true);
+    expect(isVnOnlyCloseAutopilotStep('depreciation_allocation')).toBe(false);
+  });
+
+  it('marks VN-only steps not_applicable under global regimes and computes readyToLock accurately', () => {
+    const cleanGlobal = buildCloseAutopilotPreview({
+      month: '2026-10',
+      legalEntityId: ENTITY,
+      regime: 'ifrs_sme',
+      currency: 'USD',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {},
+    });
+    expect(cleanGlobal.totalSteps).toBe(CLOSE_AUTOPILOT_STEP_KEYS.length);
+    expect(cleanGlobal.readyToLock).toBe(true);
+    expect(cleanGlobal.steps.find((s) => s.key === 'missing_invoices')?.status).toBe(
+      'not_applicable',
+    );
+    expect(cleanGlobal.steps.find((s) => s.key === 'vat_offset')?.status).toBe('not_applicable');
+    expect(cleanGlobal.summary.totalEstimatedAmount).toBe('0');
+
+    const lockedPreview = buildCloseAutopilotPreview({
+      month: '2026-10',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: true,
+      yearClosed: false,
+      lockedThrough: '2026-10-31',
+      monthOver: true,
+      stepsByKey: {},
+    });
+    expect(lockedPreview.readyToLock).toBe(false);
+  });
+
+  it('paginates deterministically and preserves full summary totals across pages', () => {
+    const preview = buildCloseAutopilotPreview({
+      month: '2026-10',
+      legalEntityId: ENTITY,
+      regime: 'tt99',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      limit: 3,
+      offset: 2,
+      stepsByKey: {
+        bank_reconciliation: {
+          key: 'bank_reconciliation',
+          status: 'action_needed',
+          count: 2,
+          totalAmount: '1000000.25',
+          currency: 'VND',
+          accountCodes: ['112'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: null,
+          details: 'Open bank lines.',
+        },
+        depreciation_allocation: {
+          key: 'depreciation_allocation',
+          status: 'action_needed',
+          count: 1,
+          totalAmount: '500000.75',
+          currency: 'VND',
+          accountCodes: ['214', '242'],
+          eligibleForDraft: true,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: null,
+          details: 'Due depreciation.',
+        },
+      },
+    });
+    expect(preview.steps).toHaveLength(3);
+    expect(preview.hasMore).toBe(true);
+    expect(preview.summary.actionNeededCount).toBe(2);
+    expect(preview.summary.draftEligibleCount).toBe(1);
+    expect(preview.summary.totalOpenItems).toBe(3);
+    expect(preview.summary.totalEstimatedAmount).toBe('1500001');
+
+    const lastPage = paginateCloseAutopilotSteps(
+      CLOSE_AUTOPILOT_STEP_KEYS.map((key) => ({
+        key,
+        status: 'ready' as const,
+        count: 0,
+        totalAmount: '0',
+        currency: 'VND',
+        accountCodes: ['642'],
+        eligibleForDraft: false,
+        alreadyPreparedCount: 0,
+        pendingProposalIds: [],
+        blockerCode: null,
+        details: 'ok',
+      })),
+      4,
+      8,
+    );
+    expect(lastPage.steps).toHaveLength(2);
+    expect(lastPage.hasMore).toBe(false);
+  });
+});
