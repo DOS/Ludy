@@ -27,6 +27,7 @@ import {
   VOUCHER_PAGE_SIZE,
   isInflow,
   isInternationalRegime,
+  levelOneAccount,
   voucherCode,
   zCashVoucherProposal,
   zCashVoucherRequest,
@@ -48,7 +49,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
+import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, sum, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
 import { assertUsableAccounts } from './accounts.ts';
@@ -346,6 +347,7 @@ export async function buildVoucherProposal(
   let partyId = input.partyId ?? null;
   let propagatedPartner: { taxCode: string | null; name: string | null } | null = null;
   let lockedThrough: string | null | undefined;
+  let books: Awaited<ReturnType<typeof booksOn>> | undefined;
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -404,7 +406,27 @@ export async function buildVoucherProposal(
             taxCode: propagated.result.draft.partnerTaxCode,
             name: propagated.result.draft.partnerName,
           };
-          matchedBy = propagated.matchedBy;
+          books = await booksOn(ctx, legalEntityId, input.date);
+          const regime = regimeOf(books);
+          const intl = isInternationalRegime(regime);
+          const inflow = isInflow(input.type);
+          const controlRoot = intl
+            ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+            : inflow
+              ? '131'
+              : '331';
+          const isControlLine = (account: string) =>
+            intl
+              ? account === controlRoot || account.startsWith(`${controlRoot}.`)
+              : levelOneAccount(account) === controlRoot;
+          const controlAmount = sum(input.lines.filter((l) => isControlLine(l.account)).map((l) => l.amount));
+          const settlesControl = controlAmount.greaterThan(0);
+          // Only attach matchedBy.invoice when the voucher lines touch the matching AR/AP control account:
+          // pure expense vouchers (e.g. 642) never mark the invoice settled, while partial AR/AP splits keep
+          // the link so settledMatchedInvoices still blocks duplicate full-amount matches (#13497).
+          matchedBy = settlesControl
+            ? propagated.matchedBy
+            : { kind: 'suggested', reason: propagated.matchedBy.reason };
         }
       }
     }
@@ -420,7 +442,7 @@ export async function buildVoucherProposal(
   } else {
     legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   }
-  const books = await booksOn(ctx, legalEntityId, input.date);
+  books = books ?? (await booksOn(ctx, legalEntityId, input.date));
   checkVoucher({ type: input.type, cashAccount: input.cashAccount, partyId, lines: input.lines }, regimeOf(books));
   if (lockedThrough === undefined) lockedThrough = await periodLockedThrough(ctx, legalEntityId);
   if (lockedThrough && input.date <= lockedThrough) {
