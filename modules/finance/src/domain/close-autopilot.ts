@@ -13,7 +13,7 @@ import {
   type CloseAutopilotSummary,
   type FinanceCloseAutopilotPreviewResult,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { accountFor, isInternationalRegime } from './account-map.ts';
 import { canonical } from './money.ts';
 
@@ -115,12 +115,12 @@ export function bankReconciliationTotalByAccount(
   openByAccount: ReadonlyArray<{ bankAccount: string; total: string | null | undefined }>,
   checks: ReadonlyArray<{ bankAccount: string; matched: boolean; difference: string | null | undefined }>,
 ): string {
-  const openMap = new Map<string, Decimal>();
+  const openMap = new Map<string, DecimalValue>();
   for (const row of openByAccount) {
     const amt = new Decimal(normalizeCloseDecimal(row.total)).abs();
     openMap.set(row.bankAccount, (openMap.get(row.bankAccount) ?? new Decimal(0)).plus(amt));
   }
-  const diffMap = new Map<string, Decimal>();
+  const diffMap = new Map<string, DecimalValue>();
   for (const check of checks) {
     if (check.matched) continue;
     const diff = new Decimal(normalizeCloseDecimal(check.difference)).abs();
