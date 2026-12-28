@@ -5119,7 +5119,7 @@ async function resolveCanonicalAgentTargets(
         OR p.module = ANY(${sql.val([...modules])}::text[])
         OR at.module = ANY(${sql.val([...modules])}::text[])
       )
-    ORDER BY (a.status = 'active') DESC, a.id::text ASC`.execute(trx);
+    ORDER BY a.id::text ASC`.execute(trx);
 
   const targets = new Set<string>();
   let primaryAgentId: string | null = null;
