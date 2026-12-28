@@ -7,6 +7,7 @@ import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import type {
+  CoworkerKey,
   VyActivityDetailResult,
   VyActivityDetailSubjectType,
   VyActivityLifecycleStatus,
@@ -46,9 +47,11 @@ export interface VyActivityDrawerProps {
   canMutateTasks?: boolean | undefined;
   canDecideExternalMcp?: boolean | undefined;
   orgBookCurrency?: string | undefined;
+  coworkerNames?: Partial<Record<CoworkerKey, string>> | undefined;
   onBack: () => void;
   onOpenChatThread: (detail: VyActivityDetailResult) => Promise<void> | void;
   onReplyWithVy: (detail: VyActivityDetailResult, text: string) => Promise<boolean>;
+  onOpenRoutines?: ((routineId?: string) => void) | undefined;
   onClose?: (() => void) | undefined;
   closeLabel?: string | undefined;
   className?: string | undefined;
@@ -84,9 +87,11 @@ export function VyActivityDrawer({
   canMutateTasks = true,
   canDecideExternalMcp = false,
   orgBookCurrency = 'VND',
+  coworkerNames,
   onBack,
   onOpenChatThread,
   onReplyWithVy,
+  onOpenRoutines,
   onClose,
   closeLabel,
   className,
@@ -344,6 +349,11 @@ export function VyActivityDrawer({
                 >
                   {tRail(`status.${detail.lifecycleStatus}`)}
                 </Badge>
+                {detail.subjectType === 'routine_run' ? (
+                  <Badge variant="outline" data-testid="vy-activity-drawer-routine-badge">
+                    {t('routineRunBadge')}
+                  </Badge>
+                ) : null}
                 {detail.coworkerName ? (
                   <span data-testid="vy-activity-drawer-coworker">
                     {tRail('preparedBy', { name: detail.coworkerName })}
@@ -427,7 +437,12 @@ export function VyActivityDrawer({
               <h3 className="text-xs font-semibold text-muted-foreground">
                 {t('timelineHeading')}
               </h3>
-              <VyProgressTimeline steps={detail.steps} />
+              <VyProgressTimeline
+                steps={detail.steps}
+                slug={slug}
+                canManageCoworkers={canDecideExternalMcp}
+                coworkerNames={coworkerNames}
+              />
             </section>
 
             {/* Validated in-app source records */}
@@ -438,6 +453,24 @@ export function VyActivityDrawer({
                 </h3>
                 <ul className="space-y-1">
                   {detail.sourceRecords.map((rec) => {
+                    if (rec.kind === 'vy_routine' && onOpenRoutines) {
+                      return (
+                        <li key={`${rec.kind}:${rec.id}`}>
+                          <button
+                            type="button"
+                            onClick={() => onOpenRoutines(rec.id)}
+                            data-testid="vy-activity-source-routine"
+                            className={cn(
+                              'flex w-full items-center justify-between gap-2 rounded-lg border border-border/70 bg-background px-2.5 py-1.5 text-left text-xs text-foreground transition-colors motion-reduce:transition-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                              PHONE_TARGET,
+                            )}
+                          >
+                            <span className="min-w-0 flex-1 truncate font-medium">{rec.label}</span>
+                            <NavIcon name="chevronRight" className="size-3.5 shrink-0 text-muted-foreground" />
+                          </button>
+                        </li>
+                      );
+                    }
                     const safeHref = rec.href ? safeTodayHref(rec.href) : null;
                     const fullHref = safeHref ? todayPath(slug, safeHref) : null;
                     return (

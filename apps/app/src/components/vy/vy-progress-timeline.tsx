@@ -1,19 +1,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Vertical start-to-finish progress timeline for the Vy Workspace v2 Right-Side Lifecycle Drawer (#13279).
-// Collapses earlier completed steps when > 3 completed steps precede active/recent steps.
+// Vertical start-to-finish progress timeline for the Vy Workspace v2 Right-Side Lifecycle Drawer (#13279, #13543).
+// Collapses earlier completed steps when > 3 completed steps precede active/recent steps, and renders
+// multi-coworker delegation hops (Vy -> Ly / Dy / Uy) with status pills, record counts, token cost, and safe links.
 import { useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { VyTimelineStep } from '@ludy/kernel-contract';
+import type { CoworkerKey, VyRoutineDelegationStatus, VyTimelineStep } from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../../i18n/provider.tsx';
+import { todayPath } from '../../lib/today.ts';
 import { PHONE_TARGET } from '../../lib/touch-target.ts';
+import { resolveCoworkerDisplayName } from '../../lib/vy-routines.ts';
+import { safeTodayHref } from '../../lib/vy-today.ts';
 
 export interface VyProgressTimelineProps {
   steps: readonly VyTimelineStep[];
+  slug?: string | undefined;
+  canManageCoworkers?: boolean | undefined;
+  coworkerNames?: Partial<Record<CoworkerKey, string>> | undefined;
 }
 
 const VISIBLE_TAIL_COUNT = 2;
+
+function delegationBadgeVariant(
+  status: VyRoutineDelegationStatus,
+): 'brand' | 'proposal' | 'success' | 'outline' | 'destructive' {
+  switch (status) {
+    case 'running':
+      return 'brand';
+    case 'waiting_approval':
+      return 'proposal';
+    case 'completed':
+      return 'success';
+    case 'skipped_unhired':
+      return 'outline';
+    case 'failed':
+      return 'destructive';
+  }
+}
 
 function StepGlyph({ status }: { status: VyTimelineStep['status'] }) {
   if (status === 'done') {
@@ -71,7 +97,12 @@ function StepGlyph({ status }: { status: VyTimelineStep['status'] }) {
   );
 }
 
-export function VyProgressTimeline({ steps }: VyProgressTimelineProps) {
+export function VyProgressTimeline({
+  steps,
+  slug,
+  canManageCoworkers = false,
+  coworkerNames,
+}: VyProgressTimelineProps) {
   const t = useTranslations('vyWorkspace.drawer');
   const f = useFormat();
   const [expandedEarlier, setExpandedEarlier] = useState(false);
@@ -128,6 +159,18 @@ export function VyProgressTimeline({ steps }: VyProgressTimelineProps) {
             (step.actorType === 'user' && step.isCurrentUser === false
               ? t('stepActors.member')
               : t(`stepActors.${step.actorType}`));
+          const hasDelegationHop = Boolean(step.delegatedFromCoworker || step.delegatedToCoworker);
+          const fromLabel = step.delegatedFromCoworker
+            ? resolveCoworkerDisplayName(step.delegatedFromCoworker, coworkerNames)
+            : resolveCoworkerDisplayName('gm', coworkerNames);
+          const toLabel = step.delegatedToCoworker
+            ? resolveCoworkerDisplayName(step.delegatedToCoworker, coworkerNames)
+            : null;
+          const safeDeepLink = step.deepLink && slug ? safeTodayHref(step.deepLink) : null;
+          const resolvedDeepLink = safeDeepLink && slug ? todayPath(slug, safeDeepLink) : null;
+          const hasCounts =
+            (step.recordsReadCount !== null && step.recordsReadCount !== undefined) ||
+            (step.tokenCost !== null && step.tokenCost !== undefined);
           return (
             <li
               key={step.id}
@@ -141,8 +184,79 @@ export function VyProgressTimeline({ steps }: VyProgressTimelineProps) {
                 />
               ) : null}
               <StepGlyph status={step.status} />
-              <div className="min-w-0 flex-1 space-y-0.5 pb-0.5">
-                <p className="text-sm leading-snug text-foreground">{step.summary}</p>
+              <div className="min-w-0 flex-1 space-y-1 pb-0.5">
+                {hasDelegationHop || step.delegationStatus ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {hasDelegationHop && toLabel ? (
+                      <Badge
+                        variant="secondary"
+                        data-testid="vy-timeline-delegation-hop"
+                        className="font-medium"
+                      >
+                        {`${fromLabel} -> ${toLabel}`}
+                      </Badge>
+                    ) : null}
+                    {step.delegationStatus ? (
+                      <Badge
+                        variant={delegationBadgeVariant(step.delegationStatus)}
+                        data-testid="vy-timeline-delegation-status"
+                      >
+                        {t(`delegationStatuses.${step.delegationStatus}`)}
+                      </Badge>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                <p className="text-sm leading-snug text-foreground break-words">{step.summary}</p>
+
+                {hasCounts ? (
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
+                    {step.recordsReadCount !== null && step.recordsReadCount !== undefined ? (
+                      <span data-testid="vy-timeline-records-read">
+                        {t('recordsRead', { count: f.number(step.recordsReadCount) })}
+                      </span>
+                    ) : null}
+                    {step.tokenCost !== null && step.tokenCost !== undefined ? (
+                      <span data-testid="vy-timeline-token-cost">
+                        {t('tokenCost', { count: f.number(step.tokenCost) })}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {resolvedDeepLink ? (
+                  <div>
+                    <Link
+                      to={resolvedDeepLink as never}
+                      data-testid="vy-timeline-step-link"
+                      className={cn(
+                        'inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        PHONE_TARGET,
+                      )}
+                    >
+                      <span>{t('openStepLink')}</span>
+                      <NavIcon name="chevronRight" className="size-3" />
+                    </Link>
+                  </div>
+                ) : null}
+
+                {step.delegationStatus === 'skipped_unhired' && canManageCoworkers && slug ? (
+                  <div>
+                    <Link
+                      to="/$slug/agents"
+                      params={{ slug }}
+                      data-testid="vy-timeline-enable-coworker-link"
+                      className={cn(
+                        'inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                        PHONE_TARGET,
+                      )}
+                    >
+                      <span>{t('enableCoworkerLink')}</span>
+                      <NavIcon name="chevronRight" className="size-3" />
+                    </Link>
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
                   <span>{actorLabel}</span>
                   <span aria-hidden="true">·</span>

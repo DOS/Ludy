@@ -65,6 +65,7 @@ import {
 } from '../lib/vy-today.ts';
 import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyActivityDrawer, type VySelectedActivity } from '../components/vy/vy-activity-drawer.tsx';
+import { VyRoutinesPanel } from '../components/vy/vy-routines-panel.tsx';
 import { VyTasksRail, type TaskItem, type TaskStatus } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTodayBriefCard } from '../components/vy/vy-today-brief-card.tsx';
 import { ScreenTitle } from '../components/ui.tsx';
@@ -240,6 +241,8 @@ export function VyWorkspacePage() {
   activeSlugRef.current = slug;
   const [filter, setFilter] = useState<VyRailFilter>('all');
   const [selectedActivity, setSelectedActivity] = useState<VySelectedActivity | null>(null);
+  const [centerView, setCenterView] = useState<'chat' | 'routines'>('chat');
+  const [highlightedRoutineId, setHighlightedRoutineId] = useState<string | null>(null);
   const [briefCollapsed, setBriefCollapsed] = useVyBriefCollapsed();
   // Respect an already-persisted expanded preference across reloads/remounts (default is collapsed=true).
   const [briefPinnedOpen, setBriefPinnedOpen] = useState(() => !briefCollapsed);
@@ -320,6 +323,8 @@ export function VyWorkspacePage() {
     const nextCachedThreads = canSeedCachedVyThreads ? (readCachedThreadsOrUndefined(orgId) ?? EMPTY_THREADS_SNAPSHOT.threads) : EMPTY_THREADS_SNAPSHOT.threads;
     setFilter('all');
     setSelectedActivity(null);
+    setCenterView('chat');
+    setHighlightedRoutineId(null);
     setBriefPinnedOpen(!briefCollapsed);
     setActiveThreadId(readInitialActiveThreadId(orgId));
     setDraftNewThread(false);
@@ -427,6 +432,8 @@ export function VyWorkspacePage() {
   const handleSidebarSelectThread = useCallback(
     (threadId: string) => {
       handleChatActivity();
+      setCenterView('chat');
+      setHighlightedRoutineId(null);
       if (orgId) writeLastActiveVyThreadId(orgId, threadId);
       setDraftNewThread(false);
       setActiveThreadId(threadId);
@@ -436,10 +443,39 @@ export function VyWorkspacePage() {
 
   const handleNewThread = useCallback(() => {
     handleChatActivity();
+    setCenterView('chat');
+    setHighlightedRoutineId(null);
     setDraftNewThread(true);
     setActiveThreadId(null);
     setNewThreadNonce((prev) => prev + 1);
   }, [handleChatActivity]);
+
+  const handleOpenRoutines = useCallback((routineId?: string) => {
+    setCenterView('routines');
+    setHighlightedRoutineId(routineId ?? null);
+  }, []);
+
+  const handleBackToChat = useCallback(() => {
+    setCenterView('chat');
+    setHighlightedRoutineId(null);
+  }, []);
+
+  const handleInspectRoutineRun = useCallback(
+    (runId: string) => {
+      setSelectedActivity({
+        subjectType: 'routine_run',
+        subjectId: runId,
+        railItemId: `routine_run:${runId}`,
+      });
+      if (layoutState.mode === 'mobile') {
+        setMobileRailOpen(true);
+      } else if (!layoutState.showDesktopRight) {
+        setRightPrefOpen(true);
+        setCompactPreferredSide('right');
+      }
+    },
+    [layoutState.mode, layoutState.showDesktopRight, setRightPrefOpen],
+  );
 
   const handleThreadsChange = useCallback((next: CoworkerChatThreadsSnapshot) => {
     setThreadsSnapshot((prev) =>
@@ -560,6 +596,18 @@ export function VyWorkspacePage() {
     retry: false,
     enabled: Boolean(orgId),
   });
+
+  const vyRoutinesCountQuery = useQuery({
+    ...orpc.vy.routines.list.queryOptions({ input: { includeArchived: false, limit: 50 } }),
+    staleTime: 60_000,
+    placeholderData: keepPreviousOrgData,
+    retry: false,
+    enabled: Boolean(orgId),
+  });
+  const activeRoutinesCount = useMemo(
+    () => (Array.isArray(vyRoutinesCountQuery.data) ? vyRoutinesCountQuery.data.filter((r) => r.status === 'active').length : 0),
+    [vyRoutinesCountQuery.data],
+  );
 
   const realTasks: TaskItem[] = useMemo(
     () =>
@@ -732,14 +780,15 @@ export function VyWorkspacePage() {
     }
   }, [selectedActivity?.railItemId]);
 
-  // One click on an inspectable task/proposal/MCP action swaps the right panel into Mode B (VyActivityDrawer).
+  // One click on an inspectable task/proposal/MCP action/routine run swaps the right panel into Mode B (VyActivityDrawer).
   // Today signals and HR watches navigate directly to their validated in-app screens.
   const openRailItem = useCallback(
     (item: VyRailItem) => {
       if (
-        item.inspectable &&
         item.subjectId &&
-        (item.subjectType === 'task' || item.subjectType === 'proposal' || item.subjectType === 'external_mcp_action')
+        (item.subjectType === 'routine_run' ||
+          (item.inspectable &&
+            (item.subjectType === 'task' || item.subjectType === 'proposal' || item.subjectType === 'external_mcp_action')))
       ) {
         setSelectedActivity({
           subjectType: item.subjectType,
@@ -948,6 +997,8 @@ export function VyWorkspacePage() {
         return;
       }
       handleChatActivity();
+      setCenterView('chat');
+      setHighlightedRoutineId(null);
       writeLastActiveVyThreadId(requestOrgId, ensured.threadId);
       setDraftNewThread(false);
       setActiveThreadId(ensured.threadId);
@@ -1001,6 +1052,9 @@ export function VyWorkspacePage() {
         threadsError={threadsSnapshot.isError ? threadsSnapshot.error : null}
         canStartNewThread={canUseVy && threadsSnapshot.canCreate}
         pendingApprovalsCount={pendingApprovalsCount}
+        routinesActive={centerView === 'routines'}
+        activeRoutinesCount={activeRoutinesCount}
+        onOpenRoutines={() => handleOpenRoutines()}
         showAiConnections={showAiConnections}
         pinnedThreadIds={pinnedThreadIds}
         onTogglePinThread={handleTogglePinThread}
@@ -1106,8 +1160,27 @@ export function VyWorkspacePage() {
           }
         />
 
-        {/* Pure full-height conversation stream + slim pill composer */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Center pane: keeps CoworkerChatPanel mounted (preserving #13507 instant cache) and swaps in VyRoutinesPanel without leaving /$slug/vy */}
+        {centerView === 'routines' && orgId ? (
+          <VyRoutinesPanel
+            orgId={orgId}
+            slug={slug}
+            canUseVy={canUseVy}
+            canMutateRoutines={canUseVy && canCreateTask}
+            canManageCoworkers={canDecideExternalMcp}
+            coworkerNames={coworkers}
+            highlightedRoutineId={highlightedRoutineId}
+            onBackToChat={handleBackToChat}
+            onInspectRoutineRun={handleInspectRoutineRun}
+          />
+        ) : null}
+
+        <div
+          className={cn(
+            'flex min-h-0 flex-1 flex-col overflow-hidden',
+            centerView === 'routines' && orgId && 'hidden',
+          )}
+        >
           {orgId ? (
             <CoworkerChatPanel
               ref={chatPanelRef}
@@ -1161,9 +1234,11 @@ export function VyWorkspacePage() {
             canMutateTasks={canCreateTask}
             canDecideExternalMcp={canDecideExternalMcp}
             orgBookCurrency={orgBookCurrency}
+            coworkerNames={coworkers}
             onBack={handleCloseActivityDrawer}
             onOpenChatThread={handleOpenActivityChatThread}
             onReplyWithVy={handleReplyWithVy}
+            onOpenRoutines={handleOpenRoutines}
             onClose={handleToggleDesktopRight}
             closeLabel={t('layout.collapseTasksRail')}
             className="hidden lg:flex lg:h-full lg:max-h-none lg:w-[21.25rem] lg:border-t-0 lg:border-l xl:w-[22rem]"
@@ -1216,9 +1291,14 @@ export function VyWorkspacePage() {
               canMutateTasks={canCreateTask}
               canDecideExternalMcp={canDecideExternalMcp}
               orgBookCurrency={orgBookCurrency}
+              coworkerNames={coworkers}
               onBack={handleCloseActivityDrawer}
               onOpenChatThread={handleOpenActivityChatThread}
               onReplyWithVy={handleReplyWithVy}
+              onOpenRoutines={(routineId) => {
+                setMobileRailOpen(false);
+                handleOpenRoutines(routineId);
+              }}
               onClose={() => {
                 setSelectedActivity(null);
                 setMobileRailOpen(false);

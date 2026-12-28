@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pure helpers for Vy Routines Slice 3 UI (#13543, Refs #13366):
+// timezone formatting, exact micro-USD string conversion, schedule preset <-> cron mapping,
+// and coworker readiness resolution against COWORKER_ROSTER and org entitlements.
+import {
+  COWORKER_ROSTER,
+  isValidIanaTimezone,
+  type CoworkerKey,
+  type VyRoutineDomainReadKey,
+  type VyRoutinePlanStep,
+  type VyRoutineScheduleKind,
+  type VyRoutineStepCoworker,
+  type VyRoutineView,
+} from '@ludy/kernel-contract';
+import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
+import type { CoworkerEntitlementView } from './coworker-chat.ts';
+import { entitlementState } from '../components/coworker-entitlements.tsx';
+
+export const DEFAULT_ROUTINE_TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+export const COMMON_ROUTINE_TIMEZONES: readonly string[] = [
+  'Asia/Ho_Chi_Minh',
+  'Asia/Bangkok',
+  'Asia/Singapore',
+  'Asia/Tokyo',
+  'UTC',
+];
+
+export interface RoutineStepPreset {
+  readonly stepKey: string;
+  readonly coworkerKey: VyRoutineStepCoworker;
+  readonly domainRead: VyRoutineDomainReadKey;
+  readonly actionKind: 'none' | 'review_task';
+}
+
+export const ROUTINE_STEP_PRESETS: readonly RoutineStepPreset[] = Object.freeze([
+  { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+  { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
+  { stepKey: 'vy_signals', coworkerKey: 'gm', domainRead: 'signals_open', actionKind: 'none' },
+  { stepKey: 'ly_finance', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
+  { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
+  { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+  { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
+  { stepKey: 'uy_ads', coworkerKey: 'marketing', domainRead: 'ads_summary', actionKind: 'none' },
+]);
+
+export interface SchedulePresetInput {
+  scheduleKind: VyRoutineScheduleKind;
+  hour: number;
+  minute: number;
+  /** Day of week for weekly schedules: 1 (Mon) .. 6 (Sat), 0 (Sun). */
+  weekday: number;
+  /** Day of month for monthly schedules: 1 .. 28. */
+  dayOfMonth: number;
+  /** Raw 5-field cron expression when scheduleKind === 'custom_cron'. */
+  customCron: string;
+}
+
+/**
+ * Formats an ISO timestamp in the routine's IANA timezone (defaulting to Asia/Ho_Chi_Minh).
+ */
+export function formatRoutineDateTimeInTimezone(
+  iso: string | null | undefined,
+  timezone: string,
+  locale: Locale,
+): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const safeTz = isValidIanaTimezone(timezone) ? timezone : DEFAULT_ROUTINE_TIMEZONE;
+  try {
+    return new Intl.DateTimeFormat(FORMAT_LOCALE[locale], {
+      timeZone: safeTz,
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
+
+/**
+ * Converts a non-negative integer micro-USD wire string (e.g. "12500") into an exact decimal
+ * USD string (e.g. "0.0125") without JS floating-point arithmetic.
+ */
+export function formatMicroUsdToUsdString(microUsd: string | null | undefined): string {
+  if (!microUsd || !/^\d+$/.test(microUsd)) return '0';
+  const normalized = microUsd.replace(/^0+(?=\d)/, '');
+  if (normalized === '0') return '0';
+  const padded = normalized.padStart(7, '0');
+  const whole = padded.slice(0, -6);
+  const fraction = padded.slice(-6).replace(/0+$/, '');
+  return fraction ? `${whole}.${fraction}` : whole;
+}
+
+/**
+ * Extracts unique participating coworkers from a routine's coworkerPlan, always including Vy ('gm')
+ * first when delegating to operational coworkers so users see Vy as the coordinator.
+ */
+export function extractRoutineCoworkers(plan: readonly VyRoutinePlanStep[]): VyRoutineStepCoworker[] {
+  const seen = new Set<VyRoutineStepCoworker>();
+  const out: VyRoutineStepCoworker[] = [];
+  if (plan.length === 0) {
+    return ['gm'];
+  }
+  seen.add('gm');
+  out.push('gm');
+  for (const step of plan) {
+    if (!seen.has(step.coworkerKey)) {
+      seen.add(step.coworkerKey);
+      out.push(step.coworkerKey);
+    }
+  }
+  return out;
+}
+
+export type AddOnCoworkerReadiness = 'active' | 'preparing' | 'unhired';
+
+export function resolveCoworkerReadiness(
+  coworkerKey: VyRoutineStepCoworker,
+  entitlements: readonly CoworkerEntitlementView[],
+  provisioningEnabled: boolean,
+): AddOnCoworkerReadiness {
+  if (coworkerKey === 'gm') return 'active';
+  const match = entitlements.find((item) => item.coworkerKey === coworkerKey);
+  const state = entitlementState(match, provisioningEnabled);
+  if (state === 'active') return 'active';
+  if (state === 'preparing') return 'preparing';
+  return 'unhired';
+}
+
+export function findUnhiredAddOnCoworkers(
+  coworkers: readonly VyRoutineStepCoworker[],
+  entitlements: readonly CoworkerEntitlementView[],
+  provisioningEnabled: boolean,
+): VyRoutineStepCoworker[] {
+  return coworkers.filter(
+    (key) => key !== 'gm' && resolveCoworkerReadiness(key, entitlements, provisioningEnabled) !== 'active',
+  );
+}
+
+export function resolveCoworkerDisplayName(
+  key: CoworkerKey,
+  names?: Partial<Record<CoworkerKey, string>>,
+): string {
+  const custom = names?.[key]?.trim();
+  if (custom) return custom;
+  return COWORKER_ROSTER[key];
+}
+
+function clampInt(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  const rounded = Math.trunc(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
+}
+
+export function buildScheduleCronFromPreset(input: SchedulePresetInput): {
+  scheduleKind: VyRoutineScheduleKind;
+  scheduleCron: string | null;
+} {
+  if (input.scheduleKind === 'manual') {
+    return { scheduleKind: 'manual', scheduleCron: null };
+  }
+  if (input.scheduleKind === 'custom_cron') {
+    return { scheduleKind: 'custom_cron', scheduleCron: input.customCron.trim() };
+  }
+  const hour = clampInt(input.hour, 0, 23, 8);
+  const minute = clampInt(input.minute, 0, 59, 0);
+  if (input.scheduleKind === 'daily') {
+    return { scheduleKind: 'daily', scheduleCron: `${minute} ${hour} * * *` };
+  }
+  if (input.scheduleKind === 'weekdays') {
+    return { scheduleKind: 'weekdays', scheduleCron: `${minute} ${hour} * * 1-5` };
+  }
+  if (input.scheduleKind === 'weekly') {
+    const weekday = clampInt(input.weekday, 0, 6, 1);
+    return { scheduleKind: 'weekly', scheduleCron: `${minute} ${hour} * * ${weekday}` };
+  }
+  const dom = clampInt(input.dayOfMonth, 1, 28, 1);
+  return { scheduleKind: 'monthly', scheduleCron: `${minute} ${hour} ${dom} * *` };
+}
+
+export function parseSchedulePresetFromRoutine(
+  routine: Pick<VyRoutineView, 'scheduleKind' | 'scheduleCron'>,
+): SchedulePresetInput {
+  const fallback: SchedulePresetInput = {
+    scheduleKind: routine.scheduleKind,
+    hour: 8,
+    minute: 0,
+    weekday: 1,
+    dayOfMonth: 1,
+    customCron: routine.scheduleCron ?? '0 8 * * 1-5',
+  };
+  if (!routine.scheduleCron) return fallback;
+  const parts = routine.scheduleCron.trim().split(/\s+/);
+  if (parts.length !== 5) return fallback;
+  const [minStr, hourStr, domStr, , dowStr] = parts as [string, string, string, string, string];
+  const minute = /^\d{1,2}$/.test(minStr) ? clampInt(Number(minStr), 0, 59, 0) : 0;
+  const hour = /^\d{1,2}$/.test(hourStr) ? clampInt(Number(hourStr), 0, 23, 8) : 8;
+  const dayOfMonth = /^\d{1,2}$/.test(domStr) ? clampInt(Number(domStr), 1, 28, 1) : 1;
+  const weekday = /^[0-7]$/.test(dowStr) ? (Number(dowStr) === 7 ? 0 : Number(dowStr)) : 1;
+  return {
+    scheduleKind: routine.scheduleKind,
+    hour,
+    minute,
+    weekday,
+    dayOfMonth,
+    customCron: routine.scheduleCron,
+  };
+}

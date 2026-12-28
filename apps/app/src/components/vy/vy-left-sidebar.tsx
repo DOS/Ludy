@@ -10,6 +10,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
+import { RepeatIcon } from '@ludy/ui/components/repeat-icon';
 import {
   Sheet,
   SheetContent,
@@ -34,6 +35,9 @@ export interface VyLeftSidebarProps {
   threadsError?: unknown;
   canStartNewThread: boolean;
   pendingApprovalsCount: number;
+  routinesActive?: boolean | undefined;
+  activeRoutinesCount?: number | undefined;
+  onOpenRoutines?: (() => void) | undefined;
   showAiConnections?: boolean | undefined;
   pinnedThreadIds: readonly string[];
   onTogglePinThread: (threadId: string) => void;
@@ -56,6 +60,9 @@ interface SidebarContentProps {
   threadsError: unknown;
   canStartNewThread: boolean;
   pendingApprovalsCount: number;
+  routinesActive: boolean;
+  activeRoutinesCount: number;
+  onOpenRoutines?: (() => void) | undefined;
   showAiConnections: boolean;
   pinnedThreadIds: readonly string[];
   onTogglePinThread: (threadId: string) => void;
@@ -75,6 +82,9 @@ function VyLeftSidebarContent({
   threadsError,
   canStartNewThread,
   pendingApprovalsCount,
+  routinesActive,
+  activeRoutinesCount,
+  onOpenRoutines,
   showAiConnections,
   pinnedThreadIds,
   onTogglePinThread,
@@ -277,6 +287,43 @@ function VyLeftSidebarContent({
             ) : null}
           </Link>
 
+          {onOpenRoutines ? (
+            <button
+              type="button"
+              aria-current={routinesActive ? 'page' : undefined}
+              onClick={() => {
+                onOpenRoutines();
+                onCloseMobile?.();
+              }}
+              data-testid="vy-sidebar-shortcut-routines"
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-sm transition-colors motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                PHONE_TARGET,
+                routinesActive
+                  ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+                  : 'text-foreground/90 hover:bg-foreground/[0.05] hover:text-foreground',
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <RepeatIcon
+                  className={cn(
+                    'size-4 shrink-0',
+                    routinesActive ? 'text-primary dark:text-foreground' : 'text-muted-foreground',
+                  )}
+                />
+                <span className="truncate">{t('shortcutRoutines')}</span>
+              </span>
+              {activeRoutinesCount > 0 ? (
+                <span
+                  data-testid="vy-sidebar-routines-badge"
+                  className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/10 px-1.5 font-mono text-xs font-medium text-primary tabular-nums"
+                >
+                  {activeRoutinesCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
           <Link
             to="/$slug/agents"
             params={{ slug }}
@@ -389,6 +436,9 @@ export function VyLeftSidebar({
   threadsError = null,
   canStartNewThread,
   pendingApprovalsCount,
+  routinesActive = false,
+  activeRoutinesCount = 0,
+  onOpenRoutines,
   showAiConnections = true,
   pinnedThreadIds,
   onTogglePinThread,
@@ -420,6 +470,9 @@ export function VyLeftSidebar({
             threadsError={threadsError}
             canStartNewThread={canStartNewThread}
             pendingApprovalsCount={pendingApprovalsCount}
+            routinesActive={routinesActive}
+            activeRoutinesCount={activeRoutinesCount}
+            onOpenRoutines={onOpenRoutines}
             showAiConnections={showAiConnections}
             pinnedThreadIds={pinnedThreadIds}
             onTogglePinThread={onTogglePinThread}
@@ -451,6 +504,9 @@ export function VyLeftSidebar({
             threadsError={threadsError}
             canStartNewThread={canStartNewThread}
             pendingApprovalsCount={pendingApprovalsCount}
+            routinesActive={routinesActive}
+            activeRoutinesCount={activeRoutinesCount}
+            onOpenRoutines={onOpenRoutines}
             showAiConnections={showAiConnections}
             pinnedThreadIds={pinnedThreadIds}
             onTogglePinThread={onTogglePinThread}
