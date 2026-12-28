@@ -8,7 +8,9 @@
 //   - #62 SIGN_LIVE_CA_ENABLED legal gate rejects non-sandbox providers while disabled
 //   - Redaction of personal CA identifiers in list_requests and signing_event for non-author readers
 //   - Meeting-minutes action boundary: non-creator meeting reader cannot initiate personal CA signing (403)
-import { randomUUID } from 'node:crypto';
+//   - Master-key rotation via credential-reseal.ts (#12565): worker-only reseal definer privileges,
+//     sign-off waiting counts, CAS guard, owner_left/disabled exclusion, and worker decryption after rotation
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
@@ -41,6 +43,7 @@ import {
 } from '@ludy/mod-sign';
 import { createAuthenticator } from '../../src/auth.ts';
 import { AVAILABLE_MODULES, loadConfig } from '../../src/config.ts';
+import { resealCredentials } from '../../src/credential-reseal.ts';
 import { createHttpApp } from '../../src/http.ts';
 import { createSessionStatusSource } from '../../src/sessions.ts';
 import {
@@ -119,7 +122,8 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
   let extract: ExtractClient;
   let app: ReturnType<typeof createHttpApp>;
   const store = new MemoryStore();
-  const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+  const primaryKey = parseVaultKey(generateVaultKey());
+  const broker = new CredentialVault([primaryKey]);
 
   const owner: Account = { subject: randomUUID(), email: 'owner@member-ca-inv.test', session: randomUUID(), userId: '' };
   const adminUser: Account = { subject: randomUUID(), email: 'admin@member-ca-inv.test', session: randomUUID(), userId: '' };
@@ -652,6 +656,273 @@ suite('eSign Wave 43-CA Step 1 security invariants (#12483)', () => {
           [org.orgId, envelopeId, orgCaSave.body.id, saveLive.body.id, randomUUID(), '0'.repeat(64)],
         ),
       ).rejects.toThrow(/ca_signing_request_connection_xor_ck/);
+    } finally {
+      await adminClient.end();
+    }
+  }, 120_000);
+
+  it('reseals org and member CA envelopes on master-key rotation with worker-only definers and CAS guards (#12565)', async () => {
+    setSignLiveCaEnabled(true);
+    setSignCaBrokerAvailable(true);
+
+    const resealFns = [
+      'ludy_sign.ca_connection_reseal_due(text, integer, timestamp with time zone, uuid)',
+      'ludy_sign.ca_connection_key_counts()',
+      'ludy_sign.ca_connection_reseal_get(uuid, uuid)',
+      'ludy_sign.ca_connection_reseal(uuid, uuid, text, text, text, text)',
+      'ludy_sign.member_ca_connection_reseal_due(text, integer, timestamp with time zone, uuid)',
+      'ludy_sign.member_ca_connection_key_counts()',
+      'ludy_sign.member_ca_connection_reseal_get(uuid, uuid)',
+      'ludy_sign.member_ca_connection_reseal(uuid, uuid, text, text, text, text)',
+    ];
+
+    const adminClient = new pg.Client({ connectionString: adminUrl });
+    await adminClient.connect();
+    try {
+      // 1. Only ludy_worker has EXECUTE on all 8 reseal definers.
+      const { rows: privs } = await adminClient.query<{ fn: string; role: string }>(
+        `SELECT f AS fn, r AS role
+         FROM unnest($1::text[]) f,
+              unnest(ARRAY['ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant', 'ludy_auth_reader', 'public']) r
+         WHERE has_function_privilege(r, f::regprocedure, 'EXECUTE')`,
+        [resealFns],
+      );
+      expect(privs.map((p) => `${p.fn} ${p.role}`).sort()).toEqual(resealFns.map((f) => `${f} ludy_worker`).sort());
+
+      await expect(pool.query('SELECT * FROM ludy_sign.ca_connection_key_counts()')).rejects.toMatchObject({ code: '42501' });
+      await expect(pool.query('SELECT * FROM ludy_sign.member_ca_connection_key_counts()')).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        pool.query('SELECT * FROM ludy_sign.ca_connection_reseal_due($1, 10, NULL, NULL)', [primaryKey.id]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        pool.query('SELECT * FROM ludy_sign.member_ca_connection_reseal_due($1, 10, NULL, NULL)', [primaryKey.id]),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      // 2. Seed an active live org CA (with recorded test state) and an active live member CA sealed under primaryKey.
+      const orgCaSave = await rpc<SignCaConnectionRecord>('sign/ca/save_connection', owner, {
+        provider: 'vnpt_smartca',
+        label: 'Org VNPT CA Reseal Test',
+        certRef: 'org-vnpt-reseal',
+        status: 'active',
+        credentials: {
+          provider: 'vnpt_smartca',
+          spId: 'org-sp-reseal',
+          spPassword: 'org-sp-secret-password',
+          userId: '0109998887',
+        },
+      });
+      expect(orgCaSave.status).toBe(200);
+
+      const memberCaSave = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberA, {
+        provider: 'misa_wesign',
+        label: 'Member A MISA Reseal Test',
+        certRef: 'member-a-misa-reseal',
+        status: 'active',
+        credentials: {
+          provider: 'misa_wesign',
+          clientId: 'member-a-cid',
+          clientKey: 'member-a-ckey',
+          username: 'member-a-user',
+          password: 'member-a-password',
+        },
+      });
+      expect(memberCaSave.status).toBe(200);
+
+      const recordedAt = '2026-12-20T08:00:00.000Z';
+      await adminClient.query(
+        `UPDATE ludy_sign.ca_connection
+         SET last_test_state = 'works', last_tested_at = $3::timestamptz
+         WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [org.orgId, orgCaSave.body.id, recordedAt],
+      );
+
+      // 3. Rotate to nextKey: with sign disabled, active envelopes are reported as leftWaiting (never resealed).
+      const nextKey = parseVaultKey(generateVaultKey());
+      const rotatedBroker = new CredentialVault([nextKey, primaryKey]);
+      const nextOnlyBroker = new CredentialVault([nextKey]);
+
+      const kernelCmds = buildKernelCommands({ shippedModules: AVAILABLE_MODULES });
+      const kernelQrys = kernelQueries({
+        inboundDomain: null,
+        apps: { shipped: AVAILABLE_MODULES, deployment: AVAILABLE_MODULES, entitlements: async () => AVAILABLE_MODULES },
+      });
+      const runtimeWithoutSign = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+        commands: kernelCmds,
+        queries: kernelQrys,
+      });
+
+      const waitingOutcome = await resealCredentials({
+        runtime: runtimeWithoutSign,
+        broker: rotatedBroker,
+        workerDb,
+      });
+      expect(waitingOutcome.skipped).toBe(false);
+      expect(waitingOutcome.resealed).toBe(0);
+      expect(waitingOutcome.leftActive).toBe(0);
+      expect(waitingOutcome.leftWaiting).toBe(3);
+
+      // 4. With nextOnlyBroker (previous key missing), unopenable reports primaryKey without leaking secrets.
+      const unopenableOff = await resealCredentials({
+        runtime: runtimeWithoutSign,
+        broker: nextOnlyBroker,
+        workerDb,
+      });
+      expect(unopenableOff.unopenable).toEqual([{ keyId: primaryKey.id, active: 0, waiting: 3 }]);
+
+      // 5. With sign installed and rotatedBroker, all 3 active live CA connections reseal cleanly to nextKey.
+      const rotatedOutcome = await resealCredentials({
+        runtime: workerRuntime,
+        broker: rotatedBroker,
+        workerDb,
+      });
+      expect(rotatedOutcome.skipped).toBe(false);
+      expect(rotatedOutcome.resealed).toBe(3);
+      expect(rotatedOutcome.failed).toBe(0);
+      expect(rotatedOutcome.leftActive).toBe(0);
+      expect(rotatedOutcome.leftWaiting).toBe(0);
+      expect(rotatedOutcome.leftInactive).toBe(0);
+      expect(rotatedOutcome.unopenable).toEqual([]);
+
+      // Org CA test state metadata stays untouched across rotation.
+      const orgCaRow = await adminClient.query<{
+        key_id: string;
+        secret_envelope: string;
+        last_test_state: string | null;
+        last_tested_at: Date | null;
+      }>(
+        `SELECT key_id, secret_envelope, last_test_state, last_tested_at
+         FROM ludy_sign.ca_connection WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [org.orgId, orgCaSave.body.id],
+      );
+      expect(orgCaRow.rows[0]?.key_id).toBe(nextKey.id);
+      expect(orgCaRow.rows[0]?.last_test_state).toBe('works');
+      expect(orgCaRow.rows[0]?.last_tested_at?.toISOString()).toBe(recordedAt);
+
+      const memberCaRow = await adminClient.query<{ key_id: string; secret_envelope: string }>(
+        `SELECT key_id, secret_envelope
+         FROM ludy_sign.member_ca_connection WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [org.orgId, memberCaSave.body.id],
+      );
+      expect(memberCaRow.rows[0]?.key_id).toBe(nextKey.id);
+
+      // 6. After retiring primaryKey, worker decryption via sign.ca.connection.secret and sign.ca.member.secret succeeds.
+      const sealedOrg = await workerRuntime.query<{
+        id: string;
+        provider: string;
+        keyId: string;
+        secretEnvelope: string;
+      }>(
+        'sign.ca.connection.secret',
+        { connectionId: orgCaSave.body.id },
+        { actor: { type: 'system', component: 'sign.worker' }, orgId: org.orgId },
+      );
+      expect(sealedOrg.keyId).toBe(nextKey.id);
+      const openedOrg = JSON.parse(
+        nextOnlyBroker.open(
+          { keyId: sealedOrg.keyId, envelope: Buffer.from(sealedOrg.secretEnvelope, 'base64') },
+          { orgId: org.orgId, provider: `sign_ca:${sealedOrg.provider}`, externalAccountId: sealedOrg.id },
+        ),
+      ) as { spId: string; spPassword: string; userId: string };
+      expect(openedOrg).toEqual({
+        spId: 'org-sp-reseal',
+        spPassword: 'org-sp-secret-password',
+        userId: '0109998887',
+      });
+
+      const sealedMember = await workerRuntime.query<{
+        id: string;
+        provider: string;
+        keyId: string;
+        secretEnvelope: string;
+      }>(
+        'sign.ca.member.secret',
+        { connectionId: memberCaSave.body.id },
+        { actor: { type: 'system', component: 'sign.worker' }, orgId: org.orgId },
+      );
+      expect(sealedMember.keyId).toBe(nextKey.id);
+      const openedMember = JSON.parse(
+        nextOnlyBroker.open(
+          { keyId: sealedMember.keyId, envelope: Buffer.from(sealedMember.secretEnvelope, 'base64') },
+          { orgId: org.orgId, provider: `sign_member_ca:${sealedMember.provider}`, externalAccountId: sealedMember.id },
+        ),
+      ) as { clientId: string; clientKey: string; username: string; password: string };
+      expect(openedMember).toEqual({
+        clientId: 'member-a-cid',
+        clientKey: 'member-a-ckey',
+        username: 'member-a-user',
+        password: 'member-a-password',
+      });
+
+      // 7. CAS guard rejects wrong from_key_id, stale sha256, same key_id, and disabled sentinels.
+      const orgEnv = orgCaRow.rows[0]!.secret_envelope;
+      const orgEnvSha = createHash('sha256').update(orgEnv, 'utf8').digest('hex');
+      const memberEnv = memberCaRow.rows[0]!.secret_envelope;
+      const memberEnvSha = createHash('sha256').update(memberEnv, 'utf8').digest('hex');
+      const thirdKey = parseVaultKey(generateVaultKey());
+
+      for (const [fromKey, fromSha, toKey, toEnv] of [
+        [primaryKey.id, orgEnvSha, thirdKey.id, 'bmV3'],
+        [nextKey.id, '0'.repeat(64), thirdKey.id, 'bmV3'],
+        [nextKey.id, orgEnvSha, nextKey.id, 'bmV3'],
+        [nextKey.id, orgEnvSha, 'disabled', 'bmV3'],
+        [nextKey.id, orgEnvSha, thirdKey.id, 'disabled'],
+      ] as const) {
+        const orgRes = await workerPool.query<{ ok: boolean }>(
+          'SELECT ludy_sign.ca_connection_reseal($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text) AS ok',
+          [org.orgId, orgCaSave.body.id, fromKey, fromSha, toKey, toEnv],
+        );
+        expect(orgRes.rows[0]?.ok).toBe(false);
+      }
+
+      for (const [fromKey, fromSha, toKey, toEnv] of [
+        [primaryKey.id, memberEnvSha, thirdKey.id, 'bmV3'],
+        [nextKey.id, '0'.repeat(64), thirdKey.id, 'bmV3'],
+        [nextKey.id, memberEnvSha, nextKey.id, 'bmV3'],
+        [nextKey.id, memberEnvSha, 'disabled', 'bmV3'],
+        [nextKey.id, memberEnvSha, thirdKey.id, 'disabled'],
+      ] as const) {
+        const memberRes = await workerPool.query<{ ok: boolean }>(
+          'SELECT ludy_sign.member_ca_connection_reseal($1::uuid, $2::uuid, $3::text, $4::text, $5::text, $6::text) AS ok',
+          [org.orgId, memberCaSave.body.id, fromKey, fromSha, toKey, toEnv],
+        );
+        expect(memberRes.rows[0]?.ok).toBe(false);
+      }
+
+      // 8. Disabled owner account is counted as inactive and skipped by reseal.
+      const memberVnptSave = await rpc<SignCaConnectionRecord>('sign/ca/member_save_connection', memberA, {
+        provider: 'vnpt_smartca',
+        label: 'Member A VNPT Disabled Owner',
+        certRef: 'member-a-vnpt-disabled-owner',
+        status: 'active',
+        credentials: {
+          provider: 'vnpt_smartca',
+          spId: 'disabled-owner-sp',
+          spPassword: 'disabled-owner-password',
+          userId: '079090009999',
+        },
+      });
+      expect(memberVnptSave.status).toBe(200);
+
+      await adminClient.query(
+        `UPDATE ludy_kernel.user_account SET disabled_at = pg_catalog.now() WHERE id = $1::uuid`,
+        [memberA.userId],
+      );
+      try {
+        const inactiveOutcome = await resealCredentials({
+          runtime: workerRuntime,
+          broker: rotatedBroker,
+          workerDb,
+        });
+        expect(inactiveOutcome.resealed).toBe(0);
+        expect(inactiveOutcome.leftActive).toBe(0);
+        expect(inactiveOutcome.leftInactive).toBe(1);
+        expect(inactiveOutcome.unopenable).toEqual([]);
+      } finally {
+        await adminClient.query(
+          `UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1::uuid`,
+          [memberA.userId],
+        );
+      }
     } finally {
       await adminClient.end();
     }
