@@ -205,6 +205,8 @@ const PROPOSAL_COMMANDS = new Set([
   'crm.retainer.renewal_approve',
   // Messenger @mention R2/R3 coworker action proposal (#13387, Refs #13378): approved by an owner or admin via kernel.proposal.approve.
   'kernel.coworker.messenger_action_approved',
+  // Wave 31-3 Vy -> Ly draft acknowledgment (#13376): review-only, zero ledger/send/bank side effect.
+  'finance.vy_ly.draft_acknowledge',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;

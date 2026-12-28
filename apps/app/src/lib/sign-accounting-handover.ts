@@ -598,6 +598,12 @@ function formatTaxPieceLabel(
   if (piece.source === 'paid_installment_unverified') {
     return locale === 'en' ? 'Missing (paid, no file)' : 'Thiếu (đã ghi thu, chưa có tệp)';
   }
+  if (
+    piece.source === 'attachment_invoice_unverified' ||
+    piece.source === 'attachment_bank_proof_unverified'
+  ) {
+    return locale === 'en' ? 'Missing (unverified file)' : 'Thiếu (tệp chưa xác minh)';
+  }
   return locale === 'en' ? 'Missing' : 'Thiếu';
 }
 
