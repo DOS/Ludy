@@ -789,6 +789,7 @@ export interface AdsAdAccountTable {
   write_enabled: Generated<boolean>;
   write_connection_id: string | null;
   write_granted_by_hash: string | null;
+  optimization_snapshot: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_ads.ad_autoboost_post */
@@ -981,6 +982,7 @@ export interface AdsAdFlagSettingTable {
   cpr_min_history_days: number | null;
   set_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  optimization_guardrails: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_ads.ad_invoice */
@@ -9842,6 +9844,10 @@ export interface MailMessageTable {
   search_tsv: string | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  is_read: Generated<boolean>;
+  send_attempt: Generated<number>;
+  provider_uid: string | null;
+  pii_erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_mail.thread_folder */
@@ -9890,6 +9896,7 @@ export interface MailThreadTable {
   ai_updated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  private_draft_author_user_id: string | null;
 }
 
 /** ludy_meetings.action_item */

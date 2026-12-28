@@ -28,7 +28,7 @@ export const VY_RAIL_SECTION_ORDER: readonly VyRailSection[] = [
 export type VyRailFilter = 'all' | 'active' | 'important' | 'suggested' | 'inProgress' | 'completed';
 export const VY_RAIL_FILTERS: readonly VyRailFilter[] = ['all', 'active', 'suggested', 'completed'];
 
-export type VyRailItemSource = 'today' | 'task' | 'hrWatch' | 'proposal' | 'externalMcp';
+export type VyRailItemSource = 'today' | 'task' | 'hrWatch' | 'proposal' | 'externalMcp' | 'routineRun';
 
 export interface VyRailItem {
   id: string;
@@ -366,7 +366,9 @@ export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): Vy
             ? 'proposal'
             : item.subjectType === 'external_mcp_action'
               ? 'externalMcp'
-              : 'task';
+              : item.subjectType === 'routine_run'
+                ? 'routineRun'
+                : 'task';
 
     const timestamp = item.dueAt
       ? input.dueLabel(input.formatDate(item.dueAt))
@@ -394,7 +396,7 @@ export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): Vy
       proposalId: item.proposalId ?? null,
       taskId: item.taskId ?? null,
       linkedThreadId: item.linkedThreadId ?? null,
-      inspectable: item.inspectable,
+      inspectable: item.inspectable || item.subjectType === 'routine_run',
     });
   }
   return out;

@@ -104,6 +104,7 @@ export const zFinanceCloseAutopilotPreviewResult = z.object({
   offset: z.number().int().min(0).max(CLOSE_AUTOPILOT_OFFSET_MAX),
   hasMore: z.boolean(),
   readyToLock: z.boolean(),
+  canPrepare: z.boolean().default(false),
   summary: zCloseAutopilotSummary,
   steps: z.array(zCloseAutopilotStep).max(CLOSE_AUTOPILOT_STEPS_MAX),
 });

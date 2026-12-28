@@ -88,6 +88,8 @@ export const AI_FEATURES = {
   'ads.campaign_draft': 'ads',
   // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.
   'ads.autopilot_draft': 'ads',
+  // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection & 1-tap VND proposal rationales with deterministic AI-off fallback; strictly grounded numbers, zero auto-spend.
+  'ads.optimization_proposals': 'ads',
   // AI Creative Asset Studio (Wave K2, #13207): metered 3-variant Vietnamese ad copy and OpenAI-compatible image generation.
   'ads.creative_copy': 'ads',
   'ads.creative_image': 'ads',

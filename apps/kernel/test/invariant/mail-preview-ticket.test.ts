@@ -101,4 +101,12 @@ describe('mail-preview-ticket security invariants (#13416)', () => {
     }
     expect(() => mailPreviewCsp(["'none'", 'https://app.ludy.vn'], false)).toThrow(RangeError);
   });
+
+  it('refuses empty HMAC secrets and empty key buffers (#13487)', () => {
+    expect(() => mailPreviewTicketKey('')).toThrow(RangeError);
+    expect(() => mailPreviewTicketKey('   ')).toThrow(RangeError);
+    expect(() => signMailPreviewTicket(Buffer.alloc(0), payload())).toThrow(RangeError);
+    const token = signMailPreviewTicket(KEY, payload());
+    expect(verifyMailPreviewTicket(token, Buffer.alloc(0), NOW)).toBeNull();
+  });
 });

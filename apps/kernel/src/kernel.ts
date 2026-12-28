@@ -201,7 +201,14 @@ import { ConcurrencyLimiter, Semaphore } from './concurrency.ts';
 import { createOauthServer } from './oauth-server.ts';
 import { createHttpApp, type StreamDeps } from './http.ts';
 import { mergeAppPreviousCutover, resolveMetaPreviousPolicies } from './meta-previous-signatures.ts';
-import { createDnsTxtReader } from '@ludy/mail';
+import {
+  LudyMailGmailConnector,
+  LudyMailImapSmtpConnector,
+  LudyMailOutlookConnector,
+  LudyMailSandboxConnector,
+  createDnsTxtReader,
+} from '@ludy/mail';
+import type { MailProvidersBundle } from './mail-worker.ts';
 import { createLogProvider, createMailer, messageIdDomain, type MailProvider } from './mail.ts';
 import { MAIL_TEMPLATES } from './mail-templates.ts';
 import { createSessionRevoker, createSessionStatusSource, type SessionRevoker } from './sessions.ts';
@@ -296,7 +303,7 @@ export interface KernelAdapters {
   // The AI invoice reader; null runs without AI (e-invoice XML still works, PDF and images do not).
   ai: InvoiceReader | null;
   // Drafts Social posts (Social plan S7) through the same endpoint; null runs without AI drafting.
-  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'analyzeAdsConversionHealth' | 'draftAdsAutopilotCampaign' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
+  writer?: (Pick<SocialWriter, 'draft' | 'rewrite'> & Partial<Pick<SocialWriter, 'hashtags' | 'describeImage' | 'ideas' | 'summary' | 'triageListening' | 'suggestLabels' | 'analyzeInboxBottlenecks' | 'mineFaqSuggestions' | 'mineCommentRuleSuggestions' | 'draftLandingPage' | 'draftLandingCatalogCopy' | 'draftLandingFlashCopy' | 'draftCampaignQrCopy' | 'draftMarketingCampaignKit' | 'summarizeMarketingCampaignRoi' | 'analyzeAdsConversionHealth' | 'draftAdsAutopilotCampaign' | 'analyzeAdsOptimization' | 'draftPromoCopy' | 'draftTestimonialQuote' | 'suggestLandingTestimonials' | 'draftWorkshopPromo'>>) | null;
   // Drafts and rewrites Email campaigns, drip sequences, signup form copy, dynamic segment filters, and sequence funnel summaries (Email plan E9, #546, #8770, #8944, #8946, #10762); null runs without AI drafting.
   emailWriter?: (Pick<EmailWriter, 'draft' | 'rewrite'> & Partial<Pick<EmailWriter, 'draftSequence' | 'suggestSignupFormCopy' | 'draftSegmentFilter' | 'summarizeCampaign' | 'rephraseSendTimeExplanation' | 'summarizeSequenceFunnel' | 'recommendJourneys' | 'draftJourneyStepCopy'>>) | null;
   // Reads the days and times a client's message asks for (#1440) through the same endpoint; null: suggestions give
@@ -2077,7 +2084,27 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             ...(config.MEDIA_MAX_INPUT_BYTES ? { meetingsImportMediaInputBytes: config.MEDIA_MAX_INPUT_BYTES } : {}),
             channels: (() => {
               const oauthHubClient = buildOAuthHubHttpClient(config);
-              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
+              const mailProviders: MailProvidersBundle = {
+                imapSmtp: new LudyMailImapSmtpConnector(),
+                sandbox: new LudyMailSandboxConnector(),
+                ...(config.CRM_GMAIL_CLIENT_ID && config.CRM_GMAIL_CLIENT_SECRET
+                  ? {
+                      gmail: new LudyMailGmailConnector({
+                        clientId: config.CRM_GMAIL_CLIENT_ID,
+                        clientSecret: config.CRM_GMAIL_CLIENT_SECRET,
+                      }),
+                    }
+                  : {}),
+                ...(config.CRM_OUTLOOK_CLIENT_ID && config.CRM_OUTLOOK_CLIENT_SECRET
+                  ? {
+                      outlook: new LudyMailOutlookConnector({
+                        clientId: config.CRM_OUTLOOK_CLIENT_ID,
+                        clientSecret: config.CRM_OUTLOOK_CLIENT_SECRET,
+                      }),
+                    }
+                  : {}),
+              };
+              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders, bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
             })(),
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
@@ -2290,6 +2317,7 @@ export function socialDrafter(writer: NonNullable<KernelAdapters['writer']>, sto
     ...(writer.summarizeMarketingCampaignRoi ? { summarizeMarketingCampaignRoi: writer.summarizeMarketingCampaignRoi.bind(writer) } : {}),
     ...(writer.analyzeAdsConversionHealth ? { analyzeAdsConversionHealth: writer.analyzeAdsConversionHealth.bind(writer) } : {}),
     ...(writer.draftAdsAutopilotCampaign ? { draftAdsAutopilotCampaign: writer.draftAdsAutopilotCampaign.bind(writer) } : {}),
+    ...(writer.analyzeAdsOptimization ? { analyzeAdsOptimization: writer.analyzeAdsOptimization.bind(writer) } : {}),
     ...(writer.draftPromoCopy ? { draftPromoCopy: writer.draftPromoCopy.bind(writer) } : {}),
     ...(writer.draftTestimonialQuote ? { draftTestimonialQuote: writer.draftTestimonialQuote.bind(writer) } : {}),
     ...(writer.suggestLandingTestimonials ? { suggestLandingTestimonials: writer.suggestLandingTestimonials.bind(writer) } : {}),

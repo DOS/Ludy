@@ -1,0 +1,958 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
+// Worker handlers for mail-sync (incremental Gmail/Outlook/IMAP/Sandbox sync + disconnect revocation),
+// mail-send (crash-safe external_call idempotent outbound send), and mail-revoke (member removal cleanup).
+// Zero MIME/HTML parsing in the worker (delegates strictly to crove-extract `mail_mime` outside DB tx).
+// Zero raw network calls here (all provider I/O goes through deps.mailProviders).
+import { createHash } from 'node:crypto';
+import { sql } from 'kysely';
+import type { Db } from '@ludy/db';
+import type { ExtractClient } from '@ludy/extract-contract';
+import type {
+  MailMailboxWorkerContextView,
+  MailMessageBeginSendResult,
+  MailSyncApplyInput,
+  MailSyncImapStateView,
+} from '@ludy/kernel-contract';
+import {
+  DomainError,
+  EgressError,
+  mailKey,
+  type BlobStore,
+  type CredentialBroker,
+  type Runtime,
+  type SystemActor,
+} from '@ludy/kernel-runtime';
+import {
+  buildOutboundRfc822,
+  mailCredentialBinding,
+  zWebmailSecret,
+  type LudyMailGmailConnector,
+  type LudyMailImapSmtpConnector,
+  type LudyMailOutlookConnector,
+  type LudyMailSandboxConnector,
+  type OutboundRfc822Attachment,
+  type WebmailImapSmtpConfig,
+  type WebmailImapSmtpSecret,
+  type WebmailOAuthSecret,
+  type WebmailSecret,
+  type WebmailSyncBatchResult,
+  type WebmailSyncedRawMessage,
+} from '@ludy/mail';
+
+export interface MailProvidersBundle {
+  gmail?: LudyMailGmailConnector;
+  outlook?: LudyMailOutlookConnector;
+  imapSmtp: LudyMailImapSmtpConnector;
+  sandbox: LudyMailSandboxConnector;
+}
+
+export interface MailSyncJob {
+  sweep?: true;
+  orgId?: string;
+  mailboxId?: string;
+}
+
+export interface MailSendJob {
+  orgId: string;
+  messageId: string;
+}
+
+export interface MailRevokeJob {
+  orgId: string;
+  userId: string;
+}
+
+export interface MailSyncWorkerDeps {
+  workerDb: Db;
+  runtime: Runtime;
+  store: BlobStore;
+  extract: ExtractClient;
+  broker: CredentialBroker | null;
+  mailProviders: MailProvidersBundle;
+}
+
+export interface MailSendWorkerDeps {
+  runtime: Runtime;
+  store: BlobStore;
+  broker: CredentialBroker | null;
+  mailProviders: MailProvidersBundle;
+}
+
+export interface MailRevokeWorkerDeps {
+  runtime: Runtime;
+}
+
+const SYSTEM_SYNC_ACTOR: SystemActor = { type: 'system', component: 'mail.sync' };
+const SYSTEM_SEND_ACTOR: SystemActor = { type: 'system', component: 'mail.send' };
+const SYSTEM_REVOKE_ACTOR: SystemActor = { type: 'system', component: 'mail.revoke' };
+
+const MAIL_SWEEP_BATCH_LIMIT = 50;
+const OAUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
+const MAX_HTML_READ_BYTES = 2 * 1024 * 1024;
+const MAX_ATTACHMENT_READ_BYTES = 25 * 1024 * 1024;
+const SYNC_APPLY_MESSAGE_CHUNK_SIZE = 50;
+const SYNC_APPLY_BULK_CHUNK_SIZE = 500;
+
+const DEFINITE_SEND_FAILURE_CODES = new Set([
+  'OAUTH_EXPIRED',
+  'MAILBOX_AUTH_FAILED',
+  'MAILBOX_SEND_INVALID',
+  'MAIL_INVALID_RECIPIENT',
+  'MAIL_HEADER_INJECTION',
+  'MAIL_TOO_MANY_RECIPIENTS',
+  'MAIL_RECIPIENT_REQUIRED',
+  'MAIL_ATTACHMENT_TOO_LARGE',
+  'MAILBOX_INACTIVE',
+  'MAIL_STORAGE_KEY_FORBIDDEN',
+]);
+
+function isPermanentAuthError(error: unknown): boolean {
+  if (!(error instanceof DomainError)) return false;
+  if (error.code === 'OAUTH_EXPIRED' || error.code === 'MAILBOX_AUTH_FAILED') return true;
+  if (error.code === 'OAUTH_REFRESH_FAILED') {
+    return error.status === 400 || error.status === 401 || error.status === 403;
+  }
+  return false;
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function isInvoiceCandidateAttachment(filename: string, contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  const name = filename.toLowerCase();
+  if (ct === 'application/xml' || ct === 'text/xml' || name.endsWith('.xml')) return true;
+  if (ct === 'application/pdf' || name.endsWith('.pdf')) {
+    return /(hoa.?don|invoice|vat|gtgt|e-?inv)/i.test(name);
+  }
+  return false;
+}
+
+function unsealMailboxSecret(
+  broker: CredentialBroker | null,
+  orgId: string,
+  ctx: MailMailboxWorkerContextView,
+): WebmailSecret | null {
+  if (ctx.provider === 'sandbox') {
+    return { kind: 'sandbox', tag: ctx.mailboxId };
+  }
+  if (!ctx.credential || !broker || broker.id === 'none') {
+    return null;
+  }
+  const envelope = Buffer.from(ctx.credential.envelope, 'base64');
+  const plain = broker.open(
+    { keyId: ctx.credential.keyId, envelope },
+    mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider),
+  );
+  const parsedJson: unknown = JSON.parse(plain);
+  return zWebmailSecret.parse(parsedJson);
+}
+
+function sealMailboxSecret(
+  broker: CredentialBroker,
+  orgId: string,
+  ctx: MailMailboxWorkerContextView,
+  secret: WebmailSecret,
+): { keyId: string; envelope: string; tokenExpiresAt: string | null } {
+  const sealed = broker.seal(
+    JSON.stringify(secret),
+    mailCredentialBinding(orgId, ctx.mailboxId, ctx.provider),
+  );
+  return {
+    keyId: sealed.keyId,
+    envelope: sealed.envelope.toString('base64'),
+    tokenExpiresAt: secret.kind === 'oauth' ? secret.expiresAt : null,
+  };
+}
+
+function needsOAuthRefresh(secret: WebmailOAuthSecret, nowMs = Date.now()): boolean {
+  if (!secret.refreshToken) return false;
+  if (!secret.expiresAt) return false;
+  const expiresMs = Date.parse(secret.expiresAt);
+  if (!Number.isFinite(expiresMs)) return false;
+  return expiresMs - nowMs <= OAUTH_REFRESH_SKEW_MS;
+}
+
+async function ensureFreshOAuthSecret(
+  deps: { broker: CredentialBroker | null; mailProviders: MailProvidersBundle },
+  orgId: string,
+  ctx: MailMailboxWorkerContextView,
+  secret: WebmailOAuthSecret,
+): Promise<{
+  secret: WebmailOAuthSecret;
+  refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null };
+}> {
+  if (!needsOAuthRefresh(secret) || !secret.refreshToken) {
+    return { secret };
+  }
+  let nextSecret: WebmailOAuthSecret;
+  if (ctx.provider === 'gmail') {
+    if (!deps.mailProviders.gmail) {
+      throw new DomainError('MAILBOX_PROVIDER_UNCONFIGURED', 503, 'Gmail connector is not configured');
+    }
+    nextSecret = await deps.mailProviders.gmail.refreshToken(secret.refreshToken);
+  } else if (ctx.provider === 'outlook') {
+    if (!deps.mailProviders.outlook) {
+      throw new DomainError('MAILBOX_PROVIDER_UNCONFIGURED', 503, 'Outlook connector is not configured');
+    }
+    nextSecret = await deps.mailProviders.outlook.refreshToken(secret.refreshToken);
+  } else {
+    return { secret };
+  }
+
+  if (!deps.broker || deps.broker.id === 'none') {
+    return { secret: nextSecret };
+  }
+  const refreshedCredential = sealMailboxSecret(deps.broker, orgId, ctx, nextSecret);
+  return { secret: nextSecret, refreshedCredential };
+}
+
+function imapConfigFromContext(ctx: MailMailboxWorkerContextView): WebmailImapSmtpConfig {
+  if (!ctx.imapHost || ctx.imapPort !== 993 || !ctx.smtpHost || (ctx.smtpPort !== 465 && ctx.smtpPort !== 587)) {
+    throw new DomainError('MAILBOX_CONFIG_INVALID', 422, 'IMAP/SMTP mailbox configuration is incomplete');
+  }
+  return {
+    imapHost: ctx.imapHost,
+    imapPort: 993,
+    smtpHost: ctx.smtpHost,
+    smtpPort: ctx.smtpPort,
+  };
+}
+
+async function handleDisconnectingMailbox(
+  deps: MailSyncWorkerDeps,
+  orgId: string,
+  mailboxId: string,
+): Promise<void> {
+  const revokeCtx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
+    'mail.mailbox.worker_context',
+    { mailboxId, purpose: 'revoke' },
+    { actor: SYSTEM_SYNC_ACTOR, orgId },
+  );
+  if (!revokeCtx || revokeCtx.status !== 'disconnecting') return;
+
+  try {
+    const secret = unsealMailboxSecret(deps.broker, orgId, revokeCtx);
+    if (secret) {
+      if (revokeCtx.provider === 'gmail' && secret.kind === 'oauth' && deps.mailProviders.gmail) {
+        const token = secret.refreshToken ?? secret.accessToken;
+        await deps.mailProviders.gmail.revokeOAuthToken(token);
+      } else if (revokeCtx.provider === 'outlook' && secret.kind === 'oauth' && deps.mailProviders.outlook) {
+        const token = secret.refreshToken ?? secret.accessToken;
+        await deps.mailProviders.outlook.revokeOAuthToken(token);
+      } else if (revokeCtx.provider === 'sandbox') {
+        await deps.mailProviders.sandbox.revokeOAuthToken();
+      }
+    }
+  } catch (error) {
+    // Best-effort upstream revocation: always complete local credential wipe in finish_disconnect.
+    console.warn(
+      `[mail-sync] upstream revoke failed for mailbox ${mailboxId.slice(0, 8)}:`,
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  await deps.runtime.execute(
+    'mail.mailbox.finish_disconnect',
+    { mailboxId },
+    { actor: SYSTEM_SYNC_ACTOR, orgId },
+  );
+}
+
+async function extractAndStoreRawMessage(
+  deps: MailSyncWorkerDeps,
+  orgId: string,
+  mailboxEmail: string,
+  rawMsg: WebmailSyncedRawMessage,
+): Promise<MailSyncApplyInput['messages'][number] | null> {
+  const extracted = await deps.extract.extract('mail_mime', rawMsg.rawRfc822);
+  if (!extracted.ok) {
+    console.warn(
+      `[mail-sync] mail_mime extract failed for ${rawMsg.providerMessageId}: ${extracted.code}`,
+    );
+    // For UID-tracked IMAP messages, persist a safe metadata-only placeholder so the UID enters knownUids
+    // and never stalls subsequent sync runs in an infinite re-fetch loop.
+    if (rawMsg.providerUid != null) {
+      return {
+        providerMessageId: rawMsg.providerMessageId.slice(0, 512),
+        providerThreadId: rawMsg.providerThreadId.slice(0, 512),
+        providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
+        providerUid: rawMsg.providerUid,
+        rfcMessageId: null,
+        inReplyTo: null,
+        referencesIds: [],
+        direction: rawMsg.direction ?? 'inbound',
+        fromAddress: mailboxEmail.trim().toLowerCase().slice(0, 320),
+        fromName: null,
+        toAddresses: [],
+        ccAddresses: [],
+        bccAddresses: [],
+        subject: '[Unreadable message]',
+        bodyText: `[Message content could not be parsed: ${extracted.code}]`,
+        sanitizedHtmlKey: null,
+        hasRemoteImages: false,
+        isRead: rawMsg.isRead,
+        isFlagged: rawMsg.isFlagged,
+        labels: (rawMsg.labels ?? []).slice(0, 50),
+        sentAt: rawMsg.internalDate ?? new Date().toISOString(),
+        attachments: [],
+      };
+    }
+    return null;
+  }
+
+  const mail = extracted.message;
+  let sanitizedHtmlKey: string | null = null;
+  if (mail.sanitizedHtml && mail.sanitizedHtml.length > 0) {
+    const htmlBytes = Buffer.from(mail.sanitizedHtml, 'utf8');
+    const htmlSha = sha256Hex(htmlBytes);
+    sanitizedHtmlKey = mailKey(orgId, htmlSha);
+    await deps.store.put(sanitizedHtmlKey, htmlBytes, 'text/html; charset=utf-8');
+  }
+
+  const attachments: MailSyncApplyInput['messages'][number]['attachments'] = [];
+  for (const att of mail.attachments.slice(0, 50)) {
+    if (att.truncated || !att.contentBase64) continue;
+    const bytes = Buffer.from(att.contentBase64, 'base64');
+    const actualSha = sha256Hex(bytes);
+    if (actualSha !== att.sha256.toLowerCase()) {
+      console.warn(
+        `[mail-sync] attachment sha256 mismatch from sandbox for ${rawMsg.providerMessageId}`,
+      );
+      continue;
+    }
+    const storageKey = mailKey(orgId, actualSha);
+    await deps.store.put(storageKey, bytes, att.contentType);
+    attachments.push({
+      filename: att.filename.slice(0, 512),
+      contentType: att.contentType.slice(0, 255),
+      sizeBytes: bytes.byteLength,
+      sha256: actualSha,
+      storageKey,
+      isInline: att.isInline,
+      contentId: att.contentId ? att.contentId.slice(0, 512) : null,
+      invoiceCandidate: isInvoiceCandidateAttachment(att.filename, att.contentType),
+    });
+  }
+
+  const fromAddress = (mail.from?.address ?? mailboxEmail).trim().toLowerCase().slice(0, 320);
+  const direction =
+    rawMsg.direction ??
+    (fromAddress === mailboxEmail.trim().toLowerCase() ? 'outbound' : 'inbound');
+
+  const normAddr = (a: { address: string; name: string | null }) => ({
+    email: a.address.trim().toLowerCase().slice(0, 320),
+    name: a.name ? a.name.slice(0, 200) : null,
+  });
+
+  return {
+    providerMessageId: rawMsg.providerMessageId.slice(0, 512),
+    providerThreadId: rawMsg.providerThreadId.slice(0, 512),
+    providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
+    providerUid: rawMsg.providerUid ?? null,
+    rfcMessageId: mail.messageId ? mail.messageId.slice(0, 512) : null,
+    inReplyTo: mail.inReplyTo ? mail.inReplyTo.slice(0, 512) : null,
+    referencesIds: mail.references.slice(0, 100).map((r) => r.slice(0, 512)),
+    direction,
+    fromAddress,
+    fromName: mail.from?.name ? mail.from.name.slice(0, 200) : null,
+    toAddresses: mail.to.slice(0, 100).map(normAddr),
+    ccAddresses: mail.cc.slice(0, 100).map(normAddr),
+    bccAddresses: mail.bcc.slice(0, 100).map(normAddr),
+    subject: (mail.subject ?? '').slice(0, 1000),
+    bodyText: (mail.bodyText ?? '').slice(0, 200_000),
+    sanitizedHtmlKey,
+    hasRemoteImages: mail.hasRemoteImages,
+    isRead: rawMsg.isRead,
+    isFlagged: rawMsg.isFlagged,
+    labels: (rawMsg.labels ?? []).slice(0, 50).map((l) => l.slice(0, 100)),
+    sentAt: mail.sentAt ?? rawMsg.internalDate ?? null,
+    attachments,
+  };
+}
+
+async function syncSingleMailbox(
+  deps: MailSyncWorkerDeps,
+  orgId: string,
+  mailboxId: string,
+): Promise<void> {
+  const ctx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
+    'mail.mailbox.worker_context',
+    { mailboxId, purpose: 'sync' },
+    { actor: SYSTEM_SYNC_ACTOR, orgId },
+  );
+  if (!ctx) return;
+
+  if (ctx.status === 'disconnecting') {
+    await handleDisconnectingMailbox(deps, orgId, mailboxId);
+    return;
+  }
+  if (ctx.status !== 'active') return;
+
+  const appOn = await deps.runtime.appOn(orgId, 'mail').catch(() => false);
+  if (!appOn) return;
+
+  const secret = unsealMailboxSecret(deps.broker, orgId, ctx);
+  if (!secret) {
+    if (ctx.provider !== 'sandbox') {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        { mailboxId, mailboxStatus: 'needs_reauth' },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    }
+    return;
+  }
+
+  let refreshedCredential: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+  let activeSecret: WebmailSecret = secret;
+  if (secret.kind === 'oauth') {
+    try {
+      const fresh = await ensureFreshOAuthSecret(deps, orgId, ctx, secret);
+      activeSecret = fresh.secret;
+      refreshedCredential = fresh.refreshedCredential;
+    } catch (error) {
+      if (isPermanentAuthError(error)) {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          { mailboxId, mailboxStatus: 'needs_reauth' },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  let batch: WebmailSyncBatchResult;
+  const folderApplyItems: MailSyncApplyInput['folders'] = [];
+
+  try {
+    if (ctx.provider === 'gmail') {
+      if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth') return;
+      batch = await deps.mailProviders.gmail.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
+        maxMessages: 50,
+      });
+      for (const f of batch.folders ?? []) {
+        folderApplyItems.push({
+          providerFolderId: f.providerFolderId,
+          name: f.name,
+          kind: f.kind,
+          sortOrder: f.sortOrder,
+        });
+      }
+    } else if (ctx.provider === 'outlook') {
+      if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return;
+      batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
+        maxMessages: 50,
+      });
+      for (const f of batch.folders ?? []) {
+        folderApplyItems.push({
+          providerFolderId: f.providerFolderId,
+          name: f.name,
+          kind: f.kind,
+          sortOrder: f.sortOrder,
+        });
+      }
+    } else if (ctx.provider === 'imap_smtp') {
+      if (activeSecret.kind !== 'imap_smtp') return;
+      const imapConfig = imapConfigFromContext(ctx);
+      const imapSecret: WebmailImapSmtpSecret = activeSecret;
+      const stateView = await deps.runtime.query<MailSyncImapStateView>(
+        'mail.sync.imap_state',
+        { mailboxId },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+
+      const discovered = await deps.mailProviders.imapSmtp.verifyAndListFolders(imapConfig, imapSecret);
+      const discoveredById = new Map(discovered.map((f) => [f.providerFolderId, f]));
+      const stateByProviderId = new Map(stateView.folders.map((f) => [f.providerFolderId, f]));
+      // Always sync discovered IMAP folders (merging any saved UID/MODSEQ state), ignoring synthetic local-only
+      // folders (e.g. DRAFTS/SENT created before first sync) that do not exist on the IMAP server.
+      const foldersToSync = discovered
+        .filter((f) => ['inbox', 'sent', 'archive', 'trash', 'spam'].includes(f.kind))
+        .slice(0, 6)
+        .map((f) => {
+          const prev = stateByProviderId.get(f.providerFolderId);
+          return {
+            folderId: prev?.folderId ?? '',
+            providerFolderId: f.providerFolderId,
+            kind: f.kind,
+            imapUidvalidity: prev?.imapUidvalidity ?? null,
+            imapUidnext: prev?.imapUidnext ?? null,
+            imapHighestmodseq: prev?.imapHighestmodseq ?? null,
+            knownUids: prev?.knownUids ?? [],
+          };
+        });
+
+      const priorFlagOffsets: Record<string, number> = {};
+      if (ctx.syncCursor) {
+        try {
+          const parsed = JSON.parse(ctx.syncCursor) as { v?: unknown; flagOffsets?: Record<string, unknown> };
+          if (parsed && parsed.v === 1 && parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
+            for (const [k, v] of Object.entries(parsed.flagOffsets)) {
+              if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+                priorFlagOffsets[k] = v;
+              }
+            }
+          }
+        } catch {
+          // Ignore legacy or non-JSON sync_cursor values.
+        }
+      }
+      const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
+
+      const upserts: WebmailSyncedRawMessage[] = [];
+      const deletedProviderUids: Array<{ providerFolderId: string; uid: number }> = [];
+      const flagUpdates: WebmailSyncBatchResult['flagUpdates'] = [];
+
+      for (const f of foldersToSync.slice(0, 6)) {
+        const res = await deps.mailProviders.imapSmtp.syncFolder(
+          imapConfig,
+          imapSecret,
+          f.providerFolderId,
+          {
+            uidvalidity: f.imapUidvalidity,
+            uidnext: f.imapUidnext,
+            highestmodseq: f.imapHighestmodseq,
+            knownUids: f.knownUids,
+            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
+          },
+          { maxMessages: 50, isSentFolder: f.kind === 'sent' },
+        );
+        nextFlagOffsets[f.providerFolderId] = res.nextFlagSweepOffset;
+        const meta = discoveredById.get(f.providerFolderId);
+        folderApplyItems.push({
+          providerFolderId: f.providerFolderId,
+          name: meta?.name ?? f.providerFolderId,
+          kind: meta?.kind ?? f.kind,
+          sortOrder: meta?.sortOrder ?? 10,
+          imapUidvalidity: res.state.uidvalidity,
+          imapUidnext: res.state.uidnext,
+          imapHighestmodseq: res.state.highestmodseq,
+          uidvalidityReset: res.state.uidvalidityReset ?? false,
+        });
+        upserts.push(...res.upserts);
+        for (const uid of res.deletedUids) {
+          deletedProviderUids.push({ providerFolderId: f.providerFolderId, uid });
+        }
+        flagUpdates.push(...res.flagUpdates);
+      }
+
+      batch = {
+        upserts,
+        deletedProviderMessageIds: [],
+        deletedProviderUids,
+        flagUpdates,
+        nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
+      };
+    } else if (ctx.provider === 'sandbox') {
+      batch = await deps.mailProviders.sandbox.syncIncremental(mailboxId, ctx.syncCursor);
+      for (const f of batch.folders ?? []) {
+        folderApplyItems.push({
+          providerFolderId: f.providerFolderId,
+          name: f.name,
+          kind: f.kind,
+          sortOrder: f.sortOrder,
+        });
+      }
+    } else {
+      return;
+    }
+  } catch (error) {
+    if (isPermanentAuthError(error)) {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        { mailboxId, mailboxStatus: 'needs_reauth' },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+      return;
+    }
+    throw error;
+  }
+
+  // Strictly outside DB transactions: parse MIME and sanitize HTML in crove-extract, then persist blobs.
+  const parsedMessages: MailSyncApplyInput['messages'] = [];
+  for (const rawMsg of batch.upserts) {
+    const item = await extractAndStoreRawMessage(deps, orgId, ctx.emailAddress, rawMsg);
+    if (item) parsedMessages.push(item);
+  }
+
+  // Apply folders, deletions, flag updates, and parsed messages via Runtime.execute in bounded chunks
+  // (all arrays obey zMailSyncApplyInput caps; nextCursor is committed strictly on the final chunk).
+  const delIds = batch.deletedProviderMessageIds;
+  const delUids = batch.deletedProviderUids ?? [];
+  const flagUpds = batch.flagUpdates;
+  const totalChunks = Math.max(
+    1,
+    Math.ceil(parsedMessages.length / SYNC_APPLY_MESSAGE_CHUNK_SIZE),
+    Math.ceil(delIds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(delUids.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+    Math.ceil(flagUpds.length / SYNC_APPLY_BULK_CHUNK_SIZE),
+  );
+  for (let i = 0; i < totalChunks; i += 1) {
+    const msgChunk = parsedMessages.slice(
+      i * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+      (i + 1) * SYNC_APPLY_MESSAGE_CHUNK_SIZE,
+    );
+    const delIdChunk = delIds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
+    const delUidChunk = delUids.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
+    const flagChunk = flagUpds.slice(i * SYNC_APPLY_BULK_CHUNK_SIZE, (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE);
+    const isFirst = i === 0;
+    const isLast = i === totalChunks - 1;
+    await deps.runtime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId,
+        folders: isFirst ? folderApplyItems : [],
+        messages: msgChunk,
+        deletedProviderMessageIds: delIdChunk,
+        deletedProviderUids: delUidChunk,
+        flagUpdates: flagChunk,
+        ...(isLast && batch.nextCursor !== undefined ? { nextCursor: batch.nextCursor } : {}),
+        ...(isFirst && refreshedCredential ? { refreshedCredential } : {}),
+      },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+  }
+}
+
+export async function runMailSyncJob(deps: MailSyncWorkerDeps, job: MailSyncJob): Promise<void> {
+  if (job.sweep === true) {
+    const { rows } = await sql<{
+      org_id: string;
+      mailbox_id: string;
+      provider: string;
+      status: string;
+    }>`SELECT org_id, mailbox_id, provider, status FROM ludy_mail.mailboxes_due_for_sync(${MAIL_SWEEP_BATCH_LIMIT}::int)`.execute(
+      deps.workerDb,
+    );
+    for (const row of rows) {
+      try {
+        await syncSingleMailbox(deps, row.org_id, row.mailbox_id);
+      } catch (error) {
+        console.error(
+          `[mail-sync] sweep failed for mailbox ${row.mailbox_id.slice(0, 8)}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+    return;
+  }
+
+  if (!job.orgId || !job.mailboxId) return;
+  await syncSingleMailbox(deps, job.orgId, job.mailboxId);
+}
+
+function classifySendError(error: unknown): { outcome: 'failed' | 'ambiguous'; errorCode: string } {
+  if (error instanceof EgressError && error.code === 'blocked') {
+    return { outcome: 'failed', errorCode: 'EGRESS_BLOCKED' };
+  }
+  if (isPermanentAuthError(error)) {
+    return { outcome: 'failed', errorCode: (error as DomainError).code };
+  }
+  if (error instanceof DomainError && DEFINITE_SEND_FAILURE_CODES.has(error.code)) {
+    return { outcome: 'failed', errorCode: error.code };
+  }
+  if (error instanceof DomainError && error.code === 'MAILBOX_SEND_FAILED' && error.details?.definite === true) {
+    return { outcome: 'failed', errorCode: 'MAILBOX_SEND_FAILED' };
+  }
+  return { outcome: 'ambiguous', errorCode: 'SEND_OUTCOME_AMBIGUOUS' };
+}
+
+export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob): Promise<void> {
+  const { orgId, messageId } = job;
+  const plan = await deps.runtime.execute<MailMessageBeginSendResult>(
+    'mail.message.begin_send',
+    { messageId },
+    { actor: SYSTEM_SEND_ACTOR, orgId },
+  );
+  if (plan.action === 'noop' || !plan.mailboxId || !plan.externalCallKey || !plan.rfcMessageId) {
+    return;
+  }
+
+  const recordOutcome = async (input: {
+    outcome: 'sent' | 'ambiguous' | 'failed';
+    providerMessageId?: string | null;
+    providerThreadId?: string | null;
+    errorCode?: string | null;
+    sentAt?: string | null;
+  }) => {
+    await deps.runtime.execute(
+      'mail.message.record_send',
+      {
+        messageId,
+        externalCallKey: plan.externalCallKey!,
+        outcome: input.outcome,
+        ...(input.providerMessageId !== undefined ? { providerMessageId: input.providerMessageId } : {}),
+        ...(input.providerThreadId !== undefined ? { providerThreadId: input.providerThreadId } : {}),
+        ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
+        ...(input.sentAt !== undefined ? { sentAt: input.sentAt } : {}),
+      },
+      { actor: SYSTEM_SEND_ACTOR, orgId },
+    );
+  };
+
+  const ctx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
+    'mail.mailbox.worker_context',
+    { mailboxId: plan.mailboxId, purpose: 'sync' },
+    { actor: SYSTEM_SEND_ACTOR, orgId },
+  );
+  if (!ctx || ctx.status !== 'active') {
+    await recordOutcome({
+      outcome: plan.action === 'reconcile_only' ? 'ambiguous' : 'failed',
+      errorCode: 'MAILBOX_INACTIVE',
+    });
+    return;
+  }
+
+  const secret = unsealMailboxSecret(deps.broker, orgId, ctx);
+  if (!secret) {
+    await recordOutcome({
+      outcome: plan.action === 'reconcile_only' ? 'ambiguous' : 'failed',
+      errorCode: 'MAILBOX_AUTH_FAILED',
+    });
+    return;
+  }
+
+  let activeSecret: WebmailSecret = secret;
+  if (secret.kind === 'oauth') {
+    try {
+      const fresh = await ensureFreshOAuthSecret(deps, orgId, ctx, secret);
+      activeSecret = fresh.secret;
+      if (fresh.refreshedCredential) {
+        await deps.runtime
+          .execute(
+            'mail.sync.apply',
+            { mailboxId: ctx.mailboxId, refreshedCredential: fresh.refreshedCredential },
+            { actor: SYSTEM_SYNC_ACTOR, orgId },
+          )
+          .catch(() => undefined);
+      }
+    } catch (error) {
+      const classified =
+        plan.action === 'reconcile_only'
+          ? { outcome: 'ambiguous' as const, errorCode: 'SEND_OUTCOME_AMBIGUOUS' }
+          : classifySendError(error);
+      await recordOutcome(classified);
+      return;
+    }
+  }
+
+  // Crash recovery path: external_call was already marked 'started' by a prior worker attempt.
+  // NEVER re-send; only reconcile via idempotent Message-ID lookup when supported, else mark ambiguous.
+  if (plan.action === 'reconcile_only') {
+    try {
+      let lookup = { kind: 'unsupported' as const } as
+        | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
+        | { kind: 'not_found' }
+        | { kind: 'unsupported' };
+      if (ctx.provider === 'gmail' && deps.mailProviders.gmail && activeSecret.kind === 'oauth') {
+        lookup = await deps.mailProviders.gmail.findSentByRfcMessageId(
+          activeSecret.accessToken,
+          plan.rfcMessageId,
+        );
+      } else if (ctx.provider === 'outlook' && deps.mailProviders.outlook && activeSecret.kind === 'oauth') {
+        lookup = await deps.mailProviders.outlook.findSentByRfcMessageId(
+          activeSecret.accessToken,
+          plan.rfcMessageId,
+        );
+      } else if (ctx.provider === 'sandbox') {
+        lookup = await deps.mailProviders.sandbox.findSentByRfcMessageId(
+          ctx.mailboxId,
+          plan.rfcMessageId,
+        );
+      } else if (ctx.provider === 'imap_smtp') {
+        lookup = await deps.mailProviders.imapSmtp.findSentByRfcMessageId();
+      }
+
+      if (lookup.kind === 'found') {
+        await recordOutcome({
+          outcome: 'sent',
+          providerMessageId: lookup.providerMessageId,
+          providerThreadId: lookup.providerThreadId ?? plan.providerThreadId,
+          sentAt: new Date().toISOString(),
+        });
+        return;
+      }
+    } catch (error) {
+      console.warn(
+        `[mail-send] reconcile lookup failed for ${messageId.slice(0, 8)}:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+
+    await recordOutcome({
+      outcome: 'ambiguous',
+      errorCode: 'SEND_OUTCOME_AMBIGUOUS',
+    });
+    return;
+  }
+
+  // Normal send path: load optional sanitized HTML + verified attachments, build RFC 5322, transmit once.
+  const orgMailPrefix = `mail/${orgId.toLowerCase()}/`;
+  let bodyHtml: string | null = null;
+  const loadedAttachments: OutboundRfc822Attachment[] = [];
+
+  try {
+    if (plan.sanitizedHtmlKey) {
+      const keyLower = plan.sanitizedHtmlKey.toLowerCase();
+      const expectedSha = keyLower.startsWith(orgMailPrefix) ? keyLower.slice(orgMailPrefix.length) : '';
+      if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+        throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa lưu trữ HTML không hợp lệ');
+      }
+      const htmlBytes = await deps.store.get(plan.sanitizedHtmlKey, null, MAX_HTML_READ_BYTES);
+      if (sha256Hex(htmlBytes) !== expectedSha) {
+        throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Nội dung HTML không khớp mã băm');
+      }
+      bodyHtml = Buffer.from(htmlBytes).toString('utf8');
+    }
+
+    let totalAttachmentBytes = 0;
+    for (const att of plan.attachments) {
+      const attKeyLower = att.storageKey.toLowerCase();
+      if (!attKeyLower.startsWith(orgMailPrefix)) {
+        throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa tệp đính kèm không hợp lệ');
+      }
+      const remainingBytes = MAX_ATTACHMENT_READ_BYTES - totalAttachmentBytes;
+      if (remainingBytes < 0) {
+        throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = await deps.store.get(att.storageKey, null, remainingBytes);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          /too large|exceed|maxBytes|BlobTooLarge/i.test(`${error.name} ${error.message}`)
+        ) {
+          throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+        }
+        throw error;
+      }
+      totalAttachmentBytes += bytes.byteLength;
+      if (totalAttachmentBytes > MAX_ATTACHMENT_READ_BYTES) {
+        throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+      }
+      if (sha256Hex(bytes) !== att.sha256.toLowerCase()) {
+        throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Tệp đính kèm không khớp mã băm');
+      }
+      loadedAttachments.push({
+        filename: att.filename,
+        contentType: att.contentType,
+        content: bytes,
+        isInline: att.isInline,
+        contentId: att.contentId,
+      });
+    }
+  } catch (error) {
+    const classified = classifySendError(error);
+    await recordOutcome({ outcome: 'failed', errorCode: classified.errorCode });
+    return;
+  }
+
+  let built: { rawRfc822: string; envelopeRecipients: string[]; rfcMessageId: string };
+  try {
+    built = buildOutboundRfc822({
+      from: {
+        email: plan.fromAddress ?? ctx.emailAddress,
+        name: plan.fromName,
+      },
+      to: plan.toAddresses,
+      cc: plan.ccAddresses,
+      bcc: plan.bccAddresses,
+      subject: plan.subject,
+      bodyText: plan.bodyText,
+      bodyHtml,
+      rfcMessageId: plan.rfcMessageId,
+      inReplyTo: plan.inReplyTo,
+      references: plan.referencesIds,
+      attachments: loadedAttachments,
+      // Gmail API & Graph API accept Bcc in raw MIME and strip it server-side before delivery;
+      // SMTP receives Bcc strictly via envelope RCPT TO and must never emit a Bcc header.
+      includeBccHeader: ctx.provider === 'gmail' || ctx.provider === 'outlook',
+    });
+  } catch (error) {
+    const classified = classifySendError(error);
+    await recordOutcome({ outcome: 'failed', errorCode: classified.errorCode });
+    return;
+  }
+
+  try {
+    let providerMessageId: string | null = null;
+    let providerThreadId: string | null = plan.providerThreadId;
+
+    if (ctx.provider === 'gmail') {
+      if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth') {
+        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
+        return;
+      }
+      const sent = await deps.mailProviders.gmail.sendRaw({
+        accessToken: activeSecret.accessToken,
+        rawRfc822: built.rawRfc822,
+        providerThreadId: plan.providerThreadId,
+      });
+      providerMessageId = sent.providerMessageId;
+      providerThreadId = sent.providerThreadId ?? plan.providerThreadId;
+    } else if (ctx.provider === 'outlook') {
+      if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') {
+        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNCONFIGURED' });
+        return;
+      }
+      await deps.mailProviders.outlook.sendMime({
+        accessToken: activeSecret.accessToken,
+        rawRfc822: built.rawRfc822,
+      });
+      providerMessageId = built.rfcMessageId;
+    } else if (ctx.provider === 'imap_smtp') {
+      if (activeSecret.kind !== 'imap_smtp') {
+        await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_AUTH_FAILED' });
+        return;
+      }
+      const imapConfig = imapConfigFromContext(ctx);
+      const sent = await deps.mailProviders.imapSmtp.sendRaw(imapConfig, activeSecret, {
+        fromAddress: plan.fromAddress ?? ctx.emailAddress,
+        recipients: built.envelopeRecipients,
+        rawRfc822: built.rawRfc822,
+        providerThreadId: plan.providerThreadId,
+      });
+      providerMessageId = sent.providerMessageId;
+      providerThreadId = sent.providerThreadId ?? plan.providerThreadId;
+    } else if (ctx.provider === 'sandbox') {
+      const sent = await deps.mailProviders.sandbox.sendRaw(
+        {
+          fromAddress: plan.fromAddress ?? ctx.emailAddress,
+          recipients: built.envelopeRecipients,
+          rawRfc822: built.rawRfc822,
+          providerThreadId: plan.providerThreadId,
+        },
+        ctx.mailboxId,
+      );
+      providerMessageId = sent.providerMessageId;
+      providerThreadId = sent.providerThreadId ?? plan.providerThreadId;
+    } else {
+      await recordOutcome({ outcome: 'failed', errorCode: 'MAILBOX_PROVIDER_UNSUPPORTED' });
+      return;
+    }
+
+    await recordOutcome({
+      outcome: 'sent',
+      providerMessageId,
+      providerThreadId,
+      sentAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    const classified = classifySendError(error);
+    await recordOutcome(classified);
+  }
+}
+
+export async function runMailRevokeJob(deps: MailRevokeWorkerDeps, job: MailRevokeJob): Promise<void> {
+  await deps.runtime.execute(
+    'mail.mailbox.revoke_for_member',
+    { userId: job.userId },
+    { actor: SYSTEM_REVOKE_ACTOR, orgId: job.orgId },
+  );
+}

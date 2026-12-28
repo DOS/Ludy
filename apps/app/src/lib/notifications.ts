@@ -11,7 +11,7 @@ export const NOTIFICATION_KINDS = {
   // A task given or moved to my seat (#2588); a task that came to me because its holder can no longer read its legal entity (#1799); an original e-invoice attached
   // to a posted invoice that differs from it or is not verified (#2335).
   // A conversation that is New and needs an answer (CV3, #2306): told to the assignee, else the available members who read it, else owners and admins.
-  kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention'],
+  kernel: ['kernel.approval_waiting', 'kernel.file_unreadable', 'kernel.task_assigned', 'kernel.task_rerouted', 'kernel.original_flagged', 'kernel.ai_budget', 'kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.flow_notice'],
   // A connection of the books that needs a person (#6549): a bank feed connection that expired.
   finance: ['finance.bank_attention', 'finance.portal_attention', 'finance.period_closing', 'finance.tax_deadline', 'finance.household_tax', 'finance.connection_attention'],
   // A to-do's reminder (#1675): it holds no text, the to-do shows in My work.
@@ -68,6 +68,8 @@ export const REQUIRED_NOTIFICATION_KINDS = [
   'kernel.coworker_provision_stuck',
   // Commercial monthly/storage soft quota warning (#12738 Slice 1E, Section 4.4): told once per month to owners and admins, never muted.
   'kernel.quota_warning',
+  // An automation flow was auto-paused after consecutive failures or lost actor permissions (#13408, #13542): told to owners and admins, never muted.
+  'kernel.flow_paused',
   'kernel.telegram_chat_displaced',
   'email.guard_paused',
   'email.api_guard_paused',
@@ -206,6 +208,7 @@ export type NotificationTarget =
   | { to: 'email' }
   | { to: 'agents' }
   | { to: 'aiConnections' }
+  | { to: 'aiFlows' }
   | { to: 'signEnvelope'; id: string }
   | { to: 'signEnvelopes' }
   | { to: 'hrApprovals' }
@@ -334,6 +337,10 @@ export function notificationTarget(item: {
     // The Engage reads notice (#4069) opens the AI connections screen, where each connected app is listed and can be disconnected.
     case 'kernel.mcp_engage_reads':
       return { to: 'aiConnections' };
+    // Automation flow notices and auto-pause alerts (#13408, #13542) open Ludy Flows so members or admins can review the rule and trace.
+    case 'kernel.flow_notice':
+    case 'kernel.flow_paused':
+      return { to: 'aiFlows' };
     case 'email.guard_paused':
     case 'email.api_guard_paused':
     case 'email.domain_failing':
@@ -448,7 +455,7 @@ const FINANCE_KERNEL_KINDS = new Set(['kernel.approval_waiting', 'kernel.file_un
 const TEAMWORK_KERNEL_KINDS = new Set(['kernel.task_assigned', 'kernel.task_rerouted']);
 const CRM_KERNEL_KINDS = new Set(['kernel.conversation_new', 'kernel.conversation_note_mention', 'kernel.channel_expired', 'kernel.telegram_chat_displaced']);
 const MARKETING_KERNEL_KINDS = new Set(['email.guard_paused', 'email.api_guard_paused', 'email.domain_failing']);
-const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck']);
+const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 'kernel.coworker_provision_stuck', 'kernel.flow_notice', 'kernel.flow_paused']);
 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */
 export function notificationApp(kind: string): NotificationAppFilter {

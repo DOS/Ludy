@@ -66,9 +66,9 @@ export function isSafePublicHttpsUrl(raw: string): boolean {
 // Unicode-aware boundaries so Vietnamese diacritics (e.g. "đặc trị dứt điểm", "không bao giờ thua lỗ") and
 // trailing "%" (e.g. "lãi suất 100%") match reliably where ASCII \b fails.
 const PROHIBITED_CLAIM_PATTERNS: readonly RegExp[] = [
-  /(?<![\p{L}\p{N}])(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm)(?:\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn))?(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:chữa\s*khỏi|khỏi\s*bệnh|chữa\s*dứt\s*điểm|trị\s*dứt\s*điểm|đặc\s*trị\s*dứt\s*điểm|chua\s*khoi|khoi\s*benh|chua\s*dut\s*diem|tri\s*dut\s*diem|dac\s*tri\s*dut\s*diem)(?:\s*(?:100%|hoàn\s*toàn|vĩnh\s*viễn|hoan\s*toan|vinh\s*vien))?(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?:100%\s*cure|miracle\s*cure|guaranteed\s*cure|cure\s*cancer|cure\s*diabetes)(?![\p{L}\p{N}])/iu,
-  /(?<![\p{L}\p{N}])(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo)(?![\p{L}\p{N}])/iu,
+  /(?<![\p{L}\p{N}])(?:cam\s*kết\s*lãi|lãi\s*suất\s*100%|làm\s*giàu\s*nhanh|không\s*bao\s*giờ\s*thua\s*lỗ|thu\s*nhập\s*thụ\s*động\s*đảm\s*bảo|cam\s*ket\s*lai|lai\s*suat\s*100%|lam\s*giau\s*nhanh|khong\s*bao\s*gio\s*thua\s*lo|thu\s*nhap\s*thu\s*dong\s*dam\s*bao)(?![\p{L}\p{N}])/iu,
   /(?<![\p{L}\p{N}])(?:guaranteed\s*(?:profit|returns?|roi|income)|get\s*rich\s*quick|zero\s*risk\s*guaranteed|100%\s*roi\s*guaranteed)(?![\p{L}\p{N}])/iu,
 ];
 

@@ -503,5 +503,35 @@ describe('close autopilot domain helpers (#13374)', () => {
     });
     expect(citBlockedByStock.summary.draftEligibleCount).toBe(0);
     expect(citBlockedByStock.readyToLock).toBe(false);
+    expect(citBlockedByStock.canPrepare).toBe(false);
+  });
+
+  it('defaults canPrepare to false and preserves explicit entity-scoped value (#13541)', () => {
+    const defaultPreview = buildCloseAutopilotPreview({
+      month: '2026-11',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {},
+    });
+    expect(defaultPreview.canPrepare).toBe(false);
+
+    const allowedPreview = buildCloseAutopilotPreview({
+      month: '2026-11',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      canPrepare: true,
+      stepsByKey: {},
+    });
+    expect(allowedPreview.canPrepare).toBe(true);
   });
 });

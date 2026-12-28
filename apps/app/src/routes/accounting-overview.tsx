@@ -47,6 +47,7 @@ import { ClosingDossierPdfCard } from '../components/finance/closing-dossier-pdf
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
+import { VnComplianceFluxPanel } from '../components/finance/vn-compliance-flux-panel.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -675,8 +676,9 @@ export function AccountingOverviewPage() {
                 </>
               )}
             </TabsContent>
-            <TabsContent value="autopilot" className="pt-4 accounting-entry-reveal">
+            <TabsContent value="autopilot" className="space-y-8 pt-4 accounting-entry-reveal">
               <LyAutopilotControlCenter slug={slug} />
+              <VnComplianceFluxPanel slug={slug} isGlobalOrg={isGlobalOrg} />
             </TabsContent>
           </Tabs>
         </>
