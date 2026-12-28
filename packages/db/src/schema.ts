@@ -1595,6 +1595,21 @@ export type ExportTemplateTable = Refine<
   'legal_entity_id'
 >;
 
+// 1-row-per-slot MISA 5-catalog master store per legal entity (Wave 32-3, #13401).
+export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'general_ledger'] as const;
+export type MisaCatalogSlotDb = (typeof MISA_CATALOG_SLOTS)[number];
+export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
+export type MisaCatalogSyncModeDb = (typeof MISA_CATALOG_SYNC_MODES)[number];
+export type MisaMasterCatalogTable = Refine<
+  G.FinanceMisaMasterCatalogTable,
+  {
+    catalog_slot: ColumnType<MisaCatalogSlotDb, MisaCatalogSlotDb, G.NotGranted>;
+    sync_mode: ColumnType<MisaCatalogSyncModeDb, MisaCatalogSyncModeDb | undefined, MisaCatalogSyncModeDb>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 // The register of fixed assets and prepaid costs (#919). Tenant roles update only the end of a schedule, once.
 export const FIXED_ASSET_KINDS = ['fixed_asset', 'prepaid_cost'] as const;
 export type FixedAssetKind = (typeof FIXED_ASSET_KINDS)[number];
@@ -7032,6 +7047,7 @@ type Refined = Tables<{
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
   'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
+  'ludy_finance.misa_master_catalog': MisaMasterCatalogTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;

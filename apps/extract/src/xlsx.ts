@@ -34,6 +34,8 @@ export interface XlsxLimits {
   maxCellChars: number;
   // When true (summary extractors like xlsx_text), stop at maxRows instead of throwing XlsxError and flag Sheet.truncated.
   truncateRows?: boolean;
+  // When true (MISA catalog imports only), run O(n) <row r="0"> / missing-r normalizer before reading rows.
+  repairMalformedRows?: boolean;
 }
 
 export const XLSX_LIMITS: XlsxLimits = {
@@ -418,6 +420,245 @@ function readCell(attrs: Map<string, string>, xml: string, from: number, limit: 
   }
 }
 
+function isAsciiDigits(value: string): boolean {
+  if (value.length === 0) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
+}
+
+// Rewrites a single attribute `r` inside a <row ...> opening tag attribute slice in O(len(attrs)).
+// Returns null when no change is needed (zero allocation).
+function rewriteRowAttr(rawAttrs: string, targetRowNo: number): string | null {
+  const n = rawAttrs.length;
+  let i = 0;
+  let foundR = false;
+  let rValStart = -1;
+  let rValEnd = -1;
+  let rQuote = '"';
+
+  while (i < n) {
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const nameStart = i;
+    while (i < n && !SPACE.includes(rawAttrs[i] ?? '') && rawAttrs[i] !== '=') i += 1;
+    const name = rawAttrs.slice(nameStart, i);
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    if (rawAttrs[i] !== '=') {
+      if (i === nameStart) i += 1;
+      continue;
+    }
+    i += 1;
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const quote = rawAttrs[i];
+    if (quote !== '"' && quote !== "'") {
+      while (i < n && !SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+      continue;
+    }
+    const close = rawAttrs.indexOf(quote, i + 1);
+    if (close < 0) break;
+    const colon = name.lastIndexOf(':');
+    const localName = colon >= 0 ? name.slice(colon + 1) : name;
+    if (localName === 'r' && !foundR) {
+      foundR = true;
+      rValStart = i + 1;
+      rValEnd = close;
+      rQuote = quote;
+    }
+    i = close + 1;
+  }
+
+  const target = String(targetRowNo);
+  if (!foundR) return ` r="${target}"${rawAttrs}`;
+  if (rawAttrs.slice(rValStart, rValEnd) === target) return null;
+  return `${rawAttrs.slice(0, rValStart)}${target}${rQuote}${rawAttrs.slice(rValEnd + 1)}`;
+}
+
+// Rewrites a cell attribute `r="COL0"` (e.g. "A0", "AB0") to `r="COL<rowNo>"` in O(len(attrs)).
+// Returns null when the cell ref does not end in row 0 or no change is needed.
+function rewriteZeroCellRefAttr(rawAttrs: string, targetRowNo: number): string | null {
+  const n = rawAttrs.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const nameStart = i;
+    while (i < n && !SPACE.includes(rawAttrs[i] ?? '') && rawAttrs[i] !== '=') i += 1;
+    const name = rawAttrs.slice(nameStart, i);
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    if (rawAttrs[i] !== '=') {
+      if (i === nameStart) i += 1;
+      continue;
+    }
+    i += 1;
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const quote = rawAttrs[i];
+    if (quote !== '"' && quote !== "'") {
+      while (i < n && !SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+      continue;
+    }
+    const close = rawAttrs.indexOf(quote, i + 1);
+    if (close < 0) break;
+    const colon = name.lastIndexOf(':');
+    const localName = colon >= 0 ? name.slice(colon + 1) : name;
+    if (localName === 'r') {
+      const ref = rawAttrs.slice(i + 1, close);
+      let letterEnd = 0;
+      while (letterEnd < ref.length) {
+        const ch = ref.charCodeAt(letterEnd);
+        if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) letterEnd += 1;
+        else break;
+      }
+      if (letterEnd >= 1 && letterEnd <= 3 && ref.slice(letterEnd) === '0') {
+        const fixedRef = `${ref.slice(0, letterEnd)}${targetRowNo}`;
+        return `${rawAttrs.slice(0, i + 1)}${fixedRef}${quote}${rawAttrs.slice(close + 1)}`;
+      }
+      return null;
+    }
+    i = close + 1;
+  }
+  return null;
+}
+
+function rowNumberFromAttrs(rawAttrs: string): number | null {
+  const n = rawAttrs.length;
+  let i = 0;
+  while (i < n) {
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const nameStart = i;
+    while (i < n && !SPACE.includes(rawAttrs[i] ?? '') && rawAttrs[i] !== '=') i += 1;
+    const name = rawAttrs.slice(nameStart, i);
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    if (rawAttrs[i] !== '=') {
+      if (i === nameStart) i += 1;
+      continue;
+    }
+    i += 1;
+    while (i < n && SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+    const quote = rawAttrs[i];
+    if (quote !== '"' && quote !== "'") {
+      while (i < n && !SPACE.includes(rawAttrs[i] ?? '')) i += 1;
+      continue;
+    }
+    const close = rawAttrs.indexOf(quote, i + 1);
+    if (close < 0) break;
+    const colon = name.lastIndexOf(':');
+    const localName = colon >= 0 ? name.slice(colon + 1) : name;
+    if (localName === 'r') {
+      const value = rawAttrs.slice(i + 1, close).trim();
+      if (!isAsciiDigits(value)) return null;
+      const num = Number(value);
+      return Number.isSafeInteger(num) && num >= 1 ? num : null;
+    }
+    i = close + 1;
+  }
+  return null;
+}
+
+/**
+ * Strictly linear O(n) normalizer for malformed MISA .xlsx worksheet XML (`<row r="0">`, missing `r`,
+ * non-increasing/duplicate `r`, and `<c r="A0">` cell refs).
+ * - Zero regular expressions: immune to ReDoS on pathological inputs (e.g. 5 MB unclosed `<row>`).
+ * - Zero-copy fast path: returns the original `xml` string reference untouched when all rows are valid.
+ * - Must run inside `apps/extract` strictly AFTER ZIP-bomb (`readZipParts`) and XXE/DOCTYPE (`partText`) guards.
+ */
+export function normalizeXlsxWorksheetXml(xml: string): string {
+  const len = xml.length;
+  let cursor = 0;
+  let copyFrom = 0;
+  let chunks: string[] | null = null;
+  let nextRow = 1;
+  let currentRowNo = 1;
+  let inSheetData = false;
+
+  const pushReplacement = (start: number, end: number, replacement: string): void => {
+    if (chunks === null) chunks = [];
+    if (start > copyFrom) chunks.push(xml.slice(copyFrom, start));
+    chunks.push(replacement);
+    copyFrom = end;
+  };
+
+  while (cursor < len) {
+    const lt = xml.indexOf('<', cursor);
+    if (lt < 0) break;
+
+    if (xml.startsWith('<!--', lt)) {
+      const close = xml.indexOf('-->', lt + 4);
+      if (close < 0) break;
+      cursor = close + 3;
+      continue;
+    }
+    if (xml.startsWith('<?', lt)) {
+      const close = xml.indexOf('?>', lt + 2);
+      if (close < 0) break;
+      cursor = close + 2;
+      continue;
+    }
+    if (xml.startsWith('<!', lt)) {
+      // Leave unsupported markup for nextTag() to reject; do not alter or rescan.
+      break;
+    }
+
+    let j = lt + 1;
+    const closing = xml[j] === '/';
+    if (closing) j += 1;
+    const nameStart = j;
+    while (j < len && !' \t\r\n/>'.includes(xml[j] ?? '>')) j += 1;
+    if (j === nameStart) break;
+    const name = xml.slice(nameStart, j);
+    const attrStart = j;
+
+    let quote: string | null = null;
+    while (j < len) {
+      const ch = xml[j];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        break;
+      }
+      j += 1;
+    }
+    if (j >= len) {
+      // Unclosed tag: stop immediately in O(n) without rescanning or rewriting.
+      break;
+    }
+
+    const selfClosing = xml[j - 1] === '/';
+    const attrEnd = selfClosing ? j - 1 : j;
+    const tagEnd = j + 1;
+    const colon = name.indexOf(':');
+    const local = colon >= 0 ? name.slice(colon + 1) : name;
+
+    if (local === 'sheetData') {
+      inSheetData = !closing && !selfClosing;
+    } else if (inSheetData && !closing && local === 'row') {
+      const rawAttrs = xml.slice(attrStart, attrEnd);
+      const declared = rowNumberFromAttrs(rawAttrs);
+      const rowNo = declared !== null && declared >= nextRow ? declared : nextRow;
+      currentRowNo = rowNo;
+      nextRow = rowNo < Number.MAX_SAFE_INTEGER ? rowNo + 1 : Number.MAX_SAFE_INTEGER;
+      const rewrittenAttrs = rewriteRowAttr(rawAttrs, rowNo);
+      if (rewrittenAttrs !== null) {
+        pushReplacement(attrStart, attrEnd, rewrittenAttrs);
+      }
+    } else if (inSheetData && !closing && local === 'c') {
+      const rawAttrs = xml.slice(attrStart, attrEnd);
+      const rewrittenAttrs = rewriteZeroCellRefAttr(rawAttrs, currentRowNo);
+      if (rewrittenAttrs !== null) {
+        pushReplacement(attrStart, attrEnd, rewrittenAttrs);
+      }
+    }
+
+    cursor = tagEnd;
+  }
+
+  if (chunks === null) return xml;
+  if (copyFrom < len) chunks.push(xml.slice(copyFrom));
+  return chunks.join('');
+}
+
 function readRows(xml: string, from: number, limit: number, strings: string[], styles: CellStyles, limits: XlsxLimits): { rows: SheetRow[]; truncated: boolean } {
   const rows: SheetRow[] = [];
   let truncated = false;
@@ -520,7 +761,9 @@ export function readSheetAt(bytes: Uint8Array, index: number, limits: XlsxLimits
   if (!sheetBytes) throw new XlsxError('Tệp Excel bị hỏng (thiếu trang tính)');
   const strings = sharedStrings(parts.get('xl/sharedStrings.xml'), limits);
   const styles = cellStyles(parts.get('xl/styles.xml'));
-  const xml = partText(sheetBytes, sheetPath);
+  // Strictly after readZipParts() (ZIP-bomb/CRC/overlap guards) and partText() (XXE/DOCTYPE/ENTITY guard).
+  const rawXml = partText(sheetBytes, sheetPath);
+  const xml = limits.repairMalformedRows ? normalizeXlsxWorksheetXml(rawXml) : rawXml;
   const name = (attr(first, 'name') ?? '').slice(0, 200);
   // The rows are inside sheetData; anything before it (dimension, columns) and after it is not read.
   let p = 0;
