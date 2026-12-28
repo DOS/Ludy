@@ -271,6 +271,13 @@ export const zMailThreadListInput = z.strictObject({
 });
 export type MailThreadListInput = z.infer<typeof zMailThreadListInput>;
 
+export const zMailAiActionItem = z.strictObject({
+  title: z.string().min(1).max(160),
+  dueDate: z.string().nullable(),
+  ownerHint: z.string().max(80).nullable(),
+});
+export type MailAiActionItem = z.infer<typeof zMailAiActionItem>;
+
 export const zMailThreadSummaryView = z.strictObject({
   id: zId,
   mailboxId: zId,
@@ -287,6 +294,11 @@ export const zMailThreadSummaryView = z.strictObject({
   hasInvoiceCandidate: z.boolean(),
   labels: z.array(z.string()),
   privateDraftAuthorUserId: zId.nullable(),
+  aiSummary: z.string().nullable().optional(),
+  aiCategory: z.string().nullable().optional(),
+  aiActionItems: z.array(zMailAiActionItem).optional(),
+  aiTainted: z.boolean().optional(),
+  aiUpdatedAt: z.iso.datetime().nullable().optional(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });
@@ -310,6 +322,7 @@ export const zMailAttachmentView = z.strictObject({
   isInline: z.boolean(),
   contentId: z.string().nullable(),
   invoiceCandidate: z.boolean(),
+  financeFileId: zId.nullable().optional(),
   createdAt: z.iso.datetime(),
 });
 export type MailAttachmentView = z.infer<typeof zMailAttachmentView>;
@@ -614,3 +627,347 @@ export const zMailSyncImapStateView = z.strictObject({
   ),
 });
 export type MailSyncImapStateView = z.infer<typeof zMailSyncImapStateView>;
+
+// ============================================================================
+// Slice 4b (#13559): Vy AI wiring & 4 cross-app superpowers (Chat, Task, CRM, Finance)
+// ============================================================================
+
+export const MAIL_AI_LANGUAGES = ['vi', 'en'] as const;
+export type MailAiRpcLanguage = (typeof MAIL_AI_LANGUAGES)[number];
+
+export const MAIL_AI_REPLY_TONES = ['professional', 'friendly', 'concise', 'formal'] as const;
+export type MailAiRpcReplyTone = (typeof MAIL_AI_REPLY_TONES)[number];
+
+export const MAIL_AI_TRIAGE_PRIORITIES = ['urgent', 'action_needed', 'fyi', 'newsletter'] as const;
+export type MailAiRpcTriagePriority = (typeof MAIL_AI_TRIAGE_PRIORITIES)[number];
+
+export const MAIL_AI_TRIAGE_CATEGORIES = [
+  'customer',
+  'supplier',
+  'invoice',
+  'internal',
+  'newsletter',
+  'other',
+] as const;
+export type MailAiRpcTriageCategory = (typeof MAIL_AI_TRIAGE_CATEGORIES)[number];
+
+export const MAIL_AI_TRIAGE_INTENTS = [
+  'inquiry',
+  'quote_request',
+  'invoice_payment',
+  'order_support',
+  'scheduling',
+  'approval_request',
+  'status_update',
+  'marketing_newsletter',
+  'other',
+] as const;
+export type MailAiRpcTriageIntent = (typeof MAIL_AI_TRIAGE_INTENTS)[number];
+
+export const MAIL_AI_STATES = [
+  'used',
+  'fallback_ai_off',
+  'fallback_paused',
+  'fallback_budget',
+  'fallback_refused',
+  'fallback_error',
+  'fallback_busy',
+] as const;
+export type MailAiState = (typeof MAIL_AI_STATES)[number];
+
+export const zMailAiMessageInputView = z.strictObject({
+  direction: zMailMessageDirection,
+  sentAtIso: z.string(),
+  from: zMailAddress,
+  to: z.array(zMailAddress),
+  cc: z.array(zMailAddress),
+  subject: z.string(),
+  bodyText: z.string(),
+  attachments: z.array(
+    z.strictObject({
+      filename: z.string(),
+      contentType: z.string(),
+      sizeBytes: z.number().int().nonnegative(),
+    }),
+  ),
+});
+export type MailAiMessageInputView = z.infer<typeof zMailAiMessageInputView>;
+
+export const zMailAiTriageSourceInput = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+});
+export type MailAiTriageSourceInput = z.infer<typeof zMailAiTriageSourceInput>;
+
+export const zMailAiTriageCandidateLinkView = z.strictObject({
+  kind: z.enum(['crm_contact', 'crm_deal', 'teamwork_task', 'finance_invoice']),
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(120),
+});
+
+export const zMailAiTriageSourceView = z.strictObject({
+  eligible: z.boolean(),
+  skipReason: z
+    .enum(['not_found', 'mailbox_inactive', 'auto_triage_disabled', 'spam_or_trash', 'no_messages'])
+    .nullable(),
+  mailboxId: zId,
+  threadId: zId,
+  mailboxScope: zMailMailboxScope.nullable(),
+  ownerUserId: zId.nullable(),
+  aiStopped: z.boolean(),
+  threadSubject: z.string(),
+  messages: z.array(zMailAiMessageInputView),
+  candidateLinks: z.array(zMailAiTriageCandidateLinkView),
+});
+export type MailAiTriageSourceView = z.infer<typeof zMailAiTriageSourceView>;
+
+export const zMailAiTriageApplyInput = z.strictObject({
+  mailboxId: zId,
+  threadId: zId,
+  priority: z.enum(MAIL_AI_TRIAGE_PRIORITIES),
+  category: z.enum(MAIL_AI_TRIAGE_CATEGORIES),
+  intent: z.enum(MAIL_AI_TRIAGE_INTENTS),
+  reason: z.string().max(240),
+  actionItems: z.array(zMailAiActionItem).max(5),
+  invoiceAttachmentNames: z.array(z.string().max(160)).max(20),
+  mode: z.enum(['ai', 'deterministic']),
+});
+export type MailAiTriageApplyInput = z.infer<typeof zMailAiTriageApplyInput>;
+
+export const zMailAiSummarizeThreadInput = z.strictObject({
+  threadId: zId,
+  language: z.enum(MAIL_AI_LANGUAGES).optional(),
+  persist: z.boolean().default(true),
+});
+export type MailAiSummarizeThreadInput = z.infer<typeof zMailAiSummarizeThreadInput>;
+
+export const zMailAiSummarySourceView = z.strictObject({
+  threadId: zId,
+  mailboxId: zId,
+  mailboxScope: zMailMailboxScope,
+  threadSubject: z.string(),
+  canWriteThread: z.boolean(),
+  vyAllowed: z.boolean(),
+  aiStopped: z.boolean(),
+  messages: z.array(zMailAiMessageInputView),
+});
+export type MailAiSummarySourceView = z.infer<typeof zMailAiSummarySourceView>;
+
+export const zMailAiSummaryPersistInput = z.strictObject({
+  threadId: zId,
+  summary: z.string().min(1).max(2000),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: z.enum(MAIL_AI_STATES),
+});
+export type MailAiSummaryPersistInput = z.infer<typeof zMailAiSummaryPersistInput>;
+
+export const zMailAiSummarizeThreadResult = z.strictObject({
+  threadId: zId,
+  summary: z.string(),
+  bullets: z.array(z.string()),
+  keyDecisions: z.array(z.string()),
+  openQuestions: z.array(z.string()),
+  nextSteps: z.array(z.string()),
+  aiState: z.enum(MAIL_AI_STATES),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  humanApprovalRequired: z.literal(true),
+  persisted: z.boolean(),
+});
+export type MailAiSummarizeThreadResult = z.infer<typeof zMailAiSummarizeThreadResult>;
+
+export const zMailAiDraftReplyInput = z.strictObject({
+  threadId: zId,
+  language: z.enum(MAIL_AI_LANGUAGES).optional(),
+  tone: z.enum(MAIL_AI_REPLY_TONES).optional(),
+  replyAll: z.boolean().default(false),
+  userGuidance: z.string().max(500).nullable().optional(),
+});
+export type MailAiDraftReplyInput = z.infer<typeof zMailAiDraftReplyInput>;
+
+export const zMailAiDraftReplySourceView = z.strictObject({
+  threadId: zId,
+  mailboxId: zId,
+  mailboxScope: zMailMailboxScope,
+  mailboxEmailAddress: z.string(),
+  senderDisplayName: z.string(),
+  orgName: z.string(),
+  signatureText: z.string(),
+  threadSubject: z.string(),
+  vyAllowed: z.boolean(),
+  aiStopped: z.boolean(),
+  messages: z.array(zMailAiMessageInputView),
+});
+export type MailAiDraftReplySourceView = z.infer<typeof zMailAiDraftReplySourceView>;
+
+export const zMailAiDraftReplySaveInput = z.strictObject({
+  threadId: zId,
+  subject: z.string().min(1).max(1000),
+  bodyText: z.string().min(1).max(200_000),
+  replyAll: z.boolean().default(false),
+  source: z.enum(['ai', 'deterministic']),
+  aiState: z.enum(MAIL_AI_STATES),
+  cautionNote: z.string().max(240).nullable().optional(),
+});
+export type MailAiDraftReplySaveInput = z.infer<typeof zMailAiDraftReplySaveInput>;
+
+export const zMailAiDraftReplyResult = z.strictObject({
+  draft: zMailDraftSaveResult,
+  cautionNote: z.string().nullable(),
+  aiState: z.enum(MAIL_AI_STATES),
+  source: z.enum(['ai', 'deterministic']),
+  tainted: z.literal(true),
+  draftVisibility: z.literal('author_only'),
+  humanApprovalRequired: z.literal(true),
+});
+export type MailAiDraftReplyResult = z.infer<typeof zMailAiDraftReplyResult>;
+
+export const zMailThreadLinkView = z.strictObject({
+  id: zId,
+  mailboxId: zId,
+  threadId: zId,
+  targetKind: zMailThreadLinkTargetKind,
+  targetId: zId,
+  createdBy: zId,
+  createdAt: z.iso.datetime(),
+});
+export type MailThreadLinkView = z.infer<typeof zMailThreadLinkView>;
+
+export const zMailThreadLinksListInput = z.strictObject({
+  threadId: zId,
+});
+export type MailThreadLinksListInput = z.infer<typeof zMailThreadLinksListInput>;
+
+export const zMailCrossAppForwardToChatInput = z.strictObject({
+  threadId: zId,
+  channelId: zId,
+  parentMessageId: zId.optional(),
+  note: z.string().trim().max(2000).optional(),
+});
+export type MailCrossAppForwardToChatInput = z.infer<typeof zMailCrossAppForwardToChatInput>;
+
+export const zMailCrossAppForwardToChatResult = z.strictObject({
+  threadId: zId,
+  channelId: zId,
+  messageId: zId,
+  link: zMailThreadLinkView,
+});
+export type MailCrossAppForwardToChatResult = z.infer<typeof zMailCrossAppForwardToChatResult>;
+
+export const zMailCrossAppCreateTaskInput = z.strictObject({
+  threadId: zId,
+  projectId: zId.optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  description: z.string().max(8000).optional(),
+  assigneePositionId: zId.nullable().optional(),
+  due: z.iso.datetime().optional(),
+  priority: z.enum(['none', 'low', 'medium', 'high', 'urgent']).optional(),
+});
+export type MailCrossAppCreateTaskInput = z.infer<typeof zMailCrossAppCreateTaskInput>;
+
+export const zMailCrossAppCreateTaskResult = z.strictObject({
+  threadId: zId,
+  taskId: zId,
+  projectId: zId.nullable(),
+  link: zMailThreadLinkView,
+});
+export type MailCrossAppCreateTaskResult = z.infer<typeof zMailCrossAppCreateTaskResult>;
+
+export const zMailCrossAppCrmMatchesInput = z.strictObject({
+  threadId: zId,
+});
+export type MailCrossAppCrmMatchesInput = z.infer<typeof zMailCrossAppCrmMatchesInput>;
+
+export const zMailCrossAppCrmMatchDeal = z.strictObject({
+  id: zId,
+  title: z.string(),
+  stageName: z.string(),
+  status: z.string(),
+});
+export type MailCrossAppCrmMatchDeal = z.infer<typeof zMailCrossAppCrmMatchDeal>;
+
+export const zMailCrossAppCrmMatchParty = z.strictObject({
+  partyId: zId,
+  name: z.string(),
+  kind: z.string(),
+  email: z.string(),
+  openDeals: z.array(zMailCrossAppCrmMatchDeal),
+});
+export type MailCrossAppCrmMatchParty = z.infer<typeof zMailCrossAppCrmMatchParty>;
+
+export const zMailCrossAppCrmMatchesResult = z.strictObject({
+  threadId: zId,
+  crmEnabled: z.boolean(),
+  matches: z.array(zMailCrossAppCrmMatchParty),
+  existingLinks: z.array(zMailThreadLinkView),
+});
+export type MailCrossAppCrmMatchesResult = z.infer<typeof zMailCrossAppCrmMatchesResult>;
+
+export const zMailCrossAppLinkCrmInput = z.strictObject({
+  threadId: zId,
+  targetKind: z.enum(['crm_party', 'crm_deal']),
+  targetId: zId,
+  logActivity: z.boolean().default(true),
+});
+export type MailCrossAppLinkCrmInput = z.infer<typeof zMailCrossAppLinkCrmInput>;
+
+export const zMailCrossAppLinkCrmResult = z.strictObject({
+  threadId: zId,
+  targetKind: z.enum(['crm_party', 'crm_deal']),
+  targetId: zId,
+  partyId: zId,
+  dealId: zId.nullable(),
+  alreadyLinked: z.boolean(),
+  activityId: zId.nullable(),
+  link: zMailThreadLinkView,
+});
+export type MailCrossAppLinkCrmResult = z.infer<typeof zMailCrossAppLinkCrmResult>;
+
+export const zMailCrossAppAttachmentForFinanceInput = z.strictObject({
+  attachmentId: zId,
+});
+export type MailCrossAppAttachmentForFinanceInput = z.infer<typeof zMailCrossAppAttachmentForFinanceInput>;
+
+export const zMailCrossAppAttachmentForFinanceView = z.strictObject({
+  attachmentId: zId,
+  mailboxId: zId,
+  threadId: zId,
+  messageId: zId,
+  filename: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  sha256: z.string().regex(SHA256_RE),
+  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  financeFileId: zId.nullable(),
+});
+export type MailCrossAppAttachmentForFinanceView = z.infer<typeof zMailCrossAppAttachmentForFinanceView>;
+
+export const zMailCrossAppSendAttachmentToFinanceRpcInput = z.strictObject({
+  attachmentId: zId,
+  legalEntityId: zId.optional(),
+});
+export type MailCrossAppSendAttachmentToFinanceRpcInput = z.infer<
+  typeof zMailCrossAppSendAttachmentToFinanceRpcInput
+>;
+
+export const zMailCrossAppSendAttachmentToFinanceCommandInput = z.strictObject({
+  attachmentId: zId,
+  storageKey: z.string().min(1).max(256),
+  sha256: z.string().regex(SHA256_RE),
+  generation: z.string().min(1).max(256),
+  legalEntityId: zId.optional(),
+});
+export type MailCrossAppSendAttachmentToFinanceCommandInput = z.infer<
+  typeof zMailCrossAppSendAttachmentToFinanceCommandInput
+>;
+
+export const zMailCrossAppSendAttachmentToFinanceResult = z.strictObject({
+  attachmentId: zId,
+  threadId: zId,
+  fileId: zId,
+  alreadySent: z.boolean(),
+  duplicate: z.boolean(),
+  tainted: z.literal(true),
+  link: zMailThreadLinkView,
+});
+export type MailCrossAppSendAttachmentToFinanceResult = z.infer<typeof zMailCrossAppSendAttachmentToFinanceResult>;

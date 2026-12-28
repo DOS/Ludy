@@ -3,6 +3,20 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zMailAiDraftReplyInput,
+  zMailAiDraftReplyResult,
+  zMailAiSummarizeThreadInput,
+  zMailAiSummarizeThreadResult,
+  zMailCrossAppCreateTaskInput,
+  zMailCrossAppCreateTaskResult,
+  zMailCrossAppCrmMatchesInput,
+  zMailCrossAppCrmMatchesResult,
+  zMailCrossAppForwardToChatInput,
+  zMailCrossAppForwardToChatResult,
+  zMailCrossAppLinkCrmInput,
+  zMailCrossAppLinkCrmResult,
+  zMailCrossAppSendAttachmentToFinanceResult,
+  zMailCrossAppSendAttachmentToFinanceRpcInput,
   zMailDraftSaveInput,
   zMailDraftSaveResult,
   zMailFolderListInput,
@@ -24,6 +38,8 @@ import {
   zMailMessageSendResult,
   zMailThreadDetailView,
   zMailThreadGetInput,
+  zMailThreadLinkView,
+  zMailThreadLinksListInput,
   zMailThreadListInput,
   zMailThreadListResult,
   zMailThreadMarkReadInput,
@@ -74,4 +90,26 @@ export const mailContract = {
   messagePreviewTicket: oc
     .input(zMailMessagePreviewTicketInput)
     .output(zMailMessagePreviewTicketResult),
+  aiSummarizeThread: oc
+    .input(zMailAiSummarizeThreadInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailAiSummarizeThreadResult),
+  aiDraftReply: oc
+    .input(zMailAiDraftReplyInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailAiDraftReplyResult),
+  threadLinks: oc.input(zMailThreadLinksListInput).output(z.array(zMailThreadLinkView)),
+  crossAppForwardToChat: oc
+    .input(zMailCrossAppForwardToChatInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailCrossAppForwardToChatResult),
+  crossAppCreateTask: oc
+    .input(zMailCrossAppCreateTaskInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailCrossAppCreateTaskResult),
+  crossAppCrmMatches: oc
+    .input(zMailCrossAppCrmMatchesInput)
+    .output(zMailCrossAppCrmMatchesResult),
+  crossAppLinkCrm: oc
+    .input(zMailCrossAppLinkCrmInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailCrossAppLinkCrmResult),
+  crossAppSendAttachmentToFinance: oc
+    .input(zMailCrossAppSendAttachmentToFinanceRpcInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailCrossAppSendAttachmentToFinanceResult),
 };
