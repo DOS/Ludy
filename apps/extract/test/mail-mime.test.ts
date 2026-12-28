@@ -475,7 +475,7 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
     expect(parsedStripped.references).toEqual(['<good-id@example.test>']);
     expect(parsedStripped.authResults[0]).not.toContain('\u0000');
 
-    // HTML-only fallback strips BiDi controls and NUL bytes.
+    // HTML-only fallback strips BiDi controls and literal NUL bytes (and numeric &#0; never yields NUL).
     const bidiHtmlMime = buildMime([
       'From: sender@example.test',
       'To: user@example.test',
@@ -483,12 +483,13 @@ describe('readMailMime and sandboxed mail_mime endpoint', () => {
       'MIME-Version: 1.0',
       'Content-Type: text/html; charset=utf-8',
       '',
-      '<p>Hello \u202eWorld&#0;!</p>',
+      '<p>Hello \u202eWorld\u0000!</p>',
       '',
     ]);
     const parsedBidi = await readMailMime(bidiHtmlMime);
     expect(parsedBidi.sanitizedHtml).not.toContain('\u0000');
     expect(parsedBidi.bodyText).toBe('Hello World!');
+    expect(sanitizeMailHtml('<p>Zero&#0;Entity</p>').html).not.toContain('\u0000');
   });
 
   it('closes tags cleanly on oversized HTML, recomputes hasRemoteImages after truncation, preserves attachment disposition, and keeps URLs intact in Markdown signatures', async () => {

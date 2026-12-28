@@ -177,11 +177,12 @@ describe('mailPreviewTicket signing and verification', () => {
     expect(verifyMailPreviewTicket(signRawText(canonical), KEY, NOW)).toEqual(p);
 
     // Uppercase UUIDs are normalized on sign and rejected if raw-signed in uppercase.
-    const upper = makePayload({
+    const upper: MailPreviewTicketPayload = {
+      ...p,
       orgId: p.orgId.toUpperCase(),
       userId: p.userId.toUpperCase(),
       messageId: p.messageId.toUpperCase(),
-    });
+    };
     expect(signMailPreviewTicket(KEY, upper)).toBe(signMailPreviewTicket(KEY, p));
     expect(verifyMailPreviewTicket(signRawText(JSON.stringify(upper)), KEY, NOW)).toBeNull();
 

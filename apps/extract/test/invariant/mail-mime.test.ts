@@ -35,8 +35,8 @@ describe('mail_mime security invariants (#13416)', () => {
       maxMailAttachments: 50,
       maxMailAttachmentBytes: 25 * 1024 * 1024,
       maxMailTotalAttachmentBytes: 36 * 1024 * 1024,
-      maxMailFilenameChars: 200,
-      maxMailSignatureMarkdownChars: 4000,
+      maxMailFilenameChars: 255,
+      maxMailSignatureMarkdownChars: 8_000,
     });
   });
 
