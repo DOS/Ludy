@@ -884,8 +884,14 @@ export function applyStreamEventToChatState(
       };
     case 'agent.message': {
       const existingIndex = state.messages.findIndex((m) => m.id === event.messageId);
-      const tools =
-        event.role === 'coworker' ? (state.streamingTools ?? state.messages[existingIndex]?.tools) : undefined;
+      const earlier = state.messages[existingIndex]?.tools;
+      const pending = state.streamingTools;
+      // A reply sent again keeps its earlier steps; a replayed step replaces its first copy.
+      const merged =
+        earlier && pending
+          ? [...earlier.filter((step) => !pending.some((next) => next.id === step.id)), ...pending]
+          : (pending ?? earlier);
+      const tools = event.role === 'coworker' ? merged : undefined;
       const parsedUser = event.role === 'user' ? stripFramedAttachmentEnvelope(event.text) : null;
       const nextMessage: CoworkerChatMessage = {
         id: event.messageId,

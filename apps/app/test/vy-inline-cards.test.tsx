@@ -66,6 +66,13 @@ describe('chat state with tool events', () => {
     expect(state.messages[0]?.tools).toEqual(done);
   });
 
+  it('keeps the earlier tools of a reply that is sent again, once each', () => {
+    const second = { ...RESULT, toolCallId: 'c2' };
+    const state = replayEventsToChatState(events(RESULT, REPLY, second, REPLY, second, REPLY));
+    expect(state.messages).toHaveLength(1);
+    expect(state.messages[0]?.tools?.map((step) => step.id)).toEqual(['c1', 'c2']);
+  });
+
   it('keeps the tools on a reply that ends with the idle event, and does not leak them into the next turn', () => {
     const state = replayEventsToChatState(
       events(
