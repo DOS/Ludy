@@ -89,4 +89,6 @@ export const MEMBER_VY_FEATURE_TABLE = {
   'projects.tasks_from_note': { module: 'projects', expiryMinutes: 30 },
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
   'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
+  // Vy Routines Slice 1 (#13418, Refs #13366): system-started scheduled and manual routine runs executing under the routine owner's live RLS via enter_member_vy_context; counts-only result row, full summary on vy_routine_run.
+  'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
 } as const;

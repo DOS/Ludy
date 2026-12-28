@@ -12,12 +12,12 @@
 //   an edit of a posting.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type BankLineVoucher, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
+import { voucherCode, zAccountCode, zId, zLedgerPeriod, zBankMatchedBy, type AccountingRegime, type BankLineVoucher, type BankLookWhy, type BankMatchGroups, type BankMatched, type BankMatchLine, type VoucherType } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { openBankLine } from './bank-open-line.ts';
-import { BANK_LINE_PENDING_COMMANDS, BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
+import { BANK_LINE_PENDING_COMMANDS, BANK_SUGGESTIONS_MAX, bankLineStates, bankLineView, findBankLines, lineMatchesFor, readParties, settledMatchedInvoices } from './bank-match.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { linesWithLinkableVouchers } from './bank-voucher-link.ts';
 import { numbersIn } from './domain/bank-match.ts';
@@ -44,13 +44,13 @@ async function openBalancesBatch(
   legalEntityId: string,
   inflow: boolean,
   partyIds: readonly string[],
+  regime?: AccountingRegime,
 ): Promise<Map<string, DecimalValue>> {
   const out = new Map<string, DecimalValue>();
   if (partyIds.length === 0) return out;
-  const today = await databaseToday(ctx.trx);
-  const regime = regimeOf(await booksOn(ctx, legalEntityId, today));
-  const controlPrefix = isInternationalRegime(regime)
-    ? accountFor(regime, inflow ? 'accounts_receivable' : 'accounts_payable')
+  const resolvedRegime = regime ?? regimeOf(await booksOn(ctx, legalEntityId, await databaseToday(ctx.trx)));
+  const controlPrefix = isInternationalRegime(resolvedRegime)
+    ? accountFor(resolvedRegime, inflow ? 'accounts_receivable' : 'accounts_payable')
     : inflow
       ? '131'
       : '331';
@@ -70,30 +70,22 @@ async function openBalancesBatch(
   return out;
 }
 
+function settledInvoiceKey(partyId: string, invoice: { series: string; number: string }, inflow: boolean): string {
+  return `${invoiceKey(partyId, invoice)}:${inflow ? 'in' : 'out'}`;
+}
+
 // Batched check for whether a voucher this screen's clean group made, and not reversed since, already settles any of
-// the candidate (partyId, series, number) invoices (#8170).
+// the candidate (partyId, series, number, inflow) invoices on the matching AR/AP control account (#8170, #13497).
 async function settledThroughGroupBatch(
   ctx: QueryContext,
-  checks: ReadonlyArray<{ partyId: string; series: string; number: string }>,
+  legalEntityId: string,
+  checks: ReadonlyArray<{ partyId: string; series: string; number: string; inflow: boolean }>,
+  regime?: AccountingRegime,
 ): Promise<Set<string>> {
   const out = new Set<string>();
-  if (checks.length === 0) return out;
-  const partyIds = [...new Set(checks.map((c) => c.partyId))];
-  const numbers = [...new Set(checks.map((c) => c.number))];
-  const { rows } = await sql<{ party_id: string; series: string; number: string }>`
-    SELECT DISTINCT v.party_id::text AS party_id,
-           p.payload #>> '{matchedBy,invoice,series}' AS series,
-           p.payload #>> '{matchedBy,invoice,number}' AS number
-    FROM ludy_finance.cash_voucher v
-    JOIN ludy_finance.journal_entry j ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE} AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
-    JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
-    WHERE v.org_id = ${ctx.orgId}
-      AND v.party_id = ANY(${partyIds}::uuid[])
-      AND p.payload #>> '{matchedBy,invoice,number}' = ANY(${numbers}::text[])
-      AND p.payload #>> '{matchedBy,invoice,series}' IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id)`.execute(ctx.trx);
+  const rows = await settledMatchedInvoices(ctx, legalEntityId, checks, regime);
   for (const r of rows) {
-    out.add(invoiceKey(r.party_id, { series: r.series, number: r.number }));
+    out.add(settledInvoiceKey(r.partyId, { series: r.series, number: r.number }, r.inflow));
   }
   return out;
 }
@@ -167,7 +159,7 @@ export const bankMatchGroups = defineQuery({
     const preparedRows: PreparedRow[] = [];
     const inflowPartyIds = new Set<string>();
     const outflowPartyIds = new Set<string>();
-    const settledChecks: Array<{ partyId: string; series: string; number: string }> = [];
+    const settledChecks: Array<{ partyId: string; series: string; number: string; inflow: boolean }> = [];
 
     for (const line of orderedOpen) {
       const result = matchedByLine.get(line.id);
@@ -196,28 +188,32 @@ export const bankMatchGroups = defineQuery({
       if (needsCoverageCheck && partyId && only) {
         if (inflow) inflowPartyIds.add(partyId);
         else outflowPartyIds.add(partyId);
-        settledChecks.push({ partyId, series: only.series, number: only.number });
+        settledChecks.push({ partyId, series: only.series, number: only.number, inflow });
       }
       preparedRows.push({ id: line.id, line, made, truncated, partyId, exactInvoices, only, singleIsForeign, needsCoverageCheck, amount, inflow });
     }
 
     const balances = new Map<string, DecimalValue | null>();
+    const regime =
+      inflowPartyIds.size > 0 || outflowPartyIds.size > 0 || settledChecks.length > 0
+        ? regimeOf(await booksOn(ctx, legalEntityId, await databaseToday(ctx.trx)))
+        : undefined;
     if (inflowPartyIds.size > 0) {
-      const inflowBalances = await openBalancesBatch(ctx, legalEntityId, true, [...inflowPartyIds]);
+      const inflowBalances = await openBalancesBatch(ctx, legalEntityId, true, [...inflowPartyIds], regime);
       for (const partyId of inflowPartyIds) balances.set(`${partyId}:true`, inflowBalances.get(partyId) ?? null);
     }
     if (outflowPartyIds.size > 0) {
-      const outflowBalances = await openBalancesBatch(ctx, legalEntityId, false, [...outflowPartyIds]);
+      const outflowBalances = await openBalancesBatch(ctx, legalEntityId, false, [...outflowPartyIds], regime);
       for (const partyId of outflowPartyIds) balances.set(`${partyId}:false`, outflowBalances.get(partyId) ?? null);
     }
-    const settledInvoices = await settledThroughGroupBatch(ctx, settledChecks);
+    const settledInvoices = await settledThroughGroupBatch(ctx, legalEntityId, settledChecks, regime);
 
     const rows: Array<{ id: string; made: BankMatchLine; partyId: string | null; classified: Classified; amount: DecimalValue; inflow: boolean }> = [];
     for (const item of preparedRows) {
       let covers: boolean | null = null;
       if (item.needsCoverageCheck && item.partyId && item.only) {
         const balance = balances.get(`${item.partyId}:${item.inflow}`) ?? null;
-        covers = balance !== null && balance.greaterThanOrEqualTo(item.amount) && !settledInvoices.has(invoiceKey(item.partyId, item.only));
+        covers = balance !== null && balance.greaterThanOrEqualTo(item.amount) && !settledInvoices.has(settledInvoiceKey(item.partyId, item.only, item.inflow));
       }
       // At the size of the invoice read's cut, a party's second invoice of the amount may have been left out: not clean.
       // Single foreign-currency matches are also excluded from clean auto-approve so settlement FX rates & 515/635 are reviewed.

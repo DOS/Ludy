@@ -1,0 +1,590 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Vy Routines & Multi-Agent Orchestration wire contracts, curated starters, and zero-dependency
+// timezone-aware cron-next calculator (#13418, Refs #13366; docs/plan/vy-routines.md).
+import { z } from 'zod';
+import { zId } from './schemas.ts';
+
+export const VY_ROUTINE_WAKE_TYPE = 'vy.routine_due' as const;
+
+export const VY_ROUTINE_MAX_PER_ORG = 20;
+export const VY_ROUTINE_MAX_PLAN_STEPS = 6;
+export const VY_ROUTINE_MAX_MCP_STEPS_PER_RUN = 12;
+export const VY_ROUTINE_MAX_PROPOSALS_PER_RUN = 25;
+export const VY_ROUTINE_MIN_CADENCE_MINUTES = 60;
+
+export const VY_ROUTINE_STARTER_KINDS = [
+  'morning_executive_brief',
+  'weekly_pipeline_stale_deals',
+  'weekly_receivables_cash_risk',
+  'weekly_content_campaign_pace',
+  'weekly_teamwork_blockers',
+  'custom',
+] as const;
+export type VyRoutineStarterKind = (typeof VY_ROUTINE_STARTER_KINDS)[number];
+
+export const VY_ROUTINE_SCHEDULE_KINDS = [
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'custom_cron',
+  'manual',
+] as const;
+export type VyRoutineScheduleKind = (typeof VY_ROUTINE_SCHEDULE_KINDS)[number];
+
+export const VY_ROUTINE_UNHIRED_POLICIES = [
+  'deterministic_fallback',
+  'skip_step',
+  'pause_routine',
+] as const;
+export type VyRoutineUnhiredPolicy = (typeof VY_ROUTINE_UNHIRED_POLICIES)[number];
+
+export const VY_ROUTINE_STATUSES = [
+  'active',
+  'paused',
+  'halted_permission',
+  'halted_kill_switch',
+  'archived',
+] as const;
+export type VyRoutineStatus = (typeof VY_ROUTINE_STATUSES)[number];
+
+export const VY_ROUTINE_HALT_REASONS = [
+  'owner_removed',
+  'owner_lost_vy_use',
+  'owner_role_downgraded',
+  'owner_entity_scope_changed',
+  'pdpl_erased',
+  'kill_switch',
+  'coworker_disabled',
+  'system_paused',
+] as const;
+export type VyRoutineHaltReason = (typeof VY_ROUTINE_HALT_REASONS)[number];
+
+export const VY_ROUTINE_RUN_TRIGGER_KINDS = ['scheduled', 'manual_run', 'manual_test'] as const;
+export type VyRoutineRunTriggerKind = (typeof VY_ROUTINE_RUN_TRIGGER_KINDS)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_MODES = [
+  'open_core_deterministic',
+  'open_core_metered_ai',
+  'dos_claw_wake',
+] as const;
+export type VyRoutineRunExecutionMode = (typeof VY_ROUTINE_RUN_EXECUTION_MODES)[number];
+
+export const VY_ROUTINE_RUN_EXECUTION_OWNERS = ['worker', 'external_mcp'] as const;
+export type VyRoutineRunExecutionOwner = (typeof VY_ROUTINE_RUN_EXECUTION_OWNERS)[number];
+
+export const VY_ROUTINE_RUN_SOURCE_SCOPES = ['org', 'member_private'] as const;
+export type VyRoutineRunSourceScope = (typeof VY_ROUTINE_RUN_SOURCE_SCOPES)[number];
+
+export const VY_ROUTINE_RUN_STATUSES = [
+  'queued',
+  'running',
+  'waiting_approval',
+  'completed',
+  'partial',
+  'failed',
+  'halted',
+  'skipped',
+] as const;
+export type VyRoutineRunStatus = (typeof VY_ROUTINE_RUN_STATUSES)[number];
+
+export const VY_ROUTINE_DELEGATION_STATUSES = [
+  'running',
+  'waiting_approval',
+  'completed',
+  'skipped_unhired',
+  'failed',
+] as const;
+export type VyRoutineDelegationStatus = (typeof VY_ROUTINE_DELEGATION_STATUSES)[number];
+
+export const VY_ROUTINE_STEP_COWORKERS = ['gm', 'finance', 'sales', 'marketing', 'analytics'] as const;
+export type VyRoutineStepCoworker = (typeof VY_ROUTINE_STEP_COWORKERS)[number];
+
+export const VY_ROUTINE_DOMAIN_READS = [
+  'today_summary',
+  'today_weekly',
+  'finance_overview',
+  'finance_receivables',
+  'crm_sales_week',
+  'social_summary',
+  'ads_summary',
+  'projects_today',
+  'signals_open',
+] as const;
+export type VyRoutineDomainReadKey = (typeof VY_ROUTINE_DOMAIN_READS)[number];
+
+export const VY_ROUTINE_ACTION_KINDS = ['none', 'review_task'] as const;
+export type VyRoutineActionKind = (typeof VY_ROUTINE_ACTION_KINDS)[number];
+
+export const zVyRoutineStarterKind = z.enum(VY_ROUTINE_STARTER_KINDS);
+export const zVyRoutineScheduleKind = z.enum(VY_ROUTINE_SCHEDULE_KINDS);
+export const zVyRoutineUnhiredPolicy = z.enum(VY_ROUTINE_UNHIRED_POLICIES);
+export const zVyRoutineStatus = z.enum(VY_ROUTINE_STATUSES);
+export const zVyRoutineHaltReason = z.enum(VY_ROUTINE_HALT_REASONS);
+export const zVyRoutineRunTriggerKind = z.enum(VY_ROUTINE_RUN_TRIGGER_KINDS);
+export const zVyRoutineRunExecutionMode = z.enum(VY_ROUTINE_RUN_EXECUTION_MODES);
+export const zVyRoutineRunExecutionOwner = z.enum(VY_ROUTINE_RUN_EXECUTION_OWNERS);
+export const zVyRoutineRunSourceScope = z.enum(VY_ROUTINE_RUN_SOURCE_SCOPES);
+export const zVyRoutineRunStatus = z.enum(VY_ROUTINE_RUN_STATUSES);
+export const zVyRoutineDelegationStatus = z.enum(VY_ROUTINE_DELEGATION_STATUSES);
+export const zVyRoutineStepCoworker = z.enum(VY_ROUTINE_STEP_COWORKERS);
+export const zVyRoutineDomainReadKey = z.enum(VY_ROUTINE_DOMAIN_READS);
+export const zVyRoutineActionKind = z.enum(VY_ROUTINE_ACTION_KINDS);
+
+export const zVyRoutinePlanStep = z.object({
+  stepKey: z
+    .string()
+    .trim()
+    .min(1)
+    .max(48)
+    .regex(/^[a-z][a-z0-9_]{0,47}$/),
+  coworkerKey: zVyRoutineStepCoworker,
+  domainRead: zVyRoutineDomainReadKey,
+  actionKind: zVyRoutineActionKind.default('none'),
+});
+export type VyRoutinePlanStep = z.infer<typeof zVyRoutinePlanStep>;
+
+export interface VyRoutineStarterDefinition {
+  readonly starterKind: Exclude<VyRoutineStarterKind, 'custom'>;
+  readonly name: string;
+  readonly description: string;
+  readonly instruction: string;
+  readonly scheduleKind: VyRoutineScheduleKind;
+  readonly scheduleCron: string;
+  readonly coworkerPlan: readonly VyRoutinePlanStep[];
+}
+
+export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object.freeze([
+  {
+    starterKind: 'morning_executive_brief',
+    name: 'Tổng hợp đầu ngày cho giám đốc',
+    description: 'Vy rà soát công việc ưu tiên, công nợ quá hạn và cơ hội bán hàng mỗi sáng ngày làm việc.',
+    instruction: 'Tổng hợp ngắn gọn các đầu việc cần chú ý hôm nay, hóa đơn quá hạn cần thu và cơ hội bán hàng quan trọng.',
+    scheduleKind: 'weekdays',
+    scheduleCron: '0 8 * * 1-5',
+    coworkerPlan: [
+      { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+      { stepKey: 'ly_finance', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
+      { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_pipeline_stale_deals',
+    name: 'Rà soát cơ hội bán hàng chững lại',
+    description: 'Vy phối hợp Dy kiểm tra cơ hội bán hàng lâu chưa cập nhật vào sáng thứ Hai hàng tuần.',
+    instruction: 'Kiểm tra các cơ hội bán hàng đang mở và đề xuất việc rà soát cho đội kinh doanh.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 9 * * 1',
+    coworkerPlan: [
+      { stepKey: 'dy_pipeline', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
+      { stepKey: 'vy_signals', coworkerKey: 'gm', domainRead: 'signals_open', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_receivables_cash_risk',
+    name: 'Cảnh báo công nợ và dòng tiền tuần',
+    description: 'Vy phối hợp Ly tổng hợp công nợ phải thu quá hạn và tình hình sổ sách vào sáng thứ Tư.',
+    instruction: 'Rà soát công nợ quá hạn, khoản chờ đối chiếu và nêu rõ 3 mục cần ưu tiên thu hồi trong tuần.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 9 * * 3',
+    coworkerPlan: [
+      { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
+      { stepKey: 'ly_overview', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_content_campaign_pace',
+    name: 'Theo dõi nhịp nội dung và chiến dịch',
+    description: 'Vy phối hợp Uy kiểm tra tiến độ bài đăng và quảng cáo vào sáng thứ Năm hàng tuần.',
+    instruction: 'Tổng hợp tiến độ nội dung mạng xã hội và tình trạng chiến dịch quảng cáo trong tuần.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 9 * * 4',
+    coworkerPlan: [
+      { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
+      { stepKey: 'uy_ads', coworkerKey: 'marketing', domainRead: 'ads_summary', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_teamwork_blockers',
+    name: 'Rà soát việc chậm tiến độ cuối tuần',
+    description: 'Vy tổng hợp các đầu việc dự án quá hạn và điểm nghẽn vào sáng thứ Sáu hàng tuần.',
+    instruction: 'Liệt kê các đầu việc chậm tiến độ và đề xuất đầu việc kiểm tra cho quản lý.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 9 * * 5',
+    coworkerPlan: [
+      { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
+      { stepKey: 'vy_weekly', coworkerKey: 'gm', domainRead: 'today_weekly', actionKind: 'none' },
+    ],
+  },
+]);
+
+export const zVyRoutineCreateInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).default(''),
+  instruction: z.string().trim().min(1).max(4000),
+  starterKind: zVyRoutineStarterKind.nullable().optional(),
+  legalEntityId: zId.nullable().optional(),
+  scheduleKind: zVyRoutineScheduleKind,
+  scheduleCron: z.string().trim().min(9).max(64).nullable().optional(),
+  timezone: z.string().trim().min(1).max(64).default('Asia/Ho_Chi_Minh'),
+  coworkerPlan: z.array(zVyRoutinePlanStep).max(VY_ROUTINE_MAX_PLAN_STEPS).default([]),
+  unhiredPolicy: zVyRoutineUnhiredPolicy.default('deterministic_fallback'),
+  maxProposalsPerRun: z.number().int().min(1).max(VY_ROUTINE_MAX_PROPOSALS_PER_RUN).default(15),
+  startPaused: z.boolean().optional(),
+});
+export type VyRoutineCreateInput = z.infer<typeof zVyRoutineCreateInput>;
+
+export const zVyRoutineUpdateInput = z.object({
+  routineId: zId,
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).optional(),
+  instruction: z.string().trim().min(1).max(4000).optional(),
+  scheduleKind: zVyRoutineScheduleKind.optional(),
+  scheduleCron: z.string().trim().min(9).max(64).nullable().optional(),
+  timezone: z.string().trim().min(1).max(64).optional(),
+  coworkerPlan: z.array(zVyRoutinePlanStep).max(VY_ROUTINE_MAX_PLAN_STEPS).optional(),
+  unhiredPolicy: zVyRoutineUnhiredPolicy.optional(),
+  maxProposalsPerRun: z.number().int().min(1).max(VY_ROUTINE_MAX_PROPOSALS_PER_RUN).optional(),
+});
+export type VyRoutineUpdateInput = z.infer<typeof zVyRoutineUpdateInput>;
+
+export const zVyRoutineIdInput = z.object({
+  routineId: zId,
+});
+export type VyRoutineIdInput = z.infer<typeof zVyRoutineIdInput>;
+
+export const zVyRoutineEnableInput = z.object({
+  routineId: zId,
+  ownerUserId: zId.optional(),
+});
+export type VyRoutineEnableInput = z.infer<typeof zVyRoutineEnableInput>;
+
+export const zVyRoutineRunNowInput = z.object({
+  routineId: zId,
+  dryRun: z.boolean().optional(),
+});
+export type VyRoutineRunNowInput = z.infer<typeof zVyRoutineRunNowInput>;
+
+export const zVyRoutineListInput = z.object({
+  status: zVyRoutineStatus.optional(),
+  includeArchived: z.boolean().optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+export type VyRoutineListInput = z.infer<typeof zVyRoutineListInput>;
+
+export const zVyRoutineRunsListInput = z.object({
+  routineId: zId.optional(),
+  limit: z.number().int().min(1).max(50).optional(),
+});
+export type VyRoutineRunsListInput = z.infer<typeof zVyRoutineRunsListInput>;
+
+export const zVyRoutineRunDetailInput = z.object({
+  runId: zId,
+});
+export type VyRoutineRunDetailInput = z.infer<typeof zVyRoutineRunDetailInput>;
+
+export const zVyRoutineView = z.object({
+  id: zId,
+  ownerUserId: zId.nullable(),
+  legalEntityId: zId.nullable(),
+  name: z.string(),
+  description: z.string(),
+  instruction: z.string(),
+  starterKind: zVyRoutineStarterKind.nullable(),
+  scheduleKind: zVyRoutineScheduleKind,
+  scheduleCron: z.string().nullable(),
+  timezone: z.string(),
+  coworkerPlan: z.array(zVyRoutinePlanStep),
+  unhiredPolicy: zVyRoutineUnhiredPolicy,
+  maxProposalsPerRun: z.number().int(),
+  status: zVyRoutineStatus,
+  haltReason: zVyRoutineHaltReason.nullable(),
+  nextRunAt: z.string().nullable(),
+  lastRunAt: z.string().nullable(),
+  lastRunStatus: zVyRoutineRunStatus.nullable(),
+  createdBy: zId.nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type VyRoutineView = z.infer<typeof zVyRoutineView>;
+
+export const zVyRoutineRunView = z.object({
+  id: zId,
+  routineId: zId,
+  routineName: z.string().nullable().optional(),
+  ownerUserId: zId.nullable(),
+  triggerKind: zVyRoutineRunTriggerKind,
+  triggeredByUserId: zId.nullable(),
+  scheduledFor: z.string(),
+  executionMode: zVyRoutineRunExecutionMode,
+  executionOwner: zVyRoutineRunExecutionOwner,
+  sourceScope: zVyRoutineRunSourceScope,
+  privateRead: z.boolean(),
+  status: zVyRoutineRunStatus,
+  attemptCount: z.number().int(),
+  leaseExpiresAt: z.string().nullable(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+  wakeDeadlineAt: z.string().nullable(),
+  tainted: z.boolean(),
+  summary: z.string().nullable(),
+  deterministicCounts: z.record(z.string(), z.union([z.number(), z.string(), z.boolean(), z.null()])),
+  aiRunId: zId.nullable(),
+  aiTokensUsed: z.number().int(),
+  // Decimal integer micro-USD string on the wire (never raw JS floating-point money).
+  aiCostMicrousd: z.string().regex(/^\d+$/),
+  linkedTaskId: zId.nullable(),
+  externalGrantId: zId.nullable().optional(),
+  externalWakeDeliveryId: zId.nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type VyRoutineRunView = z.infer<typeof zVyRoutineRunView>;
+
+export const zVyRoutineRunProposalLink = z.object({
+  id: zId,
+  routineRunId: zId,
+  proposalId: zId,
+  stepId: zId.nullable(),
+  coworkerKey: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']),
+  createdAt: z.string(),
+});
+export type VyRoutineRunProposalLink = z.infer<typeof zVyRoutineRunProposalLink>;
+
+export const zVyRoutineRunDetailView = z.object({
+  run: zVyRoutineRunView,
+  proposals: z.array(zVyRoutineRunProposalLink),
+});
+export type VyRoutineRunDetailView = z.infer<typeof zVyRoutineRunDetailView>;
+
+// ---------------------------------------------------------------------------
+// Zero-dependency IANA timezone & cron-next calculator (min cadence >= 60 min)
+// ---------------------------------------------------------------------------
+
+interface ParsedCron {
+  minute: number;
+  hours: Set<number>;
+  daysOfMonth: Set<number>;
+  months: Set<number>;
+  daysOfWeek: Set<number>;
+  domWild: boolean;
+  dowWild: boolean;
+}
+
+const WEEKDAY_SHORT_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+export function isValidIanaTimezone(tz: string): boolean {
+  if (!tz || tz.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date(0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseCronField(field: string, min: number, max: number, normalizeSevenToZero = false): Set<number> | null {
+  const out = new Set<number>();
+  const parts = field.split(',');
+  if (parts.length === 0 || parts.length > 24) return null;
+  for (const part of parts) {
+    if (!part) return null;
+    const stepParts = part.split('/');
+    if (stepParts.length > 2) return null;
+    const rangeExpr = stepParts[0]!;
+    const step = stepParts.length === 2 ? Number(stepParts[1]) : 1;
+    if (!Number.isInteger(step) || step < 1 || step > max - min + 1) return null;
+
+    let start: number;
+    let end: number;
+    if (rangeExpr === '*') {
+      start = min;
+      end = max;
+    } else if (rangeExpr.includes('-')) {
+      const bounds = rangeExpr.split('-');
+      if (bounds.length !== 2 || !/^\d+$/.test(bounds[0]!) || !/^\d+$/.test(bounds[1]!)) return null;
+      start = Number(bounds[0]);
+      end = Number(bounds[1]);
+      if (start < min || end > max || start > end) return null;
+    } else {
+      if (!/^\d+$/.test(rangeExpr)) return null;
+      start = Number(rangeExpr);
+      end = stepParts.length === 2 ? max : start;
+      if (start < min || start > max) return null;
+    }
+
+    for (let v = start; v <= end; v += step) {
+      out.add(normalizeSevenToZero && v === 7 ? 0 : v);
+    }
+  }
+  return out.size > 0 ? out : null;
+}
+
+export function parseRoutineCron(cron: string): ParsedCron | null {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return null;
+  const [minExpr, hourExpr, domExpr, monthExpr, dowExpr] = parts as [string, string, string, string, string];
+  // Enforce >= 60-minute cadence: minute field must be a single exact minute 0..59 (no *, steps, lists, or ranges).
+  if (!/^\d{1,2}$/.test(minExpr)) return null;
+  const minute = Number(minExpr);
+  if (!Number.isInteger(minute) || minute < 0 || minute > 59) return null;
+
+  const hours = parseCronField(hourExpr, 0, 23);
+  const daysOfMonth = parseCronField(domExpr, 1, 31);
+  const months = parseCronField(monthExpr, 1, 12);
+  const daysOfWeek = parseCronField(dowExpr, 0, 7, true);
+  if (!hours || !daysOfMonth || !months || !daysOfWeek) return null;
+  return {
+    minute,
+    hours,
+    daysOfMonth,
+    months,
+    daysOfWeek,
+    domWild: domExpr === '*',
+    dowWild: dowExpr === '*',
+  };
+}
+
+export function validateRoutineSchedule(
+  scheduleKind: VyRoutineScheduleKind,
+  scheduleCron: string | null | undefined,
+  timezone: string,
+): { ok: true; normalizedCron: string | null } | { ok: false; message: string } {
+  if (!isValidIanaTimezone(timezone)) {
+    return { ok: false, message: 'Múi giờ không hợp lệ (cần mã múi giờ IANA, ví dụ Asia/Ho_Chi_Minh)' };
+  }
+  if (scheduleKind === 'manual') {
+    if (scheduleCron !== null && scheduleCron !== undefined && scheduleCron.trim() !== '') {
+      return { ok: false, message: 'Lịch chạy thủ công không được đặt biểu thức cron' };
+    }
+    return { ok: true, normalizedCron: null };
+  }
+  const normalized = (scheduleCron ?? '').trim().replace(/\s+/g, ' ');
+  if (normalized.length < 9 || normalized.length > 64) {
+    return { ok: false, message: 'Biểu thức lịch chạy cron không hợp lệ' };
+  }
+  const parsed = parseRoutineCron(normalized);
+  if (!parsed) {
+    return {
+      ok: false,
+      message: 'Lịch chạy cron phải có 5 trường chuẩn và tần suất tối thiểu mỗi 60 phút (phút là một số nguyên 0-59)',
+    };
+  }
+  return { ok: true, normalizedCron: normalized };
+}
+
+function zonedDateParts(date: Date, formatter: Intl.DateTimeFormat): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  dow: number;
+} {
+  const parts = formatter.formatToParts(date);
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  let hour = 0;
+  let minute = 0;
+  let dow = 0;
+  for (const part of parts) {
+    if (part.type === 'year') year = Number(part.value);
+    else if (part.type === 'month') month = Number(part.value);
+    else if (part.type === 'day') day = Number(part.value);
+    else if (part.type === 'hour') hour = Number(part.value) % 24;
+    else if (part.type === 'minute') minute = Number(part.value);
+    else if (part.type === 'weekday') dow = WEEKDAY_SHORT_MAP[part.value] ?? 0;
+  }
+  return { year, month, day, hour, minute, dow };
+}
+
+/**
+ * Computes the next strictly future UTC Date matching `scheduleCron` in `timezone`.
+ * Steps hour-by-hour once aligned to `parsed.minute`, scanning up to 370 days (~8880 iterations max, < 5ms).
+ */
+export function computeNextRoutineRunAt(
+  scheduleKind: VyRoutineScheduleKind,
+  scheduleCron: string | null | undefined,
+  timezone: string,
+  from: Date = new Date(),
+): Date | null {
+  if (scheduleKind === 'manual' || !scheduleCron) return null;
+  if (!isValidIanaTimezone(timezone)) return null;
+  const parsed = parseRoutineCron(scheduleCron);
+  if (!parsed) return null;
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    weekday: 'short',
+    hourCycle: 'h23',
+  });
+
+  // Start at the next whole minute strictly after `from`.
+  let candidateMs = Math.floor(from.getTime() / 60_000) * 60_000 + 60_000;
+
+  // Align to the target minute in `timezone` (handles half-hour/quarter-hour offset zones too).
+  for (let i = 0; i < 60; i += 1) {
+    const p = zonedDateParts(new Date(candidateMs), formatter);
+    if (p.minute === parsed.minute) break;
+    candidateMs += 60_000;
+  }
+
+  // Scan up to 370 days in 1-hour increments (max 8880 checks).
+  const maxHours = 370 * 24;
+  for (let i = 0; i < maxHours; i += 1) {
+    const candidate = new Date(candidateMs);
+    const p = zonedDateParts(candidate, formatter);
+    if (p.minute !== parsed.minute) {
+      // Re-align across unusual DST transitions.
+      const diff = (parsed.minute - p.minute + 60) % 60;
+      candidateMs += diff * 60_000;
+      continue;
+    }
+    const monthMatch = parsed.months.has(p.month);
+    const hourMatch = parsed.hours.has(p.hour);
+    const domMatch = parsed.daysOfMonth.has(p.day);
+    const dowMatch = parsed.daysOfWeek.has(p.dow);
+    const dayMatch = parsed.domWild && parsed.dowWild
+      ? true
+      : parsed.domWild
+        ? dowMatch
+        : parsed.dowWild
+          ? domMatch
+          : domMatch || dowMatch;
+
+    if (monthMatch && hourMatch && dayMatch) {
+      return candidate;
+    }
+    candidateMs += 3_600_000;
+  }
+  return null;
+}
+
+export function formatRoutineScheduledOn(date: Date, timezone: string): string {
+  const tz = isValidIanaTimezone(timezone) ? timezone : 'Asia/Ho_Chi_Minh';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return `${year}-${month}-${day}`;
+}

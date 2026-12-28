@@ -27,6 +27,7 @@ import {
   zBankPayrollMatchesInput,
   zId,
   zLedgerPeriod,
+  type AccountingRegime,
   type BankCashTransferCandidate,
   type BankInternalTransferCandidate,
   type BankInternalTransferMatch,
@@ -51,6 +52,7 @@ import type { MemberRole } from '@ludy/db';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, evaluateBankMatchConfidence, money, type DecimalValue } from '@ludy/l10n-vn';
 import { chartAccounts } from './accounts.ts';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { minorUnits, orgBookCurrency } from './book-currency.ts';
@@ -687,6 +689,76 @@ export interface LineMatchResult {
   truncated: boolean;
 }
 
+// Checks whether an unreversed voucher in the same legal entity actually clears any amount of the matching
+// AR/AP control account for any of the given (partyId, series, number, inflow) invoices, rather than trusting
+// matchedBy.invoice alone (expense-only 642 vouchers have settled = 0 and stay open, while partial or full
+// 131/331 settlements block a duplicate full-amount match, #13497).
+export async function settledMatchedInvoices(
+  ctx: QueryContext,
+  legalEntityId: string,
+  checks: ReadonlyArray<{ partyId: string; series: string; number: string; inflow: boolean }>,
+  regime?: AccountingRegime,
+): Promise<Array<{ partyId: string; series: string; number: string; inflow: boolean }>> {
+  if (checks.length === 0) return [];
+  const resolvedRegime = regime ?? regimeOf(await booksOn(ctx, legalEntityId, await databaseToday(ctx.trx)));
+  const intl = isInternationalRegime(resolvedRegime);
+  const arPrefix = intl ? accountFor(resolvedRegime, 'accounts_receivable') : '131';
+  const apPrefix = intl ? accountFor(resolvedRegime, 'accounts_payable') : '331';
+  const arMatch = intl
+    ? sql<boolean>`(l.account_code = ${arPrefix} OR l.account_code LIKE ${`${arPrefix}.%`})`
+    : prefixConditionSql(sql.ref('l.account_code'), arPrefix);
+  const apMatch = intl
+    ? sql<boolean>`(l.account_code = ${apPrefix} OR l.account_code LIKE ${`${apPrefix}.%`})`
+    : prefixConditionSql(sql.ref('l.account_code'), apPrefix);
+  const partyIds = [...new Set(checks.map((c) => c.partyId))];
+  const numbers = [...new Set(checks.map((c) => c.number))];
+  const { rows } = await sql<{ party_id: string; series: string; number: string; inflow: boolean }>`
+    SELECT DISTINCT
+           v.party_id::text AS party_id,
+           p.payload #>> '{matchedBy,invoice,series}' AS series,
+           p.payload #>> '{matchedBy,invoice,number}' AS number,
+           (v.voucher_type IN ('cash_receipt', 'bank_credit')) AS inflow
+    FROM ludy_finance.cash_voucher v
+    JOIN ludy_finance.journal_entry j
+      ON j.org_id = v.org_id
+     AND j.source_id = v.id
+     AND j.source_type = ${VOUCHER_SOURCE}
+     AND j.reverses_entry_id IS NULL
+     AND ${latestRevision('j')}
+    JOIN ludy_kernel.proposal p
+      ON p.org_id = v.org_id
+     AND p.id = v.proposal_id
+    CROSS JOIN LATERAL (
+      SELECT coalesce(pg_catalog.sum(
+        CASE
+          WHEN v.voucher_type IN ('cash_receipt', 'bank_credit') THEN l.credit - l.debit
+          ELSE l.debit - l.credit
+        END
+      ), 0) AS settled
+      FROM ludy_finance.journal_line l
+      WHERE l.org_id = j.org_id
+        AND l.entry_id = j.id
+        AND l.party_id = v.party_id
+        AND (
+          (v.voucher_type IN ('cash_receipt', 'bank_credit') AND ${arMatch})
+          OR (v.voucher_type IN ('cash_payment', 'bank_debit') AND ${apMatch})
+        )
+    ) x
+    WHERE v.org_id = ${ctx.orgId}::uuid
+      AND v.legal_entity_id = ${legalEntityId}::uuid
+      AND v.party_id = ANY(${partyIds}::uuid[])
+      AND p.payload #>> '{matchedBy,invoice,number}' = ANY(${numbers}::text[])
+      AND p.payload #>> '{matchedBy,invoice,series}' IS NOT NULL
+      AND x.settled > 0
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_entry r
+        WHERE r.org_id = j.org_id
+          AND r.reverses_entry_id = j.id
+      )`.execute(ctx.trx);
+  return rows.map((r) => ({ partyId: r.party_id, series: r.series, number: r.number, inflow: r.inflow }));
+}
+
 export interface ResolvedBankDraftPropagation {
   readonly result: BankMatchPropagationResult;
   readonly matchedBy: { kind: 'suggested'; reason: BankMatchReason; invoice: { series: string; number: string } };
@@ -739,21 +811,15 @@ export async function resolvePropagatedBankDraftParty(
   const openBalance = balRow?.balance != null ? new Decimal(balRow.balance) : null;
   if (!openBalance || openBalance.lessThan(amount)) return null;
 
-  const settled = await sql<{ found: boolean }>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM ludy_finance.cash_voucher v
-      JOIN ludy_finance.journal_entry j
-        ON j.org_id = v.org_id AND j.source_id = v.id AND j.source_type = ${VOUCHER_SOURCE}
-       AND j.reverses_entry_id IS NULL AND ${latestRevision('j')}
-      JOIN ludy_kernel.proposal p ON p.org_id = v.org_id AND p.id = v.proposal_id
-      WHERE v.org_id = ${ctx.orgId}
-        AND v.party_id = ${suggested.party.id}::uuid
-        AND p.payload #>> '{matchedBy,invoice,series}' = ${exact.series}
-        AND p.payload #>> '{matchedBy,invoice,number}' = ${exact.number}
-        AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = j.org_id AND r.reverses_entry_id = j.id)
-    ) AS found`.execute(ctx.trx);
-  if (settled.rows[0]?.found === true) return null;
+  const settled = await settledMatchedInvoices(
+    ctx,
+    line.legalEntityId,
+    [{ partyId: suggested.party.id, series: exact.series, number: exact.number, inflow }],
+    regime,
+  );
+  if (settled.some((r) => r.partyId === suggested.party.id && r.series === exact.series && r.number === exact.number && r.inflow === inflow)) {
+    return null;
+  }
 
   const hasExisting = await linesWithLinkableVouchers(ctx, [line]);
   if (hasExisting.has(line.id)) return null;

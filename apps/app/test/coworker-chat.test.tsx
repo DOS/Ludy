@@ -1035,10 +1035,15 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
   it('shows calm loading skeleton before GET /coworkers resolves and never flashes composer when unconfigured', async () => {
     let resolveCoworkers!: (res: Response) => void;
-    globalThis.fetch = (() =>
-      new Promise<Response>((resolve) => {
-        resolveCoworkers = resolve;
-      })) as typeof fetch;
+    globalThis.fetch = ((input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/coworkers')) {
+        return new Promise<Response>((resolve) => {
+          resolveCoworkers = resolve;
+        });
+      }
+      return new Promise<Response>(() => {});
+    }) as typeof fetch;
 
     const body = domHarness.installScopedDom();
     const container = new FakeDomNode(1, 'div');

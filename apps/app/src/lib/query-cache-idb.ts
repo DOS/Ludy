@@ -8,6 +8,11 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { AUTH_STORAGE_KEY } from './auth.ts';
 import { bumpCacheEpoch } from './cache-epoch.ts';
+import {
+  VY_CACHED_EVENT_THREADS_MAX_PER_ORG,
+  clearLastActiveVyThreadIds,
+  purgeOtherUsersLastActiveVyThreadIds,
+} from './coworker-chat-cache.ts';
 import { jwtClaims } from './oauth-login.ts';
 import { parseOrgPathname } from './org-path.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname } from './sign-hash.ts';
@@ -1064,6 +1069,7 @@ export async function purgeOtherUsersQueryCache(options: {
     (options.keepUserId?.trim() ? fingerprintCacheUserId(options.keepUserId.trim()) : null) ??
     readAuthSessionFingerprint(options.deps);
   if (!keepFingerprint) return 0;
+  purgeOtherUsersLastActiveVyThreadIds({ keepUserFingerprint: keepFingerprint });
   const timeoutMs = options.timeoutMs ?? QUERY_CACHE_WIPE_TIMEOUT_MS;
   const purgeWork = (async (): Promise<number> => {
     const db = await openCacheDatabase(options.deps);
@@ -1150,9 +1156,29 @@ async function putScopeBatchAndEnforceBounds(
       return a.persistedAt - b.persistedAt;
     });
 
-    let totalBytes = kept.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
-    let remainingCount = kept.length;
+    // Bound per-org Vy chat event threads (LRU) so opening many threads never evicts core org queries (#13507).
+    let coworkerEventCount = 0;
     for (const item of kept) {
+      if (classifyPersistableQuery(item.queryKey)?.path === 'coworker-chat.events') {
+        coworkerEventCount += 1;
+      }
+    }
+    const postThreadCapKept: PersistedQueryEntry[] = [];
+    for (const item of kept) {
+      if (
+        coworkerEventCount > VY_CACHED_EVENT_THREADS_MAX_PER_ORG &&
+        classifyPersistableQuery(item.queryKey)?.path === 'coworker-chat.events'
+      ) {
+        toDelete.add(item.id);
+        coworkerEventCount -= 1;
+        continue;
+      }
+      postThreadCapKept.push(item);
+    }
+
+    let totalBytes = postThreadCapKept.reduce((sum, item) => sum + (item.approxBytes || 0), 0);
+    let remainingCount = postThreadCapKept.length;
+    for (const item of postThreadCapKept) {
       if (remainingCount <= maxEntries && totalBytes <= maxBytes) break;
       // Preserve at least the newest single entry in this batch even if a single entry is near the cap.
       if (remainingCount <= 1) break;
@@ -1503,9 +1529,11 @@ function resetClientForSessionChange(
 
   if (nextFingerprint) {
     // Purge prior accounts' IndexedDB entries while preserving the newly active account's entries.
+    purgeOtherUsersLastActiveVyThreadIds({ keepUserFingerprint: nextFingerprint });
     void purgeOtherUsersQueryCache({ keepUserFingerprint: nextFingerprint, deps: options.deps });
   } else {
     // Session disappeared without SIGNED_OUT: wipe IndexedDB locally without disrupting another tab's sign-in.
+    clearLastActiveVyThreadIds();
     void wipeQueryCache({ reason: 'session_expired', broadcast: false, deps: options.deps });
   }
 
@@ -2428,6 +2456,7 @@ export async function wipeQueryCache(options: {
   bootHydratedState = null;
   // Capture active fingerprint at wipe request time so pending-wipe replay targets the exact account (#13315).
   const activeFingerprint = options.orgId ? readAuthSessionFingerprint(options.deps) : null;
+  clearLastActiveVyThreadIds({ orgId: options.orgId, userFingerprint: activeFingerprint });
   // Record a durable pending-wipe marker before opening IDB so even if a slow open outlasts
   // navigation or the caller's timeout, the next boot completes the wipe before hydrating (#13280).
   recordPendingWipeMarker(options.orgId, activeFingerprint, options.deps);
@@ -2542,6 +2571,7 @@ export function startQueryCacheSync(options: {
     hydrationEpoch += 1;
     bootHydratedState = null;
     const activeFingerprint = message.orgId ? readAuthSessionFingerprint(options.deps) : null;
+    clearLastActiveVyThreadIds({ orgId: message.orgId, userFingerprint: activeFingerprint });
     recordPendingWipeMarker(message.orgId, activeFingerprint, options.deps);
 
     if (message.reason === 'org_revoked' && message.orgId) {

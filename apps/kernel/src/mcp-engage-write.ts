@@ -15,7 +15,7 @@
 // `kernel.conversation.follow_up` has no R1 tool: its task is an event and wakes the assignee's agent, which the sealed write context does not allow; `ludy_conversation_follow_up` asks for it as a proposal (E4, #4148).
 import { z } from 'zod';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
-import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact } from '@ludy/kernel';
+import { mcpConversationAssign, mcpConversationLinkContact, mcpConversationNote, mcpConversationReopen, mcpConversationResolve, mcpConversationSetIntent, mcpPartyCreate, mcpPartyFillContact, mcpRoutineLinkProposal, mcpRoutineStepRecord } from '@ludy/kernel';
 import { CONVERSATION_INTENTS, ENRICHMENT_EXTERNAL_PROPOSAL_FIELDS, type McpWriteScopeId } from '@ludy/kernel-contract';
 import { mcpAdsCampaignDraftSave } from '@ludy/mod-ads';
 import { mcpEmailCampaignDraftSave, mcpEmailCampaignRevise, mcpEmailOptOut, mcpEmailTemplateDraftSave } from '@ludy/mod-email';
@@ -499,6 +499,43 @@ export function engageWriteTools(runtime: Runtime, actor: UserActor, orgId: stri
         required: ['itemId', 'inserted', 'status', 'sentiment', 'tainted'],
       },
       project: (v) => pick(v, ['itemId', 'inserted', 'status', 'sentiment', 'tainted']),
+    }),
+    tool({
+      name: 'ludy_routine_step_record',
+      scope: ENGAGE,
+      title: 'Record a Vy Routine execution step',
+      description: `Appends ONE bounded progress or delegation step onto a live Vy Routine run (runId from a vy.routine_due wake event) owned by external_mcp within its wake deadline. Maximum 12 steps per run; zero PII or raw payloads allowed in summaries. Refuses closed runs, worker-owned runs, expired wake deadlines, and non-routine subjects. ${TAINT}${LIMIT}${NEVER}`,
+      command: mcpRoutineStepRecord,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          stepId: ID,
+          runId: ID,
+          stepOrder: { type: 'integer' },
+          kind: ID,
+          status: ID,
+        },
+        required: ['stepId', 'runId', 'stepOrder', 'kind', 'status'],
+      },
+      project: (v) => pick(v, ['stepId', 'runId', 'stepOrder', 'kind', 'status']),
+    }),
+    tool({
+      name: 'ludy_routine_link_proposal',
+      scope: ENGAGE,
+      title: 'Link a pending proposal to a Vy Routine run',
+      description: `Links ONE pending proposal that THIS connection just proposed (via ludy_propose) to a live Vy Routine run (runId from a vy.routine_due wake event) owned by external_mcp within its wake deadline. Refuses proposals created by other grants, non-pending proposals, runs at their proposal cap, and closed or expired runs. Never approves or executes the proposal. ${LIMIT}${NEVER}`,
+      command: mcpRoutineLinkProposal,
+      outputSchema: {
+        type: 'object',
+        properties: {
+          linkId: ID,
+          runId: ID,
+          proposalId: ID,
+          coworkerKey: ID,
+        },
+        required: ['linkId', 'runId', 'proposalId', 'coworkerKey'],
+      },
+      project: (v) => pick(v, ['linkId', 'runId', 'proposalId', 'coworkerKey']),
     }),
   ];
 }

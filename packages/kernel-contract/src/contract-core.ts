@@ -147,6 +147,19 @@ import {
   zVyActivityListInput,
   zVyActivityListResult,
 } from './vy-activity.ts';
+import {
+  zVyRoutineCreateInput,
+  zVyRoutineEnableInput,
+  zVyRoutineIdInput,
+  zVyRoutineListInput,
+  zVyRoutineRunDetailInput,
+  zVyRoutineRunDetailView,
+  zVyRoutineRunNowInput,
+  zVyRoutineRunView,
+  zVyRoutineRunsListInput,
+  zVyRoutineUpdateInput,
+  zVyRoutineView,
+} from './vy-routines.ts';
 
 // Proposal reminders (issue #676): days before the approvers are reminded and before the owners are told; and expiry
 // (#876): days after which a proposal still pending expires. Expiry needs the escalation and comes after it.
@@ -540,11 +553,23 @@ export const coreContractParts = {
         ]),
       ),
   },
-  // Vy Workspace v2 unified Activity/Tasks lifecycle feed and progress timeline (#13279, Refs #13271).
+  // Vy Workspace v2 unified Activity/Tasks lifecycle feed and progress timeline (#13279, Refs #13271), plus Vy Routines (#13418, Refs #13366).
   vy: {
     activity: {
       list: oc.input(zVyActivityListInput.optional()).output(zVyActivityListResult),
       detail: oc.input(zVyActivityDetailInput).output(zVyActivityDetailResult),
+    },
+    routines: {
+      list: oc.input(zVyRoutineListInput.optional()).output(z.array(zVyRoutineView)),
+      get: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      create: oc.input(zVyRoutineCreateInput).output(zVyRoutineView),
+      update: oc.input(zVyRoutineUpdateInput).output(zVyRoutineView),
+      enable: oc.input(zVyRoutineEnableInput).output(zVyRoutineView),
+      pause: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      archive: oc.input(zVyRoutineIdInput).output(zVyRoutineView),
+      runNow: oc.input(zVyRoutineRunNowInput).output(zVyRoutineRunView),
+      runsList: oc.input(zVyRoutineRunsListInput.optional()).output(z.array(zVyRoutineRunView)),
+      runDetail: oc.input(zVyRoutineRunDetailInput).output(zVyRoutineRunDetailView),
     },
   },
 };

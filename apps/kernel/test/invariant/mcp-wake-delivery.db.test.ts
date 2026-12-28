@@ -290,6 +290,38 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
       ['bad status in projects.automation_wake', { ...projectAuto, data: { ...projectAutoData, status: 'backlog' } }],
     ];
     for (const [name, body] of hostileProjectAuto) await expect(insertProjectAuto(body), name).rejects.toThrow();
+    // Vy Routines Mode B wake (#13418, graduated from Step 0 #13385 / #13397): strictly 4 zero-PII data keys
+    // (`routine_id`, `run_id`, 6-value `starter_kind`, `YYYY-MM-DD` `scheduled_on`); rejects names, instructions, camelCase, or cross-row IDs.
+    const vyRoutine = { ...head, type: 'vy.routine_due' };
+    const vyRoutineData = {
+      routine_id: randomUUID(),
+      run_id: randomUUID(),
+      starter_kind: 'morning_executive_brief',
+      scheduled_on: '2026-12-28',
+    };
+    const insertVyRoutine = (body: unknown) =>
+      admin((c) =>
+        c.query(
+          `INSERT INTO ludy_kernel.agent_wake_delivery (org_id, id, grant_id, type, body) VALUES ($1, $2, $3, 'vy.routine_due', $4::jsonb)`,
+          [orgA, id, grant, JSON.stringify(body)],
+        ),
+      );
+    await expect(insertVyRoutine({ ...vyRoutine, data: vyRoutineData })).resolves.toBeDefined();
+    await admin((c) => c.query(`DELETE FROM ludy_kernel.agent_wake_delivery WHERE id = $1`, [id]));
+    const hostileVyRoutine: Array<[string, unknown]> = [
+      ['no created_at in vy.routine_due', (({ created_at: _omit, ...rest }) => ({ ...rest, data: vyRoutineData }))(vyRoutine)],
+      ['name in vy.routine_due', { ...vyRoutine, data: { ...vyRoutineData, name: 'Nguyen Van A brief' } }],
+      ['instruction in vy.routine_due', { ...vyRoutine, data: { ...vyRoutineData, instruction: 'Call customer' } }],
+      ['camelCase keys in vy.routine_due', { ...vyRoutine, data: { routineId: vyRoutineData.routine_id, runId: vyRoutineData.run_id, starterKind: 'custom', scheduledOn: '2026-12-28' } }],
+      ['invalid starter_kind in vy.routine_due', { ...vyRoutine, data: { ...vyRoutineData, starter_kind: 'free_text_kind' } }],
+      ['non-date scheduled_on in vy.routine_due', { ...vyRoutine, data: { ...vyRoutineData, scheduled_on: '2026-12-28T01:00:00Z' } }],
+      ['uppercase routine_id in vy.routine_due', { ...vyRoutine, data: { ...vyRoutineData, routine_id: vyRoutineData.routine_id.toUpperCase() } }],
+      ['missing run_id in vy.routine_due', { ...vyRoutine, data: { routine_id: vyRoutineData.routine_id, starter_kind: 'custom', scheduled_on: '2026-12-28' } }],
+      ['another org id in vy.routine_due', { ...vyRoutine, org: orgB, data: vyRoutineData }],
+      ['another grant id in vy.routine_due', { ...vyRoutine, grant: randomUUID(), data: vyRoutineData }],
+      ['another event id in vy.routine_due', { ...vyRoutine, id: randomUUID(), data: vyRoutineData }],
+    ];
+    for (const [name, body] of hostileVyRoutine) await expect(insertVyRoutine(body), name).rejects.toThrow();
     // The function itself answers false, never NULL, for a body without created_at, for every type: the CHECK and the trigger treat NULL as a pass for a CHECK, so the answer must be a plain false (#4026).
     const verdict = async (body: unknown, type: string) =>
       (await admin((c) => c.query<{ ok: boolean | null }>(`SELECT ludy_kernel.mcp_wake_body_ok($1::jsonb, $2::uuid, $3::uuid, $4::uuid, $5::text) AS ok`, [JSON.stringify(body), id, orgA, grant, type]))).rows[0]?.ok;
@@ -300,6 +332,8 @@ suite('the wake-up delivery of an MCP grant (#3024, step b)', () => {
     expect(await verdict({ ...noInstant, type: 'meetings.minutes_published', data: minutesData }, 'meetings.minutes_published')).toBe(false);
     expect(await verdict({ ...noInstant, type: 'projects.automation_wake', data: projectAutoData }, 'projects.automation_wake')).toBe(false);
     expect(await verdict({ ...head, type: 'projects.automation_wake', data: projectAutoData }, 'projects.automation_wake')).toBe(true);
+    expect(await verdict({ ...noInstant, type: 'vy.routine_due', data: vyRoutineData }, 'vy.routine_due')).toBe(false);
+    expect(await verdict({ ...head, type: 'vy.routine_due', data: vyRoutineData }, 'vy.routine_due')).toBe(true);
     expect(await verdict({ ...noInstant, type: 'engage.zz_unregistered', data: {} }, 'engage.zz_unregistered')).toBe(false);
     expect(await verdict({ ...head, type: 'ping', data: {} }, 'ping'), 'control: the same body with created_at').toBe(true);
     // The signal keys table holds only a rule's short name and ids.
