@@ -582,11 +582,10 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
-      await c.query('UPDATE ludy_ads.ad_launch SET end_on = $3::date, commit_until = $3::date WHERE org_id = $1 AND id = $2', [
-        o.orgId,
-        winner.launchId,
-        addDays(today, -1),
-      ]);
+      await c.query(
+        'UPDATE ludy_ads.ad_launch SET end_on = $3::date, commit_until = $3::date, amount = daily_budget * ($3::date - start_on + 1) WHERE org_id = $1 AND id = $2',
+        [o.orgId, winner.launchId, addDays(today, -1)],
+      );
       await c.query('ALTER TABLE ludy_ads.ad_launch ENABLE ALWAYS TRIGGER launch_guard');
       await c.query('COMMIT');
     });
