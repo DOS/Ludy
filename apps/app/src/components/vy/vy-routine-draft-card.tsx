@@ -203,7 +203,7 @@ export function VyRoutineDraftCard({
             disabled={!canUseVy || parseMutation.isPending}
             onClick={handleUseSample}
             data-testid="vy-routine-draft-sample-button"
-            className={cn('h-8 text-xs text-primary', PHONE_TARGET)}
+            className={cn('min-h-8 text-xs text-primary', PHONE_TARGET)}
           >
             {t('draft.useSampleButton')}
           </Button>
@@ -254,33 +254,48 @@ export function VyRoutineDraftCard({
         </form>
       </Card>
 
-      <div role="status" aria-live="polite" aria-busy={parseMutation.isPending}>
-        {draft ? (
-          <ProposalSurface
-            proposed
-            data-testid="vy-routine-draft-preview"
-            data-draft-source={draft.source}
-            data-draft-ai-state={draft.aiState}
-            className="space-y-4 p-4"
-          >
-            <CoworkerAttribution
-              coworker="gm"
-              name={resolveCoworkerDisplayName('gm', coworkerNames)}
-              title={t('draft.previewTitle')}
-              titleAs="h3"
-              badgeLabel={
-                draft.source === 'ai' ? t('draft.sourceAiBadge') : t('draft.sourceDeterministicBadge')
-              }
-              badgeVariant={draft.source === 'ai' ? 'proposal' : 'secondary'}
-              badgeTestId="vy-routine-draft-source-badge"
-              source={
-                draft.aiState === 'budget'
-                  ? t('draft.aiBudgetFallbackNote')
-                  : draft.source === 'deterministic'
-                    ? t('draft.aiOffFallbackNote')
-                    : t('draft.aiPreviewNote')
-              }
-            />
+      <div role="status" aria-live="polite" className="sr-only">
+        {parseMutation.isPending
+          ? t('draft.parsingButton')
+          : draft
+            ? t('draft.previewReadyAnnouncement', { title: draft.title })
+            : ''}
+      </div>
+
+      {draft ? (
+        <ProposalSurface
+          proposed
+          data-testid="vy-routine-draft-preview"
+          data-draft-source={draft.source}
+          data-draft-ai-state={draft.aiState}
+          className="space-y-4 p-4"
+        >
+          <CoworkerAttribution
+            coworker="gm"
+            name={resolveCoworkerDisplayName('gm', coworkerNames)}
+            title={t('draft.previewTitle')}
+            titleAs="h3"
+            badgeLabel={
+              draft.source === 'ai'
+                ? t('draft.sourceAiBadge')
+                : draft.aiState === 'off'
+                  ? t('draft.sourceDeterministicBadge')
+                  : t('draft.sourceRuleFallbackBadge')
+            }
+            badgeVariant={draft.source === 'ai' ? 'proposal' : 'secondary'}
+            badgeTestId="vy-routine-draft-source-badge"
+            source={
+              draft.aiState === 'budget'
+                ? t('draft.aiBudgetFallbackNote')
+                : draft.aiState === 'busy'
+                  ? t('draft.aiBusyFallbackNote')
+                  : draft.aiState === 'fallback'
+                    ? t('draft.aiRuleFallbackNote')
+                    : draft.source === 'deterministic'
+                      ? t('draft.aiOffFallbackNote')
+                      : t('draft.aiPreviewNote')
+            }
+          />
 
             {/* Editable Title */}
             <div className="space-y-1.5">
@@ -346,7 +361,7 @@ export function VyRoutineDraftCard({
                     </span>
                     <span>{t(`domainReads.${step.domainRead}`)}</span>
                     {step.actionKind === 'review_task' ? (
-                      <Badge variant="outline" className="text-[11px]">
+                      <Badge variant="outline" className="text-xs">
                         {t('draft.reviewTaskTag')}
                       </Badge>
                     ) : null}
@@ -452,9 +467,8 @@ export function VyRoutineDraftCard({
                 {createMutation.isPending ? t('draft.savingButton') : t('draft.saveAndEnableButton')}
               </Button>
             </div>
-          </ProposalSurface>
-        ) : null}
-      </div>
+        </ProposalSurface>
+      ) : null}
     </section>
   );
 }

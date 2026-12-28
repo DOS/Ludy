@@ -76,8 +76,8 @@ export async function parseVyRoutineDraftRpc(
   // Always check active membership, vy.use permission, 4-level kill switches, and AI budget first.
   const gate = await runtime.query<VyRoutineDraftParseGate>('kernel.vy.routine.draft_parse_gate', {}, ctx);
 
-  // When AI is unconfigured or stopped, return deterministic preview without taking a DraftBudget ticket.
-  if (!ai.reader || gate.aiStopped) {
+  // When AI is unconfigured, caller is read-only (viewer), or kill switch is active, return deterministic preview without taking a DraftBudget ticket.
+  if (!ai.reader || !gate.canCreateRoutine || gate.aiStopped) {
     return buildValidatedDeterministic(input, 'off');
   }
   if (gate.aiBudgetSpent) {
@@ -103,7 +103,7 @@ export async function parseVyRoutineDraftRpc(
                   {},
                   ctx,
                 );
-                if (liveGate.aiStopped) {
+                if (!liveGate.canCreateRoutine || liveGate.aiStopped) {
                   stoppedDuringCall = true;
                   return true;
                 }
@@ -118,9 +118,14 @@ export async function parseVyRoutineDraftRpc(
         )
       : await runReader();
 
-    // Re-verify kill switch right after model completion so a mid-flight stop discards AI output.
+    if (stoppedDuringCall) {
+      ticket.refund?.();
+      return buildValidatedDeterministic(input, 'off');
+    }
+
+    // Re-verify kill switch and role right after model completion so a mid-flight stop discards AI output.
     const postGate = await runtime.query<VyRoutineDraftParseGate>('kernel.vy.routine.draft_parse_gate', {}, ctx);
-    if (stoppedDuringCall || postGate.aiStopped) {
+    if (!postGate.canCreateRoutine || postGate.aiStopped) {
       ticket.refund?.();
       return buildValidatedDeterministic(input, 'off');
     }

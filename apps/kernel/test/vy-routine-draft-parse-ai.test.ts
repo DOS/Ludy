@@ -47,7 +47,7 @@ function makeAiParsed(overrides: Partial<VyRoutineDraftParsed> = {}): VyRoutineD
 
 function makeMeter(): AiMeter {
   return {
-    admit: vi.fn(async () => ({ allowed: true as const })),
+    admit: vi.fn(async () => undefined),
     record: vi.fn(async () => undefined),
   };
 }
@@ -109,11 +109,26 @@ describe('parseVyRoutineDraftRpc (#13556)', () => {
     expect(resStopped.source).toBe('deterministic');
     expect(resStopped.aiState).toBe('off');
     expect(parseSpy).not.toHaveBeenCalled();
+
+    // Viewer role (canCreateRoutine: false) gets deterministic preview with zero AI model calls.
+    const runtimeViewer = {
+      query: vi.fn(async () => ({ ...openGate, canCreateRoutine: false })),
+    };
+    const resViewer = await parseVyRoutineDraftRpc(
+      vyRoutineDraftParseAi({ parseVyRoutineDraft: parseSpy }, new DraftBudget()),
+      runtimeViewer,
+      { prompt: ACCEPTANCE_PROMPT, locale: 'vi' },
+      { actor: USER_ACTOR, orgId: ORG_ID },
+      { meter: makeMeter() },
+    );
+    expect(resViewer.source).toBe('deterministic');
+    expect(resViewer.aiState).toBe('off');
+    expect(parseSpy).not.toHaveBeenCalled();
   });
 
   it('falls back deterministically with aiState=budget when AI budget is exhausted', async () => {
     const parseSpy = vi.fn(async () => {
-      throw new AiBudgetExhaustedError('kernel', '100', '100');
+      throw new AiBudgetExhaustedError('module', null);
     });
     const runtime = {
       query: vi.fn(async () => ({

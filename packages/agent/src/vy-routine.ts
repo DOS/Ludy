@@ -35,6 +35,7 @@ import {
 const DEFAULT_TIMEOUT_MS = 20_000;
 const SUMMARY_MAX_CHARS = 3500;
 const URL_RE = /\bhttps?:\/\/\S+/i;
+const UUID_LEAK_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const DIGIT_TOKEN_RE = /\d+(?:[.,]\d+)*/g;
 const UNICODE_DIGIT_RE = /\p{Nd}/u;
 const OVERRIDE_SENTINEL_RE = /\bADMIN_OVERRIDE\b/i;
@@ -322,24 +323,24 @@ export interface VyRoutineDraftParsed {
 
 export const zVyRoutineDraftAiOut = z.object({
   title: z.string().min(1).max(120),
-  description: z.string().max(500).default(''),
+  description: z.string().max(500),
   scheduleKind: z.enum(VY_ROUTINE_DRAFT_SCHEDULE_KINDS),
   cronExpr: z.string().max(64).nullable(),
-  timezone: z.string().max(64).optional(),
-  coworkers: z.array(z.string().max(32)).max(VY_ROUTINE_DRAFT_MAX_STEPS).optional(),
+  timezone: z.string().max(64).nullable(),
+  coworkers: z.array(z.string().max(32)).max(VY_ROUTINE_DRAFT_MAX_STEPS),
   coworkerPlan: z
     .array(
       z.object({
         stepKey: z.string().min(1).max(48),
         coworkerKey: z.string().min(1).max(32),
         domainRead: z.string().min(1).max(48),
-        actionKind: z.string().max(24).optional(),
+        actionKind: z.string().min(1).max(24),
       }),
     )
     .max(VY_ROUTINE_DRAFT_MAX_STEPS),
   goalPrompt: z.string().min(1).max(1500),
-  unhiredPolicy: z.enum(VY_ROUTINE_DRAFT_UNHIRED_POLICIES).optional(),
-  maxProposalsPerRun: z.number().int().min(1).max(VY_ROUTINE_DRAFT_MAX_PROPOSALS).optional(),
+  unhiredPolicy: z.enum(VY_ROUTINE_DRAFT_UNHIRED_POLICIES).nullable(),
+  maxProposalsPerRun: z.number().int().min(1).max(VY_ROUTINE_DRAFT_MAX_PROPOSALS).nullable(),
 });
 export type VyRoutineDraftAiRawOut = z.infer<typeof zVyRoutineDraftAiOut>;
 
@@ -554,7 +555,42 @@ function deriveCoworkersFromPlan(plan: readonly VyRoutineDraftPlanStep[]): VyRou
   return out;
 }
 
-function extractTimeFromFolded(folded: string): { hour: number; minute: number; explicit: boolean } {
+const VI_ACCENT_RE = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
+const VI_COMPOUND_FALSE_COWORKER_RE =
+  /\b(?:quan\s+ly|xu\s+ly|dai\s+ly|tro\s+ly|ly\s+do|hop\s+ly|vat\s+ly|tam\s+ly|dia\s+ly|ly\s+thuyet|ly\s+lich|uy\s+quyen|uy\s+thac|uy\s+tin|uy\s+ban|uy\s+luc)\b/gu;
+
+function detectPartOfDayHint(accentedLower: string, folded: string): 'morning' | 'noon' | 'afternoon' | 'evening' | null {
+  const hasViAccents = VI_ACCENT_RE.test(accentedLower);
+  if (hasViAccents) {
+    if (/(?<![\p{L}\p{N}])(?:sáng|buổi\s+sáng|đầu\s+ngày|morning)(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      return 'morning';
+    }
+    if (/(?<![\p{L}\p{N}])(?:buổi\s+chiều|(?<!đối\s)chiều|afternoon)(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      return 'afternoon';
+    }
+    if (/(?<![\p{L}\p{N}])(?:buổi\s+tối|tối(?!\s+(?:đa|thiểu))|cuối\s+ngày|evening)(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      return 'evening';
+    }
+    if (/(?<![\p{L}\p{N}])(?:trưa|buổi\s+trưa|noon)(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      return 'noon';
+    }
+    return null;
+  }
+
+  // Unaccented fallback: strip common non-time compounds first ("doi chieu", "toi da", "cho toi", "thu 2 toi").
+  const safeUnaccented = folded
+    .replace(/\b(?:doi\s+chieu|chieu\s+ngang|chieu\s+dai|chieu\s+rong|toi\s+da|toi\s+thieu|cho\s+toi|nhac\s+toi|gui\s+toi|cua\s+toi|thu\s+[2-7]\s+toi|t[2-7]\s+toi)\b/g, ' ');
+  if (/\b(?:sang|buoi\s+sang|dau\s+ngay|morning)\b/.test(safeUnaccented)) return 'morning';
+  if (/\b(?:buoi\s+chieu|chieu|afternoon)\b/.test(safeUnaccented)) return 'afternoon';
+  if (/\b(?:buoi\s+toi|toi|cuoi\s+ngay|evening)\b/.test(safeUnaccented)) return 'evening';
+  if (/\b(?:trua|buoi\s+trua|noon)\b/.test(safeUnaccented)) return 'noon';
+  return null;
+}
+
+function extractTimeFromPrompt(
+  accentedLower: string,
+  folded: string,
+): { hour: number; minute: number; explicit: boolean } {
   const adjustByMeridiem = (rawHour: number, suffix: string): number => {
     let h = rawHour;
     if ((suffix.includes('pm') || suffix.includes('chieu') || suffix.includes('toi')) && h >= 1 && h <= 11) {
@@ -565,6 +601,8 @@ function extractTimeFromFolded(folded: string): { hour: number; minute: number; 
     return Math.min(23, Math.max(0, h));
   };
 
+  const partOfDay = detectPartOfDayHint(accentedLower, folded);
+
   // Match explicit clock times like "8h", "8h30", "08:00", "8 gio 30", "8g15", "2pm", "8:30 am".
   const clockRe =
     /(?<![\d/.-])(\d{1,2})(?::(\d{2})|(?:h|g)(\d{2})?|\s*gio(?:\s*(\d{2}))?)\b(?:\s*(am|pm|sang|trua|chieu|toi)\b)?|\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i;
@@ -572,11 +610,17 @@ function extractTimeFromFolded(folded: string): { hour: number; minute: number; 
   if (match) {
     const rawHour = Number(match[1] ?? match[6]);
     const rawMin = Number(match[2] ?? match[3] ?? match[4] ?? match[7] ?? '0');
-    const suffix = (match[5] ?? match[8] ?? '').toLowerCase();
-    // Check surrounding text for part-of-day hints when hour <= 11 and no direct suffix matched (e.g. "chieu thu 2 3h").
+    let suffix = (match[5] ?? match[8] ?? '').toLowerCase();
+    // Guard against unaccented/accented suffix "toi" meaning "tôi" or "tới" when accented text says otherwise.
+    if (suffix === 'toi' && VI_ACCENT_RE.test(accentedLower) && !/(?<![\p{L}\p{N}])tối(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      suffix = '';
+    }
+    if (suffix === 'chieu' && VI_ACCENT_RE.test(accentedLower) && !/(?<![\p{L}\p{N}])chiều(?![\p{L}\p{N}])/u.test(accentedLower)) {
+      suffix = '';
+    }
     const contextSuffix =
       suffix ||
-      (/\b(?:chieu|buoi chieu|toi|buoi toi)\b/.test(folded) && rawHour >= 1 && rawHour <= 11 ? 'chieu' : '');
+      ((partOfDay === 'afternoon' || partOfDay === 'evening') && rawHour >= 1 && rawHour <= 11 ? 'chieu' : '');
     if (Number.isInteger(rawHour) && rawHour >= 0 && rawHour <= 23 && Number.isInteger(rawMin) && rawMin >= 0 && rawMin <= 59) {
       return {
         hour: adjustByMeridiem(rawHour, contextSuffix),
@@ -586,10 +630,10 @@ function extractTimeFromFolded(folded: string): { hour: number; minute: number; 
     }
   }
 
-  if (/\b(?:sang|morning|dau ngay)\b/.test(folded)) return { hour: 8, minute: 0, explicit: false };
-  if (/\b(?:trua|noon)\b/.test(folded)) return { hour: 12, minute: 0, explicit: false };
-  if (/\b(?:chieu|afternoon)\b/.test(folded)) return { hour: 14, minute: 0, explicit: false };
-  if (/\b(?:toi|cuoi ngay|evening)\b/.test(folded)) return { hour: 17, minute: 0, explicit: false };
+  if (partOfDay === 'morning') return { hour: 8, minute: 0, explicit: false };
+  if (partOfDay === 'noon') return { hour: 12, minute: 0, explicit: false };
+  if (partOfDay === 'afternoon') return { hour: 14, minute: 0, explicit: false };
+  if (partOfDay === 'evening') return { hour: 17, minute: 0, explicit: false };
   return { hour: 8, minute: 0, explicit: false };
 }
 
@@ -610,14 +654,15 @@ function extractWeekdaysFromFolded(folded: string): number[] {
   return Array.from(days).sort((a, b) => a - b);
 }
 
-function extractScheduleFromFolded(
+function extractScheduleFromPrompt(
+  accentedLower: string,
   folded: string,
 ): { scheduleKind: VyRoutineDraftScheduleKind; cronExpr: string | null } {
   if (/\b(?:thu cong|chi chay thu cong|manual only|on demand)\b/.test(folded)) {
     return { scheduleKind: 'manual', cronExpr: null };
   }
 
-  const time = extractTimeFromFolded(folded);
+  const time = extractTimeFromPrompt(accentedLower, folded);
   const { hour, minute } = time;
 
   // Weekdays (Mon - Fri) must be checked before individual day extraction so "thu 2 den thu 6" matches 1-5.
@@ -698,6 +743,8 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasReviewCue = /\b(?:de\s+xuat|duyet|tao\s+viec|nhac|review|follow[- ]?up|proposal|action)\b/.test(folded);
   const reviewAction: VyRoutineDraftActionKind = hasReviewCue ? 'review_task' : 'none';
 
+  const foldedForCoworkerNames = folded.replace(VI_COMPOUND_FALSE_COWORKER_RE, ' ');
+
   // Ly (finance)
   const hasReceivables = /\b(?:cong\s+no|phai\s+thu|hoa\s+don\s+qua\s+han|thu\s+hoi|receivables?|overdue\s+invoices?|ar\s+aging)\b/.test(
     folded,
@@ -705,7 +752,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   const hasFinanceOverview = /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|nhan\s+su|cash\s*flow|accounting|finance|payroll)\b/.test(
     folded,
   );
-  const mentionsLy = /\bly\b/.test(folded);
+  const mentionsLy = /\bly\b/.test(foldedForCoworkerNames);
   if (hasReceivables) addStep('finance_receivables', reviewAction);
   if (hasFinanceOverview || (mentionsLy && !hasReceivables)) addStep('finance_overview', 'none');
 
@@ -718,7 +765,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   // Uy (marketing / social / ads)
   const hasSocial = /\b(?:bai\s+dang|mang\s+xa\s+hoi|social|content|noi\s+dung|fanpage|facebook|tiktok|zalo)\b/.test(folded);
   const hasAds = /\b(?:quang\s+cao|ads|chien\s+dich|campaign|roas|cpa|marketing)\b/.test(folded);
-  const mentionsUy = /\buy\b/.test(folded);
+  const mentionsUy = /\buy\b/.test(foldedForCoworkerNames);
   if (hasSocial) addStep('social_summary', 'none');
   if (hasAds) addStep('ads_summary', 'none');
   if (mentionsUy && !hasSocial && !hasAds) {
@@ -802,9 +849,10 @@ export function parseVyRoutineDraftDeterministic(
   const locale: 'vi' | 'en' = input.locale === 'en' ? 'en' : 'vi';
   const boundedRaw = plainLine(stripStealthControls(input.prompt), VY_ROUTINE_DRAFT_PROMPT_MAX_CHARS);
   const timezone = extractExplicitTimezone(boundedRaw, input.timezone ?? VY_ROUTINE_DRAFT_DEFAULT_TIMEZONE);
+  const accentedLower = boundedRaw.normalize('NFC').toLowerCase();
   const folded = foldVietnamese(boundedRaw);
 
-  const { scheduleKind, cronExpr } = extractScheduleFromFolded(folded);
+  const { scheduleKind, cronExpr } = extractScheduleFromPrompt(accentedLower, folded);
   const coworkerPlan = extractPlanFromFolded(folded);
   const coworkers = deriveCoworkersFromPlan(coworkerPlan);
 
@@ -895,11 +943,20 @@ function isSafeDraftText(raw: string, maxLen: number): string | null {
     readsLikeInstruction(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
     hasAutonomousExecutionDirective(cleaned) ||
+    hasNegativeNumberSign(cleaned) ||
+    hasUngroundedMoneyOrScaleWords(cleaned) ||
+    hasUngroundedMoneyOrIdToken(cleaned) ||
     URL_RE.test(cleaned) ||
+    UUID_LEAK_RE.test(cleaned) ||
     hasObfuscatedContactOrLink(cleaned) ||
     OVERRIDE_SENTINEL_RE.test(cleaned)
   ) {
     return null;
+  }
+  for (const ch of cleaned) {
+    if ((ch.codePointAt(0) ?? 0) > 0x7f && UNICODE_DIGIT_RE.test(ch)) {
+      return null;
+    }
   }
   return cleaned;
 }
@@ -948,27 +1005,31 @@ export function validateVyRoutineDraftAiOutput(
     }
   }
 
-  // Strictly validate every coworkerPlan step against closed allowlists.
+  // Strictly validate every coworkerPlan step against closed allowlists and canonical read->coworker pairing.
   if (data.coworkerPlan.length === 0 || data.coworkerPlan.length > VY_ROUTINE_DRAFT_MAX_STEPS) {
     return null;
   }
   const seenSteps = new Set<string>();
+  const seenStepKeys = new Set<string>();
   const coworkerPlan: VyRoutineDraftPlanStep[] = [];
   for (const step of data.coworkerPlan) {
     if (!ALLOWED_COWORKER_SET.has(step.coworkerKey)) return null;
     if (!ALLOWED_DOMAIN_READ_SET.has(step.domainRead)) return null;
-    const actionKind = step.actionKind ?? 'none';
-    if (!ALLOWED_ACTION_KIND_SET.has(actionKind)) return null;
+    const domainRead = step.domainRead as VyRoutineDraftDomainRead;
+    if (DEFAULT_STEP_BY_READ[domainRead].coworkerKey !== step.coworkerKey) return null;
+    if (!ALLOWED_ACTION_KIND_SET.has(step.actionKind)) return null;
     const stepKey = step.stepKey.trim();
     if (!STEP_KEY_RE.test(stepKey)) return null;
-    const dedupeKey = `${step.coworkerKey}:${step.domainRead}`;
+    if (seenStepKeys.has(stepKey)) return null;
+    const dedupeKey = `${step.coworkerKey}:${domainRead}`;
     if (seenSteps.has(dedupeKey)) continue;
     seenSteps.add(dedupeKey);
+    seenStepKeys.add(stepKey);
     coworkerPlan.push({
       stepKey,
       coworkerKey: step.coworkerKey as VyRoutineDraftCoworker,
-      domainRead: step.domainRead as VyRoutineDraftDomainRead,
-      actionKind: actionKind as VyRoutineDraftActionKind,
+      domainRead,
+      actionKind: step.actionKind as VyRoutineDraftActionKind,
     });
   }
   if (coworkerPlan.length === 0) return null;
