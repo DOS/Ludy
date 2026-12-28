@@ -6,7 +6,7 @@
 // state reset on period/entity change, and zero chat buttons per DESIGN.md 1.1.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import type {
   FinanceClosingDossierPreviewOut,
@@ -26,6 +26,7 @@ import {
   formatPeriodOptionLabel,
   isClosingDossierForbiddenError,
   isClosingDossierPeriodOpenError,
+  readApiErrorCode,
 } from '../../lib/cfo-dossier.ts';
 import { formatFileSize } from '../../lib/format.ts';
 import { closeMonths, defaultCloseMonth } from '../../lib/month-close.ts';
@@ -327,9 +328,31 @@ export class ClosingDossierPollTimeoutError extends ApiError {
   }
 }
 
+const TERMINAL_POLL_ERROR_CODES = new Set([
+  'CLOSING_DOSSIER_PDF_FAILED',
+  'CLOSING_DOSSIER_PDF_BUSY',
+  'CLOSING_DOSSIER_PDF_INVALID',
+  'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH',
+  'CLOSING_DOSSIER_TOO_LARGE',
+  'CLOSING_DOSSIER_PDF_UNAVAILABLE',
+  'MODULE_OFF',
+  'ARCHIVE_PERIOD_OPEN',
+  'FORBIDDEN',
+  'UNAUTHORIZED',
+]);
+
+function isTerminalClosingDossierPollError(error: unknown): boolean {
+  if (error instanceof ClosingDossierPollTimeoutError) return false;
+  const code = readApiErrorCode(error);
+  if (code && TERMINAL_POLL_ERROR_CODES.has(code)) return true;
+  if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return true;
+  return false;
+}
+
 interface ClosingDossierActiveJob {
   scopeKey: string;
   jobId: string;
+  payloadSha256: string | null;
 }
 
 interface ClosingDossierPdfDownloadDeps {
@@ -343,73 +366,95 @@ interface ClosingDossierPdfDownloadDeps {
 export async function runClosingDossierPdfPollOrRender(
   state: {
     capturedScope: string;
+    expectedPayloadSha256?: string | null | undefined;
     activeJobRef: { current: ClosingDossierActiveJob | null };
     isStale: () => boolean;
   },
   deps: ClosingDossierPdfDownloadDeps,
 ): Promise<FinanceClosingDossierReadyOut | null> {
   const { capturedScope, activeJobRef, isStale } = state;
+  const expectedPayloadSha256 = state.expectedPayloadSha256 ?? null;
   if (isStale()) return null;
 
   const sleep = deps.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
   const pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
   const pollMaxAttempts = deps.pollMaxAttempts ?? POLL_MAX_ATTEMPTS;
 
-  const resumedJobId =
-    activeJobRef.current && activeJobRef.current.scopeKey === capturedScope
-      ? activeJobRef.current.jobId
-      : null;
+  const runOnce = async (allowResume: boolean): Promise<FinanceClosingDossierReadyOut | null> => {
+    const canResume =
+      allowResume &&
+      activeJobRef.current !== null &&
+      activeJobRef.current.scopeKey === capturedScope &&
+      activeJobRef.current.payloadSha256 === expectedPayloadSha256;
+    const resumedJobId = canResume ? activeJobRef.current!.jobId : null;
 
-  let jobId: string;
-  let checkImmediately = false;
+    let jobId: string;
+    let checkImmediately = false;
 
-  if (resumedJobId) {
-    jobId = resumedJobId;
-    checkImmediately = true;
-  } else {
-    const initial = await deps.renderPdf();
-    if (isStale()) return null;
-    if (initial.status === 'ready') {
+    if (resumedJobId) {
+      jobId = resumedJobId;
+      checkImmediately = true;
+    } else {
       if (activeJobRef.current?.scopeKey === capturedScope) {
         activeJobRef.current = null;
       }
-      return initial;
+      const initial = await deps.renderPdf();
+      if (isStale()) return null;
+      if (initial.status === 'ready') {
+        if (activeJobRef.current?.scopeKey === capturedScope) {
+          activeJobRef.current = null;
+        }
+        return initial;
+      }
+      jobId = initial.jobId;
+      activeJobRef.current = {
+        scopeKey: capturedScope,
+        jobId,
+        payloadSha256: expectedPayloadSha256,
+      };
     }
-    jobId = initial.jobId;
-    activeJobRef.current = { scopeKey: capturedScope, jobId };
-  }
 
-  const clearIfSameJob = () => {
-    if (
-      !isStale() &&
-      activeJobRef.current?.scopeKey === capturedScope &&
-      activeJobRef.current.jobId === jobId
-    ) {
-      activeJobRef.current = null;
+    const clearIfSameJob = () => {
+      if (
+        !isStale() &&
+        activeJobRef.current?.scopeKey === capturedScope &&
+        activeJobRef.current.jobId === jobId
+      ) {
+        activeJobRef.current = null;
+      }
+    };
+
+    try {
+      for (let attempt = 0; attempt < pollMaxAttempts; attempt += 1) {
+        if (isStale()) return null;
+        if (!(checkImmediately && attempt === 0)) {
+          await sleep(pollIntervalMs);
+          if (isStale()) return null;
+        }
+        const polled = await deps.poll(jobId);
+        if (isStale()) return null;
+        if (polled.status === 'ready') {
+          clearIfSameJob();
+          if (
+            resumedJobId &&
+            expectedPayloadSha256 !== null &&
+            polled.payloadSha256 !== expectedPayloadSha256
+          ) {
+            return runOnce(false);
+          }
+          return polled;
+        }
+      }
+      throw new ClosingDossierPollTimeoutError(jobId);
+    } catch (error) {
+      if (isTerminalClosingDossierPollError(error)) {
+        clearIfSameJob();
+      }
+      throw error;
     }
   };
 
-  try {
-    for (let attempt = 0; attempt < pollMaxAttempts; attempt += 1) {
-      if (isStale()) return null;
-      if (!(checkImmediately && attempt === 0)) {
-        await sleep(pollIntervalMs);
-        if (isStale()) return null;
-      }
-      const polled = await deps.poll(jobId);
-      if (isStale()) return null;
-      if (polled.status === 'ready') {
-        clearIfSameJob();
-        return polled;
-      }
-    }
-    throw new ClosingDossierPollTimeoutError(jobId);
-  } catch (error) {
-    if (!(error instanceof ClosingDossierPollTimeoutError)) {
-      clearIfSameJob();
-    }
-    throw error;
-  }
+  return runOnce(true);
 }
 
 export function ClosingDossierPdfCard({
@@ -445,7 +490,7 @@ export function ClosingDossierPdfCard({
       runIdRef.current += 1;
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scopeKeyRef.current !== scopeKey) {
       scopeKeyRef.current = scopeKey;
       runIdRef.current += 1;
@@ -494,7 +539,12 @@ export function ClosingDossierPdfCard({
         runIdRef.current !== capturedRunId ||
         scopeKeyRef.current !== capturedScope;
       const res = await runClosingDossierPdfPollOrRender(
-        { capturedScope, activeJobRef, isStale },
+        {
+          capturedScope,
+          expectedPayloadSha256: previewQuery.data?.payloadSha256 ?? null,
+          activeJobRef,
+          isStale,
+        },
         {
           renderPdf: () => client.financeClosingDossier.renderPdf(input),
           poll: (jobId) => client.financeClosingDossier.poll({ jobId }),
