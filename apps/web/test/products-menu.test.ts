@@ -11,6 +11,7 @@ import { APP_LOGOS } from '../src/components/landing/app-logos';
 import { en } from '../src/content/en';
 import { globalEn } from '../src/content/global-en';
 import { APP_PAGES, CORE_APP_KEYS, appCardHref, appPagePath, type AppPageKey, type CoreAppKey } from '../src/content/site';
+import { STATS } from '../src/content/stats';
 import { vi } from '../src/content/vi';
 
 const LANDING = join(import.meta.dirname, '..', 'src', 'components', 'landing');
@@ -35,7 +36,9 @@ describe('ProductsMenu, MobileMenu, and 9 core apps grid (#8826, #13230)', () =>
     for (const dict of [vi, en, globalEn]) {
       expect(dict.appCards.apps.map((item) => item.key), dict.lang).toEqual(EXPECTED_CORE_ORDER);
       expect(dict.appCards.title, `${dict.lang} no stale 6-app heading`).not.toMatch(/Six domain apps|Sáu sản phẩm nghiệp vụ/i);
-      expect(dict.appCards.desc, `${dict.lang} names 9 apps and 13 modules`).toMatch(/13 (?:phân hệ|modules)/);
+      expect(dict.appCards.desc, `${dict.lang} names 9 apps and ${STATS.modules} modules`).toMatch(
+        new RegExp(`\\b${STATS.modules} (?:phân hệ|modules)(?![\\p{L}\\p{N}_])`, 'u'),
+      );
       expect(dict.appCards.desc, `${dict.lang} no stale Inbox standalone app`).not.toContain('Inbox');
       expect(dict.appCards.tryCta.length, `${dict.lang} tryCta`).toBeGreaterThan(0);
       expect(dict.nav.viewAllProducts.length, `${dict.lang} viewAllProducts`).toBeGreaterThan(0);
