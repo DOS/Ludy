@@ -59,6 +59,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
+  // Vy Routines Mode A metered Vietnamese synthesis writer (packages/agent/src/vy-routine.ts, #13366, Step 0 #13385):
+  // calls the deployment's AI endpoint under vy.routine_synthesize after deterministic member-scoped domain reads, with
+  // deterministic template fallback when AI is off or budget is exhausted. Classified before the field exists (PENDING_DEPS).
+  vyRoutineWriter: ['provider:ai'],
   // Dy's words before a customer booking (#6512): the sweep of crm-booking-prep asks the deployment's AI endpoint (InboxReader.meetingBrief) for a short summary written from a contact's deal facts; no customer message, email or phone is in the request. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   bookingBriefReader: ['provider:ai'],
   // Dy's event-driven pre-staged action bundle generator (#9313, graduated from PENDING_DEPS in Step 1): calls packages/agent generator (metered under crm.dy_bundle) for approved triggers when no external sales wake is active.
@@ -212,6 +216,7 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
   flowAiRunner: '#13365',
+  vyRoutineWriter: '#13366',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not

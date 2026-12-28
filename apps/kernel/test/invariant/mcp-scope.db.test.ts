@@ -444,7 +444,13 @@ const ENGAGE_WRITES: readonly string[] = [
 // Optional before Step 1 registers it; graduates into the exact required list after Step 1 lands. Any unlisted command or wrong scope/shape still fails.
 const NOTES_WRITES_PENDING: readonly string[] = ['notes.mcp.draft_create:ludy.notes.draft_write'];
 // Graduated into ENGAGE_WRITES in #8187 Step 1 (`email.mcp.opt_out:ludy.engage.write`), #9548 Step 1 (`crm.mcp.enrichment_propose_external:ludy.engage.write`), #9552 Step 1 (`crm.dossier.attach_research:ludy.engage.write`), #9313 Step 1 (`crm.mcp.dy_bundle_stage:ludy.engage.write`), and #9894 Slice 1 (`social.mcp.listening_ingest:ludy.engage.write`).
-const ENGAGE_WRITES_PENDING: readonly string[] = [];
+// Step 0 two-step allowance (#13385, Refs #13366): bounded Mode B Vy Routines MCP commands under ludy.engage.write (R1 internal, owner/admin only):
+// - kernel.mcp.routine_link_proposal: links a grant-created proposal to an active external_mcp routine run before wake_deadline_at.
+// - kernel.mcp.routine_step_record: records zero-PII delegation steps (max 12 per run) on an active external_mcp routine run before wake_deadline_at.
+const ENGAGE_WRITES_PENDING: readonly string[] = [
+  'kernel.mcp.routine_link_proposal:ludy.engage.write',
+  'kernel.mcp.routine_step_record:ludy.engage.write',
+];
 // Graduated into WRITES in #8182 Step 1 (`kernel.mcp.zalo_broadcast_draft_save:ludy.social.draft`); the list stays, empty, as the other graduated lists do.
 const SOCIAL_WRITES_PENDING: readonly string[] = [];
 const commands = [...kernelCommands, ...financeCommands, ...meetingsCommands, ...socialCommands, ...adsCommands, ...crmCommands, ...hrCommands, ...notesCommands, ...signCommands, ...emailCommands];

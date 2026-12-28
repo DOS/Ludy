@@ -5622,9 +5622,20 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      expect(catalogRows, "member_vy_system_feature rows").toEqual([
-        { feature: "meetings.brief_daily", module: "meetings" },
-      ]);
+      // Step 0 (#13385, Refs #13366): allow vy.routine_run once Step 1 registers it in both MEMBER_VY_FEATURES and
+      // ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
+      const requiredSystemFeatures = [{ feature: "meetings.brief_daily", module: "meetings" }];
+      const pendingSystemFeatures = [{ feature: "vy.routine_run", module: "kernel" }];
+      const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
+      const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
+      expect(
+        catalogRows.filter((r) => !pendingFeatureKeys.has(`${r.feature}:${r.module}`)),
+        "member_vy_system_feature required rows",
+      ).toEqual(requiredSystemFeatures);
+      expect(
+        catalogRows.filter((r) => !allowedFeatureKeys.has(`${r.feature}:${r.module}`)),
+        "member_vy_system_feature unexpected rows",
+      ).toEqual([]);
       expect(
         systemStartableEntries,
         "MEMBER_VY_FEATURES systemStartable (feature, module) entries match member_vy_system_feature",
