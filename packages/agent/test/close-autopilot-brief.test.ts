@@ -207,7 +207,9 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
       ),
     ).toEqual({
       kind: 'ok',
-      output: { summary: 'Kỳ 2026-10 (TT133) còn 3 mục mở.', topSteps: [] },
+      summary: 'Kỳ 2026-10 (TT133) còn 3 mục mở.',
+      topSteps: [],
+      tainted: true,
     });
     expect(
       validateCloseAutopilotBriefOutput(
