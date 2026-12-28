@@ -4682,18 +4682,26 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
   return KERNEL_ERROR_RULES[rule as KernelErrorRule] === code ? (rule as KernelErrorRule) : null;
 }
 
+// Codes included in the `core` and `public-core` partial locale chunks (chunk-manifest.ts) so early boot refusals
+// like `ACCOUNT_NOT_ALLOWED` translate immediately in every locale before the lazy `kernel-errors` chunk loads (#13412).
+const CORE_PARTIAL_KERNEL_ERROR_CODES = new Set<KernelErrorCode>(['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED']);
+
 // The message for a known code, or null for a code the SPA does not word. `server` is the kernel's message when the
 // caller wants it shown as is (the user reads the kernel's language); it is then returned for every kernel-worded
 // code.
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
+  const rule = ruleOf(code, details);
+  const availableInCore =
+    !rule &&
+    CORE_PARTIAL_KERNEL_ERROR_CODES.has(code) &&
+    (isLocaleChunkLoaded('core') || isLocaleChunkLoaded('public-core'));
   // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
   // callers fall back to generic/server text while the chunk is still in flight.
-  if (!isLocaleChunkLoaded('kernel-errors')) {
+  if (!isLocaleChunkLoaded('kernel-errors') && !availableInCore) {
     void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
     return null;
   }
-  const rule = ruleOf(code, details);
   return rule ? t(`kernelErrors.rules.${rule}`) : t(`kernelErrors.codes.${code}`);
 }

@@ -62,6 +62,12 @@ export const vi = {
     configLoadFailed: 'Không tải được cấu hình',
     reload: 'Tải lại',
     signOut: 'Đăng xuất',
+    accountNotAllowedTitle: 'Tài khoản chưa được cấp quyền',
+    accountNotAllowedEmailLabel: 'Tài khoản đang đăng nhập',
+    accountNotAllowedOauthHelp:
+      'Đăng xuất khỏi {brand} vẫn có thể giữ phiên {provider} trên trình duyệt này. Để đổi tài khoản, hãy đăng xuất {provider}, dùng cửa sổ ẩn danh hoặc hồ sơ trình duyệt khác, hoặc nhờ chủ hệ thống thêm email này.',
+    accountNotAllowedOauthGenericHelp:
+      'Đăng xuất khỏi {brand} vẫn có thể giữ phiên nhà cung cấp đăng nhập trên trình duyệt này. Để đổi tài khoản, hãy đăng xuất ở đó, dùng cửa sổ ẩn danh hoặc hồ sơ trình duyệt khác, hoặc nhờ chủ hệ thống thêm email này.',
     cancel: 'Hủy',
     copy_failed: 'Không thể sao chép',
     close: 'Đóng',
@@ -4608,6 +4614,12 @@ export const vi = {
     continueHosted: 'Tiếp tục với nhà cung cấp đăng nhập của bạn',
     oauthSignupNote: '{brand} dùng tài khoản {provider} để đăng ký và đăng nhập. Chưa có tài khoản thì chọn đăng ký ở bước tiếp theo.',
     oauthSignupNoteGeneric: '{brand} dùng nhà cung cấp đăng nhập để tạo và xác thực tài khoản ở bước tiếp theo.',
+    signedOutAccountNotAllowedHelp:
+      'Bạn đã đăng xuất vì tài khoản trước đó chưa được phép dùng hệ thống này. Hãy đăng nhập bằng email đã được cấp quyền.',
+    signedOutAccountNotAllowedOauthHelp:
+      'Bạn đã đăng xuất vì tài khoản trước đó chưa được phép dùng {brand}. Để đổi tài khoản, hãy đăng xuất khỏi {provider} trước (hoặc dùng cửa sổ ẩn danh / hồ sơ trình duyệt khác) rồi bấm tiếp tục.',
+    signedOutAccountNotAllowedOauthGenericHelp:
+      'Bạn đã đăng xuất vì tài khoản trước đó chưa được phép dùng {brand}. Để đổi tài khoản, hãy đăng xuất khỏi nhà cung cấp đăng nhập trước (hoặc dùng cửa sổ ẩn danh / hồ sơ trình duyệt khác) rồi bấm tiếp tục.',
     emailRequired: 'Hãy nhập email.',
     emailInvalid: 'Email chưa đúng định dạng, ví dụ ten@congty.vn.',
     passwordRequired: 'Hãy nhập mật khẩu.',
