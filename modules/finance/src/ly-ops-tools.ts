@@ -656,12 +656,31 @@ async function runBudgetVariance(
   };
 }
 
-function projectPnlBucketSafe(raw: unknown): Record<string, unknown> {
+const PROJECT_PNL_SENTINEL_CODES = new Set(['UNASSIGNED', 'OTHER_ASSIGNED']);
+
+function projectPnlBucketSafe(raw: unknown, codeAliases: Map<string, string>): Record<string, unknown> {
   const b = asRecord(raw);
+  const rawCode = typeof b['costObjectCode'] === 'string' ? b['costObjectCode'] : null;
+  let safeCode: string | null = null;
+  if (rawCode !== null) {
+    if (PROJECT_PNL_SENTINEL_CODES.has(rawCode)) {
+      safeCode = rawCode;
+    } else {
+      // User-entered costObjectCode may contain PII (e.g. customer name or HD-0901234567);
+      // replace with a deterministic per-call placeholder before leaving the boundary.
+      const existing = codeAliases.get(rawCode);
+      if (existing !== undefined) {
+        safeCode = existing;
+      } else {
+        safeCode = `[COST_OBJECT_${codeAliases.size + 1}]`;
+        codeAliases.set(rawCode, safeCode);
+      }
+    }
+  }
   // Strictly PII-safe projection: omit free-text label (which may come from project names) and internal costObjectId.
   return {
     costObjectKind: b['costObjectKind'] ?? null,
-    costObjectCode: b['costObjectCode'] ?? null,
+    costObjectCode: safeCode,
     revenue: b['revenue'] ?? '0',
     directCost: b['directCost'] ?? '0',
     grossProfit: b['grossProfit'] ?? '0',
@@ -703,14 +722,15 @@ async function runProjectPnl(
     opts,
   );
   const rec = asRecord(raw);
+  const codeAliases = new Map<string, string>();
   const allProjects = asArray(rec['projects']);
-  const slicedProjects = allProjects.slice(0, input.limit).map(projectPnlBucketSafe);
+  const slicedProjects = allProjects.slice(0, input.limit).map((row) => projectPnlBucketSafe(row, codeAliases));
   const otherAssignedRaw = rec['otherAssigned'];
   const otherAssigned =
-    otherAssignedRaw !== null && otherAssignedRaw !== undefined ? projectPnlBucketSafe(otherAssignedRaw) : null;
+    otherAssignedRaw !== null && otherAssignedRaw !== undefined ? projectPnlBucketSafe(otherAssignedRaw, codeAliases) : null;
   const unassignedRaw = rec['unassigned'];
   const unassigned =
-    unassignedRaw !== null && unassignedRaw !== undefined ? projectPnlBucketSafe(unassignedRaw) : null;
+    unassignedRaw !== null && unassignedRaw !== undefined ? projectPnlBucketSafe(unassignedRaw, codeAliases) : null;
   const totalAssignedCount =
     typeof rec['totalAssignedCount'] === 'number' ? rec['totalAssignedCount'] : slicedProjects.length;
   const truncated = rec['truncated'] === true || allProjects.length > input.limit;
@@ -722,6 +742,7 @@ async function runProjectPnl(
     from: rec['from'] ?? null,
     to: rec['to'] ?? null,
     regime: rec['regime'] ?? null,
+    ...(typeof rec['currency'] === 'string' ? { currency: normalizeToolCurrency(rec['currency']) } : {}),
     projects: slicedProjects,
     otherAssigned,
     unassigned,

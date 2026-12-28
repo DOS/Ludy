@@ -230,6 +230,7 @@ export const zCostingProjectPnlReport = z.object({
   to: zLocalDate,
   legalEntityId: zId,
   regime: zAccountingRegime,
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   projectsLookupAvailable: z.boolean(),
   projects: z.array(zCostingProjectPnlBucket),
   otherAssigned: zCostingProjectPnlBucket.nullable(),

@@ -236,6 +236,7 @@ export interface BuildProjectPnlInput {
   readonly to: string;
   readonly legalEntityId: string;
   readonly regime: AccountingRegime;
+  readonly currency?: string | undefined;
   readonly projectsLookupAvailable: boolean;
   readonly projectNamesById?: ReadonlyMap<string, string>;
   readonly limit?: number | undefined;
@@ -497,6 +498,7 @@ export function buildProjectPnlReport(input: BuildProjectPnlInput): CostingProje
     to: input.to,
     legalEntityId: input.legalEntityId,
     regime: input.regime,
+    ...(input.currency !== undefined ? { currency: input.currency } : {}),
     projectsLookupAvailable: input.projectsLookupAvailable,
     projects: visibleProjects,
     otherAssigned,

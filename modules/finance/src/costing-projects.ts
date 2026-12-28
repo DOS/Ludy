@@ -27,7 +27,7 @@ import {
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
-import { orgBookCurrency } from './book-currency.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import {
   buildProjectPnlReport,
   projectPnlPrefixesFor,
@@ -57,11 +57,6 @@ function normalizePct2(raw: string): string {
   return rounded.isZero() ? '0.00' : rounded.toFixed(2);
 }
 
-function normalizeBudget2(raw: string): string {
-  const rounded = money(raw).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
-  return rounded.isZero() ? '0.00' : rounded.toFixed(2);
-}
-
 async function lockCostObjectTarget(
   ctx: CommandContext,
   entity: string,
@@ -79,12 +74,13 @@ async function readTargetsForCodes(
   codes: readonly string[],
 ): Promise<CostObjectTargetThreshold[]> {
   if (codes.length === 0) return [];
+  // Single array parameter avoids PostgreSQL's 65,535 bind-parameter ceiling on large ledgers.
   const rows = await ctx.trx
     .selectFrom('ludy_finance.cost_object_target')
     .select(['cost_object_kind', 'cost_object_code', 'target_budget', 'min_gross_margin_pct'])
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', entity)
-    .where('cost_object_code', 'in', [...codes])
+    .where(sql<boolean>`cost_object_code = ANY(${[...codes]}::text[])`)
     .execute();
   return rows.map((r) => ({
     costObjectKind: r.cost_object_kind,
@@ -363,11 +359,12 @@ export async function financeCostingProjectPnl(
   const codes = new Set<string>();
   for (const r of rows) {
     if (r.costObjectKind === 'project' && r.costObjectId !== null) projectIds.add(r.costObjectId);
-    if (r.costObjectCode !== null) codes.add(r.costObjectCode);
+    if (input.code === undefined && r.costObjectCode !== null) codes.add(r.costObjectCode);
   }
+  const targetCodes = input.code !== undefined ? [input.code] : [...codes];
   const [projectLookup, targets] = await Promise.all([
     loadOptionalProjectNames(ctx, projectIds),
-    readTargetsForCodes(ctx, entity, [...codes]),
+    readTargetsForCodes(ctx, entity, targetCodes),
   ]);
 
   return buildProjectPnlReport({
@@ -377,6 +374,7 @@ export async function financeCostingProjectPnl(
     to: range.to,
     legalEntityId: entity,
     regime: books.regime,
+    currency: bookCurrency,
     projectsLookupAvailable: projectLookup.available,
     projectNamesById: projectLookup.names,
     limit: input.limit,
@@ -447,7 +445,10 @@ export const financeCostingTargetSetCommand = defineCommand({
   access: MANAGERS,
   handler: async (ctx, input: CostingTargetSetInput): Promise<CostingTargetSetOutput> => {
     if (ctx.actor.type !== 'user') throw usersOnlyTargets();
-    const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    const [entity, bookCurrency] = await Promise.all([
+      resolveLegalEntity(ctx, input.legalEntityId),
+      orgBookCurrency(ctx),
+    ]);
     await lockCostObjectTarget(ctx, entity, input.kind, input.code);
 
     const existing = await ctx.trx
@@ -459,9 +460,16 @@ export const financeCostingTargetSetCommand = defineCommand({
       .where('cost_object_code', '=', input.code)
       .executeTakeFirst();
 
-    const targetBudgetDb = input.targetBudget !== null ? normalizeBudget2(input.targetBudget) : null;
+    const validatedBudget =
+      input.targetBudget !== null ? assertBookAmount(input.targetBudget, bookCurrency) : null;
+    const targetBudgetDb =
+      validatedBudget !== null
+        ? validatedBudget.isZero()
+          ? '0.00'
+          : validatedBudget.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2)
+        : null;
     const minMarginDb = input.minGrossMarginPct !== null ? normalizePct2(input.minGrossMarginPct) : null;
-    const targetBudgetOut = targetBudgetDb !== null ? canonical(money(targetBudgetDb)) : null;
+    const targetBudgetOut = validatedBudget !== null ? canonical(validatedBudget) : null;
 
     if (targetBudgetDb === null && minMarginDb === null) {
       if (existing) {
@@ -471,11 +479,11 @@ export const financeCostingTargetSetCommand = defineCommand({
           .where('id', '=', existing.id)
           .execute();
       }
+      // Omit raw user-entered cost_object_code from immutable audit_event.detail (ADR-0017).
       ctx.audit({
         target_id: existing?.id ?? null,
         legal_entity_id: entity,
         cost_object_kind: input.kind,
-        cost_object_code: input.code,
         target_budget: null,
         previous_target_budget: existing?.target_budget ?? null,
         min_gross_margin_pct: null,
@@ -524,11 +532,11 @@ export const financeCostingTargetSetCommand = defineCommand({
       savedId = inserted.id;
     }
 
+    // Omit raw user-entered cost_object_code from immutable audit_event.detail (ADR-0017).
     ctx.audit({
       target_id: savedId,
       legal_entity_id: entity,
       cost_object_kind: input.kind,
-      cost_object_code: input.code,
       target_budget: targetBudgetDb,
       previous_target_budget: existing?.target_budget ?? null,
       min_gross_margin_pct: minMarginDb,

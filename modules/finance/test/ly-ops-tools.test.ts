@@ -720,11 +720,12 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
             to: '2026-09-30',
             legalEntityId: LEGAL_ENTITY_ID,
             regime: 'us_gaap',
+            currency: 'USD',
             projectsLookupAvailable: true,
             projects: [
               {
                 costObjectKind: 'project',
-                costObjectCode: 'PRJ-ALPHA',
+                costObjectCode: 'HD-0901234567',
                 costObjectId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
                 label: 'Secret Client Nguyen Van An 0901234567',
                 revenue: '1000.00',
@@ -748,7 +749,7 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
               },
               {
                 costObjectKind: 'contract',
-                costObjectCode: 'CTR-BETA',
+                costObjectCode: 'NGUYEN VAN BI MAT',
                 costObjectId: null,
                 label: 'Customer Corp Beta tax 0312345678',
                 revenue: '500.00',
@@ -840,11 +841,12 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
       },
     };
 
+    // Intentionally omit actorCtx.currency to confirm book currency comes from the report payload.
     const res = await executeLyFinanceTool(
       runner,
       'ly_project_pnl',
       { period: '2026-Q3', periodKind: 'quarter', limit: 1 },
-      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID, currency: 'USD', step: 2 },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: LEGAL_ENTITY_ID, step: 2 },
     );
 
     expect(calls).toEqual([
@@ -864,6 +866,8 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
     });
     const json = JSON.stringify(res.maskedPayload);
     expect(json).not.toContain('Nguyen Van An');
+    expect(json).not.toContain('NGUYEN VAN BI MAT');
+    expect(json).not.toContain('HD-0901234567');
     expect(json).not.toContain('0901234567');
     expect(json).not.toContain('0312345678');
     expect(json).not.toContain('Secret Client');
@@ -876,11 +880,13 @@ describe('executeLyFinanceTool dispatches all 8 read-only tools with PII masking
       regime: 'us_gaap',
       currency: 'USD',
       truncated: true,
+      otherAssigned: { costObjectCode: 'OTHER_ASSIGNED' },
+      unassigned: { costObjectCode: 'UNASSIGNED' },
       targetAlertCounts: { overBudgetCount: 1, lowMarginCount: 1, okCount: 0, unconfiguredCount: 2 },
       projects: [
         {
           costObjectKind: 'project',
-          costObjectCode: 'PRJ-ALPHA',
+          costObjectCode: '[COST_OBJECT_1]',
           grossMarginPct: '17.95',
           overBudget: true,
           lowMargin: true,

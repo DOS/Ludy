@@ -900,21 +900,33 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
       targetStatus: 'unconfigured',
     });
 
-    // Execute ly_project_pnl through the real read-only Runtime runner.
+    // Execute ly_project_pnl through the real read-only Runtime runner without passing actorCtx.currency.
     const lyRes = await executeLyFinanceTool(
       rt,
       'ly_project_pnl',
       { periodKind: 'month', period: '2026-10', limit: 10 },
-      { actor: asUser(orgA.viewer), orgId: orgA.orgId, legalEntityId: orgA.entity, currency: 'USD', shield: createPiiShield() },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId, legalEntityId: orgA.entity, shield: createPiiShield() },
     );
     expect(lyRes.traceChip).toMatchObject({ tool: 'ly_project_pnl', status: 'done', rowCount: 4 });
-    expect(JSON.stringify(lyRes.maskedPayload)).not.toContain('"label"');
+    const lyJson = JSON.stringify(lyRes.maskedPayload);
+    expect(lyJson).not.toContain('"label"');
+    expect(lyJson).not.toContain('PRJ-OVER');
+    expect(lyJson).toContain('[COST_OBJECT_1]');
     expect(lyRes.maskedPayload).toMatchObject({
       regime: 'us_gaap',
       currency: 'USD',
       tieOut: { reconciled: true },
       targetAlertCounts: { overBudgetCount: 1, lowMarginCount: 1, okCount: 1, unconfiguredCount: 1 },
     });
+
+    // Reject fractional budget scale on zero-decimal VND books (assertBookAmount).
+    await expect(
+      rt.execute(
+        'finance.costing.target.set',
+        { kind: 'project', code: 'PRJ-VND', targetBudget: '100.50', minGrossMarginPct: null },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'AMOUNT_SCALE' });
 
     // Cross-org and cross-legal-entity isolation.
     const listOrgB = await rt.query<CostingTargetListOutput>(
@@ -944,16 +956,24 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     );
     expect(listAfterClear.items).toEqual([]);
 
-    // Audit rows recorded old/new values without PII.
+    // Audit rows recorded ok mutations without raw cost_object_code (ADR-0017), and denied attempts separately.
     const audits = await adminQuery<{ detail: Record<string, unknown> }>(
-      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1::uuid AND command = 'finance.costing.target.set' ORDER BY occurred_at",
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1::uuid AND command = 'finance.costing.target.set' AND outcome = 'ok' ORDER BY occurred_at",
       [orgA.orgId],
     );
     expect(audits.length).toBe(4);
+    for (const row of audits) {
+      expect(row.detail).not.toHaveProperty('cost_object_code');
+    }
     expect(audits[3]?.detail).toMatchObject({
-      cost_object_code: 'PRJ-OVER',
+      cost_object_kind: 'project',
       previous_target_budget: '800.50',
       deleted: true,
     });
+    const deniedAudits = await adminQuery<{ n: string }>(
+      "SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1::uuid AND command = 'finance.costing.target.set' AND outcome = 'denied'",
+      [orgA.orgId],
+    );
+    expect(Number(deniedAudits[0]?.n)).toBeGreaterThanOrEqual(2);
   });
 });
