@@ -19,6 +19,7 @@ import {
   summarizeAppCardForVy,
   type AgentPlaybookRuntimeView,
   type LocalizationPack,
+  type MessengerChannelKind,
   type MessengerCoworkerDispatchView,
   type MessengerCoworkerKey,
   type MessengerCoworkerReadiness,
@@ -149,10 +150,12 @@ interface ReplyStatusQueryResult {
   allowed: boolean;
   existingReplyId: string | null;
   killSwitched?: boolean;
+  channelKind?: MessengerChannelKind;
   coworkerKey?: MessengerCoworkerKey;
   displayName?: string;
   readiness?: MessengerCoworkerReadiness;
   customNames?: CoworkerCustomNames;
+  mentionedHumanNames?: string[];
 }
 
 export async function dispatchMessengerCoworkerMention(
@@ -179,6 +182,8 @@ export async function dispatchMessengerCoworkerMention(
   // Enforce per-member vy.use permission, replay dedupe, module/org kill switches, and live coworker readiness.
   let readiness: MessengerCoworkerReadiness = 'active';
   let customNames: CoworkerCustomNames = { [coworkerKey]: displayName };
+  let channelKind: MessengerChannelKind | undefined;
+  let mentionedHumanNames: ReadonlySet<string> | undefined;
   try {
     const status = await opts.runtime.query<ReplyStatusQueryResult>(
       'messenger.message.vy_reply_status',
@@ -199,6 +204,12 @@ export async function dispatchMessengerCoworkerMention(
     }
     if (status.readiness) {
       readiness = status.readiness;
+    }
+    if (status.channelKind) {
+      channelKind = status.channelKind;
+    }
+    if (status.mentionedHumanNames && status.mentionedHumanNames.length > 0) {
+      mentionedHumanNames = new Set(status.mentionedHumanNames);
     }
     if (!status.allowed) {
       return {
@@ -342,7 +353,7 @@ export async function dispatchMessengerCoworkerMention(
 
   // Extract the prompt segment scoped specifically to this coworker (preserving inline/fenced code and isolating
   // multi-coworker messages such as "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá" including org-customized names).
-  const prompt = extractCoworkerSegment(opts.body, coworkerKey, customNames);
+  const prompt = extractCoworkerSegment(opts.body, coworkerKey, customNames, mentionedHumanNames);
 
   // Deterministic R2/R3 guardrail: money, ad spend, or external outbound actions NEVER execute directly.
   // Always enqueue a tainted ludy_kernel.proposal and post a thread reply referencing the proposal card (0 AI tokens).
@@ -350,8 +361,20 @@ export async function dispatchMessengerCoworkerMention(
   if (r2r3Intent) {
     try {
       const proposalIdempotencyKey = `coworker-proposal:${coworkerKey}:${opts.triggerMessageId}`;
+      // Fail closed: only public channels may copy concise prompt excerpts into Approval Inbox proposal metadata.
+      // Private channels, DMs, and unknown channel kinds never leak raw message text into kernel.inbox.list.
+      const isPublicChannel = channelKind === 'public';
+      const privateScopeLabel = channelKind === 'dm' ? 'tin nhắn trực tiếp' : 'kênh riêng tư';
       const compactPrompt = prompt.replace(/\s+/g, ' ').trim();
-      const proposalTitle = `${displayName} (${r2r3Intent.risk} - ${r2r3Intent.labelVi}): ${compactPrompt}`.slice(0, 300);
+      const proposalTitle = isPublicChannel
+        ? `${displayName} (${r2r3Intent.risk} - ${r2r3Intent.labelVi}): ${compactPrompt}`.slice(0, 300)
+        : `${displayName} (${r2r3Intent.risk} - ${r2r3Intent.labelVi}): Yêu cầu từ ${privateScopeLabel}`.slice(0, 300);
+      const proposalSummary = isPublicChannel
+        ? (prompt.trim() || `${displayName} (${r2r3Intent.risk} - ${r2r3Intent.labelVi})`).slice(0, 1000)
+        : `Đề xuất ${r2r3Intent.risk} (${r2r3Intent.labelVi.toLowerCase()}) do ${displayName} tạo từ ${privateScopeLabel}. Xem chi tiết trong kênh Tin nhắn gốc.`.slice(
+            0,
+            1000,
+          );
       const proposal = await opts.runtime.execute<{ proposalId: string; status: 'pending'; tainted: true }>(
         'kernel.coworker.messenger_proposal.create',
         {
@@ -361,7 +384,7 @@ export async function dispatchMessengerCoworkerMention(
           risk: r2r3Intent.risk,
           category: r2r3Intent.category,
           title: proposalTitle,
-          summary: prompt.slice(0, 1000),
+          summary: proposalSummary,
         },
         {
           actor: opts.actor,

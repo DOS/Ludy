@@ -152,4 +152,43 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     expect(detectR2R3ActionIntent('Soạn nháp email gửi báo giá cho khách')).toBeNull();
     expect(detectR2R3ActionIntent('Summarize overdue invoices and check payment status')).toBeNull();
   });
+
+  it('suppresses multi-word human teammate @mentions sharing a coworker alias while keeping separate coworker mentions active (#13571)', () => {
+    // Human teammates whose first name matches a coworker alias MUST NOT trigger the AI coworker.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn gửi lại file đối chiếu giúp anh', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('@Vy Lê kiểm tra hợp đồng này nhé', undefined, undefined, new Set(['vy lê'])),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('@Uy Trần, @Dy Phạm! (@Vy Lê) xem giúp?', undefined, undefined, new Set(['uy trần', 'dy phạm', 'vy lê'])),
+    ).toEqual([]);
+
+    // Mixed human teammate + another AI coworker dispatches ONLY the AI coworker.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn và @Vy tóm tắt doanh thu tuần này', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual(['gm']);
+
+    // Mixed human teammate + explicit separate same-first-name AI coworker still dispatches the standalone @Ly.
+    expect(
+      detectCoworkerMentions('@Ly Nguyễn và @Ly kiểm tra công nợ tháng này', undefined, undefined, new Set(['ly nguyễn'])),
+    ).toEqual(['finance']);
+
+    // Punctuation, NFD decomposed Vietnamese diacritics, mixed-case excludeNames, and extra spaces.
+    const nfdBody = '@Ly Nguye\u0302\u0303n, nhớ gửi cho @Vy  Le\u0302! Còn @Uy xem quảng cáo.';
+    expect(
+      detectCoworkerMentions(nfdBody, undefined, undefined, new Set(['Ly Nguyễn', 'Vy Lê'])),
+    ).toEqual(['marketing']);
+
+    // Segment extraction with human exclusions preserves human mentions instead of truncating the coworker prompt.
+    expect(
+      extractCoworkerSegment(
+        '@Vy tóm tắt doanh thu rồi gửi cho @Ly Nguyễn xem nhé',
+        'gm',
+        undefined,
+        new Set(['ly nguyễn']),
+      ),
+    ).toBe('tóm tắt doanh thu rồi gửi cho @Ly Nguyễn xem nhé');
+  });
 });
