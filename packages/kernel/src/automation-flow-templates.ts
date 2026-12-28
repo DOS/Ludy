@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Curated Vietnamese OPC/SME starter template catalog (12 one-click templates)
+// for Ludy Flows (#13534, Refs #13365, docs/plan/ludy-flows.md §7).
+import type {
+  FlowConditions,
+  FlowStep,
+  FlowTemplateCategory,
+  FlowTriggerEvent,
+  FlowTriggerType,
+} from '@ludy/kernel-contract';
+
+export interface FlowTemplateDefaults {
+  readonly channelId?: string | null | undefined;
+  readonly projectId?: string | null | undefined;
+  readonly builtinKey: string;
+  readonly wonStageId?: string | null | undefined;
+  readonly assigneeUserId?: string | null | undefined;
+  readonly assigneePositionId?: string | null | undefined;
+  readonly legalEntityId?: string | null | undefined;
+}
+
+export interface FlowTemplateSpec {
+  readonly templateKey: string;
+  readonly titleVi: string;
+  readonly titleEn: string;
+  readonly descriptionVi: string;
+  readonly descriptionEn: string;
+  readonly category: FlowTemplateCategory;
+  readonly triggerType: FlowTriggerType;
+  readonly triggerEvent: FlowTriggerEvent;
+  readonly triggerConfig: Readonly<Record<string, unknown>>;
+  readonly conditions: FlowConditions;
+  readonly requiredModules: readonly string[];
+  readonly hasAiStep: boolean;
+  readonly buildSteps: (defaults: FlowTemplateDefaults) => FlowStep[];
+}
+
+const EMPTY_CONDITIONS: FlowConditions = { combinator: 'and', rules: [] };
+const DEAL_STALE_14D_SLUG = 'deal_stale_14d_followup';
+
+export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
+  {
+    templateKey: 'deal_won_handoff',
+    titleVi: 'Chốt deal -> Mở dự án & nháp hóa đơn',
+    titleEn: 'Deal won -> Project kickoff & invoice draft proposal',
+    descriptionVi:
+      'Khi chốt cơ hội bán hàng, tự động mở dự án triển khai, gửi thẻ bàn giao vào Messenger và tạo đề xuất nháp hóa đơn chờ kế toán duyệt.',
+    descriptionEn:
+      'When a deal is won, automatically create a delivery project, post a Messenger handoff card, and queue a sales e-invoice draft proposal for human approval.',
+    category: 'sales_contracts',
+    triggerType: 'event',
+    triggerEvent: 'crm.deal.won',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['crm', 'finance', 'messenger', 'projects'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_project',
+        kind: 'action',
+        actionType: 'projects.flow.create_project_from_template',
+        config: {
+          builtinKey: d.builtinKey,
+          name: 'Triển khai hợp đồng {{trigger.deal.id}}',
+          language: 'vi',
+        },
+      },
+      {
+        id: 'post_handoff',
+        kind: 'action',
+        actionType: 'messenger.message.system_post',
+        config: {
+          ...(d.channelId ? { channelId: d.channelId } : {}),
+          body: 'Đã chốt cơ hội {{trigger.deal.id}} ({{trigger.deal.amount}} {{trigger.deal.currency}}) và mở dự án triển khai mới.',
+        },
+      },
+      {
+        id: 'propose_invoice_draft',
+        kind: 'action',
+        actionType: 'finance.einvoice_draft.create_approved',
+        config: {
+          title: 'Tạo nháp hóa đơn bán hàng cho deal {{trigger.deal.id}}',
+          payload: {
+            dealId: '{{trigger.deal.id}}',
+            partyId: '{{trigger.party.id}}',
+            amount: '{{trigger.deal.amount}}',
+            currency: '{{trigger.deal.currency}}',
+            description: 'Doanh thu triển khai theo cơ hội {{trigger.deal.id}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'esign_signed_close_deposit',
+    titleVi: 'Ký xong eSign -> Chốt CRM & nháp hóa đơn cọc',
+    titleEn: 'eSign completed -> Update CRM & deposit invoice draft',
+    descriptionVi:
+      'Khi hợp đồng eSign hoàn tất chữ ký, tự động chuyển giai đoạn cơ hội CRM, báo chủ sở hữu và tạo đề xuất nháp hóa đơn đặt cọc chờ duyệt.',
+    descriptionEn:
+      'When an eSign envelope completes, move the linked CRM deal, notify the owner, and queue a deposit e-invoice draft proposal.',
+    category: 'sales_contracts',
+    triggerType: 'event',
+    triggerEvent: 'sign.envelope.completed',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['crm', 'finance', 'sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'move_deal',
+        kind: 'action',
+        actionType: 'crm.flow.move_deal',
+        when: {
+          kind: 'rule',
+          field: 'envelope.hasDeal',
+          op: 'eq',
+          value: true,
+        },
+        config: {
+          dealId: '{{trigger.deal.id}}',
+          ...(d.wonStageId ? { stageId: d.wonStageId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+      {
+        id: 'propose_deposit_draft',
+        kind: 'action',
+        actionType: 'finance.einvoice_draft.create_approved',
+        when: {
+          kind: 'rule',
+          field: 'envelope.hasDeposit',
+          op: 'eq',
+          value: true,
+        },
+        config: {
+          title: 'Tạo nháp hóa đơn cọc cho hợp đồng {{trigger.envelope.id}}',
+          payload: {
+            envelopeId: '{{trigger.envelope.id}}',
+            description: 'Tạm ứng / đặt cọc theo hợp đồng eSign {{trigger.envelope.id}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'invoice_overdue_7d_reminder',
+    titleVi: 'Hóa đơn quá hạn > 7 ngày -> Ly soạn nhắc nợ',
+    titleEn: 'Overdue invoice > 7 days -> Draft payment reminder',
+    descriptionVi:
+      'Mỗi khi hóa đơn quá hạn từ 7 ngày trở lên, Ly soạn sẵn lời nhắc thanh toán lịch sự (có mẫu dự phòng khi tắt AI) và đưa vào Hộp duyệt.',
+    descriptionEn:
+      'When a sales invoice is overdue by 7 or more days, Ly drafts a polite payment reminder with deterministic fallback and queues an approval proposal.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.invoice.overdue',
+    triggerConfig: { minOverdueDays: 7 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'invoice.overdueDays', op: 'gte', value: 7 }],
+    },
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'draft_reminder',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          purpose: 'payment_reminder',
+          includeSubject: true,
+          instruction: 'Soạn lời nhắc thanh toán lịch sự bằng tiếng Việt cho hóa đơn đã quá hạn.',
+        },
+      },
+      {
+        id: 'propose_reminder',
+        kind: 'action',
+        actionType: 'finance.payment_reminder.send_approved',
+        config: {
+          title: 'Gửi nhắc thanh toán cho hóa đơn {{trigger.invoice.id}}',
+          payload: {
+            partyId: '{{trigger.party.id}}',
+            legalEntityId: '{{trigger.invoice.legalEntityId}}',
+            stage: 'overdue',
+            subject: '{{steps.draft_reminder.subject}}',
+            lead: '{{steps.draft_reminder.body}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'inbound_message_triage_reply',
+    titleVi: 'Tin nhắn khách mới -> Phân loại, giao việc & nháp trả lời',
+    titleEn: 'Inbound customer message -> Triage, assign & draft reply',
+    descriptionVi:
+      'Tự động phân loại chủ đề và mức độ khẩn của tin nhắn mới, ghi chú nội bộ, phân công người phụ trách và đề xuất câu trả lời chờ duyệt.',
+    descriptionEn:
+      'Classify inbound customer messages, attach an internal note, assign a teammate, and queue a drafted outbound reply proposal for review.',
+    category: 'customer_care',
+    triggerType: 'event',
+    triggerEvent: 'kernel.conversation.inbound_recorded',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['crm'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'classify_inbound',
+        kind: 'ai',
+        actionType: 'ai.classify',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'sales',
+          language: 'vi',
+          allowedLabels: ['sales', 'support', 'billing', 'complaint', 'general'],
+          fallbackLabel: 'general',
+          instruction: 'Phân loại nhu cầu khách hàng và đánh giá mức độ khẩn cấp.',
+        },
+      },
+      {
+        id: 'draft_reply',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'sales',
+          language: 'vi',
+          purpose: 'inbound_reply',
+          includeSubject: false,
+          instruction: 'Soạn phản hồi ngắn gọn, lịch sự cho khách hàng.',
+        },
+      },
+      {
+        id: 'add_note',
+        kind: 'action',
+        actionType: 'kernel.flow.add_conversation_note',
+        config: {
+          conversationId: '{{trigger.conversation.id}}',
+          body: 'Phân loại: {{steps.classify_inbound.label}} ({{steps.classify_inbound.urgency}}) - {{steps.classify_inbound.reason}}',
+        },
+      },
+      {
+        id: 'assign_teammate',
+        kind: 'action',
+        actionType: 'kernel.flow.assign_conversation',
+        when: { kind: 'rule', field: 'conversation.isUnassigned', op: 'eq', value: true },
+        config: {
+          conversationId: '{{trigger.conversation.id}}',
+          assigneeUserId: d.assigneeUserId ?? null,
+        },
+      },
+      {
+        id: 'propose_reply',
+        kind: 'action',
+        actionType: 'kernel.conversation.reply_approved',
+        config: {
+          title: 'Gửi phản hồi khách hàng cho hội thoại {{trigger.conversation.id}}',
+          payload: {
+            conversationId: '{{trigger.conversation.id}}',
+            body: '{{steps.draft_reply.body}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'meeting_minutes_followup_tasks',
+    titleVi: 'Xuất biên bản họp -> Tạo việc theo dõi & báo kênh',
+    titleEn: 'Meeting minutes published -> Follow-up task & channel recap',
+    descriptionVi:
+      'Khi biên bản họp được phát hành, tự động tạo đầu việc theo dõi trên Teamwork và gửi bản tóm tắt lên kênh Messenger nội bộ.',
+    descriptionEn:
+      'When meeting minutes are published, automatically create a Teamwork follow-up task and post a recap card to Messenger.',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'meetings.minutes.published',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['meetings', 'messenger', 'projects'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_followup_task',
+        kind: 'action',
+        actionType: 'projects.flow.create_task',
+        config: {
+          ...(d.projectId ? { projectId: d.projectId } : {}),
+          title: 'Theo dõi hành động sau cuộc họp {{trigger.meeting.id}}',
+          description: 'Biên bản họp đã phát hành với {{trigger.meeting.actionItemCount}} mục hành động.',
+        },
+      },
+      {
+        id: 'post_recap',
+        kind: 'action',
+        actionType: 'messenger.message.system_post',
+        config: {
+          ...(d.channelId ? { channelId: d.channelId } : {}),
+          body: 'Biên bản cuộc họp {{trigger.meeting.id}} đã được phát hành ({{trigger.meeting.actionItemCount}} mục hành động).',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_leave_calendar_block',
+    titleVi: 'Duyệt nghỉ phép -> Chặn lịch nội bộ & báo trưởng nhóm',
+    titleEn: 'HR leave approved -> Internal calendar OOO block & alert',
+    descriptionVi:
+      'Khi đơn nghỉ phép được duyệt hoàn tất, tự động chặn lịch vắng mặt nội bộ trên Lịch hợp nhất và thông báo cho quản lý.',
+    descriptionEn:
+      'When a leave request receives final approval, add an internal OOO block to the employee calendar and notify team leads.',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'hr.leave.approved',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: () => [
+      {
+        id: 'block_calendar',
+        kind: 'action',
+        actionType: 'kernel.calendar.leave_block_add',
+        config: {
+          title: 'Nghỉ phép đã duyệt ({{trigger.leave.kind}})',
+          allDay: true,
+        },
+      },
+      {
+        id: 'notify_lead',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'quote_accepted_kickoff',
+    titleVi: 'Khách duyệt báo giá -> Tạo việc triển khai & nháp hóa đơn',
+    titleEn: 'Quote accepted -> Kickoff task & invoice draft proposal',
+    descriptionVi:
+      'Khi khách xác nhận báo giá (trực tiếp hoặc qua link công khai), tự động tạo việc triển khai, báo người phụ trách và tạo đề xuất nháp hóa đơn.',
+    descriptionEn:
+      'When a quote is accepted, create a kickoff task in Teamwork, notify the owner, and queue a sales e-invoice draft proposal.',
+    category: 'sales_contracts',
+    triggerType: 'event',
+    triggerEvent: 'crm.quote.accepted',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['crm', 'finance', 'projects'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_kickoff',
+        kind: 'action',
+        actionType: 'projects.flow.create_task',
+        config: {
+          ...(d.projectId ? { projectId: d.projectId } : {}),
+          title: 'Triển khai báo giá đã duyệt {{trigger.quote.id}}',
+          description: 'Giá trị báo giá: {{trigger.quote.total}} {{trigger.quote.currency}}.',
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+      {
+        id: 'propose_invoice_draft',
+        kind: 'action',
+        actionType: 'finance.einvoice_draft.create_approved',
+        config: {
+          title: 'Tạo nháp hóa đơn từ báo giá {{trigger.quote.id}}',
+          payload: {
+            quoteId: '{{trigger.quote.id}}',
+            partyId: '{{trigger.party.id}}',
+            amount: '{{trigger.quote.total}}',
+            description: 'Doanh thu theo báo giá đã duyệt {{trigger.quote.id}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'payment_received_alert_voucher',
+    titleVi: 'Tiền về tài khoản -> Báo nội bộ & liên kết phiếu thu',
+    titleEn: 'Payment received -> Internal alert & receipt voucher fallback',
+    descriptionVi:
+      'Khi ghi nhận tiền về, tự động báo lên Messenger nội bộ và chỉ tạo đề xuất phiếu thu nếu hệ thống thu hộ chưa tạo sẵn đề xuất.',
+    descriptionEn:
+      'When a payment collection arrives, post an internal Messenger card and enqueue a receipt voucher proposal only when no proposal already exists.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.payment_collection.received',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance', 'messenger'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'notify_channel',
+        kind: 'action',
+        actionType: 'messenger.message.system_post',
+        config: {
+          ...(d.channelId ? { channelId: d.channelId } : {}),
+          body: 'Tiền về tài khoản: {{trigger.collection.amount}} {{trigger.collection.currency}} (kênh {{trigger.collection.provider}}).',
+        },
+      },
+      {
+        id: 'propose_receipt_voucher',
+        kind: 'action',
+        actionType: 'finance.voucher.record',
+        when: {
+          kind: 'rule',
+          field: 'collection.hasExistingProposal',
+          op: 'eq',
+          value: false,
+        },
+        config: {
+          title: 'Đề xuất phiếu thu {{trigger.collection.amount}} {{trigger.collection.currency}}',
+          payload: {
+            type: 'bank_credit',
+            cashAccount: '1121',
+            eventId: '{{trigger.collection.eventId}}',
+            intentId: '{{trigger.collection.intentId}}',
+            date: '{{trigger.collection.paidDate}}',
+            amount: '{{trigger.collection.amount}}',
+            legalEntityId: '{{trigger.collection.legalEntityId}}',
+            description:
+              'Thu tiền tự động từ kênh {{trigger.collection.provider}} ({{trigger.collection.intentId}})',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'booking_scheduled_prep_brief',
+    titleVi: 'Khách đặt lịch hẹn -> Tóm tắt chuẩn bị & tạo việc',
+    titleEn: 'Booking scheduled -> Prep brief & tainted task',
+    descriptionVi:
+      'Khi khách đặt lịch hẹn mới, Dy tóm tắt nhanh thông tin chuẩn bị (có bản dự phòng khi tắt AI), tạo đầu việc chuẩn bị và gửi thẻ lên Messenger.',
+    descriptionEn:
+      'When a customer schedules a booking, summarize preparation facts, create a prep task marked tainted when AI-authored, and post an internal Messenger card.',
+    category: 'customer_care',
+    triggerType: 'event',
+    triggerEvent: 'crm.booking.scheduled',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['crm', 'messenger'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_prep',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'sales',
+          language: 'vi',
+          instruction: 'Tóm tắt 2-3 câu ngắn gọn để chuẩn bị cho buổi hẹn với khách hàng.',
+        },
+      },
+      {
+        id: 'create_prep_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Chuẩn bị lịch hẹn {{trigger.booking.id}}',
+          description: '{{steps.summarize_prep.summary}}',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'post_prep_card',
+        kind: 'action',
+        actionType: 'messenger.message.system_post',
+        config: {
+          ...(d.channelId ? { channelId: d.channelId } : {}),
+          body: 'Chuẩn bị lịch hẹn {{trigger.booking.id}}: {{steps.summarize_prep.summary}}',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: DEAL_STALE_14D_SLUG,
+    titleVi: 'Cơ hội im lặng > 14 ngày -> Nhắc sale & nháp hỏi thăm',
+    titleEn: 'Stale deal > 14 days -> Alert rep & draft follow-up',
+    descriptionVi:
+      'Quét cơ hội mở quá 14 ngày chưa có tương tác, báo người phụ trách và soạn sẵn tin nhắn hỏi thăm khách hàng đưa vào Hộp duyệt.',
+    descriptionEn:
+      'Detect open deals stale for 14 or more days, alert the owner, and draft a follow-up reply proposal for human approval.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'crm.deal.stale',
+    triggerConfig: { minStaleDays: 14 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'deal.staleDays', op: 'gte', value: 14 }],
+    },
+    requiredModules: ['crm'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'draft_followup',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'sales',
+          language: 'vi',
+          purpose: 'deal_followup',
+          includeSubject: false,
+          instruction: 'Soạn tin nhắn hỏi thăm ngắn gọn, lịch sự cho khách hàng đang tạm lắng.',
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+      {
+        id: 'propose_followup',
+        kind: 'action',
+        actionType: 'kernel.conversation.reply_approved',
+        when: { kind: 'rule', field: 'conversation.id', op: 'is_set' },
+        config: {
+          title: 'Gửi tin nhắn hỏi thăm cơ hội {{trigger.deal.id}}',
+          payload: {
+            conversationId: '{{trigger.conversation.id}}',
+            body: '{{steps.draft_followup.body}}',
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'project_budget_80pct_alert',
+    titleVi: 'Dự án chạm 80% ngân sách -> Cảnh báo chủ doanh nghiệp',
+    titleEn: 'Project budget >= 80% -> Executive alert',
+    descriptionVi:
+      'Khi chi phí dự án vượt ngưỡng 80% ngân sách, Vy tóm tắt số liệu cảnh báo, gửi thẻ lên kênh Messenger và thông báo ngay cho chủ doanh nghiệp.',
+    descriptionEn:
+      'When a project reaches 80% of budget, Vy summarizes cost metrics, posts a Messenger alert card, and notifies org owners.',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'projects.budget.threshold_crossed',
+    triggerConfig: {},
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'budget.usedPercent', op: 'gte', value: 80 }],
+    },
+    requiredModules: ['messenger', 'projects'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_budget',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          instruction: 'Tóm tắt ngắn gọn tình trạng ngân sách dự án đã vượt ngưỡng cảnh báo.',
+        },
+      },
+      {
+        id: 'post_alert',
+        kind: 'action',
+        actionType: 'messenger.message.system_post',
+        config: {
+          ...(d.channelId ? { channelId: d.channelId } : {}),
+          body: 'Cảnh báo ngân sách dự án {{trigger.budget.projectId}} ({{trigger.budget.usedPercent}}%): {{steps.summarize_budget.summary}}',
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'social_outperforming_boost_proposal',
+    titleVi: 'Bài đăng tương tác tốt -> Đề xuất ngân sách chạy Ads',
+    titleEn: 'Outperforming post -> Ad boost proposal',
+    descriptionVi:
+      'Khi bài đăng mạng xã hội có tương tác vượt trội, tự động báo chủ sở hữu và tạo đề xuất chạy quảng cáo chờ duyệt từng mục.',
+    descriptionEn:
+      'When a social post outperforms benchmarks, notify the owner and enqueue a single-approval ad boost launch proposal.',
+    category: 'sales_contracts',
+    triggerType: 'event',
+    triggerEvent: 'social.variant.outperforming',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['ads', 'social'],
+    hasAiStep: false,
+    buildSteps: () => [
+      {
+        id: 'notify_marketing',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+      {
+        id: 'propose_boost',
+        kind: 'action',
+        actionType: 'ads.campaign.launch',
+        config: {
+          title: 'Đề xuất đẩy quảng cáo cho bài đăng {{trigger.variant.postId}}',
+          payload: {
+            postId: '{{trigger.variant.postId}}',
+            variantId: '{{trigger.variant.id}}',
+          },
+        },
+      },
+    ],
+  },
+];
+
+export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(
+  FLOW_STARTER_TEMPLATES.map((t) => [t.templateKey, t]),
+);

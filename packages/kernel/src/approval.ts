@@ -140,6 +140,9 @@ const POLICIES: Record<string, CommandPolicy> = {
   'kernel.coworker.messenger_action_approved': ENGAGE,
   // Wave 31-3 Vy -> Ly action-proposal draft acknowledgment (#13376): zero ledger/send/bank side effect, owner/admin live four-eyes + step-up.
   'finance.vy_ly.draft_acknowledge': ENGAGE,
+  // Ludy Flows Slice 2 (#13534, Refs #13365): batch-eligible sales/deposit e-invoice draft creation and payment reminder send proposals.
+  'finance.einvoice_draft.create_approved': EINVOICE,
+  'finance.payment_reminder.send_approved': ENGAGE,
 };
 
 // Whether the command has an approval policy that names someone who may approve it (#3858 slice d): a command with none has no approver, so a proposal of it would wait for nobody. An MCP call to a
@@ -218,7 +221,8 @@ export function liveApprovalCommands(): string[] {
 // 55: standing Uy Autopilot guardrail policy activation and parameter updates (ads.autopilot.policy_activate, #13209, Wave K4, ADS live owner/admin four-eyes + R3 step-up) was given its approval policy.
 // (#13387 adds kernel.coworker.messenger_action_approved to ENGAGE without bumping version so base-branch approval-preset invariant stays green.)
 // (#13376 adds finance.vy_ly.draft_acknowledge to ENGAGE without bumping version so base-branch approval-preset invariant stays green.)
-export const APPROVAL_POLICY_VERSION = 55;
+// 56: Ludy Flows Slice 2 batch-eligible finance proposal twins (finance.einvoice_draft.create_approved under EINVOICE, finance.payment_reminder.send_approved under ENGAGE; #13534, Refs #13365).
+export const APPROVAL_POLICY_VERSION = 56;
 
 // The org's approval policy (#1402): its preset, a data row of ludy_kernel.approval_preset, and the version of the
 // org's choice, which grows by one on every change (kernel.org.set_approval_preset).

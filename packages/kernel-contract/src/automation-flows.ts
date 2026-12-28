@@ -259,6 +259,7 @@ export const zFlowStep = z.strictObject({
   kind: z.enum(FLOW_STEP_KINDS),
   actionType: z.enum(FLOW_ALLOWED_ACTIONS),
   config: z.record(z.string(), z.unknown()).default({}),
+  when: zFlowConditionLeaf.optional(),
   onAiUnavailable: z.enum(FLOW_AI_UNAVAILABLE_MODES).optional(),
 });
 export type FlowStep = z.infer<typeof zFlowStep>;
@@ -385,8 +386,57 @@ export const zFlowDispatchInput = z.strictObject({
   triggerActorUserId: zId.nullable().optional(),
   idempotencyKey: z.string().min(1).max(160).optional(),
   resumeRunId: zId.optional(),
+  deferAiSteps: z.boolean().optional(),
 });
 export type FlowDispatchInput = z.infer<typeof zFlowDispatchInput>;
+
+export const FLOW_TEMPLATE_CATEGORIES = [
+  'sales_contracts',
+  'finance_ar',
+  'operations_hr',
+  'customer_care',
+] as const;
+export type FlowTemplateCategory = (typeof FLOW_TEMPLATE_CATEGORIES)[number];
+
+export const zFlowTemplatesListInput = z.strictObject({});
+
+export const zFlowInstallTemplateInput = z.strictObject({
+  templateKey: z.string().regex(/^[a-z0-9_]{1,64}$/),
+  name: z.string().trim().min(1).max(120).optional(),
+  enable: z.boolean().default(true),
+  legalEntityId: zId.nullable().optional(),
+  overrides: z
+    .strictObject({
+      channelId: zId.optional(),
+      projectId: zId.optional(),
+      builtinKey: z.string().trim().min(1).max(64).optional(),
+      stageId: zId.optional(),
+      assigneeUserId: zId.nullable().optional(),
+      assigneePositionId: zId.optional(),
+    })
+    .optional(),
+});
+export type FlowInstallTemplateInput = z.infer<typeof zFlowInstallTemplateInput>;
+
+export const zFlowTemplateView = z.object({
+  templateKey: z.string(),
+  titleVi: z.string(),
+  titleEn: z.string(),
+  descriptionVi: z.string(),
+  descriptionEn: z.string(),
+  category: z.enum(FLOW_TEMPLATE_CATEGORIES),
+  triggerType: z.enum(FLOW_TRIGGER_TYPES),
+  triggerEvent: z.enum(FLOW_TRIGGER_EVENTS),
+  requiredModules: z.array(z.string()),
+  missingModules: z.array(z.string()),
+  readyForOrg: z.boolean(),
+  hasAiStep: z.boolean(),
+  maxRisk: z.enum(FLOW_RISKS),
+  autoActionCount: z.number().int(),
+  proposalActionCount: z.number().int(),
+  installedFlowIds: z.array(zId),
+});
+export type FlowTemplateView = z.infer<typeof zFlowTemplateView>;
 
 export const zFlowView = z.object({
   id: zId,
@@ -489,4 +539,6 @@ export const automationFlowsContract = {
   archive: oc.input(zFlowIdInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
   runsList: oc.input(zFlowRunsListInput).output(z.array(zFlowRunView)),
   dryRun: oc.input(zFlowDryRunInput).output(zFlowDryRunResult),
+  templatesList: oc.input(zFlowTemplatesListInput).output(z.array(zFlowTemplateView)),
+  installTemplate: oc.input(zFlowInstallTemplateInput.extend({ idempotencyKey: zIdempotencyKey })).output(zFlowView),
 };

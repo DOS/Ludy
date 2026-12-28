@@ -87,11 +87,18 @@ export const ENGAGE_PROPOSALS: readonly EngageProposalSpec[] = Object.freeze([
 const BY_COMMAND = new Map(ENGAGE_PROPOSALS.map((p) => [p.command, p]));
 const BY_KIND = new Map(ENGAGE_PROPOSALS.map((p) => [p.kind, p]));
 
-// Worker-raised (non-MCP) Engage proposal kinds rendered by EngageProposalCard (#9834, #12304).
+// Worker-raised (non-MCP) proposal kinds rendered by EngageProposalCard (#9834, #12304, #13534).
 export const EMAIL_REPLY_SUPPRESS_KIND = 'email.reply_suppress';
 export const CRM_RETAINER_RENEWAL_KIND = 'crm.retainer_renewal';
+export const FINANCE_EINVOICE_DRAFT_CREATE_KIND = 'finance.einvoice_draft_create';
+export const FINANCE_PAYMENT_REMINDER_SEND_KIND = 'finance.payment_reminder_send';
 
 export const engageProposalOf = (command: string): EngageProposalSpec | undefined => BY_COMMAND.get(command);
 export const engageProposalOfKind = (kind: string): EngageProposalSpec | undefined => BY_KIND.get(kind);
 export const isEngageProposalKind = (kind: string): boolean => BY_KIND.has(kind);
-export const isEngageCardKind = (kind: string): boolean => BY_KIND.has(kind) || kind === EMAIL_REPLY_SUPPRESS_KIND || kind === CRM_RETAINER_RENEWAL_KIND;
+export const isEngageCardKind = (kind: string): boolean =>
+  BY_KIND.has(kind) ||
+  kind === EMAIL_REPLY_SUPPRESS_KIND ||
+  kind === CRM_RETAINER_RENEWAL_KIND ||
+  kind === FINANCE_EINVOICE_DRAFT_CREATE_KIND ||
+  kind === FINANCE_PAYMENT_REMINDER_SEND_KIND;

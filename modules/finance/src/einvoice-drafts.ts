@@ -16,9 +16,9 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { SANDBOX_EINVOICE_SECRET, createSandboxEInvoiceProvider } from '@ludy/einvoice';
-import { isGlobalPack, zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, zLocalDate, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
+import { isGlobalPack, zApprovedCall, zEInvoiceDraftCheckInput, zEInvoiceDraftSave, zEInvoiceSeriesSync, zId, zLocalDate, type EInvoiceDraft, type EInvoiceDraftCheck, type EInvoiceDraftLine, type EInvoiceDraftSummary, type EInvoiceSeries, type EInvoiceSeriesSynced } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
-import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { buyerNameOnInvoice, classifyEInvoiceSeries, money, normalizeVatRate, parseTaxCode, writtenVatRate } from '@ludy/l10n-vn';
 import { CURRENCY_MINOR_UNITS, minorUnits, orgLocale } from './book-currency.ts';
 import { checkDraft, computeDraft, computeDraftPreview, isLateSale, isNationalityCode, maskBuyerIdentity, type ComputedDraft, type DraftInput } from './domain/einvoice-draft.ts';
@@ -482,6 +482,148 @@ export function toDraftInput(
   };
 }
 
+async function saveEInvoiceDraftCore(
+  ctx: CommandContext,
+  input: z.infer<typeof zEInvoiceDraftSave>,
+): Promise<EInvoiceDraft> {
+  const today = await databaseToday(ctx.trx);
+  const locale = await orgLocale(ctx);
+  const international = isGlobalPack({ localizationPack: locale.localizationPack });
+
+  let draftId = input.draftId;
+  let entity: string;
+  let existingCurrency: string | null = null;
+  if (draftId === null) {
+    entity = await resolveLegalEntity(ctx, input.legalEntityId);
+  } else {
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.einvoice_draft')
+      .select(['legal_entity_id', 'state', 'currency'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', draftId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
+    if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
+    if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
+    entity = existing.legal_entity_id;
+    existingCurrency = existing.currency;
+  }
+
+  // Preserve an existing draft's stored currency (e.g. a VND order draft inside a USD Global org) so edits never relabel amounts.
+  const currency = existingCurrency ?? (international ? locale.baseCurrency : 'VND');
+  const draft = toDraftInput(input, { currency, international });
+  const scale = currency in CURRENCY_MINOR_UNITS ? minorUnits(currency) : 0;
+  const computed = computeDraft(draft.lines, { minorUnits: scale });
+  // The amounts the database can hold (20 digits with 4 decimals): a sum above 15 digits is refused here with its own words, it is no draft.
+  if ([computed.subtotal, computed.vatAmount, computed.total, ...computed.lines.flatMap((l) => [l.amount, l.vatAmount])].some((v) => money(v).abs().toFixed(0).length > 15)) {
+    throw new DomainError('EINVOICE_TOTAL_TOO_LARGE', 422, 'Số tiền của hóa đơn quá lớn');
+  }
+  // A passport comes with the buyer's nationality (Decree 254 Appendix point 4.b, #3709): a draft with one and not the other is no draft, so it is refused here with its own words (the form's
+  // check shows the same as an issue while the person types). Drafts saved before this rule are shown with the issue and cannot be issued until it is filled.
+  if (draft.buyer.identity?.kind === 'passport') {
+    if (!draft.buyer.identity.nationality) throw new DomainError('EINVOICE_BUYER_NATIONALITY_REQUIRED', 422, 'Người mua dùng hộ chiếu thì phải ghi quốc tịch');
+    if (!isNationalityCode(draft.buyer.identity.nationality)) throw new DomainError('EINVOICE_BUYER_NATIONALITY_INVALID', 422, 'Quốc tịch ghi bằng mã hai chữ cái, ví dụ US, KR, JP');
+  }
+  const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+
+  // The party, when the buyer was picked from the org's customers: it must be one of the org's.
+  if (input.buyer.partyId && draft.buyer.kind !== 'consumer') {
+    const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.buyer.partyId).executeTakeFirst();
+    if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
+  }
+
+  // A series of another entity is refused, here with a message and by the database's composite key.
+  if (draft.seriesId) {
+    const series = await ctx.trx
+      .selectFrom('ludy_finance.einvoice_series')
+      .select('legal_entity_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', draft.seriesId)
+      .executeTakeFirst();
+    if (!series) throw new DomainError('EINVOICE_SERIES_NOT_FOUND', 404, 'Không tìm thấy ký hiệu hóa đơn này');
+    if (series.legal_entity_id !== entity) throw new DomainError('EINVOICE_SERIES_ENTITY', 422, 'Ký hiệu hóa đơn này thuộc về pháp nhân khác');
+  }
+
+  const values = {
+    series_id: draft.seriesId,
+    invoice_date: draft.date,
+    sale_date: draft.saleDate,
+    late_reason: draft.lateReason,
+    currency: draft.currency,
+    buyer_kind: draft.buyer.kind,
+    buyer_party_id: draft.buyer.kind === 'consumer' ? null : input.buyer.partyId,
+    buyer_tax_code: draft.buyer.taxCode,
+    buyer_name: draft.buyer.name,
+    buyer_address: draft.buyer.address,
+    buyer_email: draft.buyer.email,
+    buyer_identity_kind: draft.buyer.identity?.kind ?? null,
+    buyer_identity: draft.buyer.identity?.value ?? null,
+    buyer_nationality: draft.buyer.identity?.nationality ?? null,
+    subtotal: computed.subtotal,
+    vat_amount: computed.vatAmount,
+    total: computed.total,
+  };
+  let carried = new Map<number, { source_kind: string | null; source_id: string | null; source_line_no: number | null }>();
+  try {
+    if (draftId === null) {
+      draftId = randomUUID();
+      await ctx.trx
+        .insertInto('ludy_finance.einvoice_draft')
+        .values({ org_id: ctx.orgId, id: draftId, legal_entity_id: entity, created_by: userId, ...values })
+        .execute();
+    } else {
+      await ctx.trx
+        .updateTable('ludy_finance.einvoice_draft')
+        .set({ ...values, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', draftId)
+        .execute();
+      // A line made from an order line keeps its source (ADR-0050): the order line stays invoiced, so a second draft of it is refused. Its quantity,
+      // price, VAT rate, amounts and source pairing cannot change and it cannot go; a description or unit fix is allowed. Delete and re-draft for anything else.
+      const kept = await ctx.trx
+        .selectFrom('ludy_finance.einvoice_draft_line')
+        .select(['line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'source_kind', 'source_id', 'source_line_no'])
+        .where('org_id', '=', ctx.orgId)
+        .where('draft_id', '=', draftId)
+        .where('source_kind', 'is not', null)
+        .execute();
+      assertSourcedLinesPreserved(kept, computed.lines);
+      carried = new Map(kept.map((k) => [k.line_no, k]));
+      await ctx.trx.deleteFrom('ludy_finance.einvoice_draft_line').where('org_id', '=', ctx.orgId).where('draft_id', '=', draftId).execute();
+    }
+    for (const [index, line] of computed.lines.entries()) {
+      await ctx.trx
+        .insertInto('ludy_finance.einvoice_draft_line')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: entity,
+          draft_id: draftId,
+          line_no: index + 1,
+          description: line.description,
+          unit: line.unit,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          amount: line.amount,
+          vat_rate: line.vatRate,
+          vat_amount: line.vatAmount,
+          source_kind: carried.get(index + 1)?.source_kind ?? null,
+          source_id: carried.get(index + 1)?.source_id ?? null,
+          source_line_no: carried.get(index + 1)?.source_line_no ?? null,
+        })
+        .execute();
+    }
+  } catch (error) {
+    // A value the database refuses (a check on a length, a tax code's shape) is the caller's, not a server fault.
+    if (pgCode(error) === '23514') throw new DomainError('EINVOICE_DRAFT_INVALID', 422, 'Bản nháp có giá trị không hợp lệ');
+    throw error;
+  }
+  // Facts without a name, an address, an email, a tax code or an identity: the ids and the counts (hasIdentity says only that one was given).
+  // A late sale is in the facts with its date, and the reason is the person's own words under the later approval (finance.einvoice.issue).
+  ctx.audit({ draftId, legalEntityId: entity, lines: computed.lines.length, total: computed.total, created: input.draftId === null, ...(draft.buyer.identity ? { hasIdentity: true } : {}), ...(draft.saleDate ? { saleDate: draft.saleDate, lateSale: isLateSale(draft.saleDate, draft.date) } : {}) });
+  return loadDraft(ctx, draftId, today);
+}
+
 export const einvoiceDraftSave = defineCommand({
   name: 'finance.einvoice_draft.save',
   input: zEInvoiceDraftSave,
@@ -491,143 +633,28 @@ export const einvoiceDraftSave = defineCommand({
   access: EDITORS,
   // A new draft has no id yet: its audit row carries it in the facts.
   target: (input) => (input.draftId ? { type: 'finance.einvoice_draft', id: input.draftId } : null),
+  handler: async (ctx, input): Promise<EInvoiceDraft> => saveEInvoiceDraftCore(ctx, input),
+});
+
+const zEInvoiceDraftCreateApprovedPayload = zEInvoiceDraftSave.extend({
+  draftId: z.null(),
+  legalEntityId: zId,
+});
+
+// Proposal-only twin for creating a sales or deposit e-invoice draft from Ludy Flows (#13534, Refs #13365).
+// Distinct from legal issuance (finance.einvoice.issue): batch-eligible in Approval Inbox, creates a draft only.
+export const einvoiceDraftCreateApproved = defineCommand({
+  name: 'finance.einvoice_draft.create_approved',
+  input: zApprovedCall(zEInvoiceDraftCreateApprovedPayload),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: 'proposal',
+  proposalKind: 'finance.einvoice_draft_create',
   handler: async (ctx, input): Promise<EInvoiceDraft> => {
-    const today = await databaseToday(ctx.trx);
-    const locale = await orgLocale(ctx);
-    const international = isGlobalPack({ localizationPack: locale.localizationPack });
-
-    let draftId = input.draftId;
-    let entity: string;
-    let existingCurrency: string | null = null;
-    if (draftId === null) {
-      entity = await resolveLegalEntity(ctx, input.legalEntityId);
-    } else {
-      const existing = await ctx.trx
-        .selectFrom('ludy_finance.einvoice_draft')
-        .select(['legal_entity_id', 'state', 'currency'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draftId)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!existing) throw new DomainError('EINVOICE_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp hóa đơn');
-      if (existing.state !== 'draft') throw new DomainError('EINVOICE_NOT_DRAFT', 409, 'Hóa đơn đã được gửi đi, không sửa được nữa');
-      if (input.legalEntityId && input.legalEntityId !== existing.legal_entity_id) throw new DomainError('EINVOICE_ENTITY_FIXED', 422, 'Bản nháp thuộc về một pháp nhân và không đổi được');
-      entity = existing.legal_entity_id;
-      existingCurrency = existing.currency;
+    if (ctx.actor.type !== 'user' || ctx.actor.mcp || !ctx.proposalId) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chạy được qua đề xuất đã được người có thẩm quyền duyệt');
     }
-
-    // Preserve an existing draft's stored currency (e.g. a VND order draft inside a USD Global org) so edits never relabel amounts.
-    const currency = existingCurrency ?? (international ? locale.baseCurrency : 'VND');
-    const draft = toDraftInput(input, { currency, international });
-    const scale = currency in CURRENCY_MINOR_UNITS ? minorUnits(currency) : 0;
-    const computed = computeDraft(draft.lines, { minorUnits: scale });
-    // The amounts the database can hold (20 digits with 4 decimals): a sum above 15 digits is refused here with its own words, it is no draft.
-    if ([computed.subtotal, computed.vatAmount, computed.total, ...computed.lines.flatMap((l) => [l.amount, l.vatAmount])].some((v) => money(v).abs().toFixed(0).length > 15)) {
-      throw new DomainError('EINVOICE_TOTAL_TOO_LARGE', 422, 'Số tiền của hóa đơn quá lớn');
-    }
-    // A passport comes with the buyer's nationality (Decree 254 Appendix point 4.b, #3709): a draft with one and not the other is no draft, so it is refused here with its own words (the form's
-    // check shows the same as an issue while the person types). Drafts saved before this rule are shown with the issue and cannot be issued until it is filled.
-    if (draft.buyer.identity?.kind === 'passport') {
-      if (!draft.buyer.identity.nationality) throw new DomainError('EINVOICE_BUYER_NATIONALITY_REQUIRED', 422, 'Người mua dùng hộ chiếu thì phải ghi quốc tịch');
-      if (!isNationalityCode(draft.buyer.identity.nationality)) throw new DomainError('EINVOICE_BUYER_NATIONALITY_INVALID', 422, 'Quốc tịch ghi bằng mã hai chữ cái, ví dụ US, KR, JP');
-    }
-    const userId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
-
-    // The party, when the buyer was picked from the org's customers: it must be one of the org's.
-    if (input.buyer.partyId && draft.buyer.kind !== 'consumer') {
-      const party = await ctx.trx.selectFrom('ludy_kernel.party').select('id').where('org_id', '=', ctx.orgId).where('id', '=', input.buyer.partyId).executeTakeFirst();
-      if (!party) throw new DomainError('PARTY_NOT_FOUND', 404, 'Không tìm thấy khách hàng này');
-    }
-
-    // A series of another entity is refused, here with a message and by the database's composite key.
-    if (draft.seriesId) {
-      const series = await ctx.trx
-        .selectFrom('ludy_finance.einvoice_series')
-        .select('legal_entity_id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', draft.seriesId)
-        .executeTakeFirst();
-      if (!series) throw new DomainError('EINVOICE_SERIES_NOT_FOUND', 404, 'Không tìm thấy ký hiệu hóa đơn này');
-      if (series.legal_entity_id !== entity) throw new DomainError('EINVOICE_SERIES_ENTITY', 422, 'Ký hiệu hóa đơn này thuộc về pháp nhân khác');
-    }
-
-    const values = {
-      series_id: draft.seriesId,
-      invoice_date: draft.date,
-      sale_date: draft.saleDate,
-      late_reason: draft.lateReason,
-      currency: draft.currency,
-      buyer_kind: draft.buyer.kind,
-      buyer_party_id: draft.buyer.kind === 'consumer' ? null : input.buyer.partyId,
-      buyer_tax_code: draft.buyer.taxCode,
-      buyer_name: draft.buyer.name,
-      buyer_address: draft.buyer.address,
-      buyer_email: draft.buyer.email,
-      buyer_identity_kind: draft.buyer.identity?.kind ?? null,
-      buyer_identity: draft.buyer.identity?.value ?? null,
-      buyer_nationality: draft.buyer.identity?.nationality ?? null,
-      subtotal: computed.subtotal,
-      vat_amount: computed.vatAmount,
-      total: computed.total,
-    };
-    let carried = new Map<number, { source_kind: string | null; source_id: string | null; source_line_no: number | null }>();
-    try {
-      if (draftId === null) {
-        draftId = randomUUID();
-        await ctx.trx
-          .insertInto('ludy_finance.einvoice_draft')
-          .values({ org_id: ctx.orgId, id: draftId, legal_entity_id: entity, created_by: userId, ...values })
-          .execute();
-      } else {
-        await ctx.trx
-          .updateTable('ludy_finance.einvoice_draft')
-          .set({ ...values, updated_at: ctx.now })
-          .where('org_id', '=', ctx.orgId)
-          .where('id', '=', draftId)
-          .execute();
-        // A line made from an order line keeps its source (ADR-0050): the order line stays invoiced, so a second draft of it is refused. Its quantity,
-        // price, VAT rate, amounts and source pairing cannot change and it cannot go; a description or unit fix is allowed. Delete and re-draft for anything else.
-        const kept = await ctx.trx
-          .selectFrom('ludy_finance.einvoice_draft_line')
-          .select(['line_no', 'description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'vat_amount', 'source_kind', 'source_id', 'source_line_no'])
-          .where('org_id', '=', ctx.orgId)
-          .where('draft_id', '=', draftId)
-          .where('source_kind', 'is not', null)
-          .execute();
-        assertSourcedLinesPreserved(kept, computed.lines);
-        carried = new Map(kept.map((k) => [k.line_no, k]));
-        await ctx.trx.deleteFrom('ludy_finance.einvoice_draft_line').where('org_id', '=', ctx.orgId).where('draft_id', '=', draftId).execute();
-      }
-      for (const [index, line] of computed.lines.entries()) {
-        await ctx.trx
-          .insertInto('ludy_finance.einvoice_draft_line')
-          .values({
-            org_id: ctx.orgId,
-            legal_entity_id: entity,
-            draft_id: draftId,
-            line_no: index + 1,
-            description: line.description,
-            unit: line.unit,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            amount: line.amount,
-            vat_rate: line.vatRate,
-            vat_amount: line.vatAmount,
-            source_kind: carried.get(index + 1)?.source_kind ?? null,
-            source_id: carried.get(index + 1)?.source_id ?? null,
-            source_line_no: carried.get(index + 1)?.source_line_no ?? null,
-          })
-          .execute();
-      }
-    } catch (error) {
-      // A value the database refuses (a check on a length, a tax code's shape) is the caller's, not a server fault.
-      if (pgCode(error) === '23514') throw new DomainError('EINVOICE_DRAFT_INVALID', 422, 'Bản nháp có giá trị không hợp lệ');
-      throw error;
-    }
-    // Facts without a name, an address, an email, a tax code or an identity: the ids and the counts (hasIdentity says only that one was given).
-    // A late sale is in the facts with its date, and the reason is the person's own words under the later approval (finance.einvoice.issue).
-    ctx.audit({ draftId, legalEntityId: entity, lines: computed.lines.length, total: computed.total, created: input.draftId === null, ...(draft.buyer.identity ? { hasIdentity: true } : {}), ...(draft.saleDate ? { saleDate: draft.saleDate, lateSale: isLateSale(draft.saleDate, draft.date) } : {}) });
-    return loadDraft(ctx, draftId, today);
+    return saveEInvoiceDraftCore(ctx, { ...input.payload, draftId: null });
   },
 });
 
@@ -654,5 +681,5 @@ export const einvoiceDraftDelete = defineCommand({
   },
 });
 
-export const einvoiceCommands = [einvoiceSeriesSync, einvoiceDraftSave, einvoiceDraftDelete];
+export const einvoiceCommands = [einvoiceSeriesSync, einvoiceDraftSave, einvoiceDraftCreateApproved, einvoiceDraftDelete];
 export const einvoiceQueries = [einvoiceSeriesList, einvoiceDraftList, einvoiceDraftGet, einvoiceDraftCheck, einvoiceDraftSuggestSource, einvoicePreviousInvoice];

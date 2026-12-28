@@ -8,6 +8,7 @@ import {
   type FinanceBooksHealthResult,
   type FlowDryRunResult,
   type FlowRunView,
+  type FlowTemplateView,
   type FlowView,
   type MailAttachmentView,
   type MailDraftAttachResult,
@@ -12159,6 +12160,21 @@ export function createRpcHandler(
       ),
       dryRun: os.flows.dryRun.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.query<FlowDryRunResult>('kernel.flow.dry_run', input, { actor, orgId })),
+      ),
+      templatesList: os.flows.templatesList.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runtime.query<FlowTemplateView[]>('kernel.flow.templates.list', input, { actor, orgId }),
+        ),
+      ),
+      installTemplate: os.flows.installTemplate.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.install_template', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
       ),
     },
     search: {

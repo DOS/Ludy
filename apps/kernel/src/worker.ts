@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, FLOW_EVENT_TRIGGER_EVENTS, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent, type FlowEventTriggerEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type FlowAiRunner, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -77,9 +77,17 @@ import {
   type ProjectsAutomationWebhookJob,
 } from './projects-automations-worker.ts';
 import {
+  AUTOMATION_FLOW_SCHEDULE_CRON,
+  AUTOMATION_FLOW_SCHEDULE_TZ,
   runAutomationFlowJob,
+  sweepAutomationFlowRetention,
+  sweepAutomationFlowSchedules,
   type AutomationFlowRunJob,
 } from './automation-flows-worker.ts';
+import {
+  runAutomationFlowAiJob,
+  type AutomationFlowAiJob,
+} from './automation-flows-ai-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -1708,6 +1716,8 @@ export interface WorkerDeps {
   meetingsBriefWriter?: MeetingsBriefWriter | null;
   // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366) & Ludy Mail Slice 4b AI triage (#13559); null falls back deterministically with zero AI calls.
   vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
+  // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero AI calls.
+  flowAiRunner?: FlowAiRunner | null;
   // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
   // null skips automated post-call summary chaining while keeping transcription active.
   meetingsSummaryWriter?: MeetingsSummaryWriter | null;
@@ -4409,15 +4419,109 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.projectsGithubSweep);
   }
 
-  // Ludy Flows deterministic event-driven runner (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  // Ludy Flows deterministic event-driven runner (#13408, #13534, Refs #13365): zero-egress execution via kernel.flow.dispatch,
+  // handing off AI steps to QUEUES.automationFlowAi (provider:ai).
   await boss.work<AutomationFlowRunJob>(
     QUEUES.automationFlowRun,
     { batchSize: 1 },
     async ([job]) => {
       if (!job) return;
-      await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+      const res = await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+      if (res.status === 'waiting_ai' && res.pendingAiStep) {
+        const pending = res.pendingAiStep;
+        await boss.send(
+          QUEUES.automationFlowAi,
+          {
+            orgId: job.data.orgId,
+            flowId: pending.flowId,
+            runId: pending.runId,
+            stepIndex: pending.stepIndex,
+            idempotencyKey: pending.idempotencyKey,
+            triggerEventId: pending.triggerEventId,
+            triggerEventType: pending.triggerEventType,
+            rawPayload: pending.rawPayload,
+            triggerActorUserId: pending.triggerActorUserId,
+          } satisfies AutomationFlowAiJob,
+          {
+            singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowAi, `${pending.runId}:${pending.stepIndex}`),
+            retryLimit: 2,
+            retryDelay: 30,
+            retryBackoff: true,
+          },
+        );
+      }
     },
   );
+  // Ludy Flows metered AI step worker (#13534, Refs #13365): isolated provider:ai queue with 4-level kill switches,
+  // AI budget metering, deterministic AI-off fallback, and resumption back to QUEUES.automationFlowRun.
+  await boss.work<AutomationFlowAiJob>(
+    QUEUES.automationFlowAi,
+    { batchSize: 1 },
+    async ([job]) => {
+      if (!job) return;
+      const res = await runAutomationFlowAiJob(
+        {
+          runtime: deps.runtime,
+          flowAiRunner: deps.flowAiRunner ?? null,
+          aiMeter,
+        },
+        job.data,
+      );
+      if (res.resume && res.dispatchJob) {
+        await boss.send(QUEUES.automationFlowRun, res.dispatchJob, {
+          singletonKey: jobKey(
+            job.data.orgId,
+            QUEUES.automationFlowRun,
+            `resume:${job.data.runId}:${job.data.stepIndex + 1}`,
+          ),
+          retryLimit: 2,
+          retryDelay: 30,
+          retryBackoff: true,
+        });
+      }
+    },
+  );
+  // Ludy Flows bounded cross-org schedule sweep (#13534, Refs #13365): every 15m evaluates due scheduled flows
+  // with bounded concurrency and time budget, enqueuing deterministic runs on QUEUES.automationFlowRun.
+  await boss.work(QUEUES.automationFlowSchedule, { batchSize: 1 }, async () => {
+    const done = await sweepAutomationFlowSchedules({
+      workerDb: deps.workerDb,
+      runtime: deps.runtime,
+      enqueueRun: async (runJob) => {
+        await boss.send(QUEUES.automationFlowRun, runJob, {
+          singletonKey: jobKey(
+            runJob.orgId,
+            QUEUES.automationFlowRun,
+            `${runJob.flowId}:${runJob.idempotencyKey ?? runJob.triggerEventId}`,
+          ),
+          retryLimit: 2,
+          retryDelay: 30,
+          retryBackoff: true,
+        });
+      },
+    });
+    if (done.candidatesEnqueued + done.failures > 0 || done.budgetExceeded) {
+      console.log(
+        `[automation-flow-schedule] checked=${done.flowsChecked} enqueued=${done.candidatesEnqueued} failures=${done.failures} budgetExceeded=${done.budgetExceeded}`,
+      );
+    }
+  });
+  await boss.schedule(QUEUES.automationFlowSchedule, AUTOMATION_FLOW_SCHEDULE_CRON, null, {
+    tz: AUTOMATION_FLOW_SCHEDULE_TZ,
+    missed: 'once',
+  });
+  // Ludy Flows 90-day retention sweep (#13534, Refs #13365): prunes terminal flow runs in bounded batches
+  // without touching immutable ludy_kernel.proposal rows.
+  await boss.work(QUEUES.automationFlowRetention, { batchSize: 1 }, async () => {
+    const done = await sweepAutomationFlowRetention({ workerDb: deps.workerDb });
+    if (done.deleted > 0) {
+      console.log(`[automation-flow-retention] pruned=${done.deleted} batches=${done.batches}`);
+    }
+  });
+  await boss.schedule(QUEUES.automationFlowRetention, RETENTION_CRON, null, {
+    tz: RETENTION_TZ,
+    missed: 'once',
+  });
 
   // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
   // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.

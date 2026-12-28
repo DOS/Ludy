@@ -29,6 +29,7 @@ import {
   TodayWriter,
   WeeklyWriter,
   createAgentProvisioningHttpClient,
+  createFlowAiWriter,
   createProjectTriageThreadAi,
   createVyRoutineWriter,
   generateMessengerVyReplyText,
@@ -38,6 +39,7 @@ import {
   type AgentProvisioningPort,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
+  type FlowAiRunner,
   type InvoiceReader,
   type VyRoutineWriter,
 } from '@ludy/agent';
@@ -328,6 +330,8 @@ export interface KernelAdapters {
   adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
   // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero model calls.
   vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
+  // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero model calls.
+  flowAiRunner?: FlowAiRunner | null;
   // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
   adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // The Inbox's suggested intent and likely contacts (CV3, #2306) through the same endpoint; null: no suggestion, the inbox as it is.
@@ -1614,6 +1618,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
     adsAutopilotNoteWriter: adapters.adsAutopilotNoteWriter ?? null,
     vyRoutineWriter: adapters.vyRoutineWriter ?? null,
+    flowAiRunner: adapters.flowAiRunner ?? null,
     adsCreativeWriter: adapters.adsCreativeWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
     emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
@@ -2117,6 +2122,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             retainerRenewalWriter: resolved.inboxReader?.retainerRenewalWords ? { retainerRenewalWords: resolved.inboxReader.retainerRenewalWords.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             vyRoutineWriter: resolved.vyRoutineWriter,
+            flowAiRunner: resolved.flowAiRunner,
             meetingsSummaryWriter: summaryEnabled(config) && resolved.summaryModel ? createMeetingsSummaryWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -2398,6 +2404,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
           triageMail: createMailAiPort(aiConfig).triageThread,
         }
       : null,
+    flowAiRunner: aiConfig ? createFlowAiWriter(aiConfig) : null,
     adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,

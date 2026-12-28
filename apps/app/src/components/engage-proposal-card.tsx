@@ -109,6 +109,8 @@ const KIND_KEYS = [
   "ads_schedule_shorten",
   "ads_manage_cancel",
   "ads_conversion_action",
+  "finance_einvoice_draft_create",
+  "finance_payment_reminder_send",
 ] as const;
 const FIELD_KEYS = [
   "body",
@@ -237,6 +239,21 @@ const FIELD_KEYS = [
   "triggerSalesOrderPaid",
   "triggerDealWon",
   "triggerBookingScheduled",
+  "legalEntityId",
+  "date",
+  "saleDate",
+  "lateReason",
+  "seriesId",
+  "buyer",
+  "level",
+  "lang",
+  "greeting",
+  "lead",
+  "closing",
+  "stage",
+  "channel",
+  "payToId",
+  "invoiceKey",
 ] as const;
 // A time the AI wrote as an ISO instant is shown in the reader's own clock beside what was written, so 09:00Z is not read as 09:00 in Vietnam.
 const TIME_KEYS = ["startsAt", "at", "slotAt", "due", "sendAt"] as const;
@@ -516,6 +533,9 @@ const BOOLEAN_FIELDS = [
   "triggerSalesOrderPaid",
   "triggerDealWon",
   "triggerBookingScheduled",
+  "confirm",
+  "aiLead",
+  "aiClosing",
 ] as const;
 // A payload id is not shown when the about block already names the record it points to (by name, number or time); one the about block does not name stays, so the approver never loses what they approve.
 const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
@@ -548,7 +568,7 @@ const ID_FIELD_ABOUT: Readonly<Record<string, readonly string[]>> = {
   destinationId: ["conversionDestination"],
 };
 // Opaque references no person reads (a draft, a saved reply): never shown as a UUID.
-const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId"] as const;
+const OPAQUE_ID_FIELDS = ["draftId", "savedReplyId", "legalEntityId", "seriesId", "payToId"] as const;
 const isIdList = (value: string): boolean => {
   try {
     const list: unknown = JSON.parse(value);
@@ -794,10 +814,28 @@ export function EngageProposalCard({
       return fmt.money(f.value, "VND");
     if (f.key === "dailyBudget" && DECIMAL_TEXT.test(f.value))
       return fmt.money(f.value, budgetCurrency);
+    if (f.key === "buyer" && kindKey === "finance_einvoice_draft_create") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+          const row = parsed as Record<string, unknown>;
+          const parts = [
+            typeof row.name === "string" ? row.name.trim() : "",
+            typeof row.taxCode === "string" ? row.taxCode.trim() : "",
+            typeof row.email === "string" ? row.email.trim() : "",
+            typeof row.address === "string" ? row.address.trim() : "",
+          ].filter((part) => part.length > 0);
+          if (parts.length > 0) return parts.join(" · ");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
     if (
       f.key === "lines" &&
       (kindKey === "crm_sales_order_create_direct" ||
-        kindKey === "crm_retainer_renewal")
+        kindKey === "crm_retainer_renewal" ||
+        kindKey === "finance_einvoice_draft_create")
     ) {
       try {
         const parsed: unknown = JSON.parse(f.value);
