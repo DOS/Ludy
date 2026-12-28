@@ -16,6 +16,7 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
   type AliasResult,
@@ -29,6 +30,8 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RotateMailboxPasswordInput,
+  type RotateMailboxPasswordResult,
   type TransferMailboxInput,
   type TransferMailboxResult,
 } from './types.ts';
@@ -758,6 +761,35 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
       provider: this.provider,
       address: parsed.address,
       status: 'active',
+      operatorManaged: false,
+    };
+  }
+
+  async rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult> {
+    const parsed = parseProvisioningInput(zRotateMailboxPasswordInput, input, this.provider);
+    const extraSecrets = [parsed.newPassword];
+    const res = await this.request(
+      'PATCH',
+      ['principal', parsed.address],
+      [{ action: 'set', field: 'secrets', value: [parsed.newPassword] }],
+      extraSecrets,
+    );
+    if (res.status === 404) {
+      throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
+        httpStatus: 404,
+        secrets: extraSecrets,
+      });
+    }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ProvisioningError('UNREACHABLE', this.provider, 'Unexpected Stalwart response while rotating mailbox credentials', {
+        httpStatus: res.status,
+        secrets: extraSecrets,
+      });
+    }
+    return {
+      provider: this.provider,
+      address: parsed.address,
+      status: 'rotated',
       operatorManaged: false,
     };
   }

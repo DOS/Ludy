@@ -11,15 +11,19 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
+  ProvisioningError,
   createSandboxProvisioningAdapter,
   type DnsMxAnswer,
   type DnsRecordReader,
   type DnsTxtAnswer,
+  type MailboxProvisioningAdapter,
 } from '@ludy/mail';
-import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, parseVaultKey, type BlobStore } from '@ludy/kernel-runtime';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
 import { resealCredentials } from '../src/credential-reseal.ts';
 import { runMailDomainChecks } from '../src/mail-domain-check.ts';
+import { runMailHostedRevokeJob } from '../src/mail-hosted-revoke.ts';
+import { orgPurgeCommand, purgeOrg } from '../src/org-purge.ts';
 import {
   createHostedMailboxRpc,
   listHostedDomainsRpc,
@@ -359,4 +363,381 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     );
     expect(rotated[0]?.key_id).toBe(newKey.id);
   });
+
+  it('hardens #13566: non-member admin archive_copy folder RLS, transfer FOR UPDATE active target check, and durable revocation on 7-day release, member offboarding, and org purge', async () => {
+    const appDb = createDb(appPool);
+    const localProv = createSandboxProvisioningAdapter();
+    const localZone: FakeDnsZone = { mx: new Map(), txt: new Map(), unavailable: false };
+    const localDns = createFakeDns(localZone);
+    const localRpcDeps = () => ({
+      runtime: api,
+      broker: vault,
+      provisioning: localProv,
+      dns: localDns,
+      defaults: { mxTarget: 'mx.ludy-hardening.vn', spfInclude: '_spf.ludy-hardening.vn' },
+    });
+
+    const addMember = async (
+      orgId: string,
+      ownerId: string,
+      email: string,
+      userId: string,
+      role: 'admin' | 'member' | 'viewer',
+    ) => {
+      const { acceptPath } = await api.execute<{ acceptPath: string }>(
+        'kernel.member.invite.create',
+        { email, role },
+        { actor: asMfa(ownerId), orgId },
+      );
+      await api.executeOrgless(
+        'kernel.member.invite.accept',
+        { token: acceptPath.split('#')[1] },
+        { actor: asUser(userId) },
+      );
+    };
+
+    const ownerA = await upsertIdentity(appDb, {
+      issuer: 'hosted-13566',
+      subject: 'owner-a',
+      email: 'owner-a@hosted-13566.test',
+      name: 'Owner A',
+    });
+    const adminNonMember = await upsertIdentity(appDb, {
+      issuer: 'hosted-13566',
+      subject: 'admin-non-member',
+      email: 'admin-nm@hosted-13566.test',
+      name: 'Admin Non-Member',
+    });
+    const departingMember = await upsertIdentity(appDb, {
+      issuer: 'hosted-13566',
+      subject: 'departing-member',
+      email: 'departing@hosted-13566.test',
+      name: 'Departing Member',
+    });
+    const ownerB = await upsertIdentity(appDb, {
+      issuer: 'hosted-13566',
+      subject: 'owner-b',
+      email: 'owner-b@hosted-13566.test',
+      name: 'Owner B',
+    });
+
+    const { orgId: orgA } = await createOrg(api, asUser(ownerA), 'Hardening Org A');
+    const { orgId: orgB } = await createOrg(api, asUser(ownerB), 'Hardening Org B');
+    await addMember(orgA, ownerA, 'admin-nm@hosted-13566.test', adminNonMember, 'admin');
+    await addMember(orgA, ownerA, 'departing@hosted-13566.test', departingMember, 'member');
+
+    // Register & verify two hosted domains for Org A.
+    const domain1 = await registerHostedDomainRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      domain: 'hardening-1.example.com',
+    });
+    const domain2 = await registerHostedDomainRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      domain: 'hardening-2.example.com',
+    });
+    for (const dom of [domain1, domain2]) {
+      const dkimRec = dom.records.find((r) => r.purpose === 'dkim')!;
+      localZone.mx.set(dom.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+      localZone.txt.set(dom.domain, ['v=spf1 include:_spf.ludy-hardening.vn ~all']);
+      localZone.txt.set(dkimRec.name.toLowerCase(), [dkimRec.value]);
+      localZone.txt.set(`_dmarc.${dom.domain}`, [`v=DMARC1; p=quarantine; rua=mailto:dmarc@${dom.domain}`]);
+      await forceDue(dom.id);
+    }
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+
+    // Create mailboxes owned/managed by ownerA (adminNonMember is NOT in ludy_mail.mailbox_member).
+    const srcBox = await createHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      hostedDomainId: domain1.id,
+      localPart: 'an',
+      displayName: 'An',
+      assignUserId: departingMember,
+      memberRole: 'sender',
+    });
+    const dstBox = await createHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      hostedDomainId: domain2.id,
+      localPart: 'archive-mgr',
+      displayName: 'Archive Mgr',
+      memberRole: 'manager',
+    });
+    const soloBox = await createHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      hostedDomainId: domain1.id,
+      localPart: 'solo',
+      displayName: 'Solo Staff',
+      assignUserId: departingMember,
+      memberRole: 'manager',
+    });
+
+    // Item 1: non-member org admin can run archive_copy transfer and materialize Archive/an on dstBox.
+    const nonMemberRows = await adminQuery<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ludy_mail.mailbox_member WHERE org_id = $1 AND mailbox_id = $2 AND user_id = $3',
+      [orgA, dstBox.id, adminNonMember],
+    );
+    expect(Number(nonMemberRows[0]?.n ?? 0)).toBe(0);
+
+    const archiveTransfer = await transferHostedMailboxRpc(localRpcDeps(), orgA, asMfa(adminNonMember), {
+      sourceMailboxId: srcBox.id,
+      targetMailboxId: dstBox.id,
+      mode: 'archive_copy',
+      suspendSource: false,
+      addSourceAsAlias: true,
+      operatorManaged: false,
+    });
+    expect(archiveTransfer.mode).toBe('archive_copy');
+    expect(archiveTransfer.archiveFolderName).toBe('Archive/an');
+
+    const archiveFolders = await adminQuery<{ name: string; kind: string }>(
+      `SELECT name, kind FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND name = 'Archive/an'`,
+      [orgA, dstBox.id],
+    );
+    expect(archiveFolders).toEqual([{ name: 'Archive/an', kind: 'archive' }]);
+
+    // Item 2: mail.hosted_mailbox.transfer re-checks target.status !== 'active' under FOR UPDATE.
+    await suspendHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      mailboxId: dstBox.id,
+      reason: 'Suspended mid-race',
+      operatorManaged: false,
+    });
+    await expect(
+      api.execute(
+        'mail.hosted_mailbox.transfer',
+        {
+          sourceMailboxId: srcBox.id,
+          targetMailboxId: dstBox.id,
+          mode: 'alias_and_suspend',
+          suspendSource: true,
+          addSourceAsAlias: false,
+          operatorManaged: false,
+        },
+        { actor: asMfa(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'HOSTED_MAILBOX_TARGET_INACTIVE', status: 409 });
+
+    // Resume dstBox for subsequent revocation tests.
+    await resumeHostedMailboxRpc(localRpcDeps(), orgA, asUser(ownerA), {
+      mailboxId: dstBox.id,
+      operatorManaged: false,
+    });
+
+    // Item 3b: member offboarding removes mailbox_member rows, suspends zero-member hosted mailbox,
+    // rotates upstream credentials on all accessed hosted mailboxes, and suspends zero-member upstream.
+    // Remove ownerA from soloBox so departingMember is its sole remaining member.
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: soloBox.id, userId: ownerA },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const revokeRes = await worker.execute<{
+      userId: string;
+      hostedRevokeCount: number;
+      hostedSuspendedCount: number;
+    }>(
+      'mail.mailbox.revoke_for_member',
+      { userId: departingMember },
+      { actor: { type: 'system', component: 'mail.revoke' }, orgId: orgA },
+    );
+    expect(revokeRes.hostedRevokeCount).toBe(2);
+    expect(revokeRes.hostedSuspendedCount).toBe(1);
+
+    const remainingDeparting = await adminQuery<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ludy_mail.mailbox_member WHERE org_id = $1 AND user_id = $2',
+      [orgA, departingMember],
+    );
+    expect(Number(remainingDeparting[0]?.n ?? 0)).toBe(0);
+
+    const offboardEvents = await adminQuery<{ payload: { userId: string; mailboxIds: string[]; suspendMailboxIds: string[] } }>(
+      `SELECT payload FROM ludy_kernel.outbox_event
+       WHERE org_id = $1 AND type = 'mail.hosted_mailbox.member_offboard_revoke_requested'
+       ORDER BY created_at DESC LIMIT 1`,
+      [orgA],
+    );
+    expect(offboardEvents).toHaveLength(1);
+    const offboardPayload = offboardEvents[0]!.payload;
+    expect(offboardPayload.mailboxIds.sort()).toEqual([srcBox.id, soloBox.id].sort());
+    expect(offboardPayload.suspendMailboxIds).toEqual([soloBox.id]);
+    expect(JSON.stringify(offboardPayload)).not.toContain('@');
+
+    const memberOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      {
+        kind: 'member_offboard',
+        orgId: orgA,
+        userId: departingMember,
+        mailboxIds: offboardPayload.mailboxIds,
+        suspendMailboxIds: offboardPayload.suspendMailboxIds,
+      },
+    );
+    expect(memberOutcome).toMatchObject({ rotatedCount: 2, suspendedCount: 1 });
+    expect(localProv.getMailbox(srcBox.emailAddress)?.passwordRotationCount).toBe(1);
+    expect(localProv.getMailbox(srcBox.emailAddress)?.status).toBe('active');
+    expect(localProv.getMailbox(soloBox.emailAddress)?.passwordRotationCount).toBe(1);
+    expect(localProv.getMailbox(soloBox.emailAddress)?.status).toBe('suspended');
+
+    // Item 3a: 7-day failing domain claim release holds claim in 'failing' until durable revocation completes,
+    // detaches cross-domain alias (an@hardening-1.example.com on dstBox@hardening-2.example.com), deletes principals,
+    // and ONLY then transitions domain1 -> 'pending' so Org B can verify it.
+    localZone.mx.set(domain1.domain, []);
+    await forceDue(domain1.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+
+    // Age failing_since past the 7-day hold window.
+    {
+      const c = new pg.Client({ connectionString: adminUrl });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('ALTER TABLE ludy_mail.hosted_domain DISABLE TRIGGER b_hosted_domain_guard');
+        await c.query(
+          `UPDATE ludy_mail.hosted_domain
+           SET failing_since = now() - interval '8 days',
+               next_check_at = now() - interval '2 minutes',
+               checked_at = now() - interval '2 hours'
+           WHERE id = $1`,
+          [domain1.id],
+        );
+        await c.query('ALTER TABLE ludy_mail.hosted_domain ENABLE ALWAYS TRIGGER b_hosted_domain_guard');
+        await c.query('COMMIT');
+      } finally {
+        await c.end();
+      }
+    }
+
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    const dom1StillFailing = await adminQuery<{ status: string }>(
+      'SELECT status FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1StillFailing[0]?.status).toBe('failing');
+
+    // A failing provisioning adapter must NOT release the domain claim.
+    const failingAdapter: MailboxProvisioningAdapter = {
+      ...localProv,
+      provider: 'sandbox',
+      provisionDomain: (i) => localProv.provisionDomain(i),
+      createMailbox: (i) => localProv.createMailbox(i),
+      addAlias: (i) => localProv.addAlias(i),
+      removeAlias: (i) => localProv.removeAlias(i),
+      suspendMailbox: (i) => localProv.suspendMailbox(i),
+      resumeMailbox: (i) => localProv.resumeMailbox(i),
+      rotatePassword: (i) => localProv.rotatePassword(i),
+      transferMailbox: (i) => localProv.transferMailbox(i),
+      deleteMailbox: async () => {
+        throw new ProvisioningError('UNREACHABLE', 'sandbox', 'Simulated Stalwart outage');
+      },
+    };
+    await expect(
+      runMailHostedRevokeJob(
+        { runtime: worker, workerDb, provisioning: failingAdapter },
+        { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
+      ),
+    ).rejects.toMatchObject({ code: 'UNREACHABLE' });
+    const dom1AfterFail = await adminQuery<{ status: string }>(
+      'SELECT status FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1AfterFail[0]?.status).toBe('failing');
+
+    // Succeeding revocation deletes domain1 principals, detaches cross-domain alias from dstBox, and releases claim.
+    const releaseOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
+    );
+    expect(releaseOutcome).toMatchObject({
+      deletedCount: 2,
+      detachedAliasCount: 1,
+      claimReleased: true,
+    });
+    expect(localProv.getMailbox(srcBox.emailAddress)).toBeNull();
+    expect(localProv.getMailbox(soloBox.emailAddress)).toBeNull();
+    expect(localProv.getMailbox(dstBox.emailAddress)?.aliases).not.toContain(srcBox.emailAddress);
+
+    const dom1Released = await adminQuery<{ status: string }>(
+      'SELECT status FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1Released[0]?.status).toBe('pending');
+    const dstDbAfterRelease = await adminQuery<{ hosted_aliases: string[] }>(
+      'SELECT hosted_aliases FROM ludy_mail.mailbox_account WHERE id = $1',
+      [dstBox.id],
+    );
+    expect(dstDbAfterRelease[0]?.hosted_aliases).not.toContain(srcBox.emailAddress);
+
+    // Org B can now claim & verify hardening-1.example.com cleanly.
+    const domain1B = await registerHostedDomainRpc(localRpcDeps(), orgB, asUser(ownerB), {
+      domain: domain1.domain,
+    });
+    const dkimRec1B = domain1B.records.find((r) => r.purpose === 'dkim')!;
+    localZone.mx.set(domain1.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+    localZone.txt.set(dkimRec1B.name.toLowerCase(), [dkimRec1B.value]);
+    await forceDue(domain1B.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    const listed1B = await listHostedDomainsRpc(localRpcDeps(), orgB, asUser(ownerB));
+    expect(listed1B.domains.find((d) => d.id === domain1B.id)?.status).toBe('verified');
+
+    // Item 3c: org offboarding suspends & rotates remaining hosted mailboxes, and org purge durably deletes
+    // upstream principals (rolling back DB purge if upstream deletion fails).
+    const offboardSuspend = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: localProv },
+      { kind: 'org_offboard_suspend', orgId: orgA },
+    );
+    expect(offboardSuspend).toMatchObject({ rotatedCount: 1, suspendedCount: 1 });
+    expect(localProv.getMailbox(dstBox.emailAddress)?.status).toBe('suspended');
+    expect(localProv.getMailbox(dstBox.emailAddress)?.passwordRotationCount).toBe(1);
+
+    // Prepare Org A for org_purge (offboarding + aged export >= 30 days).
+    const DAY = 86_400_000;
+    {
+      const c = new pg.Client({ connectionString: adminUrl });
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica');
+        await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA]);
+        await c.query('COMMIT');
+        for (const [command, actorType, actorId, daysAgo, detail] of [
+          ['kernel.org.offboard', 'user', ownerA, 40, {}],
+          ['kernel.org.export.record', 'system', null, 35, { format: 'crove.org-export.v2' }],
+        ] as const) {
+          await c.query(
+            `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+             VALUES ($1, $2, $3, $4, $5, $6, 'ok', $7, $8)`,
+            [orgA, new Date(Date.now() - daysAgo * DAY), actorType, actorId, command, randomUUID(), '0'.repeat(64), JSON.stringify(detail)],
+          );
+        }
+      } finally {
+        await c.end();
+      }
+    }
+
+    const noopStore = { delete: async () => undefined } as unknown as BlobStore;
+    const failingPurgeRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, orgPurgeCommand({ store: noopStore, mailProvisioning: failingAdapter })],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    await expect(
+      purgeOrg(failingPurgeRuntime, 30, { ref: orgA, reason: 'hardening-purge-rollback-test' }),
+    ).rejects.toMatchObject({ code: 'ORG_PURGE_MAIL_PROVISIONING_FAILED', status: 503 });
+
+    // Confirm rollback: Org A's hosted_domain and mailbox_account rows are still intact.
+    const domainsAfterRollback = await adminQuery<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ludy_mail.hosted_domain WHERE org_id = $1',
+      [orgA],
+    );
+    expect(Number(domainsAfterRollback[0]?.n ?? 0)).toBe(2);
+
+    // Now run org_purge with working adapter -> deletes upstream principal and commits purge cleanly.
+    const workingPurgeRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, orgPurgeCommand({ store: noopStore, mailProvisioning: localProv })],
+      queries: [...kernelQueries({ inboundDomain: null })],
+    });
+    const purged = await purgeOrg(workingPurgeRuntime, 30, { ref: orgA, reason: 'hardening-purge-test' });
+    expect(purged).toMatchObject({
+      kind: 'purged',
+      orgId: orgA,
+      result: { hostedMailboxesRevoked: 1 },
+    });
+    expect(localProv.getMailbox(dstBox.emailAddress)).toBeNull();
+    const domainsAfterPurge = await adminQuery<{ n: string }>(
+      'SELECT count(*)::text AS n FROM ludy_mail.hosted_domain WHERE org_id = $1',
+      [orgA],
+    );
+    expect(Number(domainsAfterPurge[0]?.n ?? 0)).toBe(0);
+  }, 60_000);
 });

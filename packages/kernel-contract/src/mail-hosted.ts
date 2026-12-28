@@ -179,6 +179,20 @@ export const zMailHostedDomainRemoveResult = z.strictObject({
 });
 export type MailHostedDomainRemoveResult = z.infer<typeof zMailHostedDomainRemoveResult>;
 
+export const zMailHostedDomainCompleteClaimReleaseInput = z.strictObject({
+  id: zId,
+  revokedMailboxIds: z.array(zId).max(1000),
+});
+export type MailHostedDomainCompleteClaimReleaseInput = z.infer<typeof zMailHostedDomainCompleteClaimReleaseInput>;
+
+export const zMailHostedDomainCompleteClaimReleaseResult = z.strictObject({
+  id: zId,
+  status: zMailHostedDomainStatus,
+  disconnectedCount: z.number().int().min(0),
+  detachedAliasCount: z.number().int().min(0),
+});
+export type MailHostedDomainCompleteClaimReleaseResult = z.infer<typeof zMailHostedDomainCompleteClaimReleaseResult>;
+
 // ============================================================================
 // Hosted Company Mailbox lifecycle DTOs & inputs
 // ============================================================================

@@ -16,6 +16,7 @@
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { DomainError, defineCommand, type Actor, type BlobStore, type CommandDef, type Runtime } from '@ludy/kernel-runtime';
+import type { MailboxProvisioningAdapter } from '@ludy/mail';
 
 export const ORG_PURGE_EXIT = { ok: 0, refused: 1, failed: 2 } as const;
 // The database refuses fewer days (ludy_kernel.org_purge_refusal); a deployment may only wait longer.
@@ -60,6 +61,7 @@ export interface OrgPurgeCounts {
 export interface OrgPurgeResult {
   counts: OrgPurgeCounts;
   blobs: { deleted: number; held: number };
+  hostedMailboxesRevoked?: number;
 }
 
 // Deletes the blobs no kept file uses; held ones stay.
@@ -81,9 +83,40 @@ async function deleteBlobs(store: BlobStore, held: HeldCheck | null, keys: reado
   return { deleted, held: kept };
 }
 
-// The command, for the operator's runtime only (it needs the blob store). System actor only; the definer checks again
-// that the session is the worker's and the context the org's system context.
-export function orgPurgeCommand(deps: { store: BlobStore; held?: HeldCheck | null }): CommandDef<z.infer<typeof zOrgPurge>, OrgPurgeResult> {
+interface OrgPurgeHostedMailbox {
+  email_address: string;
+  provisioning_provider: string;
+}
+
+async function revokeHostedMailboxesOnPurge(
+  provisioning: MailboxProvisioningAdapter | null | undefined,
+  mailboxes: readonly OrgPurgeHostedMailbox[],
+): Promise<number> {
+  if (mailboxes.length === 0) return 0;
+  const needsStalwart = mailboxes.some((m) => m.provisioning_provider === 'stalwart');
+  if (needsStalwart && (!provisioning || provisioning.provider !== 'stalwart')) {
+    throw new DomainError(
+      'ORG_PURGE_MAIL_PROVISIONING_FAILED',
+      503,
+      'hosted Stalwart principals could not be revoked because Stalwart provisioning is not configured; nothing was purged',
+    );
+  }
+  if (!provisioning) return 0;
+  let revoked = 0;
+  for (const box of mailboxes) {
+    await provisioning.deleteMailbox({ address: box.email_address, idempotent: true });
+    revoked += 1;
+  }
+  return revoked;
+}
+
+// The command, for the operator's runtime only (it needs the blob store and optional mail provisioning adapter).
+// System actor only; the definer checks again that the session is the worker's and the context the org's system context.
+export function orgPurgeCommand(deps: {
+  store: BlobStore;
+  held?: HeldCheck | null;
+  mailProvisioning?: MailboxProvisioningAdapter | null | undefined;
+}): CommandDef<z.infer<typeof zOrgPurge>, OrgPurgeResult> {
   return defineCommand({
     name: 'kernel.org.purge',
     input: zOrgPurge,
@@ -96,6 +129,21 @@ export function orgPurgeCommand(deps: { store: BlobStore; held?: HeldCheck | nul
       await sql`SELECT pg_catalog.set_config('statement_timeout', '30min', true), pg_catalog.set_config('idle_in_transaction_session_timeout', '30min', true)`.execute(
         ctx.trx,
       );
+      // Snapshot hosted company mailboxes before ludy_kernel.org_purge deletes them so upstream Stalwart principals
+      // are durably deleted before committing the purge (and rolled back if revocation fails, #13566).
+      const hostedMailboxes = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_account as m')
+        .innerJoin('ludy_mail.hosted_domain as d', (join) =>
+          join.onRef('d.org_id', '=', 'm.org_id').onRef('d.id', '=', 'm.hosted_domain_id'),
+        )
+        .select(['m.email_address', 'd.provisioning_provider'])
+        .where('m.org_id', '=', ctx.orgId)
+        .where('m.scope', '=', 'shared')
+        .where('m.hosted_domain_id', 'is not', null)
+        .where('m.status', '<>', 'disconnected')
+        .orderBy('m.id', 'asc')
+        .execute();
+
       const { rows } = await sql<{ outcome: string; counts: OrgPurgeCounts | null; blob_keys: string[] | null }>`
         SELECT outcome, counts, blob_keys FROM ludy_kernel.org_purge(${input.minDays}::int)`.execute(ctx.trx);
       const row = rows[0];
@@ -103,12 +151,20 @@ export function orgPurgeCommand(deps: { store: BlobStore; held?: HeldCheck | nul
       if (row.outcome !== 'ok' || !row.counts) {
         throw new DomainError('ORG_PURGE_REFUSED', 409, ORG_PURGE_REFUSALS[row.outcome] ?? row.outcome, { refusal: row.outcome });
       }
+      const hostedMailboxesRevoked = await revokeHostedMailboxesOnPurge(deps.mailProvisioning, hostedMailboxes).catch((e: unknown) => {
+        if (e instanceof DomainError) throw e;
+        throw new DomainError(
+          'ORG_PURGE_MAIL_PROVISIONING_FAILED',
+          503,
+          `a hosted mailbox principal could not be revoked, nothing was purged: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      });
       // A failed delete fails the command, so the rows come back; the operator runs it again once the store answers.
       const blobs = await deleteBlobs(deps.store, deps.held ?? null, row.blob_keys ?? []).catch((e: unknown) => {
         throw new DomainError('ORG_PURGE_BLOB_FAILED', 503, `a blob could not be deleted, nothing was purged: ${e instanceof Error ? e.message : String(e)}`);
       });
-      ctx.audit({ reason: input.reason, minDays: input.minDays, counts: row.counts, blobs });
-      return { counts: row.counts, blobs };
+      ctx.audit({ reason: input.reason, minDays: input.minDays, counts: row.counts, blobs, hostedMailboxesRevoked });
+      return { counts: row.counts, blobs, hostedMailboxesRevoked };
     },
   });
 }

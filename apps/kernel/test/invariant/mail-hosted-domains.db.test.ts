@@ -162,7 +162,9 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal_due(text, integer, timestamptz, uuid)', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_key_counts()', 'EXECUTE')
             OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal_get(uuid, uuid)', 'EXECUTE')
-            OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal(uuid, uuid, text, text, text, bytea)', 'EXECUTE')`,
+            OR has_function_privilege(r, 'ludy_mail.hosted_dkim_key_reseal(uuid, uuid, text, text, text, bytea)', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.hosted_mailboxes_for_revoke(uuid, uuid, uuid[])', 'EXECUTE')
+            OR has_function_privilege(r, 'ludy_mail.hosted_domain_external_aliases(uuid, uuid)', 'EXECUTE')`,
       );
       return rows.map((r) => r.role);
     });
@@ -386,5 +388,48 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domain & mailbox security invariants (#
     expect(transferred.sourceSuspended).toBe(true);
     expect(transferred.aliasAdded).toBe(true);
     expect(transferred.archiveFolderName).toBe('Archive/departing');
+
+    // Non-member org admin can INSERT a folder on a shared hosted mailbox (archive_copy #13566)
+    // but is still strictly refused from inserting a folder into another user's private mailbox.
+    const adminId = await upsertIdentity(appDb, {
+      issuer: 'inv-transfer',
+      subject: 'admin-non-member',
+      email: 'admin-nm@transfer-inv.test',
+      name: 'Admin Non-Member',
+    });
+    const memberId = await upsertIdentity(appDb, {
+      issuer: 'inv-transfer',
+      subject: 'plain-member',
+      email: 'plain-member@transfer-inv.test',
+      name: 'Plain Member',
+    });
+    await addMember(orgId, ownerId, 'admin-nm@transfer-inv.test', adminId, 'admin');
+    await addMember(orgId, ownerId, 'plain-member@transfer-inv.test', memberId, 'member');
+
+    await asTenantUser(orgId, adminId, async (c) => {
+      await c.query(
+        `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+         VALUES ($1, $2, 'archive', 'Archive/admin-test', 'Archive/admin-test', 45)`,
+        [orgId, targetBox.id],
+      );
+    });
+    await expect(
+      asTenantUser(orgId, adminId, (c) =>
+        c.query(
+          `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+           VALUES ($1, $2, 'custom', 'Sneaky', 'sneaky-folder', 99)`,
+          [orgId, privateBox.id],
+        ),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asTenantUser(orgId, memberId, (c) =>
+        c.query(
+          `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
+           VALUES ($1, $2, 'archive', 'Archive/member-bad', 'Archive/member-bad', 45)`,
+          [orgId, targetBox.id],
+        ),
+      ),
+    ).rejects.toThrow();
   });
 });

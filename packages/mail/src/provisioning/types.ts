@@ -346,6 +346,21 @@ export interface DeleteMailboxResult {
   operatorActionHint?: string | undefined;
 }
 
+export const zRotateMailboxPasswordInput = z.strictObject({
+  address: zMailboxAddress,
+  newPassword: zInitialPassword,
+  reason: zDisplayName.optional(),
+});
+export type RotateMailboxPasswordInput = z.input<typeof zRotateMailboxPasswordInput>;
+
+export interface RotateMailboxPasswordResult {
+  provider: MailboxProvisioningProvider;
+  address: string;
+  status: 'rotated';
+  operatorManaged: boolean;
+  operatorActionHint?: string | undefined;
+}
+
 export const zTransferMailboxInput = z
   .strictObject({
     sourceAddress: zMailboxAddress,
@@ -402,6 +417,7 @@ export interface MailboxProvisioningAdapter {
   removeAlias(input: AliasInput): Promise<RemoveAliasResult>;
   suspendMailbox(input: MailboxRefInput): Promise<MailboxStatusResult>;
   resumeMailbox(input: MailboxRefInput): Promise<MailboxStatusResult>;
+  rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult>;
   deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult>;
   transferMailbox(input: TransferMailboxInput): Promise<TransferMailboxResult>;
 }

@@ -8,6 +8,8 @@ import type { MemberRole } from '@ludy/db';
 import {
   plainLine,
   tableWrite,
+  zMailHostedDomainCompleteClaimReleaseInput,
+  zMailHostedDomainCompleteClaimReleaseResult,
   zMailHostedDomainListInput,
   zMailHostedDomainRecordCheckInput,
   zMailHostedDomainRegisterInput,
@@ -28,6 +30,7 @@ import {
   zMailHostedMailboxView,
   type MailFolderKind,
   type MailHostedDmarcPolicy,
+  type MailHostedDomainCompleteClaimReleaseResult,
   type MailHostedDomainListResult,
   type MailHostedDomainRemoveResult,
   type MailHostedDomainStatus,
@@ -42,6 +45,8 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import {
+  HOSTED_FAILING_HOLD_LIMIT_SECONDS,
+  HOSTED_NEXT_CHECK_SECONDS,
   HOSTED_RECHECK_MIN_SECONDS,
   MAX_HOSTED_DOMAINS_PER_ORG,
   archiveFolderNameForAddress,
@@ -58,6 +63,8 @@ const ADMINS: readonly MemberRole[] = ['owner', 'admin'];
 
 export const MAIL_HOSTED_DOMAIN_REGISTERED_EVENT = 'mail.hosted_domain.registered';
 export const MAIL_HOSTED_DOMAIN_REMOVED_EVENT = 'mail.hosted_domain.removed';
+export const MAIL_HOSTED_DOMAIN_CLAIM_RELEASE_REQUESTED_EVENT = 'mail.hosted_domain.claim_release_requested';
+export const MAIL_HOSTED_DOMAIN_CLAIM_RELEASED_EVENT = 'mail.hosted_domain.claim_released';
 export const MAIL_HOSTED_MAILBOX_CREATED_EVENT = 'mail.hosted_mailbox.created';
 export const MAIL_HOSTED_MAILBOX_ALIASES_UPDATED_EVENT = 'mail.hosted_mailbox.aliases_updated';
 export const MAIL_HOSTED_MAILBOX_SUSPENDED_EVENT = 'mail.hosted_mailbox.suspended';
@@ -443,8 +450,8 @@ export const mailHostedDomainVerify = defineCommand({
 export const mailHostedDomainRecordCheck = defineCommand({
   name: 'mail.hosted_domain.record_check',
   input: zMailHostedDomainRecordCheckInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', [
@@ -472,7 +479,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
       'updated_at',
     ]),
   ],
-  handler: async (ctx, input): Promise<{ status: MailHostedDomainStatus }> => {
+  handler: async (ctx, input): Promise<{ status: MailHostedDomainStatus; releaseQueued?: boolean }> => {
     requireSystem(ctx);
 
     const row = (await ctx.trx
@@ -516,8 +523,47 @@ export const mailHostedDomainRecordCheck = defineCommand({
       },
     );
 
+    const wantsReleaseHold = previous === 'failing' && step.status === 'pending';
+    let releaseQueued = false;
+    if (wantsReleaseHold) {
+      // Hold the global domain claim until durable worker-side Stalwart revocation removes all principals
+      // and cross-domain aliases under this domain (#13566).
+      const liveDomainMailbox = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_account')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('scope', '=', 'shared')
+        .where('hosted_domain_id', '=', row.id)
+        .where('status', '<>', 'disconnected')
+        .limit(1)
+        .executeTakeFirst();
+      const domainSuffix = `@${row.domain.toLowerCase()}`;
+      const externalAliasHolder = liveDomainMailbox
+        ? undefined
+        : await ctx.trx
+            .selectFrom('ludy_mail.mailbox_account')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('scope', '=', 'shared')
+            .where('hosted_domain_id', 'is not', null)
+            .where('status', '<>', 'disconnected')
+            .where(
+              sql<boolean>`EXISTS (
+                SELECT 1
+                FROM pg_catalog.unnest(hosted_aliases) AS a(addr)
+                WHERE pg_catalog.right(pg_catalog.lower(a.addr), pg_catalog.length(${domainSuffix})) = ${domainSuffix}
+              )`,
+            )
+            .limit(1)
+            .executeTakeFirst();
+      if (liveDomainMailbox || externalAliasHolder) {
+        releaseQueued = true;
+      }
+    }
+
+    const effectiveStatus: MailHostedDomainStatus = releaseQueued ? 'failing' : step.status;
+    const releasedHold = previous === 'failing' && effectiveStatus === 'pending';
     const nextCheckAt = new Date(ctx.now.getTime() + step.nextCheckSeconds * 1000);
-    const releasedHold = previous === 'failing' && step.status === 'pending';
 
     const nextMx = input.mxChecked === false ? row.mx_verified : input.mxVerified;
     const nextSpf = input.spfChecked === false ? row.spf_verified : input.spfVerified;
@@ -535,7 +581,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
     await ctx.trx
       .updateTable('ludy_mail.hosted_domain')
       .set({
-        status: step.status,
+        status: effectiveStatus,
         mx_verified: nextMx,
         spf_verified: nextSpf,
         dkim_verified: nextDkim,
@@ -552,14 +598,14 @@ export const mailHostedDomainRecordCheck = defineCommand({
         dkim_verified_at: nextDkim ? (row.dkim_verified_at ? new Date(row.dkim_verified_at) : ctx.now) : null,
         dmarc_verified_at: nextDmarc ? (row.dmarc_verified_at ? new Date(row.dmarc_verified_at) : ctx.now) : null,
         verified_at:
-          step.status === 'pending'
+          effectiveStatus === 'pending'
             ? null
-            : step.status === 'verified' && previous !== 'verified'
+            : effectiveStatus === 'verified' && previous !== 'verified'
               ? ctx.now
               : row.verified_at
                 ? new Date(row.verified_at)
                 : ctx.now,
-        failing_since: step.status === 'failing' ? (row.failing_since ? new Date(row.failing_since) : ctx.now) : null,
+        failing_since: effectiveStatus === 'failing' ? (row.failing_since ? new Date(row.failing_since) : ctx.now) : null,
         unavailable_since: input.unavailable
           ? releasedHold
             ? null
@@ -576,16 +622,196 @@ export const mailHostedDomainRecordCheck = defineCommand({
       .execute()
       .catch(mapHostedDbError);
 
+    if (releaseQueued) {
+      await ctx.emit(MAIL_HOSTED_DOMAIN_CLAIM_RELEASE_REQUESTED_EVENT, {
+        hostedDomainId: row.id,
+      });
+    }
+
     ctx.audit({
       hostedDomainId: row.id,
       domain: row.domain,
       previous,
-      status: step.status,
+      status: effectiveStatus,
       heldElsewhere: step.heldElsewhere,
       unavailable: input.unavailable,
+      releaseQueued,
     });
 
-    return { status: step.status };
+    return releaseQueued ? { status: effectiveStatus, releaseQueued: true } : { status: effectiveStatus };
+  },
+});
+
+export const mailHostedDomainCompleteClaimRelease = defineCommand({
+  name: 'mail.hosted_domain.complete_claim_release',
+  input: zMailHostedDomainCompleteClaimReleaseInput,
+  risk: 'R2',
+  sideEffect: 'external',
+  access: 'system',
+  writes: [
+    tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', [
+      'status',
+      'held_elsewhere',
+      'verified_at',
+      'failing_since',
+      'unavailable_since',
+      'next_check_at',
+      'updated_at',
+    ]),
+    tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', [
+      'status',
+      'hosted_aliases',
+      'sync_cursor',
+      'updated_at',
+    ]),
+    tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_credential', ['mailbox_id']),
+  ],
+  handler: async (ctx, input): Promise<MailHostedDomainCompleteClaimReleaseResult> => {
+    requireSystem(ctx);
+
+    const row = (await ctx.trx
+      .selectFrom('ludy_mail.hosted_domain')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.id)
+      .forUpdate()
+      .executeTakeFirst()) as unknown as HostedDomainRow | undefined;
+
+    if (!row) {
+      throw new DomainError('HOSTED_DOMAIN_NOT_FOUND', 404, 'Không tìm thấy tên miền hộp thư công ty');
+    }
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_mail.hosted_domain.claim:${row.domain}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    const failingElapsedMs = row.failing_since ? Math.max(0, ctx.now.getTime() - new Date(row.failing_since).getTime()) : 0;
+    if (row.status !== 'failing' || failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000) {
+      ctx.audit({
+        hostedDomainId: row.id,
+        domain: row.domain,
+        skippedStatus: row.status,
+        disconnectedCount: 0,
+        detachedAliasCount: 0,
+      });
+      return zMailHostedDomainCompleteClaimReleaseResult.parse({
+        id: row.id,
+        status: row.status,
+        disconnectedCount: 0,
+        detachedAliasCount: 0,
+      });
+    }
+
+    const liveMailboxes = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('scope', '=', 'shared')
+      .where('hosted_domain_id', '=', row.id)
+      .where('status', '<>', 'disconnected')
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    const revokedSet = new Set(input.revokedMailboxIds);
+    const unrevoked = liveMailboxes.filter((m) => !revokedSet.has(m.id));
+    if (unrevoked.length > 0) {
+      throw new DomainError(
+        'HOSTED_MAILBOX_REVOKE_INCOMPLETE',
+        409,
+        'Vẫn còn hộp thư công ty chưa được thu hồi trên máy chủ thư trước khi giải phóng tên miền',
+      );
+    }
+
+    for (const box of liveMailboxes) {
+      await sql`SELECT ludy_mail.mailbox_credential_drop(${box.id}::uuid)`.execute(ctx.trx).catch(mapHostedDbError);
+      await ctx.trx
+        .updateTable('ludy_mail.mailbox_account')
+        .set({
+          status: 'disconnected',
+          hosted_aliases: [],
+          sync_cursor: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', box.id)
+        .execute();
+    }
+
+    const domainSuffix = `@${row.domain.toLowerCase()}`;
+    const externalHolders = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'hosted_aliases'])
+      .where('org_id', '=', ctx.orgId)
+      .where('scope', '=', 'shared')
+      .where('hosted_domain_id', 'is not', null)
+      .where('hosted_domain_id', '<>', row.id)
+      .where('status', '<>', 'disconnected')
+      .where(
+        sql<boolean>`EXISTS (
+          SELECT 1
+          FROM pg_catalog.unnest(hosted_aliases) AS a(addr)
+          WHERE pg_catalog.right(pg_catalog.lower(a.addr), pg_catalog.length(${domainSuffix})) = ${domainSuffix}
+        )`,
+      )
+      .orderBy('id', 'asc')
+      .forUpdate()
+      .execute();
+
+    let detachedAliasCount = 0;
+    for (const holder of externalHolders) {
+      const currentAliases = Array.isArray(holder.hosted_aliases) ? holder.hosted_aliases : [];
+      const keptAliases = currentAliases.filter((a) => !a.toLowerCase().endsWith(domainSuffix));
+      const removedHere = currentAliases.length - keptAliases.length;
+      if (removedHere > 0) {
+        detachedAliasCount += removedHere;
+        await ctx.trx
+          .updateTable('ludy_mail.mailbox_account')
+          .set({
+            hosted_aliases: keptAliases,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', holder.id)
+          .execute();
+      }
+    }
+
+    const nextCheckAt = new Date(ctx.now.getTime() + HOSTED_NEXT_CHECK_SECONDS.pending * 1000);
+    await ctx.trx
+      .updateTable('ludy_mail.hosted_domain')
+      .set({
+        status: 'pending',
+        held_elsewhere: false,
+        verified_at: null,
+        failing_since: null,
+        unavailable_since: null,
+        next_check_at: nextCheckAt,
+        updated_at: ctx.now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', row.id)
+      .execute()
+      .catch(mapHostedDbError);
+
+    await ctx.emit(MAIL_HOSTED_DOMAIN_CLAIM_RELEASED_EVENT, {
+      hostedDomainId: row.id,
+      disconnectedCount: liveMailboxes.length,
+      detachedAliasCount,
+    });
+    ctx.audit({
+      hostedDomainId: row.id,
+      domain: row.domain,
+      disconnectedCount: liveMailboxes.length,
+      detachedAliasCount,
+    });
+
+    return zMailHostedDomainCompleteClaimReleaseResult.parse({
+      id: row.id,
+      status: 'pending',
+      disconnectedCount: liveMailboxes.length,
+      detachedAliasCount,
+    });
   },
 });
 
@@ -1226,6 +1452,9 @@ export const mailHostedMailboxTransfer = defineCommand({
         'Bàn giao nghỉ việc chỉ áp dụng cho hộp thư công ty được cấp phát, không áp dụng cho hộp thư cá nhân bên ngoài',
       );
     }
+    if (target.status !== 'active') {
+      throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
+    }
 
     const domainIds = [...new Set([source.hosted_domain_id, target.hosted_domain_id])];
     const domains = await ctx.trx
@@ -1450,6 +1679,9 @@ export const mailHostedMailboxTransferPreflight = defineCommand({
     if (target.status !== 'active') {
       throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
     }
+    if (target.status !== 'active') {
+      throw new DomainError('HOSTED_MAILBOX_TARGET_INACTIVE', 409, 'Hộp thư nhận bàn giao phải đang ở trạng thái hoạt động');
+    }
     if (input.addSourceAsAlias) {
       const existingTargetAliases = Array.isArray(target.hosted_aliases) ? target.hosted_aliases : [];
       const sourceAddr = source.email_address.toLowerCase();
@@ -1513,6 +1745,7 @@ export const hostedDomainCommands = [
   mailHostedDomainRegister,
   mailHostedDomainVerify,
   mailHostedDomainRecordCheck,
+  mailHostedDomainCompleteClaimRelease,
   mailHostedDomainRemove,
   mailHostedMailboxCreate,
   mailHostedMailboxAliasSet,

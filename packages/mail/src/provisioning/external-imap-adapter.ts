@@ -14,6 +14,7 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
   type AliasResult,
@@ -27,6 +28,8 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RotateMailboxPasswordInput,
+  type RotateMailboxPasswordResult,
   type TransferMailboxInput,
   type TransferMailboxResult,
 } from './types.ts';
@@ -250,6 +253,23 @@ export class ExternalImapMailboxProvisioningAdapter implements MailboxProvisioni
       status: 'active',
       operatorManaged: true,
       operatorActionHint: 'external_imap.resume_mailbox',
+    };
+  }
+
+  async rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult> {
+    const parsed = parseProvisioningInput(zRotateMailboxPasswordInput, input, this.provider);
+    const mailbox = this.mailboxes.get(parsed.address);
+    if (!mailbox) {
+      throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
+        secrets: [parsed.newPassword],
+      });
+    }
+    return {
+      provider: this.provider,
+      address: mailbox.address,
+      status: 'rotated',
+      operatorManaged: true,
+      operatorActionHint: 'external_imap.rotate_password',
     };
   }
 

@@ -264,6 +264,7 @@ export const QUEUES = {
   mailSync: 'mail-sync',
   mailSend: 'mail-send',
   mailRevoke: 'mail-revoke',
+  mailHostedRevoke: 'mail-hosted-revoke',
   mailAiTriage: 'mail-ai-triage',
   // Ludy Flows deterministic event-driven flow dispatch (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
   automationFlowRun: 'kernel-automation-flow-run',
@@ -544,6 +545,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.mailSync]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
   [QUEUES.mailSend]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
   [QUEUES.mailRevoke]: 'none',
+  // Durable hosted-mailbox Stalwart principal revocation/rotation (#13566, Refs #13355, ADR-0071): calls channels.mailProvisioning only.
+  [QUEUES.mailHostedRevoke]: ['provider:mail_provisioning'],
   [QUEUES.mailAiTriage]: ['provider:ai'],
   // Ludy Flows deterministic runner (#13408, Refs #13365): runs kernel.flow.dispatch inside Postgres only, zero network egress.
   [QUEUES.automationFlowRun]: 'none',

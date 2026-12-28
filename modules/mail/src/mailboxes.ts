@@ -40,6 +40,8 @@ const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const MAIL_MAILBOX_CONNECTED_EVENT = 'mail.mailbox.connected';
 export const MAIL_MAILBOX_DISCONNECT_REQUESTED_EVENT = 'mail.mailbox.disconnect_requested';
 export const MAIL_MAILBOX_DISCONNECTED_EVENT = 'mail.mailbox.disconnected';
+export const MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT =
+  'mail.hosted_mailbox.member_offboard_revoke_requested';
 
 const DEFAULT_SANDBOX_FOLDERS: ReadonlyArray<{ providerFolderId: string; name: string; kind: MailFolderKind; sortOrder: number }> = [
   { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
@@ -586,7 +588,16 @@ export const mailMailboxRevokeForMember = defineCommand({
   sideEffect: 'external',
   access: 'system',
   runsWhenOff: 'Revoking a departed member private mailboxes must succeed while Mail is off.',
-  handler: async (ctx, input): Promise<{ userId: string; disconnectedCount: number; disconnectingCount: number }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    userId: string;
+    disconnectedCount: number;
+    disconnectingCount: number;
+    hostedRevokeCount: number;
+    hostedSuspendedCount: number;
+  }> => {
     requireSystem(ctx);
 
     const rows = await ctx.trx
@@ -644,8 +655,101 @@ export const mailMailboxRevokeForMember = defineCommand({
       }
     }
 
-    ctx.audit({ userId: input.userId, disconnectedCount, disconnectingCount });
-    return { userId: input.userId, disconnectedCount, disconnectingCount };
+    // Revoke the departed member's shared mailbox memberships and queue durable Stalwart credential rotation
+    // (plus suspension when no remaining members stay on the mailbox) for every hosted mailbox they accessed (#13566).
+    const departedMemberships = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_member as mm')
+      .innerJoin('ludy_mail.mailbox_account as m', (join) =>
+        join.onRef('m.org_id', '=', 'mm.org_id').onRef('m.id', '=', 'mm.mailbox_id'),
+      )
+      .select(['m.id', 'm.hosted_domain_id', 'm.status'])
+      .where('mm.org_id', '=', ctx.orgId)
+      .where('mm.user_id', '=', input.userId)
+      .where('m.scope', '=', 'shared')
+      .execute();
+
+    if (departedMemberships.length > 0) {
+      await ctx.trx
+        .deleteFrom('ludy_mail.mailbox_member')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .execute();
+    }
+
+    const affectedHostedIds = [
+      ...new Set(
+        departedMemberships
+          .filter((r) => r.hosted_domain_id !== null && r.status !== 'disconnected')
+          .map((r) => r.id),
+      ),
+    ].sort();
+
+    const hostedMailboxIds: string[] = [];
+    const suspendMailboxIds: string[] = [];
+    let hostedSuspendedCount = 0;
+
+    if (affectedHostedIds.length > 0) {
+      const lockedHosted = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_account')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', affectedHostedIds)
+        .where('scope', '=', 'shared')
+        .where('hosted_domain_id', 'is not', null)
+        .where('status', '<>', 'disconnected')
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+
+      for (const hosted of lockedHosted) {
+        hostedMailboxIds.push(hosted.id);
+        const remaining = await ctx.trx
+          .selectFrom('ludy_mail.mailbox_member')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', hosted.id)
+          .limit(1)
+          .executeTakeFirst();
+        if (!remaining) {
+          suspendMailboxIds.push(hosted.id);
+          if (hosted.status !== 'suspended') {
+            await ctx.trx
+              .updateTable('ludy_mail.mailbox_account')
+              .set({
+                status: 'suspended',
+                updated_at: ctx.now,
+              })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', hosted.id)
+              .execute();
+            hostedSuspendedCount += 1;
+          }
+        }
+      }
+
+      if (hostedMailboxIds.length > 0) {
+        await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+          userId: input.userId,
+          mailboxIds: hostedMailboxIds,
+          suspendMailboxIds,
+        });
+      }
+    }
+
+    ctx.audit({
+      userId: input.userId,
+      disconnectedCount,
+      disconnectingCount,
+      hostedRevokeCount: hostedMailboxIds.length,
+      hostedSuspendedCount,
+    });
+    return {
+      userId: input.userId,
+      disconnectedCount,
+      disconnectingCount,
+      hostedRevokeCount: hostedMailboxIds.length,
+      hostedSuspendedCount,
+    };
   },
 });
 

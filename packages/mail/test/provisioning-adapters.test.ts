@@ -459,4 +459,91 @@ describe('StalwartMailboxProvisioningAdapter lifecycle', () => {
 
     await expect(adapter.provisionDomain({ domain: 'example.com' })).rejects.toMatchObject({ code: 'UNREACHABLE' });
   });
+
+  it('rotates credentials cleanly across sandbox, external_imap, and Stalwart while redacting secrets', async () => {
+    const sandbox = new SandboxMailboxProvisioningAdapter();
+    await sandbox.createMailbox({ domain: 'example.com', localPart: 'ops', displayName: 'Ops' });
+    const rotatedSandbox = await sandbox.rotatePassword({
+      address: 'ops@example.com',
+      newPassword: 'SandboxRotatedPassword-1234',
+      reason: 'Member offboarded',
+    });
+    expect(rotatedSandbox).toEqual({
+      provider: 'sandbox',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: false,
+    });
+    expect(sandbox.getMailbox('ops@example.com')?.passwordRotationCount).toBe(1);
+    await expect(
+      sandbox.rotatePassword({ address: 'missing@example.com', newPassword: 'SandboxRotatedPassword-1234' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_NOT_FOUND' });
+
+    const external = new ExternalImapMailboxProvisioningAdapter();
+    await external.createMailbox({ domain: 'example.com', localPart: 'ops' });
+    expect(
+      await external.rotatePassword({
+        address: 'ops@example.com',
+        newPassword: 'ExternalRotatedPassword-1234',
+      }),
+    ).toEqual({
+      provider: 'external_imap',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: true,
+      operatorActionHint: 'external_imap.rotate_password',
+    });
+
+    const patchCalls: Array<{ method: string; path: string; body: unknown }> = [];
+    const rotatedFixture = 'rotated-test-pass-fixture';
+    const fetchMock = vi.fn<StalwartFetchFn>(async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+      patchCalls.push({ method: init?.method ?? 'GET', path: url.pathname, body });
+      if (url.pathname.endsWith('missing%40example.com')) {
+        return jsonResponse(404, { error: 'notFound' });
+      }
+      if (url.pathname.endsWith('fail%40example.com')) {
+        return jsonResponse(500, { error: 'internalError', details: `leaked ${rotatedFixture}` });
+      }
+      return jsonResponse(200, { ok: true });
+    });
+
+    const stalwart = new StalwartMailboxProvisioningAdapter({
+      adminUrl: 'https://mail-admin.example.com',
+      auth: { type: 'bearer', token: 'operator-token-rotate-test' },
+      fetch: fetchMock,
+    });
+
+    const res = await stalwart.rotatePassword({
+      address: 'ops@example.com',
+      newPassword: rotatedFixture,
+      reason: 'Member offboarded',
+    });
+    expect(res).toEqual({
+      provider: 'stalwart',
+      address: 'ops@example.com',
+      status: 'rotated',
+      operatorManaged: false,
+    });
+    expect(patchCalls[0]).toEqual({
+      method: 'PATCH',
+      path: '/api/principal/ops%40example.com',
+      body: [{ action: 'set', field: 'secrets', value: [rotatedFixture] }],
+    });
+
+    await expect(
+      stalwart.rotatePassword({ address: 'missing@example.com', newPassword: rotatedFixture }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_NOT_FOUND' });
+
+    let err: unknown;
+    try {
+      await stalwart.rotatePassword({ address: 'fail@example.com', newPassword: rotatedFixture });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err).toBeInstanceOf(ProvisioningError);
+    expect((err as ProvisioningError).code).toBe('UNREACHABLE');
+    expect((err as ProvisioningError).message).not.toContain(rotatedFixture);
+  });
 });
