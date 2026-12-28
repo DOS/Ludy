@@ -21,6 +21,8 @@ export {
   type MisaTransport,
 } from './misa.ts';
 export * from './reason-codes.ts';
+export * from './pull-port.ts';
+export * from './pull-adapters.ts';
 
 // ---------------------------------------------------------------------------
 // The offline sandbox provider (ADR-0044 point 8)
