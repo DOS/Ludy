@@ -106,6 +106,8 @@ export const AI_FEATURES = {
   'finance.month_close_explain': 'finance',
   // Ly's 1-page month-end executive brief (#7930, Wave 64b; Refs #7891): reads aggregate counts, risk score, ratios, and closed codes only (zero PII), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
   'finance.month_end_summary': 'finance',
+  // Ly's Auto-Close Autopilot executive brief (#13374, Wave 31-1): strictly zero-PII aggregate counts, regime, account codes, and decimal totals only; deterministic fallback when AI is off or over budget.
+  'finance.close_autopilot_brief': 'finance',
   // Ly's autonomous tax calendar priority brief (#9886, Wave 5A-1; Refs #9885): reads strictly PII-free counts, obligation codes, periods, daysLeft, and readiness states only (zero amounts/names/tax codes), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
   'finance.tax_calendar_brief': 'finance',
   // The finance coworker's note on the year-end checklist (#5283): it puts the open items that can be done now in the order to do them and says why, told which items are open and no count, date or amount; refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when its order is not exactly the open items.
