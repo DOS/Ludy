@@ -1,0 +1,741 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// AI Coworker 6-Section Employee Profile read query and per-org Company Playbook/SOP command (#13441, Refs #13379).
+// One write path: playbook mutations run through Runtime.execute() with owner/admin RBAC, DB RLS, and ID/length-only audit rows.
+import { sql } from 'kysely';
+import {
+  COWORKER_ROSTER,
+  zAgentPlaybookUpsertCommandInput,
+  zAgentProfileInput,
+  zSignatureStatus,
+  type AgentPlaybookView,
+  type AgentProfile,
+  type AgentProfileActivityItem,
+  type AgentProfileEntitlementStatus,
+  type AgentProfileLiveStatus,
+  type AgentProfilePendingProposal,
+  type AiPriceCurrency,
+  type CoworkerKey,
+  type SignatureStatus,
+} from '@ludy/kernel-contract';
+import type { AgentRisk, AgentScope, MemberRole, OrgCoworkerKey } from '@ludy/db';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { readAiMeterStatus, type BillingSnapshotPort } from './ai-budget.ts';
+import { decideApproval } from './approval.ts';
+import { memberProfiles } from './profiles.ts';
+import { SINGLE_APPROVAL_COMMANDS } from './single-approval-commands.ts';
+
+const ALL_ROLES: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const ADMIN_ROLES: readonly MemberRole[] = ['owner', 'admin'];
+const SINGLE_APPROVAL_SET: ReadonlySet<string> = new Set(SINGLE_APPROVAL_COMMANDS);
+
+const MODULES_BY_COWORKER: Readonly<Record<CoworkerKey, readonly string[]>> = {
+  gm: ['kernel', 'notes', 'meetings', 'projects', 'sign'],
+  finance: ['finance', 'hr'],
+  sales: ['crm', 'conversations'],
+  marketing: ['social', 'ads', 'email'],
+  analytics: ['analytics'],
+  system: ['system'],
+};
+
+const PRIMARY_MODULE_BY_COWORKER: Readonly<Record<CoworkerKey, string | null>> = {
+  gm: null,
+  finance: 'finance',
+  sales: 'conversations',
+  marketing: 'social',
+  analytics: 'analytics',
+  system: null,
+};
+
+const PROPOSAL_COMMAND_PREFIXES_BY_COWORKER: Readonly<Record<CoworkerKey, readonly string[]>> = {
+  gm: ['notes.', 'meetings.', 'projects.', 'sign.'],
+  finance: ['finance.', 'hr.'],
+  sales: ['crm.', 'conversations.', 'kernel.conversation.'],
+  marketing: ['social.', 'ads.', 'email.'],
+  analytics: ['analytics.'],
+  system: [],
+};
+
+const PENDING_PROPOSALS_LIMIT = 20;
+const ACTIVITY_LIMIT = 30;
+
+function requireUser(ctx: CommandContext): string {
+  if (ctx.actor.type !== 'user') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới cập nhật được quy chuẩn làm việc');
+  }
+  return ctx.actor.userId;
+}
+
+function isOrgCoworkerKey(key: CoworkerKey): key is OrgCoworkerKey {
+  return key === 'gm' || key === 'finance' || key === 'sales' || key === 'marketing' || key === 'system';
+}
+
+function extractProposalChecks(raw: unknown): { failedChecks: number; warnChecks: number; signatureStatus: SignatureStatus | null } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { failedChecks: 0, warnChecks: 0, signatureStatus: null };
+  }
+  const obj = raw as { checks?: unknown; signature?: { status?: unknown } };
+  let failedChecks = 0;
+  let warnChecks = 0;
+  if (Array.isArray(obj.checks)) {
+    for (const item of obj.checks) {
+      if (typeof item === 'object' && item !== null) {
+        const st = (item as { status?: unknown }).status;
+        if (st === 'fail') failedChecks += 1;
+        else if (st === 'warn') warnChecks += 1;
+      }
+    }
+  }
+  const sigParsed = zSignatureStatus.safeParse(obj.signature?.status);
+  return {
+    failedChecks,
+    warnChecks,
+    signatureStatus: sigParsed.success ? sigParsed.data : null,
+  };
+}
+
+function proposalMatchesCoworkerSql(
+  coworkerKey: CoworkerKey,
+  agentIds: readonly string[],
+) {
+  const prefixes = PROPOSAL_COMMAND_PREFIXES_BY_COWORKER[coworkerKey];
+  const conditions = [
+    sql<boolean>`p.mcp_coworker = ${coworkerKey}`,
+    sql<boolean>`(p.command = 'kernel.coworker.messenger_action_approved' AND p.payload ->> 'coworkerKey' = ${coworkerKey})`,
+  ];
+  if (agentIds.length > 0) {
+    conditions.push(sql<boolean>`p.requested_by_agent = ANY(${agentIds}::uuid[])`);
+  }
+  for (const prefix of prefixes) {
+    conditions.push(sql<boolean>`p.command LIKE ${prefix + '%'}`);
+  }
+  return sql<boolean>`(${sql.join(conditions, sql` OR `)})`;
+}
+
+// Owners and admins create or update the per-org Company Playbook / SOP for an AI coworker.
+// Playbook instructions guide coworker style and process, and are always subordinate to deterministic R2/R3 guardrails.
+export const upsertAgentPlaybook = defineCommand({
+  name: 'kernel.agent.playbook.upsert',
+  input: zAgentPlaybookUpsertCommandInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: ADMIN_ROLES,
+  handler: async (ctx, input): Promise<AgentPlaybookView> => {
+    const userId = requireUser(ctx);
+    const { rows } = await sql<{
+      id: string;
+      coworker_key: CoworkerKey;
+      title: string;
+      instructions: string;
+      version: number;
+      updated_by: string | null;
+      created_at: Date;
+      updated_at: Date;
+    }>`
+      INSERT INTO ludy_kernel.agent_playbook (
+        org_id, coworker_key, title, instructions, version, updated_by, updated_at
+      )
+      VALUES (
+        ${ctx.orgId}::uuid,
+        ${input.coworkerKey},
+        ${input.title},
+        ${input.instructions},
+        1,
+        ${userId}::uuid,
+        ${ctx.now}::timestamptz
+      )
+      ON CONFLICT (org_id, coworker_key) DO UPDATE SET
+        title = EXCLUDED.title,
+        instructions = EXCLUDED.instructions,
+        version = ludy_kernel.agent_playbook.version + 1,
+        updated_by = EXCLUDED.updated_by,
+        updated_at = EXCLUDED.updated_at
+      RETURNING id, coworker_key, title, instructions, version, updated_by, created_at, updated_at`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) throw new Error('agent_playbook upsert returned no row');
+    ctx.audit({
+      playbook_id: row.id,
+      coworker_key: row.coworker_key,
+      version: row.version,
+      title_len: row.title.length,
+      instructions_len: row.instructions.length,
+    });
+    const coworkerName = COWORKER_ROSTER[row.coworker_key];
+    await ctx.activity(
+      'kernel.agent_playbook',
+      row.id,
+      'agent.playbook.upserted',
+      `Cập nhật quy chuẩn làm việc cho ${coworkerName} (v${row.version})`,
+    );
+    await ctx.emit('kernel.agent.playbook.upserted', {
+      playbookId: row.id,
+      coworkerKey: row.coworker_key,
+      version: row.version,
+    });
+    const profiles = row.updated_by ? await memberProfiles(ctx.trx, [row.updated_by]) : new Map();
+    const updater = row.updated_by ? profiles.get(row.updated_by) : undefined;
+    return {
+      id: row.id,
+      coworkerKey: row.coworker_key,
+      title: row.title,
+      instructions: row.instructions,
+      version: row.version,
+      updatedBy: row.updated_by,
+      updatedByName: updater?.displayName ?? updater?.email ?? null,
+      createdAt: row.created_at.toISOString(),
+      updatedAt: row.updated_at.toISOString(),
+    };
+  },
+});
+
+export interface AgentProfileQueryOptions {
+  billingSnapshot?: BillingSnapshotPort | undefined;
+  aiPriceCurrency?: AiPriceCurrency | null | undefined;
+}
+
+const RISK_ORDER: Readonly<Record<AgentRisk, number>> = { R0: 0, R1: 1, R2: 2 };
+
+export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
+  return defineQuery({
+    name: 'kernel.agent.profile.get',
+    input: zAgentProfileInput,
+    access: ALL_ROLES,
+    handler: async (ctx: QueryContext, input): Promise<AgentProfile> => {
+      const coworkerKey = input.coworkerKey;
+      const modules = [...MODULES_BY_COWORKER[coworkerKey]];
+      const primaryModule = PRIMARY_MODULE_BY_COWORKER[coworkerKey];
+      const defaultName = COWORKER_ROSTER[coworkerKey];
+      const isAdmin = ctx.role === 'owner' || ctx.role === 'admin';
+      const isOwner = ctx.role === 'owner';
+
+      // 1. Installed org-chart agents & positions for this coworker's modules.
+      const agentRows = await ctx.trx
+        .selectFrom('ludy_kernel.agent as a')
+        .innerJoin('ludy_kernel.agent_template as t', 't.key', 'a.template_key')
+        .leftJoin('ludy_kernel.position as p', (j) =>
+          j.onRef('p.org_id', '=', 'a.org_id').onRef('p.holder_agent_id', '=', 'a.id'),
+        )
+        .select([
+          'a.id',
+          'a.template_key',
+          'a.display_name',
+          'a.status',
+          'a.max_risk',
+          'a.daily_run_cap',
+          't.module',
+          't.role_key',
+          'p.id as position_id',
+          'p.title as position_title',
+          'p.reports_to as reports_to_position_id',
+          'p.le_scope as le_scope',
+        ])
+        .where('a.org_id', '=', ctx.orgId)
+        .where('a.kind', '=', 'org_chart')
+        .where('a.status', '<>', 'retired')
+        .where('t.module', 'in', modules)
+        .orderBy('a.created_at')
+        .orderBy('a.id')
+        .execute();
+
+      const agentIds = agentRows.map((a) => a.id);
+      const positionIds = agentRows.flatMap((a) => (a.position_id ? [a.position_id] : []));
+      const reportsToIds = [...new Set(agentRows.flatMap((a) => (a.reports_to_position_id ? [a.reports_to_position_id] : [])))];
+
+      // 2. Runs today (Asia/Ho_Chi_Minh calendar day) per installed agent.
+      const runsTodayByAgent = new Map<string, number>();
+      if (agentIds.length > 0) {
+        const { rows: todayRunRows } = await sql<{ agent_id: string; n: number }>`
+          SELECT r.agent_id, pg_catalog.count(*)::int AS n
+          FROM ludy_kernel.ai_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.agent_id = ANY(${agentIds}::uuid[])
+            AND r.started_at >= (pg_catalog.date_trunc('day', pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh') AT TIME ZONE 'Asia/Ho_Chi_Minh')
+          GROUP BY r.agent_id`.execute(ctx.trx);
+        for (const r of todayRunRows) {
+          runsTodayByAgent.set(r.agent_id, Number(r.n));
+        }
+      }
+
+      // 3. Reporting positions and org owners.
+      const reportsToNameMap = new Map<string, string>();
+      if (reportsToIds.length > 0) {
+        const parentPositions = await ctx.trx
+          .selectFrom('ludy_kernel.position')
+          .select(['id', 'title'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', 'in', reportsToIds)
+          .execute();
+        for (const pos of parentPositions) {
+          reportsToNameMap.set(pos.id, pos.title);
+        }
+      }
+
+      const ownerRows = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select('user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('role', '=', 'owner')
+        .orderBy('created_at')
+        .execute();
+
+      // 4. Visible legal entities (strictly scoped by RLS so members never learn hidden entity IDs).
+      const visibleEntities = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id', 'name'])
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('name')
+        .execute();
+      const visibleEntityMap = new Map(visibleEntities.map((e) => [e.id, e.name]));
+
+      // 5. Entitlement status.
+      const entitlementRow = isOrgCoworkerKey(coworkerKey)
+        ? await ctx.trx
+            .selectFrom('ludy_kernel.org_coworker_entitlement')
+            .select(['status'])
+            .where('org_id', '=', ctx.orgId)
+            .where('coworker_key', '=', coworkerKey)
+            .executeTakeFirst()
+        : undefined;
+
+      let entitlementStatus: AgentProfileEntitlementStatus;
+      if (entitlementRow) {
+        entitlementStatus = entitlementRow.status;
+      } else if (coworkerKey === 'gm') {
+        entitlementStatus = 'included';
+      } else if (agentRows.length > 0) {
+        entitlementStatus = 'active';
+      } else {
+        entitlementStatus = 'not_hired';
+      }
+
+      // 6. Active kill switches covering org, this coworker's modules, or its installed agents.
+      const { rows: killSwitchRows } = await sql<{
+        id: string;
+        scope: AgentScope;
+        target: string;
+        reason: string | null;
+        engaged_at: Date;
+      }>`
+        SELECT k.id, k.scope, k.target, k.reason, k.engaged_at
+        FROM ludy_kernel.kill_switch k
+        WHERE k.org_id = ${ctx.orgId}::uuid
+          AND k.released_at IS NULL
+          AND (
+            k.scope = 'org'
+            OR (k.scope = 'module' AND k.target = ANY(${modules}::text[]))
+            OR (k.scope = 'agent' AND k.target = ANY(${agentIds}::text[]))
+          )
+        ORDER BY k.engaged_at DESC`.execute(ctx.trx);
+
+      // 7. Active Company Playbook / SOP.
+      const playbookRow = await ctx.trx
+        .selectFrom('ludy_kernel.agent_playbook')
+        .select(['id', 'coworker_key', 'title', 'instructions', 'version', 'updated_by', 'created_at', 'updated_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', coworkerKey)
+        .executeTakeFirst();
+
+      const profileUserIds = [
+        ...new Set([
+          ...ownerRows.map((o) => o.user_id),
+          ...(playbookRow?.updated_by ? [playbookRow.updated_by] : []),
+        ]),
+      ];
+      const profiles = profileUserIds.length > 0 ? await memberProfiles(ctx.trx, profileUserIds) : new Map();
+
+      // 8. Pending proposals + total count for this coworker.
+      const proposalMatch = proposalMatchesCoworkerSql(coworkerKey, agentIds);
+      const { rows: pendingCountRows } = await sql<{ n: number }>`
+        SELECT pg_catalog.count(*)::int AS n
+        FROM ludy_kernel.proposal p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.status = 'pending'
+          AND ${proposalMatch}`.execute(ctx.trx);
+      const pendingApprovalsCount = Number(pendingCountRows[0]?.n ?? 0);
+
+      const { rows: pendingProposalRows } = await sql<{
+        id: string;
+        kind: string;
+        command: string;
+        status: 'pending' | 'approved' | 'rejected' | 'executed' | 'expired';
+        title: string;
+        payload: unknown;
+        revision: number;
+        legal_entity_id: string | null;
+        created_at: Date;
+        eligible_approvers: string[] | null;
+        authors: unknown;
+        co_authors: string[] | null;
+        requested_by_agent: string | null;
+        agent_name: string | null;
+      }>`
+        SELECT p.id, p.kind, p.command, p.status, p.title, p.payload, p.revision,
+               p.legal_entity_id, p.created_at, p.eligible_approvers, p.authors, p.co_authors,
+               p.requested_by_agent, a.display_name AS agent_name
+        FROM ludy_kernel.proposal p
+        LEFT JOIN ludy_kernel.agent a ON a.org_id = p.org_id AND a.id = p.requested_by_agent
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.status = 'pending'
+          AND ${proposalMatch}
+        ORDER BY p.created_at DESC
+        LIMIT ${PENDING_PROPOSALS_LIMIT}`.execute(ctx.trx);
+
+      const pendingProposals: AgentProfilePendingProposal[] = [];
+      for (const p of pendingProposalRows) {
+        const decision = await decideApproval(
+          ctx.trx,
+          ctx.orgId,
+          ctx.actor,
+          {
+            command: p.command,
+            status: p.status,
+            eligible_approvers: p.eligible_approvers,
+            authors: p.authors,
+            co_authors: p.co_authors,
+          },
+          { lock: false },
+        );
+        const checks = extractProposalChecks(p.payload);
+        pendingProposals.push({
+          id: p.id,
+          kind: p.kind,
+          command: p.command,
+          title: p.title,
+          revision: p.revision,
+          status: p.status,
+          legalEntityId: p.legal_entity_id,
+          createdAt: p.created_at.toISOString(),
+          failedChecks: checks.failedChecks,
+          warnChecks: checks.warnChecks,
+          signatureStatus: checks.signatureStatus,
+          singleApprovalOnly: SINGLE_APPROVAL_SET.has(p.command),
+          canApprove: decision.reason === 'ok',
+          approvalBlockReason: decision.reason,
+          selfApproved: decision.selfApproved,
+          requestedByAgentName: p.agent_name,
+        });
+      }
+
+      // 9. 7d / 30d KPIs.
+      const runFilterSql =
+        agentIds.length > 0
+          ? sql<boolean>`(r.module = ANY(${modules}::text[]) OR r.agent_id = ANY(${agentIds}::uuid[]))`
+          : sql<boolean>`r.module = ANY(${modules}::text[])`;
+
+      const { rows: runKpiRows } = await sql<{ runs_7d: number; runs_30d: number }>`
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE r.started_at >= pg_catalog.now() - pg_catalog.make_interval(days => 7))::int AS runs_7d,
+          pg_catalog.count(*)::int AS runs_30d
+        FROM ludy_kernel.ai_run r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND r.started_at >= pg_catalog.now() - pg_catalog.make_interval(days => 30)
+          AND ${runFilterSql}`.execute(ctx.trx);
+
+      const { rows: proposalKpiRows } = await sql<{ decided_7d: number; decided_30d: number }>`
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE p.decided_at >= pg_catalog.now() - pg_catalog.make_interval(days => 7))::int AS decided_7d,
+          pg_catalog.count(*)::int AS decided_30d
+        FROM ludy_kernel.proposal p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND p.status IN ('approved', 'executed', 'rejected')
+          AND p.decided_at >= pg_catalog.now() - pg_catalog.make_interval(days => 30)
+          AND ${proposalMatch}`.execute(ctx.trx);
+
+      let tasksDone7d = 0;
+      let tasksDone30d = 0;
+      if (positionIds.length > 0) {
+        const { rows: taskKpiRows } = await sql<{ done_7d: number; done_30d: number }>`
+          SELECT
+            pg_catalog.count(*) FILTER (WHERE t.done_at >= pg_catalog.now() - pg_catalog.make_interval(days => 7))::int AS done_7d,
+            pg_catalog.count(*)::int AS done_30d
+          FROM ludy_kernel.task t
+          WHERE t.org_id = ${ctx.orgId}::uuid
+            AND t.status = 'done'
+            AND t.done_at >= pg_catalog.now() - pg_catalog.make_interval(days => 30)
+            AND t.assignee_position_id = ANY(${positionIds}::uuid[])`.execute(ctx.trx);
+        tasksDone7d = Number(taskKpiRows[0]?.done_7d ?? 0);
+        tasksDone30d = Number(taskKpiRows[0]?.done_30d ?? 0);
+      }
+
+      // 10. Transparent Activity Audit Log (merged vy_activity_step + proposals + ai_runs + playbook activity).
+      const activityItems: AgentProfileActivityItem[] = [];
+
+      const stepRows = await ctx.trx
+        .selectFrom('ludy_kernel.vy_activity_step')
+        .select(['id', 'subject_type', 'subject_id', 'kind', 'status', 'summary', 'occurred_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('coworker_key', '=', coworkerKey)
+        .orderBy('occurred_at', 'desc')
+        .limit(20)
+        .execute();
+      for (const s of stepRows) {
+        activityItems.push({
+          id: `step:${s.id}`,
+          category: 'step',
+          kind: s.kind,
+          status: s.status,
+          summary: s.summary,
+          occurredAt: s.occurred_at.toISOString(),
+          subjectType: s.subject_type,
+          subjectId: s.subject_id,
+        });
+      }
+
+      const { rows: recentProposalRows } = await sql<{
+        id: string;
+        kind: string;
+        status: string;
+        title: string;
+        occurred_at: Date;
+      }>`
+        SELECT p.id, p.kind, p.status, p.title, COALESCE(p.decided_at, p.created_at) AS occurred_at
+        FROM ludy_kernel.proposal p
+        WHERE p.org_id = ${ctx.orgId}::uuid
+          AND ${proposalMatch}
+        ORDER BY COALESCE(p.decided_at, p.created_at) DESC
+        LIMIT 15`.execute(ctx.trx);
+      for (const p of recentProposalRows) {
+        activityItems.push({
+          id: `proposal:${p.id}`,
+          category: 'proposal',
+          kind: p.kind,
+          status: p.status,
+          summary: p.title,
+          occurredAt: p.occurred_at.toISOString(),
+          subjectType: 'proposal',
+          subjectId: p.id,
+        });
+      }
+
+      const { rows: recentRunRows } = await sql<{
+        id: string;
+        module: string;
+        feature: string | null;
+        status: string;
+        started_at: Date;
+      }>`
+        SELECT r.id, r.module, r.feature, r.status, r.started_at
+        FROM ludy_kernel.ai_run r
+        WHERE r.org_id = ${ctx.orgId}::uuid
+          AND ${runFilterSql}
+        ORDER BY r.started_at DESC
+        LIMIT 15`.execute(ctx.trx);
+      for (const r of recentRunRows) {
+        activityItems.push({
+          id: `run:${r.id}`,
+          category: 'run',
+          kind: r.feature ?? `ai_run.${r.module}`,
+          status: r.status,
+          summary: r.feature ? `${r.module} (${r.feature})` : r.module,
+          occurredAt: r.started_at.toISOString(),
+          subjectType: 'ai_run',
+          subjectId: r.id,
+        });
+      }
+
+      if (playbookRow) {
+        const playbookActs = await ctx.trx
+          .selectFrom('ludy_kernel.activity')
+          .select(['id', 'kind', 'summary', 'occurred_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('record_type', '=', 'kernel.agent_playbook')
+          .where('record_id', '=', playbookRow.id)
+          .orderBy('occurred_at', 'desc')
+          .limit(10)
+          .execute();
+        for (const act of playbookActs) {
+          activityItems.push({
+            id: `playbook:${act.id}`,
+            category: 'playbook',
+            kind: act.kind,
+            status: 'completed',
+            summary: act.summary,
+            occurredAt: act.occurred_at.toISOString(),
+            subjectType: 'kernel.agent_playbook',
+            subjectId: playbookRow.id,
+          });
+        }
+      }
+
+      activityItems.sort((a, b) => (a.occurredAt < b.occurredAt ? 1 : a.occurredAt > b.occurredAt ? -1 : 0));
+      const trimmedActivity = activityItems.slice(0, ACTIVITY_LIMIT);
+
+      // 11. AI Budget Meter (all roles) & Detailed Budget Rows (owner/admin only).
+      const meterCore = await readAiMeterStatus(ctx, primaryModule ?? undefined, options.billingSnapshot);
+      let budgets: AgentProfile['budgets'] = null;
+      if (isAdmin) {
+        const { rows: budgetRows } = await sql<{
+          id: string;
+          scope: AgentScope;
+          target: string;
+          monthly_limit: string;
+          warn_percent: number;
+          hard_stop: boolean;
+          updated_at: Date;
+          spent: string;
+        }>`
+          SELECT b.id, b.scope, b.target, b.monthly_limit::text AS monthly_limit, b.warn_percent, b.hard_stop, b.updated_at,
+                 ludy_kernel.ai_budget_spent(b.org_id, b.scope, b.target)::text AS spent
+          FROM ludy_kernel.budget_policy b
+          WHERE b.org_id = ${ctx.orgId}::uuid
+            AND (
+              b.scope = 'org'
+              OR (b.scope = 'module' AND b.target = ANY(${modules}::text[]))
+              OR (b.scope = 'agent' AND b.target = ANY(${agentIds}::text[]))
+            )
+          ORDER BY b.scope, b.target`.execute(ctx.trx);
+        budgets = budgetRows.map((b) => ({
+          id: b.id,
+          scope: b.scope,
+          target: b.target,
+          monthlyLimit: b.monthly_limit,
+          warnPercent: b.warn_percent,
+          hardStop: b.hard_stop,
+          spent: b.spent,
+          updatedAt: b.updated_at.toISOString(),
+          currency: options.aiPriceCurrency ?? null,
+        }));
+      }
+
+      // 12. Aggregate scope & live status.
+      const primaryAgent = agentRows[0] ?? null;
+      const displayName = primaryAgent?.display_name ?? defaultName;
+
+      let wholeOrgScope = agentRows.length === 0;
+      const scopedEntityIds = new Set<string>();
+      let dailyRunCap = 0;
+      let runsToday = 0;
+      let maxRisk: AgentRisk | null = null;
+      for (const a of agentRows) {
+        dailyRunCap += a.daily_run_cap;
+        runsToday += runsTodayByAgent.get(a.id) ?? 0;
+        if (maxRisk === null || RISK_ORDER[a.max_risk] > RISK_ORDER[maxRisk]) {
+          maxRisk = a.max_risk;
+        }
+        const leScope = a.le_scope ?? ['*'];
+        if (leScope.includes('*')) {
+          wholeOrgScope = true;
+        } else {
+          for (const id of leScope) {
+            if (visibleEntityMap.has(id)) scopedEntityIds.add(id);
+          }
+        }
+      }
+      const legalEntities = wholeOrgScope
+        ? visibleEntities.map((e) => ({ id: e.id, name: e.name }))
+        : visibleEntities.filter((e) => scopedEntityIds.has(e.id)).map((e) => ({ id: e.id, name: e.name }));
+
+      const allInstalledPaused = agentRows.length > 0 && agentRows.every((a) => a.status === 'paused');
+      let liveStatus: AgentProfileLiveStatus;
+      if (killSwitchRows.length > 0 || entitlementStatus === 'disabled' || entitlementStatus === 'suspended' || allInstalledPaused) {
+        liveStatus = 'paused';
+      } else if (entitlementStatus === 'not_hired') {
+        liveStatus = 'not_hired';
+      } else if (pendingApprovalsCount > 0) {
+        liveStatus = 'waiting_approval';
+      } else {
+        liveStatus = 'active';
+      }
+
+      const playbookUpdater = playbookRow?.updated_by ? profiles.get(playbookRow.updated_by) : undefined;
+
+      return {
+        aiOn: false,
+        coworkerKey,
+        defaultName,
+        displayName,
+        primaryAgentId: primaryAgent?.id ?? null,
+        primaryModule,
+        modules,
+        reportsToCoordinator: coworkerKey !== 'gm',
+        owners: ownerRows.map((o) => {
+          const prof = profiles.get(o.user_id);
+          return {
+            userId: o.user_id,
+            displayName: prof?.displayName ?? null,
+            email: prof?.email ?? null,
+          };
+        }),
+        entitlementStatus,
+        liveStatus,
+        canManage: isOwner,
+        canPause: isAdmin,
+        canEditPlaybook: isAdmin,
+        agents: agentRows.map((a) => {
+          const rawScope = a.le_scope ?? ['*'];
+          const safeScope = rawScope.includes('*') ? ['*'] : rawScope.filter((id) => visibleEntityMap.has(id));
+          return {
+            id: a.id,
+            templateKey: a.template_key,
+            displayName: a.display_name,
+            status: a.status,
+            maxRisk: a.max_risk,
+            dailyRunCap: a.daily_run_cap,
+            runsToday: runsTodayByAgent.get(a.id) ?? 0,
+            positionId: a.position_id,
+            positionTitle: a.position_title,
+            module: a.module,
+            roleKey: a.role_key,
+            reportsToPositionId: a.reports_to_position_id,
+            reportsToName: a.reports_to_position_id ? (reportsToNameMap.get(a.reports_to_position_id) ?? null) : null,
+            leScope: safeScope,
+          };
+        }),
+        killSwitches: killSwitchRows.map((k) => ({
+          id: k.id,
+          scope: k.scope,
+          target: k.target,
+          reason: k.reason,
+          engagedAt: k.engaged_at.toISOString(),
+        })),
+        scope: {
+          modules,
+          legalEntities,
+          wholeOrgScope,
+          dailyRunCap,
+          runsToday,
+          maxRisk,
+        },
+        meter: {
+          aiOn: false,
+          ...meterCore,
+        },
+        budgets,
+        playbook: playbookRow
+          ? {
+              id: playbookRow.id,
+              coworkerKey: playbookRow.coworker_key,
+              title: playbookRow.title,
+              instructions: playbookRow.instructions,
+              version: playbookRow.version,
+              updatedBy: playbookRow.updated_by,
+              updatedByName: playbookUpdater?.displayName ?? playbookUpdater?.email ?? null,
+              createdAt: playbookRow.created_at.toISOString(),
+              updatedAt: playbookRow.updated_at.toISOString(),
+            }
+          : null,
+        // Gracefully empty until Flows/Routines tables land in a subsequent slice.
+        routines: [],
+        kpis: {
+          pendingApprovalsCount,
+          runs7d: Number(runKpiRows[0]?.runs_7d ?? 0),
+          runs30d: Number(runKpiRows[0]?.runs_30d ?? 0),
+          proposalsDecided7d: Number(proposalKpiRows[0]?.decided_7d ?? 0),
+          proposalsDecided30d: Number(proposalKpiRows[0]?.decided_30d ?? 0),
+          tasksDone7d,
+          tasksDone30d,
+        },
+        pendingProposals,
+        activity: trimmedActivity,
+      };
+    },
+  });
+}
+
+export const agentProfileCommands = [upsertAgentPlaybook];
+
+export function buildAgentProfileQueries(options: AgentProfileQueryOptions = {}) {
+  return [buildAgentProfileQuery(options)];
+}
+
+export const agentProfileQueries = buildAgentProfileQueries();

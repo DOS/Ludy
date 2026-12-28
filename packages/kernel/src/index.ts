@@ -32,6 +32,7 @@ export * from './offboarding.ts';
 export * from './personal-data.ts';
 export * from './subject-key-reseal.ts';
 export * from './agents.ts';
+export * from './agent-profile.ts';
 export * from './channels.ts';
 export * from './conversations.ts';
 export * from './conversation-faq.ts';

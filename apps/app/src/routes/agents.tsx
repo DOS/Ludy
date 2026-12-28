@@ -1298,7 +1298,17 @@ function CoworkerTeam({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-semibold text-foreground">{c.name}</span>
+                          {slug ? (
+                            <Link
+                              to="/$slug/agents/$agentKey"
+                              params={{ slug, agentKey: c.key }}
+                              className="font-semibold text-foreground hover:underline"
+                            >
+                              {c.name}
+                            </Link>
+                          ) : (
+                            <span className="font-semibold text-foreground">{c.name}</span>
+                          )}
                           <Badge variant="secondary">{t('aiBadge')}</Badge>
                           {c.stopState === 'stopped' ? (
                             <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>
@@ -1374,20 +1384,30 @@ function CoworkerTeam({
                   )}
                 </div>
 
-                {(workspacePath || canConfigure) && (
+                {(workspacePath || slug || canConfigure) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-                    {workspacePath && slug ? (
-                      <Link
-                        to={workspacePath}
-                        params={{ slug }}
-                        data-testid={`coworker-open-${c.key}`}
-                        className={`${buttonVariants({ variant: c.key === 'gm' ? 'default' : 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
-                      >
-                        {c.key === 'gm' ? t('coworkerOpenGm', { name: c.name }) : t('coworkerOpenWorkspace')}
-                      </Link>
-                    ) : (
-                      <span />
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {workspacePath && slug && (
+                        <Link
+                          to={workspacePath}
+                          params={{ slug }}
+                          data-testid={`coworker-open-${c.key}`}
+                          className={`${buttonVariants({ variant: c.key === 'gm' ? 'default' : 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                        >
+                          {c.key === 'gm' ? t('coworkerOpenGm', { name: c.name }) : t('coworkerOpenWorkspace')}
+                        </Link>
+                      )}
+                      {slug && (
+                        <Link
+                          to="/$slug/agents/$agentKey"
+                          params={{ slug, agentKey: c.key }}
+                          data-testid={`coworker-profile-${c.key}`}
+                          className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                        >
+                          {t('coworkerViewProfile')}
+                        </Link>
+                      )}
+                    </div>
                     {canConfigure && (
                       <Button
                         type="button"
