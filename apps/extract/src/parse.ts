@@ -21,6 +21,8 @@ import { readMarketplaceIncome } from './marketplace-income.ts';
 import { readMarketplaceOrders } from './marketplace-orders.ts';
 import { HrIdOcrError, readHrIdOcrDocument } from './id-ocr.ts';
 import { ImageVisionError, prepareImageForVision } from './image-vision.ts';
+import { MisaCatalogError, readMisaCatalog } from './misa-catalog.ts';
+import { ClosingDossierPdfError, renderClosingDossierPdf } from './closing-dossier-pdf.ts';
 import { HrReceiptOcrError, readHrReceiptOcrDocument } from './receipt-ocr.ts';
 import { extractPageDeterministicTags, parseDeterministicTagToken } from './pdf-tags.ts';
 import { extractPdfPagesText } from './pdf-pages-text.ts';
@@ -304,6 +306,12 @@ async function parseKind(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractS
     case 'image_vision':
       // An image for a vision model, without its metadata (#13114 Phase 2): memory-only.
       return prepareImageForVision(bytes);
+    case 'misa_catalog':
+      // MISA 5-catalog .xlsx parser inside sandbox after ZIP-bomb/XXE and O(n) row normalization (#13401).
+      return readMisaCatalog(bytes);
+    case 'closing_dossier_pdf':
+      // Deterministic Vietnamese monthly closing PDF dossier using bundled Be Vietnam Pro (#13401).
+      return renderClosingDossierPdf(bytes);
   }
 }
 
@@ -334,6 +342,8 @@ const UNREADABLE: Record<ExtractKind, string> = {
   hr_id_ocr: 'Không đọc được tài liệu CCCD/BHXH',
   hr_receipt_ocr: 'Không đọc được chứng từ / hóa đơn công tác phí',
   image_vision: 'Không chuẩn bị được ảnh',
+  misa_catalog: 'Không đọc được danh mục MISA (.xlsx)',
+  closing_dossier_pdf: 'Không tạo được báo cáo khóa kỳ PDF',
 };
 
 export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<ExtractResponse> {
@@ -362,7 +372,9 @@ export async function parse(kind: ExtractKind, bytes: Uint8Array): Promise<Extra
       error instanceof MarketplaceColumnsInputError ||
       error instanceof HrIdOcrError ||
       error instanceof HrReceiptOcrError ||
-      error instanceof ImageVisionError
+      error instanceof ImageVisionError ||
+      error instanceof MisaCatalogError ||
+      error instanceof ClosingDossierPdfError
     ) {
       return failure('invalid', error.message);
     }

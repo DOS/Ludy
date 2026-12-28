@@ -82,6 +82,7 @@ export * from './fct-classify.ts';
 export * from './capitalization-guard-classify.ts';
 export * from './tax-risk-explanation-draft.ts';
 export * from './owner-tax-brief.ts';
+export * from './cfo-flash-report.ts';
 export * from './supplier-risk-summary.ts';
 export * from './cit-evidence-summary.ts';
 export * from './tax-dossier-readiness.ts';

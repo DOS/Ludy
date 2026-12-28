@@ -43,6 +43,7 @@ import {
   type OwnerTaxBriefVatSummary,
 } from './domain/owner-tax-brief.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { buildCfoFlashReport, type CfoFlashReportDraft } from './domain/cfo-flash-report.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
@@ -551,5 +552,165 @@ export const taxBriefConfirm = defineCommand({
   },
 });
 
-export const ownerTaxBriefCommands = [taxBriefConfirm] as const;
-export const ownerTaxBriefQueries = [taxBriefPeriod] as const;
+async function computeCfoFlashDraft(
+  ctx: QueryContext,
+  period: string,
+  legalEntityId: string,
+): Promise<CfoFlashReportDraft> {
+  const b = monthBounds(period);
+  const p511 = prefixConditionSql(sql.ref('l.account_code'), '511');
+  const p512 = prefixConditionSql(sql.ref('l.account_code'), '512');
+  const p521 = prefixConditionSql(sql.ref('l.account_code'), '521');
+  const p515 = prefixConditionSql(sql.ref('l.account_code'), '515');
+  const p711 = prefixConditionSql(sql.ref('l.account_code'), '711');
+  const p6 = prefixConditionSql(sql.ref('l.account_code'), '6');
+  const p811 = prefixConditionSql(sql.ref('l.account_code'), '811');
+  const p111 = prefixConditionSql(sql.ref('l.account_code'), '111');
+  const p112 = prefixConditionSql(sql.ref('l.account_code'), '112');
+  const p131 = prefixConditionSql(sql.ref('l.account_code'), '131');
+  const p331 = prefixConditionSql(sql.ref('l.account_code'), '331');
+
+  const { rows: periodRows } = await sql<{
+    entry_count: string;
+    revenue: string;
+    deductions: string;
+    other_income: string;
+    expenses: string;
+  }>`
+    SELECT
+      pg_catalog.count(DISTINCT e.id)::text AS entry_count,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p511} OR ${p512}), 0)::text AS revenue,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p521}), 0)::text AS deductions,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p515} OR ${p711}), 0)::text AS other_income,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p6} OR ${p811}), 0)::text AS expenses
+    FROM ludy_finance.journal_entry e
+    LEFT JOIN ludy_finance.journal_line l
+      ON l.org_id = e.org_id AND l.entry_id = e.id
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.entry_date >= ${b.from}::date
+      AND e.entry_date <= ${b.last}::date
+      AND NOT EXISTS (
+        SELECT 1 FROM ludy_finance.journal_voucher jv
+        WHERE jv.org_id = e.org_id
+          AND jv.id = e.source_id
+          AND e.source_type = 'finance.journal_voucher'
+          AND jv.closing_year IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_finance.journal_entry orig
+        JOIN ludy_finance.journal_voucher jv
+          ON jv.org_id = orig.org_id
+          AND jv.id = orig.source_id
+          AND orig.source_type = 'finance.journal_voucher'
+          AND jv.closing_year IS NOT NULL
+        WHERE orig.org_id = e.org_id
+          AND orig.id = e.reverses_entry_id
+      )`.execute(ctx.trx);
+
+  const { rows: balanceRows } = await sql<{
+    entry_count: string;
+    cash: string;
+    receivables: string;
+    payables: string;
+  }>`
+    SELECT
+      pg_catalog.count(DISTINCT e.id)::text AS entry_count,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p111} OR ${p112}), 0)::text AS cash,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p131}), 0)::text AS receivables,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p331}), 0)::text AS payables
+    FROM ludy_finance.journal_entry e
+    LEFT JOIN ludy_finance.journal_line l
+      ON l.org_id = e.org_id AND l.entry_id = e.id
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.entry_date <= ${b.last}::date`.execute(ctx.trx);
+
+  const periodRow = periodRows[0];
+  const balanceRow = balanceRows[0];
+  const hasPeriodEntries = Number(periodRow?.entry_count ?? '0') > 0;
+  const hasAnyEntries = Number(balanceRow?.entry_count ?? '0') > 0;
+
+  const netRevenueDec = money(periodRow?.revenue ?? '0').minus(money(periodRow?.deductions ?? '0'));
+  const revenue = hasPeriodEntries ? canonical(netRevenueDec) : null;
+  const estimatedProfit = hasPeriodEntries
+    ? canonical(
+        netRevenueDec
+          .plus(money(periodRow?.other_income ?? '0'))
+          .minus(money(periodRow?.expenses ?? '0')),
+      )
+    : null;
+  const cashBalance = hasAnyEntries ? canonical(money(balanceRow?.cash ?? '0')) : null;
+  const receivables = hasAnyEntries ? canonical(money(balanceRow?.receivables ?? '0')) : null;
+  const payables = hasAnyEntries ? canonical(money(balanceRow?.payables ?? '0')) : null;
+
+  const { snapshot } = await computeOwnerTaxBriefSnapshot(ctx, period, legalEntityId);
+  return buildCfoFlashReport({
+    period,
+    legalEntityId,
+    revenue,
+    estimatedProfit,
+    cashBalance,
+    receivables,
+    payables,
+    taxPayable: hasAnyEntries ? snapshot.totalTaxPayable : null,
+    crossAuditRiskBand: hasAnyEntries ? snapshot.risk.riskBand : null,
+    hardBlockers: hasAnyEntries ? snapshot.risk.hardBlockers : null,
+  });
+}
+
+export const cfoFlashDraft = defineQuery({
+  name: 'finance.cfo_flash.draft',
+  input: zTaxBriefPeriodInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<CfoFlashReportDraft> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    return computeCfoFlashDraft(ctx, input.period, legalEntityId);
+  },
+});
+
+export const cfoFlashQueueDraft = defineCommand({
+  name: 'finance.cfo_flash.queue_draft',
+  input: z.object({
+    period: zMonth,
+    legalEntityId: zId.optional(),
+    payloadSha256: z
+      .string()
+      .transform((v) => v.trim().toLowerCase())
+      .refine((v) => SHA256_HEX_RE.test(v), {
+        message: 'Mã băm SHA-256 báo cáo CFO phải gồm đúng 64 ký tự thập lục phân',
+      }),
+  }),
+  risk: 'R2',
+  sideEffect: 'internal',
+  access: ['owner', 'admin'] as const,
+  handler: async (ctx, input): Promise<{ queued: true; status: 'draft'; autoSent: false; payloadSha256: string }> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đưa báo cáo CFO vào hàng chờ duyệt');
+    }
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const live = await computeCfoFlashDraft(ctx, input.period, legalEntityId);
+    if (live.payloadSha256 !== input.payloadSha256) {
+      throw new DomainError('CFO_FLASH_STALE', 409, 'Số liệu đã thay đổi; hãy tải lại bản nháp CFO trước khi đưa vào hàng chờ duyệt');
+    }
+    // Metadata-only audit detail (zero PII, zero raw VND amounts, never auto-sent).
+    ctx.audit({
+      legal_entity_id: legalEntityId,
+      period: input.period,
+      payload_sha256: live.payloadSha256,
+      missing_source_count: live.missingSources.length,
+      status: 'draft',
+      auto_sent: false,
+    });
+    return {
+      queued: true,
+      status: 'draft',
+      autoSent: false,
+      payloadSha256: live.payloadSha256,
+    };
+  },
+});
+
+export const ownerTaxBriefCommands = [taxBriefConfirm, cfoFlashQueueDraft] as const;
+export const ownerTaxBriefQueries = [taxBriefPeriod, cfoFlashDraft] as const;
