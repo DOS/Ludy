@@ -60,6 +60,7 @@ import { isAdOAuthProvider } from '../lib/ads.ts';
 import { getConfig } from '../lib/auth.ts';
 import { YoutubeCommentsPanel } from '../components/youtube-comments-panel.tsx';
 import { CalendarFeedCard } from '../components/social-calendar-feed.tsx';
+import { SocialApiKeysCard } from '../components/social-api-keys-card.tsx';
 import { WebChatWidgetCard } from '../components/web-chat-widget-card.tsx';
 import { OccasionsCard } from '../components/social-occasions-card.tsx';
 import { PlanReviewCard } from '../components/social-plan-review.tsx';
@@ -963,6 +964,9 @@ export function SocialChannelsPage() {
             )}
             <DisclosureCard title={t('calendarFeed.title')} summary={t('settingsHints.calendarFeed')} keepMounted>
               <CalendarFeedCard canManage={isAdmin} />
+            </DisclosureCard>
+            <DisclosureCard title={t('apiKeys.title')} summary={t('settingsHints.apiKeys')} keepMounted>
+              <SocialApiKeysCard canManage={isAdmin} />
             </DisclosureCard>
             <DisclosureCard title={t('share.cardTitle')} summary={t('settingsHints.share')} keepMounted>
               <ShareCard />

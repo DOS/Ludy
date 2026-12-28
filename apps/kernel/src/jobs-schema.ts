@@ -253,7 +253,7 @@ export const QUEUES = {
   projectsAutomationWebhook: 'projects-automation-webhook',
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
-  // Created by the Vy Routines migration (20270612040000, #13418, Refs #13366): 1-minute sweep for scheduled & manual Vy routine runs and stale-lease recovery.
+  // Created by the Vy Routines migration (20270612060000, #13418, Refs #13366): 1-minute sweep for scheduled & manual Vy routine runs and stale-lease recovery.
   vyRoutineSweep: 'vy-routine-sweep',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',

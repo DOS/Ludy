@@ -494,6 +494,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         scheduleKind: 'manual',
         coworkerPlan: [
           {
+            stepKey: 'projects_blockers',
             coworkerKey: 'gm',
             domainRead: 'projects_today',
             outputMode: 'review_task',

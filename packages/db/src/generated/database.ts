@@ -9467,13 +9467,13 @@ export interface KernelVyActivityStepTable {
 
 /** ludy_kernel.vy_routine_run_proposal */
 export interface KernelVyRoutineRunProposalTable {
-  org_id: string;
-  id: Generated<string>;
-  routine_run_id: string;
-  proposal_id: string;
-  step_id: string | null;
-  coworker_key: string;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  routine_run_id: ColumnType<string, string, NotGranted>;
+  proposal_id: ColumnType<string, string, NotGranted>;
+  step_id: ColumnType<string | null, string | null, NotGranted>;
+  coworker_key: ColumnType<string, string, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
 }
 
 /** ludy_kernel.vy_routine_run */

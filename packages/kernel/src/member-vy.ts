@@ -111,7 +111,7 @@ export const MEMBER_VY_FEATURES = {
   'projects.tasks_from_source': { module: 'projects', expiryMinutes: 30 },
   'projects.kickoff_from_note': { module: 'projects', expiryMinutes: 30 },
   // Scheduled & manual Vy Routine runs (#13418, Refs #13366): system-started in the routine owner's member_vy context, counts-only result row, never supersedes an active run.
-  'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true },
+  'vy.routine_run': { module: 'kernel', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
 } as const;
 export type MemberVyFeature = keyof typeof MEMBER_VY_FEATURES;
 type MemberVyFeatureDef = (typeof MEMBER_VY_FEATURES)[MemberVyFeature];
