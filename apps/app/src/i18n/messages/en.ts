@@ -63006,6 +63006,9 @@ export const en = {
         target: 'Check the entity and tax code of an e-invoice connection',
         unlink: 'Disconnect an e-invoice provider',
       },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Check e-invoice lifecycle status before accounting export',
+      },
       export_template: {
         create: 'Create a custom Excel export template',
         delete: 'Delete a custom Excel export template',

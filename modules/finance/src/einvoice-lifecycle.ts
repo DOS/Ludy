@@ -17,7 +17,6 @@ import { zId } from '@ludy/kernel-contract';
 import { normalizeNumber } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
-  EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
   evaluateLifecycleExportGate,
   lifecycleMatchKey,
   mergeLifecycleStatus,
@@ -223,7 +222,7 @@ export async function assertLifecycleExportAllowed(
   const result = await checkLifecycleExportGate(ctx, input);
   if (result.blocked) {
     throw new DomainError(
-      EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
+      'EINVOICE_LIFECYCLE_EXPORT_BLOCKED',
       409,
       `Có ${result.blockingFindings.length} hóa đơn đã hủy/thay thế vẫn đang ghi sổ; hãy đảo chứng từ trước khi xuất PMKT`,
       {

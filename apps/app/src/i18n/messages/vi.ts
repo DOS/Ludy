@@ -63039,6 +63039,9 @@ export const vi = {
         target: 'Kiểm tra pháp nhân và mã số thuế của kết nối hóa đơn điện tử',
         unlink: 'Ngắt kết nối nhà cung cấp hóa đơn điện tử',
       },
+      einvoice_lifecycle: {
+        assert_export_allowed: 'Kiểm tra trạng thái hóa đơn điện tử trước khi xuất PMKT',
+      },
       export_template: {
         create: 'Tạo mẫu xuất Excel tùy chỉnh',
         delete: 'Xóa mẫu xuất Excel tùy chỉnh',
