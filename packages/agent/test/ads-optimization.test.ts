@@ -651,6 +651,60 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     );
     expect(staleSyncRes.proposals).toHaveLength(0);
     expect(staleSyncRes.uySummary).toContain('stale');
+
+    // 6. Deterministic creative refresh headline/primaryText must be strictly customer-safe (no internal fatigue/CTR/frequency notes)
+    //    and blendedCpa must exclude spend from tracking_unset campaigns.
+    const internalJargonPattern = /(fatigue|bão hòa|click-through|ctr|frequency|tần suất|skipped the previous creative|không lặp mẫu cũ)/i;
+    for (const lang of ['vi', 'en'] as const) {
+      const mixedRes = evaluateAdsOptimizationMetrics(
+        makeEvalInput({
+          language: lang,
+          campaigns: [
+            {
+              launchId: LAUNCH_FATIGUED,
+              externalObjectId: 'camp_tracked_fatigued',
+              campaignName: 'Ca phe rang moc',
+              currentDailyBudget: '250000',
+              hasManageableObject: true,
+              hasConversionTracking: true,
+              windowDays: [
+                { day: '2026-12-25', spend: '200000', results: '4', revenue: '600000', impressions: '4000', clicks: '40', reach: '1000' },
+              ],
+              baselineDays: [
+                { day: '2026-12-10', spend: '200000', results: '4', revenue: '600000', impressions: '4000', clicks: '100', reach: '2500' },
+              ],
+              existingDraftCopy: {
+                headline: 'Ca phe rang moc Da Lat',
+                primaryText: 'Huong vi nguyen ban rang moi moi ngay, giao tan noi.',
+                callToAction: 'shop_now',
+              },
+            },
+            {
+              launchId: null,
+              externalObjectId: 'camp_untracked_traffic',
+              campaignName: 'Traffic Blog Post',
+              currentDailyBudget: '300000',
+              hasManageableObject: false,
+              hasConversionTracking: false,
+              windowDays: [
+                { day: '2026-12-25', spend: '600000', results: '0', impressions: '8000', clicks: '160', reach: '6000' },
+              ],
+              baselineDays: [],
+            },
+          ],
+        }),
+      );
+      // Total spend includes both (800000), but blendedCpa uses ONLY tracked spend (200000 / 4 = 50000, NOT 800000 / 4 = 200000).
+      expect(mixedRes.summary.totalWindowSpend).toBe('800000');
+      expect(mixedRes.summary.blendedCpa).toBe('50000');
+      expect(mixedRes.summary.untrackedCount).toBe(1);
+      const variants = mixedRes.proposals.find((p) => p.actionKind === 'rotate_creative')?.creativeRefreshVariants ?? [];
+      expect(variants).toHaveLength(3);
+      for (const v of variants) {
+        expect(v.headline).not.toMatch(internalJargonPattern);
+        expect(v.primaryText).not.toMatch(internalJargonPattern);
+      }
+    }
   });
 });
 

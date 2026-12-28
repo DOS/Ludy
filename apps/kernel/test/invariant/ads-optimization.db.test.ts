@@ -646,6 +646,49 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
     expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
 
+    // result_kind = NULL on a traffic launch with results: {} MUST stay tracking_unset (never inherit sibling
+    // campaign's purchase key or a Google provider fallback that would falsely pause healthy traffic campaigns).
+    const trafficLaunch = await seedLiveLaunch(o, 'trafficonly', '200000', 'traffic');
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Sibling purchase campaign',
+      day: addDays(today, -1),
+      spend: '150000',
+      impressions: 3000,
+      clicks: 60,
+      reach: 2200,
+      results: { purchase: '5' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: trafficLaunch.campaignExtId,
+      objectName: 'Traffic campaign no conversion setup',
+      day: addDays(today, -1),
+      spend: '400000',
+      impressions: 6000,
+      clicks: 120,
+      reach: 4500,
+      results: {},
+    });
+    const mixedTrackingEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(mixedTrackingEval.campaigns.find((c) => c.launchId === trafficLaunch.launchId)?.status).toBe('tracking_unset');
+    expect(mixedTrackingEval.proposals.find((p) => p.launchId === trafficLaunch.launchId)).toBeUndefined();
+
+    // Google Ads account with result_kind = NULL and traffic launch having results: {} MUST also stay tracking_unset
+    await rows(`UPDATE ludy_ads.ad_account SET provider = 'google_ads' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
+    const googleTrafficEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    expect(googleTrafficEval.campaigns.find((c) => c.launchId === trafficLaunch.launchId)?.status).toBe('tracking_unset');
+    expect(googleTrafficEval.proposals.find((p) => p.launchId === trafficLaunch.launchId)).toBeUndefined();
+    await rows(`UPDATE ludy_ads.ad_account SET provider = 'sandbox_ads' WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId]);
+
     // Clean up msgLaunch spend before explicit clicks test
     await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
     await seedSpendDay(o, {

@@ -320,14 +320,16 @@ function buildDeterministicRefreshVariants(
   const primaryMax = platform === 'google_ads' ? 90 : platform === 'tiktok_ads' ? 100 : 125;
   const cta = defaultCtaForPlatform(provider, existingCopy?.callToAction);
   const topic = trimCopy(plainLine(existingCopy?.headline ?? campaignName, 32) || campaignName, Math.min(26, headlineMax));
-  const baseBody = existingCopy?.primaryText ? plainLine(existingCopy.primaryText, 85) : '';
+  const baseBody = existingCopy?.primaryText ? plainLine(existingCopy.primaryText, primaryMax) : '';
 
+  // Keep `headline` and `primaryText` strictly customer-safe (never internal media-buying notes
+  // like fatigue/CTR/frequency); internal optimization notes belong only in `hook` and `rationale`.
   if (language === 'en') {
     return [
       {
-        headline: trimCopy(`Fresh angle: ${topic}`, headlineMax),
+        headline: trimCopy(`Discover ${topic}`, headlineMax),
         primaryText: trimCopy(
-          baseBody ? `${baseBody} Updated visual focus to stop scroll fatigue.` : `See how ${topic} fits your daily routine with a cleaner, direct offer.`,
+          baseBody || `Explore ${topic} today. See full details and choose the option that fits your needs.`,
           primaryMax,
         ),
         callToAction: cta,
@@ -336,16 +338,16 @@ function buildDeterministicRefreshVariants(
       {
         headline: trimCopy(`Why choose ${topic}`, headlineMax),
         primaryText: trimCopy(
-          `Clear benefits upfront for ${topic}. Short copy built to recover click-through rate on mobile feed.`,
+          baseBody || `Key highlights of ${topic}, ready to order or request more information right away.`,
           primaryMax,
         ),
         callToAction: cta,
         hook: 'Benefit-first angle',
       },
       {
-        headline: trimCopy(`${topic} quick guide`, headlineMax),
+        headline: trimCopy(`${topic} details`, headlineMax),
         primaryText: trimCopy(
-          `Simple overview of ${topic} for new viewers who skipped the previous creative.`,
+          baseBody || `Learn more about ${topic} and get direct support via the link below.`,
           primaryMax,
         ),
         callToAction: cta,
@@ -356,9 +358,9 @@ function buildDeterministicRefreshVariants(
 
   return [
     {
-      headline: trimCopy(`Góc nhìn mới: ${topic}`, headlineMax),
+      headline: trimCopy(`Khám phá ${topic}`, headlineMax),
       primaryText: trimCopy(
-        baseBody ? `${baseBody} Đổi hình ảnh và câu mở đầu ngắn gọn hơn để giảm bão hòa.` : `Khám phá ${topic} với nội dung ngắn gọn, đi thẳng vào lợi ích chính cho người xem mới.`,
+        baseBody || `Tìm hiểu chi tiết về ${topic} hôm nay và chọn gói phù hợp với nhu cầu của bạn.`,
         primaryMax,
       ),
       callToAction: cta,
@@ -367,7 +369,7 @@ function buildDeterministicRefreshVariants(
     {
       headline: trimCopy(`Điểm nổi bật ${topic}`, headlineMax),
       primaryText: trimCopy(
-        `Tóm tắt nhanh lợi ích thực tế của ${topic}, bố cục dễ đọc ngay trên màn hình di động.`,
+        baseBody || `Xem nhanh những ưu điểm chính của ${topic} và nhận tư vấn trực tiếp qua đường dẫn.`,
         primaryMax,
       ),
       callToAction: cta,
@@ -376,7 +378,7 @@ function buildDeterministicRefreshVariants(
     {
       headline: trimCopy(`Tìm hiểu ${topic}`, headlineMax),
       primaryText: trimCopy(
-        `Mẫu sáng tạo mới cho ${topic} giúp tiếp cận lại tệp khách quan tâm mà không lặp mẫu cũ.`,
+        baseBody || `Thông tin chi tiết về ${topic} dành cho bạn. Nhấn xem thêm để được hỗ trợ nhanh.`,
         primaryMax,
       ),
       callToAction: cta,
@@ -587,6 +589,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   }
 
   let totalWindowSpend = ZERO;
+  let trackedWindowSpend = ZERO;
   let totalWindowResults = ZERO;
   let totalWindowRevenue = ZERO;
   let hasAnyRevenue = false;
@@ -649,8 +652,12 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       baseClicks += parseBigIntNonNeg(row.clicks);
     }
 
+    const campHasConversionTracking = camp.hasConversionTracking ?? hasConversionTracking;
     totalWindowSpend = totalWindowSpend.plus(spend);
-    totalWindowResults = totalWindowResults.plus(results);
+    if (campHasConversionTracking) {
+      trackedWindowSpend = trackedWindowSpend.plus(spend);
+      totalWindowResults = totalWindowResults.plus(results);
+    }
     if (campHasRevenue) {
       totalWindowRevenue = totalWindowRevenue.plus(revenue);
       hasAnyRevenue = true;
@@ -776,7 +783,6 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
 
     const isDeliveryActive = camp.isDeliveryActive !== false;
     const hasQueuedBudgetChange = camp.hasQueuedBudgetChange === true;
-    const campHasConversionTracking = camp.hasConversionTracking ?? hasConversionTracking;
 
     // Skip all optimization proposals and savings/reinvest math when sync data is stale or
     // live delivery objects are already paused, archived, ended, or have a pause change queued.
@@ -975,7 +981,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   }
   const proposals = keptProposals.map((entry) => entry.item);
 
-  const blendedCpaDec = totalWindowResults.gt(0) ? totalWindowSpend.div(totalWindowResults) : null;
+  const blendedCpaDec = totalWindowResults.gt(0) ? trackedWindowSpend.div(totalWindowResults) : null;
   const blendedRoasDec = hasAnyRevenue && totalWindowSpend.gt(0) ? totalWindowRevenue.div(totalWindowSpend) : null;
 
   const summary: AdsOptimizationSummaryResult = {

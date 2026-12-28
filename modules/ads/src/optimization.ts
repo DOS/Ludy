@@ -216,11 +216,15 @@ function findPrecedenceConversionKey(rows: ReadonlyArray<{ results: unknown }>):
   return null;
 }
 
+// Resolves the conversion result key for a campaign strictly without cross-campaign or provider guessing:
+// 1. Explicit account `result_kind` (only if it is a valid conversion key; rejects `clicks`/`engagements`).
+// 2. Known `messenger` launch objective -> `message`.
+// 3. Highest-precedence conversion key actually present in this campaign's own synced rows.
+// Returns `null` (`tracking_unset`) otherwise so traffic/engagement campaigns without conversion setup
+// are never mislabelled as zero-result bleeders.
 function resolveCampaignResultKind(params: {
   preferredResultKind: string | null;
-  provider: string;
   launchObjective: string | null;
-  accountFallbackKey: string | null;
   campaignRows: ReadonlyArray<{ results: unknown }>;
 }): string | null {
   if (params.preferredResultKind) {
@@ -228,11 +232,7 @@ function resolveCampaignResultKind(params: {
     return CONVERSION_RESULT_KEY_SET.has(normalized) ? params.preferredResultKind : null;
   }
   if (params.launchObjective === 'messenger') return 'message';
-  const campaignKey = findPrecedenceConversionKey(params.campaignRows);
-  if (campaignKey) return campaignKey;
-  if (params.accountFallbackKey) return params.accountFallbackKey;
-  if (params.provider === 'google_ads') return 'conversion';
-  return null;
+  return findPrecedenceConversionKey(params.campaignRows);
 }
 
 function extractResultCountAndRevenue(
@@ -798,18 +798,13 @@ export const adsOptimizationSource = defineQuery({
       bucket.rows.push(row);
     }
 
-    // Account-wide highest-precedence conversion key observed across spendRows when result_kind is unset.
-    const accountFallbackKey = account.resultKind ? null : findPrecedenceConversionKey(spendRows);
-
     let anyCampaignHasConversionTracking = false;
     const campaigns: AdsOptimizationCampaignSource[] = [];
     for (const [externalId, rawBucket] of rawByExternal.entries()) {
       const live = launchByExternalId.get(externalId);
       const resolvedKind = resolveCampaignResultKind({
         preferredResultKind: account.resultKind,
-        provider: account.provider,
         launchObjective: live?.objective ?? null,
-        accountFallbackKey,
         campaignRows: rawBucket.rows,
       });
       const campaignHasConversionTracking = resolvedKind !== null;

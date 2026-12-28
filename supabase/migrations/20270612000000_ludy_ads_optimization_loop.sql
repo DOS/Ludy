@@ -7,6 +7,8 @@
 -- Reuses existing RLS-protected `ludy_ads` tables (zero new tables; tenant RLS and owner/admin
 -- write policies on `ad_flag_setting` remain strictly enforced).
 
+SET LOCAL lock_timeout = '2s';
+
 ALTER TABLE ludy_ads.ad_flag_setting
   ADD COLUMN IF NOT EXISTS optimization_guardrails jsonb;
 
