@@ -27,15 +27,6 @@ export interface ClosingDossierPdfJob {
   legalEntityId: string;
 }
 
-export function isClosingDossierPdfJob(job: unknown): job is ClosingDossierPdfJob {
-  return (
-    job !== null &&
-    typeof job === 'object' &&
-    'targetKind' in job &&
-    (job as { targetKind?: unknown }).targetKind === 'closing_dossier_pdf'
-  );
-}
-
 export function hasPdfMagic(bytes: Uint8Array): boolean {
   return bytes.byteLength >= PDF_MAGIC.length && PDF_MAGIC.every((b, idx) => bytes[idx] === b);
 }

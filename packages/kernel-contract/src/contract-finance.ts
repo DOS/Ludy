@@ -18,7 +18,6 @@ import {
   zFinanceCfoFlashDraftOut,
   zFinanceClosingDossierInput,
   zFinanceClosingDossierPollInput,
-  zFinanceClosingDossierPollOut,
   zFinanceClosingDossierPreviewOut,
   zFinanceClosingDossierRenderPdfOut,
 } from './finance-cfo-dossier.ts';
@@ -1789,7 +1788,7 @@ export const financeContractParts = {
   financeClosingDossier: {
     preview: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierPreviewOut),
     renderPdf: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierRenderPdfOut),
-    poll: oc.input(zFinanceClosingDossierPollInput).output(zFinanceClosingDossierPollOut),
+    poll: oc.input(zFinanceClosingDossierPollInput).output(zFinanceClosingDossierRenderPdfOut),
   },
   // Wave 31-1 / 31-4 (Refs #13374, #13377): Ly Auto-Close Autopilot preview, idempotent R1 draft pack, and metered zero-PII brief.
   financeCloseAutopilot: {

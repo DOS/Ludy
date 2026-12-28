@@ -242,16 +242,16 @@ export function ClosingDossierPdfCardContent({
 
             <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
               <Badge variant={closingDossierRiskBadgeVariant(riskBand)}>
-                {t('meta.riskScore', { score: preview.crossAudit.score, band: riskLabel })}
+                {t('meta.riskScore', { score: String(preview.crossAudit.score), band: riskLabel })}
               </Badge>
               <Badge variant="outline">
                 {t('meta.lockedThrough', { date: preview.lockedThrough })}
               </Badge>
               <Badge variant="outline">
-                {t('meta.receipts', { count: preview.receiptCount })}
+                {t('meta.receipts', { count: String(preview.receiptCount) })}
               </Badge>
               <Badge variant="outline">
-                {t('meta.archiveHashes', { count: preview.archiveHashCount })}
+                {t('meta.archiveHashes', { count: String(preview.archiveHashCount) })}
               </Badge>
             </div>
           </>
@@ -278,7 +278,7 @@ export function ClosingDossierPdfCardContent({
               <p className="font-medium text-success">
                 {t('download.success', {
                   filename: downloaded.filename,
-                  pages: downloaded.pageCount,
+                  pages: String(downloaded.pageCount),
                   size: formatFileSize(downloaded.bytes, locale),
                 })}
               </p>

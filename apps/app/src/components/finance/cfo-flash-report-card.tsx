@@ -293,7 +293,7 @@ export function CfoFlashReportCardContent({
               </Badge>
               {hardBlockers > 0 && (
                 <Badge variant="destructive" data-testid="cfo-flash-hard-blockers">
-                  {t('risk.hardBlockers', { count: hardBlockers })}
+                  {t('risk.hardBlockers', { count: String(hardBlockers) })}
                 </Badge>
               )}
             </span>

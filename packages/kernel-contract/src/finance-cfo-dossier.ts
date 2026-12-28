@@ -120,6 +120,3 @@ export const zFinanceClosingDossierPollInput = z.object({
   jobId: zId,
 });
 export type FinanceClosingDossierPollInput = z.infer<typeof zFinanceClosingDossierPollInput>;
-
-export const zFinanceClosingDossierPollOut = zFinanceClosingDossierRenderPdfOut;
-export type FinanceClosingDossierPollOut = FinanceClosingDossierRenderPdfOut;
