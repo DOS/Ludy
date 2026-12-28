@@ -187,6 +187,12 @@ export function InboxPage() {
     refetchInterval: (query) => pollEvery(live, (query.state.data ?? []).some((f) => f.status === 'processing') ? 2000 : 30_000, SAFETY_POLL_MS),
   });
   const items = useQuery({ ...orpc.inbox.list.queryOptions({ input: { status: tab } }), refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS) });
+  // When deep-linked to a specific flow (?flow=<uuid>), query server-side with sourceFlowId so older proposals beyond the newest 200 are never missed (#13542).
+  const flowFilteredItems = useQuery({
+    ...orpc.inbox.list.queryOptions({ input: { status: tab, ...(search.flow ? { sourceFlowId: search.flow } : {}) } }),
+    enabled: Boolean(search.flow),
+    refetchInterval: pollEvery(live, 5000, SAFETY_POLL_MS),
+  });
 
   // The "Chưa phân loại" filter (#2091), deterministic 3-tier confidence triage filter (#8837), and Ludy Flows source_flow_id filter (#13542).
   const [unclassifiedOnly, setUnclassifiedOnly] = useState(false);
@@ -201,23 +207,24 @@ export function InboxPage() {
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
   const activeFlowFilter: FlowProposalFilter = search.flow ? search.flow : flowOnly ? 'any_flow' : 'all';
   const listed = useMemo(() => {
-    const base = items.data ?? [];
+    const base = search.flow ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
     return base.filter((item) => {
       if (unclassifiedFilter && !hasUnclassifiedLines(item)) return false;
       if (activeConfidenceFilter !== 'all' && !matchesConfidenceFilter(item, activeConfidenceFilter)) return false;
       if (activeFlowFilter !== 'all' && !matchesFlowFilter(item, activeFlowFilter)) return false;
       return true;
     });
-  }, [unclassifiedFilter, activeConfidenceFilter, activeFlowFilter, items.data]);
+  }, [search.flow, flowFilteredItems.data, items.data, unclassifiedFilter, activeConfidenceFilter, activeFlowFilter]);
   const flowBuckets = useMemo(
     () => (tab === 'pending' && activeFlowFilter !== 'all' ? splitFlowApprovalBuckets(listed, REVERSAL_KIND) : null),
     [tab, activeFlowFilter, listed],
   );
   const activeFlowLabel = useMemo(() => {
     if (!search.flow) return null;
-    const match = (items.data ?? []).find((item) => item.sourceFlowId === search.flow && item.sourceFlowName);
+    const pool = flowFilteredItems.data ?? items.data ?? [];
+    const match = pool.find((item) => item.sourceFlowId === search.flow && item.sourceFlowName);
     return match?.sourceFlowName ?? null;
-  }, [search.flow, items.data]);
+  }, [search.flow, flowFilteredItems.data, items.data]);
 
   // One-line expiry note for the list: superseded proposals say they were replaced (#8317), while timed-out ones show days waited (#876).
   const expiredNote = (item: InboxItem): { text: string; tone: 'text-muted-foreground' | 'text-warning' } | null => {

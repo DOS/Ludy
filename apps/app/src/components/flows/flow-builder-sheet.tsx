@@ -8,7 +8,6 @@ import {
   FLOW_AUTO_RUN_ACTIONS,
   FLOW_EVENT_TRIGGER_EVENTS,
   FLOW_LIMITS,
-  FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   type FlowAiUnavailableMode,
   type FlowAllowedAction,
@@ -34,6 +33,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { ErrorText, Field } from '../ui.tsx';
 import { client, errorMessage } from '../../lib/api.ts';
 import {
+  BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
   FLOW_ACTION_CATALOG,
   FLOW_TRIGGER_CATALOG,
   extractFlatConditionRules,
@@ -140,7 +140,9 @@ function parseConditionDrafts(
   combinator: 'and' | 'or',
   drafts: readonly ConditionDraft[],
   preservedNestedGroups: readonly NestedConditionGroup[],
-): { ok: true; conditions: FlowConditions } | { ok: false; errorKey: 'invalidDecimal' | 'invalidNumber' | 'invalidList' } {
+):
+  | { ok: true; conditions: FlowConditions }
+  | { ok: false; errorKey: 'invalidDecimal' | 'invalidNumber' | 'invalidList' | 'invalidString' } {
   const triggerMeta = FLOW_TRIGGER_CATALOG[triggerEvent];
   const fieldKindMap = new Map(triggerMeta.fields.map((f) => [f.key, f.kind]));
   const rules: Array<FlowConditionLeaf | { kind: 'group'; combinator: 'and' | 'or'; rules: FlowConditionLeaf[] }> = [];
@@ -191,6 +193,7 @@ function parseConditionDrafts(
     } else if (kind === 'boolean') {
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed === 'true' });
     } else {
+      if (trimmed.length === 0) return { ok: false, errorKey: 'invalidString' };
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
     }
   }
@@ -202,6 +205,31 @@ function parseConditionDrafts(
     });
   }
   return { ok: true, conditions: { combinator, rules } };
+}
+
+function readProposalPayload(config: Record<string, unknown>): Record<string, unknown> {
+  if (config.payload && typeof config.payload === 'object' && !Array.isArray(config.payload)) {
+    return config.payload as Record<string, unknown>;
+  }
+  const rest: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(config)) {
+    if (k !== 'title' && k !== 'legalEntityId' && k !== 'payload') rest[k] = v;
+  }
+  return rest;
+}
+
+function buildProposalConfig(
+  current: Record<string, unknown>,
+  payloadPatch: Record<string, unknown>,
+  nextTitle?: string,
+): Record<string, unknown> {
+  const payload = { ...readProposalPayload(current), ...payloadPatch };
+  const rawTitle = nextTitle !== undefined ? nextTitle : typeof current.title === 'string' ? current.title : '';
+  const trimmedTitle = rawTitle.trim();
+  return {
+    ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+    payload,
+  };
 }
 
 function StepConfigFields({
@@ -324,20 +352,246 @@ function StepConfigFields({
       );
 
     case 'kernel.flow.add_conversation_note':
-    case 'kernel.conversation.reply_approved':
       return (
-        <Field id={`step-${index}-body`} label={t('builder.fields.messageBody')}>
-          {(ctrl) => (
-            <Textarea
-              {...ctrl}
-              rows={2}
-              value={readStr('body')}
-              placeholder={t('builder.fields.messageBodyPlaceholder')}
-              onChange={(e) => setStr('body', e.target.value)}
-            />
-          )}
-        </Field>
+        <div className="space-y-3">
+          <Field id={`step-${index}-convId`} label={t('builder.fields.conversationId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('conversationId')}
+                placeholder="{{trigger.conversation.id}}"
+                onChange={(e) => setStr('conversationId', e.target.value)}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-body`} label={t('builder.fields.messageBody')}>
+            {(ctrl) => (
+              <Textarea
+                {...ctrl}
+                rows={2}
+                value={readStr('body')}
+                placeholder={t('builder.fields.messageBodyPlaceholder')}
+                onChange={(e) => setStr('body', e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
       );
+
+    case 'kernel.conversation.reply_approved': {
+      const payload = readProposalPayload(step.config);
+      const convId = typeof payload.conversationId === 'string' ? payload.conversationId : '';
+      const body = typeof payload.body === 'string' ? payload.body : '';
+      return (
+        <div className="space-y-3">
+          <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.proposalTitlePlaceholder')}
+                onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-convId`} label={t('builder.fields.conversationId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={convId}
+                placeholder="{{trigger.conversation.id}}"
+                onChange={(e) =>
+                  onConfigChange(buildProposalConfig(step.config, { conversationId: e.target.value }))
+                }
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-body`} label={t('builder.fields.messageBody')}>
+            {(ctrl) => (
+              <Textarea
+                {...ctrl}
+                rows={2}
+                value={body}
+                placeholder={t('builder.fields.messageBodyPlaceholder')}
+                onChange={(e) =>
+                  onConfigChange(buildProposalConfig(step.config, { body: e.target.value }))
+                }
+              />
+            )}
+          </Field>
+        </div>
+      );
+    }
+
+    case 'crm.quote.send_approved': {
+      const payload = readProposalPayload(step.config);
+      const quoteId = typeof payload.quoteId === 'string' ? payload.quoteId : '';
+      const via = payload.via === 'email' ? 'email' : 'link';
+      return (
+        <div className="space-y-3">
+          <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.proposalTitlePlaceholder')}
+                onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
+              />
+            )}
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field id={`step-${index}-quoteId`} label={t('builder.fields.quoteId')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  value={quoteId}
+                  placeholder="{{trigger.quote.id}}"
+                  onChange={(e) =>
+                    onConfigChange(buildProposalConfig(step.config, { quoteId: e.target.value }))
+                  }
+                />
+              )}
+            </Field>
+            <Field id={`step-${index}-via`} label={t('builder.fields.quoteVia')}>
+              {(ctrl) => (
+                <NativeSelect
+                  {...ctrl}
+                  className="w-full"
+                  value={via}
+                  onChange={(e) =>
+                    onConfigChange(buildProposalConfig(step.config, { via: e.target.value }))
+                  }
+                >
+                  <NativeSelectOption value="link">{t('builder.fields.quoteViaLink')}</NativeSelectOption>
+                  <NativeSelectOption value="email">{t('builder.fields.quoteViaEmail')}</NativeSelectOption>
+                </NativeSelect>
+              )}
+            </Field>
+          </div>
+        </div>
+      );
+    }
+
+    case 'crm.booking.zns_remind_approved': {
+      const payload = readProposalPayload(step.config);
+      const bookingId = typeof payload.bookingId === 'string' ? payload.bookingId : '';
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-bookingId`} label={t('builder.fields.bookingId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={bookingId}
+                placeholder="{{trigger.booking.id}}"
+                onChange={(e) =>
+                  onConfigChange(buildProposalConfig(step.config, { bookingId: e.target.value }))
+                }
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.proposalTitlePlaceholder')}
+                onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
+              />
+            )}
+          </Field>
+        </div>
+      );
+    }
+
+    case 'crm.order.zns_notify_approved': {
+      const payload = readProposalPayload(step.config);
+      const orderId = typeof payload.orderId === 'string' ? payload.orderId : '';
+      const noticeType =
+        payload.noticeType === 'order_shipped' || payload.noticeType === 'order_delivered'
+          ? payload.noticeType
+          : 'order_confirmed';
+      return (
+        <div className="space-y-3">
+          <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.proposalTitlePlaceholder')}
+                onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
+              />
+            )}
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field id={`step-${index}-orderId`} label={t('builder.fields.orderId')}>
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  value={orderId}
+                  placeholder="{{trigger.salesOrder.id}}"
+                  onChange={(e) =>
+                    onConfigChange(buildProposalConfig(step.config, { orderId: e.target.value }))
+                  }
+                />
+              )}
+            </Field>
+            <Field id={`step-${index}-noticeType`} label={t('builder.fields.orderNoticeType')}>
+              {(ctrl) => (
+                <NativeSelect
+                  {...ctrl}
+                  className="w-full"
+                  value={noticeType}
+                  onChange={(e) =>
+                    onConfigChange(buildProposalConfig(step.config, { noticeType: e.target.value }))
+                  }
+                >
+                  <NativeSelectOption value="order_confirmed">
+                    {t('builder.fields.orderNoticeConfirmed')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="order_shipped">
+                    {t('builder.fields.orderNoticeShipped')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="order_delivered">
+                    {t('builder.fields.orderNoticeDelivered')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              )}
+            </Field>
+          </div>
+        </div>
+      );
+    }
+
+    case 'email.campaign.schedule_approved': {
+      const payload = readProposalPayload(step.config);
+      const campaignId = typeof payload.campaignId === 'string' ? payload.campaignId : '';
+      return (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field id={`step-${index}-campaignId`} label={t('builder.fields.campaignId')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={campaignId}
+                placeholder={t('builder.fields.uuidPlaceholder')}
+                onChange={(e) =>
+                  onConfigChange(buildProposalConfig(step.config, { campaignId: e.target.value }))
+                }
+              />
+            )}
+          </Field>
+          <Field id={`step-${index}-proposalTitle`} label={t('builder.fields.proposalTitle')}>
+            {(ctrl) => (
+              <Input
+                {...ctrl}
+                value={readStr('title')}
+                placeholder={t('builder.fields.proposalTitlePlaceholder')}
+                onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
+              />
+            )}
+          </Field>
+        </div>
+      );
+    }
 
     case 'kernel.calendar.leave_block_add':
       return (
@@ -402,7 +656,7 @@ function StepConfigFields({
               {...ctrl}
               value={readStr('title')}
               placeholder={t('builder.fields.proposalTitlePlaceholder')}
-              onChange={(e) => setStr('title', e.target.value)}
+              onChange={(e) => onConfigChange(buildProposalConfig(step.config, {}, e.target.value))}
             />
           )}
         </Field>
@@ -722,10 +976,13 @@ export function FlowBuilderSheet({
                     {...ctrl}
                     className="w-full"
                     value={triggerType}
+                    disabled={initial.mode === 'create' || initial.triggerType === 'event'}
                     onChange={(e) => handleTriggerTypeChange(e.target.value as FlowTriggerType)}
                   >
                     <NativeSelectOption value="event">{t('triggerTypes.event')}</NativeSelectOption>
-                    <NativeSelectOption value="schedule">{t('triggerTypes.schedule')}</NativeSelectOption>
+                    {initial.mode === 'edit' && initial.triggerType === 'schedule' && (
+                      <NativeSelectOption value="schedule">{t('triggerTypes.schedule')}</NativeSelectOption>
+                    )}
                   </NativeSelect>
                 )}
               </Field>
@@ -746,6 +1003,7 @@ export function FlowBuilderSheet({
                 )}
               </Field>
             </div>
+            <p className="text-xs text-muted-foreground">{t('builder.scheduleUnavailableHint')}</p>
           </Card>
 
           <Card padding="md" className="space-y-3">
@@ -986,11 +1244,17 @@ export function FlowBuilderSheet({
                             ))}
                           </NativeSelectOptGroup>
                           <NativeSelectOptGroup label={t('builder.actionGroups.proposal')}>
-                            {FLOW_PROPOSAL_ACTIONS.map((act) => (
+                            {BUILDER_EXECUTABLE_PROPOSAL_ACTIONS.map((act) => (
                               <NativeSelectOption key={act} value={act}>
                                 {t(`actions.${flowI18nKey(act)}` as never)}
                               </NativeSelectOption>
                             ))}
+                            {meta.mode === 'proposal' &&
+                              !(BUILDER_EXECUTABLE_PROPOSAL_ACTIONS as readonly string[]).includes(step.actionType) && (
+                                <NativeSelectOption value={step.actionType}>
+                                  {t(`actions.${flowI18nKey(step.actionType)}` as never)}
+                                </NativeSelectOption>
+                              )}
                           </NativeSelectOptGroup>
                           <NativeSelectOptGroup label={t('builder.actionGroups.ai')}>
                             {FLOW_AI_ACTIONS.map((act) => (

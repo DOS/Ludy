@@ -4,7 +4,7 @@ import { useTranslations } from 'use-intl';
 import type { FlowDryRunResult, FlowStep } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card } from '@ludy/ui/components/card';
-import { FLOW_ACTION_CATALOG, flowI18nKey, formatSummaryEntries } from './flow-catalog.ts';
+import { FLOW_ACTION_CATALOG, DRY_RUN_SUPPORTED_TRIGGERS, flowI18nKey, formatSummaryEntries } from './flow-catalog.ts';
 
 export function FlowDryRunPanel({
   result,
@@ -111,8 +111,10 @@ export function FlowDryRunPanel({
           {t('dryRun.samplesTitle')}
         </h3>
         {result.samples.length === 0 ? (
-          <p className="rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground">
-            {t('dryRun.noSamples')}
+          <p className="rounded-lg border border-border bg-card p-3 text-xs text-muted-foreground" data-testid="dry-run-empty-samples">
+            {DRY_RUN_SUPPORTED_TRIGGERS.has(result.triggerEvent)
+              ? t('dryRun.noSamples')
+              : t('dryRun.previewUnsupported')}
           </p>
         ) : (
           <ul className="space-y-2">

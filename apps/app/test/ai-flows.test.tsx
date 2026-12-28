@@ -7,11 +7,22 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowDryRunResult, FlowRunView, FlowStep, FlowView } from '@ludy/kernel-contract';
+import {
+  FLOW_EVENT_TRIGGER_EVENTS,
+  zFlowCreateInput,
+  type FlowDryRunResult,
+  type FlowRunView,
+  type FlowStep,
+  type FlowView,
+} from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
+  BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
+  DRY_RUN_SUPPORTED_TRIGGERS,
+  FLOW_ACTION_CATALOG,
+  STARTER_FLOW_PRESETS,
   buildStepDeepLink,
   computeFlowRiskSummary,
   deriveFlowDisplayStatus,
@@ -379,7 +390,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
 
   it('renders active flows workspace for owner/admin with status pills, toggle, guardrails, and no duplicate PageHeader subtitle or coworker chat buttons', () => {
     state.qc.setQueryData(['org', 'get'], { role: 'owner', members: [], permissions: [] });
-    state.qc.setQueryData(['flows', 'list', { limit: 100 }], SAMPLE_FLOWS);
+    state.qc.setQueryData(['flows', 'list', { includeArchived: false, limit: 100 }], SAMPLE_FLOWS);
     state.qc.setQueryData(['flows', 'runsList', { limit: 60 }], SAMPLE_RUNS);
     state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
 
@@ -405,7 +416,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
 
   it('renders clean read-only state for non-admin members without mutation buttons or admin run details', () => {
     state.qc.setQueryData(['org', 'get'], { role: 'member', members: [], permissions: [] });
-    state.qc.setQueryData(['flows', 'list', { limit: 100 }], SAMPLE_FLOWS);
+    state.qc.setQueryData(['flows', 'list', { includeArchived: false, limit: 100 }], SAMPLE_FLOWS);
 
     const html = renderNode(<AiFlowsPage />, 'vi');
     expect(html).toContain('data-testid="flows-readonly-notice"');
@@ -430,7 +441,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       'en',
     );
     expect(html).toContain('data-testid="flow-preset-deal_won_handoff"');
-    expect(html).toContain('data-testid="flow-preset-invoice_overdue_7d_reminder"');
+    expect(html).toContain('data-testid="flow-preset-inbound_message_triage_reply"');
     expect(html).toContain(en.aiFlowsPage.guardrails.autoRunShort);
     expect(html).toContain(en.aiFlowsPage.guardrails.proposalOnlyShort);
     expect(html).toContain(en.aiFlowsPage.guardrails.aiMeteredShort);
@@ -593,5 +604,58 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     const buckets = splitFlowApprovalBuckets(SAMPLE_INBOX_ITEMS, REVERSAL_KIND);
     expect(buckets.batchEligible.map((i) => i.id)).toEqual([PROP_BATCH_ID]);
     expect(buckets.singleOnly.map((i) => i.id)).toEqual([PROP_SINGLE_ID]);
+  });
+
+  it('validates every starter preset and builder proposal action against merged Slice 1b contract & strict payload shapes', () => {
+    const eventTriggerSet = new Set<string>(FLOW_EVENT_TRIGGER_EVENTS);
+    const executableProposalSet = new Set<string>(BUILDER_EXECUTABLE_PROPOSAL_ACTIONS);
+
+    for (const preset of STARTER_FLOW_PRESETS) {
+      // Every offered preset must use an event trigger actually dispatched by worker.ts relayBatch.
+      expect(preset.triggerType, preset.templateKey).toBe('event');
+      expect(eventTriggerSet.has(preset.triggerEvent), `${preset.templateKey} trigger ${preset.triggerEvent}`).toBe(true);
+
+      // Every preset must pass zFlowCreateInput strictly.
+      const parsed = zFlowCreateInput.safeParse({
+        name: preset.templateKey,
+        templateKey: preset.templateKey,
+        triggerType: preset.triggerType,
+        triggerEvent: preset.triggerEvent,
+        conditions: preset.conditions,
+        steps: [...preset.steps],
+      });
+      expect(parsed.success, `${preset.templateKey}: ${parsed.success ? '' : parsed.error.message}`).toBe(true);
+
+      // Every proposal step must be executable in Slice 1b and isolate strict payload under config.payload without leaking title into payload.
+      for (const step of preset.steps) {
+        const meta = FLOW_ACTION_CATALOG[step.actionType];
+        expect(meta, `${preset.templateKey}/${step.id}`).toBeDefined();
+        if (meta.mode === 'proposal') {
+          expect(executableProposalSet.has(step.actionType), `${preset.templateKey}/${step.actionType}`).toBe(true);
+          expect(step.config.payload, `${preset.templateKey}/${step.id} payload`).toBeDefined();
+          expect(typeof step.config.payload).toBe('object');
+          expect((step.config.payload as Record<string, unknown>).title).toBeUndefined();
+        }
+      }
+    }
+
+    // Every builder-offered proposal action defaultConfig must keep strict payload under config.payload.
+    for (const action of BUILDER_EXECUTABLE_PROPOSAL_ACTIONS) {
+      const cfg = FLOW_ACTION_CATALOG[action].defaultConfig;
+      expect(cfg.payload, action).toBeDefined();
+      expect((cfg.payload as Record<string, unknown>).title, action).toBeUndefined();
+    }
+
+    // Unsupported dry-run triggers show honest unsupported-preview copy rather than misleading zero-records error.
+    expect(DRY_RUN_SUPPORTED_TRIGGERS.has('crm.deal.won')).toBe(true);
+    expect(DRY_RUN_SUPPORTED_TRIGGERS.has('sign.envelope.completed')).toBe(false);
+    const unsupportedDryRunHtml = renderNode(
+      <FlowDryRunPanel
+        result={{ triggerEvent: 'sign.envelope.completed', checked: 0, matched: 0, samples: [] }}
+        steps={[{ id: 's1', kind: 'action', actionType: 'kernel.notification.dispatch', config: {} }]}
+      />,
+      'vi',
+    );
+    expect(unsupportedDryRunHtml).toContain(viMessages.aiFlowsPage.dryRun.previewUnsupported);
   });
 });

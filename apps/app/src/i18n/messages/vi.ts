@@ -970,20 +970,16 @@ export const vi = {
         summary: 'Tự động tạo đầu việc bàn giao và thông báo nội bộ ngay khi một cơ hội bán hàng được chốt thắng.',
       },
       quote_accepted_kickoff: {
-        title: 'Khách duyệt báo giá -> Tạo việc & nháp hóa đơn',
-        summary: 'Tự động mở đầu việc triển khai và tạo đề xuất nháp hóa đơn chờ kế toán duyệt.',
+        title: 'Khách duyệt báo giá -> Tạo việc & đề xuất ZNS đơn hàng',
+        summary: 'Tự động mở đầu việc triển khai và tạo đề xuất gửi ZNS xác nhận đơn hàng chờ duyệt.',
       },
-      esign_signed_close_deposit: {
-        title: 'Ký xong eSign -> Báo nhóm & nháp hóa đơn cọc',
-        summary: 'Thông báo cho người phụ trách và gửi đề xuất nháp hóa đơn đặt cọc vào hộp duyệt.',
+      esign_signed_close_notify: {
+        title: 'Ký xong eSign -> Tạo việc lưu hồ sơ & báo nhóm',
+        summary: 'Tự động tạo đầu việc kiểm tra hồ sơ đã ký và thông báo nội bộ cho người phụ trách.',
       },
-      payment_received_alert_voucher: {
-        title: 'Tiền về tài khoản -> Báo tài chính & đề xuất phiếu thu',
-        summary: 'Khi chưa có đề xuất tự động, gửi thông báo nội bộ và tạo đề xuất ghi phiếu thu chờ duyệt.',
-      },
-      invoice_overdue_7d_reminder: {
-        title: 'Hóa đơn quá hạn 7 ngày -> Soạn nhắc thanh toán',
-        summary: 'Dùng bước AI đo ngân sách (có mẫu dự phòng khi AI tắt) và tạo đề xuất gửi nhắc nợ chờ duyệt.',
+      payment_received_alert: {
+        title: 'Tiền về tài khoản -> Báo tài chính & tạo việc đối chiếu',
+        summary: 'Khi chưa có đề xuất tự động, gửi thông báo nội bộ và tạo việc đối chiếu khoản thu.',
       },
       hr_leave_calendar_block: {
         title: 'Duyệt nghỉ phép -> Chặn lịch nội bộ & báo trưởng nhóm',
@@ -1002,8 +998,8 @@ export const vi = {
         summary: 'Phân loại tin nhắn đầu tiên, thêm ghi chú nội bộ và tạo đề xuất trả lời chờ duyệt từng mục.',
       },
       booking_scheduled_prep_brief: {
-        title: 'Khách đặt lịch hẹn -> Tóm tắt chuẩn bị & tạo việc',
-        summary: 'Tóm tắt thông tin chuẩn bị cuộc hẹn và tự động tạo đầu việc nhắc nhân sự phụ trách.',
+        title: 'Khách đặt lịch hẹn -> Tóm tắt, tạo việc & đề xuất nhắc ZNS',
+        summary: 'Tóm tắt thông tin chuẩn bị, tạo đầu việc nội bộ và tạo đề xuất gửi ZNS nhắc lịch hẹn chờ duyệt.',
       },
     },
     builder: {
@@ -1019,6 +1015,7 @@ export const vi = {
       triggerTitle: 'Khi nào luồng chạy',
       triggerTypeLabel: 'Loại kích hoạt',
       triggerEventLabel: 'Sự kiện / lịch kích hoạt',
+      scheduleUnavailableHint: 'Luồng chạy theo sự kiện tức thì đang hoạt động; kích hoạt theo lịch định kỳ sẽ mở ở đợt tiếp theo.',
       confidentialTrigger: 'Nguồn bảo mật: nhật ký sẽ tự ẩn nội dung nhạy cảm',
       conditionsTitle: 'Điều kiện lọc (tùy chọn)',
       addCondition: 'Thêm điều kiện',
@@ -1068,6 +1065,18 @@ export const vi = {
         calendarTitlePlaceholder: 'Nghỉ phép (OOO)',
         stageId: 'Mã giai đoạn cơ hội (UUID)',
         assigneeUserId: 'Mã thành viên phụ trách (UUID)',
+        conversationId: 'Mã hội thoại (UUID hoặc biến kích hoạt)',
+        quoteId: 'Mã báo giá (UUID hoặc biến kích hoạt)',
+        quoteVia: 'Hình thức gửi báo giá',
+        quoteViaLink: 'Liên kết xem báo giá',
+        quoteViaEmail: 'Gửi qua email',
+        bookingId: 'Mã lịch hẹn (UUID hoặc biến kích hoạt)',
+        orderId: 'Mã đơn bán hàng (UUID hoặc biến kích hoạt)',
+        orderNoticeType: 'Loại thông báo đơn hàng ZNS',
+        orderNoticeConfirmed: 'Xác nhận đơn hàng',
+        orderNoticeShipped: 'Đã bàn giao vận chuyển',
+        orderNoticeDelivered: 'Đã giao hàng thành công',
+        campaignId: 'Mã chiến dịch email (UUID)',
         uuidPlaceholder: 'Nhập mã định danh hợp lệ',
         proposalTitle: 'Tiêu đề đề xuất chờ duyệt',
         proposalTitlePlaceholder: 'Mô tả ngắn cho người duyệt trong hộp duyệt',
@@ -1080,6 +1089,7 @@ export const vi = {
         invalidDecimal: 'Điều kiện số tiền phải là số thập phân hợp lệ (ví dụ: 10000000).',
         invalidNumber: 'Điều kiện số phải là giá trị số hợp lệ.',
         invalidList: 'Danh sách so sánh cần từ 1 đến 25 giá trị, ngăn cách bởi dấu phẩy.',
+        invalidString: 'Vui lòng nhập giá trị so sánh cho điều kiện văn bản.',
       },
     },
     dryRun: {
@@ -1095,6 +1105,7 @@ export const vi = {
       proposalStepsCount: '{count, number} đề xuất đưa vào hộp duyệt',
       samplesTitle: 'Mẫu bản ghi gần đây',
       noSamples: 'Chưa có bản ghi mẫu phù hợp hoặc phân hệ kích hoạt đang tắt.',
+      previewUnsupported: 'Sự kiện này chưa hỗ trợ xem trước bản ghi mẫu; kế hoạch các bước phía trên vẫn áp dụng khi sự kiện thực tế xảy ra.',
       sampleMatched: 'Khớp điều kiện',
       sampleSkipped: 'Không khớp',
     },

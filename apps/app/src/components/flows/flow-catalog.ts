@@ -422,7 +422,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R3',
     module: 'finance',
     batchEligible: true,
-    defaultConfig: { title: '' },
+    defaultConfig: { payload: {} },
   },
   'finance.einvoice_draft.create_approved': {
     actionType: 'finance.einvoice_draft.create_approved',
@@ -431,7 +431,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'finance',
     batchEligible: true,
-    defaultConfig: { title: '' },
+    defaultConfig: { payload: {} },
   },
   'finance.payment_reminder.send_approved': {
     actionType: 'finance.payment_reminder.send_approved',
@@ -440,7 +440,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'finance',
     batchEligible: true,
-    defaultConfig: { title: '' },
+    defaultConfig: { payload: {} },
   },
   'finance.einvoice.issue': {
     actionType: 'finance.einvoice.issue',
@@ -449,7 +449,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R3',
     module: 'finance',
     batchEligible: false,
-    defaultConfig: { title: '', draftId: '' },
+    defaultConfig: { payload: { draftId: '' } },
   },
   'kernel.conversation.reply_approved': {
     actionType: 'kernel.conversation.reply_approved',
@@ -458,7 +458,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'crm',
     batchEligible: false,
-    defaultConfig: { conversationId: '{{trigger.conversation.id}}', body: '' },
+    defaultConfig: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } },
   },
   'crm.quote.send_approved': {
     actionType: 'crm.quote.send_approved',
@@ -467,7 +467,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'crm',
     batchEligible: false,
-    defaultConfig: { quoteId: '{{trigger.quote.id}}', via: 'link' },
+    defaultConfig: { payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } },
   },
   'crm.booking.zns_remind_approved': {
     actionType: 'crm.booking.zns_remind_approved',
@@ -476,7 +476,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'crm',
     batchEligible: false,
-    defaultConfig: { bookingId: '{{trigger.booking.id}}' },
+    defaultConfig: { payload: { bookingId: '{{trigger.booking.id}}' } },
   },
   'crm.order.zns_notify_approved': {
     actionType: 'crm.order.zns_notify_approved',
@@ -485,7 +485,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'crm',
     batchEligible: false,
-    defaultConfig: { orderId: '{{trigger.salesOrder.id}}', noticeType: 'order_confirmed' },
+    defaultConfig: { payload: { orderId: '{{trigger.salesOrder.id}}', noticeType: 'order_confirmed' } },
   },
   'ads.campaign.launch': {
     actionType: 'ads.campaign.launch',
@@ -494,7 +494,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R3',
     module: 'ads',
     batchEligible: false,
-    defaultConfig: { draftId: '' },
+    defaultConfig: { payload: { draftId: '' } },
   },
   'email.campaign.schedule_approved': {
     actionType: 'email.campaign.schedule_approved',
@@ -503,7 +503,7 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     risk: 'R2',
     module: 'email',
     batchEligible: false,
-    defaultConfig: { campaignId: '' },
+    defaultConfig: { payload: { campaignId: '' } },
   },
 
   // Metered zero-tool AI steps
@@ -545,6 +545,27 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
   },
 };
 
+// Proposal actions backed by merged Slice 1b FLOW_PROPOSAL_PREPARERS & approval policies that can be fully configured in the linear builder.
+export const BUILDER_EXECUTABLE_PROPOSAL_ACTIONS: readonly FlowProposalAction[] = [
+  'kernel.conversation.reply_approved',
+  'crm.quote.send_approved',
+  'crm.booking.zns_remind_approved',
+  'crm.order.zns_notify_approved',
+  'email.campaign.schedule_approved',
+] as const;
+
+// Triggers that implement live sample loading in kernel.flow.dry_run (loadDryRunSamples in packages/kernel/src/automation-flows.ts).
+export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
+  'crm.deal.won',
+  'crm.deal.stage_changed',
+  'crm.deal.stale',
+  'crm.quote.accepted',
+  'hr.leave.approved',
+  'finance.voucher.recorded',
+  'kernel.conversation.inbound_recorded',
+]);
+
+// Curated Vietnamese OPC/SME presets strictly backed by merged Slice 1b event triggers, R0/R1 adapters, and FLOW_PROPOSAL_PREPARERS.
 export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
   {
     templateKey: 'deal_won_handoff',
@@ -574,7 +595,7 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
   {
     templateKey: 'quote_accepted_kickoff',
     category: 'sales',
-    requiredModules: ['crm', 'finance'],
+    requiredModules: ['crm'],
     triggerType: 'event',
     triggerEvent: 'crm.quote.accepted',
     conditions: { combinator: 'and', rules: [] },
@@ -586,10 +607,16 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         config: { title: 'Chuẩn bị triển khai báo giá {{trigger.quote.id}}' },
       },
       {
-        id: 'draft_invoice_proposal',
+        id: 'order_zns_proposal',
         kind: 'action',
-        actionType: 'finance.einvoice_draft.create_approved',
-        config: { title: 'Đề xuất nháp hóa đơn từ báo giá {{trigger.quote.id}}' },
+        actionType: 'crm.order.zns_notify_approved',
+        config: {
+          title: 'Đề xuất gửi ZNS xác nhận đơn hàng từ báo giá',
+          payload: {
+            orderId: '{{trigger.salesOrder.id}}',
+            noticeType: 'order_confirmed',
+          },
+        },
       },
     ],
     hasAiStep: false,
@@ -597,32 +624,32 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
     hasProposal: true,
   },
   {
-    templateKey: 'esign_signed_close_deposit',
+    templateKey: 'esign_signed_close_notify',
     category: 'sales',
-    requiredModules: ['sign', 'finance'],
+    requiredModules: ['sign'],
     triggerType: 'event',
     triggerEvent: 'sign.envelope.completed',
     conditions: { combinator: 'and', rules: [] },
     steps: [
+      {
+        id: 'post_sign_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: { title: 'Kiểm tra và lưu hồ sơ eSign đã hoàn tất' },
+      },
       {
         id: 'notify_owner',
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: { kind: 'kernel.flow_notice' },
       },
-      {
-        id: 'deposit_invoice_proposal',
-        kind: 'action',
-        actionType: 'finance.einvoice_draft.create_approved',
-        config: { title: 'Đề xuất nháp hóa đơn đặt cọc sau khi ký eSign' },
-      },
     ],
     hasAiStep: false,
     hasAutoRun: true,
-    hasProposal: true,
+    hasProposal: false,
   },
   {
-    templateKey: 'payment_received_alert_voucher',
+    templateKey: 'payment_received_alert',
     category: 'finance',
     requiredModules: ['finance'],
     triggerType: 'event',
@@ -639,44 +666,15 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         config: { kind: 'kernel.flow_notice' },
       },
       {
-        id: 'voucher_proposal',
+        id: 'reconcile_task',
         kind: 'action',
-        actionType: 'finance.voucher.record',
-        config: { title: 'Đề xuất ghi phiếu thu tiền về tài khoản' },
+        actionType: 'kernel.flow.create_task',
+        config: { title: 'Đối chiếu khoản tiền mới về tài khoản' },
       },
     ],
     hasAiStep: false,
     hasAutoRun: true,
-    hasProposal: true,
-  },
-  {
-    templateKey: 'invoice_overdue_7d_reminder',
-    category: 'finance',
-    requiredModules: ['finance'],
-    triggerType: 'schedule',
-    triggerEvent: 'finance.invoice.overdue',
-    conditions: {
-      combinator: 'and',
-      rules: [{ kind: 'rule', field: 'invoice.overdueDays', op: 'gte', value: 7 }],
-    },
-    steps: [
-      {
-        id: 'draft_reminder',
-        kind: 'ai',
-        actionType: 'ai.draft',
-        config: { language: 'vi', coworker: 'finance' },
-        onAiUnavailable: 'use_deterministic_fallback',
-      },
-      {
-        id: 'reminder_proposal',
-        kind: 'action',
-        actionType: 'finance.payment_reminder.send_approved',
-        config: { title: 'Đề xuất gửi nhắc thanh toán hóa đơn quá hạn' },
-      },
-    ],
-    hasAiStep: true,
-    hasAutoRun: false,
-    hasProposal: true,
+    hasProposal: false,
   },
   {
     templateKey: 'hr_leave_calendar_block',
@@ -792,8 +790,11 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         kind: 'action',
         actionType: 'kernel.conversation.reply_approved',
         config: {
-          conversationId: '{{trigger.conversation.id}}',
-          body: 'Cảm ơn bạn đã liên hệ. Đội ngũ sẽ phản hồi sớm nhất.',
+          title: 'Đề xuất trả lời tin nhắn khách hàng mới',
+          payload: {
+            conversationId: '{{trigger.conversation.id}}',
+            body: 'Cảm ơn bạn đã liên hệ. Đội ngũ sẽ phản hồi sớm nhất.',
+          },
         },
       },
     ],
@@ -822,10 +823,21 @@ export const STARTER_FLOW_PRESETS: readonly StarterFlowPreset[] = [
         actionType: 'kernel.flow.create_task',
         config: { title: 'Chuẩn bị lịch hẹn {{trigger.booking.id}}' },
       },
+      {
+        id: 'booking_zns_proposal',
+        kind: 'action',
+        actionType: 'crm.booking.zns_remind_approved',
+        config: {
+          title: 'Đề xuất gửi ZNS nhắc lịch hẹn cho khách',
+          payload: {
+            bookingId: '{{trigger.booking.id}}',
+          },
+        },
+      },
     ],
     hasAiStep: true,
     hasAutoRun: true,
-    hasProposal: false,
+    hasProposal: true,
   },
 ];
 

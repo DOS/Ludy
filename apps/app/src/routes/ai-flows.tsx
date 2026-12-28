@@ -42,7 +42,7 @@ export function AiFlowsPage() {
   const isAdmin = org.data?.role === 'owner' || org.data?.role === 'admin';
   const legalEntities = useLegalEntity(slug);
 
-  const flowsQuery = useQuery(orpc.flows.list.queryOptions({ input: { limit: 100 } }));
+  const flowsQuery = useQuery(orpc.flows.list.queryOptions({ input: { includeArchived: false, limit: 100 } }));
   const runsQuery = useQuery({
     ...orpc.flows.runsList.queryOptions({ input: { limit: 60 } }),
     enabled: isAdmin,
@@ -142,8 +142,8 @@ export function AiFlowsPage() {
         try {
           await client.flows.enable({ flowId: created.id, idempotencyKey: crypto.randomUUID() });
           toast(t('toast.presetEnabled'));
-        } catch {
-          toast(t('toast.presetCreatedDraft'));
+        } catch (enableErr) {
+          toast(`${t('toast.presetCreatedDraft')} ${errorMessage(enableErr)}`, 'error');
         }
       } else {
         toast(t('toast.presetCreatedDraft'));

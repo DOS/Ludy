@@ -940,20 +940,16 @@ export const en = {
         summary: 'Automatically creates an internal handoff task and notifies owners when a CRM deal is won.',
       },
       quote_accepted_kickoff: {
-        title: 'Quote accepted -> Kickoff task & invoice draft proposal',
-        summary: 'Creates a kickoff task and enqueues a sales invoice draft proposal for human approval.',
+        title: 'Quote accepted -> Kickoff task & order ZNS proposal',
+        summary: 'Creates a kickoff task and enqueues a customer order-confirmation ZNS proposal for approval.',
       },
-      esign_signed_close_deposit: {
-        title: 'eSign completed -> Notify team & deposit invoice draft',
-        summary: 'Notifies the owner and enqueues a deposit invoice draft proposal in the Approval Inbox.',
+      esign_signed_close_notify: {
+        title: 'eSign completed -> Filing task & team alert',
+        summary: 'Creates an internal filing task and notifies owners when an eSign envelope is completed.',
       },
-      payment_received_alert_voucher: {
-        title: 'Payment received -> Finance alert & receipt voucher proposal',
-        summary: 'When no proposal exists yet, notifies finance and enqueues a receipt voucher proposal for approval.',
-      },
-      invoice_overdue_7d_reminder: {
-        title: 'Invoice overdue 7+ days -> Draft payment reminder',
-        summary: 'Uses a metered AI draft step (with deterministic fallback when AI is off) and enqueues a reminder proposal.',
+      payment_received_alert: {
+        title: 'Payment received -> Finance alert & reconciliation task',
+        summary: 'When no proposal exists yet, notifies finance and creates an internal reconciliation task.',
       },
       hr_leave_calendar_block: {
         title: 'HR leave approved -> Internal OOO block & lead alert',
@@ -972,8 +968,8 @@ export const en = {
         summary: 'Classifies the first inbound message, adds an internal note, and enqueues a single-approval reply proposal.',
       },
       booking_scheduled_prep_brief: {
-        title: 'Booking scheduled -> Prep brief & follow-up task',
-        summary: 'Summarizes meeting prep notes and creates an internal preparation task automatically.',
+        title: 'Booking scheduled -> Prep brief, task & ZNS reminder proposal',
+        summary: 'Summarizes meeting prep notes, creates a follow-up task, and enqueues a booking ZNS reminder proposal.',
       },
     },
     builder: {
@@ -989,6 +985,7 @@ export const en = {
       triggerTitle: 'When this flow triggers',
       triggerTypeLabel: 'Trigger type',
       triggerEventLabel: 'Trigger event / schedule',
+      scheduleUnavailableHint: 'Real-time event triggers are active now; recurring scheduled triggers will open in the next release.',
       confidentialTrigger: 'Confidential source: run summaries are automatically redacted',
       conditionsTitle: 'Conditions (optional)',
       addCondition: 'Add condition',
@@ -1038,6 +1035,18 @@ export const en = {
         calendarTitlePlaceholder: 'Leave (OOO)',
         stageId: 'Target deal stage ID (UUID)',
         assigneeUserId: 'Assignee user ID (UUID)',
+        conversationId: 'Conversation ID (UUID or trigger token)',
+        quoteId: 'Quote ID (UUID or trigger token)',
+        quoteVia: 'Delivery method',
+        quoteViaLink: 'Share quote link',
+        quoteViaEmail: 'Send via email',
+        bookingId: 'Booking ID (UUID or trigger token)',
+        orderId: 'Sales order ID (UUID or trigger token)',
+        orderNoticeType: 'Order ZNS notice type',
+        orderNoticeConfirmed: 'Order confirmed',
+        orderNoticeShipped: 'Order shipped',
+        orderNoticeDelivered: 'Order delivered',
+        campaignId: 'Email campaign ID (UUID)',
         uuidPlaceholder: 'Enter a valid identifier',
         proposalTitle: 'Approval proposal title',
         proposalTitlePlaceholder: 'Short title shown in the Approval Inbox',
@@ -1050,6 +1059,7 @@ export const en = {
         invalidDecimal: 'Money condition must be a valid decimal string (e.g. 10000000).',
         invalidNumber: 'Numeric condition must be a valid number.',
         invalidList: 'List condition requires 1 to 25 comma-separated values.',
+        invalidString: 'Please enter a comparison value for the text condition.',
       },
     },
     dryRun: {
@@ -1065,6 +1075,7 @@ export const en = {
       proposalStepsCount: '{count, plural, one {# approval proposal} other {# approval proposals}}',
       samplesTitle: 'Recent sample records',
       noSamples: 'No readable sample records found, or the trigger app is switched off.',
+      previewUnsupported: 'Sample record preview is not yet available for this trigger; the planned steps above still apply when the live event fires.',
       sampleMatched: 'Matched',
       sampleSkipped: 'Did not match',
     },
