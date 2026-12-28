@@ -42,7 +42,17 @@ import { toast } from '../lib/toast.ts';
 
 // The debit account proposed first for a vendor's invoices (#319): set by approving an invoice, and here by owners and
 // admins, to any account in use (a sub-account included). Everyone else sees it.
-function DefaultAccount({ vendor, accounts, canManage }: { vendor: { id: string; name: string; defaultAccount: string | null }; accounts: readonly ChartAccount[]; canManage: boolean }) {
+function DefaultAccount({
+  vendor,
+  accounts,
+  canManage,
+  legalEntityId,
+}: {
+  vendor: { id: string; name: string; defaultAccount: string | null };
+  accounts: readonly ChartAccount[];
+  canManage: boolean;
+  legalEntityId?: string | undefined;
+}) {
   const t = useTranslations('vendors');
   const set = useMutation(orpc.parties.setDefaultAccount.mutationOptions({ onSuccess: () => void queryClient.invalidateQueries({ queryKey: orpc.parties.key() }) }));
   const current = accounts.find((a) => a.code === vendor.defaultAccount);
@@ -55,7 +65,7 @@ function DefaultAccount({ vendor, accounts, canManage }: { vendor: { id: string;
         value={vendor.defaultAccount ?? ''}
         disabled={set.isPending}
         aria-label={t('defaultAccountOf', { name: vendor.name })}
-        onChange={(e) => set.mutate({ partyId: vendor.id, accountCode: e.target.value || null })}
+        onChange={(e) => set.mutate({ partyId: vendor.id, accountCode: e.target.value || null, ...(legalEntityId ? { legalEntityId } : {}) })}
       >
         <NativeSelectOption value="">{t('noDefault')}</NativeSelectOption>
         {pickableAccounts(accounts, vendor.defaultAccount, 'purchase').map((a) => (
@@ -178,7 +188,7 @@ function VendorRow({
         <TableCell data-label={t('columns.address')} className="text-subtle-foreground">{vendor.address}</TableCell>
         <TableCell data-label={t('columns.documents')} className="text-muted-foreground tabular-nums">{f.number(vendor.documentCount)}</TableCell>
         <TableCell data-label={defaultAccountLabel} className="text-muted-foreground">
-          <DefaultAccount vendor={vendor} accounts={accounts} canManage={canManage} />
+          <DefaultAccount vendor={vendor} accounts={accounts} canManage={canManage} legalEntityId={legalEntityId} />
         </TableCell>
         {canEdit && (
           <TableCell className="text-right">

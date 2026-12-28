@@ -5214,6 +5214,8 @@ export interface FinanceRecurringExpenseTemplateTable {
   cash_account: string;
   day_of_month: number;
   active: Generated<boolean>;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
