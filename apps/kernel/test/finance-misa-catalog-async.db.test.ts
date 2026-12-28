@@ -50,6 +50,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
   let workerPool: pg.Pool;
   let db: Db;
   let runtime: Runtime;
+  let workerRuntime: Runtime;
   const store = new MemoryStore();
 
   let orgA = '';
@@ -82,6 +83,10 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     workerPool = createPool({ connectionString: login('ludy_worker', 'worker_test_pw_misa'), max: 2 });
     db = createDb(pool);
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+    });
+    workerRuntime = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...financeCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
     });
@@ -193,7 +198,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       }) as unknown as ExtractClient;
 
     const done = await runMisaCatalogSyncJob({
-      runtime,
+      runtime: workerRuntime,
       store,
       extract: extractOne('NCC01'),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: req1.requestedAt },
@@ -204,7 +209,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
 
     // Stale replay must be ignored by CAS.
     const replay = await runMisaCatalogSyncJob({
-      runtime,
+      runtime: workerRuntime,
       store,
       extract: extractOne('NCC01'),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: req1.requestedAt },
@@ -226,7 +231,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       { actor: ownerA, orgId: orgA },
     );
     const staleReplace = await runMisaCatalogSyncJob({
-      runtime,
+      runtime: workerRuntime,
       store,
       extract: extractOne('NCC_STALE'),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: reqReplace.requestedAt },
@@ -235,7 +240,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     });
     expect(staleReplace).toEqual({ outcome: 'skipped' });
     const latestMerge = await runMisaCatalogSyncJob({
-      runtime,
+      runtime: workerRuntime,
       store,
       extract: extractOne('NCC02'),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: reqMerge.requestedAt },
@@ -263,7 +268,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       }),
     } as unknown as ExtractClient;
     const failed = await runMisaCatalogSyncJob({
-      runtime,
+      runtime: workerRuntime,
       store,
       extract: extractEmpty,
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA2, requestedAt: reqEmpty.requestedAt },
@@ -322,7 +327,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     } as unknown as ExtractClient;
     expect(
       await runMisaCatalogSyncJob({
-        runtime,
+        runtime: workerRuntime,
         store,
         extract: extractTrunc,
         job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA2, requestedAt: reqTrunc.requestedAt },
@@ -357,7 +362,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
         { fileId: fileIdA, expectedSlot: 'items', mode: 'merge', legalEntityId: entityA },
         { actor: ownerA, orgId: orgA },
       );
-      await takeDeadLetter(runtime, {
+      await takeDeadLetter(workerRuntime, {
         id: randomUUID(),
         sourceName: QUEUES.misaCatalogSync,
         sourceId: randomUUID(),
