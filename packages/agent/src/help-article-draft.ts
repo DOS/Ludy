@@ -31,9 +31,6 @@ export const HELP_ARTICLE_DRAFT_TITLE_MAX = 160;
 export const HELP_ARTICLE_DRAFT_SUMMARY_MAX = 400;
 export const HELP_ARTICLE_DRAFT_BODY_MAX = 8000;
 
-// The stored message body limit: a hard bound on the masking work.
-const SCRUB_INPUT_CHARS_MAX = 20_000;
-
 const PHONE_RE = /(?<!\d)(?:\+?\d(?:[\s.-]?\d){7,14})(?!\d)/g;
 const PHONE_TEST_RE =
   /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,12}|(?:\+84|84|0)(?:[\s.-]?\d){8,10}|\d{3,4}[\s.-]\d{3}[\s.-]\d{3,4})(?!\d)/;
@@ -149,9 +146,9 @@ const composePiiText = (value: string): string =>
     .normalize('NFC')
     // The blank fillers count as letters; a zero-width space is a boundary.
     .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
-    // U+FEFF also matches \s. It is left in place: the needles skip it inside a name, and the generic
-    // detectors still read it as a space.
-    .replace(/[^\S\uFEFF]+/g, ' ')
+    // U+FEFF also matches \s. A run holding one stays a single U+FEFF: the needles skip it inside a
+    // name, the generic detectors still read it as a space, and no long run reaches their `\s*`.
+    .replace(/\s+/g, (run) => (run.includes('\uFEFF') ? '\uFEFF' : ' '))
     .trim();
 const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
 
@@ -217,8 +214,7 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  // Masked in full and cut afterwards, so the limit does not split a known literal.
-  let out = composePiiText(raw).slice(0, SCRUB_INPUT_CHARS_MAX);
+  let out = composePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
   const known = normalizeKnownPii(knownPii);
   if (known) {
     out = replaceKnownLiterals(out, known.emails, '[EMAIL]');
