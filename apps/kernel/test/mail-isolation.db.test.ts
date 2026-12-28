@@ -582,7 +582,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         'kernel.org.export.snapshot',
         { table },
         { actor: { type: 'system', component: 'mail-export-test' }, orgId },
-        (batch) => {
+        async (batch) => {
           for (const line of (batch as ExportBatch).lines) rows.push(JSON.parse(line) as Record<string, unknown>);
         },
       );
