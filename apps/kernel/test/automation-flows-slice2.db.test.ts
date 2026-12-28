@@ -562,7 +562,7 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
         rawPayload: { quoteId, dealId, partyId },
       },
     );
-    expect(quoteRun.status).toBe('succeeded');
+    expect(quoteRun.status).toBe('waiting_approval');
     expect(quoteRun.proposalsEnqueued).toHaveLength(1);
     const einvoiceInbox = await app.query<{
       kind: string;
@@ -622,7 +622,7 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
         rawPayload: { quoteId, dealId, partyId },
       },
     );
-    expect(reminderRun.status).toBe('succeeded');
+    expect(reminderRun.status).toBe('waiting_approval');
     expect(reminderRun.proposalsEnqueued).toHaveLength(1);
     const reminderInbox = await app.query<{
       kind: string;
@@ -653,7 +653,7 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
         rawPayload: { eventId: webhookEventId, intentId },
       },
     );
-    expect(tpl8Run.status).toBe('succeeded');
+    expect(tpl8Run.status).toBe('waiting_approval');
     expect(tpl8Run.proposalsEnqueued).toHaveLength(1);
     const voucherRow = await admin(async (c) => {
       const res = await c.query<{ payload: { date?: string } }>(
