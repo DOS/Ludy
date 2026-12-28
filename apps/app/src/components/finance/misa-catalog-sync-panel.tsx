@@ -188,16 +188,26 @@ export function MisaCatalogSyncPanel({
   );
 
   const downloadPreset = useMutation({
-    mutationFn: async (presetId: ExportTemplateBuiltinId) => {
-      const url = buildPresetExportUrl(presetId, exportVoucherKind, legalEntityId, {
-        ...(exportFrom ? { from: exportFrom } : {}),
-        ...(exportTo ? { to: exportTo } : {}),
-      });
+    mutationFn: async (target: {
+      presetId: ExportTemplateBuiltinId;
+      misaPurchaseKind?: 'services' | 'goods';
+    }) => {
+      const url = buildPresetExportUrl(
+        target.presetId,
+        exportVoucherKind,
+        legalEntityId,
+        {
+          ...(exportFrom ? { from: exportFrom } : {}),
+          ...(exportTo ? { to: exportTo } : {}),
+        },
+        target.misaPurchaseKind,
+      );
       const response = await apiFetch(url, { orgSlug: slug });
       const objectUrl = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = objectUrl;
-      link.download = `${slug || getCurrentOrg() || 'org'}-${presetId}-${exportVoucherKind}.xlsx`;
+      const suffix = target.misaPurchaseKind ? `-${target.misaPurchaseKind}` : '';
+      link.download = `${slug || getCurrentOrg() || 'org'}-${target.presetId}-${exportVoucherKind}${suffix}.xlsx`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
     },
@@ -710,21 +720,49 @@ export function MisaCatalogSyncPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {MISA_CATALOG_BUILTIN_PRESETS.map((presetId) => (
-            <Button
-              key={presetId}
-              type="button"
-              size="sm"
-              variant={presetId === 'smart_pro' || presetId === 'easybooks' ? 'secondary' : 'outline'}
-              className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
-              loading={downloadPreset.isPending && downloadPreset.variables === presetId}
-              disabled={downloadPreset.isPending}
-              onClick={() => downloadPreset.mutate(presetId)}
-              data-testid={`misa-catalog-export-preset-${presetId}`}
-            >
-              {MISA_CATALOG_PRESET_LABELS[presetId]}
-            </Button>
-          ))}
+          {MISA_CATALOG_BUILTIN_PRESETS.flatMap((presetId) => {
+            if (presetId === 'misa_sme' && exportVoucherKind === 'purchase') {
+              return (
+                [
+                  { kind: 'services' as const, label: t('misaServicesPurchase') },
+                  { kind: 'goods' as const, label: t('misaGoodsPurchase') },
+                ] as const
+              ).map(({ kind, label }) => (
+                <Button
+                  key={`${presetId}-${kind}`}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                  loading={
+                    downloadPreset.isPending &&
+                    downloadPreset.variables?.presetId === presetId &&
+                    downloadPreset.variables?.misaPurchaseKind === kind
+                  }
+                  disabled={downloadPreset.isPending}
+                  onClick={() => downloadPreset.mutate({ presetId, misaPurchaseKind: kind })}
+                  data-testid={`misa-catalog-export-preset-misa_sme-${kind}`}
+                >
+                  {label}
+                </Button>
+              ));
+            }
+            return [
+              <Button
+                key={presetId}
+                type="button"
+                size="sm"
+                variant={presetId === 'smart_pro' || presetId === 'easybooks' ? 'secondary' : 'outline'}
+                className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring"
+                loading={downloadPreset.isPending && downloadPreset.variables?.presetId === presetId}
+                disabled={downloadPreset.isPending}
+                onClick={() => downloadPreset.mutate({ presetId })}
+                data-testid={`misa-catalog-export-preset-${presetId}`}
+              >
+                {MISA_CATALOG_PRESET_LABELS[presetId]}
+              </Button>,
+            ];
+          })}
           <Button
             type="button"
             size="sm"

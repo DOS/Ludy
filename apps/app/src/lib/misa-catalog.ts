@@ -148,6 +148,7 @@ export function buildPresetExportUrl(
   voucherKind: ExportTemplateVoucherKind,
   legalEntityId?: string,
   range?: { from?: string; to?: string },
+  misaPurchaseKind: 'services' | 'goods' = 'services',
 ): string {
   const base = exportQuery(
     {
@@ -158,8 +159,12 @@ export function buildPresetExportUrl(
   );
   // Route MISA SME purchase/sale through the dedicated endpoints that apply synced catalog code mapping.
   if (presetId === 'misa_sme' && voucherKind === 'purchase') {
+    const path =
+      misaPurchaseKind === 'goods'
+        ? '/api/export/misa/goods-purchases.xlsx'
+        : '/api/export/misa/purchases.xlsx';
     const qs = base.toString();
-    return qs ? `/api/export/misa/goods-purchases.xlsx?${qs}` : '/api/export/misa/goods-purchases.xlsx';
+    return qs ? `${path}?${qs}` : path;
   }
   if (presetId === 'misa_sme' && voucherKind === 'sale') {
     const qs = base.toString();

@@ -134,7 +134,28 @@ export async function runMisaCatalogSyncJob(params: {
     },
     { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
   );
-  if (!source || !source.pending) {
+  const recordFailure = async (errorCode: string, errorMessage: string, token?: string) => {
+    const done = await runtime.execute<{ applied: boolean; status: 'idle' | 'failed' | 'stale' }>(
+      'finance.misa_master_catalog.record_sync',
+      {
+        legalEntityId: job.legalEntityId,
+        catalogSlot: job.catalogSlot,
+        fileId: job.fileId,
+        ...(token ? { requestedAt: token } : {}),
+        outcome: 'failed',
+        errorCode,
+        errorMessage,
+      },
+      { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
+    );
+    return { outcome: done.applied ? ('failed' as const) : ('skipped' as const) };
+  };
+
+  if (!source) {
+    // Handles files erased/deleted after request_sync; truly stale jobs are ignored by CAS in record_sync.
+    return recordFailure('MISA_CATALOG_FILE_MISSING', 'Không tìm thấy tệp Excel đã tải lên', job.requestedAt);
+  }
+  if (!source.pending) {
     return { outcome: 'skipped' };
   }
   const requestToken = job.requestedAt ?? source.requestedAt ?? undefined;
@@ -146,34 +167,20 @@ export async function runMisaCatalogSyncJob(params: {
     return { outcome: 'skipped' };
   }
 
-  const recordFailure = async (errorCode: string, errorMessage: string) => {
-    const done = await runtime.execute<{ applied: boolean; status: 'idle' | 'failed' | 'stale' }>(
-      'finance.misa_master_catalog.record_sync',
-      {
-        legalEntityId: job.legalEntityId,
-        catalogSlot: job.catalogSlot,
-        fileId: job.fileId,
-        ...(requestToken ? { requestedAt: requestToken } : {}),
-        outcome: 'failed',
-        errorCode,
-        errorMessage,
-      },
-      { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
-    );
-    return { outcome: done.applied ? ('failed' as const) : ('skipped' as const) };
-  };
+  const recordScopedFailure = (errorCode: string, errorMessage: string) =>
+    recordFailure(errorCode, errorMessage, requestToken);
 
   if (!Number.isSafeInteger(source.file.sizeBytes) || source.file.sizeBytes <= 0) {
-    return recordFailure('MISA_CATALOG_INVALID_FILE', 'Tệp Excel danh mục MISA rỗng');
+    return recordScopedFailure('MISA_CATALOG_INVALID_FILE', 'Tệp Excel danh mục MISA rỗng');
   }
   if (source.file.sizeBytes > EXTRACT_LIMITS.maxMisaCatalogBytes) {
-    return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
+    return recordScopedFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
   }
   if (!extract) {
     if (retryCount < retryLimit) {
       throw new ExtractServiceError('unavailable', 'ludy-extract is not configured on worker');
     }
-    return recordFailure('SERVICE_UNAVAILABLE', 'Dịch vụ đọc tệp Excel danh mục MISA chưa sẵn sàng');
+    return recordScopedFailure('SERVICE_UNAVAILABLE', 'Dịch vụ đọc tệp Excel danh mục MISA chưa sẵn sàng');
   }
 
   let bytes: Uint8Array;
@@ -189,13 +196,13 @@ export async function runMisaCatalogSyncJob(params: {
     );
   } catch (error) {
     if (error instanceof BlobTooLargeError) {
-      return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
+      return recordScopedFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
     }
     if (error instanceof BlobNotFoundError) {
-      return recordFailure('MISA_CATALOG_FILE_MISSING', 'Không tìm thấy tệp Excel đã tải lên');
+      return recordScopedFailure('MISA_CATALOG_FILE_MISSING', 'Không tìm thấy tệp Excel đã tải lên');
     }
     if (error instanceof BlobIntegrityError) {
-      return recordFailure(
+      return recordScopedFailure(
         'MISA_CATALOG_INTEGRITY_ERROR',
         'Dữ liệu tệp Excel đã thay đổi; vui lòng tải lên lại',
       );
@@ -204,7 +211,7 @@ export async function runMisaCatalogSyncJob(params: {
   }
 
   if (bytes.byteLength === 0 || !isZipMagicBytes(bytes)) {
-    return recordFailure('MISA_CATALOG_INVALID_FILE', 'Tệp tải lên không phải định dạng Excel (.xlsx) hợp lệ');
+    return recordScopedFailure('MISA_CATALOG_INVALID_FILE', 'Tệp tải lên không phải định dạng Excel (.xlsx) hợp lệ');
   }
 
   const envelopeBytes = new TextEncoder().encode(
@@ -214,7 +221,7 @@ export async function runMisaCatalogSyncJob(params: {
     }),
   );
   if (envelopeBytes.byteLength > EXTRACT_LIMITS.maxMisaCatalogRequestBytes) {
-    return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
+    return recordScopedFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
   }
 
   let extracted: ExtractResult<'misa_catalog'>;
@@ -223,7 +230,7 @@ export async function runMisaCatalogSyncJob(params: {
   } catch (error) {
     if (error instanceof ExtractServiceError) {
       if (retryCount < retryLimit) throw error;
-      return recordFailure(
+      return recordScopedFailure(
         'SERVICE_UNAVAILABLE',
         'Dịch vụ đọc tệp Excel danh mục MISA tạm thời không sẵn sàng',
       );
@@ -233,21 +240,28 @@ export async function runMisaCatalogSyncJob(params: {
 
   if (!extracted.ok) {
     const isSlotMismatch = extracted.message.startsWith('Tệp tải lên không khớp danh mục:');
-    return recordFailure(
+    return recordScopedFailure(
       isSlotMismatch ? 'MISA_CATALOG_SLOT_MISMATCH' : 'MISA_CATALOG_PARSE_FAILED',
       extracted.message || 'Không đọc được tệp Excel danh mục MISA',
     );
   }
   if (extracted.detectedSlot !== source.catalogSlot) {
-    return recordFailure(
+    return recordScopedFailure(
       'MISA_CATALOG_SLOT_MISMATCH',
       `Tệp tải lên không khớp danh mục: đang chọn "${source.catalogSlot}" nhưng tệp thuộc "${extracted.detectedSlot}"`,
     );
   }
 
+  if (extracted.truncated) {
+    return recordScopedFailure(
+      source.mode === 'replace' ? 'MISA_CATALOG_TRUNCATED_REPLACE' : 'MISA_CATALOG_TRUNCATED',
+      'Tệp Excel vượt quá giới hạn 20.000 dòng nên chưa được nhập để tránh mất dữ liệu; hãy chia nhỏ tệp rồi thử lại',
+    );
+  }
+
   const entries = extracted.rows.map(({ rowNo: _rowNo, ...entry }) => entry);
   if (source.mode === 'replace' && entries.length === 0) {
-    return recordFailure(
+    return recordScopedFailure(
       'MISA_CATALOG_EMPTY_REPLACE',
       'Tệp tải lên không có dòng dữ liệu hợp lệ nên không thể thay thế toàn bộ danh mục; hãy kiểm tra tệp hoặc dùng nút Xóa',
     );

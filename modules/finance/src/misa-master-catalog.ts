@@ -753,10 +753,10 @@ export const misaMasterCatalogRecordSync = defineCommand({
     if (input.outcome === 'failed') {
       return markFailed(input.errorCode, input.errorMessage);
     }
-    if (input.mode === 'replace' && input.truncated === true) {
+    if (input.truncated === true) {
       return markFailed(
-        'MISA_CATALOG_TRUNCATED_REPLACE',
-        'Không thể thay thế toàn bộ danh mục bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp',
+        input.mode === 'replace' ? 'MISA_CATALOG_TRUNCATED_REPLACE' : 'MISA_CATALOG_TRUNCATED',
+        'Tệp Excel vượt quá giới hạn 20.000 dòng nên chưa được nhập để tránh mất dữ liệu; hãy chia nhỏ tệp rồi thử lại',
       );
     }
     if (input.mode === 'replace' && input.entries.length === 0) {

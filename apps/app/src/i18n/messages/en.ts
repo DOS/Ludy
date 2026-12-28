@@ -60308,6 +60308,7 @@ export const en = {
       MISA_CATALOG_SLOT_MISMATCH: 'The uploaded file does not match the selected MISA catalog slot. Choose the matching catalog and try again.',
       MISA_CATALOG_SYNC_DEAD_LETTER: 'MISA catalog sync failed after multiple retries. Please upload the file again.',
       MISA_CATALOG_TOO_LARGE: 'This MISA catalog exceeds the maximum allowed rows or size limit (8 MB). Split the file and try again.',
+      MISA_CATALOG_TRUNCATED: 'This Excel file exceeds the 20,000-row limit and was not imported so no rows are dropped. Split the file and try again.',
       MISA_CATALOG_TRUNCATED_REPLACE: 'A truncated file cannot replace an entire MISA catalog. Split the file or use merge mode.',
       PARENT_INACTIVE: 'The parent account is no longer in use.',
       PARENT_NOT_FOUND: 'Parent account not found.',
@@ -76500,6 +76501,8 @@ export const en = {
     exportPresetsHint: 'Download ready-to-import workbooks for Smart Pro, EasyBooks, MISA SME, Fast Accounting, or Bravo.',
     exportFromLabel: 'From date',
     exportToLabel: 'To date',
+    misaServicesPurchase: 'MISA SME (Services)',
+    misaGoodsPurchase: 'MISA SME (Goods)',
     manageTemplates: 'Custom templates',
     validation: {
       missingFile: 'Please choose an Excel (.xlsx) file before syncing.',

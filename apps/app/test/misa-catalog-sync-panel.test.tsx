@@ -179,6 +179,9 @@ describe('misa-catalog helpers (#13538)', () => {
       buildPresetExportUrl('smart_pro', 'purchase', 'entity-1', { from: '2026-10-01', to: '2026-10-31' }),
     ).toBe('/api/export/custom.xlsx?from=2026-10-01&to=2026-10-31&legalEntityId=entity-1&preset=smart_pro&voucherKind=purchase');
     expect(buildPresetExportUrl('misa_sme', 'purchase', 'entity-1')).toBe(
+      '/api/export/misa/purchases.xlsx?legalEntityId=entity-1',
+    );
+    expect(buildPresetExportUrl('misa_sme', 'purchase', 'entity-1', undefined, 'goods')).toBe(
       '/api/export/misa/goods-purchases.xlsx?legalEntityId=entity-1',
     );
     expect(buildPresetExportUrl('misa_sme', 'sale', 'entity-1')).toBe(
@@ -207,6 +210,8 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
       expect(html).not.toContain('data-testid="misa-catalog-clear-items"');
       expect(html).toContain('data-testid="misa-catalog-export-preset-smart_pro"');
       expect(html).toContain('data-testid="misa-catalog-export-preset-easybooks"');
+      expect(html).toContain('data-testid="misa-catalog-export-preset-misa_sme-services"');
+      expect(html).toContain('data-testid="misa-catalog-export-preset-misa_sme-goods"');
       expect(html).toContain('data-testid="misa-catalog-export-from"');
       expect(html).toContain('data-testid="misa-catalog-export-to"');
       expect(html).toContain('data-testid="misa-catalog-status-pending-general_ledger"');

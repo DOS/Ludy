@@ -60341,6 +60341,7 @@ export const vi = {
       MISA_CATALOG_SLOT_MISMATCH: 'Tệp tải lên không khớp danh mục MISA đang chọn; hãy chọn đúng loại danh mục rồi thử lại',
       MISA_CATALOG_SYNC_DEAD_LETTER: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp',
       MISA_CATALOG_TOO_LARGE: 'Danh mục MISA vượt quá số dòng hoặc dung lượng tối đa 8 MB; hãy chia nhỏ tệp rồi thử lại',
+      MISA_CATALOG_TRUNCATED: 'Tệp Excel vượt quá giới hạn 20.000 dòng nên chưa được nhập để tránh mất dữ liệu; hãy chia nhỏ tệp rồi thử lại',
       MISA_CATALOG_TRUNCATED_REPLACE: 'Không thể thay thế toàn bộ danh mục MISA bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp',
       PARENT_INACTIVE: 'Tài khoản cha đã ngừng sử dụng',
       PARENT_NOT_FOUND: 'Không tìm thấy tài khoản cha',
@@ -76533,6 +76534,8 @@ export const vi = {
     exportPresetsHint: 'Tải nhanh bảng kê chứng từ theo chuẩn Smart Pro, EasyBooks, MISA SME, Fast Accounting hoặc Bravo.',
     exportFromLabel: 'Từ ngày',
     exportToLabel: 'Đến ngày',
+    misaServicesPurchase: 'MISA SME (Mua dịch vụ)',
+    misaGoodsPurchase: 'MISA SME (Mua hàng nhập kho)',
     manageTemplates: 'Mẫu tùy chỉnh',
     validation: {
       missingFile: 'Vui lòng chọn một tệp Excel (.xlsx) trước khi đồng bộ.',

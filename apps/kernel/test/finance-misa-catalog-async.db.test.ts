@@ -297,6 +297,62 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
       syncStatus: 'failed',
       syncErrorCode: 'MISA_CATALOG_EMPTY_REPLACE',
     });
+
+    // Truncated merge must fail cleanly without dropping rows or overwriting existing catalog entries.
+    const reqTrunc = await runtime.execute<{ requestedAt: string }>(
+      'finance.misa_master_catalog.request_sync',
+      { fileId: fileIdA2, expectedSlot: 'partners', mode: 'merge', legalEntityId: entityA },
+      { actor: ownerA, orgId: orgA },
+    );
+    const extractTrunc = {
+      extract: async () => ({
+        ok: true,
+        kind: 'misa_catalog',
+        slot: 'partners',
+        detectedSlot: 'partners',
+        sheetName: 'NCC',
+        rows: [
+          {
+            rowNo: 2,
+            code: 'NCC99',
+            name: 'Công ty Trunc',
+            taxCode: null,
+            address: null,
+            unit: null,
+            warehouseCode: null,
+            stockAccount: null,
+            parentCode: null,
+            entryDate: null,
+            voucherNo: null,
+            debitAccount: null,
+            creditAccount: null,
+            amount: null,
+          },
+        ],
+        skippedCount: 0,
+        truncated: true,
+      }),
+    } as unknown as ExtractClient;
+    expect(
+      await runMisaCatalogSyncJob({
+        runtime,
+        store,
+        extract: extractTrunc,
+        job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA2, requestedAt: reqTrunc.requestedAt },
+        retryCount: 0,
+        retryLimit: 3,
+      }),
+    ).toEqual({ outcome: 'failed' });
+    const afterTrunc = await runtime.query<{ entryCount: number; syncStatus: string; syncErrorCode: string | null } | null>(
+      'finance.misa_master_catalog.get',
+      { catalogSlot: 'partners', legalEntityId: entityA },
+      { actor: ownerA, orgId: orgA },
+    );
+    expect(afterTrunc).toMatchObject({
+      entryCount: 2,
+      syncStatus: 'failed',
+      syncErrorCode: 'MISA_CATALOG_TRUNCATED',
+    });
   });
 
   it('isolates org B from org A files and handles repeated dead-letter retries on the same fileId', async () => {

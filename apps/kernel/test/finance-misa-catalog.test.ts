@@ -111,20 +111,84 @@ describe('finance-misa-catalog async worker bridge (#13538)', () => {
     expect(sliceMisaCatalogView(view, 10).previewTruncated).toBe(false);
   });
 
-  it('skips when source row is missing or no longer pending (CAS guard)', async () => {
-    const { runtime, execute } = makeRuntime(null);
+  it('records MISA_CATALOG_FILE_MISSING when source is null and skips if CAS rejects stale request', async () => {
+    const { runtime, execute } = makeRuntime(null, false);
     const store = makeStore(FAKE_XLSX);
     const res = await runMisaCatalogSyncJob({
       runtime,
       store,
       extract: makeExtract({ ok: true }),
-      job: JOB,
+      job: { ...JOB, requestedAt: '2026-12-28T10:00:00.000Z' },
       retryCount: 0,
       retryLimit: 3,
     });
     expect(res).toEqual({ outcome: 'skipped' });
     expect(store.get).not.toHaveBeenCalled();
-    expect(execute).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(
+      'finance.misa_master_catalog.record_sync',
+      expect.objectContaining({
+        outcome: 'failed',
+        errorCode: 'MISA_CATALOG_FILE_MISSING',
+        requestedAt: '2026-12-28T10:00:00.000Z',
+      }),
+      { actor: MISA_CATALOG_WORKER_ACTOR, orgId: ORG_ID },
+    );
+
+    const { runtime: missingRt, execute: missingExec } = makeRuntime(null, true);
+    const missingRes = await runMisaCatalogSyncJob({
+      runtime: missingRt,
+      store,
+      extract: makeExtract({ ok: true }),
+      job: { ...JOB, requestedAt: '2026-12-28T10:00:00.000Z' },
+      retryCount: 0,
+      retryLimit: 3,
+    });
+    expect(missingRes).toEqual({ outcome: 'failed' });
+    expect(missingExec).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects truncated merge uploads with MISA_CATALOG_TRUNCATED so no rows are silently dropped', async () => {
+    const { runtime, execute } = makeRuntime({ mode: 'merge' });
+    const res = await runMisaCatalogSyncJob({
+      runtime,
+      store: makeStore(FAKE_XLSX),
+      extract: makeExtract({
+        ok: true,
+        kind: 'misa_catalog',
+        slot: 'partners',
+        detectedSlot: 'partners',
+        sheetName: 'NCC',
+        rows: [
+          {
+            rowNo: 2,
+            code: 'NCC01',
+            name: 'Công ty ABC',
+            taxCode: null,
+            address: null,
+            unit: null,
+            warehouseCode: null,
+            stockAccount: null,
+            parentCode: null,
+            entryDate: null,
+            voucherNo: null,
+            debitAccount: null,
+            creditAccount: null,
+            amount: null,
+          },
+        ],
+        skippedCount: 0,
+        truncated: true,
+      }),
+      job: JOB,
+      retryCount: 0,
+      retryLimit: 3,
+    });
+    expect(res).toEqual({ outcome: 'failed' });
+    expect(execute).toHaveBeenCalledWith(
+      'finance.misa_master_catalog.record_sync',
+      expect.objectContaining({ outcome: 'failed', errorCode: 'MISA_CATALOG_TRUNCATED' }),
+      { actor: MISA_CATALOG_WORKER_ACTOR, orgId: ORG_ID },
+    );
   });
 
   it('records failed on oversized file, invalid ZIP, empty replace, and BlobStore errors', async () => {
