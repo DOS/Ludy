@@ -104,6 +104,7 @@ export function MisaCatalogSyncPanel({
   const [exportFrom, setExportFrom] = useState('');
   const [exportTo, setExportTo] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const listInput = legalEntityId ? { legalEntityId } : {};
   const list = useQuery({
@@ -112,6 +113,28 @@ export function MisaCatalogSyncPanel({
     refetchInterval: (query) =>
       query.state.status !== 'error' && hasPendingMisaCatalogSync(query.state.data) ? 2_000 : false,
   });
+
+  // Re-render right at the earliest pending row's 15-minute expiry so React Query structural sharing
+  // never leaves the "Syncing" badge stuck after polling stops.
+  useEffect(() => {
+    const rows = list.data;
+    if (!rows || rows.length === 0) return;
+    let earliestExpiry = Infinity;
+    const staleMs = MISA_CATALOG_STALE_PENDING_MINUTES * 60_000;
+    for (const row of rows) {
+      if (row.syncStatus !== 'pending' || !row.syncRequestedAt) continue;
+      const requestedMs = Date.parse(row.syncRequestedAt);
+      if (!Number.isFinite(requestedMs)) continue;
+      const expiry = requestedMs + staleMs;
+      if (expiry > nowMs && expiry < earliestExpiry) {
+        earliestExpiry = expiry;
+      }
+    }
+    if (!Number.isFinite(earliestExpiry)) return;
+    const delay = Math.min(Math.max(earliestExpiry - Date.now(), 0), 2_147_483_647);
+    const timer = setTimeout(() => setNowMs(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [list.data, nowMs]);
 
   const previewRowVersion = previewSlot
     ? list.data?.find((row) => row.catalogSlot === previewSlot)
@@ -303,7 +326,7 @@ export function MisaCatalogSyncPanel({
           {clearSlot.error && <ErrorText>{errorMessage(clearSlot.error)}</ErrorText>}
           <ul className="divide-y rounded-lg border" data-testid="misa-catalog-slot-list">
             {slotRows.map((row) => {
-              const stalePending = isMisaCatalogPendingStale(row);
+              const stalePending = isMisaCatalogPendingStale(row, nowMs);
               return (
               <li
                 key={row.catalogSlot}
@@ -320,7 +343,7 @@ export function MisaCatalogSyncPanel({
                     ) : (
                       <Badge variant="outline">{t('notSynced')}</Badge>
                     )}
-                    {row.synced && row.skippedCount > 0 && (
+                    {row.skippedCount > 0 && (
                       <Badge
                         variant="outline"
                         className="tabular-nums"

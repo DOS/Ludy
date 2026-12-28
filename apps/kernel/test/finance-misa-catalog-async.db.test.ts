@@ -398,7 +398,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     }
   });
 
-  it('rejects erased files up front in request_sync and recovers stale pending rows (>15 min)', async () => {
+  it('rejects erased files up front in request_sync', async () => {
     const erasedBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x09]);
     const erasedSha = sha256Hex(erasedBytes);
     const erasedKey = fileKey(orgA, erasedSha);
@@ -418,10 +418,16 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     );
     const adminPool = new pg.Pool({ connectionString: adminUrl });
     try {
-      await adminPool.query(
-        `UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
-        [orgA, erasedFile.fileId],
-      );
+      // file_erased_guard is ENABLE ALWAYS for non-hr_evidence files; disable briefly on this throwaway DB to test defense-in-depth.
+      await adminPool.query(`ALTER TABLE ludy_kernel.file DISABLE TRIGGER file_erased_guard`);
+      try {
+        await adminPool.query(
+          `UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+          [orgA, erasedFile.fileId],
+        );
+      } finally {
+        await adminPool.query(`ALTER TABLE ludy_kernel.file ENABLE ALWAYS TRIGGER file_erased_guard`);
+      }
       await expect(
         runtime.execute(
           'finance.misa_master_catalog.request_sync',
@@ -429,8 +435,14 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
           { actor: ownerA, orgId: orgA },
         ),
       ).rejects.toMatchObject({ code: 'MISA_CATALOG_FILE_MISSING', status: 404 });
+    } finally {
+      await adminPool.end();
+    }
+  });
 
-      // Queue a pending sync, age sync_requested_at past 15 minutes, then verify recovery via new request_sync.
+  it('recovers stale pending rows (>15 min) and rejects the ancient worker job via CAS', async () => {
+    const adminPool = new pg.Pool({ connectionString: adminUrl });
+    try {
       const staleReq = await runtime.execute<{ requestedAt: string }>(
         'finance.misa_master_catalog.request_sync',
         { fileId: fileIdA, expectedSlot: 'units', mode: 'merge', legalEntityId: entityA },
@@ -452,8 +464,8 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
 
       const audit = await adminPool.query<{ detail: { recovered_stale_pending?: boolean } }>(
         `SELECT detail FROM ludy_kernel.audit_event
-         WHERE org_id = $1 AND action = 'finance.misa_master_catalog.request_sync'
-         ORDER BY seq DESC LIMIT 1`,
+         WHERE org_id = $1 AND command = 'finance.misa_master_catalog.request_sync'
+         ORDER BY occurred_at DESC, id DESC LIMIT 1`,
         [orgA],
       );
       expect(audit.rows[0]?.detail.recovered_stale_pending).toBe(true);

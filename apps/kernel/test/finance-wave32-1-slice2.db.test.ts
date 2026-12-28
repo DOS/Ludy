@@ -12,6 +12,7 @@
 //      unposted bank voucher proposals for clean single-invoice matches, and skips multi-MST conflicts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { SignJWT } from 'jose';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -24,8 +25,42 @@ import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
-import { readXlsxText } from '../../extract/src/xlsx-text.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
+
+// Minimal EOCD/Central-Directory ZIP XML reader so tests inspect .xlsx output without deep-importing @ludy/extract.
+function readXlsxXmlText(bytes: Uint8Array): string {
+  const buf = Buffer.from(bytes);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65_557); i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('Invalid ZIP: EOCD not found');
+  const cdCount = buf.readUInt16LE(eocd + 10);
+  let offset = buf.readUInt32LE(eocd + 16);
+  const parts: string[] = [];
+  for (let i = 0; i < cdCount; i += 1) {
+    if (buf.readUInt32LE(offset) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(offset + 10);
+    const compressedSize = buf.readUInt32LE(offset + 20);
+    const nameLen = buf.readUInt16LE(offset + 28);
+    const extraLen = buf.readUInt16LE(offset + 30);
+    const commentLen = buf.readUInt16LE(offset + 32);
+    const localOffset = buf.readUInt32LE(offset + 42);
+    const name = buf.subarray(offset + 46, offset + 46 + nameLen).toString('utf8');
+    offset += 46 + nameLen + extraLen + commentLen;
+    if (!name.endsWith('.xml')) continue;
+    const localNameLen = buf.readUInt16LE(localOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const slice = buf.subarray(dataStart, dataStart + compressedSize);
+    const xml = method === 0 ? slice : inflateRawSync(slice);
+    parts.push(xml.toString('utf8'));
+  }
+  return parts.join('\n');
+}
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
@@ -953,8 +988,12 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     const buyerB = randomUUID();
     const purDocB = randomUUID();
     const saleDocB = randomUUID();
+    const purDocA = randomUUID();
+    const cashVoucherB = randomUUID();
+    const jeCashB = randomUUID();
     const jePurB = randomUUID();
     const jeSaleB = randomUUID();
+    const jePurA = randomUUID();
 
     await runtime.execute(
       'finance.misa_master_catalog.sync',
@@ -1006,29 +1045,64 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       await c.query(
         `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
          VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', '0000101', '2026-08-10', 'VND', 1000000, 100000, 1100000),
-                ($1, $5, $3, 'sale', $6, '1C26TAA', '0000202', '2026-08-11', 'VND', 2000000, 200000, 2200000)`,
-        [org.orgId, purDocB, entityB, sellerB, saleDocB, buyerB],
+                ($1, $5, $3, 'sale', $6, '1C26TAA', '0000202', '2026-08-11', 'VND', 2000000, 200000, 2200000),
+                ($1, $7, $8, 'purchase', $4, '1C26TAA', '0000303', '2026-08-12', 'VND', 1500000, 150000, 1650000)`,
+        [org.orgId, purDocB, entityB, sellerB, saleDocB, buyerB, purDocA, entityA],
       );
       await c.query(
         `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, amount, vat_rate, debit_account, credit_account)
          VALUES ($1, $2, $3, 1, 'Dich vu luu tru dam may', 'Thang', 1000000, '10%', '6422', NULL),
-                ($1, $2, $4, 1, 'Dich vu luu tru dam may', 'Thang', 2000000, '10%', NULL, '5113')`,
-        [org.orgId, entityB, purDocB, saleDocB],
+                ($1, $2, $4, 1, 'Dich vu luu tru dam may', 'Thang', 2000000, '10%', NULL, '5113'),
+                ($1, $5, $6, 1, 'Dich vu luu tru dam may', 'Thang', 1500000, '10%', '6422', NULL)`,
+        [org.orgId, entityB, purDocB, saleDocB, entityA, purDocA],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
          VALUES ($1, $2, '2026-08-10', 'Mua dich vu cloud', 'finance.purchase_document', $3, $4),
-                ($1, $5, '2026-08-11', 'Ban dich vu cloud', 'finance.purchase_document', $6, $4)`,
-        [org.orgId, jePurB, purDocB, entityB, jeSaleB, saleDocB],
+                ($1, $5, '2026-08-11', 'Ban dich vu cloud', 'finance.purchase_document', $6, $4),
+                ($1, $7, '2026-08-12', 'Mua dich vu entity A', 'finance.purchase_document', $8, $9)`,
+        [org.orgId, jePurB, purDocB, entityB, jeSaleB, saleDocB, jePurA, purDocA, entityA],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
          VALUES ($1, $2, 1, '6422', 1000000, 0, $3, $4), ($1, $2, 2, '1331', 100000, 0, $3, $4), ($1, $2, 3, '331', 0, 1100000, $3, $4),
-                ($1, $5, 1, '131', 2200000, 0, $3, $6), ($1, $5, 2, '5113', 0, 2000000, $3, $6), ($1, $5, 3, '3331', 0, 200000, $3, $6)`,
-        [org.orgId, jePurB, entityB, sellerB, jeSaleB, buyerB],
+                ($1, $5, 1, '131', 2200000, 0, $3, $6), ($1, $5, 2, '5113', 0, 2000000, $3, $6), ($1, $5, 3, '3331', 0, 200000, $3, $6),
+                ($1, $7, 1, '6422', 1500000, 0, $8, $4), ($1, $7, 2, '1331', 150000, 0, $8, $4), ($1, $7, 3, '331', 0, 1650000, $8, $4)`,
+        [org.orgId, jePurB, entityB, sellerB, jeSaleB, buyerB, jePurA, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_voucher (org_id, id, legal_entity_id, voucher_type, number, voucher_date, cash_account, party_id, description, amount)
+         VALUES ($1, $2, $3, 'cash_receipt', 9901, '2026-08-15', '1111', $4, 'Thu tien KH entity B', 500000)`,
+        [org.orgId, cashVoucherB, entityB, buyerB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-15', 'Thu tien KH entity B', 'finance.cash_voucher', $3, $4)`,
+        [org.orgId, jeCashB, cashVoucherB, entityB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
+         VALUES ($1, $2, 1, '1111', 500000, 0, $3, $4), ($1, $2, 2, '131', 0, 500000, $3, $4)`,
+        [org.orgId, jeCashB, entityB, buyerB],
       );
       await c.query('COMMIT');
     });
+
+    const cashTemplate = await runtime.execute<{ id: string }>(
+      'finance.export_template.create',
+      {
+        legalEntityId: entityB,
+        name: 'Custom Cash Partner Code',
+        voucherKind: 'cash',
+        sheetName: 'CashCodes',
+        dateFormat: 'DD/MM/YYYY',
+        columns: [
+          { header: 'MaDT', fieldKey: 'party.code' },
+          { header: 'TenDT', fieldKey: 'party.name' },
+        ],
+      },
+      { actor, orgId: org.orgId },
+    );
 
     const headers = { authorization: `Bearer ${await tokenFor(owner)}`, 'x-ludy-org': org.slug };
     const spRes = await app.request(
@@ -1036,7 +1110,7 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       { headers },
     );
     expect(spRes.status).toBe(200);
-    const spText = readXlsxText(new Uint8Array(await spRes.arrayBuffer())).text;
+    const spText = readXlsxXmlText(new Uint8Array(await spRes.arrayBuffer()));
     expect(spText).toContain('MA_DT');
     expect(spText).toContain('MA_HH');
     expect(spText).toContain('NCC_HTTP_01');
@@ -1048,19 +1122,29 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
       { headers },
     );
     expect(ebRes.status).toBe(200);
-    const ebText = readXlsxText(new Uint8Array(await ebRes.arrayBuffer())).text;
+    const ebText = readXlsxXmlText(new Uint8Array(await ebRes.arrayBuffer()));
     expect(ebText).toContain('KH_HTTP_01');
     expect(ebText).toContain('VT_HTTP_01');
     expect(ebText).toContain('THANG_HTTP');
 
-    // Entity A has no catalogs in this slot: graceful no-op and zero cross-entity bleed.
+    const cashRes = await app.request(
+      `/api/export/custom.xlsx?templateId=${cashTemplate.id}&from=2026-08-01&to=2026-08-31&legalEntityId=${entityB}`,
+      { headers },
+    );
+    expect(cashRes.status).toBe(200);
+    const cashText = readXlsxXmlText(new Uint8Array(await cashRes.arrayBuffer()));
+    expect(cashText).toContain('KH_HTTP_01');
+
+    // Entity A has a matching 2026-08 voucher (same MST & description) but no catalogs: row exports without Entity B's codes.
     const isoRes = await app.request(
       `/api/export/custom.xlsx?preset=smart_pro&voucherKind=purchase&from=2026-08-01&to=2026-08-31&legalEntityId=${entityA}`,
       { headers },
     );
     expect(isoRes.status).toBe(200);
-    const isoText = readXlsxText(new Uint8Array(await isoRes.arrayBuffer())).text;
+    const isoText = readXlsxXmlText(new Uint8Array(await isoRes.arrayBuffer()));
+    expect(isoText).toContain('NCC Export Test');
     expect(isoText).not.toContain('NCC_HTTP_01');
     expect(isoText).not.toContain('VT_HTTP_01');
+    expect(isoText).not.toContain('THANG_HTTP');
   });
 });

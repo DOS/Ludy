@@ -15178,6 +15178,17 @@ export function createHttpApp(deps: HttpDeps) {
           throw new DomainError('EXPORT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu xuất Excel này');
         }
         const range = { ...baseRange, ...effectiveEntity };
+        const needsCatalogIndex = (rowCount: number) =>
+          rowCount > 0 &&
+          (presetId !== null ||
+            Boolean(
+              customTemplate?.columns.some(
+                (col) =>
+                  col.fieldKey === 'party.code' ||
+                  col.fieldKey === 'line.itemCode' ||
+                  col.fieldKey === 'line.unit',
+              ),
+            ));
 
         let bytes: Uint8Array;
         let entryCount = 0;
@@ -15193,7 +15204,9 @@ export function createHttpApp(deps: HttpDeps) {
             .filter((pair) => pair.rows.length > 0);
           await assertExportLifecycleAllowed('purchase', purchasePairs.map((pair) => pair.voucher), effectiveEntity, actor, orgId);
           const rows = purchasePairs.flatMap((pair) => pair.rows);
-          const catalogIndex = await loadCatalogIndexForExport(actor, orgId, effectiveEntity);
+          const catalogIndex = needsCatalogIndex(rows.length)
+            ? await loadCatalogIndexForExport(actor, orgId, effectiveEntity)
+            : undefined;
           entryCount = vouchers.length;
           bytes = presetId
             ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME, catalogIndex)
@@ -15205,7 +15218,9 @@ export function createHttpApp(deps: HttpDeps) {
           }
           await assertExportLifecycleAllowed('sale', vouchers, effectiveEntity, actor, orgId);
           const rows = vouchers.flatMap(salesRows);
-          const catalogIndex = await loadCatalogIndexForExport(actor, orgId, effectiveEntity);
+          const catalogIndex = needsCatalogIndex(rows.length)
+            ? await loadCatalogIndexForExport(actor, orgId, effectiveEntity)
+            : undefined;
           entryCount = vouchers.length;
           bytes = presetId
             ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME, catalogIndex)
@@ -15235,10 +15250,13 @@ export function createHttpApp(deps: HttpDeps) {
           }
           vouchers.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code) || a.sourceId.localeCompare(b.sourceId));
           const rows = vouchers.flatMap(cashRows);
+          const catalogIndex = needsCatalogIndex(rows.length)
+            ? await loadCatalogIndexForExport(actor, orgId, effectiveEntity)
+            : undefined;
           entryCount = vouchers.length;
           bytes = presetId
-            ? await buildPresetExportWorkbook(presetId, 'cash', rows, config.BRAND_NAME)
-            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveCashField, config.BRAND_NAME);
+            ? await buildPresetExportWorkbook(presetId, 'cash', rows, config.BRAND_NAME, catalogIndex)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveCashField, config.BRAND_NAME, catalogIndex);
         }
 
         await runtime.execute(

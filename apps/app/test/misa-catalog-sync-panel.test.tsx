@@ -116,7 +116,7 @@ const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
     legalEntityId: '01950000-0000-7000-8000-000000000010',
     catalogSlot: 'units',
     entryCount: 0,
-    skippedCount: 0,
+    skippedCount: 4,
     syncMode: 'merge',
     sourceSha256: null,
     updatedAt: '2026-12-28T09:00:00.000Z',
@@ -236,6 +236,8 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
       expect(html).toContain('data-testid="misa-catalog-export-from"');
       expect(html).toContain('data-testid="misa-catalog-export-to"');
       expect(html).toContain('data-testid="misa-catalog-skipped-partners"');
+      // Skipped count must still render when entryCount === 0 so users see why the slot stayed empty.
+      expect(html).toContain('data-testid="misa-catalog-skipped-units"');
       expect(html).toContain('data-testid="misa-catalog-status-pending-general_ledger"');
       expect(html).toContain('data-testid="misa-catalog-status-stale-accounts"');
       expect(html).toContain('data-testid="misa-catalog-status-failed-units"');

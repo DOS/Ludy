@@ -4946,7 +4946,6 @@ export interface FinanceMisaMasterCatalogTable {
   catalog_slot: ColumnType<string, string, NotGranted>;
   catalog_entries: ColumnType<unknown, string | undefined, string>;
   entry_count: Generated<number>;
-  skipped_count: Generated<number>;
   source_sha256: string | null;
   sync_mode: Generated<string>;
   updated_by: string | null;
@@ -4960,6 +4959,7 @@ export interface FinanceMisaMasterCatalogTable {
   sync_error_message: string | null;
   sync_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sync_requested_by: string | null;
+  skipped_count: Generated<number>;
 }
 
 /** ludy_finance.opening_invoice */
