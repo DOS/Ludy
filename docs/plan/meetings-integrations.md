@@ -368,3 +368,50 @@ Step ids A1 to A6, B1 to B6, C1 to C4, D1 to D2 and E1 to E3 name the steps of t
 | E2 (#3185) | Translate the transcript | The same for the transcript: a background run of the member's Vy in chunks, each admitted on its projected cost, the result copied into the member's derived rows as the transcript copy is; progress "Đã dịch 12/20 phần", resumable after a spent budget; a second line under each segment | A one-hour transcript translates in chunks; a refused chunk stops and keeps the done ones; a run never cuts off a transcription, summary or live notes; only the asker reads the rows; the run ends when the member leaves; the checks of E1 apply per segment; AI off and the kill switch behave as in E1 | `modules/meetings/**`, `packages/agent/**`, `apps/kernel/src/**`, `apps/app/src/**`, possibly a migration | M3, P2 | Only if a migration is needed |
 | E3 (#3186) | Translate to Chinese, Japanese and Korean | Target-only languages and a picker; a person who reads each language checks the quality | A person's verdict per language is on the issue before it ships; the rest as E1 and E2 | `packages/kernel-contract/**`, `packages/agent/**`, `modules/meetings/**`, `apps/app/src/**` | Icebox, P3 | No |
 | E4 (#4777) | Bilingual minutes the recorder publishes | The recorder reviews Vy's translation of the shared minutes (E1's run), edits it and publishes it as a second-language version beside the original: `meetings.minutes_version.publish` / `unpublish` / `get`, table `ludy_meetings.minutes_version`, a reader's language switch | The version is readable by readers only after the recorder's click; a stale, foreign, or figure- or contact-adding text is refused; a change of the shared original drops it; nothing from a model is published unreviewed; AI off still works | one protected migration (table and drop triggers), the org purge list, `packages/kernel/src/personal-data.ts`, `packages/db/src/**`, `packages/kernel-contract/**`, `modules/meetings/**`, `apps/app/src/**` | M3, P2 | No |
+
+## 12. Meetings Hub: create, schedule, join and AI Minutes auto-attach (Epic #13354)
+
+Meetings Hub turns Ludy Meetings into one operational entry point to start an instant call, schedule a meeting onto Unified Calendar, or join an existing external call link across Google Meet, Zoom, and Microsoft Teams, while keeping zero-setup defaults and strict safety boundaries.
+
+### 12.1 Provider creation interface (`@ludy/channel`)
+
+`MeetingPlatformAdapter` gains an optional creation capability (`MeetingPlatformCreator`, guarded by `hasMeetingCreation`) alongside an offline `SandboxMeetingPlatform` implementation so `docker compose up` and CI run deterministically without external network calls:
+
+- `createInstantMeeting(credential, input, signal?)`: creates an immediate online meeting space or link and returns `{ provider, externalMeetingId, joinUrl, passcode?, call }`.
+- `scheduleMeeting(credential, input, signal?)`: creates a scheduled meeting with topic, start instant, duration, and time zone.
+- `updateMeeting(credential, input, signal?)`: updates topic/schedule metadata (or refreshes the space link for providers whose space has no mutable schedule fields) and returns the verified join link.
+- `cancelMeeting(credential, externalMeetingId, signal?)`: cancels or ends the external meeting idempotently (HTTP 404 is treated as already cancelled).
+
+Every adapter enforces strict host allowlists (`allowlistedFetch`), bounded timeouts, strict `https://` provider-host validation on returned `joinUrl` values (`safeProviderJoinUrl`), and zero token or response-body leakage in error messages or logs.
+
+### 12.2 OAuth scope upgrades and opt-in consent
+
+Existing recording-import connections continue working without re-consent. Creating meetings through a provider requires opt-in write scopes, checked before any provider creation call:
+
+- **Google Meet:** `https://www.googleapis.com/auth/meetings.space.created` (Meet REST `POST /v2/spaces` and `POST /v2/{space}:endActiveConference`) and `https://www.googleapis.com/auth/calendar.events.owned` (Google Calendar write-back with `conferenceData.createRequest`).
+- **Zoom:** `meeting:write:meeting` (`POST /v2/users/me/meetings`, `PATCH /v2/meetings/{meetingId}`, `DELETE /v2/meetings/{meetingId}`).
+- **Microsoft Teams:** `OnlineMeetings.ReadWrite` (`POST/PATCH/DELETE /v1.0/me/onlineMeetings`) and `Calendars.ReadWrite` (Microsoft Calendar write-back with `isOnlineMeeting: true`, `onlineMeetingProvider: 'teamsForBusiness'`).
+
+When a connection lacks the required write scope, the server fails with a typed `MEETING_PLATFORM_WRITE_SCOPE_MISSING` error (or degrades cleanly to manual fallback when `allowManualFallback` is requested).
+
+### 12.3 Zero-setup manual-link fallback
+
+One person can schedule, start, or join a meeting immediately with default settings and no OAuth setup:
+
+- **Manual join URL:** paste any validated `https://` meeting URL (Meet, Zoom, Teams, or custom HTTPS URL for scheduled events) directly into `meetings.hub.schedule`, `meetings.hub.startInstant`, or `meetings.hub.joinByLink`.
+- **Ludy invite card (no external link):** schedule or start a meeting without a provider connection (`provider: 'manual'`, `joinUrl: null`), creating the Unified Calendar event and linked `ludy_meetings.meeting` session ready for in-app notes, recording, and AI Minutes.
+
+### 12.4 Unified Calendar `join_url` sync
+
+`ludy_kernel.calendar_event` already stores `join_url`, `conference`, `sync_external`, and internal attendees (`ludy_kernel.calendar_event_attendee`). When a scheduled meeting opts into external calendar write-back with conference generation (`syncExternal: true`, `conference: true`, and no pre-filled `joinUrl`), `calendar-sync.ts` writes the event through Google Calendar or Microsoft Calendar and settles the returned `meetUrl` back onto `ludy_kernel.calendar_event.join_url` via `kernel.calendar.event.settle_join_url` (while continuing to settle CRM bookings via `crm.booking.meeting_settle`).
+
+### 12.5 AI Minutes auto-attach and Owner Decision A2 safety boundary
+
+- **Metadata:** `ludy_meetings.meeting` carries non-PII operational columns `meeting_provider`, `external_meeting_id`, and `auto_attach_minutes` (default `false`), linked to `ludy_kernel.calendar_event` via `ludy_meetings.meeting_link`.
+- **AI Minutes auto-attach:** when `autoAttachMinutes` is enabled on a scheduled, instant, or joined meeting, the linked `ludy_meetings.meeting` session is created and bound to the calendar event immediately (or reused when joining an already-linked call), so recordings and transcripts land directly on that meeting and AI Minutes follow the org's AI budget meter and kill switches.
+- **AI-off guarantee:** scheduling, starting instant meetings, joining by link, calendar sync, recording, and manual notes work 100% with AI switched off; no model call happens in hub commands.
+- **Owner Decision A2 boundary:** safe internal linkage (creating the calendar event, storing internal `calendar_event_attendee` rows, settling `join_url`, creating the linked `ludy_meetings.meeting` row with `auto_attach_minutes`) runs automatically when enabled by the member. Outbound invites, external calendar guest invitations, and outbound emails or chat messages are NEVER sent automatically and always require explicit human confirmation.
+
+| # | Step | Scope | Acceptance | Files | Milestone, priority | Protected |
+|---|---|---|---|---|---|---|
+| MH1 (#13369) | Meetings Hub Slice 1: spec, provider creation adapters, calendar `join_url` sync, AI Minutes auto-attach | Plan extension; Google Meet, Zoom, Teams and Sandbox creation/update/cancel adapters; Microsoft Calendar `isOnlineMeeting` write-back; `meetings.hub.schedule`, `meetings.hub.startInstant`, `meetings.hub.joinByLink`; generalized `calendar_event.join_url` settlement; `auto_attach_minutes` linkage | Providers create/update/cancel with strict allowlists and zero token leaks; manual-link and Ludy invite fallback work with zero OAuth; calendar write-back settles `calendar_event.join_url`; `joinByLink` rejects unsafe schemes and links to meeting/calendar event; AI off works 100%; no outbound invite sent automatically (A2) | `docs/plan/meetings-integrations.md`, `packages/channel/**`, `packages/kernel-contract/**`, `packages/kernel/**`, `modules/meetings/**`, `apps/kernel/**`, a `ludy_meetings` migration, tests and invariants | M3, P1 | Yes (migration, invariant) |

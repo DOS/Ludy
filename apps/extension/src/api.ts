@@ -97,6 +97,71 @@ export function parseRetryAfterMs(header: string | null, nowMs = Date.now()): nu
 }
 
 const STORAGE_UPLOAD_RETRIES = 2;
+const UPLOAD_STEP_TRANSIENT_RETRIES = 4;
+const TRANSIENT_UPLOAD_HTTP_STATUSES: ReadonlySet<number> = new Set([0, 408, 429, 500, 502, 503, 504]);
+
+function safeReadErrorName(error: unknown): string {
+  if (typeof error !== 'object' || error === null) return '';
+  try {
+    const name = (error as { name?: unknown }).name;
+    return typeof name === 'string' ? name : '';
+  } catch {
+    return '';
+  }
+}
+
+export function isAbortError(error: unknown): boolean {
+  return safeReadErrorName(error) === 'AbortError';
+}
+
+export function isTimeoutError(error: unknown): boolean {
+  return safeReadErrorName(error) === 'TimeoutError';
+}
+
+// Classifies errors that warrant an automatic retry with exponential backoff (network drops, 408/429/5xx, timeouts).
+// Permanent 4xx rejections, malformed server payloads (BAD_RESPONSE), invalid inputs, auth errors, and caller aborts never retry.
+export function isTransientUploadError(error: unknown): boolean {
+  try {
+    if (isAbortError(error)) return false;
+    if (isTimeoutError(error)) return true;
+    if (error instanceof LudyError) {
+      if (error.code === 'BAD_RESPONSE' || error.code === 'INVALID_INPUT' || error.code === 'NOT_SIGNED_IN') {
+        return false;
+      }
+      return TRANSIENT_UPLOAD_HTTP_STATUSES.has(error.status);
+    }
+    return error instanceof TypeError;
+  } catch {
+    return false;
+  }
+}
+
+export function isAuthUploadError(error: unknown): boolean {
+  try {
+    return (
+      error instanceof LudyError &&
+      (error.status === 401 || error.status === 403 || error.code === 'NOT_SIGNED_IN')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function retryAfterMsFromError(error: unknown): number {
+  try {
+    if (
+      error instanceof LudyError &&
+      typeof error.retryAfterMs === 'number' &&
+      Number.isFinite(error.retryAfterMs) &&
+      error.retryAfterMs > 0
+    ) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.round(error.retryAfterMs));
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
 
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason !== undefined ? signal.reason : new DOMException('The operation was aborted.', 'AbortError');
@@ -896,10 +961,26 @@ export function createClient(
         if (signal?.aborted) throw abortReason(signal);
         if (!(error instanceof LudyError) || (error.status !== 429 && error.status !== 503) || attempt >= 4) throw error;
         const backoffMs = 1000 * 2 ** attempt;
-        const retryAfterMs =
-          typeof error.retryAfterMs === 'number' && Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0
-            ? Math.min(MAX_RETRY_AFTER_MS, Math.round(error.retryAfterMs))
-            : 0;
+        const retryAfterMs = retryAfterMsFromError(error);
+        const waitMs = Math.max(backoffMs, retryAfterMs);
+        await sleepWithSignal(waitMs, signal);
+      }
+    }
+  };
+  // Upload steps retry bounded transient network blips and 408/429/5xx responses (never BAD_RESPONSE, non-retryable 4xx,
+  // caller aborts, or per-attempt upload timeouts which are left to outer upload retry / pending queue).
+  const retryUploadStep = async <T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+    for (let attempt = 0; ; attempt += 1) {
+      if (signal?.aborted) throw abortReason(signal);
+      try {
+        return await run();
+      } catch (error) {
+        if (signal?.aborted) throw abortReason(signal);
+        if (isTimeoutError(error) || !isTransientUploadError(error) || attempt >= UPLOAD_STEP_TRANSIENT_RETRIES) {
+          throw error;
+        }
+        const backoffMs = 1000 * 2 ** attempt;
+        const retryAfterMs = retryAfterMsFromError(error);
         const waitMs = Math.max(backoffMs, retryAfterMs);
         await sleepWithSignal(waitMs, signal);
       }
@@ -1206,55 +1287,55 @@ export function createClient(
       const purpose = kind === 'audio' ? 'meeting_audio' : 'meeting_video';
       const safeLengthSeconds = clampNonNegativeInt(lengthSeconds, MAX_LENGTH_SECONDS);
       if (uploads === 'presigned') {
-        const grantRes = await retryWhileBusy(
-          () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
-          signal,
-        );
-        const grant = readUploadGrant(await readJsonBody(grantRes));
-        const target = assertGrantUrl(grant.url, apiAddress);
-        if (signal?.aborted) throw abortReason(signal);
-        // A transient storage blip (429, 5xx, network) is tried again a few times with a fresh form and timeout per attempt;
-        // a permanent refusal (other 4xx), an abort or a timeout ends at once.
-        let stored: Response | null = null;
-        for (let attempt = 0; ; attempt += 1) {
-          const form = new FormData();
-          for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
-          // The file goes last: S3 ignores fields after it.
-          form.append('file', file);
-          const composed = composeTimeoutSignal(signal, uploadTimeoutMs);
-          try {
-            stored = await fetchImpl(target.toString(), {
-              method: 'POST',
-              body: form,
-              credentials: 'omit',
-              redirect: 'error',
-              signal: composed.signal,
-            }).catch((error: unknown) => {
-              if (composed.signal.aborted) throw error;
-              return null;
-            });
-          } finally {
-            composed.cleanup();
-          }
-          if (stored?.ok) {
+        for (let finalizeAttempt = 0; ; finalizeAttempt += 1) {
+          const grantRes = await retryUploadStep(
+            () => call('/api/files/uploads', { ...json({ purpose }), ...(signal ? { signal } : {}) }),
+            signal,
+          );
+          const grant = readUploadGrant(await readJsonBody(grantRes));
+          const target = assertGrantUrl(grant.url, apiAddress);
+          if (signal?.aborted) throw abortReason(signal);
+          // A transient storage blip (429, 5xx, network) is tried again a few times with a fresh form and timeout per attempt;
+          // a permanent refusal (other 4xx), an abort or a timeout ends at once.
+          let stored: Response | null = null;
+          for (let attempt = 0; ; attempt += 1) {
+            const form = new FormData();
+            for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
+            // The file goes last: S3 ignores fields after it.
+            form.append('file', file);
+            const composed = composeTimeoutSignal(signal, uploadTimeoutMs);
+            try {
+              stored = await fetchImpl(target.toString(), {
+                method: 'POST',
+                body: form,
+                credentials: 'omit',
+                redirect: 'error',
+                signal: composed.signal,
+              }).catch((error: unknown) => {
+                if (composed.signal.aborted) throw error;
+                return null;
+              });
+            } finally {
+              composed.cleanup();
+            }
+            if (stored?.ok) {
+              await cancelBody(stored);
+              break;
+            }
+            const status = readSafeStatus(stored);
+            const retryAfterMs = readRetryAfterHeader(stored);
             await cancelBody(stored);
-            break;
+            const transient = status === 0 || status === 408 || status === 429 || status >= 500;
+            if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
+            const safeRetryAfter =
+              retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+                ? Math.min(MAX_RETRY_AFTER_MS, Math.round(retryAfterMs))
+                : 0;
+            await sleepWithSignal(Math.max(1000 * 2 ** attempt, safeRetryAfter), signal);
           }
-          const status = readSafeStatus(stored);
-          const retryAfterMs = readRetryAfterHeader(stored);
-          await cancelBody(stored);
-          const transient = status === 0 || status === 429 || status >= 500;
-          if (!transient || attempt >= STORAGE_UPLOAD_RETRIES) break;
-          const safeRetryAfter =
-            retryAfterMs !== undefined && Number.isFinite(retryAfterMs) && retryAfterMs > 0
-              ? Math.min(MAX_RETRY_AFTER_MS, Math.round(retryAfterMs))
-              : 0;
-          await sleepWithSignal(Math.max(1000 * 2 ** attempt, safeRetryAfter), signal);
-        }
-        if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', readSafeStatus(stored), 'Không tải được tệp lên kho lưu trữ');
-        const doneRes = await retryWhileBusy(
-          () =>
-            call(
+          if (!stored?.ok) throw new LudyError('STORAGE_UPLOAD_FAILED', readSafeStatus(stored), 'Không tải được tệp lên kho lưu trữ');
+          try {
+            const doneRes = await call(
               `/api/meetings/${encodeURIComponent(safeMeetingId)}/media`,
               {
                 ...json({ uploadId: grant.uploadId, kind, lengthSeconds: safeLengthSeconds, ...(stopReason ? { stopReason } : {}) }),
@@ -1262,17 +1343,28 @@ export function createClient(
               },
               true,
               uploadTimeoutMs,
-            ),
-          signal,
-        );
-        return readUploaded(await readJsonBody(doneRes));
+            );
+            return readUploaded(await readJsonBody(doneRes));
+          } catch (error) {
+            // POST /api/meetings/:id/media claims grant.uploadId up front, so retrying finalize alone with the same
+            // uploadId after a transient 5xx/network error can fail permanently with 409 UPLOAD_USED. Retry from a
+            // fresh grant instead.
+            if (signal?.aborted) throw abortReason(signal);
+            if (isTimeoutError(error) || !isTransientUploadError(error) || finalizeAttempt >= STORAGE_UPLOAD_RETRIES) {
+              throw error;
+            }
+            const backoffMs = 1000 * 2 ** finalizeAttempt;
+            const retryAfterMs = retryAfterMsFromError(error);
+            await sleepWithSignal(Math.max(backoffMs, retryAfterMs), signal);
+          }
+        }
       }
       // The file itself as the body (#2780), sealed by the server as it arrives; the kind and length are in the query.
       const query = new URLSearchParams({ kind, lengthSeconds: String(safeLengthSeconds) });
       if (stopReason) query.set('stopReason', stopReason);
       const baseType = (file.type ?? '').split(';')[0]!.trim().toLowerCase();
       const type = /^(?:audio|video)\/[\w.+-]+$/.test(baseType) ? baseType : 'application/octet-stream';
-      const doneRes = await retryWhileBusy(
+      const doneRes = await retryUploadStep(
         () =>
           call(
             `/api/meetings/${encodeURIComponent(safeMeetingId)}/media?${query.toString()}`,

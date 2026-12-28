@@ -8,11 +8,11 @@
 import type { Locale } from '../i18n/locale.ts';
 import type { Translate } from '../i18n/runtime.ts';
 import { KERNEL_LOCALE, kernelErrorMessage } from './kernel-errors.ts';
-import { isMfaRequired, isOrgAccessRevoked, isServerRefusal, isStepUpRequired, isUnauthenticated } from '@ludy/client';
+import { isAccountNotAllowed, isMfaRequired, isOrgAccessRevoked, isServerRefusal, isStepUpRequired, isUnauthenticated } from '@ludy/client';
 import { isNetworkFailure } from './network-error.ts';
 
 // The kernel's refusals, read the same way by the mobile app (packages/client).
-export { isMfaRequired, isOrgAccessRevoked, isServerRefusal, isStepUpRequired, isUnauthenticated };
+export { isAccountNotAllowed, isMfaRequired, isOrgAccessRevoked, isServerRefusal, isStepUpRequired, isUnauthenticated };
 
 export class ApiError extends Error {
   readonly code: string;

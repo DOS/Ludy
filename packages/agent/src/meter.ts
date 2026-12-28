@@ -78,6 +78,8 @@ export const AI_FEATURES = {
   'vy.calendar_schedule': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
+  // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.
+  'ads.autopilot_draft': 'ads',
   // AI Creative Asset Studio (Wave K2, #13207): metered 3-variant Vietnamese ad copy and OpenAI-compatible image generation.
   'ads.creative_copy': 'ads',
   'ads.creative_image': 'ads',

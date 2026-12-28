@@ -40,6 +40,14 @@ import {
 } from './notes-wiki-sop-audit.ts';
 import { z } from 'zod';
 import { zBotConfirmNotice, zBotNoticeConfirmed, zBotStatus, zBotStop, zBotStopped } from './meeting-bot.ts';
+import {
+  zMeetingHubJoinByLinkInput,
+  zMeetingHubJoinByLinkResult,
+  zMeetingHubScheduleInput,
+  zMeetingHubScheduleResult,
+  zMeetingHubStartInstantInput,
+  zMeetingHubStartInstantResult,
+} from './meeting-hub.ts';
 import { zFollowupReplies, zFollowupReplyCheckAnswer, zFollowupReplyStatus } from './meeting-followup-replies.ts';
 import { zSpeakingStyle, zSpeakingStyleInput } from './meeting-speaking-style.ts';
 import { zNextMeetingConfirm, zNextMeetingConfirmed, zNextMeetingStatus, zNextMeetingStatusInput } from './meeting-next.ts';
@@ -758,6 +766,12 @@ export const meetingsContract = {
     status: oc.input(zMeetingRef).output(zBotStatus),
     confirmNotice: oc.input(zBotConfirmNotice).output(zBotNoticeConfirmed),
     stop: oc.input(zBotStop).output(zBotStopped),
+  },
+  // Meetings Hub: schedule, start instant, and join-by-link across Meet/Zoom/Teams/Sandbox/Manual with AI Minutes auto-attach (Epic #13354, Slice 1 #13369).
+  hub: {
+    schedule: oc.input(zMeetingHubScheduleInput).output(zMeetingHubScheduleResult),
+    startInstant: oc.input(zMeetingHubStartInstantInput).output(zMeetingHubStartInstantResult),
+    joinByLink: oc.input(zMeetingHubJoinByLinkInput).output(zMeetingHubJoinByLinkResult),
   },
   // Links to parties, a deal and the calendar event (L1, #2587): the recorder sets and removes them; a page reads only the meetings its viewer reads.
   links: {

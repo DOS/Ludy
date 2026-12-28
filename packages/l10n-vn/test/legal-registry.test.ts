@@ -168,4 +168,30 @@ describe('Offline bitemporal VN tax-law registry (#10814)', () => {
     expect(onEffectiveDate?.status).toBe('effective');
     expect(onEffectiveDate?.citation.shortCode).toBe('NĐ 441/2026/NĐ-CP');
   });
+
+  it('resolves Wave 32-2 citations across 2025-05-17, 2025-06-01, 2025-07-01, 2026-01-01, and 2026-07-01 (#13400)', () => {
+    expect(LEGAL_CITATION_IDS.length).toBeGreaterThanOrEqual(20);
+
+    // Res 198/2025/QH15 Art. 10(4)
+    expect(resolveLegalCitation('vn/nq/198-2025-qh15/art-10', '2025-05-16')?.status).toBe('not_yet_effective');
+    expect(resolveLegalCitation('vn/nq/198-2025-qh15/art-10', '2025-05-17')?.status).toBe('effective');
+
+    // Decree 70/2025/ND-CP
+    expect(resolveLegalCitation('vn/nd/70-2025-nd-cp/art-1', '2025-05-31')?.status).toBe('not_yet_effective');
+    expect(resolveLegalCitation('vn/nd/70-2025-nd-cp/art-1', '2025-06-01')?.status).toBe('effective');
+
+    // Decree 117/2025/ND-CP -> Decree 252/2026/ND-CP Arts. 43-46
+    expect(resolveLegalCitation('vn/nd/117-2025-nd-cp/art-1', '2025-06-30')?.status).toBe('not_yet_effective');
+    expect(resolveLegalCitation('vn/nd/117-2025-nd-cp/art-1', '2025-07-01')?.status).toBe('effective');
+    expect(resolveLegalCitation('vn/nd/117-2025-nd-cp/art-1', '2026-06-30')?.status).toBe('effective');
+    const nd117Expired = resolveLegalCitation('vn/nd/117-2025-nd-cp/art-1', '2026-07-01');
+    expect(nd117Expired?.status).toBe('superseded');
+    expect(nd117Expired?.activeCitation?.id).toBe('vn/nd/252-2026-nd-cp/art-43');
+    expect(resolveLegalCitation('vn/nd/252-2026-nd-cp/art-43', '2026-06-30')?.status).toBe('not_yet_effective');
+    expect(resolveLegalCitation('vn/nd/252-2026-nd-cp/art-43', '2026-07-01')?.status).toBe('effective');
+
+    // Decree 253/2026/ND-CP Art. 50(2)
+    expect(resolveLegalCitation('vn/nd/253-2026-nd-cp/art-50', '2025-12-31')?.status).toBe('not_yet_effective');
+    expect(resolveLegalCitation('vn/nd/253-2026-nd-cp/art-50', '2026-01-01')?.status).toBe('effective');
+  });
 });

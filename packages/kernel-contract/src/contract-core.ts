@@ -386,7 +386,7 @@ export const coreContractParts = {
     // server could not finish. Start returns where to send the browser; the platform sends it back to /meetings/oauth/<platform>/callback, whose screen finishes the attempt with the code and state.
     providers: oc.output(z.array(zMeetingPlatformConnectProvider)),
     connectStart: oc
-      .input(z.strictObject({ provider: zMeetingPlatformConnectProvider }))
+      .input(z.strictObject({ provider: zMeetingPlatformConnectProvider, createMeeting: z.boolean().optional() }))
       .output(z.strictObject({ authorizeUrl: z.url({ protocol: /^https$/ }), state: zOAuthState, expiresAt: z.iso.datetime({ offset: true }) })),
     connectFinish: oc
       .input(z.strictObject({ provider: zMeetingPlatformConnectProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))

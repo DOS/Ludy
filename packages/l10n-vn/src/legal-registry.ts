@@ -30,6 +30,11 @@ export const LEGAL_CITATION_IDS = [
   'vn/tt/133-2016-btc/art-12',
   'vn/tt/99-2025-btc/art-1',
   'vn/nd/441-2026-nd-cp/art-1',
+  'vn/nq/198-2025-qh15/art-10',
+  'vn/nd/70-2025-nd-cp/art-1',
+  'vn/nd/117-2025-nd-cp/art-1',
+  'vn/nd/252-2026-nd-cp/art-43',
+  'vn/nd/253-2026-nd-cp/art-50',
 ] as const;
 export type LegalCitationId = (typeof LEGAL_CITATION_IDS)[number];
 
@@ -371,6 +376,89 @@ export const LEGAL_CITATION_REGISTRY: Readonly<Record<LegalCitationId, LegalCita
     amendedNoteVi: null,
     amendedNoteEn: null,
     officialSourceLabel: 'Chính phủ - Nghị định số 441/2026/NĐ-CP (áp dụng từ kỳ thuế 2026)',
+  },
+  'vn/nq/198-2025-qh15/art-10': {
+    id: 'vn/nq/198-2025-qh15/art-10',
+    shortCode: 'NQ 198/2025/QH15 Điều 10',
+    titleVi: 'Miễn thuế TNDN 03 năm cho doanh nghiệp nhỏ và vừa thành lập mới',
+    titleEn: 'Three-year CIT exemption for newly registered SMEs (Resolution 198/2025/QH15 Art. 10)',
+    summaryVi:
+      'Doanh nghiệp nhỏ và vừa được miễn thuế TNDN trong 03 năm kể từ ngày được cấp Giấy chứng nhận đăng ký doanh nghiệp lần đầu theo Nghị quyết 198/2025/QH15 (cần xác nhận đủ điều kiện, không thuộc diện tái cơ cấu/bên liên kết và kế toán #61 xác nhận).',
+    summaryEn:
+      'Eligible newly registered SMEs are exempt from CIT for 3 years from initial Enterprise Registration Certificate issuance under Resolution 198/2025/QH15 Art. 10(4) (requires explicit opt-in, no disqualifying restructuring/related-party status, and accountant #61 confirmation).',
+    effectiveFrom: '2025-05-17',
+    effectiveTo: null,
+    supersededById: null,
+    amendedNoteVi: null,
+    amendedNoteEn: null,
+    officialSourceLabel: 'Quốc hội nước CHXHCN Việt Nam - Nghị quyết số 198/2025/QH15 (commentary, chờ kế toán #61 xác nhận)',
+  },
+  'vn/nd/70-2025-nd-cp/art-1': {
+    id: 'vn/nd/70-2025-nd-cp/art-1',
+    shortCode: 'NĐ 70/2025/NĐ-CP',
+    titleVi: 'Sửa đổi quy định hóa đơn điện tử (bỏ hủy đơn phương, biên bản thỏa thuận B2B, máy tính tiền)',
+    titleEn: 'E-invoice amendments (cancellation repeal, B2B minutes, cash-register scope; Decree 70/2025)',
+    summaryVi:
+      'Có hiệu lực từ 01/06/2025: bãi bỏ việc tự ý hủy hóa đơn điện tử đã lập sai (chuyển sang thay thế/điều chỉnh), yêu cầu biên bản thỏa thuận khi thay thế/điều chỉnh hóa đơn B2B, và mở rộng diện hóa đơn khởi tạo từ máy tính tiền đối với bán lẻ, ăn uống, lưu trú, vận tải hành khách.',
+    summaryEn:
+      'Effective 2025-06-01: repeals unilateral cancellation of issued e-invoices (use replacement or adjustment), requires signed B2B written agreement minutes before replacement/adjustment, and mandates cash-register e-invoices for qualifying retail, F&B, hospitality, and passenger transport sellers.',
+    effectiveFrom: '2025-06-01',
+    effectiveTo: null,
+    supersededById: null,
+    amendedNoteVi: null,
+    amendedNoteEn: null,
+    officialSourceLabel: 'Chính phủ - Nghị định số 70/2025/NĐ-CP (commentary, chờ kế toán #61 xác nhận)',
+  },
+  'vn/nd/117-2025-nd-cp/art-1': {
+    id: 'vn/nd/117-2025-nd-cp/art-1',
+    shortCode: 'NĐ 117/2025/NĐ-CP',
+    titleVi: 'Khấu trừ, nộp thay thuế trên sàn thương mại điện tử (01/07/2025 đến 30/06/2026)',
+    titleEn: 'E-commerce platform tax withholding (Decree 117/2025/ND-CP, 2025-07-01 to 2026-06-30)',
+    summaryVi:
+      'Áp dụng từ 01/07/2025 đến hết 30/06/2026: sàn thương mại điện tử có chức năng thanh toán khấu trừ, nộp thay thuế đối với hộ/cá nhân kinh doanh. Với người bán là doanh nghiệp bị sàn khấu trừ nhầm hoặc tạm giữ thuế, cần đối chiếu tách riêng để tránh chênh lệch ngân hàng giả và tránh nộp trùng thuế.',
+    summaryEn:
+      'Effective 2025-07-01 through 2026-06-30: payment-enabled marketplaces withhold and remit VAT/PIT on qualifying seller transactions. For corporate (non-HKD) sellers, platform-withheld amounts must be reconciled separately to avoid false bank shortfalls and double-taxation risk.',
+    effectiveFrom: '2025-07-01',
+    effectiveTo: '2026-06-30',
+    supersededById: 'vn/nd/252-2026-nd-cp/art-43',
+    amendedNoteVi:
+      'Hết hiệu lực từ 01/07/2026, được thay thế bởi quy định quản lý thuế TMĐT tại Nghị định 252/2026/NĐ-CP Điều 43-46.',
+    amendedNoteEn:
+      'Superseded from 2026-07-01 by Decree 252/2026/ND-CP Arts. 43-46.',
+    officialSourceLabel: 'Chính phủ - Nghị định số 117/2025/NĐ-CP (commentary, chờ kế toán #61 xác nhận)',
+  },
+  'vn/nd/252-2026-nd-cp/art-43': {
+    id: 'vn/nd/252-2026-nd-cp/art-43',
+    shortCode: 'NĐ 252/2026/NĐ-CP Điều 43-46',
+    titleVi: 'Khấu trừ, nộp thay thuế sàn thương mại điện tử (từ 01/07/2026)',
+    titleEn: 'E-commerce platform withholding rules (Decree 252/2026/ND-CP Arts. 43-46)',
+    summaryVi:
+      'Thay thế Nghị định 117/2025/NĐ-CP từ 01/07/2026 đối với nghĩa vụ khấu trừ, nộp thay thuế GTGT/TNCN của nền tảng thương mại điện tử và đối chiếu hoàn/bù trừ thuế.',
+    summaryEn:
+      'Replaces Decree 117/2025/ND-CP from 2026-07-01 governing e-commerce platform VAT/PIT withholding, remittance, and reconciliation.',
+    effectiveFrom: '2026-07-01',
+    effectiveTo: null,
+    supersededById: null,
+    amendedNoteVi: null,
+    amendedNoteEn: null,
+    officialSourceLabel: 'Chính phủ - Nghị định số 252/2026/NĐ-CP (commentary, chờ kế toán #61 xác nhận)',
+    predecessorId: 'vn/nd/117-2025-nd-cp/art-1',
+  },
+  'vn/nd/253-2026-nd-cp/art-50': {
+    id: 'vn/nd/253-2026-nd-cp/art-50',
+    shortCode: 'NĐ 253/2026/NĐ-CP Điều 50(2)',
+    titleVi: 'Khấu trừ thuế TNCN 10% cộng tác viên/hợp đồng ngắn hạn từ 5 triệu đồng',
+    titleEn: 'Contractor / short-term contract 10% PIT withholding from 5M VND (Decree 253/2026 Art. 50(2))',
+    summaryVi:
+      'Áp dụng từ kỳ thuế 2026: khấu trừ 10% thuế TNCN đối với mỗi lần chi trả từ 5.000.000 đồng trở lên cho cá nhân cư trú không ký hợp đồng lao động hoặc hợp đồng dưới 3 tháng (trước đó là 2.000.000 đồng theo Thông tư 111/2013/TT-BTC Điều 25). Đang chờ kế toán #2535 xác nhận.',
+    summaryEn:
+      'From tax year 2026: 10% PIT withholding applies to single payments of 5,000,000 VND or more to residents with no labor contract or a contract under 3 months (previously 2,000,000 VND under Circular 111/2013/TT-BTC Art. 25). Pending accountant #2535 sign-off.',
+    effectiveFrom: '2026-01-01',
+    effectiveTo: null,
+    supersededById: null,
+    amendedNoteVi: null,
+    amendedNoteEn: null,
+    officialSourceLabel: 'Chính phủ - Nghị định số 253/2026/NĐ-CP (commentary, chờ kế toán #2535 xác nhận)',
   },
 };
 

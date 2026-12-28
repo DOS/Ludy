@@ -1,7 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { INSURANCE_FUNDS, PAYROLL_RULES, REGIONS, listRulesUsed, ruleInForce, sum, type PayrollRule } from '../src/index.ts';
+import {
+  INSURANCE_FUNDS,
+  PAYROLL_RULES,
+  REGIONS,
+  computeContractorPit,
+  listRulesUsed,
+  resolveContractorPitRule,
+  ruleInForce,
+  sum,
+  type PayrollRule,
+} from '../src/index.ts';
 
 // The rule data of the payroll calculator (#2529, ADR-0046 point 2): every row dated, cited and with a status, and no
 // rate or threshold outside it.
@@ -127,6 +137,139 @@ describe('payroll rule data', () => {
 
   it('marks a row confirmed only when the list of confirmed rows names it', () => {
     expect(PAYROLL_RULES.filter((row) => row.status === 'confirmed').map((row) => row.id)).toEqual([...CONFIRMED_ROW_IDS]);
+  });
+
+  it('aligns contractor PIT threshold date-aware (2M TT111/2013 legacy vs 5M Decree 253/2026 commentary) (#13400)', () => {
+    expect(resolveContractorPitRule('2025-12-31')).toMatchObject({
+      thresholdVnd: '2000000',
+      rateResident: '0.1000',
+      ruleId: 'pit_withholding.no_or_short_contract@2013-10-01',
+      status: 'commentary',
+    });
+    expect(resolveContractorPitRule('2026-01-01')).toMatchObject({
+      thresholdVnd: '5000000',
+      rateResident: '0.1000',
+      ruleId: 'pit_withholding.no_or_short_contract@2026-01-01',
+      status: 'commentary',
+    });
+    expect(resolveContractorPitRule('2026-07-01')).toMatchObject({
+      thresholdVnd: '5000000',
+      status: 'commentary',
+    });
+
+    // Legacy 2025-12-31: 3,000,000 VND resident payout triggers 10% withholding
+    expect(
+      computeContractorPit({
+        grossAmount: '3000000',
+        residencyStatus: 'resident',
+        hasTaxCode: true,
+        activeCommitmentId: null,
+        existingMonthlyNonVoidGross: '0',
+        payoutDate: '2025-12-31',
+      }),
+    ).toMatchObject({
+      pitRate: '0.1000',
+      pitAmount: '300000',
+      netAmount: '2700000',
+      thresholdApplied: '2000000',
+      ruleStatus: 'commentary',
+    });
+
+    // Post-2026-01-01: 3,000,000 VND resident payout is below 5M threshold (0% withheld; split warning when cumulative >= 5M)
+    expect(
+      computeContractorPit({
+        grossAmount: '3000000',
+        residencyStatus: 'resident',
+        hasTaxCode: true,
+        activeCommitmentId: null,
+        existingMonthlyNonVoidGross: '2500000',
+        payoutDate: '2026-01-01',
+      }),
+    ).toMatchObject({
+      pitRate: '0.0000',
+      pitAmount: '0',
+      netAmount: '3000000',
+      splitPaymentWarning: true,
+      thresholdApplied: '5000000',
+      ruleStatus: 'commentary',
+    });
+
+    // Post-2026-07-01: 5,000,000 VND resident payout without commitment withholds 10%
+    expect(
+      computeContractorPit({
+        grossAmount: '5000000',
+        residencyStatus: 'resident',
+        hasTaxCode: true,
+        activeCommitmentId: null,
+        existingMonthlyNonVoidGross: '0',
+        payoutDate: '2026-07-01',
+      }),
+    ).toMatchObject({
+      pitRate: '0.1000',
+      pitAmount: '500000',
+      netAmount: '4500000',
+      thresholdApplied: '5000000',
+    });
+
+    // Invalid payoutDate throws RangeError instead of silently matching the 5M rule
+    expect(() => resolveContractorPitRule('not-a-date')).toThrow(RangeError);
+    expect(() => resolveContractorPitRule('2026-1-1')).toThrow(RangeError);
+
+    // Non-resident payout with payoutDate reports pit_non_resident metadata without resident thresholdApplied
+    const nonRes = computeContractorPit({
+      grossAmount: '3000000',
+      residencyStatus: 'non_resident',
+      hasTaxCode: true,
+      activeCommitmentId: 'ignored',
+      existingMonthlyNonVoidGross: '0',
+      payoutDate: '2026-07-01',
+    });
+    expect(nonRes).toMatchObject({
+      pitRate: '0.2000',
+      pitAmount: '600000',
+      netAmount: '2400000',
+      ruleId: 'pit_non_resident.default@2026-01-01',
+      ruleStatus: 'commentary',
+    });
+    expect(nonRes.thresholdApplied).toBeUndefined();
+
+    // Pre-2026 non-resident payout still computes 20% without attaching 2026 pit_non_resident metadata
+    const pre2026NonRes = computeContractorPit({
+      grossAmount: '3000000',
+      residencyStatus: 'non_resident',
+      hasTaxCode: true,
+      activeCommitmentId: 'ignored',
+      existingMonthlyNonVoidGross: '0',
+      payoutDate: '2025-12-31',
+    });
+    expect(pre2026NonRes).toMatchObject({
+      pitRate: '0.2000',
+      pitAmount: '600000',
+      netAmount: '2400000',
+    });
+    expect(pre2026NonRes.ruleId).toBeUndefined();
+    expect(pre2026NonRes.ruleStatus).toBeUndefined();
+    expect(pre2026NonRes.sourceCite).toBeUndefined();
+    expect(pre2026NonRes.thresholdApplied).toBeUndefined();
+
+    // Omitting payoutDate preserves exact legacy 2M behavior for backward compatibility
+    expect(
+      computeContractorPit({
+        grossAmount: '3000000',
+        residencyStatus: 'resident',
+        hasTaxCode: true,
+        activeCommitmentId: null,
+        existingMonthlyNonVoidGross: '0',
+      }),
+    ).toEqual({
+      grossAmount: '3000000',
+      pitRate: '0.1000',
+      pitAmount: '300000',
+      netAmount: '2700000',
+      exemptionCommitmentId: null,
+      splitPaymentWarning: false,
+      monthlyCumulativeGross: '3000000',
+    });
   });
 });
 

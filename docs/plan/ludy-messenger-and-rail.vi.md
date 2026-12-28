@@ -1,8 +1,8 @@
 # Ludy Messenger và App Rail: Bản Đặc tả Thiết kế
 
-> **Trạng thái: Đã duyệt (Quyết định của Owner ngày 2026-12-16).** Ngày: 2026-12-16. Issue: #9274. Nhóm: `line:platform`, `priority:P1`.
+> **Trạng thái: Đã duyệt (Quyết định của Owner ngày 2026-12-16; cập nhật 2026-12-28 cho `@mention` thống nhất trong Messenger, #13378).** Ngày: 2026-12-16. Issue: #9274. Nhóm: `line:platform`, `priority:P1`.
 >
-> Xây dựng dựa trên [DESIGN.md](../../DESIGN.md) (Mục 1.1 về chính sách chỉ dùng Vy & kiến trúc điều hướng), [scope.md](../product/scope.md) (Tiêu chí AI-first cho OPC/SME), và ADR-0055 (Desktop Client). Bản tiếng Anh: [ludy-messenger-and-rail.md](ludy-messenger-and-rail.md).
+> Xây dựng dựa trên [DESIGN.md](../../DESIGN.md) (Mục 1.1 về chính sách đồng nghiệp AI, `@mention` thống nhất trong Chat & kiến trúc điều hướng), [scope.md](../product/scope.md) (Tiêu chí AI-first cho OPC/SME), và ADR-0055 (Desktop Client). Bản tiếng Anh: [ludy-messenger-and-rail.md](ludy-messenger-and-rail.md).
 
 ---
 
@@ -17,7 +17,7 @@ Hợp nhất trải nghiệm Ludy thành một không gian làm việc hàng ng�
 | --- | --- | --- |
 | **1. Phù hợp** | Phục vụ công việc OPC/SME làm ít nhất mỗi tháng | Hợp nhất giao tiếp, duyệt đơn và chuyển đổi bối cảnh hàng ngày cho nhóm nhỏ. |
 | **2. Cốt lõi** | Một người có thể dùng với thiết lập mặc định | Tổ chức 1 người chỉ thấy Vy và luồng duyệt đơn, không rườm rà; Messenger tự mở rộng khi có thêm người. |
-| **3. Có phần AI** | Hành động của AI rõ ràng | Vy là kênh đồng nghiệp AI duy nhất và luôn túc trực. |
+| **3. Có phần AI** | Hành động của AI rõ ràng | Vy là kênh đồng nghiệp AI cấp cao nhất luôn túc trực; trong Messenger người dùng còn có thể `@mention` trực tiếp đồng nghiệp AI đã thuê (`@Ly`, `@Uy`, `@Dy`) trong luồng trả lời. |
 | **4. Người duyệt** | Người duyệt chi tiền, tin nhắn | Thẻ duyệt đơn 1-click giữ nguyên luồng duyệt của con người qua `Runtime.execute()`. |
 | **5. Bảo mật** | Độc lập dữ liệu, chạy được `docker compose up` | Desktop app tải trực tiếp Web SPA; dữ liệu realtime qua SSE/WebSocket/Postgres LISTEN với `org_id` + RLS nghiêm ngặt. |
 
@@ -44,7 +44,7 @@ Menu chuyển ứng dụng thả xuống ở góc trên trái được thay bằ
 
 ## 3. Không gian làm việc Vy Luôn Bật & Cột Phải Thống Nhất
 
-Theo `DESIGN.md` Mục 1.1, Vy là giao diện hỏi đáp và giao việc duy nhất mà người dùng tương tác trực tiếp.
+Theo `DESIGN.md` Mục 1.1 (cập nhật 2026-12-28, #13378), Vy vẫn là trợ lý hỏi đáp cấp cao nhất và điều phối xuyên suốt các ứng dụng chuyên môn (còn trong Ludy Messenger người dùng có thể `@mention` trực tiếp các đồng nghiệp AI đã thuê để giao việc gọn trong luồng trả lời).
 
 - **Cột "Công việc & Hoạt động" hợp nhất ở bên phải:**
   - **Trạng thái & Bộ lọc:** "Tất cả", "Cần anh quyết" (màu đỏ), "Sẵn sàng duyệt" (màu xanh lá cho các bản nháp đã được chuẩn bị bởi Ly, Dy, Uy, Ky), "Đề xuất" (kèm nút "Bắt đầu" 1 click), và "Đang theo dõi" (các nhiệm vụ chạy ngầm).
@@ -55,11 +55,11 @@ Theo `DESIGN.md` Mục 1.1, Vy là giao diện hỏi đáp và giao việc duy n
 
 ## 4. Module Ludy Messenger (Tích hợp Kinh doanh Sâu)
 
-Messenger được tích hợp AI tự nhiên, tuân thủ nghiêm ngặt nguyên tắc chỉ dùng Vy.
+Messenger được tích hợp AI tự nhiên theo `DESIGN.md` Mục 1.1 (cập nhật 2026-12-28, #13378): các ứng dụng chuyên môn giữ nguyên sự gọn gàng (không thêm khung chat riêng cho từng đồng nghiệp AI), còn ngay trong Messenger người dùng có thể `@mention` bất kỳ đồng nghiệp người thật hoặc đồng nghiệp AI nào (`@Vy`, `@Ly`, `@Uy`, `@Dy`) từ một menu `@mention` thống nhất.
 
 - **Cấu trúc:** Kênh toàn công ty, phòng ban, dự án và Tin nhắn trực tiếp (DMs).
 - **Liên kết sâu:** Luồng tin nhắn đính kèm trực tiếp chứng từ Tài chính, cơ hội CRM, tài liệu eSign, và Công việc dưới dạng thẻ tương tác thay vì ảnh chụp màn hình tĩnh.
-- **Tích hợp AI:** Các kênh nhóm, tin nhắn trực tiếp, luồng tin đính kèm đối tượng, thẻ duyệt đơn 1-click và `@Vy` chia sẻ cùng dữ liệu nguồn và chung cột "Công việc & Hoạt động". Không copy paste ảnh chụp màn hình, không có danh sách 5 bot phân mảnh. Vy vẫn là giao diện duy nhất để trao đổi và giao việc; các đồng nghiệp chuyên môn (Ly, Dy, Uy, Ky) đưa lên các bản nháp và cảnh báo tự động trong lĩnh vực của họ.
+- **Tích hợp AI:** Các kênh nhóm, tin nhắn trực tiếp, luồng tin đính kèm đối tượng, thẻ duyệt đơn 1-click và cơ chế `@mention` thống nhất (`@Vy`, `@Ly`, `@Uy`, `@Dy` cùng đồng nghiệp trong nhóm) chia sẻ cùng dữ liệu nguồn và chung cột "Công việc & Hoạt động". Không copy paste ảnh chụp màn hình, không có danh sách 5 bot phân mảnh, và tuyệt đối không spam: đồng nghiệp AI KHÔNG BAO GIỜ tự chen ngang hay gửi tin khi chưa được gọi, mà CHỈ phản hồi gọn trong luồng trả lời (thread) khi được người dùng `@mention` trực tiếp (tác vụ nội bộ R0/R1 tự chạy có dấu vết; tác vụ R2/R3 liên quan tiền/gửi ra ngoài/chi tiêu đăng thẻ Đề xuất Phê duyệt 1-click; đồng nghiệp chưa thuê/đang tắt phản hồi gọn không tốn token). Vy vẫn là trợ lý hỏi đáp cấp cao nhất và điều phối xuyên suốt các ứng dụng chuyên môn.
 - **Bảo mật & Realtime:** Cách ly nghiêm ngặt qua `org_id` và RLS. Truyền tải realtime dùng SSE/WebSocket qua Postgres LISTEN hoặc outbox pattern.
 - **Mặc định:** Công ty 1 người mặc định thấy giao diện tinh gọn (Vy + luồng tin).
 - **Mobile:** Kế hoạch thông báo push trên mobile qua `apps/mobile`.
@@ -94,7 +94,7 @@ flowchart TD
     subgraph Phase2
         D["Kênh & Tin nhắn trực tiếp"]
         E["Luồng tin đính kèm đối tượng"]
-        F["Thẻ duyệt đơn & `@Vy`"]
+        F["Thẻ duyệt đơn & `@mention` thống nhất (`@Vy`, `@Ly`, `@Uy`, `@Dy`)"]
     end
 
     subgraph Phase3

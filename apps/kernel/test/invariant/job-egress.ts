@@ -59,6 +59,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // Daily Vy meeting brief writer (ADR-0049 amendment, #5073 Step 2b-2): invokes writeBrief over member-scoped facts
   // through the deployment's AI endpoint, bound in kernel.ts via member-vy-ports.ts.
   meetingsBriefWriter: ['provider:ai'],
+  // Vy Routines Mode A metered Vietnamese synthesis writer (packages/agent/src/vy-routine.ts, #13366, Step 0 #13385):
+  // calls the deployment's AI endpoint under vy.routine_synthesize after deterministic member-scoped domain reads, with
+  // deterministic template fallback when AI is off or budget is exhausted. Classified before the field exists (PENDING_DEPS).
+  vyRoutineWriter: ['provider:ai'],
   // Dy's words before a customer booking (#6512): the sweep of crm-booking-prep asks the deployment's AI endpoint (InboxReader.meetingBrief) for a short summary written from a contact's deal facts; no customer message, email or phone is in the request. Classified before the field exists (step 0, the PENDING_DEPS pattern).
   bookingBriefReader: ['provider:ai'],
   // Dy's event-driven pre-staged action bundle generator (#9313, graduated from PENDING_DEPS in Step 1): calls packages/agent generator (metered under crm.dy_bundle) for approved triggers when no external sales wake is active.
@@ -81,6 +85,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   adsCreativeWriter: ['provider:ai'],
   // Uy Autopilot metered Vietnamese commentary writer of packages/agent (Wave K4, #13209, graduated from Step 0 #13223): optional numeric-only action explanation through the AI budget meter with deterministic AI-off fallback.
   adsAutopilotNoteWriter: ['provider:ai'],
+  // Ludy Flows zero-tool structured AI step runner of packages/agent (#13365, Slice 1a Step 0 #13386): executes ai.classify, ai.extract, ai.summarize, and ai.draft steps through the AI budget meter under 4-level kill switches with deterministic AI-off fallback; nothing is sent externally without human approval.
+  flowAiRunner: ['provider:ai'],
   // The provisioning port of packages/agent (#7278, #5673): the sweep that creates an org's default Vy and ends a disabled one calls the agent gateway the operator names in AGENT_GATEWAY_URL
   // (an endpoint outside the deployment, through the adapter's own client, which keeps to that one host); unset, the port is the no-op one and reaches nothing. Classified before the field exists
   // (step 0, the PENDING_DEPS rule below), so the base copy of this suite already knows it when the field lands.
@@ -209,6 +215,8 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
 // base copy already knows it. Remove the entry once the field is on the base branch.
 export const PENDING_DEPS: Readonly<Record<string, string>> = {
   meetingsBriefWriter: '#5073',
+  flowAiRunner: '#13365',
+  vyRoutineWriter: '#13366',
 };
 
 // What the classification of WorkerDeps gets wrong (#1663), given its top-level fields: a field DEPS_REACH does not
