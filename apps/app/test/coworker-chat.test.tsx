@@ -2186,6 +2186,19 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
   it('renders 1-click new-conversation recovery CTA on EXTERNAL_AGENT_REJECTED/NOT_FOUND and localized billing error on 402 (#13485)', async () => {
     const onNewThread = vi.fn();
     let mode: 'http_rejected' | 'stream_not_found' | 'http_billing' = 'http_rejected';
+    const freshThreadId = '00000000-0000-7000-8000-000000000109';
+    const mockThreads = [
+      {
+        id: THREAD_GM_ID,
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-err',
+        title: 'Stale thread',
+        archivedAt: null,
+        createdAt: '2026-12-01T00:00:00Z',
+        updatedAt: '2026-12-01T00:00:00Z',
+      },
+    ];
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -2202,40 +2215,23 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
         );
       }
       if (url.includes('/coworkers/gm/threads?') && method === 'GET') {
-        return new Response(
-          JSON.stringify({
-            threads: [
-              {
-                id: THREAD_GM_ID,
-                coworkerKey: 'gm',
-                externalAgentId: 'ext-gm',
-                externalSessionId: 'sess-err',
-                title: 'Stale thread',
-                archivedAt: null,
-                createdAt: '2026-12-01T00:00:00Z',
-                updatedAt: '2026-12-01T00:00:00Z',
-              },
-            ],
-          }),
-          { status: 200 },
-        );
+        return new Response(JSON.stringify({ threads: mockThreads }), { status: 200 });
       }
       if (url.endsWith('/coworkers/gm/threads') && method === 'POST') {
-        return new Response(
-          JSON.stringify({
-            thread: {
-              id: '00000000-0000-7000-8000-000000000109',
-              coworkerKey: 'gm',
-              externalAgentId: 'ext-gm',
-              externalSessionId: 'sess-fresh',
-              title: 'Fresh thread',
-              archivedAt: null,
-              createdAt: '2026-12-02T00:00:00Z',
-              updatedAt: '2026-12-02T00:00:00Z',
-            },
-          }),
-          { status: 201 },
-        );
+        const freshThread = {
+          id: freshThreadId,
+          coworkerKey: 'gm',
+          externalAgentId: 'ext-gm',
+          externalSessionId: 'sess-fresh',
+          title: 'Fresh thread',
+          archivedAt: null,
+          createdAt: '2026-12-02T00:00:00Z',
+          updatedAt: '2026-12-02T00:00:00Z',
+        };
+        if (!mockThreads.some((item) => item.id === freshThread.id)) {
+          mockThreads.unshift(freshThread);
+        }
+        return new Response(JSON.stringify({ thread: freshThread }), { status: 201 });
       }
       if (url.includes('/events')) {
         return new Response(JSON.stringify({ events: [], nextCursor: null }), { status: 200 });
