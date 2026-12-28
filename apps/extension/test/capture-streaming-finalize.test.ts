@@ -130,8 +130,9 @@ function setupStreaming(opts: {
     extensionMeetingStatus: vi.fn(async (meetingId: string) => {
       if (opts.extensionMeetingStatus) return opts.extensionMeetingStatus(meetingId);
       return {
+        state: 'found' as const,
         meetingId,
-        status: 'ready',
+        status: 'ready' as const,
         keepVideo: false,
         liveNotes: false,
         hasAudio: false,
@@ -289,8 +290,9 @@ describe('default-on streaming & fast auto-finalize (#13450)', () => {
         // second status check confirms the server holds the complete 60s audio.
         if (statusCalls === 1) throw new LudyError('NETWORK', 0, 'transient drop');
         return {
+          state: 'found' as const,
           meetingId,
-          status: 'ready',
+          status: 'ready' as const,
           keepVideo: false,
           liveNotes: false,
           hasAudio: true,
