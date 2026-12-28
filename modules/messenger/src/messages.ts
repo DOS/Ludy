@@ -546,27 +546,42 @@ export const messengerMessageSearch = defineQuery({
                   AND cm.user_id = ${userId}::uuid
              )
            )
+      ),
+      recent_candidates AS (
+        SELECT m.id,
+               m.channel_id,
+               c.name AS channel_name,
+               c.kind AS channel_kind,
+               m.parent_message_id,
+               m.sender_kind,
+               m.author_user_id,
+               m.body,
+               m.created_at
+          FROM accessible_channels c
+          JOIN ludy_messenger.message m
+            ON m.org_id = ${ctx.orgId}::uuid
+           AND m.channel_id = c.id
+         WHERE m.deleted_at IS NULL
+         ORDER BY m.id DESC
+         LIMIT 5000
       )
-      SELECT m.id AS message_id,
-             m.channel_id,
-             c.name AS channel_name,
-             c.kind AS channel_kind,
-             m.parent_message_id,
-             m.sender_kind,
-             m.author_user_id,
-             m.body,
-             m.created_at
-        FROM accessible_channels c
-        JOIN ludy_messenger.message m
-          ON m.org_id = ${ctx.orgId}::uuid
-         AND m.channel_id = c.id
+      SELECT rc.id AS message_id,
+             rc.channel_id,
+             rc.channel_name,
+             rc.channel_kind,
+             rc.parent_message_id,
+             rc.sender_kind,
+             rc.author_user_id,
+             rc.body,
+             rc.created_at
+        FROM recent_candidates rc
         CROSS JOIN q
+        CROSS JOIN LATERAL (SELECT ludy_kernel.search_vector(rc.body) AS vec) v
        WHERE q.tsq IS NOT NULL
-         AND m.deleted_at IS NULL
-         AND ludy_kernel.search_vector(m.body) @@ q.tsq
-       ORDER BY pg_catalog.ts_rank(ludy_kernel.search_vector(m.body), q.tsq) DESC NULLS LAST,
-                m.created_at DESC,
-                m.id DESC
+         AND v.vec @@ q.tsq
+       ORDER BY pg_catalog.ts_rank(v.vec, q.tsq) DESC NULLS LAST,
+                rc.created_at DESC,
+                rc.id DESC
        LIMIT ${limit}
     `.execute(ctx.trx);
 

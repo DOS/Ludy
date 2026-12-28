@@ -204,7 +204,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
 
     // memberA sees public root, public thread reply (with parentMessageId), privateCh, and dmCh;
     // soft-deleted message and archived channel message are excluded.
-    const resA = await runtime.execute<MessengerMessageSearchResult>(
+    const resA = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
       { q: 'hoa don dien luc', limit: 20 },
       { actor: asUser('memberA'), orgId },
@@ -221,7 +221,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     expect(replyHit?.parentMessageId).toBe(rootMsg.message.id);
 
     // memberB (not in privateCh or dmCh) ONLY sees publicCh messages.
-    const resB = await runtime.execute<MessengerMessageSearchResult>(
+    const resB = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
       { q: 'hoa don dien luc', limit: 20 },
       { actor: asUser('memberB'), orgId },
@@ -231,7 +231,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
 
     // Explicit channelId pointing to an inaccessible private channel fails closed with 404.
     await expect(
-      runtime.execute(
+      runtime.query(
         'messenger.message.search',
         { q: 'hoa don', channelId: privateCh.id },
         { actor: asUser('memberB'), orgId },
@@ -239,7 +239,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 } satisfies Partial<DomainError>);
 
     // Cross-org isolation: otherOwner in otherOrgId gets zero hits.
-    const resOtherOrg = await runtime.execute<MessengerMessageSearchResult>(
+    const resOtherOrg = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
       { q: 'hoa don dien luc', limit: 20 },
       { actor: asUser('otherOwner'), orgId: otherOrgId },
@@ -247,7 +247,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     expect(resOtherOrg.hits).toEqual([]);
 
     // Punctuation-only query returns empty hits cleanly without SQL error.
-    const resPunct = await runtime.execute<MessengerMessageSearchResult>(
+    const resPunct = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
       { q: '!!!' },
       { actor: asUser('memberA'), orgId },
@@ -255,7 +255,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     expect(resPunct.hits).toEqual([]);
 
     // unreadMentionCount reflects unread mentions for memberA and resets after read.mark.
-    const listBeforeRead = await runtime.execute<MessengerChannelView[]>(
+    const listBeforeRead = await runtime.query<MessengerChannelView[]>(
       'messenger.channel.list',
       { limit: 50 },
       { actor: asUser('memberA'), orgId },
@@ -263,7 +263,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     const pubBeforeRead = listBeforeRead.find((c) => c.id === publicCh.id);
     expect(pubBeforeRead?.unreadMentionCount).toBe(1);
 
-    const getBeforeRead = await runtime.execute<MessengerChannelView>(
+    const getBeforeRead = await runtime.query<MessengerChannelView>(
       'messenger.channel.get',
       { channelId: publicCh.id },
       { actor: asUser('memberA'), orgId },
@@ -275,7 +275,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
       { channelId: publicCh.id },
       { actor: asUser('memberA'), orgId },
     );
-    const listAfterRead = await runtime.execute<MessengerChannelView[]>(
+    const listAfterRead = await runtime.query<MessengerChannelView[]>(
       'messenger.channel.list',
       { limit: 50 },
       { actor: asUser('memberA'), orgId },

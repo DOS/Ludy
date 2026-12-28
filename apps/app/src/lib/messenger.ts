@@ -77,19 +77,20 @@ export function filterChannelsBySidebarFilter(
   channels: readonly MessengerChannelView[],
   filter: MessengerSidebarFilter,
 ): MessengerChannelView[] {
+  const active = channels.filter((c) => c.archivedAt === null);
   switch (filter) {
     case 'all':
-      return [...channels];
+      return active;
     case 'unread':
-      return channels.filter((c) => c.unreadCount > 0);
+      return active.filter((c) => c.unreadCount > 0);
     case 'dm':
-      return channels.filter((c) => c.kind === 'dm');
+      return active.filter((c) => c.kind === 'dm');
     case 'group':
-      return channels.filter((c) => c.kind !== 'dm' && !(c.objectType !== null && c.objectId !== null));
+      return active.filter((c) => c.kind !== 'dm' && !(c.objectType !== null && c.objectId !== null));
     case 'mentions':
-      return channels.filter((c) => (c.unreadMentionCount ?? 0) > 0);
+      return active.filter((c) => (c.unreadMentionCount ?? 0) > 0);
     case 'object':
-      return channels.filter((c) => c.objectType !== null && c.objectId !== null);
+      return active.filter((c) => c.objectType !== null && c.objectId !== null);
   }
 }
 

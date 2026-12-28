@@ -1441,7 +1441,7 @@ describe('AppRail', () => {
   });
 
   it('supports drag-to-resize snapping, double-click toggle, and keyboard Arrow/Enter/Home/End on the resize handle (#13395)', async () => {
-    const { document, body } = domHarness.installScopedDom();
+    const body = domHarness.installScopedDom();
     mockCollapsed = true;
     mockExpandedWidth = 200;
     mockPathname = '/acme/tasks';

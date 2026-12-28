@@ -830,12 +830,17 @@ export function AppRail({
 
     let didDrag = false;
     let lastWidth = startWidth;
+    const prevBodyCursor =
+      typeof document !== 'undefined' && document.body?.style ? document.body.style.cursor : null;
 
     const cleanup = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       window.removeEventListener('keydown', onEscapeKey);
+      if (prevBodyCursor !== null && typeof document !== 'undefined' && document.body?.style) {
+        document.body.style.cursor = prevBodyCursor;
+      }
       if (resizeCleanupRef.current === cleanup) {
         resizeCleanupRef.current = null;
       }
@@ -844,6 +849,9 @@ export function AppRail({
 
     const onPointerMove = (moveEvent: PointerEvent) => {
       if (!didDrag && Math.abs(moveEvent.clientX - startX) < 3) return;
+      if (!didDrag && typeof document !== 'undefined' && document.body?.style) {
+        document.body.style.cursor = 'col-resize';
+      }
       didDrag = true;
       const candidate = computeCandidateWidth(moveEvent.clientX);
       lastWidth = candidate;

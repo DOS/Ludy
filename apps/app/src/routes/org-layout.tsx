@@ -898,12 +898,15 @@ export function OrgLayout() {
               objectThread: tp('messengerObjectThread'),
             },
             onSelect: (channel) => {
-              const relPath = `/messenger?channel=${encodeURIComponent(channel.id)}`;
-              rememberSearchRecord(
-                relPath,
-                channel.kind === 'dm' ? channel.name : `${channel.kind === 'private' ? '🔒 ' : '#'}${channel.name}`,
-                channel.kind === 'dm' ? tp('messengerDm') : tp('messengerChannel'),
-              );
+              // Only record public channels in localStorage recents (never persist private/DM metadata).
+              if (channel.kind === 'public') {
+                const relPath = `/messenger?channel=${encodeURIComponent(channel.id)}`;
+                const channelDetail =
+                  channel.objectType !== null && channel.objectId !== null
+                    ? tp('messengerObjectThread')
+                    : tp('messengerChannel');
+                rememberSearchRecord(relPath, `#${channel.name}`, channelDetail);
+              }
               void navigate({
                 to: '/$slug/messenger',
                 params: { slug },
@@ -921,20 +924,13 @@ export function OrgLayout() {
             },
             formatDate: (iso) => f.date(iso),
             onSelect: (hit) => {
-              const relPath = hit.parentMessageId
-                ? `/messenger?channel=${encodeURIComponent(hit.channelId)}&thread=${encodeURIComponent(hit.parentMessageId)}`
-                : `/messenger?channel=${encodeURIComponent(hit.channelId)}`;
-              const channelLabel =
-                hit.channelKind === 'dm'
-                  ? hit.channelName
-                  : `${hit.channelKind === 'private' ? '🔒 ' : '#'}${hit.channelName}`;
-              rememberSearchRecord(relPath, hit.excerpt, channelLabel);
+              // Never persist message body excerpts or private/DM channel data into localStorage recents.
               void navigate({
                 to: '/$slug/messenger',
                 params: { slug },
                 search: hit.parentMessageId
-                  ? { channel: hit.channelId, thread: hit.parentMessageId }
-                  : { channel: hit.channelId },
+                  ? { channel: hit.channelId, thread: hit.parentMessageId, message: hit.messageId }
+                  : { channel: hit.channelId, message: hit.messageId },
               });
             },
           })

@@ -221,7 +221,7 @@ export function MessengerChannelSidebar({
                   key={option.id}
                   value={option.id}
                   data-testid={`messenger-filter-option-${option.id}`}
-                  className="justify-between rounded-lg px-2.5 data-[checked]:bg-primary/10 data-[checked]:font-medium data-[checked]:text-primary dark:data-[checked]:bg-foreground/10 dark:data-[checked]:text-foreground"
+                  className="justify-between rounded-lg pl-2.5 data-[checked]:bg-primary/10 data-[checked]:font-medium data-[checked]:text-primary dark:data-[checked]:bg-foreground/10 dark:data-[checked]:text-foreground"
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span className="shrink-0 text-muted-foreground">{option.icon}</span>
