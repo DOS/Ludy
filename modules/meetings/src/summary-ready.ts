@@ -6,12 +6,14 @@
 //
 // meetings.summary.ready          the recorder's own command, run by the API right after the run's result was stored as ready (apps/kernel/src/member-vy-ports.ts, never an RPC route of
 //                                 its own): checks the caller is the recorder of a meeting they read and writes one outbox event with ids and the language only. A failed run never calls it.
+// meetings.post_call.summary_ready the worker's twin of it (#13392), for the summary that ran by itself after a recorded call: that run has no session of the recorder, so the system resolves the recorder
+//                                 from the meeting itself (never from the caller) and writes the same event. A meeting that is gone, expired or whose recorder left writes nothing.
 // meetings.summary.ready_notice   the worker's dispatch of that event, in the system's context (the API's role cannot write a notification for a person): reads the event itself, never
 //                                 the job's copy, and writes one notice to the recorder, keyed by the run (one per finished run). A person who turned the kind off gets neither the in-app
 //                                 line nor the mail: the mail is queued only when the in-app notice was written, so the one switch (the notification settings) covers both (and the push), and a second
 //                                 dispatch for the same run writes and sends nothing.
 //
-// meetings.summary.ready trusts the runId it is given: it is reached only from the API's own port (member-vy-ports.ts), never from an RPC route. If it is ever exposed, it must first check that the runId is a
+// meetings.summary.ready and meetings.post_call.summary_ready trust the runId they are given: they are reached only from the API's own port (member-vy-ports.ts) and the worker's (meetings-transcribe.ts), never from an RPC route. If one is ever exposed, it must first check that the runId is a
 // finished summary run of this meeting by this recorder.
 //
 // Browser push (#3736): the kind is listed in the kernel's PUSH_KINDS (packages/kernel/src/push.ts), so after this command ran the worker pushes the notice to the recorder's subscribed devices (a fixed line and the meeting's path, no
@@ -24,6 +26,7 @@ import {
   SUMMARY_READY_MAIL_SOURCE,
   SUMMARY_READY_MAIL_TEMPLATE,
   isMailAddress,
+  zPostCallSummaryReady,
   zSummaryReadyDispatch,
   zSummaryReadyEvent,
   zSummaryReadyMail,
@@ -120,6 +123,34 @@ export const summaryReady = defineCommand({
   },
 });
 
+export const postCallSummaryReady = defineCommand({
+  name: 'meetings.post_call.summary_ready',
+  input: zPostCallSummaryReady,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId.trim().toLowerCase() }),
+  handler: async (ctx, input): Promise<{ queued: boolean }> => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Only a system actor may announce a post-call summary');
+    const meetingId = input.meetingId.trim().toLowerCase();
+    const runId = input.runId.trim().toLowerCase();
+    // The same worker-only lookup the run itself was opened with: no row for a deleted or expired meeting or a recorder who is no longer a member.
+    const { rows } = await sql<{ recorder_user_id: string }>`
+      SELECT recorder_user_id FROM ludy_meetings.meeting_post_call_owner(${ctx.orgId}::uuid, ${meetingId}::uuid, false)`.execute(ctx.trx);
+    const recorder = rows[0]?.recorder_user_id;
+    if (!recorder) {
+      ctx.audit({ meetingId, runId, queued: false });
+      return { queued: false };
+    }
+    await ctx.emit(
+      'meetings.summary.ready',
+      zSummaryReadyEvent.parse({ meetingId, runId, recorderUserId: recorder.trim().toLowerCase(), language: input.language }),
+    );
+    ctx.audit({ meetingId, runId, queued: true });
+    return { queued: true };
+  },
+});
+
 export const summaryReadyNotice = defineCommand({
   name: 'meetings.summary.ready_notice',
   input: zSummaryReadyDispatch,
@@ -194,4 +225,4 @@ export const summaryReadyNotice = defineCommand({
   },
 });
 
-export const summaryReadyCommands = [summaryReady, summaryReadyNotice];
+export const summaryReadyCommands = [summaryReady, postCallSummaryReady, summaryReadyNotice];

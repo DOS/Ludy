@@ -170,6 +170,7 @@ describe('meetings commands and queries construction', () => {
       'meetings.draft.review',
       'meetings.summary.start',
       'meetings.summary.ready',
+      'meetings.post_call.summary_ready',
       'meetings.summary.ready_notice',
       'meetings.translation.copy_result',
       'meetings.translate.start',

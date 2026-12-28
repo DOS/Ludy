@@ -2000,6 +2000,8 @@ export const SUMMARY_READY_MAIL_SOURCE = 'meetings.summary_ready';
 // What the API tells the recorder's own command after a summary run was stored as ready: the meeting and the run (the notice's key: one per finished run).
 export const zSummaryReadyRef = z.strictObject({ meetingId: zId, runId: zId });
 export type SummaryReadyRef = z.infer<typeof zSummaryReadyRef>;
+// What the worker tells the system's twin of that command after an automatic post-call summary was stored as ready (#13392): the language is the one the meeting's audio was opened with; the recorder is looked up, never passed.
+export const zPostCallSummaryReady = z.strictObject({ meetingId: zId, runId: zId, language: z.enum(['vi', 'en']) });
 // The outbox event: ids and the meeting's language, never a word. The recorder is the one who made the run (the command checks it), so the worker's notice reads the recipient here.
 export const zSummaryReadyEvent = z.strictObject({ meetingId: zId, runId: zId, recorderUserId: zId, language: z.enum(['vi', 'en']) });
 export type SummaryReadyEvent = z.infer<typeof zSummaryReadyEvent>;

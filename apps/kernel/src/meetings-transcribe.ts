@@ -7,6 +7,7 @@
 //     private `member_vy` run via `kernel.member_vy.run.start_daily` (re-checking active member, vy.use, all 4 AI kill switches, and
 //     RunMeter.admit), marks `audio_used_at` via `meetings.post_call.mark_used`, transcribes, and upon success chains `meetings.summary`
 //     strictly inside the recorder's private `member_vy` context via `MeetingsSummaryWriter` (never writing org-visible meeting tables).
+//     A summary stored as ready is announced to the recorder (`meetings.post_call.summary_ready`: the in-app notice, the push and the mail of #3730).
 // A job is never retried by the queue: another try would send the audio to the provider again; the recorder can start it again manually.
 import { AiBudgetExhaustedError, mergeChunkTranscripts, transcribeChunks, withAiScope, TranscriptionError, type AiMeter, type TranscribeConfig, type TranscribeInput, type TranscriptSegment } from '@ludy/agent';
 import {
@@ -257,6 +258,7 @@ async function chainPostCallSummary(
     billingSnapshot: deps.billingSnapshot,
   });
   let summaryCode: MemberVyRunErrorCode | null = null;
+  let ready = false;
   try {
     // Re-check once more AFTER start_daily created the summary run row: if the meeting was deleted in the narrow race
     // right before start_daily committed (so the DELETE trigger did not see this run), cancel immediately without calling AI.
@@ -288,6 +290,7 @@ async function chainPostCallSummary(
           outcome: { status: 'ready', body: written.body },
         });
         if (!stored.stored) summaryCode = 'AI_STOPPED';
+        else ready = stored.status === 'ready';
       } else {
         summaryCode = summaryFailureCode(written.errorCode);
         await summaryVy
@@ -306,6 +309,18 @@ async function chainPostCallSummary(
       .catch((error: unknown) => {
         console.error(
           `[meetings-transcribe] org ${orgId.slice(0, 8)} could not close auto-summary run ${started.runId.slice(0, 8)}`,
+          error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
+        );
+      });
+  }
+  // Nobody was at the screen for this run, so the recorder is told as after a run they clicked (#13392). Best effort, ids and the language only: a notice that could not be queued never fails the
+  // summary, and a failed or stopped run sends nothing.
+  if (ready && summaryCode === null) {
+    await deps.runtime
+      .execute('meetings.post_call.summary_ready', { meetingId, runId: started.runId, language }, { actor: SYSTEM, orgId })
+      .catch((error: unknown) => {
+        console.error(
+          `[meetings-transcribe] org ${orgId.slice(0, 8)} auto-summary ready notice not written`,
           error instanceof DomainError ? error.code : error instanceof Error ? error.name : 'error',
         );
       });
