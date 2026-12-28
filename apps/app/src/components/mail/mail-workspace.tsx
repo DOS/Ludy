@@ -130,7 +130,8 @@ function buildReplyDraft(
   currentMailboxEmail: string | null,
   defaultSignatureId: string | null,
 ): MailComposerDraft {
-  const latestMessage = thread?.messages[thread.messages.length - 1] ?? null;
+  const latestMessage =
+    (thread ? [...thread.messages].reverse().find((m) => m.status !== 'draft') : null) ?? null;
   const baseSubject = thread?.subject ?? threadSummary?.subject ?? '';
   const prefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
   const normalizedSubject = baseSubject.toLowerCase().startsWith(prefix.toLowerCase())

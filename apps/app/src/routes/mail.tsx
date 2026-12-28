@@ -1273,8 +1273,8 @@ export function MailPage() {
               ? (threadId, actionItem?: MailAiActionItem) =>
                   setCreateTaskModal({
                     threadId,
-                    title: actionItem?.title ?? activeThreadDetail?.subject ?? '',
-                    description: activeThreadDetail?.snippet ?? '',
+                    title: (actionItem?.title ?? activeThreadDetail?.subject ?? '').trim().slice(0, 300),
+                    description: (activeThreadDetail?.snippet ?? '').trim().slice(0, 8000),
                   })
               : undefined
           }

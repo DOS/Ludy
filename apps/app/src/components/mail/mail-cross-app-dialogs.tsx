@@ -452,9 +452,9 @@ export function MailCreateTaskDialog({
     if (!threadId || !title.trim() || createTaskMutation.isPending) return;
     createTaskMutation.mutate({
       targetThreadId: threadId,
-      targetTitle: title.trim(),
+      targetTitle: title.trim().slice(0, 300),
       targetProjectId: projectId,
-      targetDescription: description.trim(),
+      targetDescription: description.trim().slice(0, 8000),
       targetPriority: priority,
     });
   };
