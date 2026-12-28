@@ -46,7 +46,7 @@ import { Empty, ErrorText, LoadError, PageHeader, ScreenTitle, TableSkeleton } f
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
 import {
-  buildHelpCenterEmbedSnippet,
+  helpCenterEmbedSnippet,
   parseHelpCenterEmbedOriginsText,
   publicHelpArticleUrl,
   publicHelpCenterUrl,
@@ -321,7 +321,7 @@ export function HelpCenterPage() {
   const orgSlug = settings?.orgSlug || slug;
   const portalUrl = publicHelpCenterUrl(origin, orgSlug);
   const embedReady = Boolean(settings?.enabled && settings?.embedEnabled && settings.embedAllowedOrigins.length > 0);
-  const embedSnippet = buildHelpCenterEmbedSnippet(origin, orgSlug, settings?.title);
+  const embedSnippet = helpCenterEmbedSnippet(orgSlug, settings?.title);
 
   const openSettingsModal = () => {
     if (!settings) return;
