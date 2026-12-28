@@ -660,7 +660,12 @@ export async function orchestrateVyToLyDispatch(
         ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
       },
     );
-    if (existing && typeof existing === 'object' && 'idempotencyKey' in existing) {
+    if (
+      existing &&
+      typeof existing === 'object' &&
+      'idempotencyKey' in existing &&
+      (!input.explicitRequest || existing.kind === input.explicitRequest.kind)
+    ) {
       return {
         status: 'reused',
         dispatched: true,

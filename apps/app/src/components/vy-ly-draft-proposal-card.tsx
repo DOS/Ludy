@@ -105,7 +105,7 @@ export function VyLyDraftProposalCard({
                     {item.note && <div className="mt-0.5 text-xs text-subtle-foreground">{item.note}</div>}
                   </TableCell>
                   <TableCell className="px-2 py-2 text-muted-foreground">
-                    {t(stageKey(item.stage))} · {t('vyLyDraftNoticeLevel', { level: item.level })}
+                    {t(stageKey(item.stage))} · {t('vyLyDraftNoticeLevel', { level: String(item.level) })}
                   </TableCell>
                   <TableCell className="px-2 py-2 text-right text-foreground tabular-nums">
                     {item.invoiceCount}

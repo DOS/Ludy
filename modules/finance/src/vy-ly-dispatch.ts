@@ -880,6 +880,9 @@ async function handleApPayoutBatchDraftDispatch(
       ),
     ];
     const loadedAmounts = [...new Set(rows.map((r) => money(r.amount).toFixed(4)))];
+    const sortedInvoiceDates = rows.map((r) => r.invoice_date).sort();
+    const minInvoiceDate = sortedInvoiceDates[0]!;
+    const maxInvoiceDate = sortedInvoiceDates[sortedInvoiceDates.length - 1]!;
 
     const { rows: siblingRows } = await sql<PayableRow>`
       ${basePayablesSelect}
@@ -891,11 +894,15 @@ async function handleApPayoutBatchDraftDispatch(
             AND (
               (${loadedNormInvoices.length > 0}
                 AND pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.btrim(d.invoice_number), '\\s+', '', 'g')) = ANY(${sql.val(loadedNormInvoices)}::text[]))
-              OR p.amount = ANY(${sql.val(loadedAmounts)}::numeric[])
+              OR (
+                p.amount = ANY(${sql.val(loadedAmounts)}::numeric[])
+                AND d.invoice_date >= (${minInvoiceDate}::date - 7)
+                AND d.invoice_date <= (${maxInvoiceDate}::date + 7)
+              )
             )
           )
         )
-      ORDER BY d.invoice_date ASC, p.approved_at ASC, p.id ASC
+      ORDER BY d.invoice_date DESC, p.approved_at DESC, p.id ASC
       LIMIT 500
     `.execute(ctx.trx);
 
