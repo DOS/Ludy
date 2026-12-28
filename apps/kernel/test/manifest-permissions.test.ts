@@ -226,6 +226,8 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command hr.workLocation.update: hr.payroll.run',
       'command kernel.proposal.approve: finance.proposal.approve',
       'command kernel.proposal.approve_many: finance.proposal.approve',
+      'command kernel.proposal.approve_run_batch: finance.proposal.approve',
+      'command kernel.proposal.reject_run_batch: finance.proposal.approve',
       'the approval policy (LEDGER_APPROVE_PERMISSION): finance.proposal.approve',
     ]);
     expect(permissionProblems(MODULE_MANIFESTS, { uses })).toEqual([]);

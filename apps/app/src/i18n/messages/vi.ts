@@ -41174,7 +41174,9 @@ export const vi = {
         proposal: {
           approve: 'Đã duyệt đề xuất',
           approve_many: 'Đã duyệt nhiều đề xuất',
+          approve_run_batch: 'Đã duyệt hàng loạt đề xuất trong lượt chạy định kỳ',
           reject: 'Đã từ chối đề xuất',
+          reject_run_batch: 'Đã từ chối hàng loạt đề xuất trong lượt chạy định kỳ',
           edit: 'Đã sửa đề xuất',
           request: 'Đã yêu cầu lập đề xuất',
           resubmit: 'Đã gửi lại đề xuất để duyệt',
@@ -58470,6 +58472,7 @@ export const vi = {
       PROPOSAL_DECIDED: 'Đề xuất này đã được xử lý',
       PROPOSAL_EXPIRED: 'Đề xuất này đã quá hạn chờ duyệt nên không xử lý được nữa',
       PROPOSAL_NOT_EXPIRED: 'Chỉ gửi lại được đề xuất đã hết hạn',
+      PROPOSAL_NOT_IN_RUN: 'Có đề xuất không thuộc lượt chạy định kỳ này hoặc bạn không có quyền xem',
       PROPOSAL_RESUBMITTED: 'Đề xuất này đã được gửi lại rồi',
       PROPOSAL_SUPERSEDED: 'Chứng từ này đã có đề xuất mới hơn; hãy mở đề xuất đó',
       NOT_RESUBMITTABLE: 'Đề xuất này không gửi lại được; hãy lập một đề xuất mới',
@@ -66402,10 +66405,14 @@ export const vi = {
           create: 'Tạo đề xuất chờ duyệt cho thao tác của đồng nghiệp AI từ Tin nhắn',
         },
         provision: {
+          bind_wake: 'Tự động gắn webhook đánh thức đồng nghiệp AI sau khi cấp phát (đợt quét cấp phát)',
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',
           notify: 'Báo cho chủ sở hữu và quản trị viên của tổ chức rằng agent Gm cứ chưa tạo hoặc gỡ được, và rút thông báo khi đã được (đợt quét cấp phát)',
           reconcile_due: 'Kiểm tra đồng nghiệp AI đang khởi tạo còn cần đồng bộ mã cấp quyền trước khi gọi cổng AI (đợt quét cấp phát)',
           removal_due: 'Kiểm tra agent Gm của tổ chức còn cần gỡ trước khi xóa ở cổng AI (đợt quét cấp phát)',
+        },
+        readiness: {
+          list: 'Xem trạng thái sẵn sàng trực tiếp của các đồng nghiệp AI trong tổ chức',
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',
@@ -66546,9 +66553,11 @@ export const vi = {
       proposal: {
         approve: 'Duyệt đề xuất',
         approve_many: 'Duyệt nhiều đề xuất',
+        approve_run_batch: 'Duyệt hàng loạt đề xuất trong lượt chạy định kỳ',
         edit: 'Sửa đề xuất',
         expire: 'Đánh dấu đề xuất quá hạn',
         reject: 'Từ chối đề xuất',
+        reject_run_batch: 'Từ chối hàng loạt đề xuất trong lượt chạy định kỳ',
         remind: 'Nhắc duyệt đề xuất',
         request: 'Yêu cầu lập đề xuất',
         request_from_flow: 'Xếp hàng đề xuất cần duyệt từ quy trình tự động (hệ thống)',
@@ -66768,12 +66777,16 @@ export const vi = {
           enable: 'Bật lại lịch chạy định kỳ đang tạm dừng',
           finish_run: 'Ghi nhận kết quả hoàn tất lượt chạy định kỳ (hệ thống)',
           get: 'Xem chi tiết một lịch chạy định kỳ',
+          halt_for_coworker: 'Tạm dừng các lịch chạy định kỳ khi tắt hoặc thu hồi đồng nghiệp AI (hệ thống)',
           halt_system: 'Dừng lịch chạy định kỳ khi thay đổi quyền hoặc công tắc dừng (hệ thống)',
           link_proposal_system: 'Gắn đề xuất vào lượt chạy định kỳ (hệ thống)',
           list: 'Xem danh sách lịch chạy định kỳ',
           pause: 'Tạm dừng một lịch chạy định kỳ',
           reclaim_stale: 'Thu hồi lượt chạy định kỳ đang chờ hoặc quá hạn (hệ thống)',
           record_step: 'Ghi nhận bước hoạt động cho lượt chạy định kỳ (hệ thống)',
+          run: {
+            proposals: 'Xem danh sách đề xuất gắn với một lượt chạy định kỳ để duyệt hàng loạt',
+          },
           run_detail: 'Xem chi tiết, các bước và đề xuất của một lượt chạy định kỳ',
           run_now: 'Chạy ngay hoặc chạy thử một lịch chạy định kỳ',
           runs: {
