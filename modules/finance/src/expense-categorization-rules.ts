@@ -510,7 +510,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       return { ...sample, vendorPartyId: raw ? (partyMap.get(raw) ?? null) : null };
     });
 
-    const { candidates, skipped } = detectCandidateExpenseRules(normalizedSamples, { minOccurrences });
+    const { candidates, skipped: omittedGroups } = detectCandidateExpenseRules(normalizedSamples, { minOccurrences });
 
     // Batch-load the entity's chart for every candidate account code once.
     const uniqueAccounts = [...new Set(candidates.map((c) => c.expenseAccountCode))];
@@ -538,7 +538,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
 
       const found = await findExistingRuleForMatcher(ctx, legalEntityId, regime, candidate);
       if (found) {
-        await reconcileExistingRule(ctx, found, candidate, updatedPending, skippedExisting, skipped);
+        await reconcileExistingRule(ctx, found, candidate, updatedPending, skippedExisting, omittedGroups);
         continue;
       }
 
@@ -575,7 +575,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
         // Concurrent insert won the race: re-read the winning row and reconcile target/evidence cleanly.
         const winner = await findExistingRuleForMatcher(ctx, legalEntityId, regime, candidate);
         if (winner) {
-          await reconcileExistingRule(ctx, winner, candidate, updatedPending, skippedExisting, skipped);
+          await reconcileExistingRule(ctx, winner, candidate, updatedPending, skippedExisting, omittedGroups);
         }
         continue;
       }
@@ -587,6 +587,8 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       });
     }
 
+    const skippedConflictCount = countSkippedConflicts(omittedGroups);
+
     ctx.audit({
       legalEntityId,
       regime,
@@ -594,7 +596,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       sampleCount: input.samples.length,
       createdCount: created.length,
       updatedPendingCount: updatedPending.length,
-      skippedConflictCount: countSkippedConflicts(skipped),
+      skippedConflictCount,
       rejectedInvalidRegimeCount: rejectedInvalidRegime.length,
     });
 
@@ -604,7 +606,7 @@ export const detectExpenseCatRuleCandidates = defineCommand({
       created,
       updatedPending,
       skippedExisting,
-      skipped,
+      skipped: omittedGroups,
       rejectedInvalidRegime,
     };
   },
