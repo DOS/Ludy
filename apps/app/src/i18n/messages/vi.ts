@@ -62732,6 +62732,10 @@ export const vi = {
         project_pnl: 'Xem báo cáo lãi lỗ theo dự án, hợp đồng và phòng ban (tháng, quý, lũy kế năm) có đối chiếu với báo cáo kết quả kinh doanh',
         overhead_preview: 'Xem trước phân bổ chi phí chung chưa gắn dự án theo dự án, hợp đồng hoặc phòng ban',
         overhead_propose: 'Tạo đề xuất phiếu kế toán nháp để phân bổ chi phí chung chưa gắn dự án',
+        target: {
+          list: 'Xem danh sách hạn mức ngân sách và biên lãi gộp tối thiểu theo dự án, hợp đồng và phòng ban',
+          set: 'Thiết lập, cập nhật hoặc xóa hạn mức ngân sách và biên lãi gộp tối thiểu theo dự án, hợp đồng hoặc phòng ban',
+        },
       },
       tax_filing_receipt: {
         record: 'Lưu biên nhận nộp tờ khai thuế điện tử (PDF/XML) kèm mã kiểm tra SHA-256',

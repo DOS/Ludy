@@ -579,6 +579,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_crm_help_center.sql',
       // #13308 (Customer Support Help Center Slice 3): org_purge restates the full table list adding ludy_crm.help_center_inquiry ahead of ludy_crm.help_center_settings, preserving the meetings translation policy intact.
       'ludy_crm_help_center_web_inquiry.sql',
+      // #13357 (Wave 30-2 costing targets): org_purge restates the full table list adding ludy_finance.cost_object_target beside ludy_finance.expense_budget, preserving the meetings translation policy intact.
+      'ludy_finance_cost_object_targets.sql',
       // #13408 (Ludy Flows Slice 1b, Refs #13365): org_purge restates the full table list adding ludy_kernel.automation_flow_emitted_event, automation_flow_step_run, automation_flow_run, and automation_flow ahead of proposal, preserving the meetings translation policy intact.
       'ludy_kernel_automation_flows.sql',
     ]);

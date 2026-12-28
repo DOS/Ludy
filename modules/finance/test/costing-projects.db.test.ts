@@ -13,10 +13,15 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import { createPiiShield } from '@ludy/agent';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { CostingProjectPnlReportOut } from '@ludy/kernel-contract';
+import type {
+  CostingProjectPnlReportOut,
+  CostingTargetListOutput,
+  CostingTargetSetOutput,
+} from '@ludy/kernel-contract';
 import { Runtime, defineCommand } from '@ludy/kernel-runtime';
-import { financeCommands, financeManifest, financeQueries } from '../src/index.ts';
+import { executeLyFinanceTool, financeCommands, financeManifest, financeQueries } from '../src/index.ts';
 import { costObjectError } from '../src/ledger.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -771,5 +776,204 @@ suite('Project/Contract Costing & P&L Engine (Wave 29-2, #13187)', () => {
     expect(sep.tieOut.reconciled).toBe(true);
     expect(sep.projects.find((p) => p.costObjectCode === 'PRJ-INV-1')?.opex).toBe('400000');
     expect(sep.projects.find((p) => p.costObjectCode === 'DEPT-OPS')?.opex).toBe('600000');
+  });
+
+  it('persists per-project targets with RBAC, cross-org/LE isolation, decimal.js alerts, and ly_project_pnl PII safety', async () => {
+    const orgA = await makeOrg('TargetOrgA');
+    const orgB = await makeOrg('TargetOrgB');
+    const adminA = await identity('admin-target-a');
+    const memberA = await identity('member-target-a');
+    const entityA2 = randomUUID();
+    await adminQuery(
+      "INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1::uuid, $2::uuid, 'admin'), ($1::uuid, $3::uuid, 'member')",
+      [orgA.orgId, adminA, memberA],
+    );
+    await adminQuery(
+      "INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by) VALUES ($1::uuid, $2::uuid, 'Branch 2', 'company', $3::uuid)",
+      [orgA.orgId, entityA2, orgA.owner],
+    );
+
+    // Configure Global US GAAP on Org A default entity (USD, 2 decimal places).
+    await configureBooksRegime(orgA, 'us_gaap', '2026-01-01');
+
+    // RBAC: member and viewer cannot write targets; agent actor refused.
+    await expect(
+      rt.execute(
+        'finance.costing.target.set',
+        { kind: 'project', code: 'PRJ-USD', targetBudget: '1000.00', minGrossMarginPct: '25.00' },
+        { actor: asUser(memberA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      rt.execute(
+        'finance.costing.target.set',
+        { kind: 'project', code: 'PRJ-USD', targetBudget: '1000.00', minGrossMarginPct: '25.00' },
+        { actor: asUser(orgA.viewer), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      rt.execute(
+        'finance.costing.target.set',
+        { kind: 'project', code: 'PRJ-USD', targetBudget: '1000.00', minGrossMarginPct: '25.00' },
+        {
+          actor: { type: 'agent', agentId: randomUUID(), runId: randomUUID() },
+          orgId: orgA.orgId,
+          idempotencyKey: randomUUID(),
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Owner inserts over-budget target; admin inserts low-margin target; owner inserts ok target.
+    const saved1 = await rt.execute<CostingTargetSetOutput>(
+      'finance.costing.target.set',
+      { kind: 'project', code: 'prj-over', targetBudget: '800.50', minGrossMarginPct: '15.00' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(saved1).toMatchObject({ kind: 'project', code: 'PRJ-OVER', targetBudget: '800.5', minGrossMarginPct: '15.00', deleted: false });
+
+    await rt.execute<CostingTargetSetOutput>(
+      'finance.costing.target.set',
+      { kind: 'contract', code: 'CTR-LOW', targetBudget: '900.00', minGrossMarginPct: '40.00' },
+      { actor: asUser(adminA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<CostingTargetSetOutput>(
+      'finance.costing.target.set',
+      { kind: 'department', code: 'DEPT-OK', targetBudget: '500.00', minGrossMarginPct: '30.00' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Post US GAAP entries in 2026-10 (exact decimal cents, cash account 1010).
+    await postEntryViaDefiner(orgA, {
+      date: '2026-10-05',
+      description: 'US GAAP project P&L test',
+      lines: [
+        { line_no: 1, account_code: '1010', debit: '3000.00', credit: '0' },
+        { line_no: 2, account_code: '4000', debit: '0', credit: '1000.00', costObjectKind: 'project', costObjectCode: 'PRJ-OVER' },
+        { line_no: 3, account_code: '4000', debit: '0', credit: '1000.00', costObjectKind: 'contract', costObjectCode: 'CTR-LOW' },
+        { line_no: 4, account_code: '4000', debit: '0', credit: '500.00', costObjectKind: 'department', costObjectCode: 'DEPT-OK' },
+        { line_no: 5, account_code: '4000', debit: '0', credit: '500.00', costObjectKind: 'project', costObjectCode: 'PRJ-NONE' },
+        // Direct costs (5000): PRJ-OVER = 700.51, CTR-LOW = 650.00 (35% gross margin < 40%), DEPT-OK = 200.00 (60%), PRJ-NONE = 100.00
+        { line_no: 6, account_code: '5000', debit: '700.51', credit: '0', costObjectKind: 'project', costObjectCode: 'PRJ-OVER' },
+        { line_no: 7, account_code: '5000', debit: '650.00', credit: '0', costObjectKind: 'contract', costObjectCode: 'CTR-LOW' },
+        { line_no: 8, account_code: '5000', debit: '200.00', credit: '0', costObjectKind: 'department', costObjectCode: 'DEPT-OK' },
+        { line_no: 9, account_code: '5000', debit: '100.00', credit: '0', costObjectKind: 'project', costObjectCode: 'PRJ-NONE' },
+        // OpEx (6200): PRJ-OVER = 100.00 -> total spend = 800.51 (> 800.50 by 0.01!)
+        { line_no: 10, account_code: '6200', debit: '100.00', credit: '0', costObjectKind: 'project', costObjectCode: 'PRJ-OVER' },
+        { line_no: 11, account_code: '1010', debit: '0', credit: '1750.51' },
+      ],
+    });
+
+    const pnl = await rt.query<CostingProjectPnlReportOut>(
+      'finance.costing.project_pnl',
+      { periodKind: 'month', period: '2026-10' },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId },
+    );
+    expect(pnl.regime).toBe('us_gaap');
+    expect(pnl.tieOut.reconciled).toBe(true);
+    expect(pnl.targetAlertCounts).toEqual({
+      overBudgetCount: 1,
+      lowMarginCount: 1,
+      okCount: 1,
+      unconfiguredCount: 1,
+    });
+    expect(pnl.projects.find((p) => p.costObjectCode === 'PRJ-OVER')).toMatchObject({
+      grossMarginPct: '29.95',
+      budgetVariance: '0.01',
+      overBudget: true,
+      lowMargin: false,
+      targetStatus: 'over_budget',
+    });
+    expect(pnl.projects.find((p) => p.costObjectCode === 'CTR-LOW')).toMatchObject({
+      grossMarginPct: '35.00',
+      marginVariancePct: '-5.00',
+      overBudget: false,
+      lowMargin: true,
+      targetStatus: 'low_margin',
+    });
+    expect(pnl.projects.find((p) => p.costObjectCode === 'DEPT-OK')).toMatchObject({
+      grossMarginPct: '60.00',
+      overBudget: false,
+      lowMargin: false,
+      targetStatus: 'ok',
+    });
+    expect(pnl.projects.find((p) => p.costObjectCode === 'PRJ-NONE')).toMatchObject({
+      targetStatus: 'unconfigured',
+    });
+
+    // Execute ly_project_pnl through the real read-only Runtime runner without passing actorCtx.currency.
+    const lyRes = await executeLyFinanceTool(
+      rt,
+      'ly_project_pnl',
+      { periodKind: 'month', period: '2026-10', limit: 10 },
+      { actor: asUser(orgA.viewer), orgId: orgA.orgId, legalEntityId: orgA.entity, shield: createPiiShield() },
+    );
+    expect(lyRes.traceChip).toMatchObject({ tool: 'ly_project_pnl', status: 'done', rowCount: 4 });
+    const lyJson = JSON.stringify(lyRes.maskedPayload);
+    expect(lyJson).not.toContain('"label"');
+    expect(lyJson).not.toContain('PRJ-OVER');
+    expect(lyJson).toContain('[COST_OBJECT_1]');
+    expect(lyRes.maskedPayload).toMatchObject({
+      regime: 'us_gaap',
+      currency: 'USD',
+      tieOut: { reconciled: true },
+      targetAlertCounts: { overBudgetCount: 1, lowMarginCount: 1, okCount: 1, unconfiguredCount: 1 },
+    });
+
+    // Reject fractional budget scale on zero-decimal VND books (assertBookAmount).
+    await expect(
+      rt.execute(
+        'finance.costing.target.set',
+        { kind: 'project', code: 'PRJ-VND', targetBudget: '100.50', minGrossMarginPct: null },
+        { actor: asUser(orgB.owner), orgId: orgB.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'AMOUNT_SCALE' });
+
+    // Cross-org and cross-legal-entity isolation.
+    const listOrgB = await rt.query<CostingTargetListOutput>(
+      'finance.costing.target.list',
+      {},
+      { actor: asUser(orgB.owner), orgId: orgB.orgId },
+    );
+    expect(listOrgB.items).toEqual([]);
+    const listEntity2 = await rt.query<CostingTargetListOutput>(
+      'finance.costing.target.list',
+      { legalEntityId: entityA2 },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(listEntity2.items).toEqual([]);
+
+    // Setting both targetBudget and minGrossMarginPct to null deletes the row and audits it.
+    const cleared = await rt.execute<CostingTargetSetOutput>(
+      'finance.costing.target.set',
+      { kind: 'project', code: 'PRJ-OVER', targetBudget: null, minGrossMarginPct: null },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(cleared.deleted).toBe(true);
+    const listAfterClear = await rt.query<CostingTargetListOutput>(
+      'finance.costing.target.list',
+      { kind: 'project', code: 'PRJ-OVER' },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(listAfterClear.items).toEqual([]);
+
+    // Audit rows recorded ok mutations without raw cost_object_code (ADR-0017), and denied attempts separately.
+    const audits = await adminQuery<{ detail: Record<string, unknown> }>(
+      "SELECT detail FROM ludy_kernel.audit_event WHERE org_id = $1::uuid AND command = 'finance.costing.target.set' AND outcome = 'ok' ORDER BY occurred_at",
+      [orgA.orgId],
+    );
+    expect(audits.length).toBe(4);
+    for (const row of audits) {
+      expect(row.detail).not.toHaveProperty('cost_object_code');
+    }
+    expect(audits[3]?.detail).toMatchObject({
+      cost_object_kind: 'project',
+      previous_target_budget: '800.50',
+      deleted: true,
+    });
+    const deniedAudits = await adminQuery<{ n: string }>(
+      "SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1::uuid AND command = 'finance.costing.target.set' AND outcome = 'denied'",
+      [orgA.orgId],
+    );
+    expect(Number(deniedAudits[0]?.n)).toBeGreaterThanOrEqual(2);
   });
 });
