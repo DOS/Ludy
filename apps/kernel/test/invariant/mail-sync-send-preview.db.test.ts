@@ -27,6 +27,7 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import type { MailDraftSaveResult, MailMessageSendResult, MailThreadListResult } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -190,8 +191,8 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     workerDb = createDb(workerPool);
 
     const registered = {
-      commands: [...kernelCommands, ...mailCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...mailQueries],
+      commands: [...kernelCommands, ...financeCommands, ...mailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries, ...mailQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);
     workerRuntime = new Runtime(workerDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register(registered);

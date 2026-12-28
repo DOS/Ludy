@@ -607,6 +607,7 @@ export const mailDraftSave = defineCommand({
         is_read: true,
         send_attempt: 0,
         sent_at: null,
+        pii_erased_at: null,
         tainted: false,
         external_call_key: null,
         error_code: null,

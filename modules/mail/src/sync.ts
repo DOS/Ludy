@@ -220,6 +220,11 @@ export const mailSyncApply = defineCommand({
       return inserted.id;
     };
 
+    const candidatePruneFolders = new Map<string, { threadId: string; folderId: string }>();
+    const markPruneCandidate = (threadId: string, folderId: string) => {
+      candidatePruneFolders.set(`${threadId}:${folderId}`, { threadId, folderId });
+    };
+
     let upserted = 0;
     for (const msg of input.messages) {
       if (msg.sanitizedHtmlKey) {
@@ -304,7 +309,7 @@ export const mailSyncApply = defineCommand({
 
       let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id', 'status', 'sent_at', 'external_call_key'])
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
@@ -315,7 +320,7 @@ export const mailSyncApply = defineCommand({
       if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
         existingMsg = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id', 'status', 'sent_at', 'external_call_key'])
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
@@ -329,9 +334,13 @@ export const mailSyncApply = defineCommand({
         messageId = existingMsg.id;
         if (existingMsg.thread_id !== threadRow.id) {
           affectedThreads.add(existingMsg.thread_id);
+          markPruneCandidate(existingMsg.thread_id, existingMsg.folder_id);
+        } else if (existingMsg.folder_id !== primaryFolderId && !folderIds.includes(existingMsg.folder_id)) {
+          markPruneCandidate(existingMsg.thread_id, existingMsg.folder_id);
         }
         const reconciledPendingSend =
           existingMsg.status === 'queued' || existingMsg.status === 'sending' || existingMsg.status === 'ambiguous';
+        const wasPiiErased = existingMsg.pii_erased_at != null;
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
@@ -340,8 +349,16 @@ export const mailSyncApply = defineCommand({
             provider_message_id: msg.providerMessageId,
             is_read: msg.isRead,
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
-            sanitized_html_key: msg.sanitizedHtmlKey ?? null,
-            has_remote_images: msg.hasRemoteImages,
+            // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
+            ...(wasPiiErased
+              ? {
+                  sanitized_html_key: null,
+                  has_remote_images: false,
+                }
+              : {
+                  sanitized_html_key: msg.sanitizedHtmlKey ?? null,
+                  has_remote_images: msg.hasRemoteImages,
+                }),
             ...(reconciledPendingSend
               ? {
                   status: 'sent' as const,
@@ -401,6 +418,7 @@ export const mailSyncApply = defineCommand({
             is_read: msg.isRead,
             send_attempt: 0,
             sent_at: sentAt,
+            pii_erased_at: null,
             tainted: true,
             external_call_key: null,
             error_code: null,
@@ -465,10 +483,13 @@ export const mailSyncApply = defineCommand({
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', 'in', input.deletedProviderMessageIds)
         .where('status', '<>', 'draft')
-        .returning('thread_id')
+        .returning(['thread_id', 'folder_id'])
         .execute();
       deleted += removed.length;
-      for (const row of removed) affectedThreads.add(row.thread_id);
+      for (const row of removed) {
+        affectedThreads.add(row.thread_id);
+        markPruneCandidate(row.thread_id, row.folder_id);
+      }
     }
 
     for (const delUid of input.deletedProviderUids) {
@@ -481,10 +502,13 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('provider_uid', '=', String(delUid.uid))
         .where('status', '<>', 'draft')
-        .returning('thread_id')
+        .returning(['thread_id', 'folder_id'])
         .execute();
       deleted += removed.length;
-      for (const row of removed) affectedThreads.add(row.thread_id);
+      for (const row of removed) {
+        affectedThreads.add(row.thread_id);
+        markPruneCandidate(row.thread_id, row.folder_id);
+      }
     }
 
     let flagUpdated = 0;
@@ -589,6 +613,27 @@ export const mailSyncApply = defineCommand({
       }
       affectedThreads.add(target.thread_id);
       flagUpdated += 1;
+    }
+
+    for (const { threadId, folderId } of candidatePruneFolders.values()) {
+      const stillPresent = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('thread_id', '=', threadId)
+        .where('folder_id', '=', folderId)
+        .limit(1)
+        .executeTakeFirst();
+      if (!stillPresent) {
+        await ctx.trx
+          .deleteFrom('ludy_mail.thread_folder')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', threadId)
+          .where('folder_id', '=', folderId)
+          .execute();
+      }
     }
 
     for (const threadId of affectedThreads) {

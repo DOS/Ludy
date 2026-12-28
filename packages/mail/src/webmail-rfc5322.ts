@@ -18,6 +18,8 @@ export interface OutboundRfc822Attachment {
   filename: string;
   contentType: string;
   content: Uint8Array;
+  isInline?: boolean | undefined;
+  contentId?: string | null | undefined;
 }
 
 export interface BuildOutboundRfc822Input {
@@ -315,6 +317,15 @@ function sanitizeContentType(ct: string): string {
   return cleaned;
 }
 
+function sanitizeContentId(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512 || hasControlChar(trimmed)) return null;
+  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  if (inner.length === 0 || inner.includes('<') || inner.includes('>') || /\s/.test(inner)) return null;
+  return `<${inner}>`;
+}
+
 /**
  * Builds an RFC 5322 / MIME outbound message string (CRLF line endings).
  * Never emits `Bcc` headers into the wire message; preserves `Message-ID`, `In-Reply-To`, and `References`.
@@ -408,8 +419,38 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
     };
   };
 
-  const bodySection = buildBodySection();
-  if (attachments.length === 0) {
+  let bodySection = buildBodySection();
+  const inlineAttachments: Array<{ att: OutboundRfc822Attachment; safeCid: string }> = [];
+  const regularAttachments: OutboundRfc822Attachment[] = [];
+  for (const att of attachments) {
+    const safeCid = sanitizeContentId(att.contentId);
+    if (att.isInline === true && htmlPartBytes !== null && safeCid !== null) {
+      inlineAttachments.push({ att, safeCid });
+    } else {
+      regularAttachments.push(att);
+    }
+  }
+
+  if (inlineAttachments.length > 0) {
+    const relBoundary = `ludy-rel-${randomBytes(12).toString('hex')}`;
+    const relParts: string[] = [
+      `--${relBoundary}\r\n${bodySection.contentTypeHeader}\r\n\r\n${bodySection.body}`,
+    ];
+    for (const { att, safeCid } of inlineAttachments) {
+      const safeName = sanitizeAttachmentFilename(att.filename);
+      const safeType = sanitizeContentType(att.contentType);
+      relParts.push(
+        `--${relBoundary}\r\nContent-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: inline; filename="${safeName}"\r\nContent-ID: ${safeCid}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
+      );
+    }
+    relParts.push(`--${relBoundary}--`);
+    bodySection = {
+      contentTypeHeader: `Content-Type: multipart/related; boundary="${relBoundary}"`,
+      body: relParts.join('\r\n'),
+    };
+  }
+
+  if (regularAttachments.length === 0) {
     headers.push(bodySection.contentTypeHeader);
     return {
       rawRfc822: `${headers.join('\r\n')}\r\n\r\n${bodySection.body}`,
@@ -423,11 +464,14 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
   const mixedParts: string[] = [
     `--${mixedBoundary}\r\n${bodySection.contentTypeHeader}\r\n\r\n${bodySection.body}`,
   ];
-  for (const att of attachments) {
+  for (const att of regularAttachments) {
     const safeName = sanitizeAttachmentFilename(att.filename);
     const safeType = sanitizeContentType(att.contentType);
+    const disposition = att.isInline === true ? 'inline' : 'attachment';
+    const safeCid = sanitizeContentId(att.contentId);
+    const cidLine = safeCid ? `\r\nContent-ID: ${safeCid}` : '';
     mixedParts.push(
-      `--${mixedBoundary}\r\nContent-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: attachment; filename="${safeName}"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
+      `--${mixedBoundary}\r\nContent-Type: ${safeType}; name="${safeName}"\r\nContent-Disposition: ${disposition}; filename="${safeName}"${cidLine}\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(att.content)}`,
     );
   }
   mixedParts.push(`--${mixedBoundary}--`);

@@ -57684,7 +57684,7 @@ export const vi = {
       MAILBOX_SCOPE_MISSING: 'Vui lòng cấp đủ quyền đọc và gửi email để bật đồng bộ 2 chiều.',
       MAILBOX_STATE_INVALID: 'Không thể đổi trạng thái hộp thư ở trạng thái hiện tại.',
       DRAFT_CONFLICT: 'Bản nháp đã thay đổi hoặc đã được đưa vào hàng đợi gửi. Hãy tải lại trước khi thử lại.',
-      MAILBOX_CONFIG_INVALID: 'Cấu hình IMAP/SMTP của hộp thư chưa đầy đủ hoặc không hợp lệ.',
+      MAILBOX_CONFIG_INVALID: 'Cấu hình máy chủ nhận và gửi thư của hộp thư chưa đầy đủ hoặc không hợp lệ.',
       MAILBOX_PROVIDER_UNCONFIGURED: 'Máy chủ chưa cấu hình trình kết nối cho nhà cung cấp hộp thư này.',
       MAIL_ATTACHMENT_TOO_LARGE: 'Tổng dung lượng tệp đính kèm vượt quá giới hạn 25 MB.',
       MAIL_DRAFT_NOT_FOUND: 'Không tìm thấy bản nháp email này.',

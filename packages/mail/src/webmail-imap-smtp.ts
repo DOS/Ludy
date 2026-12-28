@@ -247,6 +247,39 @@ function extractHeaderMessageId(rawRfc822: string): string | null {
   return match?.[1] ?? null;
 }
 
+function buildOversizedMessageStub(headerBytes: Uint8Array | null, reportedSize: number | null): Uint8Array {
+  const safeHeaders: string[] = [];
+  if (headerBytes && headerBytes.byteLength > 0) {
+    const rawHeaderText = Buffer.from(headerBytes.subarray(0, 65_536))
+      .toString('utf8')
+      .replace(/\r\n|\r|\n/g, '\r\n');
+    const lines = rawHeaderText.split('\r\n');
+    const unfolded: string[] = [];
+    for (const line of lines) {
+      if (line === '') break;
+      if ((line.startsWith(' ') || line.startsWith('\t')) && unfolded.length > 0) {
+        unfolded[unfolded.length - 1] = `${unfolded[unfolded.length - 1]} ${line.trim()}`;
+      } else {
+        unfolded.push(line);
+      }
+    }
+    const ALLOWED_HEADERS = /^(from|to|cc|subject|date|message-id|in-reply-to|references):/i;
+    for (const h of unfolded) {
+      if (ALLOWED_HEADERS.test(h) && !h.includes('\0')) {
+        safeHeaders.push(h.slice(0, 2000));
+      }
+    }
+  }
+  if (!safeHeaders.some((h) => /^subject:/i.test(h))) {
+    safeHeaders.push('Subject: [Oversized message]');
+  }
+  safeHeaders.push('MIME-Version: 1.0');
+  safeHeaders.push('Content-Type: text/plain; charset="utf-8"');
+  const sizeLabel = reportedSize !== null ? ` (${reportedSize} bytes)` : '';
+  const body = `[Message body omitted: exceeded 25 MiB IMAP sync size limit${sizeLabel}]`;
+  return Buffer.from(`${safeHeaders.join('\r\n')}\r\n\r\n${body}`, 'utf8');
+}
+
 export class LudyMailImapSmtpConnector {
   readonly provider = 'imap_smtp' as const;
   private readonly timeoutMs: number;
@@ -403,13 +436,21 @@ export class LudyMailImapSmtpConnector {
       if (mode === 'implicit') {
         const greet = await readSmtpResponse(reader);
         if (greet.code !== 220) {
-          throw new DomainError('MAILBOX_SEND_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`);
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `Unexpected SMTPS greeting ${greet.code}`, {
+            definite: true,
+            phase: 'pre_data',
+            smtpCode: greet.code,
+          });
         }
       }
       socket.write('EHLO ludy.local\r\n');
       const ehlo = await readSmtpResponse(reader);
       if (ehlo.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP EHLO failed (${ehlo.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: ehlo.code,
+        });
       }
       const authPlain = Buffer.from(`\0${user}\0${pass}`, 'utf8').toString('base64');
       socket.write(`AUTH PLAIN ${authPlain}\r\n`);
@@ -420,24 +461,40 @@ export class LudyMailImapSmtpConnector {
       socket.write(`MAIL FROM:<${fromAddress}>\r\n`);
       const mailFrom = await readSmtpResponse(reader);
       if (mailFrom.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP MAIL FROM rejected (${mailFrom.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP MAIL FROM rejected (${mailFrom.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: mailFrom.code,
+        });
       }
       for (const rcpt of recipients) {
         socket.write(`RCPT TO:<${rcpt}>\r\n`);
         const rcptRes = await readSmtpResponse(reader);
         if (rcptRes.code !== 250 && rcptRes.code !== 251) {
-          throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP RCPT TO rejected (${rcptRes.code})`);
+          throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP RCPT TO rejected (${rcptRes.code})`, {
+            definite: true,
+            phase: 'pre_data',
+            smtpCode: rcptRes.code,
+          });
         }
       }
       socket.write('DATA\r\n');
       const dataStart = await readSmtpResponse(reader);
       if (dataStart.code !== 354) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP DATA rejected (${dataStart.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP DATA rejected (${dataStart.code})`, {
+          definite: true,
+          phase: 'pre_data',
+          smtpCode: dataStart.code,
+        });
       }
       socket.write(`${stuffed}\r\n.\r\n`);
       const dataDone = await readSmtpResponse(reader);
       if (dataDone.code !== 250) {
-        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP message delivery failed (${dataDone.code})`);
+        throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP message delivery failed (${dataDone.code})`, {
+          definite: false,
+          phase: 'post_data',
+          smtpCode: dataDone.code,
+        });
       }
       socket.write('QUIT\r\n');
       return {
@@ -464,6 +521,7 @@ export class LudyMailImapSmtpConnector {
       uidnext: number | null;
       highestmodseq: string | null;
       knownUids: readonly number[];
+      flagSweepOffset?: number;
     },
     opts?: { maxMessages?: number; isSentFolder?: boolean },
   ): Promise<{
@@ -471,6 +529,8 @@ export class LudyMailImapSmtpConnector {
     upserts: WebmailSyncedRawMessage[];
     deletedUids: number[];
     flagUpdates: WebmailFlagUpdate[];
+    nextFlagSweepOffset: number;
+    hasMore: boolean;
   }> {
     this.assertConfig(config);
     assertNoControlChars(secret.username, 'IMAP username');
@@ -556,12 +616,19 @@ export class LudyMailImapSmtpConnector {
 
       const flagUpdates: WebmailFlagUpdate[] = [];
       const presentKnownUids = serverUids.filter((u) => knownUidSet.has(u));
+      let nextFlagSweepOffset = 0;
       if (!uidvalidityReset && presentKnownUids.length > 0) {
         const flagTag = nextTag();
         if (supportsCondstore && priorState.highestmodseq && /^\d+$/.test(priorState.highestmodseq)) {
           socket.write(`${flagTag} UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE ${priorState.highestmodseq})\r\n`);
         } else {
-          const slice = presentKnownUids.slice(-200);
+          // Rotate across all known UIDs in batches of 200 so non-CONDSTORE servers reconcile flags for older messages too.
+          const FLAG_SWEEP_BATCH = 200;
+          const total = presentKnownUids.length;
+          const rawStart = priorState.flagSweepOffset ?? 0;
+          const start = Number.isInteger(rawStart) && rawStart >= 0 && rawStart < total ? rawStart : 0;
+          const slice = presentKnownUids.slice(start, start + FLAG_SWEEP_BATCH);
+          nextFlagSweepOffset = start + FLAG_SWEEP_BATCH < total ? start + FLAG_SWEEP_BATCH : 0;
           socket.write(`${flagTag} UID FETCH ${slice.join(',')} (UID FLAGS)\r\n`);
         }
         const flagRes = await readImapTagged(reader, flagTag);
@@ -581,15 +648,41 @@ export class LudyMailImapSmtpConnector {
         }
       }
 
-      const newUids = serverUids.filter((u) => !knownUidSet.has(u)).slice(-maxMessages);
+      // Fetch missing UIDs in deterministic ascending order so backfills > maxMessages drain completely without starvation.
+      const missingUids = serverUids.filter((u) => !knownUidSet.has(u));
+      const newUids = missingUids.slice(0, maxMessages);
+      const hasMore = missingUids.length > newUids.length;
+
+      // Pre-check RFC822.SIZE so an oversized message (> 25 MiB) never aborts the entire folder sync.
+      const sizeByUid = new Map<number, number>();
+      if (newUids.length > 0) {
+        const sizeTag = nextTag();
+        socket.write(`${sizeTag} UID FETCH ${newUids.join(',')} (UID RFC822.SIZE)\r\n`);
+        const sizeRes = await readImapTagged(reader, sizeTag);
+        if (sizeRes.status === 'OK') {
+          for (const line of sizeRes.untagged) {
+            const uMatch = /\bUID\s+(\d+)\b/i.exec(line);
+            const sMatch = /\bRFC822\.SIZE\s+(\d+)\b/i.exec(line);
+            if (uMatch?.[1] && sMatch?.[1]) {
+              sizeByUid.set(Number(uMatch[1]), Number(sMatch[1]));
+            }
+          }
+        }
+      }
+
       const upserts: WebmailSyncedRawMessage[] = [];
+      let abortedEarly = false;
       for (const uid of newUids) {
+        const reportedSize = sizeByUid.get(uid) ?? null;
+        const isOversized = reportedSize !== null && reportedSize > MAX_LITERAL_BYTES;
         const fetchTag = nextTag();
-        socket.write(`${fetchTag} UID FETCH ${uid} (UID FLAGS INTERNALDATE BODY.PEEK[])\r\n`);
+        const fetchItem = isOversized ? 'BODY.PEEK[HEADER]' : 'BODY.PEEK[]';
+        socket.write(`${fetchTag} UID FETCH ${uid} (UID FLAGS INTERNALDATE ${fetchItem})\r\n`);
         let rawBytes: Uint8Array | null = null;
         let isRead = false;
         let isFlagged = false;
         let internalDate: string | null = null;
+        let overflowedOnWire = false;
 
         for (let guard = 0; guard < 200; guard += 1) {
           const line = await reader.nextLine();
@@ -609,14 +702,34 @@ export class LudyMailImapSmtpConnector {
           }
           const litMatch = /\{(\d+)\}$/.exec(line);
           if (litMatch?.[1]) {
-            rawBytes = await reader.readBytes(Number(litMatch[1]));
+            const litSize = Number(litMatch[1]);
+            if (litSize > MAX_LITERAL_BYTES) {
+              // Server sent an unannounced oversized literal: persist stub for this UID and stop reading this socket
+              // so earlier fetched messages and this stub are committed cleanly without looping.
+              overflowedOnWire = true;
+              rawBytes = buildOversizedMessageStub(null, litSize);
+              break;
+            }
+            rawBytes = await reader.readBytes(litSize);
             // Consume trailing closing parenthesis line of FETCH response.
             await reader.nextLine();
           }
         }
 
-        if (rawBytes) {
-          const providerMessageId = `imap:${folderName}:${uidvalidity ?? 0}:${uid}`;
+        const providerMessageId = `imap:${folderName}:${uidvalidity ?? 0}:${uid}`;
+        if (isOversized) {
+          upserts.push({
+            providerMessageId,
+            providerThreadId: providerMessageId,
+            providerFolderIds: [folderName],
+            providerUid: uid,
+            rawRfc822: buildOversizedMessageStub(rawBytes, reportedSize),
+            isRead,
+            isFlagged,
+            internalDate,
+            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+          });
+        } else if (rawBytes) {
           upserts.push({
             providerMessageId,
             providerThreadId: providerMessageId,
@@ -629,10 +742,17 @@ export class LudyMailImapSmtpConnector {
             direction: opts?.isSentFolder ? 'outbound' : 'inbound',
           });
         }
+
+        if (overflowedOnWire) {
+          abortedEarly = true;
+          break;
+        }
       }
 
-      const logoutTag = nextTag();
-      socket.write(`${logoutTag} LOGOUT\r\n`);
+      if (!abortedEarly) {
+        const logoutTag = nextTag();
+        socket.write(`${logoutTag} LOGOUT\r\n`);
+      }
 
       return {
         state: {
@@ -645,6 +765,8 @@ export class LudyMailImapSmtpConnector {
         upserts,
         deletedUids,
         flagUpdates,
+        nextFlagSweepOffset,
+        hasMore: hasMore || abortedEarly,
       };
     } finally {
       reader.dispose();

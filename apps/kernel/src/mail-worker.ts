@@ -271,6 +271,34 @@ async function extractAndStoreRawMessage(
     console.warn(
       `[mail-sync] mail_mime extract failed for ${rawMsg.providerMessageId}: ${extracted.code}`,
     );
+    // For UID-tracked IMAP messages, persist a safe metadata-only placeholder so the UID enters knownUids
+    // and never stalls subsequent sync runs in an infinite re-fetch loop.
+    if (rawMsg.providerUid != null) {
+      return {
+        providerMessageId: rawMsg.providerMessageId.slice(0, 512),
+        providerThreadId: rawMsg.providerThreadId.slice(0, 512),
+        providerFolderIds: rawMsg.providerFolderIds.slice(0, 20).map((f) => f.slice(0, 255)),
+        providerUid: rawMsg.providerUid,
+        rfcMessageId: null,
+        inReplyTo: null,
+        referencesIds: [],
+        direction: rawMsg.direction ?? 'inbound',
+        fromAddress: mailboxEmail.trim().toLowerCase().slice(0, 320),
+        fromName: null,
+        toAddresses: [],
+        ccAddresses: [],
+        bccAddresses: [],
+        subject: '[Unreadable message]',
+        bodyText: `[Message content could not be parsed: ${extracted.code}]`,
+        sanitizedHtmlKey: null,
+        hasRemoteImages: false,
+        isRead: rawMsg.isRead,
+        isFlagged: rawMsg.isFlagged,
+        labels: (rawMsg.labels ?? []).slice(0, 50),
+        sentAt: rawMsg.internalDate ?? new Date().toISOString(),
+        attachments: [],
+      };
+    }
     return null;
   }
 
@@ -458,6 +486,23 @@ async function syncSingleMailbox(
           };
         });
 
+      const priorFlagOffsets: Record<string, number> = {};
+      if (ctx.syncCursor) {
+        try {
+          const parsed = JSON.parse(ctx.syncCursor) as { v?: unknown; flagOffsets?: Record<string, unknown> };
+          if (parsed && parsed.v === 1 && parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
+            for (const [k, v] of Object.entries(parsed.flagOffsets)) {
+              if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+                priorFlagOffsets[k] = v;
+              }
+            }
+          }
+        } catch {
+          // Ignore legacy or non-JSON sync_cursor values.
+        }
+      }
+      const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
+
       const upserts: WebmailSyncedRawMessage[] = [];
       const deletedProviderUids: Array<{ providerFolderId: string; uid: number }> = [];
       const flagUpdates: WebmailSyncBatchResult['flagUpdates'] = [];
@@ -472,9 +517,11 @@ async function syncSingleMailbox(
             uidnext: f.imapUidnext,
             highestmodseq: f.imapHighestmodseq,
             knownUids: f.knownUids,
+            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
           },
           { maxMessages: 50, isSentFolder: f.kind === 'sent' },
         );
+        nextFlagOffsets[f.providerFolderId] = res.nextFlagSweepOffset;
         const meta = discoveredById.get(f.providerFolderId);
         folderApplyItems.push({
           providerFolderId: f.providerFolderId,
@@ -498,7 +545,7 @@ async function syncSingleMailbox(
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates,
-        nextCursor: null,
+        nextCursor: JSON.stringify({ v: 1, flagOffsets: nextFlagOffsets }),
       };
     } else if (ctx.provider === 'sandbox') {
       batch = await deps.mailProviders.sandbox.syncIncremental(mailboxId, ctx.syncCursor);
@@ -607,6 +654,9 @@ function classifySendError(error: unknown): { outcome: 'failed' | 'ambiguous'; e
   }
   if (error instanceof DomainError && DEFINITE_SEND_FAILURE_CODES.has(error.code)) {
     return { outcome: 'failed', errorCode: error.code };
+  }
+  if (error instanceof DomainError && error.code === 'MAILBOX_SEND_FAILED' && error.details?.definite === true) {
+    return { outcome: 'failed', errorCode: 'MAILBOX_SEND_FAILED' };
   }
   return { outcome: 'ambiguous', errorCode: 'SEND_OUTCOME_AMBIGUOUS' };
 }
@@ -773,6 +823,8 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
         filename: att.filename,
         contentType: att.contentType,
         content: bytes,
+        isInline: att.isInline,
+        contentId: att.contentId,
       });
     }
   } catch (error) {

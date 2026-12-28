@@ -87,6 +87,7 @@ export const mailManifest = defineModule({
           'is_read',
           'send_attempt',
           'provider_uid',
+          'pii_erased_at',
           'created_at',
           'updated_at',
         ],

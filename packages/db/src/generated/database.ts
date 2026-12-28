@@ -9646,6 +9646,7 @@ export interface MailMessageTable {
   is_read: Generated<boolean>;
   send_attempt: Generated<number>;
   provider_uid: string | null;
+  pii_erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_mail.thread_folder */

@@ -46,6 +46,9 @@ END $$;
 ALTER TABLE ludy_mail.message
   ADD COLUMN IF NOT EXISTS provider_uid bigint;
 
+ALTER TABLE ludy_mail.message
+  ADD COLUMN IF NOT EXISTS pii_erased_at timestamptz;
+
 CREATE INDEX IF NOT EXISTS message_folder_uid_idx
   ON ludy_mail.message (org_id, mailbox_id, folder_id, provider_uid)
   WHERE provider_uid IS NOT NULL;
