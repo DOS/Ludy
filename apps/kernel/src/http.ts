@@ -59,6 +59,7 @@ import {
   DEFAULT_EXTENSION_IDS,
   DESKTOP_CLIENT_ID,
   LIVE_CHUNK_MAX_BYTES,
+  LIVE_CHUNK_WINDOW_SECONDS,
   LIVE_CHUNK_MAX_COUNT,
   LIVE_CHUNK_MAX_SECONDS,
   MEETING_PLATFORM_TRANSCRIPT_MAX_BYTES,
@@ -99,6 +100,7 @@ import {
   WORK_ORDER_TOKEN_HEADER,
   conversationAttachmentMaxBytes,
   type ConversationAttachmentKind,
+  zRecordingStopReason,
   type ConversationAttachmentType,
   HELP_CENTER_PUBLIC_PREFIX,
   WEB_CHAT_TOKEN_HEADER,
@@ -13889,7 +13891,10 @@ export function createHttpApp(deps: HttpDeps) {
       const meetingId = c.req.param('id') ?? '';
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
-      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      // Extension audio-only captures stream chunks by default for fast finalize even when live notes are unchecked (#13450).
+      if (!meeting.liveNotes && !(user.extension && !meeting.keepVideo)) {
+        throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      }
       return await takeLivePiece(c, {
         actor: actorOf(user),
         orgId,
@@ -13904,24 +13909,77 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
-  // Join the live pieces of a recording that never finished into its audio (ADR-0052 L4a, #3126): the recorder's own click, after the window of the pieces has passed with no
-  // final upload. The pieces are the recorder's own and are read in their own session (the plan is a query as the recorder; the route decrypts one piece at a time, seals the
-  // join under a fresh audio key, has crove-media measure it, and meetings.live.assemble_record records it and discards the pieces). Not in the extension's routes: the click is the app's.
+  // Join the live pieces of a recording into its audio (ADR-0052 L4a, #3126, #13450): either the app's recovery click after the piece window passes,
+  // or the extension's fast post-call finalize (`{ finalize: true, stopReason? }`) on stop/tab_closed for a meeting its own token created. Wrapped piece
+  // keys stay strictly inside this server handler; only MeetingLiveAssembled (meetingId, fileId, pieces, missing, lengthSeconds) is returned.
+  const LIVE_ASSEMBLE_BODY_MAX_BYTES = 4096;
   const liveAssembles = new ConcurrencyLimiter({ total: 2, perKey: 1 });
-  app.post('/api/meetings/:id/live-assemble', async (c) => {
+  app.post('/api/meetings/:id/live-assemble', bodyLimit({ maxSize: LIVE_ASSEMBLE_BODY_MAX_BYTES }), async (c) => {
     let release: (() => void) | null = null;
     try {
       if (!runtime.installed('meetings')) throw new DomainError('NOT_FOUND', 404, 'Mô-đun Cuộc họp chưa được bật');
       const user = c.get('user');
       const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
       const meetingId = c.req.param('id') ?? '';
+      const rawText = (await c.req.text()).trim();
+      let finalize: boolean | undefined;
+      let stopReason: RecordingStopReason | undefined;
+      let expectedLengthSeconds: number | undefined;
+      if (rawText.length > 0) {
+        let parsedBody: unknown;
+        try {
+          parsedBody = JSON.parse(rawText);
+        } catch {
+          throw new DomainError('BAD_REQUEST', 400, 'Invalid JSON body');
+        }
+        if (parsedBody === null || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+          throw new DomainError('BAD_REQUEST', 400, 'Live assemble options must be a JSON object');
+        }
+        const obj = parsedBody as Record<string, unknown>;
+        for (const key of Object.keys(obj)) {
+          if (key !== 'finalize' && key !== 'stopReason' && key !== 'expectedLengthSeconds') {
+            throw new DomainError('BAD_REQUEST', 400, 'Unexpected field in live assemble options');
+          }
+        }
+        if (obj.finalize !== undefined) {
+          if (typeof obj.finalize !== 'boolean') {
+            throw new DomainError('BAD_REQUEST', 400, 'finalize must be a boolean');
+          }
+          finalize = obj.finalize;
+        }
+        if (obj.stopReason !== undefined) {
+          const checked = zRecordingStopReason.safeParse(obj.stopReason);
+          if (!checked.success) {
+            throw new DomainError('BAD_REQUEST', 400, 'Invalid stopReason');
+          }
+          stopReason = checked.data;
+        }
+        if (obj.expectedLengthSeconds !== undefined) {
+          if (
+            typeof obj.expectedLengthSeconds !== 'number' ||
+            !Number.isInteger(obj.expectedLengthSeconds) ||
+            obj.expectedLengthSeconds < 0 ||
+            obj.expectedLengthSeconds > LIVE_CHUNK_WINDOW_SECONDS
+          ) {
+            throw new DomainError('BAD_REQUEST', 400, 'expectedLengthSeconds must be a valid non-negative integer');
+          }
+          expectedLengthSeconds = obj.expectedLengthSeconds;
+        }
+      }
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder can join its live pieces');
       release = liveAssembles.tryAcquire(user.userId);
       if (!release) throw busy(c);
       const result = await assembleLivePieces(
         { runtime, store, broker: deps.broker ?? createCredentialBroker(config), measurer: mediaMeasurer, maxBytes: meetingMediaCap('audio') },
-        { actor: actorOf(user), orgId, meetingId },
+        {
+          actor: actorOf(user),
+          orgId,
+          meetingId,
+          ...(finalize !== undefined ? { finalize } : {}),
+          ...(stopReason !== undefined ? { stopReason } : {}),
+          ...(expectedLengthSeconds !== undefined ? { expectedLengthSeconds } : {}),
+        },
       );
       return c.json(result);
     } catch (error) {

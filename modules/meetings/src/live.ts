@@ -30,7 +30,7 @@ export interface LivePieceMeeting {
   extension_token_id: string | null;
 }
 
-type LivePieceGate = { check?: (meeting: LivePieceMeeting) => void; allowWithoutLiveNotes?: boolean };
+type LivePieceGate = { check?: (meeting: LivePieceMeeting) => void; allowWithoutLiveNotes?: boolean; allowAudioWithoutLiveNotes?: boolean };
 
 // The meeting a piece is for, with every check a piece must pass that the meeting row decides (the recorder, the sender's own gate, the opt-in, the consent record, the
 // retention dates).
@@ -41,6 +41,7 @@ async function readLivePieceMeeting(ctx: CommandContext, meetingId: string, user
       'id',
       'recorder_user_id',
       'live_notes',
+      'keep_video',
       'extension_token_id',
       'started_at',
       'consent_confirmed_by',
@@ -54,8 +55,10 @@ async function readLivePieceMeeting(ctx: CommandContext, meetingId: string, user
   if (!meeting || (meeting.text_day !== null && meeting.text_day <= vnDay(ctx.now))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   if (normalizeUuid(meeting.recorder_user_id) !== normalizeUuid(userId)) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
   gate.check?.(meeting);
-  // Off unless the recorder ticked it at the consent step (or the meeting bot is recording audio without live notes); browser/extension pieces still require live_notes.
-  if (!gate.allowWithoutLiveNotes && !meeting.live_notes) {
+  // Off unless the recorder ticked it at the consent step, the meeting bot is recording audio without live notes,
+  // or the extension is streaming audio-only chunks for default-on chunked upload & fast finalize (#13450).
+  const audioStreamAllowed = gate.allowAudioWithoutLiveNotes === true && !meeting.keep_video;
+  if (!gate.allowWithoutLiveNotes && !audioStreamAllowed && !meeting.live_notes) {
     throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
   }
   // No audio without the record of who told the participants (ADR-0047 point 6). The columns cannot be null, so the check reads what a record is: confirmed by the
@@ -75,7 +78,7 @@ export async function recordLivePiece(
   ctx: CommandContext,
   input: MeetingLiveChunk,
   userId: string,
-  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; beforeStore?: () => Promise<void>; allowWithoutLiveNotes?: boolean },
+  gate: { check?: (meeting: LivePieceMeeting) => void; before?: () => Promise<void>; beforeStore?: () => Promise<void>; allowWithoutLiveNotes?: boolean; allowAudioWithoutLiveNotes?: boolean },
 ): Promise<MeetingLiveChunkRecorded> {
   // Read and checked once before the lock (so a caller the meeting refuses never waits on, or holds, its media lock) and again under it, so a final upload, a
   // deletion or a retention shred that committed meanwhile is seen (#11048).
@@ -188,6 +191,8 @@ export const meetingLiveChunk = defineCommand({
       check: (meeting) => {
         if (actor.extension && (meeting.extension_token_id === null || normalizeUuid(meeting.extension_token_id) !== normalizeUuid(actor.extension.tokenId))) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
       },
+      // Extension audio-only captures stream chunks by default without requiring the live-notes AI consent toggle (#13450).
+      allowAudioWithoutLiveNotes: Boolean(actor.extension),
     });
   },
 });

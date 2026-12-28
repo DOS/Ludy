@@ -280,13 +280,13 @@ suite('the recorder\'s Vy summary route (#2580, M6 part B2)', () => {
       Number((await sqlAdmin<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.audit_event WHERE org_id = $1 AND command IN ('meetings.summary.status', 'meetings.summary.start')`, [orgId])).rows[0]?.n ?? '0');
     const before = await countAudits();
     for (let i = 0; i < 3; i += 1) {
-      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('attendee'), orgId })).toEqual({ meetingId, enabled: false, reason: 'not_recorder' });
+      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('attendee'), orgId })).toEqual({ meetingId, enabled: false, reason: 'not_recorder', state: 'none', runId: null, errorCode: null, copied: false });
       expect(await refuses(runMeetingSummary(deps(), orgId, asUser('attendee'), meetingId))).toBe('FORBIDDEN');
       expect(await refuses(runMeetingSummary(deps(), orgId, asUser('viewer'), meetingId))).toBe('FORBIDDEN');
     }
     setSummaryEnabled(false);
     for (let i = 0; i < 2; i += 1) {
-      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('recorder'), orgId })).toEqual({ meetingId, enabled: false, reason: 'off' });
+      expect(await runtime.query('meetings.summary.status', { meetingId }, { actor: asUser('recorder'), orgId })).toEqual({ meetingId, enabled: false, reason: 'off', state: 'none', runId: null, errorCode: null, copied: false });
       expect(await refuses(runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId))).toBe('SUMMARY_OFF');
     }
     expect(await countAudits()).toBe(before);

@@ -123,4 +123,18 @@ describe('CommandPalette with search results', () => {
     expect(enHtml).toContain(escapeHtml(enMessages.palette.groups.messengerChannels));
     expect(enHtml).toContain(escapeHtml(enMessages.palette.groups.messengerMessages));
   });
+
+  it('renders CRM Inbox conversation hits under localized groups in VI and EN (#13449)', () => {
+    const convFound: PaletteEntry[] = [
+      { id: 'conversation:c1', group: 'conversations', label: 'Chị Lan Anh', detail: 'Ludy Shop FB · Mới · Hỏi báo giá', run: none },
+    ];
+    const viHtml = render({ found: convFound }, 'vi');
+    const viOrder = [t.groups.go, t.groups.conversations, 'Chị Lan Anh', 'Ludy Shop FB · Mới · Hỏi báo giá'].map((s) => viHtml.indexOf(s));
+    expect(viOrder.every((i) => i >= 0)).toBe(true);
+    expect(viOrder).toEqual([...viOrder].sort((a, b) => a - b));
+
+    const enHtml = render({ found: convFound }, 'en');
+    expect(enHtml).toContain(enMessages.palette.groups.conversations);
+    expect(enHtml).toContain('Chị Lan Anh');
+  });
 });

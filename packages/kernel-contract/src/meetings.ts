@@ -458,6 +458,12 @@ export const zMeetingLiveAssemble = zMeetingRef.extend({
   lastSeq: z.number().int().min(0).max(LIVE_CHUNK_MAX_COUNT - 1),
   // The pieces the plan left out because their key or file is gone: they count as missing in the answer. pieces + leftOut is every piece the meeting holds.
   leftOut: z.array(z.number().int().min(0).max(LIVE_CHUNK_MAX_COUNT - 1)).max(LIVE_CHUNK_MAX_COUNT).default([]),
+  // Recorder immediate finalize after stopping chunked streaming capture (#13450): bypasses the LIVE_CHUNK_WINDOW_SECONDS recovery wait.
+  finalize: z.boolean().optional(),
+  // Optional client-observed recording duration (seconds) for finalize completeness verification before committing (#13450).
+  expectedLengthSeconds: z.number().int().min(0).max(LIVE_CHUNK_WINDOW_SECONDS).optional(),
+  // Optional stop code when capture ended without the recorder's click (e.g., tab_closed); stored once on the meeting.
+  stopReason: zRecordingStopReason.optional(),
 });
 export type MeetingLiveAssemble = z.infer<typeof zMeetingLiveAssemble>;
 
@@ -886,6 +892,8 @@ export type TranscribeStatus = z.infer<typeof zTranscribeStatus>;
 export const zTranscriptCopy = z.strictObject({ meetingId: zId, runId: zId });
 // A meeting, for the recorder's transcription status.
 export const zTranscribeRunRef = z.strictObject({ meetingId: zId });
+// Worker-only lookup of a meeting's authoritative recorder for post-call private transcription (#13450).
+export const zPostCallOwnerInput = z.strictObject({ meetingId: zId, requireUnused: z.boolean().optional() });
 // What a transcription run stores in its result row: a compact JSON, `{"v":1,"p":[speakers],"s":[[start,end,speaker index,text],...]}`. A result row holds at
 // most 100000 characters (a database check), which is about an hour and a half of speech; a longer meeting fails with TRANSCRIPT_TOO_LONG, never a cut transcript.
 export const zTranscriptResult = z.strictObject({
@@ -1420,7 +1428,16 @@ export const zSummaryStart = z.strictObject({ meetingId: zId });
 export const zSummaryStarted = z.strictObject({ meetingId: zId, runId: zId });
 export const zSummaryRef = z.strictObject({ meetingId: zId });
 // `reason` says why not: the deployment's switch is off, the member lacks vy.use, a kill switch is engaged, the budget is spent, or the caller is not the meeting's recorder.
-export const zSummaryStatus = z.strictObject({ meetingId: zId, enabled: z.boolean(), reason: z.enum(['off', 'forbidden', 'paused', 'budget', 'not_recorder']).nullable() });
+// Optional latest run metadata (`state`, `runId`, `errorCode`) lets the meeting screen surface an auto-generated post-call summary without exposing private body text (#13450).
+export const zSummaryStatus = z.strictObject({
+  meetingId: zId,
+  enabled: z.boolean(),
+  reason: z.enum(['off', 'forbidden', 'paused', 'budget', 'not_recorder']).nullable(),
+  state: z.enum(['none', 'running', 'ready', 'failed']).optional(),
+  runId: zId.nullable().optional(),
+  errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable().optional(),
+  copied: z.boolean().optional(),
+});
 export type SummaryStatus = z.infer<typeof zSummaryStatus>;
 export const zSummarized = z.strictObject({ meetingId: zId, runId: zId, state: z.enum(SUMMARY_STATES), errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable() });
 export type Summarized = z.infer<typeof zSummarized>;
@@ -1481,6 +1498,9 @@ export type LiveNotesDone = z.infer<typeof zLiveNotesDone>;
 export const zLiveNotesCopy = z.strictObject({ meetingId: zId, runId: zId });
 
 export const zLiveRef = z.strictObject({ meetingId: zId });
+export const zLiveAssemblePlanInput = zLiveRef.extend({
+  finalize: z.boolean().optional(),
+});
 export const zLiveStatusInput = z.strictObject({
   meetingId: zId,
   afterSeq: z.number().int().min(0).optional(),

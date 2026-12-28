@@ -10,7 +10,7 @@ colors:
   # packages/ui/src/styles/globals.css: light on :root, dark on .dark. Used by apps/app and packages/ui.
   app:
     light:
-      background: "oklch(0.978 0.004 290)"
+      background: "oklch(1 0 0)"
       foreground: "oklch(0.141 0.004 285.8)"
       card: "oklch(1 0 0)"
       card-foreground: "oklch(0.141 0.004 285.8)"
@@ -44,11 +44,11 @@ colors:
       chart-3: "oklch(0.541 0.247 293)"
       chart-4: "oklch(0.491 0.241 292.6)"
       chart-5: "oklch(0.475 0.233 288.7)"
-      sidebar: "oklch(1 0 0)"
+      sidebar: "oklch(0.955 0.004 290)"
       sidebar-foreground: "oklch(0.141 0.004 285.8)"
       sidebar-primary: "oklch(0.49 0.22 290)"
       sidebar-primary-foreground: "oklch(1 0 0)"
-      sidebar-accent: "oklch(0.965 0.005 290)"
+      sidebar-accent: "oklch(0.915 0.006 290)"
       sidebar-accent-foreground: "oklch(0.141 0.004 285.8)"
       sidebar-border: "oklch(0.915 0.007 290)"
       sidebar-ring: "oklch(0.55 0.2 290)"
@@ -64,20 +64,20 @@ colors:
       label-purple: "oklch(0.5 0.18 300)"
       label-pink: "oklch(0.55 0.18 350)"
     dark:
-      background: "oklch(0.155 0.008 285)"
+      background: "oklch(0.175 0.009 285)"
       foreground: "oklch(1 0 0)"
-      card: "oklch(0.19 0.01 285)"
+      card: "oklch(0.205 0.01 285)"
       card-foreground: "oklch(1 0 0)"
-      popover: "oklch(0.228 0.013 285)"
+      popover: "oklch(0.235 0.012 285)"
       popover-foreground: "oklch(1 0 0)"
       primary: "oklch(0.75 0.13 293)"
       primary-foreground: "oklch(0.17 0.03 290)"
       secondary: "oklch(0.225 0.012 285)"
       secondary-foreground: "oklch(1 0 0)"
-      muted: "oklch(0.218 0.011 285)"
+      muted: "oklch(0.228 0.011 285)"
       muted-foreground: "oklch(0.75 0.012 285)"
       subtle-foreground: "oklch(0.66 0.012 285)"
-      accent: "oklch(0.252 0.015 285)"
+      accent: "oklch(0.26 0.014 285)"
       accent-foreground: "oklch(1 0 0)"
       destructive: "oklch(0.73 0.16 20)"
       success: "oklch(0.8 0.1 172)"
@@ -98,11 +98,11 @@ colors:
       chart-3: "oklch(0.541 0.247 293)"
       chart-4: "oklch(0.491 0.241 292.6)"
       chart-5: "oklch(0.475 0.233 288.7)"
-      sidebar: "oklch(0.19 0.01 285)"
+      sidebar: "oklch(0.135 0.007 285)"
       sidebar-foreground: "oklch(1 0 0)"
       sidebar-primary: "oklch(0.75 0.13 293)"
       sidebar-primary-foreground: "oklch(0.17 0.03 290)"
-      sidebar-accent: "oklch(0.225 0.012 285)"
+      sidebar-accent: "oklch(0.205 0.01 285)"
       sidebar-accent-foreground: "oklch(1 0 0)"
       sidebar-border: "oklch(0.285 0.012 285)"
       sidebar-ring: "oklch(0.75 0.13 293)"
@@ -200,8 +200,8 @@ colors:
       scrim: "oklch(0.2 0.02 285 / 0.18)"
       canvas-dot: "oklch(0.85 0.01 290)"
     dark:
-      bg: "oklch(0.155 0.008 285)"
-      surface: "oklch(0.19 0.01 285)"
+      bg: "oklch(0.175 0.009 285)"
+      surface: "oklch(0.205 0.01 285)"
       surface-2: "oklch(0.225 0.012 285)"
       fg: "oklch(0.97 0.003 285)"
       muted: "oklch(0.75 0.012 285)"
@@ -485,7 +485,7 @@ The mark is interim: the owner is still choosing among the round-2 options of th
 
 ### 3.1 Color
 
-All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app canvas is `oklch(0.978 0.004 290)` for crisp separation behind white cards, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
+All colors are tokens in [packages/ui/src/styles/globals.css](packages/ui/src/styles/globals.css) (OKLCH, light on `:root`, dark on `.dark`). The marketing site has its own token file, [apps/web/src/app/globals.css](apps/web/src/app/globals.css), with names of its own (`bg`, `surface`, `fg`, `line`, `accent`, `ok`, `warn`, `bad`); its values equal the app's counterparts in both themes, except `fg` (the primary text, softer on the marketing site: light `oklch(0.2 0.02 285)` against the app's `oklch(0.141 0.004 285.8)`, dark `oklch(0.97 0.003 285)` against white) and `bg` in the light theme (the app workspace sheet is pure white `oklch(1 0 0)` nested inside the calm cool-gray `--sidebar` L-frame `oklch(0.955 0.004 290)`, while the marketing site keeps `oklch(0.985 0.003 290)`; dark mode stays identical). The `parity` map of the token block lists the counterparts and `tools/test/design-tokens.test.ts` holds them equal. The exact values of every token, per theme and role, are in the token block at the top of this file; the CSS files stay the source of truth.
 
 Components use token classes only; `pnpm lint` rejects palette classes and literal colors in `apps/app` and `packages/ui` ([tools/ui-colors.mjs](tools/ui-colors.mjs)). `apps/web` follows the same rule by convention until it moves onto `@ludy/ui`.
 
@@ -567,7 +567,7 @@ Never more than 12px on a container, never pill on a primary action. Radius foll
 ### 3.5 Elevation
 
 - Hairline borders define surfaces. Shadows are reserved for things that float: popovers, menus, dialogs, toasts, the command palette. One shadow style per level, neutral, never colored.
-- Dark mode uses three explicit OKLCH surface tiers (`background` `0.155` -> `card` / `sidebar` `0.19` -> `popover` `0.228`, while `muted` `0.218` stays clearly distinct from hover/selection `accent` `0.252`), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
+- Dark mode uses explicit OKLCH surface tiers (`sidebar` `0.135` outer L-frame -> `background` `0.175` inset workspace sheet -> `card` `0.205` -> `popover` `0.235`, while `muted` `0.228` stays clearly distinct from hover/selection `accent` `0.26`), paired with `--specular-top` (`inset 0 1px 0`) subtle top-edge light on floating surfaces.
 - Never combine a hairline border or ring with a wide soft shadow on the same element: a floating element takes its hairline and at most `shadow-sm`. In the app, per component, the dialogs, command palette, toasts and pickers take the hairline alone and a deal card takes its border alone. The marketing site's product mockups (the sample command palette and the phone frame) are not covered by the test yet. `packages/ui/test/no-border-with-shadow.test.ts` fails on the combination.
 
 ### 3.6 Motion & Modern Web Guidance

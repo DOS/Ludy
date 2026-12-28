@@ -1,8 +1,9 @@
 // The command palette's matching, order, shortcut and arrow keys (issue #439), and how the org's search results join
 // the list (#673).
 import { describe, expect, it, vi } from 'vitest';
-import type { MessengerChannelView, MessengerMessageSearchHit } from '@ludy/kernel-contract';
+import type { ConversationSummary, MessengerChannelView, MessengerMessageSearchHit } from '@ludy/kernel-contract';
 import {
+  MAX_PALETTE_CONVERSATIONS,
   MAX_PALETTE_RECENTS,
   filterPalette,
   findSubmenuEntry,
@@ -17,6 +18,7 @@ import {
 } from '../src/lib/palette.ts';
 import {
   MAX_PALETTE_MESSENGER_CHANNELS,
+  buildConversationPaletteEntries,
   buildMessengerChannelPaletteEntries,
   buildMessengerMessagePaletteEntries,
 } from '../src/lib/palette-entries.ts';
@@ -314,5 +316,119 @@ describe('unified Cmd+K Messenger channels and messages (#13395)', () => {
     });
     entries[1]?.run();
     expect(onSelect).toHaveBeenCalledWith(hits[1]);
+  });
+});
+
+describe('unified Cmd+K CRM Inbox conversation hits (#13449)', () => {
+  const makeConversation = (overrides: Partial<ConversationSummary> & { id: string }): ConversationSummary => ({
+    kind: 'direct',
+    status: 'new',
+    channel: { connectionId: 'ch-1', provider: 'facebook_page', displayName: 'Ludy Shop FB' },
+    postId: null,
+    contact: {
+      identityId: 'id-1',
+      displayName: 'Lan Anh',
+      idTail: '0010',
+      partyId: null,
+      partyName: null,
+    },
+    assigneeUserId: null,
+    lastSeq: 1,
+    lastMessageAt: '2026-12-28T03:00:00.000Z',
+    lastInboundAt: '2026-12-28T03:00:00.000Z',
+    replyWindowUntil: null,
+    preview: 'Shop oi bao gia giup minh',
+    unread: true,
+    composing: [],
+    intent: null,
+    ...overrides,
+  });
+
+  it('prefers partyName over displayName and falls back to unknownCustomer, includes channel/status/preview/date, and caps at 8', () => {
+    const onSelect = vi.fn();
+    const list: ConversationSummary[] = [
+      makeConversation({
+        id: 'conv-1',
+        status: 'new',
+        contact: { identityId: 'i1', displayName: 'Lan FB', idTail: '1111', partyId: 'p1', partyName: 'Chị Lan Anh' },
+      }),
+      makeConversation({
+        id: 'conv-2',
+        status: 'pending',
+        channel: { connectionId: 'ch-2', provider: 'zalo_oa', displayName: 'Ludy Zalo OA' },
+        contact: { identityId: 'i2', displayName: 'Minh Khôi', idTail: '2222', partyId: null, partyName: null },
+        preview: 'Khi nào giao hàng vậy shop',
+      }),
+      makeConversation({
+        id: 'conv-3',
+        status: 'resolved',
+        contact: { identityId: null, displayName: null, idTail: '9988', partyId: null, partyName: null },
+        preview: '',
+        lastMessageAt: null,
+      }),
+    ];
+
+    const entries = buildConversationPaletteEntries({
+      conversations: list,
+      strings: {
+        statusNew: 'Mới',
+        statusPending: 'Đang xử lý',
+        statusResolved: 'Đã xong',
+        unknownCustomer: (tail) => `Khách #${tail}`,
+      },
+      formatDate: () => '28/12/2026',
+      onSelect,
+    });
+
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({
+      id: 'conversation:conv-1',
+      group: 'conversations',
+      label: 'Chị Lan Anh',
+      detail: 'Ludy Shop FB · Mới · Shop oi bao gia giup minh · 28/12/2026',
+    });
+    expect(entries[1]).toMatchObject({
+      id: 'conversation:conv-2',
+      group: 'conversations',
+      label: 'Minh Khôi',
+      detail: 'Ludy Zalo OA · Đang xử lý · Khi nào giao hàng vậy shop · 28/12/2026',
+    });
+    expect(entries[2]).toMatchObject({
+      id: 'conversation:conv-3',
+      group: 'conversations',
+      label: 'Khách #9988',
+      detail: 'Ludy Shop FB · Đã xong',
+    });
+
+    entries[1]?.run();
+    expect(onSelect).toHaveBeenCalledWith(list[1]);
+
+    const many = Array.from({ length: 12 }, (_, idx) => makeConversation({ id: `conv-${idx}` }));
+    const onSearchAll = vi.fn();
+    const bounded = buildConversationPaletteEntries({
+      conversations: many,
+      strings: {
+        statusNew: 'Mới',
+        statusPending: 'Đang xử lý',
+        statusResolved: 'Đã xong',
+        unknownCustomer: (tail) => `Khách #${tail}`,
+      },
+      formatDate: () => '28/12/2026',
+      onSelect: () => undefined,
+      searchAll: {
+        query: 'bao gia',
+        label: 'Tìm tất cả "bao gia" trong Hộp thư',
+        detail: 'Mở danh sách lọc đầy đủ và tìm tin nhắn cũ',
+        onSelect: onSearchAll,
+      },
+    });
+    expect(bounded).toHaveLength(MAX_PALETTE_CONVERSATIONS + 1);
+    expect(bounded.at(-1)).toMatchObject({
+      id: 'conversation:search-all',
+      group: 'conversations',
+      label: 'Tìm tất cả "bao gia" trong Hộp thư',
+    });
+    bounded.at(-1)?.run();
+    expect(onSearchAll).toHaveBeenCalledTimes(1);
   });
 });

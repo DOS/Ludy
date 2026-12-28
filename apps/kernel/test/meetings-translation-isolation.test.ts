@@ -583,6 +583,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_cost_object_targets.sql',
       // #13375 (Wave 31-2 Ly self-learning expense categorization & costObject rules): org_purge restates the full table list adding ludy_finance.expense_categorization_rule ahead of ludy_finance.categorization_rule, preserving the meetings translation policy intact.
       'ludy_finance_expense_categorization_rules.sql',
+      // #13414 (Ludy Mail Slice 1, Refs #13355): org_purge restates the full table list adding all 9 ludy_mail.* tables plus mail/<org_id>/ blob key cleanup, preserving the meetings translation policy intact.
+      'ludy_mail_core.sql',
     ]);
   });
 });

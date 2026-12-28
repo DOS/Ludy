@@ -733,9 +733,9 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         `INSERT INTO ludy_finance.journal_line (
            org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
          )
-         SELECT $1, entry_id, 1, '131', 1000::numeric, 0, $2, $3 FROM _ar_limit_gen
+         SELECT $1::uuid, entry_id, 1, '131', 1000::numeric, 0, $2::uuid, $3::uuid FROM _ar_limit_gen
          UNION ALL
-         SELECT $1, entry_id, 2, '511', 0, 1000::numeric, NULL, $3 FROM _ar_limit_gen`,
+         SELECT $1::uuid, entry_id, 2, '511', 0, 1000::numeric, NULL::uuid, $3::uuid FROM _ar_limit_gen`,
         [orgId, partyId, entityId],
       );
       await c.query('COMMIT');

@@ -60,6 +60,94 @@ vi.mock('../src/lib/stream-hook.ts', () => ({
   useStreamLive: () => true,
 }));
 
+vi.mock('@ludy/ui/components/tabs', async () => {
+  const { createContext, useContext, useState } = await import('react');
+  const TabsCtx = createContext<{ value: string; onValueChange?: (v: string) => void }>({ value: '' });
+  return {
+    Tabs: ({
+      value,
+      defaultValue,
+      onValueChange,
+      children,
+      className,
+    }: {
+      value?: string;
+      defaultValue?: string;
+      onValueChange?: (v: string) => void;
+      children?: ReactNode;
+      className?: string;
+    }) => {
+      const [internal, setInternal] = useState(defaultValue ?? '');
+      const current = value ?? internal;
+      const handleChange = (next: string) => {
+        if (value === undefined) setInternal(next);
+        onValueChange?.(next);
+      };
+      return (
+        <TabsCtx.Provider value={{ value: current, onValueChange: handleChange }}>
+          <div data-slot="tabs" className={className}>
+            {children}
+          </div>
+        </TabsCtx.Provider>
+      );
+    },
+    TabsList: ({ children, className, ...rest }: { children?: ReactNode; className?: string } & Record<string, unknown>) => (
+      <div role="tablist" className={className} {...rest}>
+        {children}
+      </div>
+    ),
+    TabsTrigger: ({ value, children, ...rest }: { value: string; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(TabsCtx);
+      return (
+        <button type="button" role="tab" aria-selected={ctx.value === value} onClick={() => ctx.onValueChange?.(value)} {...rest}>
+          {children}
+        </button>
+      );
+    },
+  };
+});
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
+  return {
+    Popover: ({
+      children,
+      open: controlledOpen,
+      onOpenChange,
+    }: {
+      children?: ReactNode;
+      open?: boolean;
+      onOpenChange?: (v: boolean) => void;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const open = controlledOpen ?? internalOpen;
+      const setOpen = (next: boolean) => {
+        if (controlledOpen === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return <PopoverCtx.Provider value={{ open, setOpen }}>{children}</PopoverCtx.Provider>;
+    },
+    PopoverTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return (
+        <button type="button" onClick={onClick} {...rest}>
+          {children}
+        </button>
+      );
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => {
+      const ctx = useContext(PopoverCtx);
+      return ctx.open ? <div {...rest}>{children}</div> : null;
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode } & Record<string, unknown>) => <div {...rest}>{children}</div>,
+  };
+});
+
 vi.mock('../src/components/conversation-contact-panel.tsx', () => ({
   ContactPanel: ({ conversationId }: { conversationId: string }) => (
     <div data-testid="contact-panel-stub" data-conversation-id={conversationId}>
@@ -263,49 +351,62 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     return container;
   }
 
-  it('renders Col 1 facets with live unread/open counts, collapses CRM drawer by default on xl, and toggles + persists in localStorage', async () => {
+  it('renders unified flat split panes with Hộp thư filter header counts, no inline #inbox-search, dismissible ?q chip, and persists CRM drawer toggle in localStorage (#13449)', async () => {
     const changes: unknown[] = [];
     const container = await mount(
-      <InboxScreen search={{ c: sampleConversation.id }} onSearch={(next) => changes.push(next)} />,
+      <InboxScreen search={{ c: sampleConversation.id, q: 'bao gia' }} onSearch={(next) => changes.push(next)} />,
     );
 
-    // Col 1 facets present with live counts (All matches active status 'new' = 5)
-    const facetsEl = container.querySelector('[data-testid="inbox-facets"]')!;
-    expect(facetsEl).not.toBeNull();
-    // Buried bottom CRM footer links are removed from InboxFacetRail (#13245); CRM navigation lives in the top header.
-    expect(facetsEl.querySelector('a[href="/$slug/contacts"]')).toBeNull();
-    expect(facetsEl.querySelector('a[href="/$slug/deals"]')).toBeNull();
-    expect(facetsEl.querySelector('a[href="/$slug/bookings"]')).toBeNull();
-    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
-    expect(container.querySelector('[data-testid="inbox-facet-view-me-count"]')?.textContent).toBe('3');
-    expect(container.querySelector('[data-testid="inbox-facet-view-unassigned-count"]')?.textContent).toBe('4');
+    // Flat split workspace: old Col 1 floating rail, CRM switcher, and duplicate inline search input are gone.
+    expect(container.querySelector('[data-testid="inbox-facets"]')).toBeNull();
+    expect(container.querySelector('[data-testid="crm-inbox-switcher"]')).toBeNull();
+    expect(container.querySelector('#inbox-search')).toBeNull();
+
+    // Status tabs carry live counts directly in the list header.
     expect(container.querySelector('[data-testid="inbox-facet-status-new-count"]')?.textContent).toBe('5');
     expect(container.querySelector('[data-testid="inbox-facet-status-pending-count"]')?.textContent).toBe('2');
     expect(container.querySelector('[data-testid="inbox-facet-status-resolved-count"]')?.textContent).toBe('9');
+
+    // Deep-linked URL ?q= renders as a dismissible filter chip.
+    const chips = container.querySelector('[data-testid="inbox-active-filters"]');
+    expect(chips?.textContent).toContain('bao gia');
+
+    // Opening Hộp thư filter header popover reveals views, statuses, and channels with live counts.
+    const filterTrigger = container.querySelector('[data-testid="inbox-filter-trigger"]')!;
+    expect(filterTrigger).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-filter-header-count"]')?.textContent).toBe('5');
+    await act(async () => {
+      filterTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(container.querySelector('[data-testid="inbox-filter-menu"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
+    expect(container.querySelector('[data-testid="inbox-facet-view-me-count"]')?.textContent).toBe('3');
+    expect(container.querySelector('[data-testid="inbox-facet-view-unassigned-count"]')?.textContent).toBe('4');
     expect(container.querySelector('[data-testid="inbox-facet-channel-ch-fb-unread"]')?.textContent).toBe('2');
     expect(container.querySelector('[data-testid="inbox-facet-channel-ch-zalo-open"]')?.textContent).toBe('2');
 
-    // CRM drawer collapsed by default on xl (wide2xl = false)
+    // Click channel facet updates search and closes the filter menu.
+    const fbBtn = container.querySelector('[data-testid="inbox-facet-channel-ch-fb"]')!;
+    await act(async () => {
+      fbBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
+    expect(changes.at(-1)).toMatchObject({ channel: 'ch-fb' });
+    expect(container.querySelector('[data-testid="inbox-filter-menu"]')).toBeNull();
+
+    // CRM drawer collapsed by default on xl (wide2xl = false).
     const toggle = container.querySelector('[data-testid="inbox-crm-drawer-toggle"]')!;
     expect(toggle).not.toBeNull();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(toggle.textContent).toContain('Hồ sơ CRM');
     expect(container.querySelector('[data-testid="inbox-crm-drawer"]')).toBeNull();
 
-    // Click "Hồ sơ CRM" to open drawer and persist preference
+    // Click "Hồ sơ CRM" to open drawer and persist preference.
     await act(async () => {
       toggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-testid="inbox-crm-drawer"]')).not.toBeNull();
     expect(storage.getItem(INBOX_CRM_DRAWER_STORAGE_KEY)).toBe('1');
-
-    // Click channel facet updates search
-    const fbBtn = container.querySelector('[data-testid="inbox-facet-channel-ch-fb"]')!;
-    await act(async () => {
-      fbBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    expect(changes.at(-1)).toMatchObject({ channel: 'ch-fb' });
   });
 
   it('auto-opens CRM drawer on 2xl wide screens when no preference is stored', async () => {
@@ -352,6 +453,10 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     };
 
     await renderWith({ c: sampleConversation.id });
+    const filterTrigger = container.querySelector('[data-testid="inbox-filter-trigger"]')!;
+    await act(async () => {
+      filterTrigger.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    });
     expect(container.querySelector('[data-testid="inbox-facet-channel-ch-fb"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-facet-view-all-count"]')?.textContent).toBe('5');
 
