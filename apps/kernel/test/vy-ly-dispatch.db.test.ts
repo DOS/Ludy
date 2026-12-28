@@ -20,8 +20,10 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import {
   VY_LY_DISPATCH_COMMAND,
+  VY_LY_DISPATCH_LOOKUP_QUERY,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_READINESS_QUERY,
+  type InboxDetail,
   type VyLyDispatchResult,
   type VyLyReadinessResult,
 } from '@ludy/kernel-contract';
@@ -482,12 +484,75 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         idempotencyKey: apKey,
         taintedAiInput: true,
       },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: apKey },
     );
     expect(apRes.status).toBe('prepared');
     expect(apRes.createdProposalIds).toHaveLength(1);
     expect(apRes.totalAmount).toBe('2000000');
     expect(apRes.bankTransfersCreated).toBe(0);
+
+    // Retry lookup finds the completed dispatch result by actor + idempotencyKey before re-planning.
+    const lookedUp = await rt.query<VyLyDispatchResult | null>(
+      VY_LY_DISPATCH_LOOKUP_QUERY,
+      { idempotencyKey: apKey, legalEntityId: entityA },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(lookedUp).toMatchObject({
+      kind: 'ap_payout_batch_draft',
+      idempotencyKey: apKey,
+      totalAmount: '2000000',
+      createdProposalIds: apRes.createdProposalIds,
+    });
+    expect(
+      await rt.query<VyLyDispatchResult | null>(
+        VY_LY_DISPATCH_LOOKUP_QUERY,
+        { idempotencyKey: 'missing-key-000001', legalEntityId: entityA },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).toBeNull();
+
+    // Verify Inbox detail preview: owner sees itemized vyLyDraft with partyName; member sees null.
+    const memberA = await person('member-a');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+        orgA,
+        memberA,
+      ]),
+    );
+    const arDetailOwner = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: arRes1.createdProposalIds[0]! },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(arDetailOwner.vyLyDraft).toMatchObject({
+      draftType: 'ar_reminder_drafts',
+      totalAmount: '1500000',
+      itemCount: 1,
+      taintedAiInput: true,
+    });
+    if (arDetailOwner.vyLyDraft?.draftType === 'ar_reminder_drafts') {
+      expect(arDetailOwner.vyLyDraft.items[0]?.partyName).toBe('KH Qua Han A');
+    }
+    const apDetailOwner = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: apRes.createdProposalIds[0]! },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(apDetailOwner.vyLyDraft).toMatchObject({
+      draftType: 'ap_payout_batch_draft',
+      totalAmount: '2000000',
+      itemCount: 1,
+      taintedAiInput: true,
+    });
+    if (apDetailOwner.vyLyDraft?.draftType === 'ap_payout_batch_draft') {
+      expect(apDetailOwner.vyLyDraft.items[0]?.partyName).toBe('NCC VyLy');
+    }
+    const arDetailMember = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: arRes1.createdProposalIds[0]! },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    expect(arDetailMember.vyLyDraft).toBeNull();
 
     await expect(
       rt.execute(
@@ -548,5 +613,148 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'PERIOD_LOCKED', status: 409 });
+  });
+
+  it('rejects explicit AP candidate when a sibling approved payable creates a duplicate risk', async () => {
+    const owner = await person('dup-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `DupOrg ${randomUUID().slice(0, 6)}`);
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    await setLyEntitlement(orgId, 'active', true);
+
+    const ap1 = await seedApprovedSupplierPayment(orgId, owner, entityId, '2500000');
+    const dupDocId = randomUUID();
+    const dupEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, $4, $5, '2026-10-05', 2500000::numeric, 0, 2500000::numeric)`,
+        [orgId, dupDocId, entityId, ap1.supplierId, `AP-DUP-${dupDocId.slice(0, 6)}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, '2026-10-05', 'AP sibling duplicate seed', 'finance.purchase_document', $4)`,
+        [orgId, dupEntryId, entityId, dupDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 2500000::numeric, 0, NULL, $3),
+                ($1, $2, 2, '331', 0, 2500000::numeric, $4, $3)`,
+        [orgId, dupEntryId, entityId, ap1.supplierId],
+      );
+      await c.query('COMMIT');
+    });
+    const req2 = await rt.execute<{ proposalId: string }>(
+      'kernel.proposal.request',
+      { command: 'finance.supplier_payment.record', input: { purchaseDocumentId: dupDocId } },
+      { orgId, actor: asMfa(owner), idempotencyKey: randomUUID() },
+    );
+    await rt.execute(
+      'kernel.proposal.approve',
+      { id: req2.proposalId, revision: 1 },
+      { orgId, actor: asMfa(owner), idempotencyKey: randomUUID() },
+    );
+    await unguarded((c) =>
+      c.query(
+        `UPDATE ludy_finance.supplier_payment SET payable_after = pg_catalog.now() - interval '1 hour'
+         WHERE org_id = $1 AND purchase_document_id = $2`,
+        [orgId, dupDocId],
+      ),
+    );
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'ap_payout_batch_draft',
+          legalEntityId: entityId,
+          asOfDate: '2026-10-31',
+          candidates: [{ supplierPaymentId: ap1.paymentId, expectedAmount: '2500000' }],
+          idempotencyKey: 'ap-dup-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_AI_CANDIDATE', status: 422 });
+  });
+
+  it('fails closed with AR_INVOICE_LIMIT_EXCEEDED when selected customers exceed 2,000 invoices', async () => {
+    const owner = await person('limit-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `LimitOrg ${randomUUID().slice(0, 6)}`);
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    await setLyEntitlement(orgId, 'active', true);
+
+    const partyId = randomUUID();
+    const balanceEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'KH Over Limit')`,
+        [orgId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, '2026-08-01', 'AR limit balance seed', 'finance.manual', $2)`,
+        [orgId, balanceEntryId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 2001000::numeric, 0, $3, $4),
+                ($1, $2, 2, '511', 0, 2001000::numeric, NULL, $4)`,
+        [orgId, balanceEntryId, partyId, entityId],
+      );
+      await c.query(
+        `WITH gen AS MATERIALIZED (
+           SELECT g, pg_catalog.gen_random_uuid() AS doc_id, pg_catalog.gen_random_uuid() AS entry_id
+           FROM pg_catalog.generate_series(1, 2001) AS g
+         ),
+         ins_docs AS (
+           INSERT INTO ludy_finance.purchase_document (
+             org_id, id, party_id, invoice_series, invoice_number, invoice_date,
+             currency, subtotal, vat_amount, total, direction, legal_entity_id
+           )
+           SELECT $1, doc_id, $2, 'C26TLIM', 'LIM-' || g::text, '2026-08-01',
+                  'VND', 1000::numeric, 0, 1000::numeric, 'sale', $3
+           FROM gen
+         )
+         INSERT INTO ludy_finance.journal_entry (
+           org_id, id, legal_entity_id, entry_date, description, source_type, source_id
+         )
+         SELECT $1, entry_id, $3, '2026-08-01', 'AR limit invoice seed', 'finance.purchase_document', doc_id
+         FROM gen`,
+        [orgId, partyId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'ar_reminder_drafts',
+          legalEntityId: entityId,
+          stage: 'overdue',
+          asOfDate: '2026-10-31',
+          candidates: [{ partyId }],
+          idempotencyKey: 'ar-limit-2001-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'AR_INVOICE_LIMIT_EXCEEDED', status: 422 });
   });
 });

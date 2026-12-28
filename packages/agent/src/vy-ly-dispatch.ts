@@ -15,6 +15,7 @@ import { chatModel, type AiConfig } from './index.ts';
 // Local mirrors of @ludy/kernel-contract constants/types (packages/agent has no dependency on kernel-contract).
 export const VY_LY_AGENT_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
 export const VY_LY_AGENT_READINESS_QUERY = 'finance.vy_ly.readiness' as const;
+export const VY_LY_AGENT_DISPATCH_LOOKUP_QUERY = 'finance.vy_ly.dispatch_lookup' as const;
 export const VY_LY_AGENT_DISPATCH_KINDS = [
   'month_end_close_pack',
   'ar_reminder_drafts',
@@ -647,6 +648,40 @@ export async function orchestrateVyToLyDispatch(
   }
 
   const killSwitched = readiness.killSwitched === true;
+
+  // Retry-safe lookup before calling the AI planner: if this actor + idempotencyKey already completed a dispatch
+  // (e.g. response lost in transit), return the stored result directly so a budget/model change on retry cannot flip
+  // taintedAiInput and trigger Runtime.execute() IDEMPOTENCY_MISMATCH.
+  try {
+    const existing = await deps.runtime.query<VyLyAgentDispatchResult | null>(
+      VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
+      {
+        idempotencyKey: input.idempotencyKey,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+      },
+    );
+    if (existing && typeof existing === 'object' && 'idempotencyKey' in existing) {
+      return {
+        status: 'reused',
+        dispatched: true,
+        ai: 'off',
+        killSwitched,
+        rationale:
+          language === 'en'
+            ? 'Returned previously completed dispatch result for this idempotency key.'
+            : 'Trả lại kết quả điều phối đã hoàn tất trước đó cho khóa chống lặp này.',
+        tainted: existing.tainted,
+        readResults: [],
+        result: { ...existing, status: 'reused' },
+      };
+    }
+  } catch (err: unknown) {
+    const code = (err as { code?: unknown } | null)?.code;
+    if (code !== 'QUERY_NOT_FOUND' && code !== 'UNKNOWN_QUERY' && code !== 'FORBIDDEN') {
+      throw err;
+    }
+  }
+
   let aiStatus: VyLyDispatchPlanResponse['ai'] = 'off';
   let rationale = '';
   let dispatchInput: VyLyAgentDispatchInput;

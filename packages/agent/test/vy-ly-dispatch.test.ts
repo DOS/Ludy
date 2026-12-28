@@ -10,6 +10,7 @@ import {
   AI_FEATURES,
   AiBudgetExhaustedError,
   VY_LY_AGENT_DISPATCH_COMMAND,
+  VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
   VY_LY_AGENT_READINESS_QUERY,
   VY_LY_AGENT_READ_TOOL_NAMES,
   buildVyLyDispatchPlanPrompt,
@@ -245,5 +246,60 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }),
       'vy-ly-dispatch-key-02',
     );
+  });
+
+  it('returns previously completed dispatch on retry before invoking AI planner or execute', async () => {
+    const storedResult = {
+      kind: 'ar_reminder_drafts',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'vy-ly-retry-key-03',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 2,
+      totalAmount: '3000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    };
+    const generator = vi.fn();
+    const execute = vi.fn();
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) return ACTIVE_READINESS;
+      if (name === VY_LY_AGENT_DISPATCH_LOOKUP_QUERY) return storedResult;
+      return null;
+    });
+    const runtime = makeRuntimePort(query, execute);
+
+    const out = await orchestrateVyToLyDispatch(
+      { runtime, config: null, generator },
+      {
+        taskText: 'Nhac no khach hang qua han',
+        idempotencyKey: 'vy-ly-retry-key-03',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+      },
+    );
+    expect(out.status).toBe('reused');
+    expect(out.dispatched).toBe(true);
+    if (out.dispatched) {
+      expect(out.ai).toBe('off');
+      expect(out.tainted).toBe(true);
+      expect(out.result.status).toBe('reused');
+      expect(out.result.createdProposalIds).toEqual(['33333333-3333-4333-8333-333333333333']);
+    }
+    expect(generator).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledWith(VY_LY_AGENT_DISPATCH_LOOKUP_QUERY, {
+      idempotencyKey: 'vy-ly-retry-key-03',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+    });
   });
 });

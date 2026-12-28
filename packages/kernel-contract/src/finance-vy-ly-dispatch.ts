@@ -17,6 +17,7 @@ export const VY_LY_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
 export const VY_LY_DRAFT_ACK_COMMAND = 'finance.vy_ly.draft_acknowledge' as const;
 export const VY_LY_DRAFT_PROPOSAL_KIND = 'finance.vy_ly_action_draft' as const;
 export const VY_LY_READINESS_QUERY = 'finance.vy_ly.readiness' as const;
+export const VY_LY_DISPATCH_LOOKUP_QUERY = 'finance.vy_ly.dispatch_lookup' as const;
 
 export const VY_LY_DISPATCH_KINDS = [
   'month_end_close_pack',

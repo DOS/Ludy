@@ -28,6 +28,7 @@ import {
   fiscalYearOfDate,
   zApprovedCall,
   zVyLyDispatchInput,
+  zVyLyDispatchKey,
   zVyLyDispatchResult,
   zVyLyDraftAckPayload,
   zVyLyReadinessResult,
@@ -39,6 +40,7 @@ import {
   type VyLyDraftAckPayload,
   type VyLyReadinessResult,
   type VyLyReadinessStatus,
+  zId,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -465,10 +467,21 @@ async function handleArReminderDraftsDispatch(
       keptByRequested.set(row.id.toLowerCase(), (row.duplicate_of ?? row.id).toLowerCase());
     }
 
+    const AR_INVOICES_LIMIT = 2000;
+    const arSeen = { documents: 0 };
     const customers = await loadCustomers(ctx, legalEntityId, effectiveDate, requestedIds, {
       accountPrefix,
       entriesTo: effectiveDate,
+      documents: AR_INVOICES_LIMIT,
+      seen: arSeen,
     });
+    if (arSeen.documents > AR_INVOICES_LIMIT) {
+      throw new DomainError(
+        'AR_INVOICE_LIMIT_EXCEEDED',
+        422,
+        'Số hóa đơn của các khách hàng được chọn vượt giới hạn 2.000 hóa đơn; vui lòng thu hẹp danh sách khách hàng trước khi tạo nháp nhắc nợ',
+      );
+    }
     const byParty = new Map(customers.map((c) => [c.partyId.toLowerCase(), c]));
     const matchedGroups = new Set<string>();
 
@@ -524,12 +537,22 @@ async function handleArReminderDraftsDispatch(
       });
     }
   } else {
+    const AR_INVOICES_LIMIT = 2000;
+    const arSeen = { documents: 0 };
     const everyone = await loadCustomers(ctx, legalEntityId, effectiveDate, undefined, {
       accountPrefix,
       entriesTo: effectiveDate,
       customers: Math.min(200, Math.max(input.maxCustomers * 4, 50)),
-      documents: 2000,
+      documents: AR_INVOICES_LIMIT,
+      seen: arSeen,
     });
+    if (arSeen.documents > AR_INVOICES_LIMIT) {
+      throw new DomainError(
+        'AR_INVOICE_LIMIT_EXCEEDED',
+        422,
+        'Tổng số hóa đơn vượt giới hạn 2.000 hóa đơn; vui lòng chọn danh sách khách hàng cụ thể trước khi tạo nháp nhắc nợ',
+      );
+    }
     const eligible = everyone
       .filter((c) => !c.paused && c.stage === input.stage)
       .map((customer) => {
@@ -724,7 +747,7 @@ async function handleApPayoutBatchDraftDispatch(
       .filter((id): id is string => id !== undefined) ?? [];
   const hasExplicitCandidates = Boolean(input.candidates && input.candidates.length > 0);
 
-  const { rows } = await sql<{
+  type PayableRow = {
     payment_id: string;
     legal_entity_id: string;
     party_id: string;
@@ -746,7 +769,33 @@ async function handleApPayoutBatchDraftDispatch(
     frozen_amount: string | null;
     in_disbursement: boolean;
     doc_in_disbursement: boolean;
-  }>`
+  };
+
+  const mapPayableRow = (r: PayableRow): DisbursementCandidate => ({
+    paymentId: r.payment_id,
+    legalEntityId: r.legal_entity_id,
+    partyId: r.party_id,
+    supplierName: r.supplier_name,
+    purchaseDocumentId: r.purchase_document_id,
+    invoiceNumber: r.invoice_number,
+    invoiceDate: r.invoice_date,
+    dueDate: r.due_date,
+    amount: money(r.amount).toFixed(4),
+    currency: r.currency.trim().toUpperCase(),
+    approvedAt: new Date(r.approved_at).toISOString(),
+    exportCount: Number(r.export_count),
+    payableAfter: r.payable_after ? new Date(r.payable_after).toISOString() : null,
+    payableReady: r.payable_ready,
+    accountOk: r.account_ok,
+    bankName: r.bank_name,
+    last4: r.last4,
+    voided: r.voided,
+    amountMatchesProposal: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
+    inLiveDisbursement: r.in_disbursement,
+    docInLiveDisbursement: r.doc_in_disbursement,
+  });
+
+  const basePayablesSelect = sql`
     SELECT p.id AS payment_id,
            p.legal_entity_id,
            p.party_id,
@@ -802,6 +851,10 @@ async function handleApPayoutBatchDraftDispatch(
           OR p.legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]),
         false
       )
+  `;
+
+  const { rows } = await sql<PayableRow>`
+    ${basePayablesSelect}
       AND (
         ${!hasExplicitCandidates}
         OR p.id = ANY(${sql.val(explicitPaymentIds)}::uuid[])
@@ -811,29 +864,54 @@ async function handleApPayoutBatchDraftDispatch(
     LIMIT 500
   `.execute(ctx.trx);
 
-  const candidates: DisbursementCandidate[] = rows.map((r) => ({
-    paymentId: r.payment_id,
-    legalEntityId: r.legal_entity_id,
-    partyId: r.party_id,
-    supplierName: r.supplier_name,
-    purchaseDocumentId: r.purchase_document_id,
-    invoiceNumber: r.invoice_number,
-    invoiceDate: r.invoice_date,
-    dueDate: r.due_date,
-    amount: money(r.amount).toFixed(4),
-    currency: r.currency.trim().toUpperCase(),
-    approvedAt: new Date(r.approved_at).toISOString(),
-    exportCount: Number(r.export_count),
-    payableAfter: r.payable_after ? new Date(r.payable_after).toISOString() : null,
-    payableReady: r.payable_ready,
-    accountOk: r.account_ok,
-    bankName: r.bank_name,
-    last4: r.last4,
-    voided: r.voided,
-    amountMatchesProposal: r.frozen_amount === null || money(r.frozen_amount).eq(money(r.amount)),
-    inLiveDisbursement: r.in_disbursement,
-    docInLiveDisbursement: r.doc_in_disbursement,
-  }));
+  // In explicit candidate mode, load sibling approved payables across the same legal entity that could collide on
+  // purchase_document_id, (party_id, normalized invoice_number), or (party_id, amount) so duplicate-risk checks
+  // match auto-selection mode.
+  let advisorRows: PayableRow[] = rows;
+  if (hasExplicitCandidates && rows.length > 0) {
+    const loadedPaymentIds = rows.map((r) => r.payment_id);
+    const loadedDocIds = [...new Set(rows.map((r) => r.purchase_document_id))];
+    const loadedPartyIds = [...new Set(rows.map((r) => r.party_id))];
+    const loadedNormInvoices = [
+      ...new Set(
+        rows
+          .map((r) => r.invoice_number.trim().toUpperCase().replace(/\s+/g, ''))
+          .filter((inv) => inv.length > 0),
+      ),
+    ];
+    const loadedAmounts = [...new Set(rows.map((r) => money(r.amount).toFixed(4)))];
+
+    const { rows: siblingRows } = await sql<PayableRow>`
+      ${basePayablesSelect}
+        AND NOT (p.id = ANY(${sql.val(loadedPaymentIds)}::uuid[]))
+        AND (
+          p.purchase_document_id = ANY(${sql.val(loadedDocIds)}::uuid[])
+          OR (
+            p.party_id = ANY(${sql.val(loadedPartyIds)}::uuid[])
+            AND (
+              (${loadedNormInvoices.length > 0}
+                AND pg_catalog.upper(pg_catalog.regexp_replace(pg_catalog.btrim(d.invoice_number), '\\s+', '', 'g')) = ANY(${sql.val(loadedNormInvoices)}::text[]))
+              OR p.amount = ANY(${sql.val(loadedAmounts)}::numeric[])
+            )
+          )
+        )
+      ORDER BY d.invoice_date ASC, p.approved_at ASC, p.id ASC
+      LIMIT 500
+    `.execute(ctx.trx);
+
+    if (siblingRows.length > 0) {
+      const seenPayIds = new Set(loadedPaymentIds.map((id) => id.toLowerCase()));
+      advisorRows = [...rows];
+      for (const sibling of siblingRows) {
+        if (!seenPayIds.has(sibling.payment_id.toLowerCase())) {
+          seenPayIds.add(sibling.payment_id.toLowerCase());
+          advisorRows.push(sibling);
+        }
+      }
+    }
+  }
+
+  const candidates: DisbursementCandidate[] = advisorRows.map(mapPayableRow);
 
   const suggestion = suggestDisbursementBatch({
     candidates,
@@ -1241,6 +1319,41 @@ export const vyLyDispatchCommands = [
   vyLyDraftAcknowledgeCommand,
 ];
 
+export const vyLyDispatchLookupQuery = defineQuery({
+  name: 'finance.vy_ly.dispatch_lookup',
+  input: z.strictObject({
+    idempotencyKey: zVyLyDispatchKey,
+    legalEntityId: zId.optional(),
+  }),
+  access: PREPARERS,
+  handler: async (ctx, input): Promise<VyLyDispatchResult | null> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng đăng nhập mới tra cứu được trạng thái điều phối');
+    }
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const actorKey = `user:${ctx.actor.userId}`;
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.idempotency_key')
+      .select(['response'])
+      .where('org_id', '=', ctx.orgId)
+      .where('actor_key', '=', actorKey)
+      .where('key', '=', input.idempotencyKey)
+      .where('command', '=', 'finance.vy_ly.dispatch')
+      .executeTakeFirst();
+    const stored = row?.response as { value?: unknown } | null | undefined;
+    if (!stored || typeof stored !== 'object' || !('value' in stored)) {
+      return null;
+    }
+    const parsed = zVyLyDispatchResult.safeParse(stored.value);
+    if (!parsed.success) return null;
+    if (parsed.data.legalEntityId.toLowerCase() !== legalEntityId.toLowerCase()) {
+      return null;
+    }
+    return parsed.data;
+  },
+});
+
 export const vyLyDispatchQueries = [
   vyLyReadinessQuery,
+  vyLyDispatchLookupQuery,
 ];
