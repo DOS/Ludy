@@ -292,6 +292,11 @@ import {
   type PeriodBalanceReconciliationOptions,
   type PeriodBalanceReconciliationResult,
 } from './period-balance.ts';
+import {
+  CLOSING_DOSSIER_RETRY_LIMIT,
+  runClosingDossierPdfJob,
+  type ClosingDossierPdfJob,
+} from './finance-closing-dossier-worker.ts';
 import { runYearArchive } from './year-archive.ts';
 import {
   ARCHIVE_VERIFY_CRON,
@@ -2324,6 +2329,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       opsAlert(`[year-archive] ALERT archive of org ${orgId} year ${year} failed after ${job.retryCount + 1} attempts`, error);
     }
   }));
+
+  if (finance) {
+    await boss.work<ClosingDossierPdfJob>(
+      QUEUES.closingDossierPdf,
+      { batchSize: 1, localConcurrency: extractWorkers(deps.extract), pollingIntervalSeconds: EXTRACT_POLL_SECONDS, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runClosingDossierPdfJob(
+          { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+          job.data,
+          job.retryCount ?? 0,
+        );
+      },
+    );
+  }
 
   // The raw message is deleted once it is filed or dropped; after the last failed attempt it is kept for
   // investigation (each delivery owns its blob, so no other job can still need it), and the daily retention job
@@ -6874,7 +6894,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   row.type === 'kernel.file.reextract_requested' ||
                   row.type === 'finance.portal_list.import_requested' ||
                   row.type === 'finance.misa_master_catalog.sync_requested' ||
-                  row.type === 'finance.archive_requested')
+                  row.type === 'finance.archive_requested' ||
+                  row.type === 'finance.closing_dossier.render_queued')
               ) {
                 return null;
               }
@@ -6898,6 +6919,21 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     singletonKey: jobKey(row.org_id, QUEUES.misaCatalogSync, keySuffix),
                     retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
                     retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (row.type === 'finance.closing_dossier.render_queued') {
+                const jobId = String(row.payload.jobId);
+                const period = String(row.payload.period);
+                const legalEntityId = String(row.payload.legalEntityId);
+                return boss.send(
+                  QUEUES.closingDossierPdf,
+                  { orgId: row.org_id, targetKind: 'closing_dossier_pdf', jobId, period, legalEntityId } satisfies ClosingDossierPdfJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.closingDossierPdf, jobId),
+                    retryLimit: CLOSING_DOSSIER_RETRY_LIMIT,
+                    retryDelay: 10,
                     retryBackoff: true,
                   },
                 );

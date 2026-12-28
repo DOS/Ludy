@@ -489,6 +489,7 @@ export function OwnerTaxBriefCard({
     onSuccess: () => {
       setBuildKey(crypto.randomUUID());
       void queryClient.invalidateQueries({ queryKey: orpc.periodArchive.get.key() });
+      void queryClient.invalidateQueries({ queryKey: orpc.financeClosingDossier.preview.key() });
     },
   });
 

@@ -133,6 +133,7 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'parties.customers' ||
         // The Kế toán overview (#2631) and the coworker's sentence on it read the same entries.
         path === 'financeOverview.get' ||
+        path === 'financeCfoFlash.draft' ||
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||

@@ -145,6 +145,8 @@ export const QUEUES = {
   meetingsLiveNotes: 'meetings-live-notes',
   // Created by the transcript extract queue migration (20270514010000): the worker-side crove-extract read of a .docx transcript a member uploaded (#7688, gate T12).
   meetingsTranscriptExtract: 'meetings-transcript-extract',
+  // Created by the closing dossier queue migration (20270613010100): dedicated interactive queue for Closing Dossier PDF rendering (#13539).
+  closingDossierPdf: 'finance-closing-dossier-pdf',
   // Created by the bank feed sync migration (20261108100000): a bank feed connection's sync (ADR-0039, #2044).
   bankFeedSync: 'finance-bank-feed-sync',
   // Created by the supplier disbursement migration (20270609100000): isolated Tingee Chi ho dispatch and status reconciliation (Wave 26-1, #12946).
@@ -415,6 +417,8 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.meetingsLiveNotes]: ['provider:ai'],
   // The transcript file read talks only to the internal crove-extract sandbox and the shared BlobStore (#7688), never to an external origin.
   [QUEUES.meetingsTranscriptExtract]: 'none',
+  // Closing Dossier PDF rendering talks only to the internal crove-extract sandbox and shared BlobStore (#13539).
+  [QUEUES.closingDossierPdf]: 'none',
   // The bank feed adapters: the offline sandbox (channels.bankFeeds) reaches nothing, a real adapter (channels.bankFeedHosted, Tingee #2045) the hosts it declares, each through its own host-bound
   // fetch. What a sync pulls goes through the ordinary bank line path (finance.bank_feed.record_pull), which a person matches and approves.
   [QUEUES.bankFeedSync]: ['provider:bank_feed'],

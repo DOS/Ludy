@@ -9,7 +9,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { zId, zMonth, type PeriodArchive } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, periodArchiveKey, type QueryContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, periodArchiveKey, tmpKey, type QueryContext } from '@ludy/kernel-runtime';
 import { monthBounds } from './domain/month-close.ts';
 import { PERIOD_ARCHIVE_FORMAT, taxFilingPeriodsForMonth, vatPeriodEndedByMonth } from './domain/period-archive.ts';
 import {
@@ -333,132 +333,374 @@ export const periodArchiveGet = defineQuery({
   },
 });
 
+async function loadClosingDossierSource(
+  ctx: QueryContext,
+  input: { period: string; legalEntityId?: string | undefined },
+): Promise<ClosingDossierPdfInput> {
+  const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+  const { lockedThrough, periodFrom, periodTo } = await assertMonthLocked(ctx, legalEntityId, input.period);
+
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['slug'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirstOrThrow();
+
+  const entity = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select(['name', 'tax_code'])
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirstOrThrow();
+
+  const audit = await financeTaxRiskAuditPeriod(ctx, { month: input.period, legalEntityId });
+
+  const { rows: explanationRows } = await sql<{
+    finding_key: string;
+    finding_code: string;
+    disposition: string;
+    explanation: string;
+    version: number;
+  }>`
+    SELECT DISTINCT ON (e.finding_key)
+      e.finding_key,
+      e.finding_code,
+      e.disposition,
+      e.explanation,
+      e.version
+    FROM ludy_finance.tax_risk_explanation e
+    WHERE e.org_id = ${ctx.orgId}::uuid
+      AND e.legal_entity_id = ${legalEntityId}::uuid
+      AND e.period = ${input.period}
+    ORDER BY e.finding_key ASC, e.version DESC
+    LIMIT 200`.execute(ctx.trx);
+
+  // Cross-check live audit findings so reopened/stale explanations are never reported as resolved.
+  const liveReopenedKeys = new Set<string>();
+  for (const pair of audit.pairs) {
+    for (const af of pair.findings) {
+      if (af.findingKey && af.explanationState === 'reopened') {
+        liveReopenedKeys.add(af.findingKey);
+      }
+    }
+  }
+  const activeFindings = explanationRows.filter((row) => !liveReopenedKeys.has(row.finding_key));
+
+  const receiptPeriods = taxFilingPeriodsForMonth(input.period);
+  const receiptRows = receiptPeriods.length > 0
+    ? await ctx.trx
+        .selectFrom('ludy_finance.tax_filing_receipt')
+        .select(['return_kind', 'period', 'receipt_number', 'submitted_on', 'file_sha256'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', legalEntityId)
+        .where('period', 'in', receiptPeriods)
+        .orderBy('period', 'asc')
+        .orderBy('return_kind', 'asc')
+        .limit(100)
+        .execute()
+    : [];
+
+  const archiveRows = await ctx.trx
+    .selectFrom('ludy_kernel.audit_event')
+    .select(['occurred_at', 'detail'])
+    .where('org_id', '=', ctx.orgId)
+    .where('command', '=', 'finance.period_archive.build')
+    .where('outcome', '=', 'ok')
+    .where('actor_type', '<>', 'agent')
+    .where(sql<string>`detail ->> 'period'`, '=', input.period)
+    .where(sql<string>`detail ->> 'legal_entity_id'`, '=', legalEntityId)
+    .orderBy('occurred_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(5)
+    .execute();
+  const latestArchive = archiveRows.map(parseRecordedPeriodArchive).find((r) => r !== null) ?? null;
+
+  const archiveHashes: Array<{ label: string; sha256: string }> = [];
+  if (latestArchive) {
+    archiveHashes.push(
+      { label: 'Gói lưu trữ WORM (manifest)', sha256: latestArchive.manifestSha256 },
+      { label: 'Tờ trình xác nhận thuế (brief)', sha256: latestArchive.briefSha256 },
+      { label: 'Vân tay sổ kế toán (ledger)', sha256: latestArchive.ledgerFingerprint },
+    );
+  }
+
+  return buildClosingDossierPayload({
+    period: input.period,
+    periodFrom,
+    periodTo,
+    lockedThrough,
+    orgSlug: tenant.slug,
+    legalEntityName: entity.name,
+    legalEntityTaxCode: entity.tax_code,
+    crossAudit: {
+      score: audit.score,
+      riskBand: audit.riskBand,
+      hardBlockers: audit.counts.hardBlockers,
+      highCount: audit.counts.high,
+      mediumCount: audit.counts.medium,
+      lowCount: audit.counts.low,
+    },
+    findings: activeFindings.map((f) => ({
+      findingKey: f.finding_key,
+      findingCode: f.finding_code,
+      disposition: f.disposition,
+      explanation: f.explanation,
+      version: Number(f.version),
+    })),
+    receipts: receiptRows.map((r) => ({
+      returnKind: r.return_kind,
+      period: r.period,
+      receiptNumber: r.receipt_number,
+      submittedOn: r.submitted_on ? r.submitted_on.slice(0, 10) : null,
+      fileSha256: r.file_sha256,
+    })),
+    archiveHashes,
+  });
+}
+
 export const closingDossierSource = defineQuery({
   name: 'finance.closing_dossier.source',
   input: z.object({ period: zMonth, legalEntityId: zId.optional() }),
   access: OWNERS,
+  handler: async (ctx, input): Promise<ClosingDossierPdfInput> => loadClosingDossierSource(ctx, input),
+});
+
+export const closingDossierSourceSystem = defineQuery({
+  name: 'finance.closing_dossier.source_system',
+  input: z.object({ period: zMonth, legalEntityId: zId }),
+  access: 'system',
   handler: async (ctx, input): Promise<ClosingDossierPdfInput> => {
-    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const { lockedThrough, periodFrom, periodTo } = await assertMonthLocked(ctx, legalEntityId, input.period);
-
-    const tenant = await ctx.trx
-      .selectFrom('ludy_kernel.tenant')
-      .select(['slug'])
-      .where('org_id', '=', ctx.orgId)
-      .executeTakeFirstOrThrow();
-
-    const entity = await ctx.trx
-      .selectFrom('ludy_kernel.legal_entity')
-      .select(['name', 'tax_code'])
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', legalEntityId)
-      .executeTakeFirstOrThrow();
-
-    const audit = await financeTaxRiskAuditPeriod(ctx, { month: input.period, legalEntityId });
-
-    const { rows: explanationRows } = await sql<{
-      finding_key: string;
-      finding_code: string;
-      disposition: string;
-      explanation: string;
-      version: number;
-    }>`
-      SELECT DISTINCT ON (e.finding_key)
-        e.finding_key,
-        e.finding_code,
-        e.disposition,
-        e.explanation,
-        e.version
-      FROM ludy_finance.tax_risk_explanation e
-      WHERE e.org_id = ${ctx.orgId}::uuid
-        AND e.legal_entity_id = ${legalEntityId}::uuid
-        AND e.period = ${input.period}
-      ORDER BY e.finding_key ASC, e.version DESC
-      LIMIT 200`.execute(ctx.trx);
-
-    // Cross-check live audit findings so reopened/stale explanations are never reported as resolved.
-    const liveReopenedKeys = new Set<string>();
-    for (const pair of audit.pairs) {
-      for (const af of pair.findings) {
-        if (af.findingKey && af.explanationState === 'reopened') {
-          liveReopenedKeys.add(af.findingKey);
-        }
-      }
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ nền hệ thống mới được đọc nguồn hồ sơ khóa sổ nội bộ');
     }
-    const activeFindings = explanationRows.filter((row) => !liveReopenedKeys.has(row.finding_key));
-
-    const receiptPeriods = taxFilingPeriodsForMonth(input.period);
-    const receiptRows = receiptPeriods.length > 0
-      ? await ctx.trx
-          .selectFrom('ludy_finance.tax_filing_receipt')
-          .select(['return_kind', 'period', 'receipt_number', 'submitted_on', 'file_sha256'])
-          .where('org_id', '=', ctx.orgId)
-          .where('legal_entity_id', '=', legalEntityId)
-          .where('period', 'in', receiptPeriods)
-          .orderBy('period', 'asc')
-          .orderBy('return_kind', 'asc')
-          .limit(100)
-          .execute()
-      : [];
-
-    const archiveRows = await ctx.trx
-      .selectFrom('ludy_kernel.audit_event')
-      .select(['occurred_at', 'detail'])
-      .where('org_id', '=', ctx.orgId)
-      .where('command', '=', 'finance.period_archive.build')
-      .where('outcome', '=', 'ok')
-      .where('actor_type', '<>', 'agent')
-      .where(sql<string>`detail ->> 'period'`, '=', input.period)
-      .where(sql<string>`detail ->> 'legal_entity_id'`, '=', legalEntityId)
-      .orderBy('occurred_at', 'desc')
-      .orderBy('id', 'desc')
-      .limit(5)
-      .execute();
-    const latestArchive = archiveRows.map(parseRecordedPeriodArchive).find((r) => r !== null) ?? null;
-
-    const archiveHashes: Array<{ label: string; sha256: string }> = [];
-    if (latestArchive) {
-      archiveHashes.push(
-        { label: 'Gói lưu trữ WORM (manifest)', sha256: latestArchive.manifestSha256 },
-        { label: 'Tờ trình xác nhận thuế (brief)', sha256: latestArchive.briefSha256 },
-        { label: 'Vân tay sổ kế toán (ledger)', sha256: latestArchive.ledgerFingerprint },
-      );
-    }
-
-    return buildClosingDossierPayload({
-      period: input.period,
-      periodFrom,
-      periodTo,
-      lockedThrough,
-      orgSlug: tenant.slug,
-      legalEntityName: entity.name,
-      legalEntityTaxCode: entity.tax_code,
-      crossAudit: {
-        score: audit.score,
-        riskBand: audit.riskBand,
-        hardBlockers: audit.counts.hardBlockers,
-        highCount: audit.counts.high,
-        mediumCount: audit.counts.medium,
-        lowCount: audit.counts.low,
-      },
-      findings: activeFindings.map((f) => ({
-        findingKey: f.finding_key,
-        findingCode: f.finding_code,
-        disposition: f.disposition,
-        explanation: f.explanation,
-        version: Number(f.version),
-      })),
-      receipts: receiptRows.map((r) => ({
-        returnKind: r.return_kind,
-        period: r.period,
-        receiptNumber: r.receipt_number,
-        submittedOn: r.submitted_on ? r.submitted_on.slice(0, 10) : null,
-        fileSha256: r.file_sha256,
-      })),
-      archiveHashes,
-    });
+    return loadClosingDossierSource(ctx, input);
   },
 });
 
-export const periodArchiveCommands = [periodArchiveBuild] as const;
-export const periodArchiveQueries = [periodArchiveSource, periodArchiveGet, closingDossierSource] as const;
+const CLOSING_DOSSIER_ERROR_CODES = [
+  'CLOSING_DOSSIER_TOO_LARGE',
+  'CLOSING_DOSSIER_PDF_BUSY',
+  'CLOSING_DOSSIER_PDF_FAILED',
+  'CLOSING_DOSSIER_PDF_INVALID',
+  'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH',
+] as const;
+
+export const closingDossierRequest = defineCommand({
+  name: 'finance.closing_dossier.request',
+  input: z.object({ jobId: zId, period: zMonth, legalEntityId: zId.optional() }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: OWNERS,
+  writes: [],
+  handler: async (ctx, input): Promise<{ jobId: string; period: string; legalEntityId: string }> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu mới tạo được hồ sơ khóa sổ PDF');
+    }
+    const jobId = input.jobId.toLowerCase();
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    await assertMonthLocked(ctx, legalEntityId, input.period);
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.closing_dossier:${ctx.orgId}:${jobId}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    // A jobId UUID is single-use: refuse reuse across requests (unbounded in time).
+    const existing = await sql<{ id: string }>`
+      SELECT id::text AS id
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command = 'finance.closing_dossier.request'
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (existing.rows.length > 0) {
+      throw new DomainError('CONFLICT', 409, 'Yêu cầu tạo hồ sơ khóa sổ PDF này đã tồn tại; hãy thử lại');
+    }
+
+    await ctx.emit('finance.closing_dossier.render_queued', {
+      jobId,
+      period: input.period,
+      legalEntityId,
+    });
+
+    ctx.audit({
+      jobId,
+      period: input.period,
+      legalEntityId,
+      requestedBy: ctx.actor.userId,
+    });
+
+    return { jobId, period: input.period, legalEntityId };
+  },
+});
+
+export const closingDossierComplete = defineCommand({
+  name: 'finance.closing_dossier.complete',
+  input: z.object({
+    jobId: zId,
+    ok: z.boolean(),
+    storageKey: z.string().max(240).nullable(),
+    generation: zGeneration.nullable(),
+    sha256: zSha256.nullable(),
+    pageCount: z.number().int().min(1).max(100).nullable(),
+    bytes: z.number().int().min(1).max(5 * 1024 * 1024).nullable(),
+    payloadSha256: zSha256.nullable(),
+    errorCode: z.enum(CLOSING_DOSSIER_ERROR_CODES).nullable(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  writes: [],
+  handler: async (ctx, input): Promise<{ ok: true }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tác vụ nền hệ thống mới được hoàn tất hồ sơ khóa sổ PDF');
+    }
+    const jobId = input.jobId.toLowerCase();
+    if (input.ok) {
+      if (!input.sha256 || !input.storageKey || !input.generation || !input.pageCount || !input.bytes || !input.payloadSha256) {
+        throw new DomainError('CLOSING_DOSSIER_PDF_INVALID', 422, 'Thiếu thông tin tệp PDF hồ sơ khóa sổ đã tạo');
+      }
+      if (input.storageKey !== tmpKey(ctx.orgId, input.sha256)) {
+        throw new DomainError('INVALID_STORAGE_KEY', 422, 'Khóa lưu trữ tạm của hồ sơ khóa sổ PDF không hợp lệ');
+      }
+    }
+
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.closing_dossier:${ctx.orgId}:${jobId}`}, 0))`.execute(
+      ctx.trx,
+    );
+
+    // Write-once terminal completion per jobId inside active 4h window (< TMP_BLOB_MAX_AGE_HOURS = 6).
+    const existing = await sql<{ id: string }>`
+      SELECT id::text AS id
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command = 'finance.closing_dossier.complete'
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
+      ORDER BY id DESC
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (existing.rows.length > 0) return { ok: true };
+
+    // Refuse orphan completions that have no matching request in the active 4h window.
+    const request = await sql<{ id: string }>`
+      SELECT id::text AS id
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command = 'finance.closing_dossier.request'
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
+      ORDER BY id ASC
+      LIMIT 1
+    `.execute(ctx.trx);
+    if (request.rows.length === 0) {
+      throw new DomainError('CLOSING_DOSSIER_PDF_FAILED', 404, 'Không tìm thấy yêu cầu tạo hồ sơ khóa sổ PDF này hoặc đã hết hạn');
+    }
+
+    ctx.audit({
+      jobId,
+      ok: input.ok,
+      storageKey: input.storageKey,
+      generation: input.generation,
+      sha256: input.sha256,
+      pageCount: input.pageCount,
+      bytes: input.bytes,
+      payloadSha256: input.payloadSha256,
+      errorCode: input.errorCode,
+    });
+    return { ok: true };
+  },
+});
+
+export type ClosingDossierJobStatus =
+  | { status: 'pending'; jobId: string; period: string }
+  | {
+      status: 'ready';
+      jobId: string;
+      period: string;
+      storageKey: string;
+      generation: string;
+      sha256: string;
+      pageCount: number;
+      bytes: number;
+      payloadSha256: string;
+    }
+  | { status: 'failed'; jobId: string; period: string; errorCode: string };
+
+export const closingDossierStatus = defineQuery({
+  name: 'finance.closing_dossier.status',
+  input: z.object({ jobId: zId }),
+  access: OWNERS,
+  handler: async (ctx, input): Promise<ClosingDossierJobStatus> => {
+    const jobId = input.jobId.toLowerCase();
+    const { rows } = await sql<{ command: string; detail: Record<string, unknown> }>`
+      SELECT command, detail
+      FROM ludy_kernel.audit_event
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND command IN ('finance.closing_dossier.request', 'finance.closing_dossier.complete')
+        AND outcome = 'ok'
+        AND (detail ->> 'jobId') = ${jobId}
+        AND occurred_at >= pg_catalog.now() - interval '4 hours'
+      ORDER BY id DESC
+      LIMIT 10
+    `.execute(ctx.trx);
+
+    const req = rows.find((r) => r.command === 'finance.closing_dossier.request');
+    if (!req) {
+      throw new DomainError('CLOSING_DOSSIER_PDF_FAILED', 404, 'Không tìm thấy yêu cầu tạo hồ sơ khóa sổ PDF');
+    }
+    const requestedBy = typeof req.detail.requestedBy === 'string' ? req.detail.requestedBy : null;
+    if (ctx.actor.type === 'user' && (!requestedBy || requestedBy !== ctx.actor.userId)) {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người yêu cầu mới được đọc trạng thái hồ sơ khóa sổ PDF');
+    }
+    const period = typeof req.detail.period === 'string' ? req.detail.period : 'period';
+    const done = rows.find((r) => r.command === 'finance.closing_dossier.complete');
+    if (!done) {
+      return { status: 'pending', jobId, period };
+    }
+    if (done.detail.ok === true) {
+      const storageKey = String(done.detail.storageKey ?? '');
+      const generation = String(done.detail.generation ?? '');
+      const sha256 = String(done.detail.sha256 ?? '');
+      const pageCount = Number(done.detail.pageCount ?? 0);
+      const bytes = Number(done.detail.bytes ?? 0);
+      const payloadSha256 = String(done.detail.payloadSha256 ?? '');
+      if (storageKey && generation && sha256 && pageCount >= 1 && bytes >= 1 && payloadSha256) {
+        return {
+          status: 'ready',
+          jobId,
+          period,
+          storageKey,
+          generation,
+          sha256,
+          pageCount,
+          bytes,
+          payloadSha256,
+        };
+      }
+      return { status: 'failed', jobId, period, errorCode: 'CLOSING_DOSSIER_PDF_INVALID' };
+    }
+    return {
+      status: 'failed',
+      jobId,
+      period,
+      errorCode: typeof done.detail.errorCode === 'string' ? done.detail.errorCode : 'CLOSING_DOSSIER_PDF_FAILED',
+    };
+  },
+});
+
+export const periodArchiveCommands = [
+  periodArchiveBuild,
+  closingDossierRequest,
+  closingDossierComplete,
+] as const;
+export const periodArchiveQueries = [
+  periodArchiveSource,
+  periodArchiveGet,
+  closingDossierSource,
+  closingDossierSourceSystem,
+  closingDossierStatus,
+] as const;
