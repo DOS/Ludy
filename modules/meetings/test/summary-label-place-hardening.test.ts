@@ -228,6 +228,7 @@ function makeQueryCtx(trx: Transaction<Database>, opts: { userId?: string; now?:
     orgId: ORG_ID,
     actor: { type: 'user' as const, userId: opts.userId ?? RECORDER_ID, aal: 'aal1' as const },
     now: opts.now ?? BEFORE_MIDNIGHT,
+    query: async () => ({ status: 'ok' as const, value: null }),
   } as unknown as QueryContext;
 }
 
@@ -270,6 +271,10 @@ describe('summary-run, label-suggest, and place hardening (#11210)', () => {
         meetingId: MEETING_ID,
         enabled: true,
         reason: null,
+        state: 'none',
+        runId: null,
+        errorCode: null,
+        copied: false,
       });
     }
     {
