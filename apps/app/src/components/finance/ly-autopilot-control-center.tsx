@@ -53,7 +53,6 @@ import {
   AUTOPILOT_INNER_TABS,
   buildAutopilotMetrics,
   canManageAutopilotRole,
-  canPrepareAutopilot,
   filterRulesByQuery,
   formatAutopilotRegimeLabel,
   isPeriodLockedOrClosed,
@@ -855,8 +854,6 @@ export function LyAutopilotControlCenter({
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = org.data?.slug === slug;
   const canManage = orgMatchesSlug && canManageAutopilotRole(org.data?.role);
-  const canPrepare =
-    orgMatchesSlug && canPrepareAutopilot(org.data?.role, org.data?.permissions);
   const bookCurrency = normalizeOrgCurrency(
     orgMatchesSlug && org.data?.baseCurrency ? org.data.baseCurrency : orgCurrency,
   );
@@ -1001,6 +998,7 @@ export function LyAutopilotControlCenter({
     null;
 
   const preview = orgMatchesSlug ? previewQuery.data : undefined;
+  const canPrepare = orgMatchesSlug && Boolean(preview?.canPrepare);
   const rules = orgMatchesSlug ? (rulesQuery.data ?? []) : [];
   const partitioned = useMemo(() => partitionExpenseCatRules(rules), [rules]);
   const filteredPending = useMemo(

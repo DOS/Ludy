@@ -17,6 +17,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportLifecycleGuardBanner, isEinvoiceLifecycleExportBlockedError } from '../components/finance/export-lifecycle-guard-banner.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { Empty, ErrorText, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -407,6 +408,17 @@ export function JournalPage() {
   // One error line for the four exports: starting one clears the others' errors, so the line is always about the
   // export just tried.
   const exports = [exportXlsx, exportMisa, exportMisaGoods, exportMisaSales];
+  const { reset: resetExportXlsx } = exportXlsx;
+  const { reset: resetExportMisa } = exportMisa;
+  const { reset: resetExportMisaGoods } = exportMisaGoods;
+  const { reset: resetExportMisaSales } = exportMisaSales;
+  // Clear prior export errors whenever org, entity, or date range changes so a stale banner never re-queries the new scope.
+  useEffect(() => {
+    resetExportXlsx();
+    resetExportMisa();
+    resetExportMisaGoods();
+    resetExportMisaSales();
+  }, [slug, entity.legalEntityId, from, to, resetExportXlsx, resetExportMisa, resetExportMisaGoods, resetExportMisaSales]);
   const startExport = (chosen: (typeof exports)[number]) => {
     for (const other of exports) if (other !== chosen) other.reset();
     chosen.mutate();
@@ -636,16 +648,33 @@ export function JournalPage() {
       {!isGlobalOrg && (
         <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       )}
-      {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (
-        <div className="accounting-panel-reveal mb-4">
-          <ErrorText>
-            {errorMessage(
-              exportXlsx.error ??
-                (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error)),
-            )}
-          </ErrorText>
-        </div>
-      )}
+      {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (() => {
+        const activeExportError =
+          exportXlsx.error ??
+          (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error));
+        if (isEinvoiceLifecycleExportBlockedError(activeExportError)) {
+          const blockedDirection = exportMisaSales.error ? 'sale' : 'purchase';
+          return (
+            <div className="accounting-panel-reveal mb-4">
+              <ExportLifecycleGuardBanner
+                slug={slug}
+                error={activeExportError}
+                direction={blockedDirection}
+                legalEntityId={entity.legalEntityId}
+                from={from || undefined}
+                to={to || undefined}
+                useRange
+                showJournalLink={false}
+              />
+            </div>
+          );
+        }
+        return (
+          <div className="accounting-panel-reveal mb-4">
+            <ErrorText>{errorMessage(activeExportError)}</ErrorText>
+          </div>
+        );
+      })()}
       {!journal.isPending && !journal.error && rows.length > 0 && (
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="journal-live-status">

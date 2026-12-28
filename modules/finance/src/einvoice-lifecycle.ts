@@ -214,6 +214,8 @@ export async function checkLifecycleExportGate(
   return evaluateLifecycleExportGate(normalizedVouchers, lifecycleRecords);
 }
 
+const MAX_BLOCKED_DETAIL_ITEMS = 50;
+
 // Throws a structured DomainError (metadata only, zero PII) when a PMKT export is blocked by cancelled/replaced invoices.
 export async function assertLifecycleExportAllowed(
   ctx: QueryContext,
@@ -226,10 +228,20 @@ export async function assertLifecycleExportAllowed(
       409,
       `Có ${result.blockingFindings.length} hóa đơn đã hủy/thay thế vẫn đang ghi sổ; hãy đảo chứng từ trước khi xuất PMKT`,
       {
+        checkedVoucherCount: result.checkedVoucherCount,
         findingsCount: result.blockingFindings.length,
         blockedTotalAmount: result.blockedTotalAmount,
         statuses: [...new Set(result.blockingFindings.map((f) => f.lifecycleStatus))],
-        documentIds: result.blockingFindings.map((f) => f.documentId),
+        documentIds: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => f.documentId),
+        blockedItems: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => ({
+          documentId: f.documentId,
+          voucherNo: f.voucherNo === f.invoiceNumber ? null : f.voucherNo,
+          invoiceSeries: f.invoiceSeries,
+          invoiceNumber: f.invoiceNumber,
+          lifecycleStatus: f.lifecycleStatus,
+          amount: f.amount,
+        })),
+        truncated: result.blockingFindings.length > MAX_BLOCKED_DETAIL_ITEMS,
       },
     );
   }
@@ -265,13 +277,17 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
   input: z.object({
     legalEntityId: zId.optional(),
     direction: z.enum(['purchase', 'sale']),
-    documentIds: z.array(zId).max(JOURNAL_EXPORT_LIMIT),
+    documentIds: z.array(zId).max(JOURNAL_EXPORT_LIMIT).optional(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    useRange: z.boolean().optional(),
   }),
   access: ALL,
   handler: async (ctx, input): Promise<LifecycleExportGateResult> => {
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
-    const uniqueDocIds = [...new Set(input.documentIds)];
-    if (uniqueDocIds.length === 0) {
+    const uniqueDocIds = [...new Set(input.documentIds ?? [])];
+    const checkByRange = uniqueDocIds.length === 0 && (input.useRange === true || input.from !== undefined || input.to !== undefined);
+    if (uniqueDocIds.length === 0 && !checkByRange) {
       return {
         blocked: false,
         checkedVoucherCount: 0,
@@ -280,23 +296,82 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       };
     }
 
-    const rows = await ctx.trx
-      .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_kernel.party as p', (join) =>
-        join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
-      )
-      .select([
-        'd.id',
-        'd.invoice_series',
-        'd.invoice_number',
-        'd.total',
-        'p.tax_code as party_tax_code',
-      ])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.legal_entity_id', '=', legalEntityId)
-      .where('d.direction', '=', input.direction)
-      .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
-      .execute();
+    let rows: Array<{
+      id: string;
+      invoice_series: string;
+      invoice_number: string;
+      total: string;
+      party_tax_code: string | null;
+    }>;
+
+    if (uniqueDocIds.length > 0) {
+      rows = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+        )
+        .select([
+          'd.id',
+          'd.invoice_series',
+          'd.invoice_number',
+          'd.total',
+          'p.tax_code as party_tax_code',
+        ])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.direction', '=', input.direction)
+        .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
+        .execute();
+    } else {
+      // Match loadVouchers (queries.ts): select posted non-voided documents by journal_entry.entry_date
+      // so late-posted invoices (e.g. invoice_date in Nov, entry_date in Dec) match the exported period.
+      let rangeQuery = ctx.trx
+        .selectFrom('ludy_finance.journal_entry as j')
+        .innerJoin('ludy_finance.purchase_document as d', (join) =>
+          join
+            .onRef('d.org_id', '=', 'j.org_id')
+            .onRef('d.id', '=', 'j.source_id')
+            .on('j.source_type', '=', 'finance.purchase_document')
+            .on(latestRevision('j')),
+        )
+        .innerJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+        )
+        .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select([
+          'd.id',
+          'd.invoice_series',
+          'd.invoice_number',
+          'd.total',
+          'p.tax_code as party_tax_code',
+        ])
+        .where('j.org_id', '=', ctx.orgId)
+        .where('j.legal_entity_id', '=', legalEntityId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.direction', '=', input.direction)
+        .where('j.reverses_entry_id', 'is', null)
+        .where('v.document_id', 'is', null)
+        .orderBy('j.entry_date', 'desc')
+        .orderBy('j.id', 'desc')
+        .limit(JOURNAL_EXPORT_LIMIT + 1);
+      if (input.from) {
+        rangeQuery = rangeQuery.where('j.entry_date', '>=', input.from);
+      }
+      if (input.to) {
+        rangeQuery = rangeQuery.where('j.entry_date', '<=', input.to);
+      }
+      rows = await rangeQuery.execute();
+    }
+    if (checkByRange && rows.length > JOURNAL_EXPORT_LIMIT) {
+      throw new DomainError(
+        'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',
+        503,
+        'Quá nhiều chứng từ trong khoảng ngày để kiểm tra trạng thái hủy/thay thế; hãy thu hẹp khoảng ngày xuất',
+        { limit: JOURNAL_EXPORT_LIMIT },
+      );
+    }
 
     // Match portal-list.ts:586 for sale documents: leave sellerTaxCode null so a branch's
     // 13-digit MST cancelled invoice still matches when uniquely identified by (entity, series, number).

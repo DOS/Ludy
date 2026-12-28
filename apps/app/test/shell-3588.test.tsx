@@ -486,6 +486,7 @@ describe('SH-7: "hoa don" finds Chứng từ in Ctrl K', () => {
     expect(filterPalette(vi, 'chung tu').map((e) => e.label)).toContain('Chứng từ');
     expect(Object.keys(NAV_KEYWORDS).sort()).toEqual([
       'affiliates',
+      'aiFlows',
       'appsHub',
       'bank',
       'bankTemplates',

@@ -8,6 +8,8 @@ import {
   type FlowDryRunResult,
   type FlowRunView,
   type FlowView,
+  type MailMailboxMemberView,
+  type MailMailboxView,
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
@@ -52,7 +54,19 @@ import {
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
 import { dispatchMessengerCoworkerMention, dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
-import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
+import {
+  EINVOICE_PULL_PROVIDERS,
+  EInvoiceProviderError,
+  EInvoicePullSecurityError,
+  SANDBOX_EINVOICE_SECRET,
+  createEInvoicePullProvider,
+  type ConnectionState,
+  type EInvoiceProvider,
+  type EInvoicePullCredentialInput,
+  type EInvoicePullProviderId,
+  type EInvoicePullTransport,
+} from '@ludy/einvoice';
+import { createGuardedEInvoicePullTransport } from './einvoice-pull-transport.ts';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
 import {
   executeBigQueryLiveQuery,
@@ -78,7 +92,7 @@ import {
   type SignSealConfigSystemRecord,
 } from '@ludy/mod-sign';
 import { SANDBOX_CA_SECRET, createSandboxCaAdapter } from '@ludy/sign';
-import type { EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, SocialApiKeyListResult, SocialApiKeyRecord, TodayItem } from '@ludy/kernel-contract';
+import type { EInvoiceLifecycleBlockedItem, EInvoiceLifecycleCheckExportResult, EInvoicePullPreviewResult, EInvoicePullProviderState, EmailApiPlaygroundPreviewResult, EmailApiPlaygroundTestSendResult, EmailBlock, EmailCampaignDetail, EmailCampaignLinkBreakdown, EmailCampaignSendTimeSuggestion, EmailLintResult, EmailProviderDisconnectResult, EmailProviderGetResult, EmailSequenceFunnel, EmailTemplateLocale, EmailTopicList, EmailWebhookDeleteResult, EmailWebhookDeliveriesResult, EmailWebhookListResult, EmailWebhookPingResult, EmailWebhookRecord, EmailWebhookReplayResult, MyWork, OrgApiKeyListResult, OrgApiKeyRecord, PartyChoice, ProjectAutomationProposalView, ProjectCreateFromCrmQuoteResult, ProjectCreateFromTemplateResult, ProjectPortalLinkMutateResult, SignApiKeyListResult, SignApiKeyRecord, SignCaConnectionRecord, SignCaSettingsResult, SignCounterpartyMstLookupResult, SignDepositProfileContract, SignSealConfigView, SignWebhookDeleteResult, SignWebhookDeliveriesResult, SignWebhookListResult, SignWebhookPingResult, SignWebhookRecord, SocialApiKeyListResult, SocialApiKeyRecord, TodayItem } from '@ludy/kernel-contract';
 import type {
   ContactProfileExtractSourceOutput,
   CrmEnrichmentApplyOutput,
@@ -150,7 +164,7 @@ import {
   type GithubTaskLinkView,
   normalizeAdCampaignProvider,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -1299,6 +1313,14 @@ export interface RpcChannels {
   bankFeedHosted?: Readonly<Record<string, BankFeedProvider>>;
   // The e-invoice providers this deployment offers, by adapter id (ADR-0044): the offline sandbox when EINVOICE_SANDBOX is on, a real adapter when its own switch is.
   einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
+  // Optional read-only pull preview resolver & transport override (Wave 33-3, Refs #13540).
+  // The API edge never opens sealed credentials directly; unless wired, preview reports PROVIDER_PULL_NOT_READY cleanly.
+  einvoicePullCredential?: (scope: {
+    readonly orgId: string;
+    readonly legalEntityId: string;
+    readonly provider: EInvoicePullProviderId;
+  }) => Promise<EInvoicePullCredentialInput | null>;
+  einvoicePullTransport?: (provider: EInvoicePullProviderId) => EInvoicePullTransport;
   // The marketplace providers this deployment offers, by adapter id (ADR-0045 point 7, #2519): the offline sandbox when MARKETPLACE_PROVIDERS names it.
   marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
   // The adapter ids enabled for outbound marketplace stock write-back (#7360, MARKETPLACE_STOCK_WRITEBACK_PROVIDERS).
@@ -1743,6 +1765,13 @@ export function createRpcHandler(
   dealBookingBroker?: DealBookingKeyBroker,
   // Optional server-side billing snapshot reader for pre-lock seat ceiling resolution on invite.accept (#12738).
   billingSnapshot?: SeatCeilingSnapshotReader,
+  // Optional ticket minter for GET /api/mail/message-preview (#13487, Refs #13355).
+  mintMailPreviewTicket?: (args: {
+    orgId: string;
+    user: AuthUser;
+    messageId: string;
+    allowRemoteImages: boolean;
+  }) => { previewUrl: string; expiresInSeconds: number },
 ) {
   const os = implement(contract).$context<RpcContext>();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
@@ -3320,6 +3349,26 @@ export function createRpcHandler(
       return fn(orgId, actor, portalSync);
     });
 
+  // Bounded per-org rate limiter for live read-only VN e-invoice provider pull previews (Wave 33-3, Refs #13540).
+  const einvoicePullRateWindowMs = 60_000;
+  const einvoicePullRateMax = 12;
+  const einvoicePullBuckets = new Map<string, number[]>();
+  const allowEinvoicePull = (orgId: string, nowMs = Date.now()): boolean => {
+    const recent = (einvoicePullBuckets.get(orgId) ?? []).filter((ts) => nowMs - ts < einvoicePullRateWindowMs);
+    if (recent.length >= einvoicePullRateMax) {
+      einvoicePullBuckets.set(orgId, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    einvoicePullBuckets.delete(orgId);
+    if (einvoicePullBuckets.size >= 1_000) {
+      const oldest = einvoicePullBuckets.keys().next();
+      if (!oldest.done) einvoicePullBuckets.delete(oldest.value);
+    }
+    einvoicePullBuckets.set(orgId, recent);
+    return true;
+  };
+
   // The multi-client home screen reads up to four orgs at once, a transaction each, on the API's pool of ten
   // connections (#495): one screen per user at a time and two per process; another is refused at once (OVERLOADED).
   const clientScreens = new ConcurrencyLimiter({ total: 2, perKey: 1 });
@@ -4100,6 +4149,30 @@ export function createRpcHandler(
     (name: string) =>
     <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
       inMessenger(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
+
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): answers 404 when the deployment leaves it out; per-org toggle enforced via MODULE_OFF.
+  const mail = runtime.installed('mail');
+  const inMail = async <T>(context: RpcContext, fn: (orgId: string, actor: UserActor) => Promise<T>) => {
+    if (!mail) throw new ORPCError('NOT_FOUND', { status: 404, message: 'Mô-đun Mail chưa được bật' });
+    return inOrg(context, fn);
+  };
+  const mailCommand =
+    (name: string) =>
+    <O, I extends { idempotencyKey?: string | undefined } = { idempotencyKey?: string | undefined }>({
+      context,
+      input,
+    }: {
+      context: RpcContext;
+      input: I;
+    }): Promise<O> =>
+      inMail(context, (orgId, actor) => {
+        const { idempotencyKey, ...rest } = input;
+        return runtime.execute<O>(name, rest, { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      });
+  const mailQuery =
+    (name: string) =>
+    <I, O>({ context, input }: { context: RpcContext; input: I }): Promise<O> =>
+      inMail(context, (orgId, actor) => runtime.query<O>(name, input, { actor, orgId }));
 
   // The ads module (#2217): its procedures answer 404 when the deployment leaves it out, as the notes module's do.
   const ads = runtime.installed('ads');
@@ -12417,6 +12490,187 @@ export function createRpcHandler(
         ),
       ),
     },
+    financeEinvoicePull: {
+      preview: os.financeEinvoicePull.preview.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor): Promise<EInvoicePullPreviewResult> => {
+          if (input.fromDate > input.toDate) {
+            throw new DomainError('INVALID_DATE_RANGE', 422, 'Ngày bắt đầu phải nhỏ hơn hoặc bằng ngày kết thúc');
+          }
+          const entities = await runtime.query<Array<{ id: string; isDefault: boolean }>>(
+            'finance.legal_entities.list',
+            {},
+            { actor, orgId },
+          );
+          let legalEntityId: string | null = null;
+          if (input.legalEntityId) {
+            const matched = entities.find((e) => e.id === input.legalEntityId);
+            if (!matched) {
+              throw new DomainError('LEGAL_ENTITY_NOT_ALLOWED', 403, 'Pháp nhân không thuộc phạm vi truy cập');
+            }
+            legalEntityId = matched.id;
+          } else {
+            legalEntityId = entities.find((e) => e.isDefault)?.id ?? entities[0]?.id ?? null;
+          }
+
+          const allConnections = legalEntityId
+            ? await runtime.query<EInvoiceConnection[]>('finance.einvoice_connection.list', {}, { actor, orgId })
+            : [];
+          const scopedConnections = allConnections.filter((c) => c.legalEntityId === legalEntityId);
+          const providers: EInvoicePullProviderState[] = EINVOICE_PULL_PROVIDERS.map((id) => {
+            const matches = scopedConnections.filter((c) => c.provider === id);
+            const conn = matches.find((c) => c.status === 'active') ?? matches[0];
+            return {
+              id,
+              configured: conn?.status === 'active',
+              connectionStatus: conn?.status ?? 'unconfigured',
+              lastTestedAt: conn?.lastTestedAt ?? null,
+            };
+          });
+
+          const selectedProvider = input.provider ?? providers.find((p) => p.configured)?.id ?? null;
+          const selectedState = selectedProvider ? providers.find((p) => p.id === selectedProvider) : undefined;
+          const base: EInvoicePullPreviewResult = {
+            state: 'unconfigured',
+            provider: selectedProvider,
+            providers,
+            direction: input.direction,
+            fromDate: input.fromDate,
+            toDate: input.toDate,
+            items: [],
+            pagesFetched: 0,
+            truncated: false,
+            readOnly: true,
+            autoWrite: false,
+            errorCode: null,
+          };
+
+          if (!legalEntityId) {
+            return base;
+          }
+          if (!channels?.einvoicePullCredential) {
+            return { ...base, state: 'unavailable', errorCode: 'PROVIDER_PULL_NOT_READY' };
+          }
+          if (!selectedProvider || !selectedState?.configured) {
+            return base;
+          }
+
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role === 'viewer') {
+            throw new DomainError(
+              'FORBIDDEN',
+              403,
+              'Người xem không thể tải dữ liệu trực tiếp từ nhà cung cấp hóa đơn điện tử',
+            );
+          }
+
+          if (!allowEinvoicePull(orgId)) {
+            return { ...base, state: 'error', errorCode: 'RATE_LIMITED' };
+          }
+
+          let credential: EInvoicePullCredentialInput | null;
+          try {
+            credential = await channels.einvoicePullCredential({ orgId, legalEntityId, provider: selectedProvider });
+          } catch {
+            return { ...base, state: 'error', errorCode: 'credentials' };
+          }
+          if (!credential) {
+            return base;
+          }
+
+          try {
+            const transport = channels.einvoicePullTransport
+              ? channels.einvoicePullTransport(selectedProvider)
+              : createGuardedEInvoicePullTransport(selectedProvider);
+            const adapter = createEInvoicePullProvider(selectedProvider, { mode: 'live', transport });
+            const pulled = await adapter.listInvoices(credential, {
+              fromDate: input.fromDate,
+              toDate: input.toDate,
+              direction: input.direction,
+              pageSize: Math.min(input.pageSize ?? 25, 50),
+              maxPages: Math.min(input.maxPages ?? 2, 5),
+              timeoutMs: 10_000,
+            });
+            return {
+              ...base,
+              state: 'ok',
+              items: [...pulled.items],
+              pagesFetched: pulled.pagesFetched,
+              truncated: pulled.truncated,
+            };
+          } catch (error) {
+            const errorCode = error instanceof EInvoicePullSecurityError ? error.code : 'unavailable';
+            return { ...base, state: 'error', errorCode };
+          }
+        }),
+      ),
+    },
+    financeEinvoiceLifecycle: {
+      checkExport: os.financeEinvoiceLifecycle.checkExport.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor): Promise<EInvoiceLifecycleCheckExportResult> => {
+          try {
+            const gate = await runtime.query<{ checkedVoucherCount: number }>(
+              'finance.einvoice_lifecycle.assert_export_allowed',
+              {
+                ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+                direction: input.direction,
+                ...(input.documentIds && input.documentIds.length > 0 ? { documentIds: input.documentIds } : {}),
+                ...(input.from ? { from: input.from } : {}),
+                ...(input.to ? { to: input.to } : {}),
+                ...(input.useRange ? { useRange: input.useRange } : {}),
+              },
+              { actor, orgId },
+            );
+            return {
+              blocked: false,
+              checkedVoucherCount: gate.checkedVoucherCount,
+              blockedTotalAmount: '0',
+              code: null,
+              findingsCount: 0,
+              statuses: [],
+              documentIds: [],
+              blockedItems: [],
+              truncated: false,
+              message: null,
+            };
+          } catch (error) {
+            if (error instanceof DomainError && error.code === 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED') {
+              const details = (error.details ?? {}) as Record<string, unknown>;
+              const rawItems = Array.isArray(details.blockedItems) ? details.blockedItems : [];
+              const blockedItems: EInvoiceLifecycleBlockedItem[] = rawItems
+                .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+                .map((item): EInvoiceLifecycleBlockedItem => ({
+                  documentId: typeof item.documentId === 'string' ? item.documentId : '',
+                  voucherNo: typeof item.voucherNo === 'string' ? item.voucherNo : null,
+                  invoiceSeries: typeof item.invoiceSeries === 'string' ? item.invoiceSeries : null,
+                  invoiceNumber: typeof item.invoiceNumber === 'string' ? item.invoiceNumber : null,
+                  lifecycleStatus: item.lifecycleStatus === 'replaced' ? 'replaced' : 'cancelled',
+                  amount: typeof item.amount === 'string' ? item.amount : null,
+                }))
+                .filter((item) => item.documentId !== '');
+              const rawStatuses = Array.isArray(details.statuses) ? details.statuses : [];
+              const statuses = rawStatuses.filter(
+                (s): s is 'cancelled' | 'replaced' => s === 'cancelled' || s === 'replaced',
+              );
+              const rawDocIds = Array.isArray(details.documentIds) ? details.documentIds : [];
+              const documentIds = rawDocIds.filter((id): id is string => typeof id === 'string');
+              return {
+                blocked: true,
+                checkedVoucherCount: typeof details.checkedVoucherCount === 'number' ? details.checkedVoucherCount : 0,
+                blockedTotalAmount: typeof details.blockedTotalAmount === 'string' ? details.blockedTotalAmount : '0',
+                code: 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED',
+                findingsCount: typeof details.findingsCount === 'number' ? details.findingsCount : blockedItems.length,
+                statuses,
+                documentIds,
+                blockedItems,
+                truncated: details.truncated === true,
+                message: error.message,
+              };
+            }
+            throw error;
+          }
+        }),
+      ),
+    },
     advanceRequests: {
       create: os.advanceRequests.create.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.advance_request.create', input, { actor, orgId })),
@@ -13289,7 +13543,14 @@ export function createRpcHandler(
         }),
       ),
       // A person marks one hit as reviewed: an audited, idempotent command that touches no ledger table.
-      review: os.financeUnusualEntries.review.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.unusual_entries.review', input, { actor, orgId }))),
+      review: os.financeUnusualEntries.review.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.execute<FinanceUnusualEntryReviewOutput>('finance.unusual_entries.review', input, { actor, orgId });
+          // Invalidate cached crossAudit reports immediately so unusual_* counts and risk score stay fresh.
+          monthEndReportCache.invalidate(orgId, undefined, input.legalEntityId);
+          return result;
+        }),
+      ),
     },
     financeQuarterSummary: {
       get: os.financeQuarterSummary.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceQuarterSummary>('finance.quarter_summary', input, { actor, orgId }))),
@@ -23548,6 +23809,64 @@ export function createRpcHandler(
       outgoingWebhookDelete: os.messenger.outgoingWebhookDelete.handler(messengerCommand('messenger.outgoing_webhook.delete')),
       outgoingWebhookPing: os.messenger.outgoingWebhookPing.handler(messengerCommand('messenger.outgoing_webhook.ping')),
       outgoingWebhookDeliveries: os.messenger.outgoingWebhookDeliveries.handler(messengerQuery('messenger.outgoing_webhook.deliveries')),
+    },
+    mail: {
+      mailboxList: os.mail.mailboxList.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const res = await runtime.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', input, {
+            actor,
+            orgId,
+          });
+          return res.mailboxes;
+        }),
+      ),
+      mailboxGet: os.mail.mailboxGet.handler(mailQuery('mail.mailbox.get')),
+      mailboxDisconnect: os.mail.mailboxDisconnect.handler(mailCommand('mail.mailbox.disconnect')),
+      mailboxSyncNow: os.mail.mailboxSyncNow.handler(mailCommand('mail.mailbox.sync_now')),
+      mailboxMembers: os.mail.mailboxMembers.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const res = await runtime.query<{ members: MailMailboxMemberView[] }>('mail.mailbox.members', input, {
+            actor,
+            orgId,
+          });
+          return res.members;
+        }),
+      ),
+      mailboxMemberSet: os.mail.mailboxMemberSet.handler(mailCommand('mail.mailbox.member_set')),
+      mailboxMemberRemove: os.mail.mailboxMemberRemove.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          const res = await runtime.execute<{ removed: boolean }>('mail.mailbox.member_remove', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+          return { removed: res.removed };
+        }),
+      ),
+      folderList: os.mail.folderList.handler(mailQuery('mail.folder.list')),
+      threadList: os.mail.threadList.handler(mailQuery('mail.thread.list')),
+      threadGet: os.mail.threadGet.handler(mailQuery('mail.thread.get')),
+      threadMarkRead: os.mail.threadMarkRead.handler(mailCommand('mail.thread.mark_read')),
+      threadSetFlagged: os.mail.threadSetFlagged.handler(mailCommand('mail.thread.set_flagged')),
+      threadMove: os.mail.threadMove.handler(mailCommand('mail.thread.move')),
+      draftSave: os.mail.draftSave.handler(mailCommand('mail.draft.save')),
+      messageSend: os.mail.messageSend.handler(mailCommand('mail.message.send')),
+      messageResendAmbiguous: os.mail.messageResendAmbiguous.handler(mailCommand('mail.message.resend_ambiguous')),
+      messagePreviewTicket: os.mail.messagePreviewTicket.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!mintMailPreviewTicket) {
+            throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+          }
+          await runtime.query('mail.message.preview_source', { messageId: input.messageId }, { actor, orgId });
+          return mintMailPreviewTicket({
+            orgId,
+            user: context.user,
+            messageId: input.messageId,
+            allowRemoteImages: input.allowRemoteImages,
+          });
+        }),
+      ),
     },
   });
 

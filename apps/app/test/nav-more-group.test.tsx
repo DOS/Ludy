@@ -509,28 +509,30 @@ describe('the unified Apps & AI menu: 2 primary links plus bottom-pinned AI budg
   const member = { manager: false, hrMember: true, showAiConnections: false };
   const labelsFor = (visibility: { manager: boolean; hrMember: boolean; showAiConnections: boolean }) => ALL_NAV.filter((item) => !isShellItemHidden(item, visibility)).map((item) => item.label as string);
 
-  it('draws 2 primary sidebar links (Ứng dụng, Đồng nghiệp AI) plus bottom-pinned Ngân sách AI and Kết nối AI & MCP', () => {
+  it('draws 3 primary sidebar links (Ứng dụng, Đồng nghiệp AI, Tự động hóa) plus bottom-pinned Ngân sách AI and Kết nối AI & MCP', () => {
     const html = shell('/acme/apps');
-    expect(menuNames(html)).toEqual(['Ứng dụng', 'Đồng nghiệp AI']);
+    expect(menuNames(html)).toEqual(['Ứng dụng', 'Đồng nghiệp AI', 'Tự động hóa']);
     expect(html).toContain('href="/acme/apps"');
     expect(html).toContain('href="/acme/agents"');
+    expect(html).toContain('href="/acme/ai-flows"');
     expect(html).toContain('href="/acme/ai-usage"');
     expect(html).toContain('href="/acme/ai-connections"');
     expect(html).toContain('data-testid="sidebar-ai-footer"');
     expect(html).toContain('data-testid="sidebar-ai-usage-link"');
     expect(html).toContain('data-testid="sidebar-app-settings-link"');
     expect(html).toContain('data-app-settings="ai"');
-    for (const path of ['apps', 'agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
+    for (const path of ['apps', 'agents', 'ai-flows', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
     expect(currentMenuItem('/acme/apps')).toBe('/$slug/apps');
     expect(currentMenuItem('/acme/agents')).toBe('/$slug/agents');
+    expect(currentMenuItem('/acme/ai-flows')).toBe('/$slug/ai-flows');
     expect(currentMenuItem('/acme/ai-usage')).toBe('/$slug/ai-usage');
     expect(currentMenuItem('/acme/ai-connections')).toBe('/$slug/ai-connections');
     expect(TAB_GROUPS.find((g) => g.menu === 'agents')).toBeUndefined();
   });
 
-  it('keeps the role and deployment rules: Ứng dụng & Đồng nghiệp AI for everyone, budget for managers, Kết nối AI follows MCP', () => {
-    expect(labelsFor(manager)).toEqual(expect.arrayContaining(['appsHub', 'agents', 'aiUsage', 'aiConnections']));
-    expect(labelsFor(member)).toEqual(expect.arrayContaining(['appsHub', 'agents']));
+  it('keeps the role and deployment rules: Ứng dụng, Đồng nghiệp AI & Tự động hóa for everyone, budget for managers, Kết nối AI follows MCP', () => {
+    expect(labelsFor(manager)).toEqual(expect.arrayContaining(['appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections']));
+    expect(labelsFor(member)).toEqual(expect.arrayContaining(['appsHub', 'agents', 'aiFlows']));
     expect(labelsFor(member)).not.toContain('aiUsage');
     expect(labelsFor(member)).not.toContain('aiConnections');
     expect(labelsFor({ ...manager, showAiConnections: false })).not.toContain('aiConnections');

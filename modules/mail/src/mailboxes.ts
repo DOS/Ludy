@@ -163,6 +163,11 @@ async function resolveSharedManagerPrivilege(
   userId: string,
   orgRole: MemberRole,
 ): Promise<{ isOrgAdmin: boolean; memberRole: MailMemberRole | null }> {
+  // Downgraded org viewers never hold shared-mailbox management privileges, even if a stale
+  // ludy_mail.mailbox_member(role='manager') row remains.
+  if (orgRole === 'viewer') {
+    return { isOrgAdmin: false, memberRole: null };
+  }
   const isOrgAdmin = orgRole === 'owner' || orgRole === 'admin';
   const member = await ctx.trx
     .selectFrom('ludy_mail.mailbox_member')
@@ -570,8 +575,8 @@ export const mailMailboxFinishDisconnect = defineCommand({
 export const mailMailboxRevokeForMember = defineCommand({
   name: 'mail.mailbox.revoke_for_member',
   input: zMailMailboxRevokeForMemberInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: 'system',
   runsWhenOff: 'Revoking a departed member private mailboxes must succeed while Mail is off.',
   handler: async (ctx, input): Promise<{ userId: string; disconnectedCount: number; disconnectingCount: number }> => {

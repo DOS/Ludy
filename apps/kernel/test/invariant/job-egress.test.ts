@@ -260,9 +260,9 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
   // Wave K4 Uy Autopilot hourly per-org sweep (#13209, graduated from Step 0 #13223): fans out one stately per-org job from the hourly ads sweep for orgs with active R3-approved autopilot policies; deterministic stop-loss and lower-first rebalance rules run 100% with AI off, optional Uy note is metered via provider:ai, and every ad-platform mutation goes through ad_manage_change guardrails.
   [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: { command: 'ads.autopilot.policy_activate' },
-  // Ludy Flows AI step handoff (#13365, Slice 1a Step 0 #13386): automation-flow-run (egress: 'none') delegates optional zero-tool structured AI steps (ai.classify, ai.extract, ai.summarize, ai.draft) to automation-flow-ai (['provider:ai']) for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs are always marked tainted and R2/R3 actions never auto-execute without human approval.
-  [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: {
-    reason: 'Ludy Flows AI step handoff (#13365, #13386): automation-flow-run delegates zero-tool structured AI steps to automation-flow-ai only for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs stay tainted and R2/R3 actions always enqueue pending human-approval proposals',
+  // Ludy Flows AI step handoff (#13365, Slice 1a Step 0 #13386, aligned to QUEUES.automationFlowRun = 'kernel-automation-flow-run' in Step 0 #13534): kernel-automation-flow-run (egress: 'none') delegates optional zero-tool structured AI steps (ai.classify, ai.extract, ai.summarize, ai.draft) to automation-flow-ai (['provider:ai']) for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs are always marked tainted and R2/R3 actions never auto-execute without human approval.
+  [otherSendKey('kernel-automation-flow-run handler', 'automation-flow-ai')]: {
+    reason: 'Ludy Flows AI step handoff (#13365, #13386, #13534): kernel-automation-flow-run delegates zero-tool structured AI steps to automation-flow-ai only for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs stay tainted and R2/R3 actions always enqueue pending human-approval proposals',
   },
   // Vy Routines 1-minute sweep (#13366, Step 0 #13385): claims due routines via kernel.vy.routine.claim_tick and reclaims stale leases via kernel.vy.routine.reclaim_stale, runs deterministic domain reads under owner RLS via enter_member_vy_context (100% AI-off parity), optionally enriches summaries via the AI budget meter (provider:ai), and stages any R2/R3 actions strictly as tainted pending proposals requiring human approval; nothing is auto-executed or sent to third parties.
   [otherSendKey('startWorker', 'vy-routine-sweep')]: {
@@ -270,9 +270,9 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   },
   // Vy Routines Mode B wake dispatch (#13366, Step 0 #13385): hands zero-PII vy.routine_due wakes to kernel-mcp-wake only for org-wide owner/admin routines in orgs with an active gm company grant whose receiver an owner or admin configured via kernel.mcp.wake.set (R2 external).
   [otherSendKey('vy-routine-sweep handler', QUEUES.mcpWake)]: { command: 'kernel.mcp.wake.set' },
-  // Ludy Mail Step 0 (#13355, #13404, ADR-0071): scheduled cron tick for mailbox incremental sync (mail-sync); syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared (uses reason until @ludy/mod-mail lands and job-egress.test.ts imports mailCommands in Slice 2).
-  [otherSendKey('startWorker', 'mail-sync')]: {
-    reason: 'scheduled cron tick for Ludy Mail mailbox sync sweep (#13355, #13404, ADR-0071): syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared; tightened to commands once @ludy/mod-mail is imported in Slice 2',
+  // Ludy Mail Slice 2b (#13487, graduated from Step 0 #13404, ADR-0071): scheduled cron tick for mailbox incremental sync (mail-sync); syncs only active mailboxes connected via R2 external mail.mailbox.connect or mail.mailbox.connect_shared.
+  [otherSendKey('startWorker', QUEUES.mailSync)]: {
+    commands: ['mail.mailbox.connect', 'mail.mailbox.connect_shared'],
   },
   // Ludy Mail Phase 2 Step 0b (#13355, #13495, ADR-0071): minute sweep that checks hosted custom domains that are due (mail-domain-check); reads MX/SPF/DKIM/DMARC DNS records via mail.dns only (no HTTP, no mail sent) for domains added by an owner or admin.
   [otherSendKey('startWorker', 'mail-domain-check')]: {
@@ -285,8 +285,7 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223), and startWorker -> vy-routine-sweep plus vy-routine-sweep handler -> kernel-mcp-wake in #13418 Step 1 (Step 0 #13385 / #13397).
 const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
-  [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
-  [otherSendKey('startWorker', 'mail-sync')]: '#13355',
+  [otherSendKey('kernel-automation-flow-run handler', 'automation-flow-ai')]: '#13534',
   [otherSendKey('startWorker', 'mail-domain-check')]: '#13355',
 };
 

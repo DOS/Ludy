@@ -65,6 +65,9 @@ export function mailPreviewCsp(frameAncestors: readonly string[], allowRemoteIma
 
 /** Derives the domain-separated HMAC signing key for Ludy Mail preview tickets. */
 export function mailPreviewTicketKey(secret: string): Buffer {
+  if (typeof secret !== 'string' || secret.trim().length === 0) {
+    throw new RangeError('Mail preview ticket secret must be a non-empty string');
+  }
   return createHmac('sha256', secret).update('ludy-mail-preview-ticket-v1', 'utf8').digest();
 }
 
@@ -95,6 +98,9 @@ function mac(key: Buffer, signed: string): Buffer {
 }
 
 export function signMailPreviewTicket(key: Buffer, payload: MailPreviewTicketPayload): string {
+  if (!Buffer.isBuffer(key) || key.length === 0) {
+    throw new RangeError('Mail preview ticket signing key must be non-empty');
+  }
   const body = Buffer.from(canonicalJson(payload), 'utf8').toString('base64url');
   const signed = `v2.${body}`;
   return `${signed}.${mac(key, signed).toString('base64url')}`;
@@ -105,6 +111,7 @@ export function verifyMailPreviewTicket(
   key: Buffer,
   nowSeconds: number,
 ): MailPreviewTicketPayload | null {
+  if (!Buffer.isBuffer(key) || key.length === 0) return null;
   if (!Number.isFinite(nowSeconds)) return null;
   const match = SHAPE.exec(token);
   if (!match) return null;

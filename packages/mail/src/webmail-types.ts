@@ -85,6 +85,52 @@ export interface WebmailRawSendResult {
   providerThreadId: string | null;
 }
 
+export interface WebmailSyncedRawMessage {
+  providerMessageId: string;
+  providerThreadId: string;
+  providerFolderIds: string[];
+  providerUid?: number | null;
+  rawRfc822: Uint8Array;
+  isRead: boolean;
+  isFlagged: boolean;
+  labels?: string[];
+  internalDate?: string | null;
+  direction?: 'inbound' | 'outbound';
+}
+
+export interface WebmailFlagUpdate {
+  providerMessageId?: string;
+  providerUid?: number;
+  providerFolderId?: string;
+  isRead?: boolean;
+  isFlagged?: boolean;
+  labels?: string[];
+  providerFolderIds?: string[];
+}
+
+export interface WebmailFolderSyncState {
+  providerFolderId: string;
+  uidvalidity: number | null;
+  uidnext: number | null;
+  highestmodseq: string | null;
+  uidvalidityReset?: boolean;
+}
+
+export interface WebmailSyncBatchResult {
+  folders?: WebmailFolderSummary[];
+  upserts: WebmailSyncedRawMessage[];
+  deletedProviderMessageIds: string[];
+  deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;
+  flagUpdates: WebmailFlagUpdate[];
+  folderSyncState?: WebmailFolderSyncState[];
+  nextCursor: string | null;
+}
+
+export type WebmailSentLookupResult =
+  | { kind: 'found'; providerMessageId: string; providerThreadId: string | null }
+  | { kind: 'not_found' }
+  | { kind: 'unsupported' };
+
 /**
  * CredentialBroker AAD binding for a Ludy Mail mailbox credential envelope.
  * Binds ciphertext to the exact `(orgId, provider, mailboxId)` triple so an envelope

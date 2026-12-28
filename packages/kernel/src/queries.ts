@@ -427,8 +427,10 @@ function toInboxItem(row: {
   mcp_client_name?: string | null;
   mcp_client_host?: string | null;
   mcp_coworker?: string | null;
+  source_flow_id?: string | null;
+  source_flow_run_id?: string | null;
   legal_entity_id: string;
-}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null) {
+}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null, sourceFlowName?: string | null) {
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
@@ -467,6 +469,13 @@ function toInboxItem(row: {
     createdAt: row.created_at.toISOString(),
     expiredAfterDays: expiredAfterDays(row),
     supersededBy: row.superseded_by ?? null,
+    ...(row.source_flow_id
+      ? {
+          sourceFlowId: row.source_flow_id,
+          sourceFlowRunId: row.source_flow_run_id ?? null,
+          sourceFlowName: sourceFlowName ?? null,
+        }
+      : {}),
     ...agentFields(row, agentName),
   };
 }
@@ -637,15 +646,16 @@ function agentFields(
 
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
-  input: z.object({ status: zProposalStatus.optional() }),
+  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }),
   access: ALL,
   handler: async (ctx, input) => {
     const countChecksSql = (status: 'fail' | 'warn') =>
       sql<string>`(SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(payload -> 'checks') = 'array' THEN payload -> 'checks' ELSE '[]'::jsonb END) c WHERE c ->> 'status' = ${status})`;
     let query = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'superseded_by', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host', 'mcp_coworker'])
+      .select(['id', 'kind', 'status', 'title', 'revision', 'duplicate_of', 'created_at', 'decided_at', 'superseded_by', 'extraction_id', 'requested_by_agent', 'requested_by_grant', 'mcp_client_name', 'mcp_client_host', 'mcp_coworker', 'source_flow_id', 'source_flow_run_id'])
       .select([
+        sql<string | null>`(SELECT f.name FROM ludy_kernel.automation_flow f WHERE f.org_id = ludy_kernel.proposal.org_id AND f.id = ludy_kernel.proposal.source_flow_id)`.as('source_flow_name'),
         sql<string | null>`left(payload #>> '{seller,name}', 500)`.as('seller_name'),
         sql<boolean>`coalesce(payload ->> 'direction' = 'sale', false)`.as('is_sale'),
         sql<string | null>`left(payload #>> '{buyer,name}', 500)`.as('buyer_name'),
@@ -697,6 +707,8 @@ export const inboxList = defineQuery({
     const orgBookCurrency = normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
+    if (input.sourceFlowId) query = query.where('source_flow_id', '=', input.sourceFlowId);
+    else if (input.fromFlowOnly) query = query.where('source_flow_id', 'is not', null);
     const rows = await query.execute();
     // The posted ones whose recorded document a reversal voided (#165), asked of the finance module once for the page
     // (#2054), as kernel.inbox.get asks for one: the list must not show them as posted. The page holds at most 200 rows,
@@ -775,6 +787,13 @@ export const inboxList = defineQuery({
         confidenceTier: confidence.tier,
         confidenceScore: confidence.score,
         confidenceReasons: confidence.reasons,
+        ...(row.source_flow_id
+          ? {
+              sourceFlowId: row.source_flow_id,
+              sourceFlowRunId: row.source_flow_run_id ?? null,
+              sourceFlowName: row.source_flow_name ?? null,
+            }
+          : {}),
         ...agentInfo,
       };
     });
@@ -1005,7 +1024,15 @@ export const inboxGet = defineQuery({
         };
       }
     }
-    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher);
+    const sourceFlow = row.source_flow_id
+      ? await ctx.trx
+          .selectFrom('ludy_kernel.automation_flow')
+          .select('name')
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', row.source_flow_id)
+          .executeTakeFirst()
+      : undefined;
+    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher, sourceFlow?.name ?? null);
     const parsedPurchasePayload = parsePayload(row.kind, row.payload);
     const detailOverrideStats =
       baseItem.learnedRuleIds.length > 0
