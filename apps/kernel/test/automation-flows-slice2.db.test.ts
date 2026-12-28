@@ -266,11 +266,13 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       );
       await c.query(
         `INSERT INTO ludy_kernel.conversation_message (
-           org_id, id, conversation_id, seq, direction, sender_kind, body, occurred_at
+           org_id, id, conversation_id, channel_connection_id, kind, seq, direction,
+           sent_at, received_at, author_kind, body, tainted
          ) VALUES (
-           $1, $2, $3, 1, 'inbound', 'customer', 'Toi muon hoi gia goi dich vu', pg_catalog.now()
+           $1, $2, $3, $4, 'direct', 1, 'in',
+           pg_catalog.now(), pg_catalog.now(), 'contact', 'Toi muon hoi gia goi dich vu', true
          )`,
-        [orgId, msg1Id, convId],
+        [orgId, msg1Id, convId, channelConnId],
       );
     });
 
@@ -310,11 +312,13 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.conversation_message (
-           org_id, id, conversation_id, seq, direction, sender_kind, body, occurred_at
+           org_id, id, conversation_id, channel_connection_id, kind, seq, direction,
+           sent_at, received_at, author_kind, body, tainted
          ) VALUES (
-           $1, $2, $3, 2, 'inbound', 'customer', 'Khoan da, toi doi y roi', pg_catalog.now()
+           $1, $2, $3, $4, 'direct', 2, 'in',
+           pg_catalog.now(), pg_catalog.now(), 'contact', 'Khoan da, toi doi y roi', true
          )`,
-        [orgId, randomUUID(), convId],
+        [orgId, randomUUID(), convId, channelConnId],
       );
       await c.query(
         `UPDATE ludy_kernel.conversation SET last_seq = 2 WHERE org_id = $1 AND id = $2`,

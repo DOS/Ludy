@@ -127,7 +127,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_esign_completed',
+          kind: 'kernel.flow_notice',
         },
       },
       {
@@ -341,7 +341,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_leave_approved',
+          kind: 'kernel.flow_notice',
         },
       },
     ],
@@ -377,7 +377,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_quote_accepted',
+          kind: 'kernel.flow_notice',
         },
       },
       {
@@ -532,7 +532,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_deal_stale',
+          kind: 'kernel.flow_notice',
         },
       },
       {
@@ -594,7 +594,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_budget_alert',
+          kind: 'kernel.flow_notice',
         },
       },
     ],
@@ -620,7 +620,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
-          kind: 'kernel.flow_social_outperforming',
+          kind: 'kernel.flow_notice',
         },
       },
       {

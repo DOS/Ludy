@@ -894,7 +894,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
             const unitPrice =
               !hasLineDiscount && l.unit_price && money(l.unit_price).gt(0)
                 ? l.unit_price
-                : money(l.amount).div(money(qty)).toDecimalPlaces(8, Decimal.ROUND_HALF_UP).toFixed();
+                : money(l.amount).div(money(qty)).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed();
             const vatRate =
               l.vat_rate && l.vat_rate.trim().length > 0 ? l.vat_rate.trim() : '0';
             return {
