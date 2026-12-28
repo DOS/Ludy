@@ -340,6 +340,7 @@ async function resolveRoutineRuntimeContext(
   if (
     options.checkModeB &&
     !globalAiKilled &&
+    !killedModules.includes('kernel') &&
     options.legalEntityId === null &&
     (options.ownerRole === 'owner' || options.ownerRole === 'admin')
   ) {

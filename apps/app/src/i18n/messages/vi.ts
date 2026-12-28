@@ -41502,6 +41502,7 @@ export const vi = {
       finance_month_close_explain: 'Viết ghi chú ngắn sắp thứ tự các việc còn mở khi chốt sổ tháng',
       finance_month_end_summary: 'Tóm tắt chốt sổ cuối tháng và 3 việc ưu tiên hàng đầu từ Ly',
       finance_close_autopilot_brief: 'Tóm tắt sẵn sàng chốt sổ tự động và các bước ưu tiên từ {finance}',
+      finance_cfo_flash_report: 'Ghi chú tư vấn cho báo cáo nhanh CFO 5 dòng từ {finance}',
       finance_vy_ly_dispatch: '{gm} điều phối tác vụ đề xuất nháp (chốt sổ, nhắc nợ, lô chi) cho {finance}',
       finance_tax_calendar_brief: 'Tóm tắt ưu tiên lịch thuế hợp nhất và 3 hạn cần xử lý từ {finance}',
       finance_recurring_sales_brief: 'Tóm tắt lịch hóa đơn bán ra định kỳ sắp đến hạn và bản nháp chờ phát hành từ {finance}',
@@ -60127,6 +60128,9 @@ export const vi = {
       INVALID_SUB_ACCOUNT_CODE: 'Mã tài khoản con phải bắt đầu bằng mã tài khoản cha, rồi thêm chữ số hoặc dấu chấm và ký hiệu',
       NOT_STOCK_ACCOUNT: 'Chỉ đặt mã MISA cho tài khoản hàng tồn kho: 152, 153, 156 hoặc tài khoản con của chúng',
       MISA_CODE_CONFLICT: 'Mã MISA của tài khoản này vừa được người khác lưu; hãy tải lại trang rồi thử lại',
+      MISA_CATALOG_SLOT_MISMATCH: 'Tệp tải lên không khớp danh mục MISA đang chọn; hãy chọn đúng loại danh mục rồi thử lại',
+      MISA_CATALOG_TOO_LARGE: 'Danh mục MISA vượt quá số dòng hoặc dung lượng tối đa 8 MB; hãy chia nhỏ tệp rồi thử lại',
+      MISA_CATALOG_TRUNCATED_REPLACE: 'Không thể thay thế toàn bộ danh mục MISA bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp',
       PARENT_INACTIVE: 'Tài khoản cha đã ngừng sử dụng',
       PARENT_NOT_FOUND: 'Không tìm thấy tài khoản cha',
       PARENT_TAGGED: 'Tài khoản có ký hiệu (như 1121.VCB) không có tài khoản con',
@@ -63062,6 +63066,12 @@ export const vi = {
         get: 'Xem bản lưu trữ WORM theo kỳ khóa sổ',
         source: 'Đọc dữ liệu để lập bản lưu trữ WORM theo kỳ',
       },
+      closing_dossier: {
+        source: 'Đọc dữ liệu để lập báo cáo khóa kỳ tháng dạng PDF',
+      },
+      cfo_flash: {
+        draft: 'Soạn bản nháp báo cáo nhanh CFO 5 dòng từ sổ kế toán',
+      },
       bank: {
         import: 'Nhập sao kê ngân hàng',
         ingest: 'Lưu các dòng từ nguồn giao dịch ngân hàng',
@@ -63556,6 +63566,12 @@ export const vi = {
       },
       misa_goods_codes: {
         list: 'Xem các mã hàng MISA',
+      },
+      misa_master_catalog: {
+        list: 'Xem các danh mục gốc MISA đã đồng bộ',
+        get: 'Xem một danh mục gốc MISA đã đồng bộ',
+        sync: 'Đồng bộ một danh mục gốc MISA',
+        clear: 'Xóa một danh mục gốc MISA đã đồng bộ',
       },
       missing_invoices: {
         remind: 'Gửi thư nhắc hóa đơn còn thiếu',

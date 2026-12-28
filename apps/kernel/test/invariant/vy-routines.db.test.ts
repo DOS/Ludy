@@ -752,6 +752,35 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       await admin((c) => c.query(`SELECT ludy_kernel.global_kill_switch_set('ai', false, 'vy-routine inv done', 'test')`));
     }
 
+    // 2b. Module-scope kill switch ON for kernel -> skips Mode B wake and runs deterministic Mode A fallback.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'kernel', 'Kernel module pause test', $2)`,
+        [orgA, ownerA],
+      ),
+    );
+    await admin((c) => c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '2 minutes' WHERE id = $1`, [routine.id]));
+    const claimUnderKernelModuleKill = await workerRt.execute<{
+      claimed: boolean;
+      executionOwner?: string;
+      killedModules?: string[];
+    }>(
+      'kernel.vy.routine.claim_tick',
+      { routineId: routine.id, modeBEligible: true },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(claimUnderKernelModuleKill.claimed).toBe(true);
+    expect(claimUnderKernelModuleKill.executionOwner).toBe('worker');
+    expect(claimUnderKernelModuleKill.killedModules).toContain('kernel');
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine_run SET status = 'completed', finished_at = now() WHERE org_id = $1 AND routine_id = $2 AND status = 'running'`, [
+        orgA,
+        routine.id,
+      ]),
+    );
+    await admin((c) => c.query(`UPDATE ludy_kernel.kill_switch SET released_at = now(), released_by = $2 WHERE org_id = $1 AND released_at IS NULL`, [orgA, ownerA]));
+
     // 3. Org-scope kill switch ON -> claim_tick halts routine immediately.
     await admin((c) =>
       c.query(
@@ -904,6 +933,61 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       claimed: false,
       reason: 'halted_permission',
       haltReason: 'owner_lost_vy_use',
+    });
+
+    // 5b. Direct SQL tenant_member.role demotion (e.g. external-org-sync) synchronously halts routine + running Mode B run,
+    //     and vy_routine_mcp_guard revalidates owner role/active/vy.use on every MCP write even if the run remained running.
+    const demotedAdmin = await upsertIdentity(appDb, {
+      issuer: 'vy-routines-inv',
+      subject: randomUUID(),
+      email: 'demoted-admin@vy-rt.test',
+      name: 'Demoted Admin',
+    });
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgA, demotedAdmin]),
+    );
+    const demotedRoutine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Demoted admin Mode B routine',
+        instruction: 'Check daily pipeline',
+        scheduleKind: 'daily',
+        scheduleCron: '0 8 * * *',
+      },
+      { actor: asUser(demotedAdmin), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const inFlightDemotedRunId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, external_grant_id, private_read, status, wake_deadline_at)
+         VALUES ($1, $2, $3, $4, 'scheduled', now(), 'dos_claw_wake', 'external_mcp', $5, false, 'running', now() + interval '10 minutes')`,
+        [orgA, inFlightDemotedRunId, demotedRoutine.id, demotedAdmin, grantId],
+      ),
+    );
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [orgA, demotedAdmin]),
+    );
+    const afterDemoteRoutine = await admin((c) =>
+      c.query<{ status: string; halt_reason: string | null; next_run_at: Date | null }>(
+        `SELECT status, halt_reason, next_run_at FROM ludy_kernel.vy_routine WHERE id = $1`,
+        [demotedRoutine.id],
+      ),
+    );
+    expect(afterDemoteRoutine.rows[0]).toEqual({
+      status: 'halted_permission',
+      halt_reason: 'owner_lost_vy_use',
+      next_run_at: null,
+    });
+    const afterDemoteRun = await admin((c) =>
+      c.query<{ status: string; error_code: string | null; wake_deadline_at: Date | null }>(
+        `SELECT status, error_code, wake_deadline_at FROM ludy_kernel.vy_routine_run WHERE id = $1`,
+        [inFlightDemotedRunId],
+      ),
+    );
+    expect(afterDemoteRun.rows[0]).toEqual({
+      status: 'halted',
+      error_code: 'OWNER_ROLE_CHANGED',
+      wake_deadline_at: null,
     });
 
     // 6. vy_routine_run_proposal revokes UPDATE from ludy_tenant and refuses INSERT by viewer role.

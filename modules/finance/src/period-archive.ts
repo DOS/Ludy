@@ -19,6 +19,9 @@ import {
 } from './domain/tax-filing-receipt.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { periodLockedThrough } from './period-lock.ts';
+import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
+import { buildClosingDossierPayload } from './domain/closing-dossier.ts';
+import type { ClosingDossierPdfInput } from '@ludy/extract-contract';
 import type { ArchiveSourceFile, ArchiveSourceTaxFilingReceipt } from './year-archive.ts';
 
 const OWNERS: readonly MemberRole[] = ['owner'];
@@ -330,5 +333,132 @@ export const periodArchiveGet = defineQuery({
   },
 });
 
+export const closingDossierSource = defineQuery({
+  name: 'finance.closing_dossier.source',
+  input: z.object({ period: zMonth, legalEntityId: zId.optional() }),
+  access: OWNERS,
+  handler: async (ctx, input): Promise<ClosingDossierPdfInput> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const { lockedThrough, periodFrom, periodTo } = await assertMonthLocked(ctx, legalEntityId, input.period);
+
+    const tenant = await ctx.trx
+      .selectFrom('ludy_kernel.tenant')
+      .select(['slug'])
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirstOrThrow();
+
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['name', 'tax_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', legalEntityId)
+      .executeTakeFirstOrThrow();
+
+    const audit = await financeTaxRiskAuditPeriod(ctx, { month: input.period, legalEntityId });
+
+    const { rows: explanationRows } = await sql<{
+      finding_key: string;
+      finding_code: string;
+      disposition: string;
+      explanation: string;
+      version: number;
+    }>`
+      SELECT DISTINCT ON (e.finding_key)
+        e.finding_key,
+        e.finding_code,
+        e.disposition,
+        e.explanation,
+        e.version
+      FROM ludy_finance.tax_risk_explanation e
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ${legalEntityId}::uuid
+        AND e.period = ${input.period}
+      ORDER BY e.finding_key ASC, e.version DESC
+      LIMIT 200`.execute(ctx.trx);
+
+    // Cross-check live audit findings so reopened/stale explanations are never reported as resolved.
+    const liveReopenedKeys = new Set<string>();
+    for (const pair of audit.pairs) {
+      for (const af of pair.findings) {
+        if (af.findingKey && af.explanationState === 'reopened') {
+          liveReopenedKeys.add(af.findingKey);
+        }
+      }
+    }
+    const activeFindings = explanationRows.filter((row) => !liveReopenedKeys.has(row.finding_key));
+
+    const receiptPeriods = taxFilingPeriodsForMonth(input.period);
+    const receiptRows = receiptPeriods.length > 0
+      ? await ctx.trx
+          .selectFrom('ludy_finance.tax_filing_receipt')
+          .select(['return_kind', 'period', 'receipt_number', 'submitted_on', 'file_sha256'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', legalEntityId)
+          .where('period', 'in', receiptPeriods)
+          .orderBy('period', 'asc')
+          .orderBy('return_kind', 'asc')
+          .limit(100)
+          .execute()
+      : [];
+
+    const archiveRows = await ctx.trx
+      .selectFrom('ludy_kernel.audit_event')
+      .select(['occurred_at', 'detail'])
+      .where('org_id', '=', ctx.orgId)
+      .where('command', '=', 'finance.period_archive.build')
+      .where('outcome', '=', 'ok')
+      .where('actor_type', '<>', 'agent')
+      .where(sql<string>`detail ->> 'period'`, '=', input.period)
+      .where(sql<string>`detail ->> 'legal_entity_id'`, '=', legalEntityId)
+      .orderBy('occurred_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(5)
+      .execute();
+    const latestArchive = archiveRows.map(parseRecordedPeriodArchive).find((r) => r !== null) ?? null;
+
+    const archiveHashes: Array<{ label: string; sha256: string }> = [];
+    if (latestArchive) {
+      archiveHashes.push(
+        { label: 'Gói lưu trữ WORM (manifest)', sha256: latestArchive.manifestSha256 },
+        { label: 'Tờ trình xác nhận thuế (brief)', sha256: latestArchive.briefSha256 },
+        { label: 'Vân tay sổ kế toán (ledger)', sha256: latestArchive.ledgerFingerprint },
+      );
+    }
+
+    return buildClosingDossierPayload({
+      period: input.period,
+      periodFrom,
+      periodTo,
+      lockedThrough,
+      orgSlug: tenant.slug,
+      legalEntityName: entity.name,
+      legalEntityTaxCode: entity.tax_code,
+      crossAudit: {
+        score: audit.score,
+        riskBand: audit.riskBand,
+        hardBlockers: audit.counts.hardBlockers,
+        highCount: audit.counts.high,
+        mediumCount: audit.counts.medium,
+        lowCount: audit.counts.low,
+      },
+      findings: activeFindings.map((f) => ({
+        findingKey: f.finding_key,
+        findingCode: f.finding_code,
+        disposition: f.disposition,
+        explanation: f.explanation,
+        version: Number(f.version),
+      })),
+      receipts: receiptRows.map((r) => ({
+        returnKind: r.return_kind,
+        period: r.period,
+        receiptNumber: r.receipt_number,
+        submittedOn: r.submitted_on ? r.submitted_on.slice(0, 10) : null,
+        fileSha256: r.file_sha256,
+      })),
+      archiveHashes,
+    });
+  },
+});
+
 export const periodArchiveCommands = [periodArchiveBuild] as const;
-export const periodArchiveQueries = [periodArchiveSource, periodArchiveGet] as const;
+export const periodArchiveQueries = [periodArchiveSource, periodArchiveGet, closingDossierSource] as const;

@@ -21,7 +21,7 @@
 --   8. Extend fixed kernel wake vy.routine_due (mcp_wake_body_ok, agent_wake_delivery constraints/trigger,
 --      mcp_wake_enqueue) from 20270504160000_ludy_kernel_mcp_wake_projects_automation.sql.
 --   9. Create pg-boss queue vy-routine-sweep.
---  10. Restate ludy_kernel.org_purge(integer) from 20270612040000_ludy_social_api_keys.sql
+--  10. Restate ludy_kernel.org_purge(integer) from 20270612090000_ludy_finance_misa_master_catalog.sql
 --      adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine
 --      in child-to-parent order.
 -- Idempotent; applied migrations stay untouched.
@@ -493,6 +493,87 @@ CREATE TRIGGER vy_routine_halt_on_user_disable_trg
   FOR EACH ROW WHEN (OLD.disabled_at IS NULL AND NEW.disabled_at IS NOT NULL)
   EXECUTE FUNCTION ludy_kernel.vy_routine_halt_on_user_disable();
 
+-- Synchronously halt owned routines/runs when tenant_member.role is demoted directly in SQL
+-- (including verified external-org sync paths that update tenant_member.role outside command hooks).
+CREATE OR REPLACE FUNCTION ludy_kernel.vy_routine_halt_on_member_role_demote()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF OLD.role IS DISTINCT FROM 'viewer' AND NEW.role = 'viewer' THEN
+    UPDATE ludy_kernel.vy_routine
+       SET status = 'halted_permission',
+           halt_reason = 'owner_lost_vy_use',
+           next_run_at = NULL,
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND owner_user_id = NEW.user_id
+       AND status IN ('active', 'paused');
+
+    UPDATE ludy_kernel.vy_routine_run
+       SET status = 'halted',
+           error_code = 'OWNER_ROLE_CHANGED',
+           wake_deadline_at = NULL,
+           finished_at = pg_catalog.now(),
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND status IN ('queued', 'running')
+       AND (
+         owner_user_id = NEW.user_id
+         OR EXISTS (
+           SELECT 1
+             FROM ludy_kernel.vy_routine r
+            WHERE r.org_id = vy_routine_run.org_id
+              AND r.id = vy_routine_run.routine_id
+              AND r.owner_user_id = NEW.user_id
+         )
+       );
+  ELSIF OLD.role IN ('owner', 'admin') AND NEW.role = 'member' THEN
+    UPDATE ludy_kernel.vy_routine_run
+       SET status = 'halted',
+           error_code = 'OWNER_ROLE_CHANGED',
+           wake_deadline_at = NULL,
+           finished_at = pg_catalog.now(),
+           updated_at = pg_catalog.now()
+     WHERE org_id = NEW.org_id
+       AND execution_owner = 'external_mcp'
+       AND status = 'running'
+       AND (
+         owner_user_id = NEW.user_id
+         OR EXISTS (
+           SELECT 1
+             FROM ludy_kernel.vy_routine r
+            WHERE r.org_id = vy_routine_run.org_id
+              AND r.id = vy_routine_run.routine_id
+              AND r.owner_user_id = NEW.user_id
+         )
+       );
+  END IF;
+  RETURN NULL;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_halt_on_member_role_demote() FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\' OR rolname IN ('anon', 'authenticated'))
+      AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.vy_routine_halt_on_member_role_demote() FROM %I', v_role);
+  END LOOP;
+END $$;
+
+DROP TRIGGER IF EXISTS vy_routine_halt_on_member_role_demote_trg ON ludy_kernel.tenant_member;
+CREATE TRIGGER vy_routine_halt_on_member_role_demote_trg
+  AFTER UPDATE OF role ON ludy_kernel.tenant_member
+  FOR EACH ROW WHEN (OLD.role IS DISTINCT FROM NEW.role)
+  EXECUTE FUNCTION ludy_kernel.vy_routine_halt_on_member_role_demote();
+
 -- ============================================================================
 -- 3. Extend ludy_kernel.vy_activity_step for routine_run and delegation
 -- ============================================================================
@@ -810,10 +891,10 @@ AS $$
 DECLARE
   v_grant_id uuid;
   v_routine_id uuid;
+  v_routine record;
   v_run record;
   v_step_count integer;
   v_link_count integer;
-  v_max_proposals integer;
   v_final_status text;
   v_has_proposals boolean;
 BEGIN
@@ -854,20 +935,28 @@ BEGIN
     END IF;
 
     IF NEW.kind IN ('completed', 'failed') THEN
-      PERFORM 1
+      SELECT r.status, r.owner_user_id, r.legal_entity_id, r.max_proposals_per_run
+        INTO v_routine
         FROM ludy_kernel.vy_routine r
        WHERE r.org_id = NEW.org_id
          AND r.id = v_routine_id
        FOR UPDATE;
     ELSE
-      PERFORM 1
+      SELECT r.status, r.owner_user_id, r.legal_entity_id, r.max_proposals_per_run
+        INTO v_routine
         FROM ludy_kernel.vy_routine r
        WHERE r.org_id = NEW.org_id
          AND r.id = v_routine_id
        FOR SHARE;
     END IF;
 
-    SELECT rr.id, rr.routine_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
+    IF NOT FOUND
+       OR v_routine.status NOT IN ('active', 'paused')
+       OR v_routine.legal_entity_id IS NOT NULL THEN
+      RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT rr.id, rr.routine_id, rr.owner_user_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
       INTO v_run
       FROM ludy_kernel.vy_routine_run rr
      WHERE rr.org_id = NEW.org_id
@@ -881,7 +970,18 @@ BEGIN
        OR v_run.status IS DISTINCT FROM 'running'
        OR v_run.private_read IS DISTINCT FROM false
        OR v_run.wake_deadline_at IS NULL
-       OR v_run.wake_deadline_at <= pg_catalog.now() THEN
+       OR v_run.wake_deadline_at <= pg_catalog.now()
+       OR v_run.owner_user_id IS NULL
+       OR NOT EXISTS (
+         SELECT 1
+           FROM ludy_kernel.tenant_member m
+           JOIN ludy_kernel.user_account u ON u.id = m.user_id
+          WHERE m.org_id = NEW.org_id
+            AND m.user_id = v_run.owner_user_id
+            AND m.role IN ('owner', 'admin')
+            AND u.disabled_at IS NULL
+       )
+       OR NOT ludy_kernel.member_has_permission(NEW.org_id, v_run.owner_user_id, 'vy.use') THEN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
@@ -945,14 +1045,20 @@ BEGIN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
-    SELECT r.max_proposals_per_run
-      INTO v_max_proposals
+    SELECT r.status, r.owner_user_id, r.legal_entity_id, r.max_proposals_per_run
+      INTO v_routine
       FROM ludy_kernel.vy_routine r
      WHERE r.org_id = NEW.org_id
        AND r.id = v_routine_id
      FOR SHARE;
 
-    SELECT rr.id, rr.routine_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
+    IF NOT FOUND
+       OR v_routine.status NOT IN ('active', 'paused')
+       OR v_routine.legal_entity_id IS NOT NULL THEN
+      RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
+    END IF;
+
+    SELECT rr.id, rr.routine_id, rr.owner_user_id, rr.execution_owner, rr.external_grant_id, rr.status, rr.private_read, rr.wake_deadline_at
       INTO v_run
       FROM ludy_kernel.vy_routine_run rr
      WHERE rr.org_id = NEW.org_id
@@ -966,7 +1072,18 @@ BEGIN
        OR v_run.status IS DISTINCT FROM 'running'
        OR v_run.private_read IS DISTINCT FROM false
        OR v_run.wake_deadline_at IS NULL
-       OR v_run.wake_deadline_at <= pg_catalog.now() THEN
+       OR v_run.wake_deadline_at <= pg_catalog.now()
+       OR v_run.owner_user_id IS NULL
+       OR NOT EXISTS (
+         SELECT 1
+           FROM ludy_kernel.tenant_member m
+           JOIN ludy_kernel.user_account u ON u.id = m.user_id
+          WHERE m.org_id = NEW.org_id
+            AND m.user_id = v_run.owner_user_id
+            AND m.role IN ('owner', 'admin')
+            AND u.disabled_at IS NULL
+       )
+       OR NOT ludy_kernel.member_has_permission(NEW.org_id, v_run.owner_user_id, 'vy.use') THEN
       RAISE EXCEPTION 'VY_ROUTINE_MCP_FORBIDDEN' USING ERRCODE = '42501';
     END IF;
 
@@ -987,7 +1104,7 @@ BEGIN
      WHERE rp.org_id = NEW.org_id
        AND rp.routine_run_id = NEW.routine_run_id;
 
-    IF v_link_count >= COALESCE(v_max_proposals, 15) THEN
+    IF v_link_count >= COALESCE(v_routine.max_proposals_per_run, 15) THEN
       RAISE EXCEPTION 'VY_ROUTINE_PROPOSAL_CAP' USING ERRCODE = '54000';
     END IF;
 
@@ -2099,7 +2216,7 @@ SELECT ludy_jobs.create_queue('vy-routine-sweep', '{"policy":"standard","deadLet
 -- ============================================================================
 -- 10. Restate ludy_kernel.org_purge(integer) adding Vy Routines tables
 -- ============================================================================
--- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270612040000_ludy_social_api_keys.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
+-- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270612090000_ludy_finance_misa_master_catalog.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2201,7 +2318,7 @@ DECLARE
     'ludy_kernel.proposal_policy', 'ludy_kernel.refusal_tally', 'ludy_kernel.tax_lookup_cache', 'ludy_kernel.tax_obligation_done',
     'ludy_kernel.usage_deferral', 'ludy_kernel.file_upload', 'ludy_kernel.record_le',
     'ludy_kernel.ai_overage_event', 'ludy_kernel.ai_step', 'ludy_kernel.coworker_provision_retry', 'ludy_kernel.ai_budget_reservation', 'ludy_kernel.budget_policy', 'ludy_kernel.kill_switch', 'ludy_kernel.credential', 'ludy_kernel.subject_key', 'ludy_kernel.calendar_credential',
-    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.expense_categorization_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_notice', 'ludy_finance.payment_collection_hook', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.lead_score_snapshot', 'ludy_crm.lead_score_rule', 'ludy_crm.restock_waitlist', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.lifecycle_reminder', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_mailbox_proposal', 'ludy_crm.rep_mailbox_message', 'ludy_crm.rep_mailbox_credential', 'ludy_crm.rep_mailbox_connection', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.group_session_registration', 'ludy_crm.group_session', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
+    'ludy_finance.intake_item', 'ludy_finance.intake_classification_rule', 'ludy_finance.intake_batch', 'ludy_finance.vendor_account_rule', 'ludy_finance.expense_categorization_rule', 'ludy_finance.categorization_rule', 'ludy_finance.stock_alias', 'ludy_finance.marketplace_column_profile', 'ludy_finance.marketplace_party', 'ludy_finance.einvoice_connection', 'ludy_finance.marketplace_hook_notice', 'ludy_finance.marketplace_hook', 'ludy_finance.marketplace_connection_file', 'ludy_finance.marketplace_vat_rate', 'ludy_finance.marketplace_stock_push_item', 'ludy_finance.marketplace_stock_push_batch', 'ludy_finance.marketplace_stock_listing', 'ludy_finance.marketplace_connection', 'ludy_finance.marketplace_column_check', 'ludy_finance.misa_amis_match', 'ludy_finance.misa_amis_match_check', 'ludy_finance.misa_amis_push', 'ludy_finance.misa_amis_connection', 'ludy_finance.misa_master_catalog', 'ludy_finance.einvoice_series', 'ludy_finance.export_template', 'ludy_finance.balance_confirmation_request', 'ludy_finance.document_request_item', 'ludy_finance.document_request', 'ludy_finance.bank_account_rule', 'ludy_finance.bank_party_rule', 'ludy_finance.payment_collection_webhook_notice', 'ludy_finance.payment_collection_hook', 'ludy_finance.payment_collection_webhook_event', 'ludy_finance.payment_collection_intent', 'ludy_finance.virtual_account_assignment', 'ludy_finance.payment_reminder_log', 'ludy_finance.customer_collection', 'ludy_finance.cash_forecast_item', 'ludy_finance.cit_year_input', 'ludy_finance.household_qtt_expense_override', 'ludy_finance.collection_setting', 'ludy_finance.bank_account_number', 'ludy_finance.bank_feed_webhook_notice', 'ludy_finance.bank_feed_hook', 'ludy_finance.bank_feed_account', 'ludy_finance.bank_feed_listed_account', 'ludy_crm.lead_score_snapshot', 'ludy_crm.lead_score_rule', 'ludy_crm.restock_waitlist', 'ludy_crm.party_loyalty', 'ludy_crm.loyalty_tier', 'ludy_crm.lifecycle_reminder', 'ludy_crm.party_profile', 'ludy_crm.price_list_item', 'ludy_crm.price_list', 'ludy_crm.item_bundle_line', 'ludy_crm.item_bundle', 'ludy_crm.sales_target', 'ludy_crm.rep_mailbox_proposal', 'ludy_crm.rep_mailbox_message', 'ludy_crm.rep_mailbox_credential', 'ludy_crm.rep_mailbox_connection', 'ludy_crm.rep_style_profile', 'ludy_crm.party_attention_seen', 'ludy_crm.party_whatsapp_consent', 'ludy_crm.whatsapp_template_send', 'ludy_crm.whatsapp_template', 'ludy_crm.whatsapp_template_config', 'ludy_crm.party_zns_consent', 'ludy_crm.booking_feed', 'ludy_crm.booking_zns_send', 'ludy_crm.order_zns_template', 'ludy_crm.booking_zns_config', 'ludy_crm.group_session_registration', 'ludy_crm.group_session', 'ludy_crm.session_credit_ledger', 'ludy_crm.customer_service_pack', 'ludy_crm.service_pack_template', 'ludy_crm.customer_feedback', 'ludy_crm.booking', 'ludy_kernel.availability_rule',
     'ludy_kernel.calendar_event_link', 'ludy_kernel.calendar_event_attendee', 'ludy_kernel.calendar_event', 'ludy_kernel.calendar_connection', 'ludy_kernel.meeting_platform_recording', 'ludy_kernel.meeting_platform_credential', 'ludy_kernel.meeting_platform_connection', 'ludy_crm.enrichment_external_proposal', 'ludy_crm.enrichment_connector_secret', 'ludy_crm.enrichment_connector', 'ludy_crm.retainer_cycle', 'ludy_crm.retainer', 'ludy_crm.referral_conversion', 'ludy_crm.customer_referral_code', 'ludy_crm.referral_program', 'ludy_crm.promo_redemption', 'ludy_crm.sales_order_shipment', 'ludy_crm.shipping_carrier_config', 'ludy_crm.affiliate_commission_ledger', 'ludy_crm.order_return_claim', 'ludy_crm.sales_order_delivery', 'ludy_crm.sales_order_line', 'ludy_crm.gift_card_ledger', 'ludy_crm.sales_order_payment_milestone', 'ludy_crm.customer_portal_link', 'ludy_crm.sales_order_link', 'ludy_crm.sales_order', 'ludy_crm.affiliate_partner', 'ludy_crm.quote_link', 'ludy_crm.quote_line', 'ludy_crm.quote_payment_milestone', 'ludy_crm.quote', 'ludy_crm.gift_card', 'ludy_crm.promo_code', 'ludy_crm.quote_preset', 'ludy_crm.quote_setting', 'ludy_crm.deal_next_step', 'ludy_crm.deal_setting', 'ludy_crm.activity_log', 'ludy_crm.company_dossier', 'ludy_crm.deal_stage_history', 'ludy_crm.custom_field_value', 'ludy_crm.custom_field_definition', 'ludy_crm.deal', 'ludy_crm.pipeline_stage', 'ludy_crm.pipeline', 'ludy_crm.enrichment_schedule', 'ludy_crm.enrichment_run', 'ludy_crm.import_row', 'ludy_crm.import_batch', 'ludy_crm.help_article', 'ludy_crm.help_collection', 'ludy_crm.help_center_inquiry', 'ludy_crm.help_center_settings', 'ludy_crm.event_type'];
   v_social text[] := ARRAY[
     'ludy_social.api_key',

@@ -126,6 +126,7 @@ export const financeManifest = defineModule({
       misa_amis_match_check: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'params', 'state', 'failure', 'requested_by', 'requested_at', 'finished_at']),
       misa_amis_push: columns(['org_id', 'id', 'legal_entity_id', 'connection_id', 'source_type', 'source_id', 'voucher_type', 'part', 'org_refid', 'org_refno', 'payload_digest', 'params', 'state', 'attempts', 'requested_by', 'requested_at', 'sent_at', 'answered_at', 'updated_at'], { reason: 'pii' }),
       misa_goods_code: columns(['org_id', 'id', 'account_code', 'item_code', 'warehouse_code', 'updated_by', 'updated_at']),
+      misa_master_catalog: columns(['org_id', 'id', 'legal_entity_id', 'catalog_slot', 'entry_count', 'source_sha256', 'sync_mode', 'updated_by', 'created_at', 'updated_at'], { catalog_entries: 'pii' }),
       // The open invoices behind an opening balance line of a customer or supplier (#6898): invoice numbers, dates and amounts, no names (the party is on the journal line they hang on).
       opening_invoice: columns(['org_id', 'id', 'legal_entity_id', 'entry_id', 'line_no', 'invoice_number', 'issue_date', 'due_date', 'amount', 'created_by', 'created_at']),
       org_account: columns(['org_id', 'id', 'code', 'name', 'parent_code', 'root_code', 'active', 'created_by', 'created_at', 'updated_by', 'updated_at']),
@@ -232,6 +233,7 @@ export const financeManifest = defineModule({
     { type: 'finance.micro_enterprise_profile', table: 'micro_enterprise_profile', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.misa_amis_connection', table: 'misa_amis_connection', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.misa_amis_push', table: 'misa_amis_push', legalEntityScoped: true, audit: 'command' },
+    { type: 'finance.misa_master_catalog', table: 'misa_master_catalog', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.owner_tax_confirmation', table: 'owner_tax_confirmation', legalEntityScoped: true, audit: 'append_only' },
     { type: 'finance.payment_collection_intent', table: 'payment_collection_intent', legalEntityScoped: true, audit: 'command' },
     { type: 'finance.payment_collection_webhook_event', table: 'payment_collection_webhook_event', legalEntityScoped: true, audit: 'command' },
