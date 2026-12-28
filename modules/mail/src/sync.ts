@@ -304,21 +304,21 @@ export const mailSyncApply = defineCommand({
 
       let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id'])
+        .select(['id', 'thread_id', 'status', 'sent_at', 'external_call_key'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
         .executeTakeFirst();
 
-      // Reconcile Outlook/SMTP outbound sent rows (stored with RFC Message-ID at send time)
-      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows.
+      // Reconcile outbound rows (including in-flight/ambiguous sends after worker crash or lost response)
+      // when Sent folder sync imports the provider's native message ID, preventing duplicate rows and collisions.
       if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
         existingMsg = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id'])
+          .select(['id', 'thread_id', 'status', 'sent_at', 'external_call_key'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
-          .where('status', '=', 'sent')
+          .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
           .where('rfc_message_id', '=', msg.rfcMessageId)
           .executeTakeFirst();
       }
@@ -327,21 +327,49 @@ export const mailSyncApply = defineCommand({
       let effectiveThreadId = threadRow.id;
       if (existingMsg) {
         messageId = existingMsg.id;
-        effectiveThreadId = existingMsg.thread_id;
+        if (existingMsg.thread_id !== threadRow.id) {
+          affectedThreads.add(existingMsg.thread_id);
+        }
+        const reconciledPendingSend =
+          existingMsg.status === 'queued' || existingMsg.status === 'sending' || existingMsg.status === 'ambiguous';
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
+            thread_id: threadRow.id,
             folder_id: primaryFolderId,
             provider_message_id: msg.providerMessageId,
             is_read: msg.isRead,
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
             sanitized_html_key: msg.sanitizedHtmlKey ?? null,
             has_remote_images: msg.hasRemoteImages,
+            ...(reconciledPendingSend
+              ? {
+                  status: 'sent' as const,
+                  sent_at: existingMsg.sent_at ?? sentAt,
+                  error_code: null,
+                }
+              : {}),
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', existingMsg.id)
           .execute();
+
+        if (reconciledPendingSend && existingMsg.external_call_key) {
+          await ctx.trx
+            .updateTable('ludy_kernel.external_call')
+            .set({
+              state: 'succeeded',
+              external_ref: msg.providerMessageId,
+              error_code: null,
+              finished_at: ctx.now,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('key', '=', existingMsg.external_call_key)
+            .where('state', 'in', ['started', 'ambiguous'])
+            .execute();
+        }
       } else {
         const insertedMsg = await ctx.trx
           .insertInto('ludy_mail.message')

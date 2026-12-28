@@ -237,12 +237,12 @@ async function handleDisconnectingMailbox(
     if (secret) {
       if (revokeCtx.provider === 'gmail' && secret.kind === 'oauth' && deps.mailProviders.gmail) {
         const token = secret.refreshToken ?? secret.accessToken;
-        await deps.mailProviders.gmail.revokeToken(token);
+        await deps.mailProviders.gmail.revokeOAuthToken(token);
       } else if (revokeCtx.provider === 'outlook' && secret.kind === 'oauth' && deps.mailProviders.outlook) {
         const token = secret.refreshToken ?? secret.accessToken;
-        await deps.mailProviders.outlook.revokeToken(token);
+        await deps.mailProviders.outlook.revokeOAuthToken(token);
       } else if (revokeCtx.provider === 'sandbox') {
-        await deps.mailProviders.sandbox.revokeToken();
+        await deps.mailProviders.sandbox.revokeOAuthToken();
       }
     }
   } catch (error) {
@@ -742,6 +742,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
 
   // Normal send path: load optional sanitized HTML + verified attachments, build RFC 5322, transmit once.
   const orgMailPrefix = `mail/${orgId.toLowerCase()}/`;
+  const orgFilePrefix = `org/${orgId.toLowerCase()}/`;
   let bodyHtml: string | null = null;
   const loadedAttachments: OutboundRfc822Attachment[] = [];
 
@@ -760,7 +761,8 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
     }
 
     for (const att of plan.attachments) {
-      if (!att.storageKey.toLowerCase().startsWith(orgMailPrefix)) {
+      const attKeyLower = att.storageKey.toLowerCase();
+      if (!attKeyLower.startsWith(orgMailPrefix) && !attKeyLower.startsWith(orgFilePrefix)) {
         throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa tệp đính kèm không hợp lệ');
       }
       const bytes = await deps.store.get(att.storageKey, null, MAX_ATTACHMENT_READ_BYTES);

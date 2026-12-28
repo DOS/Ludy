@@ -248,7 +248,7 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     const htmlBytes = Buffer.from(sanitizedHtml, 'utf8');
     const htmlSha = sha256Hex(htmlBytes);
     const htmlKey = mailKey(orgA.orgId, htmlSha);
-    await store.put(htmlKey, htmlBytes, 'text/html; charset=utf-8');
+    await store.put(htmlKey, htmlBytes);
 
     const sandbox = new LudyMailSandboxConnector();
     sandbox.enqueueInbound(mailbox.id, {
@@ -490,11 +490,27 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
       ),
     ).rejects.toThrow();
 
-    // Agents and system actors are hard-refused from mail.message.send.
-    const agentActor: AgentActor = { type: 'agent', agentId: 'vy', runId: randomUUID() };
+    // Live agents and system actors are hard-refused from mail.message.send.
+    const installed = await api.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: 'finance.chief_accountant', reportsTo: null },
+      { actor: asMfa(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute(
+      'kernel.task.create',
+      { title: 'Mail send guard probe', assigneePositionId: installed.positionId },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const startedRun = await workerRuntime.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId: installed.agentId },
+      { actor: { type: 'system', component: 'kernel.agent' }, orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(startedRun.runId).toBeTruthy();
+    const agentActor: AgentActor = { type: 'agent', agentId: installed.agentId, runId: startedRun.runId! };
     const sysActor: SystemActor = { type: 'system', component: 'test' };
     await expect(
-      api.execute(
+      workerRuntime.execute(
         'mail.message.send',
         { messageId: v2.message.id, expectedDraftVersion: 2, expectedContentHash: v2.draftContentHash },
         { actor: agentActor, orgId: org.orgId },

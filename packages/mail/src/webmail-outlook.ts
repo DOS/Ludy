@@ -238,7 +238,7 @@ export class LudyMailOutlookConnector {
     });
   }
 
-  async revokeToken(_token: string): Promise<WebmailRevokeResult> {
+  async revokeOAuthToken(_token: string): Promise<WebmailRevokeResult> {
     // Microsoft Identity Platform does not expose an unprivileged single-token revoke endpoint;
     // dropping the sealed credential locally terminates all Ludy access immediately.
     return { revoked: true };
@@ -553,7 +553,7 @@ export class LudyMailOutlookConnector {
       upserts,
       deletedProviderMessageIds,
       flagUpdates,
-      nextCursor: serializedCursor.length <= 4096 ? serializedCursor : cursor,
+      nextCursor: serializedCursor.length <= 65536 ? serializedCursor : cursor,
     };
   }
 

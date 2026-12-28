@@ -208,9 +208,64 @@ function encodeHeaderWords(value: string): string {
       break;
     }
   }
-  if (asciiOnly) return value;
-  const b64 = Buffer.from(value, 'utf8').toString('base64');
-  return `=?UTF-8?B?${b64}?=`;
+  if (asciiOnly) return foldAsciiHeaderValue(value);
+
+  // Split by Unicode code points so each RFC 2047 encoded-word stays <= 75 octets (<= 42 raw UTF-8 bytes -> <= 56 base64 chars + 12 framing = 68 chars).
+  const words: string[] = [];
+  let chunk = '';
+  let chunkBytes = 0;
+  for (const ch of value) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (chunkBytes + chBytes > 42 && chunk.length > 0) {
+      words.push(`=?UTF-8?B?${Buffer.from(chunk, 'utf8').toString('base64')}?=`);
+      chunk = ch;
+      chunkBytes = chBytes;
+    } else {
+      chunk += ch;
+      chunkBytes += chBytes;
+    }
+  }
+  if (chunk.length > 0) {
+    words.push(`=?UTF-8?B?${Buffer.from(chunk, 'utf8').toString('base64')}?=`);
+  }
+  return words.join('\r\n ');
+}
+
+function foldAsciiHeaderValue(value: string, maxLine = 78): string {
+  if (value.length <= maxLine) return value;
+  const parts = value.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const part of parts) {
+    if (!current) {
+      current = part;
+    } else if (current.length + 1 + part.length <= maxLine) {
+      current += ` ${part}`;
+    } else {
+      lines.push(current);
+      current = part;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.join('\r\n ');
+}
+
+function foldHeaderTokens(headerName: string, tokens: readonly string[], separator: ', ' | ' ', maxLine = 78): string {
+  const prefix = `${headerName}: `;
+  if (tokens.length === 0) return prefix.trimEnd();
+  const lines: string[] = [];
+  let current = `${prefix}${tokens[0]}`;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const nextToken = tokens[i]!;
+    if (current.length + separator.length + nextToken.length <= maxLine) {
+      current += `${separator}${nextToken}`;
+    } else {
+      lines.push(separator === ', ' ? `${current},` : current);
+      current = ` ${nextToken}`;
+    }
+  }
+  lines.push(current);
+  return lines.join('\r\n');
 }
 
 function formatAddress(addr: MailRecipientAddress): string {
@@ -301,13 +356,13 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
     `From: ${formatAddress(input.from)}`,
   ];
   if (validated.to.length > 0) {
-    headers.push(`To: ${validated.to.map(formatAddress).join(', ')}`);
+    headers.push(foldHeaderTokens('To', validated.to.map(formatAddress), ', '));
   }
   if (validated.cc.length > 0) {
-    headers.push(`Cc: ${validated.cc.map(formatAddress).join(', ')}`);
+    headers.push(foldHeaderTokens('Cc', validated.cc.map(formatAddress), ', '));
   }
   if (input.includeBccHeader === true && validated.bcc.length > 0) {
-    headers.push(`Bcc: ${validated.bcc.map(formatAddress).join(', ')}`);
+    headers.push(foldHeaderTokens('Bcc', validated.bcc.map(formatAddress), ', '));
   }
   headers.push(`Subject: ${encodeHeaderWords(input.subject)}`);
   headers.push(`Message-ID: ${rfcMessageId}`);
@@ -316,7 +371,7 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
   }
   if (input.references && input.references.length > 0) {
     const refs = input.references.slice(-50).map(normalizeRfcMessageId);
-    headers.push(`References: ${refs.join(' ')}`);
+    headers.push(foldHeaderTokens('References', refs, ' '));
   }
   headers.push('MIME-Version: 1.0');
 

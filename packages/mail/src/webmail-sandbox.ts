@@ -106,7 +106,7 @@ export class LudyMailSandboxConnector {
     };
   }
 
-  async revokeToken(): Promise<WebmailRevokeResult> {
+  async revokeOAuthToken(): Promise<WebmailRevokeResult> {
     return { revoked: true };
   }
 }

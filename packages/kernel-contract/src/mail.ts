@@ -224,6 +224,7 @@ export type MailMailboxWorkerContextView = z.infer<typeof zMailMailboxWorkerCont
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAIL_STORAGE_KEY_RE = /^mail\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{64}$/i;
+const MAIL_ATTACHMENT_STORAGE_KEY_RE = /^(?:mail|org)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[0-9a-f]{64}$/i;
 
 export const zMailAddress = z.strictObject({
   email: z.string().trim().min(3).max(254),
@@ -306,7 +307,7 @@ export const zMailAttachmentView = z.strictObject({
   contentType: z.string(),
   sizeBytes: z.number().int().nonnegative(),
   sha256: z.string().regex(SHA256_RE),
-  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  storageKey: z.string().regex(MAIL_ATTACHMENT_STORAGE_KEY_RE),
   isInline: z.boolean(),
   contentId: z.string().nullable(),
   invoiceCandidate: z.boolean(),
@@ -391,7 +392,7 @@ export const zMailDraftAttachmentInput = z.strictObject({
   contentType: z.string().trim().min(1).max(255),
   sizeBytes: z.number().int().min(0).max(25 * 1024 * 1024),
   sha256: z.string().regex(SHA256_RE),
-  storageKey: z.string().regex(MAIL_STORAGE_KEY_RE),
+  storageKey: z.string().regex(MAIL_ATTACHMENT_STORAGE_KEY_RE),
   isInline: z.boolean().optional(),
   contentId: z.string().max(255).nullable().optional(),
 });
@@ -589,7 +590,7 @@ export const zMailSyncApplyInput = z.strictObject({
     .max(500)
     .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
-  nextCursor: z.string().max(4096).nullable().optional(),
+  nextCursor: z.string().max(65536).nullable().optional(),
   mailboxStatus: z.enum(['active', 'needs_reauth']).optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
 });

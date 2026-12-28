@@ -170,7 +170,7 @@ class LineSocketReader {
     while (this.buffer.length < byteCount) {
       await this.waitMore();
     }
-    const out = Uint8Array.from(this.buffer.subarray(0, byteCount));
+    const out = Buffer.from(this.buffer.subarray(0, byteCount));
     this.buffer = this.buffer.subarray(byteCount);
     return out;
   }

@@ -2275,10 +2275,6 @@ export function createHttpApp(deps: HttpDeps) {
     await next();
     c.res.headers.delete('x-frame-options');
   });
-  app.use('/api/mail/message-preview', async (c, next) => {
-    await next();
-    c.res.headers.delete('x-frame-options');
-  });
   // Allow cross-origin iframe embedding on /-/f/:form ONLY when the route handler explicitly emitted validated HTTPS frame-ancestors (#8946).
   app.use('/-/f/:form', async (c, next) => {
     await next();
@@ -2289,8 +2285,9 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
   // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
-  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
-  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
+  // cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307),
+  // and iframe embedding for GET/HEAD /api/mail/message-preview using its strict CSP frame-ancestors (#13487).
+  // Runs outside secureHeaders so the outer pass preserves headers after secureHeaders runs without registering an ALL route on GET-only endpoints.
   app.use('*', async (c, next) => {
     await next();
     if (c.req.path === SIGN_PAGE_PATH || c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`)) {
@@ -2299,6 +2296,11 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    } else if (
+      c.req.path === '/api/mail/message-preview' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD')
+    ) {
+      c.res.headers.delete('x-frame-options');
     } else if (
       c.req.path === '/api/web-chat/widget.js' &&
       (c.req.method === 'GET' || c.req.method === 'HEAD') &&
