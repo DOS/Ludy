@@ -136,6 +136,24 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
           label: 'CV',
           idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
         }
+      : queue === 'finance-closing-dossier-pdf' && deadJobId
+        ? {
+            command: 'finance.closing_dossier.complete',
+            input: {
+              jobId: deadJobId,
+              ok: false,
+              storageKey: null,
+              generation: null,
+              sha256: null,
+              pageCount: null,
+              bytes: null,
+              payloadSha256: null,
+              errorCode: 'CLOSING_DOSSIER_PDF_FAILED',
+            },
+            component: 'finance.closing_dossier',
+            label: 'Closing dossier PDF',
+            idemKey: `dead-letter-extract:${queue}:${deadJobId}`,
+          }
       : queue === 'meetings-transcript-extract' && deadJobId
         ? {
             command: 'meetings.transcript_extract.complete',
