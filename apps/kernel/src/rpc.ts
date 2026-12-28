@@ -1,6 +1,7 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
 import {
   parseAccountingPartnerDirectory,
+  MAIL_RPC_ATTACHMENT_MAX_BYTES,
   type AgentProfile,
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
@@ -9,6 +10,8 @@ import {
   type FlowRunView,
   type FlowTemplateView,
   type FlowView,
+  type MailAttachmentView,
+  type MailDraftAttachResult,
   type MailMailboxMemberView,
   type MailMailboxView,
   type MessengerCoworkerDispatchView,
@@ -927,7 +930,9 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { BlobIntegrityError, BlobNotFoundError, DomainError, egressFetch, fileKey, hasFreshMfa, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { mailCredentialBinding } from '@ludy/mail';
+import type { MailProvidersBundle } from './mail-worker.ts';
+import { BlobIntegrityError, BlobNotFoundError, DomainError, egressFetch, fileKey, hasFreshMfa, mailKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
@@ -1400,6 +1405,8 @@ export interface RpcChannels {
     config?: RepMailboxProviderEnvConfig;
     adapters?: Partial<Record<'gmail' | 'outlook', RepMailboxAdapter>>;
   };
+  // Ludy Mail Slice 3b (#13558): shared Gmail/Outlook/IMAP/Sandbox connectors riding on channels so http.ts needs no change.
+  mailProviders?: MailProvidersBundle | undefined;
   // Outside calendars members connect (#2123) through an OAuth dialog this deployment configured, by OAuth provider id.
   calendars?: Readonly<Partial<Record<string, CalendarAdapter>>>;
   // The meeting platforms this deployment has an adapter for (Zoom: C3, only with its own OAuth app), by provider; one with a connect dialog is offered to members.
@@ -23917,6 +23924,310 @@ export function createRpcHandler(
     },
     // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): mailboxes, folders, threads, drafts, send & preview tickets.
     mail: {
+      providerStatus: os.mail.providerStatus.handler(({ context }) =>
+        inMail(context, async (orgId) => {
+          if (!(await runtime.appOn(orgId, 'mail', { fresh: true }))) {
+            throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Mail hiện đang tắt trong tổ chức này');
+          }
+          const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+          const canSeal = Boolean(channels?.broker && channels.broker.id !== 'none');
+          return {
+            gmailConfigured: canSeal && Boolean(channels?.mailProviders?.gmail),
+            outlookConfigured: canSeal && Boolean(channels?.mailProviders?.outlook),
+            imapSmtpEnabled: canSeal,
+            sandboxAvailable: cfg.sandboxAvailable,
+          };
+        }),
+      ),
+      mailboxConnectSandbox: os.mail.mailboxConnectSandbox.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const cfg = channels?.repMailbox?.config ?? repMailboxConfigFromEnv();
+          if (!cfg.sandboxAvailable) {
+            throw new DomainError('MAILBOX_SANDBOX_DISABLED', 404, 'Chế độ hộp thư mẫu cục bộ đang tắt');
+          }
+          const { idempotencyKey, scope, seedDemoThread, ...rest } = input;
+          const cmdName = scope === 'shared' ? 'mail.mailbox.connect_shared' : 'mail.mailbox.connect';
+          const mailbox = await runtime.execute<MailMailboxView>(
+            cmdName,
+            {
+              ...rest,
+              provider: 'sandbox',
+              credential: null,
+            },
+            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+          );
+          if (seedDemoThread && channels?.mailProviders?.sandbox) {
+            const boundary = `ludy-sandbox-${mailbox.id.slice(0, 8)}`;
+            const htmlPart = [
+              '<!doctype html><html><body>',
+              '<h2>Chào mừng đến với Ludy Mail</h2>',
+              '<p>Đây là email mẫu từ đối tác để kiểm tra trình đọc HTML an toàn trong khung cách ly.</p>',
+              '<p>Hóa đơn điện tử đính kèm ở bên dưới. Ảnh ngoài bị chặn mặc định:</p>',
+              '<img src="https://cdn.example.invalid/tracking-pixel.png" alt="Logo đối tác" width="120" height="32" />',
+              '</body></html>',
+            ].join('');
+            const xmlPayload = Buffer.from(
+              '<?xml version="1.0" encoding="UTF-8"?><HDon><DLHDon><TTChung><SHDon>0000123</SHDon></TTChung></DLHDon></HDon>',
+              'utf8',
+            ).toString('base64');
+            const rawRfc822 = [
+              'From: Đối tác Mẫu <partner@sandbox.example>',
+              `To: ${mailbox.emailAddress}`,
+              'Subject: Báo giá Q1 và hóa đơn điện tử mẫu',
+              `Message-ID: <sandbox-welcome-${mailbox.id}@sandbox.example>`,
+              `Date: ${new Date().toUTCString()}`,
+              'MIME-Version: 1.0',
+              `Content-Type: multipart/mixed; boundary="${boundary}"`,
+              '',
+              `--${boundary}`,
+              'Content-Type: text/html; charset=utf-8',
+              'Content-Transfer-Encoding: 8bit',
+              '',
+              htmlPart,
+              `--${boundary}`,
+              'Content-Type: application/xml; name="hoa-don-mau.xml"',
+              'Content-Transfer-Encoding: base64',
+              'Content-Disposition: attachment; filename="hoa-don-mau.xml"',
+              '',
+              xmlPayload,
+              `--${boundary}--`,
+              '',
+            ].join('\r\n');
+            channels.mailProviders.sandbox.enqueueInbound(mailbox.id, {
+              providerMessageId: `sandbox-seed-msg-${mailbox.id}`,
+              providerThreadId: `sandbox-seed-thr-${mailbox.id}`,
+              providerFolderIds: ['INBOX'],
+              rawRfc822: Buffer.from(rawRfc822, 'utf8'),
+              isRead: false,
+              isFlagged: false,
+              labels: ['Sandbox'],
+              internalDate: new Date().toISOString(),
+              direction: 'inbound',
+            });
+          }
+          return mailbox;
+        }),
+      ),
+      mailboxConnectImap: os.mail.mailboxConnectImap.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          const broker = channels?.broker;
+          if (!broker || broker.id === 'none') {
+            throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
+          }
+          const { idempotencyKey, scope, username, password, ...rest } = input;
+          const existingList = await runtime.query<{ mailboxes: MailMailboxView[] }>(
+            'mail.mailbox.list',
+            { scope, includeDisconnected: false },
+            { actor, orgId },
+          );
+          const normalizedEmail = rest.emailAddress.trim().toLowerCase();
+          const existing = existingList.mailboxes.find(
+            (m) =>
+              m.scope === scope &&
+              m.provider === 'imap_smtp' &&
+              m.emailAddress.toLowerCase() === normalizedEmail &&
+              (scope === 'shared' || m.ownerUserId === actor.userId),
+          );
+          const mailboxId = existing?.id ?? randomUUID();
+          const sealed = broker.seal(
+            JSON.stringify({ kind: 'imap_smtp', username, password }),
+            mailCredentialBinding(orgId, mailboxId, 'imap_smtp'),
+          );
+          const cmdName = scope === 'shared' ? 'mail.mailbox.connect_shared' : 'mail.mailbox.connect';
+          return runtime.execute<MailMailboxView>(
+            cmdName,
+            {
+              ...rest,
+              mailboxId,
+              provider: 'imap_smtp',
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: null,
+              },
+            },
+            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+          );
+        }),
+      ),
+      mailboxStartOAuth: os.mail.mailboxStartOAuth.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!(await runtime.appOn(orgId, 'mail', { fresh: true }))) {
+            throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Mail hiện đang tắt trong tổ chức này');
+          }
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối hộp thư qua OAuth');
+          const broker = channels?.broker;
+          const connector =
+            input.provider === 'gmail' ? channels?.mailProviders?.gmail : channels?.mailProviders?.outlook;
+          if (!broker || broker.id === 'none' || !channels?.publicUrl || !connector) {
+            throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
+          }
+          const attempt = newOAuthAttempt(true);
+          if (!attempt.codeVerifier || !attempt.codeChallenge) {
+            throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo khóa PKCE cho phiên kết nối');
+          }
+          await runtime.execute(
+            'kernel.channel.oauth_begin',
+            {
+              provider: input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook',
+              stateHash: attempt.stateHash,
+              codeVerifier: attempt.codeVerifier,
+            },
+            { actor, orgId },
+          );
+          const redirectUri = `${channels.publicUrl.replace(/\/$/, '')}/mail/oauth/${input.provider}/callback`;
+          const authorizeUrl = connector.authorizeUrl({
+            state: attempt.state,
+            redirectUri,
+            codeChallenge: attempt.codeChallenge,
+          });
+          return { authorizeUrl, state: attempt.state };
+        }),
+      ),
+      mailboxFinishOAuth: os.mail.mailboxFinishOAuth.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!(await runtime.appOn(orgId, 'mail', { fresh: true }))) {
+            throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Mail hiện đang tắt trong tổ chức này');
+          }
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối hộp thư qua OAuth');
+          const broker = channels?.broker;
+          const connector =
+            input.provider === 'gmail' ? channels?.mailProviders?.gmail : channels?.mailProviders?.outlook;
+          if (!broker || broker.id === 'none' || !channels?.publicUrl || !connector) {
+            throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
+          }
+          const { codeVerifier } = await runtime.execute<{ codeVerifier: string | null }>(
+            'kernel.channel.oauth_consume',
+            {
+              provider: input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook',
+              stateHash: oauthStateHash(input.state),
+            },
+            { actor, orgId },
+          );
+          if (!codeVerifier) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Thiếu khóa PKCE cho phiên kết nối');
+          }
+          const redirectUri = `${channels.publicUrl.replace(/\/$/, '')}/mail/oauth/${input.provider}/callback`;
+          const account = await connector.exchangeCode({
+            code: input.code,
+            redirectUri,
+            codeVerifier,
+          });
+          const existingList = await runtime.query<{ mailboxes: MailMailboxView[] }>(
+            'mail.mailbox.list',
+            { scope: input.scope, includeDisconnected: false },
+            { actor, orgId },
+          );
+          const normalizedEmail = account.emailAddress.trim().toLowerCase();
+          const existing = existingList.mailboxes.find(
+            (m) =>
+              m.scope === input.scope &&
+              m.provider === input.provider &&
+              m.emailAddress.toLowerCase() === normalizedEmail &&
+              (input.scope === 'shared' || m.ownerUserId === actor.userId),
+          );
+          const mailboxId = existing?.id ?? randomUUID();
+          const sealed = broker.seal(
+            JSON.stringify(account.secret),
+            mailCredentialBinding(orgId, mailboxId, input.provider),
+          );
+          const cmdName = input.scope === 'shared' ? 'mail.mailbox.connect_shared' : 'mail.mailbox.connect';
+          return runtime.execute<MailMailboxView>(
+            cmdName,
+            {
+              mailboxId,
+              provider: input.provider,
+              emailAddress: account.emailAddress,
+              displayName: account.displayName,
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: account.expiresAt,
+              },
+            },
+            { actor, orgId },
+          );
+        }),
+      ),
+      attachmentUpload: os.mail.attachmentUpload.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          const mailbox = await runtime.query<MailMailboxView>(
+            'mail.mailbox.get',
+            { mailboxId: input.mailboxId },
+            { actor, orgId },
+          );
+          if (mailbox.callerRole === 'viewer') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể đính kèm tệp');
+          }
+          const bytes = Buffer.from(input.contentBase64, 'base64');
+          if (bytes.length === 0) {
+            throw new DomainError('VALIDATION', 422, 'Tệp đính kèm không được trống');
+          }
+          if (bytes.length > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
+            throw new DomainError(
+              'MAIL_ATTACHMENT_TOO_LARGE',
+              413,
+              'Tệp đính kèm vượt quá giới hạn tải lên trực tiếp (700 KB)',
+            );
+          }
+          const sha256 = sha256Hex(bytes);
+          const storageKey = mailKey(orgId, sha256);
+          await store.put(storageKey, bytes, input.contentType);
+          const { idempotencyKey, expectedDraftVersion } = input;
+          return runtime.execute<MailDraftAttachResult>(
+            'mail.draft.attach',
+            {
+              mailboxId: input.mailboxId,
+              messageId: input.messageId,
+              filename: input.filename,
+              contentType: input.contentType,
+              sizeBytes: bytes.length,
+              sha256,
+              storageKey,
+              ...(expectedDraftVersion !== undefined ? { expectedDraftVersion } : {}),
+            },
+            { actor, orgId, ...(idempotencyKey ? { idempotencyKey } : {}) },
+          );
+        }),
+      ),
+      attachmentList: os.mail.attachmentList.handler(mailQuery('mail.attachment.list')),
+      attachmentDownload: os.mail.attachmentDownload.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          if (!store) {
+            throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+          }
+          const att = await runtime.query<MailAttachmentView>(
+            'mail.attachment.get',
+            { attachmentId: input.attachmentId },
+            { actor, orgId },
+          );
+          const expectedPrefix = `mail/${orgId.toLowerCase()}/`;
+          if (!att.storageKey.toLowerCase().startsWith(expectedPrefix)) {
+            throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa tệp đính kèm không hợp lệ');
+          }
+          let bytes: Uint8Array;
+          try {
+            bytes = await store.get(att.storageKey, null, 25 * 1024 * 1024);
+          } catch (error) {
+            if (error instanceof BlobNotFoundError) {
+              throw new DomainError('MAIL_ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm trong kho lưu trữ');
+            }
+            throw error;
+          }
+          if (sha256Hex(bytes) !== att.sha256.toLowerCase()) {
+            throw new DomainError('BLOB_INTEGRITY', 500, 'Tệp đính kèm không khớp mã kiểm tra toàn vẹn');
+          }
+          return {
+            filename: att.filename,
+            contentType: att.contentType,
+            sizeBytes: bytes.length,
+            contentBase64: Buffer.from(bytes).toString('base64'),
+          };
+        }),
+      ),
       mailboxList: os.mail.mailboxList.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {
           const res = await runtime.query<{ mailboxes: MailMailboxView[] }>('mail.mailbox.list', input, {

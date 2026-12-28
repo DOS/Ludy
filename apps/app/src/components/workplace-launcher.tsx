@@ -52,7 +52,7 @@ export const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
 
 export const WORKPLACE_SEARCH_KEYWORDS: Record<AppId, string> = {
   messenger: 'tin nhan chat kenh dm thao luan messenger channels messages',
-  teamwork: 'cong tac viec lich du an ghi chu cuoc hop tasks calendar projects notes meetings',
+  teamwork: 'cong tac viec lich du an ghi chu cuoc hop mail thu dien tu hop thu tasks calendar projects notes meetings email',
   crm: 'kinh doanh khach hang hop thu lien he co hoi lich hen bao gia don ban sales inbox contacts deals bookings quotes orders',
   marketing: 'bai dang quang cao email bao cao chien dich social posts ads campaigns reports',
   finance: 'tai chinh ke toan chung tu hoa don ban hang mua hang ngan hang thue vat so sach ton kho accounting invoices bank tax ledger stock',
@@ -120,6 +120,7 @@ interface FilteredCategoryGroup {
   title: string;
   apps: FilteredAppEntry[];
   showCalendarQuickPin: boolean;
+  showMailQuickPin: boolean;
 }
 
 export function WorkplaceLauncher({
@@ -174,6 +175,16 @@ export function WorkplaceLauncher({
     [apps],
   );
   const calendarPinned = Boolean(pinnedPaths?.has('/$slug/calendar'));
+  const hasMailItem = useMemo(
+    () =>
+      apps.some(
+        (app) =>
+          app.id === 'teamwork' &&
+          app.groups.some((group) => group.items.some((item) => item.to === '/$slug/mail')),
+      ),
+    [apps],
+  );
+  const mailPinned = Boolean(pinnedPaths?.has('/$slug/mail'));
 
   const filteredGroups = useMemo<FilteredCategoryGroup[]>(() => {
     if (!open) return [];
@@ -214,21 +225,28 @@ export function WorkplaceLauncher({
       hasCalendarItem &&
       Boolean(onToggleSubAppPin) &&
       tokens.every((token) => fold(`${calendarLabel} calendar lich`).includes(token));
+    const mailLabel = t('workplace.mailQuickPin');
+    const mailMatches =
+      hasMailItem &&
+      Boolean(onToggleSubAppPin) &&
+      tokens.every((token) => fold(`${mailLabel} mail email hop thu webmail`).includes(token));
 
     const out: FilteredCategoryGroup[] = [];
     for (const def of WORKPLACE_CATEGORIES) {
       const catApps = grouped.get(def.id) ?? [];
       const showCalendarQuickPin = def.id === 'collaboration' && calendarMatches;
-      if (catApps.length === 0 && !showCalendarQuickPin) continue;
+      const showMailQuickPin = def.id === 'collaboration' && mailMatches;
+      if (catApps.length === 0 && !showCalendarQuickPin && !showMailQuickPin) continue;
       out.push({
         id: def.id,
         title: t(`workplace.categories.${def.id}`),
         apps: catApps,
         showCalendarQuickPin,
+        showMailQuickPin,
       });
     }
     return out;
-  }, [apps, hasCalendarItem, onToggleSubAppPin, open, query, t]);
+  }, [apps, hasCalendarItem, hasMailItem, onToggleSubAppPin, open, query, t]);
 
   const handleLaunch = (to: NavItem['to']) => {
     setOpen(false);
@@ -326,26 +344,48 @@ export function WorkplaceLauncher({
                 <p id={headingId} className="text-xs font-semibold tracking-wide text-muted-foreground">
                   {group.title}
                 </p>
-                {group.showCalendarQuickPin && onToggleSubAppPin && (
-                  <button
-                    type="button"
-                    data-testid="workplace-quick-pin-calendar"
-                    aria-pressed={calendarPinned}
-                    aria-label={calendarPinned ? t('workplace.calendarUnpinAria') : t('workplace.calendarPinAria')}
-                    onClick={() => onToggleSubAppPin('/$slug/calendar')}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
-                      isSheet ? 'min-h-11 px-3' : 'h-7',
-                      calendarPinned
-                        ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                        : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
-                    )}
-                  >
-                    <NavIcon name="calendar" className="size-3.5" />
-                    <span>{t('workplace.calendarQuickPin')}</span>
-                    <ProjectIcon name={calendarPinned ? 'pin' : 'pinOff'} className="size-3" />
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {group.showMailQuickPin && onToggleSubAppPin && (
+                    <button
+                      type="button"
+                      data-testid="workplace-quick-pin-mail"
+                      aria-pressed={mailPinned}
+                      aria-label={mailPinned ? t('workplace.mailUnpinAria') : t('workplace.mailPinAria')}
+                      onClick={() => onToggleSubAppPin('/$slug/mail')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                        isSheet ? 'min-h-11 px-3' : 'h-7',
+                        mailPinned
+                          ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                          : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )}
+                    >
+                      <NavIcon name="mail" className="size-3.5" />
+                      <span>{t('workplace.mailQuickPin')}</span>
+                      <ProjectIcon name={mailPinned ? 'pin' : 'pinOff'} className="size-3" />
+                    </button>
+                  )}
+                  {group.showCalendarQuickPin && onToggleSubAppPin && (
+                    <button
+                      type="button"
+                      data-testid="workplace-quick-pin-calendar"
+                      aria-pressed={calendarPinned}
+                      aria-label={calendarPinned ? t('workplace.calendarUnpinAria') : t('workplace.calendarPinAria')}
+                      onClick={() => onToggleSubAppPin('/$slug/calendar')}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                        isSheet ? 'min-h-11 px-3' : 'h-7',
+                        calendarPinned
+                          ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                          : 'border-border bg-muted/40 text-muted-foreground hover:bg-accent hover:text-foreground',
+                      )}
+                    >
+                      <NavIcon name="calendar" className="size-3.5" />
+                      <span>{t('workplace.calendarQuickPin')}</span>
+                      <ProjectIcon name={calendarPinned ? 'pin' : 'pinOff'} className="size-3" />
+                    </button>
+                  )}
+                </div>
               </div>
               {group.apps.length > 0 && (
                 <ul className={cn('grid gap-2', isSheet ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2')}>

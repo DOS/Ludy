@@ -234,7 +234,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
   },
 
   'email-ads': {
-    namespaces: ['email', 'ads'],
+    namespaces: ['email', 'ads', 'ludyMail'],
   },
 
   notes: {

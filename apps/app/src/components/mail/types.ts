@@ -107,6 +107,7 @@ export interface MailMessageView {
   attachments: MailAttachmentView[];
   tainted?: boolean | undefined;
   errorCode?: string | null | undefined;
+  sendAttempt?: number | undefined;
 }
 
 export interface MailAiReplyDraftProposal {
@@ -135,6 +136,8 @@ export interface MailComposerAttachment {
   filename: string;
   sizeBytes: number;
   contentType: string;
+  sha256?: string | undefined;
+  storageKey?: string | undefined;
 }
 
 export interface MailDraftConflict {
@@ -159,6 +162,7 @@ export interface MailComposerDraft {
   draftContentHash: string;
   visibility: MailDraftVisibility;
   tainted?: boolean | undefined;
+  resetNonce?: number | undefined;
 }
 
 export interface MailComposerSendPayload {
