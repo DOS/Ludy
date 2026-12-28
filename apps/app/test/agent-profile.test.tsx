@@ -317,7 +317,7 @@ describe('AgentProfilePage (#13441)', () => {
     expect(html).toContain('playbook-editor-form');
     expect(html).toContain(`playbook-preset-${COWORKER_PLAYBOOK_PRESETS.finance[0]!.id}`);
     expect(html).toContain('playbook-guardrail-notice');
-    expect(html).toContain('hướng dẫn phản hồi và bản nháp');
+    expect(html).toContain('phản hồi trong Messenger');
     expect(catalog('vi').agentProfile.playbook.subordinateNotice.length).toBeLessThanOrEqual(140);
     expect(catalog('en').agentProfile.playbook.subordinateNotice.length).toBeLessThanOrEqual(140);
     expect(html).toContain('profile-budget-details');

@@ -543,13 +543,13 @@ suite('Messenger unified @mention backend (#13387)', () => {
       { actor: asUser(ownerB), orgId: orgB },
     );
 
-    // Enable finance coworker in Org B too so we can prove cross-org isolation on the same coworker_key.
+    // Ensure finance coworker is active in both Org A and Org B so this test is self-contained even when run alone.
     await withAdmin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, billing_entitled)
-         VALUES ($1, 'finance', 'active', true)
+         VALUES ($1, 'finance', 'active', true), ($2, 'finance', 'active', true)
          ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = EXCLUDED.status, billing_entitled = EXCLUDED.billing_entitled`,
-        [orgB],
+        [orgA, orgB],
       );
     });
 
@@ -685,7 +685,8 @@ suite('Messenger unified @mention backend (#13387)', () => {
     expect(r3Responder).not.toHaveBeenCalled();
 
     // 5. Tenant & actor boundaries: normal org member in Org A reads Org A's playbook cleanly,
-    // while Org B's owner cannot query Org A's playbook and an agent actor is rejected by Runtime + RLS.
+    // Org B's owner is rejected with 403 on Org A, and kernel.agent.playbook.get exposes zero
+    // agent/memberVy/MCP/extension/partner access flags (RLS MEMBER_VY_READS=false enforced in agent-playbook.db.test.ts).
     const memberPlaybook = await appRt.query<{ coworkerKey: string; title: string } | null>(
       'kernel.agent.playbook.get',
       { coworkerKey: 'finance' },
@@ -697,5 +698,14 @@ suite('Messenger unified @mention backend (#13387)', () => {
     await expect(
       appRt.query('kernel.agent.playbook.get', { coworkerKey: 'finance' }, { actor: asUser(ownerB), orgId: orgA }),
     ).rejects.toMatchObject({ status: 403 });
+
+    const playbookGetDef = kernelQueries().find((q) => q.name === 'kernel.agent.playbook.get');
+    expect(playbookGetDef).toBeDefined();
+    expect(playbookGetDef?.agent).toBeUndefined();
+    expect(playbookGetDef?.memberVy).toBeUndefined();
+    expect(playbookGetDef?.memberBriefing).toBeUndefined();
+    expect(playbookGetDef?.mcp).toBeUndefined();
+    expect(playbookGetDef?.extension).toBeUndefined();
+    expect(playbookGetDef?.partner).toBeUndefined();
   });
 });
