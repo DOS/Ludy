@@ -41252,7 +41252,7 @@ export const en = {
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
-      finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from Ly',
+      finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',
       finance_document_request_assist: 'Document request upload review and minor variance explanation from {finance}',

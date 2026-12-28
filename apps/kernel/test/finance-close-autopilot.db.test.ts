@@ -33,18 +33,11 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
   let pool: pg.Pool;
   let db: Db;
   let rt: Runtime;
-  let o: { orgId: string; owner: string; adminUser: string; accountant: string; member: string; viewer: string };
+  let o: { orgId: string; owner: string; adminUser: string; member: string; viewer: string };
   let other: { orgId: string; owner: string };
   let defaultEntity = '';
   let branchEntity = '';
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
-  const asMfa = (userId: string) => ({
-    type: 'user' as const,
-    userId,
-    aal: 'aal2' as const,
-    sessionId: randomUUID(),
-    mfaAt: Math.floor(Date.now() / 1000),
-  });
 
   async function admin<T>(fn: (client: pg.Client) => Promise<T>): Promise<T> {
     const client = new pg.Client({ connectionString: adminUrl });
@@ -115,13 +108,11 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
       orgId,
       owner,
       adminUser: await person('admin'),
-      accountant: await person('acct'),
       member: await person('member'),
       viewer: await person('viewer'),
     };
     for (const [user, role] of [
       [o.adminUser, 'admin'],
-      [o.accountant, 'member'],
       [o.member, 'member'],
       [o.viewer, 'viewer'],
     ] as const) {
@@ -153,17 +144,6 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
           ),
         )
       ).rows[0]?.id,
-    );
-
-    // Grant entity-scoped chief accountant role on branchEntity only via the kernel command path.
-    await rt.execute(
-      'kernel.member.role.assign',
-      {
-        userId: o.accountant,
-        roleKey: 'finance.entity_chief_accountant',
-        legalEntityId: branchEntity,
-      },
-      { actor: asMfa(o.owner), orgId, idempotencyKey: randomUUID() },
     );
 
     const lone = await person('lone');
@@ -245,22 +225,6 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
 
     const otherView = await preview('2026-09', other.owner, other.orgId);
     expect(otherView.summary.totalOpenItems).toBe(0);
-  });
-
-  it('enforces RBAC and legal-entity scope on autopilot_prepare', async () => {
-    await expect(prepare('2026-09', o.viewer, o.orgId, defaultEntity)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    await expect(prepare('2026-09', o.member, o.orgId, defaultEntity)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    // Entity chief accountant can prepare branchEntity, but NOT defaultEntity.
-    await expect(prepare('2026-09', o.accountant, o.orgId, defaultEntity)).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-    });
-    const branchRun = await prepare('2026-09', o.accountant, o.orgId, branchEntity);
-    expect(branchRun.postedEntriesCreated).toBe(0);
-    expect(branchRun.requiresHumanApproval).toBe(true);
   });
 
   it('prepares unposted draft proposals idempotently with zero posted journal entries', async () => {

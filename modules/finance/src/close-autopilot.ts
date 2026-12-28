@@ -22,7 +22,6 @@ import {
   CLOSE_AUTOPILOT_PREVIEW_COMMAND,
   DEPRECIATION_COMMAND,
   JOURNAL_VOUCHER_COMMAND,
-  PURCHASE_KIND,
   UNCLASSIFIED_ACCOUNT_CODE,
   closeAutopilotPackKey,
   fiscalYearOfDate,
@@ -82,6 +81,7 @@ import { isClosed } from './year-closed.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const PREPARERS: readonly MemberRole[] = ['owner', 'admin'];
+const PURCHASE_KIND = 'finance.purchase' as const;
 const DATE_RE = '^[0-9]{4}-[0-9]{2}-[0-9]{2}$';
 const DECIMAL_RE = '^-?[0-9]+([.][0-9]+)?$';
 const MONTH_LABEL = (month: string) => `${month.slice(5, 7)}/${month.slice(0, 4)}`;
@@ -1152,6 +1152,34 @@ async function fetchProposalTotalsByIds(
   return out;
 }
 
+async function countDistinctPendingProposals(
+  ctx: QueryContext,
+  entity: string,
+  bounds: MonthBounds,
+  extraIds: readonly string[],
+): Promise<number> {
+  const uniqueExtra = [...new Set(extraIds)];
+  const { rows } = await sql<{ n: string }>`
+    SELECT pg_catalog.count(DISTINCT p.id)::text AS n
+    FROM ludy_kernel.proposal p
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(
+        CASE WHEN p.payload->>'date' ~ ${DATE_RE} THEN p.payload->>'date' END,
+        CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${DATE_RE} THEN p.payload #>> '{invoice,issueDate}' END,
+        pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+      ) AS dated
+    ) d
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.legal_entity_id = ${entity}::uuid
+      AND p.status IN ('pending', 'approved')
+      AND (
+        (p.command LIKE 'finance.%' AND d.dated >= ${bounds.from} AND d.dated < ${bounds.next})
+        OR (p.command = ${DEPRECIATION_COMMAND} AND p.payload->>'depreciationMonth' = ${bounds.month})
+        OR (${uniqueExtra.length > 0}::boolean AND p.id = ANY(${uniqueExtra}::uuid[]))
+      )`.execute(ctx.trx);
+  return Number(rows[0]?.n ?? 0);
+}
+
 // Sequential queries on ctx.trx match month-close.ts and avoid queueing concurrent commands on one pg.Client.
 async function computeAutopilotState(
   ctx: QueryContext,
@@ -1273,6 +1301,20 @@ async function computeAutopilotState(
               : 'No period lock blockers detected.',
   };
 
+  const extraPendingIds = [
+    ...overheadSnapshot.pendingProposalIds,
+    ...(depreciationState.pendingProposalId ? [depreciationState.pendingProposalId] : []),
+    ...recurringState.pendingProposals.map((p) => p.proposalId),
+    ...(vatOffsetState.pendingProposalId ? [vatOffsetState.pendingProposalId] : []),
+    ...(citState.pendingProposalId ? [citState.pendingProposalId] : []),
+  ];
+  const distinctPendingProposalCount = await countDistinctPendingProposals(
+    ctx,
+    legalEntityId,
+    bounds,
+    extraPendingIds,
+  );
+
   const preview = buildCloseAutopilotPreview({
     month: bounds.month,
     legalEntityId,
@@ -1282,6 +1324,7 @@ async function computeAutopilotState(
     yearClosed,
     lockedThrough,
     monthOver: isOver,
+    distinctPendingProposalCount,
     packVersion: input.packVersion ?? CLOSE_AUTOPILOT_PACK_VERSION,
     ...(input.limit !== undefined ? { limit: input.limit } : {}),
     ...(input.offset !== undefined ? { offset: input.offset } : {}),

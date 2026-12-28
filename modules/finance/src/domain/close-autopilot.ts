@@ -130,27 +130,23 @@ export function paginateCloseAutopilotSteps(
 
 export function summarizeCloseAutopilotSteps(
   steps: readonly CloseAutopilotStep[],
+  distinctPendingProposalCount?: number,
 ): CloseAutopilotSummary {
   let actionNeededCount = 0;
   let blockedCount = 0;
   let draftEligibleCount = 0;
-  let pendingApprovalCount = 0;
   let totalOpenItems = 0;
   const amountInputs: string[] = [];
-
-  let hasAccrualSummary = false;
-  let accrualPendingCount = 0;
-  let nonAccrualPendingCount = 0;
+  const distinctPendingIds = new Set<string>();
+  let fallbackPendingCount = 0;
 
   for (const step of steps) {
     if (step.status === 'action_needed') actionNeededCount += 1;
     if (step.status === 'blocked') blockedCount += 1;
     if (step.eligibleForDraft && step.status === 'action_needed') draftEligibleCount += 1;
-    if (step.key === 'accrual_proposals') {
-      hasAccrualSummary = true;
-      accrualPendingCount = step.alreadyPreparedCount;
-    } else {
-      nonAccrualPendingCount += step.alreadyPreparedCount;
+    for (const id of step.pendingProposalIds) distinctPendingIds.add(id);
+    if (step.pendingProposalIds.length === 0 && step.alreadyPreparedCount > 0) {
+      fallbackPendingCount += step.alreadyPreparedCount;
     }
     if (step.status === 'action_needed' || step.status === 'blocked') {
       totalOpenItems += step.count;
@@ -161,11 +157,12 @@ export function summarizeCloseAutopilotSteps(
     }
   }
 
-  // accrual_proposals counts all pending/approved finance.% proposals in the month (including depreciation,
-  // recurring, VAT, CIT, overhead), so use it directly instead of double-counting overlapping steps.
-  pendingApprovalCount = hasAccrualSummary
-    ? Math.max(accrualPendingCount, nonAccrualPendingCount)
-    : nonAccrualPendingCount;
+  // Prefer server-computed SQL COUNT(DISTINCT id) when provided; otherwise deduplicate by proposal ID
+  // so cross-dated proposals are counted distinctly without double-counting overlapping steps.
+  const pendingApprovalCount =
+    distinctPendingProposalCount !== undefined
+      ? distinctPendingProposalCount
+      : distinctPendingIds.size + fallbackPendingCount;
 
   return {
     actionNeededCount,
@@ -187,6 +184,7 @@ export interface BuildCloseAutopilotPreviewArgs {
   lockedThrough: string | null;
   monthOver: boolean;
   stepsByKey: Partial<Record<CloseAutopilotStepKey, CloseAutopilotStep>>;
+  distinctPendingProposalCount?: number;
   limit?: number;
   offset?: number;
   packVersion?: string;
@@ -217,7 +215,7 @@ export function buildCloseAutopilotPreview(
     };
   });
 
-  const summary = summarizeCloseAutopilotSteps(ordered);
+  const summary = summarizeCloseAutopilotSteps(ordered, args.distinctPendingProposalCount);
   const page = paginateCloseAutopilotSteps(
     ordered,
     args.limit ?? CLOSE_AUTOPILOT_STEPS_MAX,

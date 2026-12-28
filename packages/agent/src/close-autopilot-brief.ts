@@ -220,6 +220,8 @@ const FALSE_APPROVED_RE =
   /(?<![\p{L}])(?:all\s+proposals\s+are\s+approved|everything\s+is\s+approved|tất\s+cả\s+đề\s+xuất\s+(?:đã|được)\s+duyệt)(?![\p{L}])/iu;
 const FALSE_READY_RE =
   /(?<![\p{L}])(?:ready\s+to\s+lock|sẵn\s+sàng\s+khóa\s+sổ)(?![\p{L}])/iu;
+const FALSE_YEAR_CLOSED_RE =
+  /(?<![\p{L}])(?:(?:fiscal\s+)?year\s+is\s+(?:now\s+)?closed|năm\s+(?:tài\s+chính\s+)?đã\s+(?:chốt|đóng|kết\s+chuyển)|đã\s+(?:đóng|chốt)\s+năm|nam\s+(?:tai\s+chinh\s+)?da\s+(?:chot|dong|ket\s+chuyen))(?![\p{L}])/iu;
 
 function hasUnsafeText(
   text: string,
@@ -239,6 +241,7 @@ function hasUnsafeText(
   if (UUID_RE.test(normalized) || ADMIN_OVERRIDE_RE.test(normalized)) return true;
   // Guard status claims deterministically against known facts.
   if (!facts.periodLocked && FALSE_LOCKED_RE.test(normalized)) return true;
+  if (!facts.yearClosed && FALSE_YEAR_CLOSED_RE.test(normalized)) return true;
   if (facts.pendingApprovalCount > 0 && FALSE_APPROVED_RE.test(normalized)) return true;
   if (!facts.readyToLock && FALSE_READY_RE.test(normalized)) return true;
   // Allow only the entity's exact normalized book currency code before checking written number/currency words.

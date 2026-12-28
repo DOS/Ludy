@@ -225,5 +225,46 @@ describe('close autopilot domain helpers (#13374)', () => {
       },
     });
     expect(preview.summary.pendingApprovalCount).toBe(2);
+
+    // Cross-dated proposal in depreciation_allocation not listed in accrual_proposals is counted once distinctly.
+    const crossDated = buildCloseAutopilotPreview({
+      month: '2026-10',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        depreciation_allocation: {
+          key: 'depreciation_allocation',
+          status: 'draft_prepared',
+          count: 1,
+          totalAmount: '1000000',
+          currency: 'VND',
+          accountCodes: ['214', '242'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 1,
+          pendingProposalIds: ['44444444-4444-4444-8444-444444444444'],
+          blockerCode: null,
+          details: 'Cross-dated pending depreciation.',
+        },
+        accrual_proposals: {
+          key: 'accrual_proposals',
+          status: 'draft_prepared',
+          count: 1,
+          totalAmount: '2000000',
+          currency: 'VND',
+          accountCodes: ['335', '642'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 1,
+          pendingProposalIds: ['33333333-3333-4333-8333-333333333333'],
+          blockerCode: null,
+          details: 'Month-dated pending proposal.',
+        },
+      },
+    });
+    expect(crossDated.summary.pendingApprovalCount).toBe(2);
   });
 });

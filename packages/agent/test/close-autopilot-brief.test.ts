@@ -179,6 +179,24 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
         sampleFacts,
       ),
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Nam tai chinh da chot xong.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Năm tài chính đã chốt.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'The fiscal year is closed.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 
   it('meters valid calls under finance.close_autopilot_brief', async () => {
