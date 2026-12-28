@@ -12571,7 +12571,7 @@ export function createRpcHandler(
               const documentIds = rawDocIds.filter((id): id is string => typeof id === 'string');
               return {
                 blocked: true,
-                checkedVoucherCount: 0,
+                checkedVoucherCount: typeof details.checkedVoucherCount === 'number' ? details.checkedVoucherCount : 0,
                 blockedTotalAmount: typeof details.blockedTotalAmount === 'string' ? details.blockedTotalAmount : '0',
                 code: 'EINVOICE_LIFECYCLE_EXPORT_BLOCKED',
                 findingsCount: typeof details.findingsCount === 'number' ? details.findingsCount : blockedItems.length,

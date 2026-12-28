@@ -228,6 +228,7 @@ export async function assertLifecycleExportAllowed(
       409,
       `Có ${result.blockingFindings.length} hóa đơn đã hủy/thay thế vẫn đang ghi sổ; hãy đảo chứng từ trước khi xuất PMKT`,
       {
+        checkedVoucherCount: result.checkedVoucherCount,
         findingsCount: result.blockingFindings.length,
         blockedTotalAmount: result.blockedTotalAmount,
         statuses: [...new Set(result.blockingFindings.map((f) => f.lifecycleStatus))],
