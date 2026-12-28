@@ -134,6 +134,7 @@ const topBar = (
     onToggleSecondary?: () => void;
     onOpenQuickCapture?: () => void;
     quickCreate?: typeof defaultQuickCreate;
+    unreadNotices?: string | null;
   },
 ) => {
   state.pathname = pathname;
@@ -155,12 +156,13 @@ const topBar = (
       onOpenVy={() => undefined}
       canUseVy
       gmName="Vy"
+      unreadNotices={extra?.unreadNotices ?? null}
       canViewAiBudgets
     />,
   );
 };
 
-const desktopRail = (pathname: string, locale: 'vi' | 'en' = 'vi', unreadNotices: string | null = null) => {
+const desktopRail = (pathname: string, locale: 'vi' | 'en' = 'vi') => {
   state.pathname = pathname;
   state.links = [];
   return render(
@@ -173,7 +175,6 @@ const desktopRail = (pathname: string, locale: 'vi' | 'en' = 'vi', unreadNotices
       appDots={{}}
       canUseVy
       gmName="Vy"
-      unreadNotices={unreadNotices}
       orgs={[{ orgId: '1', slug: 'acme', name: LONG_NAME }]}
       email="chu.cong.ty@example.com"
     />,
@@ -203,9 +204,9 @@ describe('SH-1: the org\'s own screens show no app menu', () => {
     }
   });
 
-  it('marks Notifications in desktop AppRail and mobile drawer with aria-current="page"', () => {
-    expect(desktopRail('/acme/notifications')).toMatch(/data-testid="rail-notifications-link"[^>]*aria-current="page"|aria-current="page"[^>]*data-testid="rail-notifications-link"/);
-    expect(topBar('/acme/notifications')).not.toContain('data-testid="topbar-notifications-link"');
+  it('marks Notifications in GlobalTopBar and mobile drawer with aria-current="page" and omits duplicate bell from desktop AppRail (#13345)', () => {
+    expect(topBar('/acme/notifications')).toMatch(/data-testid="topbar-notifications-link"[^>]*aria-current="page"|aria-current="page"[^>]*data-testid="topbar-notifications-link"/);
+    expect(desktopRail('/acme/notifications')).not.toContain('data-testid="rail-notifications-link"');
     expect(shell('/acme/notifications', 'vi', undefined, undefined, { mode: 'drawer' })).toContain('aria-current="page"');
   });
 
@@ -548,7 +549,7 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(desktopSidebar).not.toContain('href="/acme/notifications"');
       expect(desktopSidebar).not.toContain('data-testid="rail-settings-link"');
 
-      // Slim 40px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, and +.
+      // Slim 40px Global Top Bar omits `[` toggle when hasSecondary is false, keeping Home logo, Cmd+K search, Vy, +, and Bell.
       const barNoSecondary = topBar(path, 'vi', { hasSecondary: false, onToggleSecondary: () => undefined });
       expect(barNoSecondary).toContain('data-testid="global-top-bar"');
       expect(barNoSecondary).toContain('h-10');
@@ -560,7 +561,7 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
       expect(barNoSecondary).not.toMatch(/aria-label="[^"]*Ctrl K/);
       expect(barNoSecondary).toContain('data-testid="topbar-vy-btn"');
       expect(barNoSecondary).toContain('data-testid="shell-quick-capture-btn"');
-      expect(barNoSecondary).not.toContain('data-testid="topbar-notifications-link"');
+      expect(barNoSecondary).toContain('data-testid="topbar-notifications-link"');
       expect(barNoSecondary).not.toContain('data-testid="topbar-settings-link"');
       expect(barNoSecondary).not.toContain('data-testid="account-menu-trigger"');
       expect(barNoSecondary).toContain('focus-visible:ring-3');

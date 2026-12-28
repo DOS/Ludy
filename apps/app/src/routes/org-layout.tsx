@@ -1047,6 +1047,7 @@ export function OrgLayout() {
           }}
           canUseVy={canUseVy}
           gmName={gmName}
+          unreadNotices={workUnread}
           aiMeter={aiMeter.data}
           identityPending={me.isPending && !me.data}
         />
@@ -1088,7 +1089,6 @@ export function OrgLayout() {
           canUseVy={canUseVy}
           canManageOrgApps={canManageOrgApps}
           gmName={gmName}
-          unreadNotices={workUnread}
           orgs={me.data?.orgs ?? []}
           email={me.data?.email}
           identityPending={me.isPending && !me.data}

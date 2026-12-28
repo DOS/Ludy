@@ -162,7 +162,7 @@ describe('vy helpers', () => {
 });
 
 describe('GlobalTopBar and VyDrawerBody SSR', () => {
-  it('maintains slim 40px height and fixed right cluster order (AI meter -> Vy -> +) across Home, Notifications, Apps, and Settings', () => {
+  it('maintains slim 40px height and fixed right cluster order (AI meter -> Vy -> + -> Bell) across Home, Notifications, Apps, and Settings (#13300, #13345)', () => {
     const items = buildQuickCreateItems({
       modules: ['kernel', 'finance', 'notes', 'projects'],
       role: 'owner',
@@ -192,6 +192,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
           onOpenVy={() => undefined}
           canUseVy
           gmName="Vy"
+          unreadNotices="3"
           aiMeter={meterOk}
         />,
       );
@@ -202,12 +203,21 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       const idxAi = html.indexOf('data-testid="topbar-ai-meter"');
       const idxVy = html.indexOf('data-testid="topbar-vy-btn"');
       const idxPlus = html.indexOf('data-testid="shell-quick-capture-btn"');
+      const idxBell = html.indexOf('data-testid="topbar-notifications-link"');
       expect(html).not.toContain('data-testid="topbar-settings-link"');
-      expect(html).not.toContain('data-testid="topbar-notifications-link"');
       expect(html).not.toContain('data-testid="account-menu-trigger"');
       expect(idxAi).toBeGreaterThan(-1);
       expect(idxVy).toBeGreaterThan(idxAi);
       expect(idxPlus).toBeGreaterThan(idxVy);
+      expect(idxBell).toBeGreaterThan(idxPlus);
+      expect(html).toContain('data-testid="topbar-notifications-badge"');
+      expect(html).toContain('<span class="sr-only">Thông báo (3)</span>');
+      expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bsize-7\b/);
+      if (pathname === '/acme/notifications') {
+        expect(html).toMatch(/aria-current="page"[^>]*data-testid="topbar-notifications-link"|data-testid="topbar-notifications-link"[^>]*aria-current="page"/);
+      } else {
+        expect(html).not.toContain('aria-current="page"');
+      }
       expect(html).toContain('href="/acme/ai-usage"');
       expect(html).toContain('Ngân sách AI tháng này: 42%');
       // Controls with visible text avoid mismatched aria-label overrides (WCAG 2.5.3); icon-only Vy trigger carries aria-label.
@@ -238,7 +248,9 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     );
     expect(memberHtml).toContain('data-vy-allowed="false"');
     expect(memberHtml).not.toContain('data-testid="shell-quick-capture-btn"');
-    expect(memberHtml).not.toContain('data-testid="topbar-notifications-link"');
+    expect(memberHtml).toContain('data-testid="topbar-notifications-link"');
+    expect(memberHtml).not.toContain('data-testid="topbar-notifications-badge"');
+    expect(memberHtml).toContain('<span class="sr-only">Alerts</span>');
     expect(memberHtml).toContain('data-testid="topbar-ai-meter"');
     expect(memberHtml).not.toContain('href="/acme/ai-usage"');
     const meterSpan = memberHtml.match(/<span[^>]*data-testid="topbar-ai-meter"[^>]*>.*?<\/span><\/span>/s)?.[0]
@@ -377,7 +389,7 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(vyTopBarHtml).not.toContain('data-testid="topbar-vy-btn"');
     expect(vyTopBarHtml).toContain('href="/acme/vy"');
     expect(vyTopBarHtml).toContain('data-testid="topbar-home-link"');
-    expect(vyTopBarHtml).not.toContain('data-testid="topbar-notifications-link"');
+    expect(vyTopBarHtml).toContain('data-testid="topbar-notifications-link"');
     expect(vyTopBarHtml).not.toContain('data-testid="account-menu-trigger"');
 
     const hiddenPhoneHtml = render(
@@ -431,6 +443,10 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       />,
     );
     expect(pendingHtml).toContain('data-testid="topbar-quick-create-slot"');
+    expect(pendingHtml).toContain('data-testid="topbar-notifications-link"');
+    expect(pendingHtml.indexOf('data-testid="topbar-quick-create-slot"')).toBeLessThan(
+      pendingHtml.indexOf('data-testid="topbar-notifications-link"'),
+    );
     expect(pendingHtml).toContain('size-7');
     expect(pendingHtml).not.toContain('data-testid="account-menu-skeleton"');
     expect(pendingHtml).not.toContain('>dos<');

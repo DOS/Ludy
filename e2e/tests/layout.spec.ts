@@ -32,9 +32,9 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   // On /vy home, topbar-vy-btn is intentionally hidden (#10720, #10889); it appears on non-/vy screens below.
   await expect(topBar.getByTestId('topbar-vy-btn')).toHaveCount(0);
   await expect(topBar.getByTestId('shell-quick-capture-btn')).toBeInViewport();
-  await expect(topBar.getByTestId('topbar-notifications-link')).toHaveCount(0);
+  await expect(topBar.getByTestId('topbar-notifications-link')).toBeInViewport();
   await expect(topBar.getByTestId('topbar-settings-link')).toHaveCount(0);
-  await expect(appRail.getByTestId('rail-notifications-link')).toBeInViewport();
+  await expect(appRail.getByTestId('rail-notifications-link')).toHaveCount(0);
   await expect(appRail.getByTestId('rail-settings-link')).toBeInViewport();
   // On /overview, only the vertical AppRail appears on the left (no duplicate desktop secondary sidebar, #10087).
   const sidebarWidth = () => desktopSidebar.boundingBox().then((box) => Math.round(box?.width ?? 0));
@@ -46,7 +46,8 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
 
   const switcherY = Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1);
   const quickCreateX = Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1);
-  const railNotificationsY = Math.round((await appRail.getByTestId('rail-notifications-link').boundingBox())?.y ?? -1);
+  const topbarNotificationsX = Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1);
+  expect(topbarNotificationsX).toBeGreaterThan(quickCreateX);
   const railSettingsY = Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1);
 
   // A deep link opens with its app selected in AppRail and its 224px contextual sidebar (#11740, #12674), keeping 0px chrome shift.
@@ -58,7 +59,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await expect.poll(sidebarWidth).toBe(224);
   expect(Math.round((await appRail.getByRole('link', { name: 'Finance' }).boundingBox())?.y ?? -1)).toBe(switcherY);
   expect(Math.round((await topBar.getByTestId('shell-quick-capture-btn').boundingBox())?.x ?? -1)).toBe(quickCreateX);
-  expect(Math.round((await appRail.getByTestId('rail-notifications-link').boundingBox())?.y ?? -1)).toBe(railNotificationsY);
+  expect(Math.round((await topBar.getByTestId('topbar-notifications-link').boundingBox())?.x ?? -1)).toBe(topbarNotificationsX);
   expect(Math.round((await appRail.getByTestId('rail-settings-link').boundingBox())?.y ?? -1)).toBe(railSettingsY);
   await expect(sidebar.getByRole('link', { name: 'Sổ sách' })).toBeVisible();
   await expect(sidebar.getByRole('link', { name: 'Việc', exact: true })).toHaveCount(0);
