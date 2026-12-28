@@ -47,6 +47,7 @@ export * from './calendar-schedule.ts';
 export * from './followup.ts';
 export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';
+export * from './close-autopilot-brief.ts';
 export * from './month-end-summary.ts';
 export * from './tax-calendar-brief.ts';
 export * from './year-end.ts';
