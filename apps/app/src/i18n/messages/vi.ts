@@ -81372,6 +81372,7 @@ export const vi = {
     },
     identity: {
       rename: 'Đổi tên',
+      save: 'Lưu',
       renameInputLabel: 'Tên hiển thị đồng nghiệp AI',
       stepUpRename: 'đổi tên hiển thị của {name}',
       reportsToCoordinator: 'Điều phối bởi {gm}, báo cáo: {owners}',

@@ -134,7 +134,11 @@ function StepUpRefusal<V>({
       </div>
     );
   }
-  return <ErrorText className="mt-2">{errorMessage(error)}</ErrorText>;
+  return (
+    <div className="mt-2">
+      <ErrorText>{errorMessage(error)}</ErrorText>
+    </div>
+  );
 }
 
 function PendingProposalRow({
@@ -271,7 +275,11 @@ function PendingProposalRow({
         reset={() => approve.reset()}
         action={t('approvals.stepUpAction')}
       />
-      {reject.error && <ErrorText className="mt-2">{errorMessage(reject.error)}</ErrorText>}
+      {reject.error && (
+        <div className="mt-2">
+          <ErrorText>{errorMessage(reject.error)}</ErrorText>
+        </div>
+      )}
     </li>
   );
 }
@@ -394,11 +402,15 @@ export function AgentProfilePage() {
     return (
       <PageCanvas>
         <PageHeader title={t('notFoundTitle')} subtitle={t('notFoundBody')} />
-        <Empty title={t('notFoundTitle')} body={t('notFoundBody')}>
-          <Link to="/$slug/agents" params={{ slug }} className={`${buttonVariants({ variant: 'outline' })} min-h-11 md:min-h-9`}>
-            {t('backToTeam')}
-          </Link>
-        </Empty>
+        <Empty
+          title={t('notFoundTitle')}
+          hint={t('notFoundBody')}
+          action={
+            <Link to="/$slug/agents" params={{ slug }} className={`${buttonVariants({ variant: 'outline' })} min-h-11 md:min-h-9`}>
+              {t('backToTeam')}
+            </Link>
+          }
+        />
       </PageCanvas>
     );
   }
@@ -511,7 +523,7 @@ export function AgentProfilePage() {
                       className="h-9 w-56"
                     />
                     <Button type="submit" size="sm" loading={renameAgent.isPending} className="min-h-11 md:min-h-8">
-                      {tc('save')}
+                      {t('identity.save')}
                     </Button>
                     <Button
                       type="button"
@@ -948,7 +960,7 @@ export function AgentProfilePage() {
                   </p>
                 </>
               ) : (
-                <Empty title={t('playbook.emptyTitle')} body={t('playbook.emptyReadonlyBody')} />
+                <Empty title={t('playbook.emptyTitle')} hint={t('playbook.emptyReadonlyBody')} />
               )}
             </div>
           )}
@@ -961,7 +973,7 @@ export function AgentProfilePage() {
         <p className="mt-1 text-xs text-muted-foreground">{t('routines.subtitle')}</p>
         {profile.routines.length === 0 ? (
           <div className="mt-4">
-            <Empty title={t('routines.emptyTitle')} body={t('routines.emptyBody')} />
+            <Empty title={t('routines.emptyTitle')} hint={t('routines.emptyBody')} />
           </div>
         ) : (
           <ul className="mt-4 space-y-2">
@@ -1020,7 +1032,7 @@ export function AgentProfilePage() {
             </Link>
           </div>
           {profile.pendingProposals.length === 0 ? (
-            <Empty title={t('approvals.emptyTitle')} body={t('approvals.emptyBody')} />
+            <Empty title={t('approvals.emptyTitle')} hint={t('approvals.emptyBody')} />
           ) : (
             <ul className="space-y-2.5">
               {profile.pendingProposals.map((p) => (
@@ -1058,7 +1070,7 @@ export function AgentProfilePage() {
 
         {filteredActivity.length === 0 ? (
           <div className="mt-4">
-            <Empty title={t('activity.emptyTitle')} body={t('activity.emptyBody')} />
+            <Empty title={t('activity.emptyTitle')} hint={t('activity.emptyBody')} />
           </div>
         ) : (
           <ul className="mt-4 divide-y divide-border" data-testid="profile-activity-list">

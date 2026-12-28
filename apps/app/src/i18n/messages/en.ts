@@ -81366,6 +81366,7 @@ export const en = {
     },
     identity: {
       rename: 'Rename',
+      save: 'Save',
       renameInputLabel: 'AI coworker display name',
       stepUpRename: 'rename {name}',
       reportsToCoordinator: 'Coordinated by {gm}, reporting to: {owners}',

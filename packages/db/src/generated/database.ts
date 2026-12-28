@@ -7620,6 +7620,19 @@ export interface KernelActivityTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
 }
 
+/** ludy_kernel.agent_playbook */
+export interface KernelAgentPlaybookTable {
+  org_id: string;
+  id: Generated<string>;
+  coworker_key: string;
+  title: string;
+  instructions: string;
+  version: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_kernel.agent */
 export interface KernelAgentTable {
   org_id: string;
@@ -7636,19 +7649,6 @@ export interface KernelAgentTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   kind: Generated<string>;
   member_user_id: string | null;
-}
-
-/** ludy_kernel.agent_playbook */
-export interface KernelAgentPlaybookTable {
-  org_id: string;
-  id: Generated<string>;
-  coworker_key: string;
-  title: string;
-  instructions: string;
-  version: Generated<number>;
-  updated_by: string | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.agent_template */
