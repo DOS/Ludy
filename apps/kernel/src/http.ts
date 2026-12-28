@@ -14288,6 +14288,20 @@ export function createHttpApp(deps: HttpDeps) {
       const id = c.req.query('legalEntityId');
       return id ? { legalEntityId: id } : {};
     };
+    const assertExportLifecycleAllowed = async (
+      direction: 'purchase' | 'sale',
+      vouchers: ReadonlyArray<{ sourceId: string }>,
+      entity: { legalEntityId?: string },
+      actor: ReturnType<typeof actorOf>,
+      orgId: string,
+    ): Promise<void> => {
+      if (vouchers.length === 0) return;
+      await runtime.query(
+        'finance.einvoice_lifecycle.assert_export_allowed',
+        { ...entity, direction, documentIds: vouchers.map((v) => v.sourceId) },
+        { actor, orgId },
+      );
+    };
     app.use('/api/export/*', async (c, next) => {
       const release = exportSlots.tryAcquire(c.get('user').userId);
       if (!release) {
@@ -14341,6 +14355,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
+        await assertExportLifecycleAllowed('purchase', vouchers, entityQuery(c), actorOf(user), orgId);
         const perVoucher = vouchers.map(servicePurchaseRows).filter((rows) => rows.length > 0);
         const bytes = await buildMisaWorkbook(MISA_SME_PURCHASE_SERVICE, perVoucher.flat(), config.BRAND_NAME);
         await runtime.execute(
@@ -14373,6 +14388,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
+        await assertExportLifecycleAllowed('purchase', vouchers, entityQuery(c), actorOf(user), orgId);
         const codes = await runtime.query<MisaGoodsCode[]>('finance.misa_goods_codes.list', {}, { actor: actorOf(user), orgId });
         // The chart's parent chain, along which a sub-account without codes takes its parent's.
         const chart = await runtime.query<Array<{ code: string; parentCode: string | null }>>('finance.accounts.list', {}, { actor: actorOf(user), orgId });
@@ -14407,6 +14423,7 @@ export function createHttpApp(deps: HttpDeps) {
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
+        await assertExportLifecycleAllowed('sale', vouchers, entityQuery(c), actorOf(user), orgId);
         const bytes = await buildMisaWorkbook(MISA_SME_SALES, vouchers.flatMap(salesRows), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
@@ -14518,6 +14535,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
+          await assertExportLifecycleAllowed('purchase', vouchers, effectiveEntity, actor, orgId);
           const rows = vouchers.flatMap(servicePurchaseRows);
           entryCount = vouchers.length;
           bytes = presetId
@@ -14528,6 +14546,7 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
+          await assertExportLifecycleAllowed('sale', vouchers, effectiveEntity, actor, orgId);
           const rows = vouchers.flatMap(salesRows);
           entryCount = vouchers.length;
           bytes = presetId

@@ -77,6 +77,11 @@ import {
   type OpenBankingMatchResult,
 } from './domain/open-banking-match.ts';
 import { hasLdyInvoiceTag, matchesInvoiceTransferTag } from './domain/vietqr-collection.ts';
+import {
+  propagateBankMatchMstToDraft,
+  type BankMatchPropagationResult,
+  type UnpostedBankDraft,
+} from './domain/bank-match-mst.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE } from './domain/journal-voucher.ts';
 import { loadOpenForeignInvoices } from './fx-settlement.ts';
@@ -669,15 +674,80 @@ export async function lineMatchFor(
   // counts a party's invoices must not trust the count.
   return {
     made,
-    invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
+    invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase(), total: i.total })),
     truncated: invoices.length >= CANDIDATE_ROWS,
   };
 }
 
 export interface LineMatchResult {
   made: BankLineVoucher;
-  invoices: Array<{ partyId: string; series: string; number: string; currency: string }>;
+  invoices: Array<{ partyId: string; series: string; number: string; currency: string; total: string }>;
   truncated: boolean;
+}
+
+export interface ResolvedBankDraftPropagation {
+  readonly result: BankMatchPropagationResult;
+  readonly reason: BankMatchReason;
+  readonly invoice: { series: string; number: string };
+}
+
+// Evaluates pure MST/name propagation onto an unposted bank draft when the bank line has a single,
+// unambiguous, exact-amount book-currency invoice match within the same (orgId, legalEntityId).
+export async function resolvePropagatedBankDraftParty(
+  ctx: QueryContext,
+  line: StoredBankLine,
+  draft: UnpostedBankDraft,
+  parties?: readonly PartyRow[],
+): Promise<ResolvedBankDraftPropagation | null> {
+  if (draft.posted || draft.periodLocked || line.ambiguous) return null;
+  const bookCurrency = await orgBookCurrency(ctx);
+  const partyRows = parties ?? (await readParties(ctx));
+  const matchResult = await lineMatchFor(ctx, line, { status: 'open' }, partyRows, false);
+  const suggested = matchResult.made.suggested;
+  if (!suggested || matchResult.truncated || matchResult.made.candidates.length !== 1) return null;
+  if (!STRONG_REASONS.includes(suggested.reason)) return null;
+
+  const exactInvoices = matchResult.invoices.filter((i) => i.partyId === suggested.party.id);
+  if (exactInvoices.length !== 1) return null;
+  const exact = exactInvoices[0]!;
+  if (exact.currency !== bookCurrency) return null;
+
+  const matchedParty = partyRows.find((p) => p.id === suggested.party.id);
+  if (!matchedParty) return null;
+
+  const result = propagateBankMatchMstToDraft({
+    draft,
+    bankLine: {
+      amount: line.amount,
+      description: line.description,
+      ambiguous: line.ambiguous,
+    },
+    match: {
+      group: 'clean',
+      why: null,
+      candidateCount: matchResult.made.candidates.length,
+      suggestedPartyId: suggested.party.id,
+      matchedInvoices: [
+        {
+          orgId: ctx.orgId,
+          legalEntityId: line.legalEntityId,
+          partyId: matchedParty.id,
+          series: exact.series,
+          number: exact.number,
+          total: exact.total,
+          partnerTaxCode: matchedParty.tax_code,
+          partnerName: matchedParty.name,
+        },
+      ],
+    },
+  });
+
+  if (!result.propagated) return null;
+  return {
+    result,
+    reason: suggested.reason,
+    invoice: { series: exact.series, number: exact.number },
+  };
 }
 
 // Batched variant of lineMatchFor(..., withBalances = false) for a list of open bank lines (#8170):
@@ -918,7 +988,7 @@ export async function lineMatchesFor(
       };
       results.set(line.id, {
         made,
-        invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase() })),
+        invoices: matchedInvoices.map((i) => ({ partyId: i.party_id, series: i.invoice_series, number: i.invoice_number, currency: i.currency.trim().toUpperCase(), total: i.total })),
         truncated: loaded.batchTruncated || invoices.length >= CANDIDATE_ROWS,
       });
     }

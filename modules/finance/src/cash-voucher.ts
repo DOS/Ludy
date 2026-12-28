@@ -54,7 +54,7 @@ import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts
 import { assertUsableAccounts } from './accounts.ts';
 import { accountNumberIsOwn, maskAccountNumber } from './account-number.ts';
 import { learnAccountFromVoucher } from './bank-account-rules.ts';
-import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, type StoredBankLine } from './bank-match.ts';
+import { checkBankLineVoucher, checkCounterBankLineVoucher, lineMatchFor, lockBankLines, OPEN_READ_REASONS, readParties, resolvePropagatedBankDraftParty, type StoredBankLine } from './bank-match.ts';
 import { autoCloseDocumentRequestsForBankLines } from './document-request.ts';
 import { duplicateBankVoucherCheck } from './bank-voucher-link.ts';
 import {
@@ -343,7 +343,8 @@ export async function buildVoucherProposal(
     assertBookAmount(input.feeSettlement.feeAmount, bookCurrency, { account: input.feeSettlement.feeAccount });
     assertBookAmount(input.feeSettlement.invoiceOpenAmount, bookCurrency);
   }
-  const partyId = input.partyId ?? null;
+  let partyId = input.partyId ?? null;
+  let propagatedPartner: { taxCode: string | null; name: string | null } | null = null;
   // The legal entity whose books the voucher goes to (#1280): a bank line's own, else the one resolved for the caller.
   // It is stored with the proposal, so the approver posts it there.
   let legalEntityId: string;
@@ -366,7 +367,45 @@ export async function buildVoucherProposal(
     // The line's entity, checked against the caller's scope like a named one (the line's own policy already hides
     // another entity's lines).
     legalEntityId = await resolveLegalEntity(ctx, line.legalEntityId);
-    matchedBy = await verifiedMatch(ctx, line, partyId, input.matchedBy);
+    // Propagate normalized partner MST/name onto unposted bank voucher proposals ONLY when partyId is absent,
+    // period is unlocked, and the bank line has an unambiguous clean single-invoice match (Wave 32-1, #13399).
+    if (partyId === null && (input.type === 'bank_credit' || input.type === 'bank_debit')) {
+      const lockedForMatch = await periodLockedThrough(ctx, legalEntityId);
+      if (!(lockedForMatch && input.date <= lockedForMatch)) {
+        const propagated = await resolvePropagatedBankDraftParty(ctx, line, {
+          id: input.bankLineId,
+          orgId: ctx.orgId,
+          legalEntityId,
+          posted: false,
+          periodLocked: false,
+          partyId: null,
+          partnerTaxCode: null,
+          partnerName: null,
+          approvalStatus: 'pending',
+          approvedBy: null,
+          approvedAt: null,
+          lines: input.lines.map((l, idx) => ({
+            lineNo: idx + 1,
+            account: l.account,
+            amount: l.amount,
+            memo: l.memo ?? null,
+          })),
+        });
+        if (propagated?.result.propagated && propagated.result.draft.partyId) {
+          partyId = propagated.result.draft.partyId;
+          propagatedPartner = {
+            taxCode: propagated.result.draft.partnerTaxCode,
+            name: propagated.result.draft.partnerName,
+          };
+          matchedBy = await verifiedMatch(ctx, line, partyId, {
+            kind: 'suggested',
+            reason: propagated.reason,
+            invoice: propagated.invoice,
+          });
+        }
+      }
+    }
+    matchedBy = matchedBy ?? (await verifiedMatch(ctx, line, partyId, input.matchedBy));
     if (
       partyId !== null &&
       matchedBy.kind === 'manual' &&
@@ -437,7 +476,13 @@ export async function buildVoucherProposal(
     type: input.type,
     date: input.date,
     cashAccount: input.cashAccount,
-    party: party ? { id: party.id, name: party.name, taxCode: party.tax_code } : null,
+    party: party
+      ? {
+          id: party.id,
+          name: propagatedPartner?.name ?? party.name,
+          taxCode: propagatedPartner?.taxCode ?? party.tax_code,
+        }
+      : null,
     personName: input.personName?.trim() || null,
     description: input.description.trim(),
     lines: proposalLines,

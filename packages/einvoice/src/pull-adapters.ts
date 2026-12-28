@@ -398,7 +398,13 @@ const VIETTEL_SPEC: ProviderSpec = {
       }),
     );
     const nextCursor = asText(json.nextCursor);
-    const totalRows = typeof json.totalRows === 'number' && Number.isFinite(json.totalRows) ? json.totalRows : null;
+    const parsedTotalRows =
+      typeof json.totalRows === 'number' && Number.isFinite(json.totalRows) && json.totalRows >= 0
+        ? json.totalRows
+        : typeof json.totalRows === 'string' && /^\d+$/.test(json.totalRows.trim())
+          ? Number.parseInt(json.totalRows.trim(), 10)
+          : null;
+    const totalRows = parsedTotalRows !== null && Number.isSafeInteger(parsedTotalRows) ? parsedTotalRows : null;
     const hasMore =
       json.hasMore === true ||
       nextCursor !== null ||
@@ -729,7 +735,7 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
         }
         collected.push(...pageResult.items);
 
-        if (!pageResult.hasMore) {
+        if (pageResult.items.length === 0 || !pageResult.hasMore) {
           break;
         }
         if (page === maxPages) {
