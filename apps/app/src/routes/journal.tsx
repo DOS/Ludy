@@ -17,6 +17,7 @@ import { DateInput } from '../components/date-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportLifecycleGuardBanner, isEinvoiceLifecycleExportBlockedError } from '../components/finance/export-lifecycle-guard-banner.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { Empty, ErrorText, LoadError, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -636,16 +637,35 @@ export function JournalPage() {
       {!isGlobalOrg && (
         <MisaCheckPanel formats={['misa_sme_purchases', 'misa_sme_goods_purchases', 'misa_sme_sales']} from={from} to={to} legalEntityId={entity.legalEntityId} />
       )}
-      {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (
-        <div className="accounting-panel-reveal mb-4">
-          <ErrorText>
-            {errorMessage(
-              exportXlsx.error ??
-                (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error)),
-            )}
-          </ErrorText>
-        </div>
-      )}
+      {(exportXlsx.error || (!isGlobalOrg && (exportMisa.error || exportMisaGoods.error || exportMisaSales.error))) && (() => {
+        const activeExportError =
+          exportXlsx.error ??
+          (isGlobalOrg ? null : (exportMisa.error ?? exportMisaGoods.error ?? exportMisaSales.error));
+        if (isEinvoiceLifecycleExportBlockedError(activeExportError)) {
+          const blockedDirection = exportMisaSales.error ? 'sale' : 'purchase';
+          const candidateDocIds = rows
+            .filter((entry) => entry.sourceType === 'finance.purchase_document')
+            .map((entry) => entry.sourceId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0);
+          return (
+            <div className="accounting-panel-reveal mb-4">
+              <ExportLifecycleGuardBanner
+                slug={slug}
+                error={activeExportError}
+                direction={blockedDirection}
+                legalEntityId={entity.legalEntityId}
+                documentIds={candidateDocIds}
+                showJournalLink={false}
+              />
+            </div>
+          );
+        }
+        return (
+          <div className="accounting-panel-reveal mb-4">
+            <ErrorText>{errorMessage(activeExportError)}</ErrorText>
+          </div>
+        );
+      })()}
       {!journal.isPending && !journal.error && rows.length > 0 && (
         <>
           <p className="sr-only" role="status" aria-live="polite" data-testid="journal-live-status">

@@ -214,6 +214,8 @@ export async function checkLifecycleExportGate(
   return evaluateLifecycleExportGate(normalizedVouchers, lifecycleRecords);
 }
 
+const MAX_BLOCKED_DETAIL_ITEMS = 50;
+
 // Throws a structured DomainError (metadata only, zero PII) when a PMKT export is blocked by cancelled/replaced invoices.
 export async function assertLifecycleExportAllowed(
   ctx: QueryContext,
@@ -229,7 +231,16 @@ export async function assertLifecycleExportAllowed(
         findingsCount: result.blockingFindings.length,
         blockedTotalAmount: result.blockedTotalAmount,
         statuses: [...new Set(result.blockingFindings.map((f) => f.lifecycleStatus))],
-        documentIds: result.blockingFindings.map((f) => f.documentId),
+        documentIds: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => f.documentId),
+        blockedItems: result.blockingFindings.slice(0, MAX_BLOCKED_DETAIL_ITEMS).map((f) => ({
+          documentId: f.documentId,
+          voucherNo: f.voucherNo,
+          invoiceSeries: f.invoiceSeries,
+          invoiceNumber: f.invoiceNumber,
+          lifecycleStatus: f.lifecycleStatus,
+          amount: f.amount,
+        })),
+        truncated: result.blockingFindings.length > MAX_BLOCKED_DETAIL_ITEMS,
       },
     );
   }

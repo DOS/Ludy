@@ -36,6 +36,7 @@ import {
   LegalArticleDrawer,
   LegalCitationBadge,
 } from './legal-article-drawer.tsx';
+import { SupplierMstStatusBadge } from './supplier-mst-status-badge.tsx';
 
 const WRAP_BADGE_CLASS = 'h-auto max-w-full whitespace-normal text-left leading-snug';
 const ACTION_LINK_CLASS =
@@ -57,22 +58,6 @@ function metricNumber(metrics: SupplierRiskFindingContract['metrics'], key: stri
   const value = metrics[key];
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   return null;
-}
-
-function formatMstStatusLabel(
-  status: string | null,
-  t: ReturnType<typeof useTranslations<'supplierRisk'>>,
-): string | null {
-  if (!status) return null;
-  switch (status) {
-    case 'inactive':
-    case 'abandoned':
-    case 'suspended':
-    case 'not_found':
-      return t(`mstStatus.${status}`);
-    default:
-      return t('mstStatus.unknown');
-  }
 }
 
 export function computeSupplierRiskScanDigest(scan: SupplierRiskScanOut): string {
@@ -370,6 +355,26 @@ export function SupplierRiskPanel({
               </Alert>
             ) : null}
 
+            {scan.unverifiedMstWarnings && scan.unverifiedMstWarnings.length > 0 ? (
+              <div
+                role="status"
+                className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
+                data-testid="supplier-risk-unverified-mst-banner"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <SupplierMstStatusBadge status="missing_source" />
+                    <p className="text-xs font-medium text-foreground">
+                      {t('unverifiedMstBanner.title', {
+                        count: String(scan.unverifiedMstWarnings.length),
+                      })}
+                    </p>
+                  </div>
+                  <p className="text-xs text-muted-foreground">{t('unverifiedMstBanner.description')}</p>
+                </div>
+              </div>
+            ) : null}
+
             {/* Autonomous Ly PII-free summary card (DESIGN.md 1.1: zero "Hoi Ly" chat controls) */}
             <ProposalSurface
               as="section"
@@ -465,10 +470,7 @@ export function SupplierRiskPanel({
                           const overdueCount = metricNumber(finding.metrics, 'overdueCount');
                           const maxDaysOverdue = metricNumber(finding.metrics, 'maxDaysOverdue');
                           const missingContractCount = metricNumber(finding.metrics, 'missingContractCount');
-                          const mstStatusLabel = formatMstStatusLabel(
-                            metricString(finding.metrics, 'mstStatus'),
-                            t,
-                          );
+                          const rawMstStatus = metricString(finding.metrics, 'mstStatus');
                           const hasPatternMetrics =
                             (finding.code === 'split_5m_cluster' && Boolean((windowFrom && windowTo) || clusterTotal)) ||
                             (finding.code === 'round_service_undocumented' && Boolean(monthlyTotal)) ||
@@ -500,10 +502,8 @@ export function SupplierRiskPanel({
                                   <Badge variant="outline" className={WRAP_BADGE_CLASS}>
                                     {t('affectedDocsChip', { count: String(docCount) })}
                                   </Badge>
-                                  {mstStatusLabel ? (
-                                    <Badge variant="destructive" className={WRAP_BADGE_CLASS}>
-                                      {mstStatusLabel}
-                                    </Badge>
+                                  {rawMstStatus ? (
+                                    <SupplierMstStatusBadge status={rawMstStatus} />
                                   ) : null}
                                 </div>
                                 <span className="text-xs text-muted-foreground">

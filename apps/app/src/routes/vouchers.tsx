@@ -36,6 +36,7 @@ import { CostObjectTagInput, useOptionalActiveProjects } from '../components/fin
 import { ConfidenceReasonChips, ConfidenceTierBadge } from '../components/proposal-badges.tsx';
 import { DateInput } from '../components/date-input.tsx';
 import { MisaCheckPanel } from '../components/misa-check-panel.tsx';
+import { ExportLifecycleGuardBanner, isEinvoiceLifecycleExportBlockedError } from '../components/finance/export-lifecycle-guard-banner.tsx';
 import { ExportTemplateDrawer } from '../components/export-template-drawer.tsx';
 import { DuplicateHint, FormPanel } from '../components/form-panel.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
@@ -1499,7 +1500,16 @@ export function VouchersPage() {
 
       {!isGlobalOrg && exportMisa.error && (
         <div className="accounting-panel-reveal mb-4">
-          <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
+          {isEinvoiceLifecycleExportBlockedError(exportMisa.error) ? (
+            <ExportLifecycleGuardBanner
+              slug={slug}
+              error={exportMisa.error}
+              direction="purchase"
+              legalEntityId={entity.legalEntityId}
+            />
+          ) : (
+            <ErrorText>{errorMessage(exportMisa.error)}</ErrorText>
+          )}
         </div>
       )}
       {entering && (
