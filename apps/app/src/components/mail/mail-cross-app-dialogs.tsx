@@ -3,7 +3,7 @@
 // Pane 3 persisted cross-app linked chips strip + 3 interactive cross-app action dialogs
 // (Forward to Chat, Create Teamwork Task, Link CRM Contact/Deal).
 // Works 100% with AI off; respects org module enablement, caller RLS, and 44px mobile tap targets.
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
@@ -186,6 +186,8 @@ export function MailForwardToChatDialog({
   const [note, setNote] = useState('');
   const channelSelectId = useId();
   const noteId = useId();
+  const currentThreadIdRef = useRef<string | null>(threadId);
+  currentThreadIdRef.current = threadId;
 
   const channelsQuery = useQuery({
     ...orpc.messenger.channelList.queryOptions({
@@ -215,10 +217,12 @@ export function MailForwardToChatDialog({
         channelId: targetChannelId,
         ...(targetNote ? { note: targetNote } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
       onForwarded(t('forwardChatSuccess'));
-      onOpenChange(false);
+      if (vars.targetThreadId === currentThreadIdRef.current) {
+        onOpenChange(false);
+      }
     },
   });
 
@@ -391,6 +395,8 @@ export function MailCreateTaskDialog({
   const projectSelectId = useId();
   const prioritySelectId = useId();
   const descId = useId();
+  const currentThreadIdRef = useRef<string | null>(threadId);
+  currentThreadIdRef.current = threadId;
 
   const projectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({
@@ -423,10 +429,12 @@ export function MailCreateTaskDialog({
         ...(targetDescription ? { description: targetDescription } : {}),
         ...(targetProjectId && targetPriority !== 'none' ? { priority: targetPriority } : {}),
       }),
-    onSuccess: () => {
+    onSuccess: (_, vars) => {
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
       onCreated(t('createTaskSuccess'));
-      onOpenChange(false);
+      if (vars.targetThreadId === currentThreadIdRef.current) {
+        onOpenChange(false);
+      }
     },
   });
 

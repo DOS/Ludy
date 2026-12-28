@@ -214,7 +214,6 @@ export function mapThreadDetailToUi(
 export function mapAiDraftResultToComposer(
   result: MailAiDraftReplyResult,
   mode: MailComposerDraft['mode'],
-  defaultSignatureId: string | null,
   resetNonce: number,
 ): MailComposerDraft {
   const msg = result.draft.message;
@@ -237,7 +236,9 @@ export function mapAiDraftResultToComposer(
         sha256: a.sha256,
         storageKey: a.storageKey,
       })),
-    signatureId: defaultSignatureId,
+    // Server already embeds the sanitized mailbox signature in Vy reply drafts;
+    // keep signatureId null so sending never appends a duplicate signature.
+    signatureId: null,
     draftVersion: result.draft.draftVersion,
     draftContentHash: result.draft.draftContentHash,
     visibility: result.draftVisibility,
@@ -247,23 +248,69 @@ export function mapAiDraftResultToComposer(
   };
 }
 
+export interface MailComposerSnapshot {
+  to: readonly string[];
+  cc: readonly string[];
+  bcc: readonly string[];
+  subject: string;
+  bodyText: string;
+  attachmentIds: readonly string[];
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function hasExtraRecipient(
+  draftList: readonly string[],
+  generatedList: readonly string[],
+): boolean {
+  const generatedSet = new Set(generatedList.map((e) => e.trim().toLowerCase()));
+  return draftList.some((e) => !generatedSet.has(e.trim().toLowerCase()));
+}
+
 export function shouldApplyAiDraftToComposer(input: {
   requestedSessionId: number;
   currentSessionId: number;
   requestedThreadId: string;
   currentThreadId: string | null;
-  requestedBodySnapshot: string | null;
+  requestedDraftSnapshot: MailComposerSnapshot | null;
   currentDraft: MailComposerDraft | null;
+  generatedTo: readonly string[];
+  generatedCc: readonly string[];
 }): boolean {
   if (input.requestedSessionId !== input.currentSessionId) return false;
   if (input.requestedThreadId !== input.currentThreadId) return false;
   if (!input.currentDraft) {
-    return input.requestedBodySnapshot === null;
+    return input.requestedDraftSnapshot === null;
   }
+  // Never replace an open composer that was opened after the request started, already saved on server,
+  // or holds user-entered body text, attachments, Bcc, or recipients not present in the Vy draft.
+  if (input.requestedDraftSnapshot === null) return false;
+  if (input.currentDraft.draftId !== null) return false;
+  if (input.currentDraft.attachments.length > 0) return false;
+  if (input.currentDraft.bcc.length > 0) return false;
   if (input.currentDraft.bodyText.trim().length > 0) return false;
   if (
-    input.requestedBodySnapshot !== null &&
-    input.currentDraft.bodyText !== input.requestedBodySnapshot
+    input.currentDraft.bodyText !== input.requestedDraftSnapshot.bodyText ||
+    input.currentDraft.subject !== input.requestedDraftSnapshot.subject ||
+    !sameStringList(input.currentDraft.to, input.requestedDraftSnapshot.to) ||
+    !sameStringList(input.currentDraft.cc, input.requestedDraftSnapshot.cc) ||
+    !sameStringList(input.currentDraft.bcc, input.requestedDraftSnapshot.bcc) ||
+    !sameStringList(
+      input.currentDraft.attachments.map((a) => a.id),
+      input.requestedDraftSnapshot.attachmentIds,
+    )
+  ) {
+    return false;
+  }
+  if (
+    hasExtraRecipient(input.currentDraft.to, input.generatedTo) ||
+    hasExtraRecipient(input.currentDraft.cc, input.generatedCc)
   ) {
     return false;
   }

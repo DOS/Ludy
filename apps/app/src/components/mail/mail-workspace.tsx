@@ -530,6 +530,7 @@ export function MailWorkspace({
           subject: proposal.subject || base.subject,
           bodyText: proposal.bodyText,
           attachments: proposal.attachments !== undefined ? proposal.attachments : base.attachments,
+          signatureId: null,
           draftVersion: proposal.draftVersion,
           draftContentHash: proposal.draftContentHash,
           visibility: proposal.visibility,

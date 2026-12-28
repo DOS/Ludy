@@ -47,6 +47,7 @@ import {
   mapThreadSummaryToUi,
   resolveMailCrossAppCapabilities,
   shouldApplyAiDraftToComposer,
+  type MailComposerSnapshot,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
@@ -145,7 +146,16 @@ export function MailPage() {
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
   const [sendingFinanceAttachmentId, setSendingFinanceAttachmentId] = useState<string | null>(null);
   const [directOpenThreadId, setDirectOpenThreadId] = useState<string | null>(null);
-  const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<Record<string, MailAiSummaryDetail>>({});
+  const [aiSummaryByThreadId, setAiSummaryByThreadId] = useState<
+    Record<
+      string,
+      {
+        detail: MailAiSummaryDetail;
+        threadLastMessageAt: string | null;
+        serverAiSummary: string | null;
+      }
+    >
+  >({});
   const [forwardChatThreadId, setForwardChatThreadId] = useState<string | null>(null);
   const [createTaskModal, setCreateTaskModal] = useState<{
     threadId: string;
@@ -510,26 +520,34 @@ export function MailPage() {
   });
 
   const aiSummarizeMutation = useMutation({
-    mutationFn: (threadId: string) =>
+    mutationFn: (input: {
+      threadId: string;
+      threadLastMessageAt: string | null;
+      serverAiSummary: string | null;
+    }) =>
       client.mail.aiSummarizeThread({
-        threadId,
+        threadId: input.threadId,
         language: aiLanguage,
         persist: true,
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       setActionError(null);
       setAiSummaryByThreadId((prev) => ({
         ...prev,
         [res.threadId]: {
-          threadId: res.threadId,
-          summary: res.summary,
-          bullets: res.bullets,
-          keyDecisions: res.keyDecisions,
-          openQuestions: res.openQuestions,
-          nextSteps: res.nextSteps,
-          aiState: res.aiState,
-          source: res.source,
-          persisted: res.persisted,
+          detail: {
+            threadId: res.threadId,
+            summary: res.summary,
+            bullets: res.bullets,
+            keyDecisions: res.keyDecisions,
+            openQuestions: res.openQuestions,
+            nextSteps: res.nextSteps,
+            aiState: res.aiState,
+            source: res.source,
+            persisted: res.persisted,
+          },
+          threadLastMessageAt: vars.threadLastMessageAt,
+          serverAiSummary: res.persisted ? res.summary : vars.serverAiSummary,
         },
       }));
       setSyncBanner({
@@ -549,7 +567,7 @@ export function MailPage() {
       threadId: string;
       replyAll: boolean;
       sessionId: number;
-      bodySnapshot: string | null;
+      draftSnapshot: MailComposerSnapshot | null;
     }) =>
       client.mail.aiDraftReply({
         threadId,
@@ -562,8 +580,10 @@ export function MailPage() {
         currentSessionId: composerSessionIdRef.current,
         requestedThreadId: res.draft.threadId,
         currentThreadId: activeThreadIdRef.current,
-        requestedBodySnapshot: vars.bodySnapshot,
+        requestedDraftSnapshot: vars.draftSnapshot,
         currentDraft: latestDraftRef.current,
+        generatedTo: res.draft.message.toAddresses.map((a) => a.email),
+        generatedCc: res.draft.message.ccAddresses.map((a) => a.email),
       });
       if (!canApply) {
         setSyncBanner({ state: 'synced', message: t('aiDraftReplySavedToBanner') });
@@ -575,7 +595,6 @@ export function MailPage() {
       const nextDraft = mapAiDraftResultToComposer(
         res,
         vars.replyAll ? 'reply_all' : 'reply',
-        signatures[0]?.id ?? null,
         composerSessionIdRef.current,
       );
       composerReplyContextRef.current = {
@@ -1021,6 +1040,29 @@ export function MailPage() {
     }
   }, [activeMailboxId, loadingMore, nextCursor, threadListInput]);
 
+  const activeCachedSummary = useMemo<MailAiSummaryDetail | null>(() => {
+    if (!activeThreadId) return null;
+    const entry = aiSummaryByThreadId[activeThreadId];
+    if (!entry) return null;
+    const currentLastMessageAt = activeThreadDetail?.lastMessageAt ?? null;
+    if (
+      entry.threadLastMessageAt !== null &&
+      currentLastMessageAt !== null &&
+      entry.threadLastMessageAt !== currentLastMessageAt
+    ) {
+      return null;
+    }
+    const currentServerSummary = activeThreadDetail?.aiSummary ?? null;
+    if (
+      currentServerSummary !== null &&
+      currentServerSummary !== entry.serverAiSummary &&
+      currentServerSummary !== entry.detail.summary
+    ) {
+      return null;
+    }
+    return entry.detail;
+  }, [activeThreadDetail?.aiSummary, activeThreadDetail?.lastMessageAt, activeThreadId, aiSummaryByThreadId]);
+
   const openSettings = (tab: MailSettingsTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -1147,9 +1189,9 @@ export function MailPage() {
           selectedThreadId={activeThreadId}
           activeThreadDetail={activeThreadDetail}
           aiEnabled={aiEnabled}
-          aiSummaryDetail={activeThreadId ? (aiSummaryByThreadId[activeThreadId] ?? null) : null}
+          aiSummaryDetail={activeCachedSummary}
           aiSummaryLoading={
-            aiSummarizeMutation.isPending && aiSummarizeMutation.variables === activeThreadId
+            aiSummarizeMutation.isPending && aiSummarizeMutation.variables?.threadId === activeThreadId
           }
           aiDraftLoading={
             aiDraftReplyMutation.isPending && aiDraftReplyMutation.variables?.threadId === activeThreadId
@@ -1178,7 +1220,12 @@ export function MailPage() {
           }
           onRequestAiSummary={
             aiEnabled && activeThreadId
-              ? (threadId) => aiSummarizeMutation.mutate(threadId)
+              ? (threadId) =>
+                  aiSummarizeMutation.mutate({
+                    threadId,
+                    threadLastMessageAt: activeThreadDetail?.lastMessageAt ?? null,
+                    serverAiSummary: activeThreadDetail?.aiSummary ?? null,
+                  })
               : undefined
           }
           onRequestAiDraft={
@@ -1188,7 +1235,13 @@ export function MailPage() {
             composerDraft?.mode !== 'forward'
               ? () => {
                   const snapshot = latestDraftRef.current;
-                  if (snapshot && snapshot.bodyText.trim().length > 0 && !composerConflict && !savePendingRef.current) {
+                  const hasUserContent = Boolean(
+                    snapshot &&
+                      (snapshot.bodyText.trim().length > 0 ||
+                        snapshot.attachments.length > 0 ||
+                        snapshot.bcc.length > 0),
+                  );
+                  if (snapshot && hasUserContent && !composerConflict && !savePendingRef.current) {
                     if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
                     saveDraftMutation.mutate({ draft: snapshot, sessionId: composerSessionIdRef.current });
                   }
@@ -1196,7 +1249,16 @@ export function MailPage() {
                     threadId: activeThreadId,
                     replyAll: composerDraft?.mode === 'reply_all',
                     sessionId: composerSessionIdRef.current,
-                    bodySnapshot: snapshot ? snapshot.bodyText : null,
+                    draftSnapshot: snapshot
+                      ? {
+                          to: [...snapshot.to],
+                          cc: [...snapshot.cc],
+                          bcc: [...snapshot.bcc],
+                          subject: snapshot.subject,
+                          bodyText: snapshot.bodyText,
+                          attachmentIds: snapshot.attachments.map((a) => a.id),
+                        }
+                      : null,
                   });
                 }
               : undefined
@@ -1319,7 +1381,7 @@ export function MailPage() {
                   ? 'reply_all'
                   : 'reply'
                 : 'new',
-              signatures[0]?.id ?? null,
+              serverDraft.tainted ? null : (signatures[0]?.id ?? null),
               composerSessionIdRef.current,
             );
             composerReplyContextRef.current =

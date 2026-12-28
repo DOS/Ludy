@@ -400,12 +400,23 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       draftVisibility: 'author_only',
       humanApprovalRequired: true,
     };
-    const composerDraft = mapAiDraftResultToComposer(aiDraftResult, 'reply', 'sig-1', 5);
+    const composerDraft = mapAiDraftResultToComposer(aiDraftResult, 'reply', 5);
     expect(composerDraft.draftId).toBe('77777777-7777-4777-8777-777777777777');
     expect(composerDraft.visibility).toBe('author_only');
     expect(composerDraft.tainted).toBe(true);
+    expect(composerDraft.signatureId).toBeNull();
     expect(composerDraft.cautionNote).toBe('Kiểm tra kỹ số tiền trước khi gửi.');
     expect(composerDraft.draftContentHash).toBe('c'.repeat(64));
+
+    // Vy draft with server-sanitized signature (blank lines stripped) never gets a duplicate signature appended.
+    const blankLineSig = buildMailboxSignatures({
+      ...SAMPLE_CONTRACT_MAILBOX,
+      signatureMarkdown: 'Trân trọng,\n\nPhòng Kinh doanh',
+    });
+    const vyBodyWithSanitizedSig = 'Chào anh/chị,\n\nTrân trọng,\nPhòng Kinh doanh';
+    expect(
+      appendSignatureToBody(vyBodyWithSanitizedSig, composerDraft.signatureId, blankLineSig),
+    ).toBe(vyBodyWithSanitizedSig);
 
     // Reopening a saved Vy draft preserves To, Cc, Bcc, inReplyTo, and attachments verbatim.
     const savedVyDraftMsg: MailMessageView = {
@@ -441,15 +452,34 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(detailWithSavedVyDraft.aiReplyDraft?.attachments).toHaveLength(1);
     expect(detailWithSavedVyDraft.aiReplyDraft?.attachments?.[0]?.filename).toBe('hoa-don-mau.xml');
 
-    // Stale/in-flight Vy draft guard never overwrites user-typed text or mismatched sessions/threads.
+    // Stale/in-flight Vy draft guard protects bodyText, attachments, Bcc, extra Cc, and saved drafts.
+    const emptyUnsavedReply = {
+      ...composerDraft,
+      draftId: null,
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      bodyText: '',
+      attachments: [],
+    };
+    const emptySnapshot = {
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      subject: emptyUnsavedReply.subject,
+      bodyText: '',
+      attachmentIds: [],
+    };
     expect(
       shouldApplyAiDraftToComposer({
         requestedSessionId: 1,
         currentSessionId: 1,
         requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
         currentThreadId: SAMPLE_CONTRACT_THREAD.id,
-        requestedBodySnapshot: null,
+        requestedDraftSnapshot: null,
         currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
       }),
     ).toBe(true);
     expect(
@@ -458,18 +488,54 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         currentSessionId: 1,
         requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
         currentThreadId: SAMPLE_CONTRACT_THREAD.id,
-        requestedBodySnapshot: '',
-        currentDraft: { ...composerDraft, bodyText: '' },
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
       }),
     ).toBe(true);
+    // Typing body text during pending request blocks overwrite.
     expect(
       shouldApplyAiDraftToComposer({
         requestedSessionId: 1,
         currentSessionId: 1,
         requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
         currentThreadId: SAMPLE_CONTRACT_THREAD.id,
-        requestedBodySnapshot: '',
-        currentDraft: { ...composerDraft, bodyText: 'Nội dung người dùng vừa gõ' },
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: { ...emptyUnsavedReply, bodyText: 'Nội dung người dùng vừa gõ' },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with an attachment blocks overwrite so file is never orphaned.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, attachmentIds: ['att-1'] },
+        currentDraft: {
+          ...emptyUnsavedReply,
+          attachments: [
+            { id: 'att-1', filename: 'bao-gia.pdf', sizeBytes: 1024, contentType: 'application/pdf' },
+          ],
+        },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with user-added Bcc or extra Cc blocks overwrite so recipients are never lost.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, bcc: ['boss@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, bcc: ['boss@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
       }),
     ).toBe(false);
     expect(
@@ -478,8 +544,23 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         currentSessionId: 1,
         requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
         currentThreadId: SAMPLE_CONTRACT_THREAD.id,
-        requestedBodySnapshot: null,
-        currentDraft: { ...composerDraft, bodyText: '' },
+        requestedDraftSnapshot: { ...emptySnapshot, cc: ['ketoan@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, cc: ['ketoan@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Session change or composer opened while in-flight blocks overwrite.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
       }),
     ).toBe(false);
     expect(
@@ -488,8 +569,10 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         currentSessionId: 2,
         requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
         currentThreadId: SAMPLE_CONTRACT_THREAD.id,
-        requestedBodySnapshot: null,
+        requestedDraftSnapshot: null,
         currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
       }),
     ).toBe(false);
 
