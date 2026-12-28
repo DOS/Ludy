@@ -1268,7 +1268,8 @@ BEGIN
       FROM ludy_kernel.vy_activity_step s
      WHERE s.org_id = NEW.org_id
        AND s.subject_type = 'routine_run'
-       AND s.subject_id = NEW.subject_id;
+       AND s.subject_id = NEW.subject_id
+       AND s.actor_type = 'agent';
 
     IF v_step_count >= 12 THEN
       RAISE EXCEPTION 'VY_ROUTINE_STEP_CAP' USING ERRCODE = '54000';

@@ -2556,6 +2556,10 @@ export async function settleRoutineRunForProposal(
     actorId: string | null;
   },
 ): Promise<number> {
+  const { rows: available } = await sql<{ exists: boolean }>`
+    SELECT pg_catalog.to_regprocedure('ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)') IS NOT NULL AS exists`.execute(trx);
+  if (!available[0]?.exists) return 0;
+
   const { rows } = await sql<{ completed: number }>`
     SELECT ludy_kernel.vy_routine_run_settle_proposal(
       ${input.proposalId}::uuid,

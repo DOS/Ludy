@@ -1190,17 +1190,14 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
         [orgA, newerRunId, rt2, ownerA],
       ),
     );
-    await admin((c) =>
-      c.query(
-        `INSERT INTO ludy_kernel.proposal_policy (org_id, remind_after_days, escalate_after_days, expire_after_days)
-         VALUES ($1, 3, 7, 14)
-         ON CONFLICT (org_id) DO UPDATE
-           SET remind_after_days = EXCLUDED.remind_after_days,
-               escalate_after_days = EXCLUDED.escalate_after_days,
-               expire_after_days = EXCLUDED.expire_after_days`,
-        [orgA],
-      ),
-    );
+    await admin(async (c) => {
+      await c.query(`DELETE FROM ludy_kernel.proposal_policy WHERE org_id = $1`, [orgA]);
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal_policy (org_id, remind_after_days, escalate_after_days, expire_after_days, updated_by)
+         VALUES ($1, 3, 7, 14, $2)`,
+        [orgA, ownerA],
+      );
+    });
     const expiringId = await insertPendingProposal(orgA, {
       kind: 'ads_launch',
       command: 'ads.campaign.launch',
@@ -1358,8 +1355,7 @@ suite('Vy Routines Slice 2 readiness, deprovisioning sync, and 1-click batch app
     try {
       await wc.query('BEGIN');
       try {
-        await wc.query(`SELECT set_config('ludy.org_id', $1, true)`, [orgA]);
-        await wc.query(`SELECT set_config('ludy.actor', 'system', true)`);
+        await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
         const res = await wc.query<{ settled: number }>(
           `SELECT ludy_kernel.vy_routine_run_settle_proposal($1::uuid, 'approved', 'system', NULL) AS settled`,
           [agentApprovedId],
