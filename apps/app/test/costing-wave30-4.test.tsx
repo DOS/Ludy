@@ -148,7 +148,9 @@ vi.mock('../src/lib/api.ts', async () => {
 const { CostingProjectPnlTab, CostingProjectPnlControls } = await import(
   '../src/components/finance/costing-project-pnl-tab.tsx'
 );
-const { CostingOverheadModal } = await import('../src/components/finance/costing-overhead-modal.tsx');
+const { CostingOverheadModal, OverheadPreviewTable } = await import(
+  '../src/components/finance/costing-overhead-modal.tsx'
+);
 const { RecurringExpensesPanel } = await import('../src/components/finance-budgets-panels.tsx');
 
 function renderWithI18n(node: React.ReactElement, locale: 'vi' | 'en' = 'vi'): string {
@@ -676,6 +678,62 @@ describe('Wave 30-4 Feature 3: Overhead allocation decimal.js math & modal state
     expect(html).toContain(`/${testState.slug}/inbox/${PROP_ID}`);
     expect(html).toContain('overhead-viewer-hint');
     expect(html).not.toContain('overhead-propose-submit');
+  });
+
+  it('renders manual_pct server preview basis and totalBasis as percentages, never currency amounts', () => {
+    const manualPreview = makeOverheadPreview({
+      method: 'manual_pct',
+      totalBasis: '100',
+      allocations: [
+        {
+          costObjectKind: 'project',
+          costObjectCode: 'PRJ-A',
+          costObjectId: PRJ_A_ID,
+          basisAmount: '60',
+          weightPct: '60.00',
+          totalAllocated: '6000000',
+          byAccount: [
+            { accountCode: '6421', amount: '3600000' },
+            { accountCode: '6422', amount: '2400000' },
+          ],
+        },
+        {
+          costObjectKind: 'department',
+          costObjectCode: 'DEPT-OPS',
+          costObjectId: null,
+          basisAmount: '40',
+          weightPct: '40.00',
+          totalAllocated: '4000000',
+          byAccount: [
+            { accountCode: '6421', amount: '2400000' },
+            { accountCode: '6422', amount: '1600000' },
+          ],
+        },
+      ],
+    });
+    const tie = verifyOverheadPreviewTieOut(manualPreview);
+    const html = renderWithI18n(
+      <OverheadPreviewTable
+        preview={manualPreview}
+        tieOut={tie}
+        locale="vi"
+        currency="VND"
+      />,
+      'vi',
+    );
+    expect(html).toContain('data-testid="overhead-alloc-basis-PRJ-A">60%</span>');
+    expect(html).toContain('data-testid="overhead-alloc-basis-DEPT-OPS">40%</span>');
+    expect(html).toContain('data-testid="overhead-preview-total-basis">100%</td>');
+    expect(html).not.toContain('60 ₫');
+    expect(html).not.toContain('40 ₫');
+    expect(html).not.toContain('100 ₫');
+
+    const modalSrc = readFileSync(
+      resolve(import.meta.dirname, '../src/components/finance/costing-overhead-modal.tsx'),
+      'utf8',
+    );
+    expect(modalSrc).toContain('proposeSeqRef');
+    expect(modalSrc).toContain('disabled={isProposing}');
   });
 });
 
