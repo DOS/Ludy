@@ -976,4 +976,153 @@ suite('Ludy Mail Slice 2b sync, send, preview & hardening invariants (#13487)', 
     });
     expect(storedCursor).toBe(longCursor);
   });
+
+  it('enforces authoritative DB attachment size_bytes against forged sizeBytes=0 and blocks PDPL-erased resends', async () => {
+    const owner = await seedUser('sec-p1-owner');
+    const org = await createOrg(api, asUser(owner), 'Sec P1 Hardening Org');
+
+    const mailbox = await api.execute<{ id: string }>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'sec@mail2b.test', displayName: 'Sec Box' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+
+    // Seed a synced 15 MiB attachment in this mailbox so it is legitimately owned under mail/<orgId>/<sha256>.
+    const attSha = sha256Hex(Buffer.from('large-attachment-marker', 'utf8'));
+    const attKey = mailKey(org.orgId, attSha);
+    const fifteenMiB = 15 * 1024 * 1024;
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: mailbox.id,
+        folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+        messages: [
+          {
+            providerMessageId: 'msg-big-att-1',
+            providerThreadId: 'thr-big-att-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'sender@client.test',
+            toAddresses: [{ email: 'sec@mail2b.test', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Big attachment source',
+            bodyText: 'Has 15 MiB attachment',
+            sanitizedHtmlKey: null,
+            hasRemoteImages: false,
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            attachments: [
+              {
+                filename: 'pack.bin',
+                contentType: 'application/octet-stream',
+                sizeBytes: fifteenMiB,
+                sha256: attSha,
+                storageKey: attKey,
+                isInline: false,
+                contentId: null,
+                invoiceCandidate: false,
+              },
+            ],
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId: org.orgId },
+    );
+
+    // Client forging sizeBytes: 0 on two 15 MiB attachments (= 30 MiB > 25 MiB) MUST be rejected with 422.
+    await expect(
+      api.execute(
+        'mail.draft.save',
+        {
+          mailboxId: mailbox.id,
+          toAddresses: [{ email: 'dest@client.test', name: null }],
+          subject: 'Forged size probe',
+          bodyText: 'Attempting 30 MiB via forged sizeBytes: 0',
+          attachments: [
+            { filename: 'a.bin', contentType: 'application/octet-stream', sizeBytes: 0, sha256: attSha, storageKey: attKey },
+            { filename: 'b.bin', contentType: 'application/octet-stream', sizeBytes: 0, sha256: attSha, storageKey: attKey },
+          ],
+        },
+        { actor: asUser(owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'MAIL_ATTACHMENT_TOO_LARGE' });
+
+    // Single attachment with forged sizeBytes: 0 MUST persist the authoritative DB size_bytes (15 MiB).
+    const singleDraft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: mailbox.id,
+        toAddresses: [{ email: 'dest@client.test', name: null }],
+        subject: 'Single forged size probe',
+        bodyText: 'Body',
+        attachments: [
+          { filename: 'a.bin', contentType: 'application/octet-stream', sizeBytes: 0, sha256: attSha, storageKey: attKey },
+        ],
+      },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(singleDraft.message.attachments[0]?.sizeBytes).toBe(fifteenMiB);
+
+    // PDPL erasure guard: an ambiguous message with pii_erased_at set cannot be resent via mail.message.resend_ambiguous.
+    const erasedDraft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: mailbox.id,
+        toAddresses: [{ email: 'subject@client.test', name: null }],
+        subject: 'Ambiguous erased probe',
+        bodyText: 'Sensitive content',
+      },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    const queuedErased = await api.execute<MailMessageSendResult>(
+      'mail.message.send',
+      {
+        messageId: erasedDraft.message.id,
+        expectedDraftVersion: erasedDraft.draftVersion,
+        expectedContentHash: erasedDraft.draftContentHash,
+      },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message
+            SET status = 'ambiguous', pii_erased_at = pg_catalog.now()
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, erasedDraft.message.id],
+      );
+    });
+    await expect(
+      api.execute(
+        'mail.message.resend_ambiguous',
+        { messageId: erasedDraft.message.id, expectedSendAttempt: queuedErased.sendAttempt },
+        { actor: asUser(owner), orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'DRAFT_CONFLICT' });
+
+    // Defense-in-depth: mail.message.begin_send on a queued message with pii_erased_at set returns noop and marks failed.
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_mail.message
+            SET status = 'queued'
+          WHERE org_id = $1 AND id = $2`,
+        [org.orgId, erasedDraft.message.id],
+      );
+    });
+    const beginPlan = await workerRuntime.execute<{ action: string }>(
+      'mail.message.begin_send',
+      { messageId: erasedDraft.message.id },
+      { actor: { type: 'system', component: 'mail.send' }, orgId: org.orgId },
+    );
+    expect(beginPlan.action).toBe('noop');
+    const finalStatus = await withAdmin(async (c) => {
+      const { rows } = await c.query<{ status: string; error_code: string | null }>(
+        'SELECT status, error_code FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [org.orgId, erasedDraft.message.id],
+      );
+      return rows[0];
+    });
+    expect(finalStatus).toEqual({ status: 'failed', error_code: 'DRAFT_CONFLICT' });
+  });
 });

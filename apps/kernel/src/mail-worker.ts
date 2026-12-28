@@ -102,6 +102,7 @@ const DEFINITE_SEND_FAILURE_CODES = new Set([
   'MAIL_HEADER_INJECTION',
   'MAIL_TOO_MANY_RECIPIENTS',
   'MAIL_RECIPIENT_REQUIRED',
+  'MAIL_ATTACHMENT_TOO_LARGE',
   'MAILBOX_INACTIVE',
   'MAIL_STORAGE_KEY_FORBIDDEN',
 ]);
@@ -809,12 +810,32 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       bodyHtml = Buffer.from(htmlBytes).toString('utf8');
     }
 
+    let totalAttachmentBytes = 0;
     for (const att of plan.attachments) {
       const attKeyLower = att.storageKey.toLowerCase();
       if (!attKeyLower.startsWith(orgMailPrefix)) {
         throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Khóa tệp đính kèm không hợp lệ');
       }
-      const bytes = await deps.store.get(att.storageKey, null, MAX_ATTACHMENT_READ_BYTES);
+      const remainingBytes = MAX_ATTACHMENT_READ_BYTES - totalAttachmentBytes;
+      if (remainingBytes < 0) {
+        throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+      }
+      let bytes: Uint8Array;
+      try {
+        bytes = await deps.store.get(att.storageKey, null, remainingBytes);
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          /too large|exceed|maxBytes|BlobTooLarge/i.test(`${error.name} ${error.message}`)
+        ) {
+          throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+        }
+        throw error;
+      }
+      totalAttachmentBytes += bytes.byteLength;
+      if (totalAttachmentBytes > MAX_ATTACHMENT_READ_BYTES) {
+        throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+      }
       if (sha256Hex(bytes) !== att.sha256.toLowerCase()) {
         throw new DomainError('MAIL_STORAGE_KEY_FORBIDDEN', 403, 'Tệp đính kèm không khớp mã băm');
       }

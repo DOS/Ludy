@@ -302,10 +302,23 @@ export const mailDraftSave = defineCommand({
       }
     }
 
+    let resolvedAttachments:
+      | Array<{
+          filename: string;
+          contentType: string;
+          sizeBytes: number;
+          sha256: string;
+          storageKey: string;
+          isInline: boolean;
+          contentId: string | null;
+        }>
+      | undefined;
+
     if (input.attachments !== undefined) {
       if (input.attachments.length > MAX_ATTACHMENTS) {
         throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
       }
+      resolvedAttachments = [];
       let totalBytes = 0;
       for (const att of input.attachments) {
         assertOrgMailStorageKey(ctx.orgId, att.storageKey, att.sha256);
@@ -313,7 +326,7 @@ export const mailDraftSave = defineCommand({
         const shaLower = att.sha256.toLowerCase();
         const inMailbox = await ctx.trx
           .selectFrom('ludy_mail.message_attachment')
-          .select('id')
+          .select(['id', 'size_bytes'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('storage_key', '=', keyLower)
@@ -327,10 +340,27 @@ export const mailDraftSave = defineCommand({
             'Tệp đính kèm không thuộc hộp thư hiện tại',
           );
         }
-        totalBytes += att.sizeBytes;
+        const authoritativeSizeBytes = Number(inMailbox.size_bytes);
+        if (
+          !Number.isSafeInteger(authoritativeSizeBytes) ||
+          authoritativeSizeBytes < 0 ||
+          authoritativeSizeBytes > MAX_ATTACHMENT_TOTAL_BYTES
+        ) {
+          throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+        }
+        totalBytes += authoritativeSizeBytes;
         if (totalBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
           throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
         }
+        resolvedAttachments.push({
+          filename: att.filename,
+          contentType: att.contentType,
+          sizeBytes: authoritativeSizeBytes,
+          sha256: shaLower,
+          storageKey: keyLower,
+          isInline: att.isInline ?? false,
+          contentId: att.contentId ?? null,
+        });
       }
     }
 
@@ -365,14 +395,14 @@ export const mailDraftSave = defineCommand({
       const nextHasRemoteImages = input.hasRemoteImages ?? existing.has_remote_images;
       const nextVersion = existing.draft_version + 1;
 
-      if (input.attachments !== undefined) {
+      if (resolvedAttachments !== undefined) {
         await ctx.trx
           .deleteFrom('ludy_mail.message_attachment')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('message_id', '=', existing.id)
           .execute();
-        for (const att of input.attachments) {
+        for (const att of resolvedAttachments) {
           await ctx.trx
             .insertInto('ludy_mail.message_attachment')
             .values({
@@ -382,10 +412,10 @@ export const mailDraftSave = defineCommand({
               filename: att.filename,
               content_type: att.contentType,
               size_bytes: String(att.sizeBytes),
-              sha256: att.sha256.toLowerCase(),
-              storage_key: att.storageKey.toLowerCase(),
-              is_inline: att.isInline ?? false,
-              content_id: att.contentId ?? null,
+              sha256: att.sha256,
+              storage_key: att.storageKey,
+              is_inline: att.isInline,
+              content_id: att.contentId,
               invoice_candidate: false,
               created_at: ctx.now,
             })
@@ -519,7 +549,7 @@ export const mailDraftSave = defineCommand({
       .onConflict((oc) => oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doNothing())
       .execute();
 
-    const attachments = input.attachments ?? [];
+    const attachments = resolvedAttachments ?? [];
     const contentHash = computeDraftContentHash({
       mailboxId: mailbox.id,
       threadId,
@@ -771,6 +801,13 @@ export const mailMessageResendAmbiguous = defineCommand({
     if (mailbox.status !== 'active') {
       throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
     }
+    if (msg.pii_erased_at !== null) {
+      throw new DomainError(
+        'DRAFT_CONFLICT',
+        409,
+        'Email này đã bị xóa dữ liệu cá nhân và không thể gửi lại',
+      );
+    }
     if (msg.status !== 'ambiguous' || msg.send_attempt !== input.expectedSendAttempt) {
       throw new DomainError(
         'DRAFT_CONFLICT',
@@ -943,6 +980,22 @@ export const mailMessageBeginSend = defineCommand({
     }
 
     if (priorCall && (priorCall.state === 'ambiguous' || priorCall.state === 'failed')) {
+      return empty('noop');
+    }
+
+    // Defense-in-depth PDPL erasure guard: never transmit a message whose personal data was erased.
+    if (msg.pii_erased_at !== null) {
+      await ctx.trx
+        .updateTable('ludy_mail.message')
+        .set({
+          status: 'failed',
+          error_code: 'DRAFT_CONFLICT',
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', msg.id)
+        .execute();
+      ctx.audit({ messageId: msg.id, externalCallKey: msg.external_call_key, action: 'noop', reason: 'pii_erased' });
       return empty('noop');
     }
 
