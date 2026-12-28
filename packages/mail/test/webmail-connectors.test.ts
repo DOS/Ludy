@@ -769,9 +769,13 @@ describe('@ludy/mail webmail connectors', () => {
     expect(res3.state.highestmodseq).toBe('900');
     expect(res3.hasMore).toBe(true);
     expect(res3.flagUpdates).toHaveLength(1);
-    expect(res3.nextFlagSweepOffset).toBe(500);
+    expect(res3.nextFlagSweepOffset).toBe(0);
+    expect(res3.nextCondstoreAfterUid).toBe(500);
+    expect(res3.nextCondstoreTargetModseq).toBe('950');
 
-    // 5) Resuming CONDSTORE from flagSweepOffset: 500 sweeps only remaining UIDs (>500) and advances highestmodseq.
+    // 5) Resuming CONDSTORE from condstoreAfterUid: 500 when server HIGHESTMODSEQ rises to 960 mid-sweep
+    // (e.g. UID 10 changed between passes) commits strictly pass-1 target 950 and sets hasMore: true
+    // so pass 3 runs CHANGEDSINCE 950 and never loses UID 10's flag update.
     const resumedCmds: string[] = [];
     const sock3b = createMockImapSocket((line, emit) => {
       const [tag = '', cmd = '', ...rest] = line.split(' ');
@@ -781,7 +785,7 @@ describe('@ludy/mail webmail connectors', () => {
       } else if (upper === 'LOGIN') {
         emit(`${tag} OK LOGIN completed\r\n`);
       } else if (upper === 'EXAMINE') {
-        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 950]\r\n${tag} OK EXAMINE completed\r\n`);
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 960]\r\n${tag} OK EXAMINE completed\r\n`);
       } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
         emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
       } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
@@ -798,7 +802,14 @@ describe('@ludy/mail webmail connectors', () => {
       cfg,
       sec,
       'INBOX',
-      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250, flagSweepOffset: 500 },
+      {
+        uidvalidity: 77,
+        uidnext: 1251,
+        highestmodseq: '900',
+        knownUids: seq1250,
+        condstoreAfterUid: 500,
+        condstoreTargetModseq: '950',
+      },
       { maxMessages: 50 },
     );
     expect(resumedCmds).toEqual([
@@ -806,8 +817,53 @@ describe('@ludy/mail webmail connectors', () => {
       '1001:1250 (UID FLAGS) (CHANGEDSINCE 900)',
     ]);
     expect(res3b.state.highestmodseq).toBe('950');
-    expect(res3b.nextFlagSweepOffset).toBe(0);
-    expect(res3b.hasMore).toBe(false);
+    expect(res3b.nextCondstoreAfterUid).toBe(0);
+    expect(res3b.nextCondstoreTargetModseq).toBeNull();
+    expect(res3b.hasMore).toBe(true);
+
+    // 5b) Pass 3 runs CHANGEDSINCE 950 from the beginning and catches UID 10's modseq-960 flag change.
+    const pass3Cmds: string[] = [];
+    const sock3c = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 960]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        pass3Cmds.push(rest.slice(1).join(' '));
+        if (rest[1] === '1:500') {
+          emit(`* 10 FETCH (UID 10 FLAGS (\\Seen))\r\n`);
+        }
+        emit(`${tag} OK FETCH completed\r\n`);
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector3c = new LudyMailImapSmtpConnector({ connectFn: (async () => sock3c) as never });
+    const res3c = await connector3c.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      {
+        uidvalidity: 77,
+        uidnext: 1251,
+        highestmodseq: res3b.state.highestmodseq,
+        knownUids: seq1250,
+        condstoreAfterUid: res3b.nextCondstoreAfterUid,
+        condstoreTargetModseq: res3b.nextCondstoreTargetModseq,
+      },
+      { maxMessages: 50 },
+    );
+    expect(pass3Cmds[0]).toBe('1:500 (UID FLAGS) (CHANGEDSINCE 950)');
+    expect(res3c.flagUpdates).toEqual([{ providerUid: 10, providerFolderId: 'INBOX', isRead: true, isFlagged: false }]);
+    expect(res3c.state.highestmodseq).toBe('960');
+    expect(res3c.hasMore).toBe(false);
 
     // 6) [NOMODSEQ] / [HIGHESTMODSEQ 0] falls back to rotating UID FETCH and clears highestmodseq to null.
     const noModseqCmds: string[] = [];
@@ -1052,7 +1108,9 @@ describe('@ludy/mail webmail connectors', () => {
       { maxMessages: 10 },
     );
     expect(res4.flagUpdates).toEqual([{ providerUid: 1, providerFolderId: 'INBOX', isRead: true, isFlagged: false }]);
-    expect(res4.nextFlagSweepOffset).toBe(500);
+    expect(res4.nextFlagSweepOffset).toBe(0);
+    expect(res4.nextCondstoreAfterUid).toBe(500);
+    expect(res4.nextCondstoreTargetModseq).toBe('200');
     expect(res4.state.highestmodseq).toBe('100');
     expect(res4.hasMore).toBe(true);
 

@@ -757,14 +757,18 @@ export class LudyMailImapSmtpConnector {
       highestmodseq: string | null;
       knownUids: readonly number[];
       flagSweepOffset?: number;
+      condstoreAfterUid?: number;
+      condstoreTargetModseq?: string | null;
     },
-    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean },
+    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean; syncCeilingMs?: number },
   ): Promise<{
     state: WebmailFolderSyncState;
     upserts: WebmailSyncedRawMessage[];
     deletedUids: number[];
     flagUpdates: WebmailFlagUpdate[];
     nextFlagSweepOffset: number;
+    nextCondstoreAfterUid: number;
+    nextCondstoreTargetModseq: string | null;
     hasMore: boolean;
   }> {
     this.assertConfig(config);
@@ -773,7 +777,11 @@ export class LudyMailImapSmtpConnector {
     assertNoControlChars(folderName, 'IMAP folder');
 
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
-    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const effectiveSyncCeilingMs =
+      opts?.syncCeilingMs !== undefined && Number.isFinite(opts.syncCeilingMs) && opts.syncCeilingMs > 0
+        ? Math.min(Math.floor(opts.syncCeilingMs), this.syncCeilingMs)
+        : this.syncCeilingMs;
+    const overallDeadline = Date.now() + effectiveSyncCeilingMs;
     const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const socket = await this.connectFn({
       host: config.imapHost,
@@ -908,6 +916,10 @@ export class LudyMailImapSmtpConnector {
       const flagUpdates: WebmailFlagUpdate[] = [];
       const presentKnownUids = serverUids.filter((u) => knownUidSet.has(u));
       let nextFlagSweepOffset = 0;
+      let nextCondstoreAfterUid = 0;
+      let nextCondstoreTargetModseq: string | null = null;
+      let completedCondstoreTargetModseq: string | null = null;
+      let condstoreHasNewerModseq = false;
       let flagSweepIncomplete = false;
       let abortedEarly = false;
       let stoppedForTimeBudget = false;
@@ -926,6 +938,23 @@ export class LudyMailImapSmtpConnector {
         }
       };
 
+      const priorCondstoreAfterUid =
+        !uidvalidityReset &&
+        !sawNoModseq &&
+        priorState.condstoreAfterUid !== undefined &&
+        Number.isInteger(priorState.condstoreAfterUid) &&
+        priorState.condstoreAfterUid > 0
+          ? priorState.condstoreAfterUid
+          : 0;
+      const priorCondstoreTargetModseq =
+        !uidvalidityReset &&
+        !sawNoModseq &&
+        priorCondstoreAfterUid > 0 &&
+        priorState.condstoreTargetModseq &&
+        /^[1-9]\d*$/.test(priorState.condstoreTargetModseq)
+          ? priorState.condstoreTargetModseq
+          : null;
+
       if (!uidvalidityReset && presentKnownUids.length > 0) {
         if (
           supportsCondstore &&
@@ -935,12 +964,12 @@ export class LudyMailImapSmtpConnector {
         ) {
           // RFC 7162: if EXAMINE reports the exact same positive HIGHESTMODSEQ and no partial sweep is pending,
           // no message flags changed since prior sync.
-          const resumeAfterUid =
-            priorState.flagSweepOffset !== undefined &&
-            Number.isInteger(priorState.flagSweepOffset) &&
-            priorState.flagSweepOffset > 0
-              ? priorState.flagSweepOffset
-              : 0;
+          const resumeAfterUid = priorCondstoreAfterUid;
+          // Pin the target MODSEQ to the snapshot from the first pass of a multi-pass sweep so flag changes
+          // on UIDs <= resumeAfterUid that happen between passes are NEVER skipped when the sweep completes.
+          const sweepTargetModseq =
+            priorCondstoreTargetModseq ??
+            (highestmodseq !== null && /^[1-9]\d*$/.test(highestmodseq) ? highestmodseq : null);
           if (resumeAfterUid > 0 || highestmodseq === null || highestmodseq !== priorState.highestmodseq) {
             const targetUids =
               resumeAfterUid > 0 ? presentKnownUids.filter((u) => u > resumeAfterUid) : presentKnownUids;
@@ -950,7 +979,8 @@ export class LudyMailImapSmtpConnector {
               MAX_IMAP_SEQSET_CHARS,
             );
             // Reserve half of the sync ceiling for new-message downloads so huge folders never starve new mail.
-            const condstoreBudgetDeadline = Date.now() + Math.max(this.timeoutMs, Math.floor(this.syncCeilingMs / 2));
+            const condstoreBudgetDeadline =
+              Date.now() + Math.max(this.timeoutMs, Math.floor(effectiveSyncCeilingMs / 2));
             let lastSweptUid = resumeAfterUid;
             for (let idx = 0; idx < condstoreChunks.length; idx += 1) {
               const chunk = condstoreChunks[idx]!;
@@ -960,7 +990,8 @@ export class LudyMailImapSmtpConnector {
                 (idx > 0 && (idx >= MAX_CONDSTORE_CHUNKS_PER_PASS || Date.now() >= condstoreBudgetDeadline))
               ) {
                 flagSweepIncomplete = true;
-                nextFlagSweepOffset = lastSweptUid;
+                nextCondstoreAfterUid = lastSweptUid;
+                nextCondstoreTargetModseq = sweepTargetModseq;
                 break;
               }
               reader.setOperationTimeout(this.timeoutMs);
@@ -976,18 +1007,32 @@ export class LudyMailImapSmtpConnector {
                   flagSweepIncomplete = true;
                   abortedEarly = true;
                   stoppedForTimeBudget = true;
-                  nextFlagSweepOffset = lastSweptUid;
+                  nextCondstoreAfterUid = lastSweptUid;
+                  nextCondstoreTargetModseq = sweepTargetModseq;
                   break;
                 }
                 throw error;
               }
               if (flagRes.status !== 'OK') {
                 flagSweepIncomplete = true;
-                nextFlagSweepOffset = lastSweptUid;
+                nextCondstoreAfterUid = lastSweptUid;
+                nextCondstoreTargetModseq = sweepTargetModseq;
                 break;
               }
               parseFlagLines(flagRes.untagged);
               lastSweptUid = chunk.maxUid;
+            }
+            if (!flagSweepIncomplete && priorCondstoreTargetModseq !== null) {
+              // Multi-pass sweep finished: advance watermark strictly to the pass-1 target snapshot
+              // (never past concurrent edits on earlier UIDs); if server HIGHESTMODSEQ rose, mark hasMore.
+              if (highestmodseq !== null && BigInt(highestmodseq) < BigInt(priorCondstoreTargetModseq)) {
+                completedCondstoreTargetModseq = highestmodseq;
+              } else {
+                completedCondstoreTargetModseq = priorCondstoreTargetModseq;
+                if (highestmodseq !== null && BigInt(highestmodseq) > BigInt(priorCondstoreTargetModseq)) {
+                  condstoreHasNewerModseq = true;
+                }
+              }
             }
           }
         } else {
@@ -1012,13 +1057,13 @@ export class LudyMailImapSmtpConnector {
         ? null
         : flagSweepIncomplete
           ? priorState.highestmodseq
-          : highestmodseq;
+          : (completedCondstoreTargetModseq ?? highestmodseq);
 
       if (abortedEarly || (flagSweepIncomplete && (reader.remainingOverallMs() ?? 1) <= 0)) {
         const madeCondstoreProgress =
           flagUpdates.length > 0 ||
           deletedUids.length > 0 ||
-          nextFlagSweepOffset > (priorState.flagSweepOffset ?? 0);
+          nextCondstoreAfterUid > priorCondstoreAfterUid;
         if (!madeCondstoreProgress) {
           socket.destroy();
           throw new EgressError('timeout', 'mail server timed out');
@@ -1035,6 +1080,8 @@ export class LudyMailImapSmtpConnector {
           deletedUids,
           flagUpdates,
           nextFlagSweepOffset,
+          nextCondstoreAfterUid,
+          nextCondstoreTargetModseq,
           hasMore: true,
         };
       }
@@ -1191,7 +1238,15 @@ export class LudyMailImapSmtpConnector {
         deletedUids,
         flagUpdates,
         nextFlagSweepOffset,
-        hasMore: hasMore || abortedEarly || stoppedForByteBudget || stoppedForTimeBudget || flagSweepIncomplete,
+        nextCondstoreAfterUid,
+        nextCondstoreTargetModseq,
+        hasMore:
+          hasMore ||
+          abortedEarly ||
+          stoppedForByteBudget ||
+          stoppedForTimeBudget ||
+          flagSweepIncomplete ||
+          condstoreHasNewerModseq,
       };
     } finally {
       reader.dispose();

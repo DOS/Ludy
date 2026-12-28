@@ -169,6 +169,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
             deletedUids: [],
             flagUpdates: [],
             nextFlagSweepOffset: 0,
+            nextCondstoreAfterUid: 0,
+            nextCondstoreTargetModseq: null,
             hasMore: false,
           };
         }
@@ -184,6 +186,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
           deletedUids: [],
           flagUpdates: [],
           nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
           hasMore: false,
         };
       },
@@ -296,6 +300,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
                 deletedUids: [],
                 flagUpdates: [],
                 nextFlagSweepOffset: 0,
+                nextCondstoreAfterUid: 0,
+                nextCondstoreTargetModseq: null,
                 hasMore: false,
               };
             },
@@ -1462,6 +1468,8 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
             deletedUids: [],
             flagUpdates: [],
             nextFlagSweepOffset: 1,
+            nextCondstoreAfterUid: 0,
+            nextCondstoreTargetModseq: null,
             hasMore: false,
           };
         },
@@ -1974,9 +1982,11 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     );
 
     expect(applyCalls[0]?.messages[0]).toMatchObject({
-      rfcMessageId: null,
+      // Non-@ single token is preserved at ingest so IMAP exact-header threading stays intact,
+      // while whitespace/malformed tokens are dropped and outbound replies enforce strict RFC 5322 `<local@domain>`.
+      rfcMessageId: '<broken-no-at-sign>',
       inReplyTo: null,
-      referencesIds: ['<valid-1@example.com>', '<valid-2@example.com>'],
+      referencesIds: ['<valid-1@example.com>', '<not-a-msg-id>', '<valid-2@example.com>'],
     });
 
     // Module threading header helpers: drop non-conforming tokens, still hard-reject CR/LF (including trailing CRLF) on caller path.
