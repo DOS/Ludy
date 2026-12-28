@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Database integration tests for Issue #13395:
-// - messenger.message.search: Vietnamese accent-insensitive full-text search, tenant & channel-member
-//   RLS isolation (public, private, DM), deleted-message and archived-channel exclusion, thread reply
-//   parentMessageId linking, and bounded limits.
+// Product flow database tests for Issue #13395:
+// - messenger.message.search: Vietnamese accent-insensitive full-text search, deleted-message
+//   and archived-channel exclusion, thread reply parentMessageId linking, and punctuation-only query.
 // - messenger.channel.list / messenger.channel.get unreadMentionCount tracking and read-mark reset.
+// Security/tenancy isolation invariants live in test/invariant/messenger-message-search-isolation.db.test.ts.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -16,7 +16,7 @@ import type {
   MessengerMessageSearchResult,
   MessengerMessageSendResult,
 } from '@ludy/kernel-contract';
-import { DomainError, Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
 import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
 
@@ -29,7 +29,6 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let orgId = '';
-  let otherOrgId = '';
   let runtime: Runtime;
   const users: Record<string, string> = {};
 
@@ -78,7 +77,7 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     runtime = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(defs);
 
     const appDb = createDb(appPool);
-    for (const key of ['owner', 'memberA', 'memberB', 'otherOwner']) {
+    for (const key of ['owner', 'memberA']) {
       users[key] = await upsertIdentity(appDb, {
         issuer: 'msg-search-13395',
         subject: key,
@@ -92,13 +91,10 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     await withAdmin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
-        [orgId, users.memberA, users.memberB],
+         VALUES ($1, $2, 'member')`,
+        [orgId, users.memberA],
       ),
     );
-
-    const other = await createOrg(runtime, asUser('otherOwner'), 'Cong ty Khac');
-    otherOrgId = other.orgId;
   }, 300_000);
 
   afterAll(async () => {
@@ -110,36 +106,18 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     await root.end();
   });
 
-  it('finds Vietnamese messages accent-insensitively, enforces private/DM/org boundaries, and tracks unreadMentionCount', async () => {
-    // 1. Public channel visible to every member in orgId
+  it('finds Vietnamese messages accent-insensitively, links thread replies, excludes deleted/archived, and tracks unreadMentionCount', async () => {
     const publicCh = await runtime.execute<MessengerChannelView>(
       'messenger.channel.create',
       { kind: 'public', name: 'Kế toán' },
       { actor: asUser('owner'), orgId },
     );
-
-    // 2. Private channel where only owner and memberA are members (memberB is NOT)
-    const privateCh = await runtime.execute<MessengerChannelView>(
-      'messenger.channel.create',
-      { kind: 'private', name: 'Quỹ mật', memberIds: [users.memberA!] },
-      { actor: asUser('owner'), orgId },
-    );
-
-    // 3. DM between owner and memberA (memberB is NOT a participant)
-    const dmCh = await runtime.execute<MessengerChannelView>(
-      'messenger.dm.open',
-      { peerUserId: users.memberA! },
-      { actor: asUser('owner'), orgId },
-    );
-
-    // 4. Channel to be archived after posting a message
     const archivedCh = await runtime.execute<MessengerChannelView>(
       'messenger.channel.create',
       { kind: 'public', name: 'Kênh lưu trữ' },
       { actor: asUser('owner'), orgId },
     );
 
-    // Send messages including accented Vietnamese, a thread reply, a mention of memberA, and a deleted message
     const rootMsg = await runtime.execute<MessengerMessageSendResult>(
       'messenger.message.send',
       {
@@ -171,23 +149,6 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
       { messageId: deletedMsg.message.id },
       { actor: asUser('owner'), orgId },
     );
-
-    await runtime.execute<MessengerMessageSendResult>(
-      'messenger.message.send',
-      {
-        channelId: privateCh.id,
-        body: 'Bí mật hóa đơn điện lực nội bộ',
-      },
-      { actor: asUser('owner'), orgId },
-    );
-    await runtime.execute<MessengerMessageSendResult>(
-      'messenger.message.send',
-      {
-        channelId: dmCh.id,
-        body: 'Nhắn riêng về hóa đơn điện lực',
-      },
-      { actor: asUser('owner'), orgId },
-    );
     await runtime.execute<MessengerMessageSendResult>(
       'messenger.message.send',
       {
@@ -202,8 +163,6 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
       { actor: asUser('owner'), orgId },
     );
 
-    // memberA sees public root, public thread reply (with parentMessageId), privateCh, and dmCh;
-    // soft-deleted message and archived channel message are excluded.
     const resA = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
       { q: 'hoa don dien luc', limit: 20 },
@@ -213,38 +172,19 @@ suite('Messenger message search & unreadMentionCount (#13395)', () => {
     expect(hitIdsA).toContain(rootMsg.message.id);
     expect(hitIdsA).toContain(threadReply.message.id);
     expect(hitIdsA).not.toContain(deletedMsg.message.id);
-    expect(resA.hits.map((h) => h.channelId)).toContain(privateCh.id);
-    expect(resA.hits.map((h) => h.channelId)).toContain(dmCh.id);
     expect(resA.hits.map((h) => h.channelId)).not.toContain(archivedCh.id);
 
     const replyHit = resA.hits.find((h) => h.messageId === threadReply.message.id);
     expect(replyHit?.parentMessageId).toBe(rootMsg.message.id);
 
-    // memberB (not in privateCh or dmCh) ONLY sees publicCh messages.
-    const resB = await runtime.query<MessengerMessageSearchResult>(
+    // Explicit channelId scopes hits cleanly to the requested public channel.
+    const scopedRes = await runtime.query<MessengerMessageSearchResult>(
       'messenger.message.search',
-      { q: 'hoa don dien luc', limit: 20 },
-      { actor: asUser('memberB'), orgId },
+      { q: 'hoa don dien luc', channelId: publicCh.id, limit: 20 },
+      { actor: asUser('memberA'), orgId },
     );
-    expect(resB.hits.length).toBe(2);
-    expect(resB.hits.every((h) => h.channelId === publicCh.id)).toBe(true);
-
-    // Explicit channelId pointing to an inaccessible private channel fails closed with 404.
-    await expect(
-      runtime.query(
-        'messenger.message.search',
-        { q: 'hoa don', channelId: privateCh.id },
-        { actor: asUser('memberB'), orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 } satisfies Partial<DomainError>);
-
-    // Cross-org isolation: otherOwner in otherOrgId gets zero hits.
-    const resOtherOrg = await runtime.query<MessengerMessageSearchResult>(
-      'messenger.message.search',
-      { q: 'hoa don dien luc', limit: 20 },
-      { actor: asUser('otherOwner'), orgId: otherOrgId },
-    );
-    expect(resOtherOrg.hits).toEqual([]);
+    expect(scopedRes.hits.length).toBe(2);
+    expect(scopedRes.hits.every((h) => h.channelId === publicCh.id)).toBe(true);
 
     // Punctuation-only query returns empty hits cleanly without SQL error.
     const resPunct = await runtime.query<MessengerMessageSearchResult>(

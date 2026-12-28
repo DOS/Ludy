@@ -518,11 +518,11 @@ describe('AppRail', () => {
 
   it('keeps resize handle accessibility strings localized in both languages (#13395)', () => {
     for (const { nav } of [viMessages, en]) {
-      expect(nav.resizeAppRail.length).toBeGreaterThan(5);
-      expect(nav.resizeAppRailCompact).toContain('{width}');
-      expect(nav.resizeAppRailExpanded).toContain('{width}');
-      expect(nav.appRailExpandedAnnouncement.length).toBeGreaterThan(5);
-      expect(nav.appRailCollapsedAnnouncement.length).toBeGreaterThan(5);
+      expect(nav.railResize.label.length).toBeGreaterThan(5);
+      expect(nav.railResize.compact).toContain('{width}');
+      expect(nav.railResize.expanded).toContain('{width}');
+      expect(nav.railResize.expandedAnnouncement.length).toBeGreaterThan(5);
+      expect(nav.railResize.collapsedAnnouncement.length).toBeGreaterThan(5);
     }
   });
 

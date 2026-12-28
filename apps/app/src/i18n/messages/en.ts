@@ -455,11 +455,13 @@ export const en = {
     // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
     expandAppRailShort: 'Expand',
     collapseAppRailShort: 'Collapse',
-    resizeAppRail: 'Drag or use arrow keys to resize app rail',
-    resizeAppRailCompact: 'Compact ({width}px)',
-    resizeAppRailExpanded: 'Expanded ({width}px)',
-    appRailExpandedAnnouncement: 'App rail expanded.',
-    appRailCollapsedAnnouncement: 'App rail collapsed.',
+    railResize: {
+      label: 'Drag or use arrow keys to resize app rail',
+      compact: 'Compact ({width}px)',
+      expanded: 'Expanded ({width}px)',
+      expandedAnnouncement: 'App rail expanded.',
+      collapsedAnnouncement: 'App rail collapsed.',
+    },
     pinMenu: {
       sectionLabel: 'Pinned',
       pin: 'Pin to sidebar',

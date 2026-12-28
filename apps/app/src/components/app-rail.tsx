@@ -805,7 +805,7 @@ export function AppRail({
 
   const announceRailMode = (nextCollapsed: boolean) => {
     setAnnouncement(
-      t(nextCollapsed ? 'appRailCollapsedAnnouncement' : 'appRailExpandedAnnouncement'),
+      t(nextCollapsed ? 'railResize.collapsedAnnouncement' : 'railResize.expandedAnnouncement'),
     );
   };
 
@@ -1607,14 +1607,14 @@ export function AppRail({
         <div
           role="separator"
           aria-orientation="vertical"
-          aria-label={t('resizeAppRail')}
+          aria-label={t('railResize.label')}
           aria-valuemin={APP_RAIL_COMPACT_WIDTH}
           aria-valuemax={APP_RAIL_EXPANDED_MAX_WIDTH}
           aria-valuenow={currentDesktopWidth}
           aria-valuetext={
             isCollapsed
-              ? t('resizeAppRailCompact', { width: String(APP_RAIL_COMPACT_WIDTH) })
-              : t('resizeAppRailExpanded', { width: String(currentDesktopWidth) })
+              ? t('railResize.compact', { width: String(APP_RAIL_COMPACT_WIDTH) })
+              : t('railResize.expanded', { width: String(currentDesktopWidth) })
           }
           tabIndex={0}
           data-testid="app-rail-resize-handle"

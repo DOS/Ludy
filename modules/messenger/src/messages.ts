@@ -501,11 +501,24 @@ export const messengerMessageSearch = defineQuery({
 
     if (input.channelId !== undefined) {
       const channel = await ctx.trx
-        .selectFrom('ludy_messenger.channel')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.channelId)
-        .where('archived_at', 'is', null)
+        .selectFrom('ludy_messenger.channel as c')
+        .select('c.id')
+        .where('c.org_id', '=', ctx.orgId)
+        .where('c.id', '=', input.channelId)
+        .where('c.archived_at', 'is', null)
+        .where((eb) =>
+          eb.or([
+            eb('c.kind', '=', 'public'),
+            eb.exists(
+              eb
+                .selectFrom('ludy_messenger.channel_member as cm')
+                .select('cm.user_id')
+                .where('cm.org_id', '=', ctx.orgId)
+                .whereRef('cm.channel_id', '=', 'c.id')
+                .where('cm.user_id', '=', userId),
+            ),
+          ]),
+        )
         .executeTakeFirst();
       if (!channel) {
         throw new DomainError('NOT_FOUND', 404, 'Channel not found');

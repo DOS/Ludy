@@ -216,6 +216,16 @@ export function MessengerPage() {
     if (search.thread) setMobilePane('thread');
   }, [search.thread]);
 
+  // Reopen chat/thread pane on mobile when a Cmd+K message target changes inside the same channel.
+  const prevSearchMessageRef = useRef(search.message);
+  useEffect(() => {
+    if (search.message === prevSearchMessageRef.current) return;
+    prevSearchMessageRef.current = search.message;
+    if (search.message) {
+      setMobilePane(search.thread ? 'thread' : 'chat');
+    }
+  }, [search.message, search.thread]);
+
   // Auto-select default #general (or first available) channel when none is chosen yet.
   useEffect(() => {
     if (channels.length === 0) return;
@@ -313,6 +323,30 @@ export function MessengerPage() {
   });
   const activeThreadParent: MessengerMessageView | null =
     activeThreadParentInList ?? (activeThreadId ? activeThreadParentQuery.data ?? null : null);
+
+  // Auto-load older pages (bounded to 10 pages) when a root ?message=<id> target sits beyond the initial 50 messages.
+  const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
+  useEffect(() => {
+    if (!search.message || search.thread || !activeChannel) return;
+    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage || !messagesQuery.hasNextPage) return;
+    if (messages.some((m) => m.id === search.message)) return;
+    const fetchKey = `${activeChannel.id}:${search.message}`;
+    if (autoFetchTargetRef.current.key !== fetchKey) {
+      autoFetchTargetRef.current = { key: fetchKey, pages: 0 };
+    }
+    if (autoFetchTargetRef.current.pages >= 10) return;
+    autoFetchTargetRef.current.pages += 1;
+    void messagesQuery.fetchNextPage();
+  }, [
+    search.message,
+    search.thread,
+    activeChannel,
+    messages,
+    messagesQuery.isPending,
+    messagesQuery.isFetchingNextPage,
+    messagesQuery.hasNextPage,
+    messagesQuery.fetchNextPage,
+  ]);
 
   // Scroll deep-linked ?message=<id> (from unified Cmd+K search) into view once rendered.
   useEffect(() => {

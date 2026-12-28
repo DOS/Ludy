@@ -484,11 +484,13 @@ export const vi = {
     // The words on the rail's own button; each opens the full name above, so the spoken name holds the seen one.
     expandAppRailShort: 'Mở rộng',
     collapseAppRailShort: 'Thu gọn',
-    resizeAppRail: 'Kéo hoặc dùng phím mũi tên để đổi độ rộng thanh ứng dụng',
-    resizeAppRailCompact: 'Thu gọn ({width}px)',
-    resizeAppRailExpanded: 'Mở rộng ({width}px)',
-    appRailExpandedAnnouncement: 'Đã mở rộng thanh ứng dụng.',
-    appRailCollapsedAnnouncement: 'Đã thu gọn thanh ứng dụng.',
+    railResize: {
+      label: 'Kéo hoặc dùng phím mũi tên để đổi độ rộng thanh ứng dụng',
+      compact: 'Thu gọn ({width}px)',
+      expanded: 'Mở rộng ({width}px)',
+      expandedAnnouncement: 'Đã mở rộng thanh ứng dụng.',
+      collapsedAnnouncement: 'Đã thu gọn thanh ứng dụng.',
+    },
     pinMenu: {
       sectionLabel: 'Đã ghim',
       pin: 'Ghim lên thanh bên',
