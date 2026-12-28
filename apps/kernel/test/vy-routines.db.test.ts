@@ -13,6 +13,7 @@ import { AiBudgetExhaustedError, type VyRoutineWriter } from '@ludy/agent';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
 import type {
   VyActivityDetailResult,
   VyRoutineRunDetailView,
@@ -91,12 +92,12 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
     workerDb = createDb(workerPool);
 
     appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands],
-      queries: [...kernelQueries({ inboundDomain: null })],
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
     workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
-      commands: [...kernelCommands],
-      queries: [...kernelQueries({ inboundDomain: null })],
+      commands: [...kernelCommands, ...projectsCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...projectsQueries],
     });
 
     ownerId = await upsertIdentity(appDb, { issuer: 'vy-rt-e2e', subject: randomUUID(), email: 'owner@vy-e2e.test', name: 'Owner' });
@@ -497,7 +498,7 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
             stepKey: 'projects_blockers',
             coworkerKey: 'gm',
             domainRead: 'projects_today',
-            outputMode: 'review_task',
+            actionKind: 'review_task',
           },
         ],
       },
