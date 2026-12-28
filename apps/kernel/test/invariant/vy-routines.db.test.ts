@@ -613,7 +613,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
       expect(
         await attempt(
           `UPDATE ludy_kernel.vy_routine SET last_run_status = 'completed', last_run_at = now(), updated_at = now() WHERE org_id = $1 AND id = $2`,
-          [orgA, routine.id],
+          [orgA, orgWide.id],
         ),
       ).toMatch(/AGENT_FORBIDDEN|row-level security|NO_ROW/);
     });
@@ -651,7 +651,7 @@ suite('Vy Routines Slice 1 security, RLS, MCP guard, kill-switch, PDPL, and org_
         `UPDATE ludy_kernel.vy_routine_run
             SET status = 'completed', finished_at = now(), wake_deadline_at = NULL, lease_expires_at = NULL, updated_at = now()
           WHERE org_id = $1 AND id = ANY($2::uuid[])`,
-        [orgA, [activeMcpRunId, workerRunId]],
+        [orgA, [activeMcpRunId, expiredMcpRunId, workerRunId]],
       ),
     );
   });
