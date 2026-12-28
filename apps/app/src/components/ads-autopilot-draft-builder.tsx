@@ -333,9 +333,9 @@ export function AdsAutopilotDraftBuilder({
           : 'pass';
 
     return result.checks.map((check) => {
-      if (check.code === 'url_safety') return { code: check.code, status: urlStatus };
-      if (check.code === 'policy_lint') return { code: check.code, status: policyStatus };
-      if (check.code === 'copy_bounds') return { code: check.code, status: copyStatus };
+      if (check.code === 'url_safety') return { ...check, status: urlStatus };
+      if (check.code === 'policy_lint') return { ...check, status: policyStatus };
+      if (check.code === 'copy_bounds') return { ...check, status: copyStatus };
       return check;
     });
   }, [
@@ -476,11 +476,15 @@ export function AdsAutopilotDraftBuilder({
     <Card className="block space-y-4 p-4 sm:p-5" data-testid="ads-autopilot-draft-builder">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
-          <CoworkerAttribution
-            coworker="marketing"
-            title={t('autopilotBuilder.title')}
-            titleAs="h2"
-          />
+          {aiOn ? (
+            <CoworkerAttribution
+              coworker="marketing"
+              title={t('autopilotBuilder.title')}
+              titleAs="h2"
+            />
+          ) : (
+            <h2 className="text-base font-semibold text-foreground">{t('autopilotBuilder.title')}</h2>
+          )}
           <p id={sectionId} className="text-sm text-muted-foreground">
             {t('autopilotBuilder.subtitle')}
           </p>

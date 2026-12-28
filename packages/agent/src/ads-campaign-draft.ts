@@ -332,12 +332,12 @@ function defaultCtaFor(spec: AutopilotPlatformSpec, objective: CampaignObjective
 
 function extractRegionHint(text: string): string | null {
   const candidates: ReadonlyArray<[RegExp, string]> = [
-    [/\b(?:tp\.?\s*hcm|hcm|hồ\s*chí\s*minh|sài\s*gòn|ho\s*chi\s*minh|saigon)\b/iu, 'Hồ Chí Minh'],
-    [/\b(?:hà\s*nội|ha\s*noi|hanoi)\b/iu, 'Hà Nội'],
-    [/\b(?:đà\s*nẵng|da\s*nang|danang)\b/iu, 'Đà Nẵng'],
-    [/\b(?:hải\s*phòng|hai\s*phong)\b/iu, 'Hải Phòng'],
-    [/\b(?:cần\s*thơ|can\s*tho)\b/iu, 'Cần Thơ'],
-    [/\b(?:đà\s*lạt|da\s*lat)\b/iu, 'Lâm Đồng'],
+    [/(?<![\p{L}\p{N}])(?:tp\.?\s*hcm|hcm|hồ\s*chí\s*minh|sài\s*gòn|ho\s*chi\s*minh|saigon)(?![\p{L}\p{N}])/iu, 'Hồ Chí Minh'],
+    [/(?<![\p{L}\p{N}])(?:hà\s*nội|ha\s*noi|hanoi)(?![\p{L}\p{N}])/iu, 'Hà Nội'],
+    [/(?<![\p{L}\p{N}])(?:đà\s*nẵng|da\s*nang|danang)(?![\p{L}\p{N}])/iu, 'Đà Nẵng'],
+    [/(?<![\p{L}\p{N}])(?:hải\s*phòng|hai\s*phong)(?![\p{L}\p{N}])/iu, 'Hải Phòng'],
+    [/(?<![\p{L}\p{N}])(?:cần\s*thơ|can\s*tho)(?![\p{L}\p{N}])/iu, 'Cần Thơ'],
+    [/(?<![\p{L}\p{N}])(?:đà\s*lạt|da\s*lat)(?![\p{L}\p{N}])/iu, 'Lâm Đồng'],
   ];
   for (const [pattern, region] of candidates) {
     if (pattern.test(text)) return region;

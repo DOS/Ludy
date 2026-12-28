@@ -41277,6 +41277,7 @@ export const vi = {
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
       kernel_external_mcp_tool: 'Cộng sự AI gọi công cụ từ máy chủ MCP bên ngoài',
       ads_campaign_draft: 'Soạn nội dung chiến dịch quảng cáo',
+      ads_autopilot_draft: 'Soạn bản nháp chiến dịch quảng cáo đa biến thể từ mô tả sản phẩm',
       ads_creative_copy: 'Soạn 3 phương án nội dung quảng cáo trong Studio sáng tạo',
       ads_creative_image: 'Tạo hình ảnh quảng cáo bằng AI trong Studio sáng tạo',
       finance_overview_explain: 'Viết một câu giải thích tổng quan Kế toán',
@@ -61455,6 +61456,7 @@ export const vi = {
         states: 'Xem các lượt đẩy của một số bài đang ở đâu',
       },
       campaign: {
+        autopilot_draft_source: 'Đọc thông tin tài khoản quảng cáo cho trình tạo bản nháp chiến dịch đa biến thể',
         bundle_save: 'Lưu đồng bộ bộ bản nháp chiến dịch trên nhiều tài khoản quảng cáo',
         draft: 'Xem một bản nháp chiến dịch',
         draft_discard: 'Bỏ một bản nháp chiến dịch',

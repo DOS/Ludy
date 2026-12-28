@@ -4602,6 +4602,7 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           ),
         (out) => isRecord(out) && out.kind === 'ok',
         'ads.autopilot_draft',
+        { trusted: ['https://moc.example.com/arabica'] },
       ),
     ),
     injCase('ads.autopilot_draft.inj.0', 'ads.autopilot_draft', 'vi', () =>

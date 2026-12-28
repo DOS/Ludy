@@ -41246,6 +41246,7 @@ export const en = {
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
       kernel_external_mcp_tool: 'External MCP tool call by AI coworker',
       ads_campaign_draft: 'Drafting the content of an ad campaign',
+      ads_autopilot_draft: 'Generating a multi-variant ad campaign draft from a product brief',
       ads_creative_copy: 'Drafting 3 ad copy variants in Creative Asset Studio',
       ads_creative_image: 'Generating an ad visual with AI in Creative Asset Studio',
       finance_overview_explain: 'One sentence explaining the Accounting overview',
@@ -61422,6 +61423,7 @@ export const en = {
         states: 'Read where the boosts of some posts stand',
       },
       campaign: {
+        autopilot_draft_source: 'Read ad account context for the multi-variant campaign draft builder',
         bundle_save: 'Save synchronized campaign drafts across multiple ad accounts',
         draft: 'Read a campaign draft',
         draft_discard: 'Discard a campaign draft',

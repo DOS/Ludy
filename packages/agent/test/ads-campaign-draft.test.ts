@@ -198,6 +198,20 @@ describe('deterministic AI-off fallback builder (#13370)', () => {
       expect([...v.primaryText].length).toBeLessThanOrEqual(90);
       expect(v.callToAction).toBe('no_button');
     }
+
+    // Unicode-aware region detection for Vietnamese cities with diacritics (Đà Nẵng, Đà Lạt, Cần Thơ).
+    for (const [text, expected] of [
+      ['Khuyến mãi giao hàng tận nơi tại Đà Nẵng', 'Đà Nẵng'],
+      ['Cà phê rang mộc Đà Lạt cho quán nhỏ', 'Lâm Đồng'],
+      ['Ưu đãi khai trương chi nhánh Cần Thơ', 'Cần Thơ'],
+    ] as const) {
+      const regionDraft = buildDeterministicAutopilotDraft({
+        ...BASE_INPUT,
+        targetAudience: '',
+        brief: text,
+      });
+      expect(regionDraft.targeting.locations[0]?.region).toBe(expected);
+    }
   });
 });
 
