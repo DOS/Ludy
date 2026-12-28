@@ -278,6 +278,8 @@ const PENDING_TABLES = new Set<string>([
   // #12904 (Wave 25-5): ludy_finance.recurring_invoice_template and ludy_finance.recurring_invoice_generation graduated to active RLS checks.
   // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
   // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
+  // #13375 (Wave 31-2, step 0): self-learning expense categorization & costObject rules table (pending human approval by default). Lands before its migration.
+  'ludy_finance.expense_categorization_rule',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -6458,6 +6460,31 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         created_by: o.owner,
       },
     }),
+  },
+  // #13375 (Wave 31-2, step 0): self-learning expense categorization & costObject rules table.
+  // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity); tenant roles read, insert, update granted mutable columns (priority, status, approval/rejection/disable metadata, target account/VAT/costObject), and delete; agent writes are refused by agent_write_guard. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.expense_categorization_rule': {
+    update: { set: 'priority = priority', blindSet: 'priority = 50' },
+    make: (o) => {
+      const kw = `dien luc ${tag().toLowerCase()}`;
+      return {
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          keyword: kw,
+          match_label: kw,
+          regime: 'tt133',
+          expense_account_code: '6422',
+          vat_rate_code: '10',
+          status: 'pending_approval',
+          priority: 100,
+          evidence_count: 2,
+          source_kind: 'correction_detected',
+          source_refs: '[]',
+          created_by: o.owner,
+        },
+      };
+    },
   },
   // #10102 (Wave 5C-B1, Step 0; Refs #10099): standalone expense claim / advance settlement header per legal entity.
   // Takes the org's default legal entity via b_legal_entity (FK ludy_kernel.legal_entity) and seeds its person party. Lands in PENDING_TABLES before its migration.
