@@ -77,7 +77,7 @@ import { documentNumber } from '../lib/search.ts';
 import { canApproveProposals, proposalName } from '../lib/review.ts';
 import { useThemeSetting } from '../lib/theme-runtime.ts';
 import { signOut } from '../lib/session-actions.ts';
-import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
+import { DESKTOP_SUB_SIDEBAR_WIDTH_CLASS, hasSecondaryNav, isSidebarToggleShortcut, isSocialInboxPath, useSidebarCollapsed } from '../lib/sidebar-rail.ts';
 import { signApi } from '../lib/sign-api.ts';
 import { computeDashboardStatusCounts } from '../lib/sign-dashboard-layout.ts';
 import { resolveShellWidthMode } from '../lib/project-nav-prefs.ts';
@@ -964,19 +964,23 @@ export function OrgLayout() {
                 },
               });
             },
-            searchAll: {
-              query: term,
-              label: tp('conversationSearchAll', { query: term }),
-              detail: tp('conversationSearchAllDetail'),
-              onSelect: () => {
-                // Keep full Inbox pagination and SearchOlderMessages accessible via ?q without storing customer search terms in recents.
-                void navigate({
-                  to: '/$slug/social/inbox',
-                  params: { slug },
-                  search: { q: term },
-                });
-              },
-            },
+            ...(conversationsFound.data.conversations.length > 0 || isSocialInboxPath(resolvedPathname)
+              ? {
+                  searchAll: {
+                    query: term,
+                    label: tp('conversationSearchAll', { query: term }),
+                    detail: tp('conversationSearchAllDetail'),
+                    onSelect: () => {
+                      // Keep full Inbox pagination and SearchOlderMessages accessible via ?q without storing customer search terms in recents.
+                      void navigate({
+                        to: '/$slug/social/inbox',
+                        params: { slug },
+                        search: { q: term },
+                      });
+                    },
+                  },
+                }
+              : {}),
           })
         : [];
     const employeeEntries =
