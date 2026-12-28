@@ -743,7 +743,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
               output: {
                 subject: 'Trao đổi tiếp về Gói Phần Mềm Kế Toán',
                 draft:
-                  'Chào Anh Khoa, bên mình hỏi thăm tiến độ Gói Phần Mềm Kế Toán (15.000.000 VND) sau 7 ngày. Anh có cần bên mình gửi thêm tài liệu không ạ?',
+                  'Chào Anh Khoa, bên mình hỏi thăm tiến độ Gói Phần Mềm Kế Toán sau 7 ngày. Anh có cần bên mình gửi thêm tài liệu không ạ?',
               },
               usage: { inputTokens: 150, outputTokens: 50 },
             }),
@@ -767,8 +767,40 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     expect(aiRes.tainted).toBe(true);
     expect(aiRes.eligible).toBe(true);
     expect(aiRes.subject).toContain('Gói Phần Mềm Kế Toán');
-    expect(aiRes.draft).toContain('15.000.000 VND');
+    expect(aiRes.draft).toContain('7 ngày');
     expect(meteredFeatures).toEqual(['crm.deal_followup_draft']);
+
+    // 1b. Model leaking unquoted internal pipeline deal.amount (no sent quote) is refused fail-closed.
+    const aiLeakInternalAmount = dyCskhAi(
+      {
+        draftDealFollowup: (input) =>
+          draftDealFollowupWithDy(STUB_AI_CONFIG, input, {
+            generator: async () => ({
+              output: {
+                subject: 'Trao đổi tiếp về Gói Phần Mềm Kế Toán',
+                draft:
+                  'Chào Anh Khoa, bên mình hỏi thăm Gói Phần Mềm Kế Toán trị giá 15.000.000 VND sau 7 ngày.',
+              },
+              usage: { inputTokens: 120, outputTokens: 45 },
+            }),
+          }),
+      },
+      new DraftBudget(),
+      new DraftBudget(),
+      new DraftBudget(),
+    );
+    const leakedAmountRes = zDyDealFollowupDraftResult.parse(
+      await withAiScope({ orgId: org.orgId, meter: okMeter }, () =>
+        draftDealFollowupForDeal(rt, aiLeakInternalAmount, org.orgId, asUser(org.owner), {
+          dealId,
+          channel: 'email',
+          locale: 'vi',
+        }),
+      ),
+    );
+    expect(leakedAmountRes.ai).toBe('refused');
+    expect(leakedAmountRes.tainted).toBe(false);
+    expect(leakedAmountRes.draft).not.toContain('15.000.000 VND');
 
     // 2. Model fabricating an ungrounded discount is rejected fail-closed and falls back to deterministic template!
     const aiFabricated = dyCskhAi(
@@ -933,5 +965,125 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
       [org.orgId],
     );
     expect(Number(auditAfter?.count ?? 0)).toBe(1);
+  });
+
+  it('does not fail open on suppression for channel_access-restricted members and converges > 500 stale deals', async () => {
+    const org = await setupOrg('restricted-and-500');
+
+    // 1. Channel-restricted member suppression invariant:
+    // Party has NO party.email and NO contact_point; its ONLY email is on an email conversation
+    // attached to a restricted channel that `org.member` has no channel_access to.
+    const allowedConnId = randomUUID();
+    const restrictedConnId = randomUUID();
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+       VALUES
+         ($1, $2, 'facebook', 'fb-allowed', 'Allowed Page', $4),
+         ($1, $3, 'email', 'mail-restricted', 'Restricted Inbox', $4)`,
+      [org.orgId, allowedConnId, restrictedConnId, org.owner],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.channel_access (org_id, user_id, channel_connection_id, created_by)
+       VALUES ($1, $2, $3, $4)`,
+      [org.orgId, org.member, allowedConnId, org.owner],
+    );
+
+    const pHiddenSuppressed = await org.createParty('Khách ẩn trên kênh email', null);
+    const suppressedEmail = 'hidden-suppressed@example.com';
+    const identityId = randomUUID();
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, external_user_id, display_name, party_id)
+       VALUES ($1, $2, 'email', $3, 'Hidden Email', $4)`,
+      [org.orgId, identityId, suppressedEmail, pHiddenSuppressed.partyId],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.conversation (org_id, channel_connection_id, kind, external_thread_id, identity_id, party_id)
+       VALUES ($1, $2, 'direct', 'thread-hidden-1', $3, $4)`,
+      [org.orgId, restrictedConnId, identityId, pHiddenSuppressed.partyId],
+    );
+    await queryAdmin(
+      `INSERT INTO ludy_kernel.mail_suppression (org_id, to_hash, scope, reason)
+       VALUES ($1, ludy_kernel.mail_address_hash($2), 'followup', 'bounce')`,
+      [org.orgId, suppressedEmail],
+    );
+
+    const dealHiddenSuppressed = await org.createDeal({
+      title: 'Cơ hội kênh email bị chặn',
+      partyId: pHiddenSuppressed.partyId,
+      ownerUserId: org.member,
+      daysAgo: 8,
+    });
+
+    const restrictedList = zDyStaleDealsListResult.parse(
+      await rt.query<DyStaleDealsListResult>(
+        'crm.dy_cskh.stale_deals_list',
+        { scope: 'all', limit: 20 },
+        { actor: asUser(org.member), orgId: org.orgId },
+      ),
+    );
+    expect(restrictedList.items.map((i) => i.dealId)).not.toContain(dealHiddenSuppressed);
+    expect(restrictedList.excludedSuppressedCount).toBeGreaterThanOrEqual(1);
+
+    const aiNoCall = dyCskhAi(null, new DraftBudget(), new DraftBudget(), new DraftBudget());
+    const restrictedDraft = zDyDealFollowupDraftResult.parse(
+      await draftDealFollowupForDeal(rt, aiNoCall, org.orgId, asUser(org.member), {
+        dealId: dealHiddenSuppressed,
+      }),
+    );
+    expect(restrictedDraft.eligible).toBe(false);
+    expect(restrictedDraft.blockedReason).toBe('suppressed');
+
+    // 2. Large backlog convergence (> 500 eligible stale deals):
+    // Insert 510 open stale deals in bulk and verify worker sweep triages ALL 510 past the 500-row scan cap.
+    const bulkParty = await org.createParty('Khách hàng loạt 510', 'bulk510@example.com');
+    await queryAdmin(
+      `INSERT INTO ludy_crm.deal (
+         org_id, id, party_id, title, amount, currency, stage_id,
+         owner_user_id, created_by, created_at, updated_at
+       )
+       SELECT
+         $1::uuid,
+         ludy_kernel.uuid_v7(),
+         $2::uuid,
+         'Bulk stale deal #' || g,
+         2500000,
+         'VND',
+         $3::uuid,
+         $4::uuid,
+         $4::uuid,
+         now() - make_interval(days => 6 + (g % 8)),
+         now() - make_interval(days => 6 + (g % 8))
+       FROM generate_series(1, 510) AS g`,
+      [org.orgId, bulkParty.partyId, org.openStage.id, org.owner],
+    );
+
+    const workerDb = createDb(workerPoolRef);
+    const workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...crmCommands, ...emailCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...emailQueries],
+    });
+
+    const firstSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
+    expect(firstSweep.triaged).toBeGreaterThanOrEqual(510);
+
+    const [untriagedRow] = await queryAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count
+       FROM ludy_crm.deal
+       WHERE org_id = $1 AND party_id = $2 AND dy_stale_triage IS NULL`,
+      [org.orgId, bulkParty.partyId],
+    );
+    expect(Number(untriagedRow?.count ?? -1)).toBe(0);
+
+    const [auditBefore] = await queryAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      [org.orgId],
+    );
+    const secondSweep = await sweepDyStaleDealTriage({ runtime: workerRt, workerDb });
+    expect(secondSweep.triaged).toBe(0);
+    const [auditAfter] = await queryAdmin<{ count: string }>(
+      `SELECT count(*)::text AS count FROM ludy_kernel.audit_event WHERE org_id = $1 AND action = 'crm.dy_cskh.stale_deals_triage'`,
+      [org.orgId],
+    );
+    expect(Number(auditAfter?.count ?? -1)).toBe(Number(auditBefore?.count ?? 0));
   });
 });

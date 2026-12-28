@@ -382,7 +382,8 @@ async function loadStaleDealRows(
   }
 
   const cutoff = new Date(options.now.getTime() - options.thresholdDays * DAY_MS);
-  const doubleCutoff = new Date(options.now.getTime() - options.thresholdDays * 2 * DAY_MS);
+  const mediumIdleCutoff = Math.max(options.thresholdDays + 2, Math.ceil(options.thresholdDays * 1.5));
+  const veryStaleDays = options.thresholdDays * 2;
   const today = vietnamToday(options.now);
   const scopeClause = options.scope === 'mine' ? sql`AND ${mineDealFilterSql(ctx)}` : sql``;
   const idsFilter =
@@ -569,85 +570,71 @@ async function loadStaleDealRows(
              AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
             WHERE pm.canonical_party_id = cd.canonical_party_id
           )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM party_members pm
-            JOIN ludy_kernel.conversation c
-              ON c.org_id = ${ctx.orgId}::uuid
-             AND c.party_id = pm.member_party_id
-            JOIN ludy_kernel.conversation_identity ci
-              ON ci.org_id = ${ctx.orgId}::uuid
-             AND ci.id = c.identity_id
-             AND ci.provider = 'email'
-             AND ci.external_user_id IS NOT NULL
-             AND pg_catalog.btrim(ci.external_user_id) <> ''
-            JOIN ludy_kernel.mail_suppression ms
-              ON ms.org_id = ${ctx.orgId}::uuid
-             AND ms.lifted_at IS NULL
-             AND ms.scope IN ('all', 'followup', 'marketing')
-             AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
-            WHERE pm.canonical_party_id = cd.canonical_party_id
-          )
+          AND NOT ludy_crm.party_conversation_email_suppressed(cd.canonical_party_id)
           ${emailUnsubPredicate}
           ${seqGuardPredicate}
         ) AS is_suppressed,
+        GREATEST(
+          0,
+          pg_catalog.floor(
+            EXTRACT(EPOCH FROM (${options.now}::timestamptz - cd.last_activity_at)) / 86400
+          )::int
+        ) AS idle_days,
+        (
+          (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
+          OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
+        ) AS is_high_value,
+        (cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date) AS is_overdue
+      FROM candidate_deals cd
+    ),
+    scored AS (
+      SELECT
+        c.*,
+        (c.idle_days >= ${veryStaleDays}) AS is_very_stale,
         CASE
-          WHEN (
-            (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
-            OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
-            OR (cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date)
-            OR cd.has_unanswered_quote
-          ) THEN 0
-          WHEN cd.last_activity_at <= ${doubleCutoff}::timestamptz THEN 1
+          WHEN c.is_overdue
+            OR c.idle_days >= ${veryStaleDays}
+            OR (c.is_high_value AND c.idle_days >= ${options.thresholdDays})
+          THEN 'high'
+          WHEN c.has_unanswered_quote OR c.idle_days >= ${mediumIdleCutoff} THEN 'medium'
+          ELSE 'low'
+        END AS computed_priority,
+        (
+          pg_catalog.array_remove(
+            ARRAY[
+              'stale-deal'::text,
+              CASE WHEN c.is_high_value THEN 'high-value'::text ELSE NULL END,
+              CASE WHEN c.is_overdue THEN 'past-close'::text ELSE NULL END,
+              CASE WHEN c.has_unanswered_quote THEN 'quote-waiting'::text ELSE NULL END,
+              CASE WHEN c.idle_days >= ${veryStaleDays} THEN 're-engage'::text ELSE 'needs-followup'::text END
+            ],
+            NULL
+          )
+        )[1:4] AS computed_tags
+      FROM classified c
+    ),
+    ranked AS (
+      SELECT
+        s.*,
+        CASE s.computed_priority
+          WHEN 'high' THEN 0
+          WHEN 'medium' THEN 1
           ELSE 2
         END AS priority_rank,
         CASE
-          WHEN cd.dy_stale_triage IS NULL
-            OR cd.dy_stale_triage->>'activityWatermark' IS DISTINCT FROM pg_catalog.to_char(pg_catalog.date_trunc('milliseconds', cd.last_activity_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-            OR cd.dy_stale_triage->>'thresholdDays' IS DISTINCT FROM ${String(options.thresholdDays)}
-            OR cd.dy_stale_triage->>'priority' IS DISTINCT FROM (
-              CASE
-                WHEN (
-                  (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
-                  OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
-                  OR (cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date)
-                  OR cd.has_unanswered_quote
-                ) THEN 'high'
-                WHEN cd.last_activity_at <= ${doubleCutoff}::timestamptz THEN 'medium'
-                ELSE 'low'
-              END
-            )
-            OR cd.dy_stale_triage->'tags' IS DISTINCT FROM pg_catalog.to_jsonb(
-              pg_catalog.array_remove(
-                ARRAY[
-                  'stale-deal'::text,
-                  CASE
-                    WHEN (
-                      (pg_catalog.upper(pg_catalog.btrim(cd.currency)) = 'VND' AND cd.amount::numeric >= 10000000)
-                      OR (pg_catalog.upper(pg_catalog.btrim(cd.currency)) <> 'VND' AND cd.amount::numeric >= 500)
-                    ) THEN 'high-value'::text
-                    ELSE NULL
-                  END,
-                  CASE
-                    WHEN cd.expected_close IS NOT NULL AND cd.expected_close < ${today}::date THEN 'past-close'::text
-                    ELSE NULL
-                  END,
-                  CASE
-                    WHEN cd.has_unanswered_quote THEN 'quote-waiting'::text
-                    ELSE NULL
-                  END
-                ],
-                NULL
-              )
-            )
+          WHEN s.dy_stale_triage IS NULL
+            OR s.dy_stale_triage->>'activityWatermark' IS DISTINCT FROM pg_catalog.to_char(pg_catalog.date_trunc('milliseconds', s.last_activity_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+            OR s.dy_stale_triage->>'thresholdDays' IS DISTINCT FROM ${String(options.thresholdDays)}
+            OR s.dy_stale_triage->>'priority' IS DISTINCT FROM s.computed_priority
+            OR s.dy_stale_triage->'tags' IS DISTINCT FROM pg_catalog.to_jsonb(s.computed_tags)
           THEN 0
           ELSE 1
         END AS needs_triage_rank
-      FROM candidate_deals cd
+      FROM scored s
     ),
     suppressed_tally AS (
       SELECT COUNT(*) FILTER (WHERE is_suppressed)::int AS excluded_suppressed_count
-      FROM classified
+      FROM ranked
     ),
     eligible_rows AS (
       SELECT
@@ -668,7 +655,7 @@ async function loadStaleDealRows(
         c.dy_stale_triage,
         c.priority_rank,
         c.needs_triage_rank
-      FROM classified c
+      FROM ranked c
       WHERE NOT c.is_suppressed
       ORDER BY ${orderByPendingClause}
       LIMIT ${STALE_CANDIDATE_SCAN_CAP}
@@ -820,24 +807,7 @@ async function isPartyMailSuppressed(
          AND ms.scope IN ('all', 'followup', 'marketing')
          AND ms.to_hash = ludy_kernel.mail_address_hash(cp.value_norm)
       )
-      OR EXISTS (
-        SELECT 1
-        FROM members m
-        JOIN ludy_kernel.conversation c
-          ON c.org_id = ${ctx.orgId}::uuid
-         AND c.party_id = m.id
-        JOIN ludy_kernel.conversation_identity ci
-          ON ci.org_id = ${ctx.orgId}::uuid
-         AND ci.id = c.identity_id
-         AND ci.provider = 'email'
-         AND ci.external_user_id IS NOT NULL
-         AND pg_catalog.btrim(ci.external_user_id) <> ''
-        JOIN ludy_kernel.mail_suppression ms
-          ON ms.org_id = ${ctx.orgId}::uuid
-         AND ms.lifted_at IS NULL
-         AND ms.scope IN ('all', 'followup', 'marketing')
-         AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
-      )
+      OR ludy_crm.party_conversation_email_suppressed(${canonicalPartyId}::uuid)
     ) AS suppressed
   `.execute(ctx.trx);
   return rows[0]?.suppressed === true;

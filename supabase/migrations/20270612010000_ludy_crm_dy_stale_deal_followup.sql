@@ -141,3 +141,60 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_crm.deal_source_conversation_activity_at(uuid) TO ludy_tenant;
+
+-- 5. Narrow read-only SECURITY DEFINER returning ONLY a boolean indicating whether any email identity
+--    linked to a conversation for the given canonical party cluster in the caller's active org is
+--    currently suppressed (`ludy_kernel.mail_suppression`). Prevents channel-restricted members from
+--    failing open on suppression checks when a suppressed email address exists only on a thread in a
+--    channel they cannot read. Leaks zero email addresses or message content.
+CREATE OR REPLACE FUNCTION ludy_crm.party_conversation_email_suppressed(p_canonical_party_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_org_id uuid;
+BEGIN
+  v_org_id := ludy_kernel.ctx_org_id();
+  IF v_org_id IS NULL OR p_canonical_party_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM ludy_kernel.party p
+    JOIN ludy_kernel.conversation c
+      ON c.org_id = v_org_id
+     AND c.party_id = p.id
+    JOIN ludy_kernel.conversation_identity ci
+      ON ci.org_id = v_org_id
+     AND ci.id = c.identity_id
+     AND ci.provider = 'email'
+     AND ci.external_user_id IS NOT NULL
+     AND pg_catalog.btrim(ci.external_user_id) <> ''
+    JOIN ludy_kernel.mail_suppression ms
+      ON ms.org_id = v_org_id
+     AND ms.lifted_at IS NULL
+     AND ms.scope IN ('all', 'followup', 'marketing')
+     AND ms.to_hash = ludy_kernel.mail_address_hash(ci.external_user_id)
+    WHERE p.org_id = v_org_id
+      AND p.erased_at IS NULL
+      AND (
+        p.id = p_canonical_party_id
+        OR p.duplicate_of = p_canonical_party_id
+        OR p.company_id = p_canonical_party_id
+      )
+  );
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.party_conversation_email_suppressed(uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.party_conversation_email_suppressed(uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.party_conversation_email_suppressed(uuid) TO ludy_tenant;

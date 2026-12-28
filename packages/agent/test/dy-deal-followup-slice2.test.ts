@@ -242,6 +242,20 @@ describe('Dy Stale-Deal Follow-up Draft Generator (#13463)', () => {
         },
       ),
     ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Without a sent quote, internal pipeline deal.amount must NOT be grounded or revealed in AI drafts.
+    expect(
+      validateDealFollowupDraftOutput(
+        {
+          ...SAMPLE_DEAL_INPUT,
+          latestQuote: null,
+        },
+        {
+          subject: 'Hỏi thăm cơ hội',
+          draft: 'Chào anh Nam, giá trị dự kiến bên em là 15.250.000 VND ạ.',
+        },
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
   });
 
   it('meters crm.deal_followup_draft through withAiScope and propagates AiBudgetExhaustedError', async () => {
