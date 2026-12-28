@@ -700,23 +700,11 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     await setLyEntitlement(orgId, 'active', true);
 
     const partyId = randomUUID();
-    const balanceEntryId = randomUUID();
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'organization', 'KH Over Limit')`,
         [orgId, partyId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
-         VALUES ($1, $2, $3, '2026-08-01', 'AR limit balance seed', 'finance.manual', $2)`,
-        [orgId, balanceEntryId, entityId],
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '131', 2001000::numeric, 0, $3, $4),
-                ($1, $2, 2, '511', 0, 2001000::numeric, NULL, $4)`,
-        [orgId, balanceEntryId, partyId, entityId],
       );
       await c.query(
         `WITH gen AS MATERIALIZED (
@@ -731,12 +719,20 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
            SELECT $1, doc_id, $2, 'C26TLIM', 'LIM-' || g::text, '2026-08-01',
                   'VND', 1000::numeric, 0, 1000::numeric, 'sale', $3
            FROM gen
+         ),
+         ins_entries AS (
+           INSERT INTO ludy_finance.journal_entry (
+             org_id, id, legal_entity_id, entry_date, description, source_type, source_id
+           )
+           SELECT $1, entry_id, $3, '2026-08-01', 'AR limit invoice seed', 'finance.purchase_document', doc_id
+           FROM gen
          )
-         INSERT INTO ludy_finance.journal_entry (
-           org_id, id, legal_entity_id, entry_date, description, source_type, source_id
+         INSERT INTO ludy_finance.journal_line (
+           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
          )
-         SELECT $1, entry_id, $3, '2026-08-01', 'AR limit invoice seed', 'finance.purchase_document', doc_id
-         FROM gen`,
+         SELECT $1, entry_id, 1, '131', 1000::numeric, 0, $2, $3 FROM gen
+         UNION ALL
+         SELECT $1, entry_id, 2, '511', 0, 1000::numeric, NULL, $3 FROM gen`,
         [orgId, partyId, entityId],
       );
       await c.query('COMMIT');

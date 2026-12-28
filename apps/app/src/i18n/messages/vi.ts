@@ -62740,6 +62740,7 @@ export const vi = {
       vy_ly: {
         readiness: 'Kiểm tra trạng thái sẵn sàng của đồng nghiệp Kế toán khi điều phối tác vụ nháp',
         dispatch: 'Điều phối tác vụ nháp (chốt sổ, nhắc nợ, lô chi) sang đồng nghiệp Kế toán',
+        dispatch_lookup: 'Tra cứu kết quả điều phối đã hoàn tất trước đó theo khóa chống lặp',
         draft_acknowledge: 'Ghi nhận rà soát bản nháp từ đồng nghiệp AI (không ghi sổ, không gửi tin, không chuyển khoản)',
       },
       tax_risk_audit: {

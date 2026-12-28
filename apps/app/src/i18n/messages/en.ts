@@ -62707,6 +62707,7 @@ export const en = {
       vy_ly: {
         readiness: 'Check finance coworker hiring and readiness status for task dispatch',
         dispatch: 'Dispatch draft-only close pack, AR reminder, or AP payout proposals to the finance coworker',
+        dispatch_lookup: 'Look up a previously completed dispatch result by idempotency key',
         draft_acknowledge: 'Record human review of an AI coworker draft proposal (no posting, no outbound send, no bank transfer)',
       },
       tax_risk_audit: {
