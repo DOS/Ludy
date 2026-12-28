@@ -4,6 +4,7 @@
 import {
   EXPENSE_CAT_RULE_PRIORITY_MAX,
   EXPENSE_CAT_RULE_PRIORITY_MIN,
+  VAT_FILE_PERMISSION,
   type AccountingRegime,
   type CloseAutopilotBriefOut,
   type CloseAutopilotStep,
@@ -42,8 +43,6 @@ export function formatAutopilotRegimeLabel(regime: AccountingRegime): string {
   return AUTOPILOT_REGIME_LABELS[regime] ?? regime.toUpperCase();
 }
 
-export const AUTOPILOT_PREPARE_PERMISSION = 'finance.vat.file' as const;
-
 export function canManageAutopilotRole(role: string | null | undefined): boolean {
   return role === 'owner' || role === 'admin';
 }
@@ -55,7 +54,7 @@ export function canPrepareAutopilot(
   return (
     role === 'owner' ||
     role === 'admin' ||
-    (role === 'member' && permissions.includes(AUTOPILOT_PREPARE_PERMISSION))
+    (role === 'member' && permissions.includes(VAT_FILE_PERMISSION))
   );
 }
 
