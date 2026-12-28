@@ -5642,11 +5642,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Batch 105 Step 0 (#13418, #13450): pre-register dual-mode meetings.{summary,transcribe} and vy.routine_run alongside required meetings.brief_daily.
+      // Batch 105 Step 0 (#13418, #13450) & Step 0b (#13567, #13559): pre-register mail.triage_and_extract, dual-mode meetings.{summary,transcribe}, and vy.routine_run alongside required meetings.brief_daily.
       const requiredSystemFeatures = [
         { feature: "meetings.brief_daily", module: "meetings" },
       ];
       const pendingSystemFeatures: Array<{ feature: string; module: string }> = [
+        { feature: "mail.triage_and_extract", module: "mail" },
         { feature: "meetings.summary", module: "meetings" },
         { feature: "meetings.transcribe", module: "meetings" },
         { feature: "vy.routine_run", module: "kernel" },
