@@ -136,6 +136,7 @@ import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { closeAutopilotCommands } from './close-autopilot.ts';
+import { vyLyDispatchCommands, vyLyDispatchQueries } from './vy-ly-dispatch.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
 import { costingTargetCommands, costingTargetQueries, financeCostingProjectPnlQuery } from './costing-projects.ts';
@@ -852,7 +853,7 @@ export { type FinancialStatements, type StatementLine, type UnmappedRow } from '
 export { type FinanceAging } from './aging.ts';
 export { type FinancePartyRanking } from './party-ranking.ts';
 
-export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, flowPrepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...costingTargetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...expenseCatRuleCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, ...costingOverheadCommands, ...closeAutopilotCommands, unusualEntriesReview];
+export const financeCommands: FinanceCommandList = [exportReceivableReview, recordPurchase, revisePurchase, prepareReversal, reverseEntry, journalExport, vatExport, ledgerExport, statementsExport, openingBalancePost, ...openingInvoiceCommands, periodLock, periodUnlock, booksRegimeSet, booksRegimeCancel, booksConfigureGlobal, bankImport, bankIngest, bankStatementConfirm, bankStatementReject, ...bankVoucherLinkCommands, ...bankFeeSettlementCommands, createAccount, updateAccount, setVendorDefaultAccount, partyBalanceConfirmation, prepareVoucher, flowPrepareVoucher, recordVoucher, prepareJournalVoucher, recordJournalVoucher, prepareYearClosing, recordYearClosing, portalListImport, portalListRemove, portalListRecord, missingInvoicesRequest, missingInvoicesReminderSet, missingInvoicesRemind, vatPaymentMark, vatReturnMark, ...taxFilingReceiptCommands, ...taxRiskExplanationCommands, ...ownerTaxBriefCommands, ...carryForwardCommands, ...taxAuditDossierCommands, ...fctCommands, ...portalSyncCommands, ...financeNotificationCommands, ...yearArchiveCommands, ...periodArchiveCommands, ...fixedAssetCommands, ...misaGoodsCodeCommands, ...cashForecastItemCommands, ...expenseBudgetCommands, ...costingTargetCommands, ...employeeAdvanceCommands, ...recurringExpenseCommands, ...recurringSalesInvoiceCommands, ...citYearInputCommands, ...categorizationCommands, ...intakeCommands(), ...bankFeedCommands, ...bankAccountNumberCommands, ...bankAccountRuleCommands, ...bankPartyRuleCommands, ...documentRequestCommands, ...periodReviewCommands, ...balanceConfirmationCommands, ...paymentCollectionCommands, ...paymentReminderCommands, ...collectionSettingCommands, ...stockSettingCommands, ...stockCostingCommands, ...stockWarehouseCommands, ...stockTransferCommands, ...stockLotCommands, ...einvoiceCommands, ...einvoiceConnectionCommands, ...exportTemplateCommands, ...integrationProbeCommands, ...marketplaceConnectionCommands, ...marketplaceStockWritebackCommands, ...marketplaceVatRateCommands, ...misaAmisConnectionCommands, ...misaAmisMatchCommands, ...misaAmisItemLookupCommands, ...misaAmisPushCommands, ...einvoiceIssueCommands, ...einvoiceCorrectionCommands, ...einvoiceNoticeCommands, ...supplierBankAccountCommands, ...supplierPaymentCommands, ...disbursementCommands, ...supplierPaymentBankFileCommands, ...supplierPaymentVietQrCommands, ...supplierPaymentSettleCommands, ...einvoiceJobCommands, ...stockCommands, ...stockLineCommands, ...orderHandoffCommands, ...stockCloseCommands, ...payrollPostingCommands, ...payrollPaymentCommands, ...stockCountCommands, ...stockOpeningCommands, ...stockExportCommands, ...marketplaceCommands, ...marketplaceReturnCommands, ...marketplaceColumnsCommands, ...marketplaceColumnProfileCommands, ...marketplaceIncomeCommands, ...marketplaceRetentionCommands, ...bankStatementRowsRetentionCommands, ...marketplaceSettlementCommands, ...marketplacePayoutCommands, ...marketplaceFeeClearingCommands, ...householdCommands, ...tt58ProfileCommands, ...householdBookCommands, ...householdTaxCommands, ...householdQttCommands, ...partnerApiCommands, ...financePartnerCommands, ...costingOverheadCommands, ...closeAutopilotCommands, ...expenseCatRuleCommands, ...vyLyDispatchCommands, unusualEntriesReview];
 
 export const financeQueries: FinanceQueryList = [
   ...booksHealthQueries,
@@ -1056,6 +1057,7 @@ export const financeQueries: FinanceQueryList = [
   financeRiskControlSummaryQuery,
   financeRecoveryVoidedListQuery,
   financeLyOpsKillSwitchQuery,
+  ...vyLyDispatchQueries,
   financePeriodicChecklistQuery,
   financeCostingProfitabilityQuery,
   financeCostingProjectPnlQuery,
@@ -1173,4 +1175,17 @@ export {
   type LoadLifecycleStatusesInput,
 } from './einvoice-lifecycle.ts';
 export * from './domain/supplier-mst-status.ts';
+export {
+  assertLyHiredForDispatch,
+  checkLyHiredReadiness,
+  computeVyLyDispatchRequestHash,
+  executeVyLyReadTool,
+  sanitizeDraftNote,
+  vyLyDispatchCommand,
+  vyLyDispatchCommands,
+  vyLyDispatchQueries,
+  vyLyDraftAcknowledgeCommand,
+  vyLyReadinessQuery,
+  type VyLyReadToolActorContext,
+} from './vy-ly-dispatch.ts';
 export * from './domain/bank-match-mst.ts';

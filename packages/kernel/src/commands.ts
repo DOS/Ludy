@@ -204,6 +204,8 @@ const PROPOSAL_COMMANDS = new Set([
   'crm.retainer.renewal_approve',
   // Messenger @mention R2/R3 coworker action proposal (#13387, Refs #13378): approved by an owner or admin via kernel.proposal.approve.
   'kernel.coworker.messenger_action_approved',
+  // Wave 31-3 Vy -> Ly draft acknowledgment (#13376): review-only, zero ledger/send/bank side effect.
+  'finance.vy_ly.draft_acknowledge',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;
@@ -1404,7 +1406,7 @@ export const BULK_ITEM_REFUSALS: ReadonlySet<string> = new Set([
 // The proposals approved one at a time, never in a batch: what opens the way to spend on an ad platform (ADR-0043 point 1,
 // #2294). The approver reads what changes on its own card, and one stale item must not decide the rest. A batch refuses them
 // item by item with BULK_NOT_ALLOWED, without running them.
-const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', 'kernel.coworker.messenger_action_approved', ...ENGAGE_PROPOSALS.map((p) => p.command)];
+const SINGLE_APPROVAL_COMMANDS = ['ads.write.enable', 'ads.account.enable_write', 'ads.cap.set', 'ads.autoboost.enable', 'ads.autopilot.policy_activate', 'ads.launches.unblock', 'ads.campaign.launch', 'ads.object.resume', 'ads.budget.raise', 'ads.schedule.extend', 'finance.einvoice.issue', 'finance.supplier_payment.record', 'finance.disbursement_batch.approve_dispatch', 'finance.supplier_payment.settle.record', 'finance.partner_reconciliation.apply', 'finance.advance_request.refund_approve', 'kernel.coworker.messenger_action_approved', 'finance.vy_ly.draft_acknowledge', ...ENGAGE_PROPOSALS.map((p) => p.command)];
 
 // Whether a nested approval's error refuses only that item.
 export function isBulkItemRefusal(error: unknown): error is DomainError {

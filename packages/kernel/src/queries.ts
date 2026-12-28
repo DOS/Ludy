@@ -11,6 +11,7 @@ import {
   NAMED_COWORKER_KEYS,
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
+  VY_LY_DRAFT_PROPOSAL_KIND,
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
@@ -20,6 +21,7 @@ import {
   zJournalVoucherProposal,
   zMarketplaceSettlementProposal,
   zSupplierPaymentPayload,
+  zVyLyDraftAckPayload,
   zId,
   plainLine,
   INBOX_COST_OBJECTS_MAX,
@@ -42,12 +44,14 @@ import {
   type ExpenseClaimProposalPayload,
   type FileStatus,
   type InboxJournalVoucherProposal,
+  type InboxVyLyDraftPreview,
   type JournalReversal,
   type NamedCoworkerKey,
   type PurchaseProposal,
   type SignatureStatus,
   type StagedStatementsPage,
   type SupplierPaymentPayload,
+  type VyLyDraftAckPayload,
   isEngageCardKind,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -255,6 +259,12 @@ function parseExpenseClaim(kind: string, raw: unknown): ExpenseClaimProposalPayl
   return result.success ? result.data : null;
 }
 
+function parseVyLyDraft(kind: string, raw: unknown): VyLyDraftAckPayload | null {
+  if (kind !== VY_LY_DRAFT_PROPOSAL_KIND) return null;
+  const result = zVyLyDraftAckPayload.safeParse(raw);
+  return result.success ? result.data : null;
+}
+
 // The stored signature status of an invoice proposal (#674), or null when it has none or holds anything else.
 function signatureStatusOf(value: string | null): SignatureStatus | null {
   const parsed = zSignatureStatus.safeParse(value);
@@ -423,6 +433,7 @@ function toInboxItem(row: {
   const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
   const advanceRefund = parseAdvanceRefund(row.kind, row.payload);
   const expenseClaim = parseExpenseClaim(row.kind, row.payload);
+  const vyLyDraft = parseVyLyDraft(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -437,8 +448,8 @@ function toInboxItem(row: {
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? null,
+    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? vyLyDraft?.totalAmount ?? null,
+    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? vyLyDraft?.asOfDate ?? null,
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -932,6 +943,66 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
+    // Vy -> Ly draft action proposals expose itemized party names and amounts strictly to owner/admin reviewers (#13376).
+    const parsedVyLyDraft = ctx.role === 'owner' || ctx.role === 'admin' ? parseVyLyDraft(row.kind, row.payload) : null;
+    let vyLyDraftPreview: InboxVyLyDraftPreview | null = null;
+    if (parsedVyLyDraft) {
+      const partyIds = [...new Set(parsedVyLyDraft.items.map((item) => item.partyId.toLowerCase()))];
+      const partyRows =
+        partyIds.length > 0
+          ? await ctx.trx
+              .selectFrom('ludy_kernel.party')
+              .select(['id', 'name'])
+              .where('org_id', '=', ctx.orgId)
+              .where(sql<boolean>`id = ANY(${sql.val(partyIds)}::uuid[])`)
+              .execute()
+          : [];
+      const partyNameById = new Map(partyRows.map((p) => [p.id.toLowerCase(), p.name]));
+      if (parsedVyLyDraft.draftType === 'ar_reminder_drafts') {
+        vyLyDraftPreview = {
+          draftType: 'ar_reminder_drafts',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          stage: parsedVyLyDraft.stage,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            partyId: item.partyId.toLowerCase(),
+            partyName: partyNameById.get(item.partyId.toLowerCase()) ?? null,
+            stage: item.stage,
+            level: item.level,
+            invoiceCount: item.invoiceCount,
+            total: item.total,
+            currency: item.currency,
+            note: item.note,
+          })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'ap_payout_batch_draft',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            supplierPaymentId: item.supplierPaymentId.toLowerCase(),
+            purchaseDocumentId: item.purchaseDocumentId.toLowerCase(),
+            partyId: item.partyId.toLowerCase(),
+            partyName: partyNameById.get(item.partyId.toLowerCase()) ?? null,
+            invoiceNumber: item.invoiceNumber,
+            dueDate: item.dueDate,
+            amount: item.amount,
+            currency: item.currency,
+          })),
+        };
+      }
+    }
     const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher);
     const parsedPurchasePayload = parsePayload(row.kind, row.payload);
     const detailOverrideStats =
@@ -988,6 +1059,7 @@ export const inboxGet = defineQuery({
       advanceRequest: parseAdvanceRequest(row.kind, row.payload),
       advanceRefund: parseAdvanceRefund(row.kind, row.payload),
       expenseClaim: parseExpenseClaim(row.kind, row.payload),
+      vyLyDraft: vyLyDraftPreview,
       // The text an AI coworker proposes may be a reply in a thread this reader may not read (a private message, an email): only the people who approve it, owners and admins, who read every thread, see it.
       engage: engage,
       error: null,

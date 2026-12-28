@@ -1225,7 +1225,7 @@ export interface WriteBackAction {
 // member deleted by hand and that has not changed since, produce nothing.
 export const calendarWriteBackPlan = defineQuery({
   name: 'kernel.calendar.writeback_plan',
-  input: z.strictObject({ connectionId: zId, now: zInstant.optional() }),
+  input: z.strictObject({ connectionId: zId, now: zInstant.optional(), eventId: zId.optional() }),
   access: 'system',
   handler: async (ctx, input): Promise<{ actions: WriteBackAction[] }> => {
     const conn = await ctx.trx
@@ -1237,9 +1237,34 @@ export const calendarWriteBackPlan = defineQuery({
     if (!conn || conn.status !== 'active' || !canWriteBackWith(conn.provider, conn.scopes)) return { actions: [] };
     const nowMs = input.now === undefined ? Date.now() : Date.parse(input.now);
     const since = new Date(nowMs - WRITE_BACK_BACK_MS);
+    // Slice 2 (#13257): opt-in manual event write-back targets Google Calendar connections only.
+    const manualWriteBack = conn.provider === 'google';
+    type PlanEvent = { id: string; kind: string; starts_at: Date | string; ends_at: Date | string; time_zone: string; title: string | null; status: string; conference: boolean; all_day: boolean; sync_external: boolean };
+    type PlanLink = { event_id: string; external_id: string; state: string; synced_hash: string; attempts: number; updated_at: Date | string };
+    // Fast path (#13426): re-check a single planned event immediately before an outbound provider write so an event
+    // opted out (sync_external = false), cancelled, removed, or edited mid-batch never sends stale data.
+    let singleEvent: PlanEvent | undefined;
+    if (input.eventId !== undefined) {
+      singleEvent = await ctx.trx
+        .selectFrom('ludy_kernel.calendar_event')
+        .select(['id', 'kind', 'starts_at', 'ends_at', 'time_zone', 'title', 'status', 'conference', 'all_day', 'sync_external'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.eventId)
+        .where('user_id', '=', conn.user_id)
+        .where('kind', 'in', ['booking', 'todo', 'manual'])
+        .executeTakeFirst();
+      if (!singleEvent) return { actions: [] };
+      if (singleEvent.kind === 'booking' && !conn.write_back) return { actions: [] };
+      if (singleEvent.kind === 'manual' && (!manualWriteBack || (!conn.write_back && singleEvent.status === 'active' && singleEvent.sync_external))) {
+        return { actions: [] };
+      }
+    }
+    const needMeetCheck =
+      conn.write_back &&
+      (singleEvent === undefined || (singleEvent.conference && singleEvent.status === 'active' && (singleEvent.kind === 'booking' || singleEvent.kind === 'manual')));
     // A host with two Google connections that write back has the event written to both, but only one asks for the Meet (C7, #1375): the one connected first, so a
     // booking has one join link and the one the booking records is the one its event holds.
-    const meetConnection = conn.write_back
+    const meetConnection = needMeetCheck
       ? await ctx.trx
           .selectFrom('ludy_kernel.calendar_connection')
           .select('id')
@@ -1255,13 +1280,10 @@ export const calendarWriteBackPlan = defineQuery({
           .executeTakeFirst()
       : undefined;
     const asksForMeet = meetConnection?.id === input.connectionId;
-    const notesAppOn = conn.write_back_todos
+    const needNotesCheck = conn.write_back_todos && (singleEvent === undefined || (singleEvent.kind === 'todo' && singleEvent.status === 'active'));
+    const notesAppOn = needNotesCheck
       ? (await sql<{ on: boolean }>`SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'notes') AS on`.execute(ctx.trx)).rows[0]?.on === true
       : false;
-    // Slice 2 (#13257): opt-in manual event write-back targets Google Calendar connections only.
-    const manualWriteBack = conn.provider === 'google';
-    type PlanEvent = { id: string; kind: string; starts_at: Date | string; ends_at: Date | string; time_zone: string; title: string | null; status: string; conference: boolean; all_day: boolean; sync_external: boolean };
-    type PlanLink = { event_id: string; external_id: string; state: string; synced_hash: string; attempts: number; updated_at: Date | string };
     const actions: WriteBackAction[] = [];
     const linksOf = async (ids: string[]): Promise<Map<string, PlanLink>> => {
       if (ids.length === 0) return new Map();
@@ -1309,7 +1331,7 @@ export const calendarWriteBackPlan = defineQuery({
             }
             continue;
           }
-          if (!window && !link) continue;
+          if (!window && (!link || link.state === 'removed')) continue;
           const summary = e.title ?? MANUAL_WRITEBACK_DEFAULT_SUMMARY;
           const hashOpts = e.all_day ? { allDay: true, timeZone: e.time_zone } : undefined;
           const hash = writeBackHash(new Date(e.starts_at), new Date(e.ends_at), summary, hashOpts);
@@ -1366,6 +1388,17 @@ export const calendarWriteBackPlan = defineQuery({
         actions.push({ eventId: e.id, externalId, kind: 'upsert', summary, startsAt: new Date(e.starts_at).toISOString(), endsAt: new Date(e.ends_at).toISOString(), conference: wantsMeet, hash });
       }
     };
+    if (singleEvent !== undefined) {
+      const inWindow = new Date(singleEvent.ends_at).getTime() > since.getTime();
+      const window = inWindow && (singleEvent.kind === 'todo' ? conn.write_back_todos : conn.write_back);
+      const links = await linksOf([singleEvent.id]);
+      const todoTitles =
+        singleEvent.kind === 'todo' && singleEvent.status === 'active' && window && conn.todo_write_back_titles && notesAppOn
+          ? await todoWriteBackTitlesOf(ctx, input.connectionId, [singleEvent.id])
+          : new Map<string, string>();
+      planEvents([singleEvent], links, window, todoTitles);
+      return { actions: actions.slice(0, PLAN_LIMIT) };
+    }
     const activeKinds: Array<'booking' | 'todo' | 'manual'> = [
       ...(conn.write_back ? (manualWriteBack ? (['booking', 'manual'] as const) : (['booking'] as const)) : []),
       ...(conn.write_back_todos ? (['todo'] as const) : []),

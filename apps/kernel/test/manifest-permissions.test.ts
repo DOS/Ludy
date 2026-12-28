@@ -45,6 +45,7 @@ describe('module manifests declare their permissions (#1630)', () => {
       'command finance.period.unlock: finance.period.unlock',
       'command finance.tax_filing_receipt.record: finance.vat.file',
       'command finance.vat.return_mark: finance.vat.file',
+      'command finance.vy_ly.dispatch: finance.vat.file',
       'command hr.addendum.create: hr.payroll.run',
       'command hr.addendum.esign.link: hr.payroll.run',
       'command hr.addendum.esign.sync: hr.payroll.run',

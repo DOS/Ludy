@@ -828,7 +828,7 @@ export const PLAIN_ADDRESS = /^[^\s,;<>@"()[\]\\]+@[^\s,;<>@"()[\]\\]+\.[^\s,;<>
 
 // A digest of the very invoices of a draft (their ids, sorted): the draft carries it, the send recomputes it, so a customer with any number of invoices is held to the
 // set the person reviewed without sending the ids back.
-function invoiceKey(invoices: readonly OpenInvoice[]): string {
+export function invoiceKey(invoices: readonly OpenInvoice[]): string {
   return sha256Hex(
     invoices
       .map((i) => `${i.id}:${i.dueDate}:${i.amountDue}:${i.currency.trim().toUpperCase()}:${i.foreignAmountDue ?? ''}`)
