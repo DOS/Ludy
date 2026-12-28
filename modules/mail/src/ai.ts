@@ -3,6 +3,7 @@
 // Network-free, AI-free DB read/write commands for Vy email triage, thread summary,
 // and author-private tainted reply drafts. Model calls live exclusively in apps/kernel/src/mail-ai.ts
 // and apps/kernel/src/mail-worker.ts via @ludy/agent.
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -141,12 +142,38 @@ async function callerCanWriteMailbox(
   return role === 'manager' || role === 'sender';
 }
 
+function digestVisibleMessages(rows: ReadonlyArray<{ id: string; updated_at: Date | string }>): string {
+  const payload = rows.map((r) => `${r.id}:${isoOf(r.updated_at)}`).join('|');
+  return createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
+async function computeVisibleThreadDigest(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  mailboxId: string,
+  threadId: string,
+  limit: number,
+): Promise<string> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select(['id', 'updated_at'])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId)
+    .where('status', '<>', 'draft')
+    .where('pii_erased_at', 'is', null)
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .limit(limit)
+    .execute();
+  return digestVisibleMessages(rows.reverse());
+}
+
 async function loadNonDraftThreadMessages(
   ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
   mailboxId: string,
   threadId: string,
   limit: number,
-): Promise<{ messages: MailAiMessageInputView[]; latestMessageId: string | null }> {
+): Promise<{ messages: MailAiMessageInputView[]; latestMessageId: string | null; sourceDigest: string }> {
   // Fetch the newest `limit` non-draft, non-erased messages so author_only drafts NEVER leak into
   // shared summaries, triage outputs, or cross-member reply grounding, then return oldest-to-newest.
   const rows = await ctx.trx
@@ -156,6 +183,7 @@ async function loadNonDraftThreadMessages(
       'direction',
       'sent_at',
       'created_at',
+      'updated_at',
       'from_address',
       'from_name',
       'to_addresses',
@@ -175,6 +203,7 @@ async function loadNonDraftThreadMessages(
 
   const latestMessageId = rows[0]?.id ?? null;
   const ordered = rows.reverse();
+  const sourceDigest = digestVisibleMessages(ordered);
   const ids = ordered.map((r) => r.id);
   const attMap = new Map<string, Array<{ filename: string; contentType: string; sizeBytes: number }>>();
   if (ids.length > 0) {
@@ -200,6 +229,7 @@ async function loadNonDraftThreadMessages(
 
   return {
     latestMessageId,
+    sourceDigest,
     messages: ordered.map((m) => ({
       direction: m.direction,
       sentAtIso: isoOf(m.sent_at ?? m.created_at),
@@ -483,7 +513,7 @@ export const mailAiTriageSource = defineQuery({
       });
     }
 
-    const { messages } = await loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_TRIAGE_MESSAGES);
+    const { messages, sourceDigest } = await loadNonDraftThreadMessages(ctx, mailbox.id, thread.id, MAX_TRIAGE_MESSAGES);
     if (messages.length === 0) {
       return zMailAiTriageSourceView.parse({
         eligible: false,
@@ -539,6 +569,7 @@ export const mailAiTriageSource = defineQuery({
       ownerUserId: mailbox.owner_user_id,
       aiStopped,
       threadSubject: thread.subject,
+      sourceDigest,
       messages,
       candidateLinks,
     });
@@ -598,6 +629,18 @@ export const mailAiTriageApply = defineCommand({
       }
     }
 
+    // Guard against PDPL erasure / mid-flight message edits re-introducing scrubbed content into ai_action_items.
+    if (input.sourceDigest !== undefined) {
+      const currentDigest = await computeVisibleThreadDigest(ctx, mailbox.id, thread.id, MAX_TRIAGE_MESSAGES);
+      if (currentDigest !== input.sourceDigest) {
+        throw new DomainError(
+          'MAIL_THREAD_CHANGED',
+          409,
+          'Chuỗi email đã thay đổi hoặc xóa dữ liệu cá nhân trong lúc phân loại',
+        );
+      }
+    }
+
     let invoiceFlagged = thread.has_invoice_candidate;
     if (input.invoiceAttachmentNames.length > 0) {
       const lowerNames = [...new Set(input.invoiceAttachmentNames.map((n) => n.trim().toLowerCase()).filter(Boolean))];
@@ -607,7 +650,7 @@ export const mailAiTriageApply = defineCommand({
           .set({ invoice_candidate: true })
           .where('a.org_id', '=', ctx.orgId)
           .where('a.mailbox_id', '=', thread.mailbox_id)
-          .where(sql<boolean>`pg_catalog.lower(a.filename) = ANY(${lowerNames}::text[])`)
+          .where(sql<boolean>`pg_catalog.left(pg_catalog.lower(a.filename), 160) = ANY(${lowerNames}::text[])`)
           .where(sql<boolean>`EXISTS (
             SELECT 1 FROM ludy_mail.message m
             WHERE m.org_id = a.org_id
@@ -753,6 +796,7 @@ export const mailAiSummarySource = defineQuery({
       vyAllowed,
       aiStopped: stopState.stopped,
       memberVyAgentId: stopState.memberVyAgentId,
+      sourceDigest: loaded.sourceDigest,
       messages: loaded.messages,
     });
   },
@@ -786,6 +830,18 @@ export const mailAiSummarizeThread = defineCommand({
       const [vyAllowed, stopState] = await Promise.all([callerCanUseVy(ctx), isMailAiStopped(ctx)]);
       if (!vyAllowed || stopState.stopped) {
         throw new DomainError('AI_STOPPED', 422, 'Vy đang tạm dừng hoặc bạn không còn quyền dùng Vy');
+      }
+    }
+
+    // Guard against PDPL erasure / mid-flight message edits re-introducing scrubbed content into ai_summary.
+    if (input.sourceDigest !== undefined) {
+      const currentDigest = await computeVisibleThreadDigest(ctx, thread.mailbox_id, thread.id, MAX_SUMMARY_MESSAGES);
+      if (currentDigest !== input.sourceDigest) {
+        throw new DomainError(
+          'MAIL_THREAD_CHANGED',
+          409,
+          'Chuỗi email đã thay đổi hoặc xóa dữ liệu cá nhân trong lúc tóm tắt; vui lòng thử lại',
+        );
       }
     }
 
@@ -891,6 +947,7 @@ export const mailAiDraftReplySource = defineQuery({
       vyAllowed,
       aiStopped: stopState.stopped,
       memberVyAgentId: stopState.memberVyAgentId,
+      sourceDigest: loaded.sourceDigest,
       messages: loaded.messages,
     });
   },

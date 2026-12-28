@@ -756,6 +756,7 @@ export const zMailAiTriageSourceView = z.strictObject({
   ownerUserId: zId.nullable(),
   aiStopped: z.boolean(),
   threadSubject: z.string(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
   messages: z.array(zMailAiMessageInputView),
   candidateLinks: z.array(zMailAiTriageCandidateLinkView),
 });
@@ -779,6 +780,7 @@ export const zMailAiTriageApplyInput = z.strictObject({
   invoiceAttachmentNames: z.array(z.string().max(160)).max(20),
   mode: z.enum(['ai', 'deterministic']),
   agentId: zId.nullable().optional(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
 });
 export type MailAiTriageApplyInput = z.infer<typeof zMailAiTriageApplyInput>;
 
@@ -798,6 +800,7 @@ export const zMailAiSummarySourceView = z.strictObject({
   vyAllowed: z.boolean(),
   aiStopped: z.boolean(),
   memberVyAgentId: zId.nullable(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
   messages: z.array(zMailAiMessageInputView),
 });
 export type MailAiSummarySourceView = z.infer<typeof zMailAiSummarySourceView>;
@@ -812,6 +815,7 @@ export const zMailAiSummaryPersistInput = z.strictObject({
   source: z.enum(['ai', 'deterministic']),
   aiState: z.enum(MAIL_AI_STATES),
   requestFingerprint: z.string().min(1).max(128).optional(),
+  sourceDigest: z.string().regex(SHA256_RE).optional(),
 });
 export type MailAiSummaryPersistInput = z.infer<typeof zMailAiSummaryPersistInput>;
 

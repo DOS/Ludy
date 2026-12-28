@@ -1064,6 +1064,7 @@ export async function runMailAiTriageJob(
   let triageData: MailTriageData | null = null;
   let mode: 'ai' | 'deterministic' = 'deterministic';
   let privateAgentId: string | null = null;
+  let sourceDigest: string | undefined;
 
   if (meta.mailboxScope === 'private') {
     if (!meta.ownerUserId) {
@@ -1080,7 +1081,7 @@ export async function runMailAiTriageJob(
       try {
         started = await deps.runtime.execute<{ agentId: string; runId: string; resultId: string; expiresAt: string }>(
           'kernel.member_vy.run.start_daily',
-          { userId: meta.ownerUserId, feature: 'vy.routine_run', subjectId: meta.threadId },
+          { userId: meta.ownerUserId, feature: 'mail.triage_and_extract', subjectId: meta.threadId },
           { actor: SYSTEM_TRIAGE_ACTOR, orgId },
         );
         privateAgentId = started.agentId;
@@ -1121,6 +1122,7 @@ export async function runMailAiTriageJob(
       if (!source.eligible) {
         return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
       }
+      sourceDigest = source.sourceDigest;
 
       const triageInput: MailTriageInput = {
         language: 'vi',
@@ -1240,6 +1242,7 @@ export async function runMailAiTriageJob(
     if (!source.eligible) {
       return { status: 'skipped', mode: 'skipped', reason: source.skipReason ?? 'not_eligible' };
     }
+    sourceDigest = source.sourceDigest;
 
     const triageInput: MailTriageInput = {
       language: 'vi',
@@ -1304,13 +1307,17 @@ export async function runMailAiTriageJob(
         invoiceAttachmentNames: triageData.invoiceAttachmentNames,
         mode,
         agentId: privateAgentId,
+        ...(sourceDigest ? { sourceDigest } : {}),
       },
       { actor: SYSTEM_TRIAGE_ACTOR, orgId },
     );
   } catch (error: unknown) {
     if (
       error instanceof DomainError &&
-      (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' || error.code === 'MAIL_THREAD_NOT_FOUND' || error.code === 'AI_STOPPED')
+      (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' ||
+        error.code === 'MAIL_THREAD_NOT_FOUND' ||
+        error.code === 'MAIL_THREAD_CHANGED' ||
+        error.code === 'AI_STOPPED')
     ) {
       return { status: 'skipped', mode: 'skipped', reason: error.code };
     }

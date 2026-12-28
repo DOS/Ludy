@@ -499,8 +499,15 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
         )
       ).rows[0]!;
       const vyRuns = (
-        await c.query<{ status: string; member_user_id: string; body: string | null; agent_id: string }>(
-          `SELECT r.status, a.member_user_id, mvr.body, a.id AS agent_id
+        await c.query<{
+          status: string;
+          feature: string;
+          module: string;
+          member_user_id: string;
+          body: string | null;
+          agent_id: string;
+        }>(
+          `SELECT r.status, r.feature, r.module, a.member_user_id, mvr.body, a.id AS agent_id
            FROM ludy_kernel.ai_run r
            JOIN ludy_kernel.agent a ON a.org_id = r.org_id AND a.id = r.agent_id
            JOIN ludy_kernel.member_vy_result mvr ON mvr.org_id = r.org_id AND mvr.run_id = r.id
@@ -533,6 +540,8 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
     });
     expect(dbState.vyRuns).toHaveLength(1);
     expect(dbState.vyRuns[0]!.status).toBe('succeeded');
+    expect(dbState.vyRuns[0]!.feature).toBe('mail.triage_and_extract');
+    expect(dbState.vyRuns[0]!.module).toBe('mail');
     expect(dbState.vyRuns[0]!.member_user_id).toBe(memberA.userId);
     expect(dbState.vyRuns[0]!.body).not.toContain('hoa don');
     expect(dbState.usageRows.length).toBeGreaterThanOrEqual(1);
@@ -581,9 +590,9 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     await withAdmin(async (c) => {
       await c.query(
-        `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now()
+        `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now(), released_by = $3
          WHERE org_id = $1 AND scope = 'agent' AND target = $2 AND released_at IS NULL`,
-        [orgA, memberVyAgentId],
+        [orgA, memberVyAgentId, ownerA.userId],
       );
     });
 
@@ -627,9 +636,9 @@ suite('Ludy Mail Slice 4b Vy AI & 4 cross-app superpowers invariants (#13559)', 
 
     await withAdmin(async (c) => {
       await c.query(
-        `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now()
+        `UPDATE ludy_kernel.kill_switch SET released_at = pg_catalog.now(), released_by = $2
          WHERE org_id = $1 AND scope = 'module' AND target = 'mail' AND released_at IS NULL`,
-        [orgA],
+        [orgA, ownerA.userId],
       );
     });
 

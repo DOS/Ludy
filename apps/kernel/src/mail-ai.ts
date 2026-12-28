@@ -279,6 +279,7 @@ export async function summarizeMailThreadInteractive(
             source: kind,
             aiState: state,
             requestFingerprint,
+            ...(source.sourceDigest ? { sourceDigest: source.sourceDigest } : {}),
           },
           {
             actor,
