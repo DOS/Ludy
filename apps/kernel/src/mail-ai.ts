@@ -56,6 +56,35 @@ import { guardAiMeter } from './ai-meter.ts';
 
 const MAX_FINANCE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
+// Process-local in-flight guard so concurrent retries carrying the same idempotencyKey while an LLM call
+// is still running receive 409 RETRY (or 422 IDEMPOTENCY_MISMATCH on payload mismatch) instead of racing
+// into DraftBudget fallback_busy and hijacking the idempotency row.
+const inFlightIdempotency = new Map<string, string>();
+
+function acquireInFlightIdempotency(
+  orgId: string,
+  userId: string,
+  command: 'mail.ai.summarize_thread' | 'mail.ai.draft_reply',
+  idempotencyKey: string | undefined,
+  requestFingerprint: string,
+): (() => void) | null {
+  if (!idempotencyKey) return null;
+  const flightKey = `${orgId}:${userId}:${command}:${idempotencyKey}`;
+  const activeFingerprint = inFlightIdempotency.get(flightKey);
+  if (activeFingerprint !== undefined) {
+    if (activeFingerprint !== requestFingerprint) {
+      throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
+    }
+    throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
+  }
+  inFlightIdempotency.set(flightKey, requestFingerprint);
+  return () => {
+    if (inFlightIdempotency.get(flightKey) === requestFingerprint) {
+      inFlightIdempotency.delete(flightKey);
+    }
+  };
+}
+
 export interface MailAiPort {
   summarizeThread(input: MailThreadSummaryInput): Promise<MailThreadSummaryResult>;
   draftReply(input: MailReplyDraftInput): Promise<MailReplyDraftResult>;
@@ -146,140 +175,149 @@ export async function summarizeMailThreadInteractive(
     persist,
   });
 
-  if (input.idempotencyKey && persist) {
-    const replay = await lookupIdempotencyReplay(
-      deps.runtime,
-      orgId,
-      actor,
-      'mail.ai.summarize_thread',
-      input.idempotencyKey,
-      requestFingerprint,
-    );
-    if (replay.hit) {
-      return zMailAiSummarizeThreadResult.parse(replay.result);
-    }
-  }
+  const releaseInFlight = persist
+    ? acquireInFlightIdempotency(orgId, actor.userId, 'mail.ai.summarize_thread', input.idempotencyKey, requestFingerprint)
+    : null;
 
-  const source = await deps.runtime.query<MailAiSummarySourceView>(
-    'mail.ai.summary_source',
-    { threadId: input.threadId },
-    { actor, orgId },
-  );
-
-  const agentInput: MailThreadSummaryInput = {
-    language,
-    threadSubject: source.threadSubject,
-    messages: source.messages,
-  };
-
-  let data: MailThreadSummaryData = buildFallbackMailThreadSummary(agentInput);
-  let sourceKind: 'ai' | 'deterministic' = 'deterministic';
-  let aiState: MailAiState = 'fallback_ai_off';
-
-  if (!source.vyAllowed || source.aiStopped) {
-    aiState = 'fallback_paused';
-  } else if (!deps.aiEnabled || !deps.aiPort || !deps.meter) {
-    aiState = 'fallback_ai_off';
-  } else {
-    const ticket = deps.budget.take(orgId, actor.userId);
-    if (!ticket.allowed) {
-      aiState = 'fallback_busy';
-    } else {
-      try {
-        const guarded = makeMailKillSwitchGuard(
-          deps.runtime,
-          orgId,
-          actor,
-          deps.meter,
-          () => ticket.refund?.(),
-        );
-        const res = await withAiScope(
-          {
-            orgId,
-            ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
-            meter: guarded,
-          },
-          () => deps.aiPort!.summarizeThread(agentInput),
-        );
-        if (res.kind === 'ok') {
-          data = res.data;
-          sourceKind = 'ai';
-          aiState = 'used';
-        } else if (res.kind === 'refused') {
-          aiState = 'fallback_refused';
-        } else {
-          aiState = 'fallback_error';
-        }
-      } catch (error: unknown) {
-        if (error instanceof AiMeterMissingError) throw error;
-        if (error instanceof AiBudgetExhaustedError) {
-          aiState = 'fallback_budget';
-        } else if (error instanceof MailAiDisabledError) {
-          aiState = 'fallback_ai_off';
-        } else if (error instanceof DomainError && (error.code === 'AI_STOPPED' || error.code === 'VY_NOT_ALLOWED')) {
-          aiState = 'fallback_paused';
-        } else {
-          aiState = 'fallback_error';
-        }
-      } finally {
-        ticket.release();
-      }
-    }
-  }
-
-  if (persist && source.canWriteThread) {
-    try {
-      const saved = await deps.runtime.execute<{ result: MailAiSummarizeThreadResult }>(
+  try {
+    if (input.idempotencyKey && persist) {
+      const replay = await lookupIdempotencyReplay(
+        deps.runtime,
+        orgId,
+        actor,
         'mail.ai.summarize_thread',
-        {
-          threadId: source.threadId,
-          summary: data.summary.slice(0, 2000),
-          bullets: data.bullets,
-          keyDecisions: data.keyDecisions,
-          openQuestions: data.openQuestions,
-          nextSteps: data.nextSteps,
-          source: sourceKind,
-          aiState,
-          requestFingerprint,
-        },
-        {
-          actor,
-          orgId,
-          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-        },
+        input.idempotencyKey,
+        requestFingerprint,
       );
-      return zMailAiSummarizeThreadResult.parse(saved.result);
-    } catch (error: unknown) {
-      if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
-        const replay = await lookupIdempotencyReplay(
-          deps.runtime,
-          orgId,
-          actor,
-          'mail.ai.summarize_thread',
-          input.idempotencyKey,
-          requestFingerprint,
-        );
-        if (replay.hit) {
-          return zMailAiSummarizeThreadResult.parse(replay.result);
+      if (replay.hit) {
+        return zMailAiSummarizeThreadResult.parse(replay.result);
+      }
+    }
+
+    const source = await deps.runtime.query<MailAiSummarySourceView>(
+      'mail.ai.summary_source',
+      { threadId: input.threadId },
+      { actor, orgId },
+    );
+
+    const agentInput: MailThreadSummaryInput = {
+      language,
+      threadSubject: source.threadSubject,
+      messages: source.messages,
+    };
+
+    let data: MailThreadSummaryData = buildFallbackMailThreadSummary(agentInput);
+    let sourceKind: 'ai' | 'deterministic' = 'deterministic';
+    let aiState: MailAiState = 'fallback_ai_off';
+
+    if (!source.vyAllowed || source.aiStopped) {
+      aiState = 'fallback_paused';
+    } else if (!deps.aiEnabled || !deps.aiPort || !deps.meter) {
+      aiState = 'fallback_ai_off';
+    } else {
+      const ticket = deps.budget.take(orgId, actor.userId);
+      if (!ticket.allowed) {
+        aiState = 'fallback_busy';
+      } else {
+        try {
+          const guarded = makeMailKillSwitchGuard(
+            deps.runtime,
+            orgId,
+            actor,
+            deps.meter,
+            () => ticket.refund?.(),
+          );
+          const res = await withAiScope(
+            {
+              orgId,
+              ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
+              meter: guarded,
+            },
+            () => deps.aiPort!.summarizeThread(agentInput),
+          );
+          if (res.kind === 'ok') {
+            data = res.data;
+            sourceKind = 'ai';
+            aiState = 'used';
+          } else if (res.kind === 'refused') {
+            aiState = 'fallback_refused';
+          } else {
+            aiState = 'fallback_error';
+          }
+        } catch (error: unknown) {
+          if (error instanceof AiMeterMissingError) throw error;
+          if (error instanceof AiBudgetExhaustedError) {
+            aiState = 'fallback_budget';
+          } else if (error instanceof MailAiDisabledError) {
+            aiState = 'fallback_ai_off';
+          } else if (error instanceof DomainError && (error.code === 'AI_STOPPED' || error.code === 'VY_NOT_ALLOWED')) {
+            aiState = 'fallback_paused';
+          } else {
+            aiState = 'fallback_error';
+          }
+        } finally {
+          ticket.release();
         }
       }
-      throw error;
     }
-  }
 
-  return zMailAiSummarizeThreadResult.parse({
-    threadId: source.threadId,
-    summary: data.summary,
-    bullets: data.bullets,
-    keyDecisions: data.keyDecisions,
-    openQuestions: data.openQuestions,
-    nextSteps: data.nextSteps,
-    aiState,
-    source: sourceKind,
-    tainted: true,
-    humanApprovalRequired: true,
-    persisted: false,
-  });
+    if (persist && source.canWriteThread) {
+      const persistIdemKey = aiState === 'fallback_busy' ? undefined : input.idempotencyKey;
+      try {
+        const saved = await deps.runtime.execute<{ result: MailAiSummarizeThreadResult }>(
+          'mail.ai.summarize_thread',
+          {
+            threadId: source.threadId,
+            summary: data.summary.slice(0, 2000),
+            bullets: data.bullets,
+            keyDecisions: data.keyDecisions,
+            openQuestions: data.openQuestions,
+            nextSteps: data.nextSteps,
+            source: sourceKind,
+            aiState,
+            requestFingerprint,
+          },
+          {
+            actor,
+            orgId,
+            ...(persistIdemKey ? { idempotencyKey: persistIdemKey } : {}),
+          },
+        );
+        return zMailAiSummarizeThreadResult.parse(saved.result);
+      } catch (error: unknown) {
+        if (persistIdemKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+          const replay = await lookupIdempotencyReplay(
+            deps.runtime,
+            orgId,
+            actor,
+            'mail.ai.summarize_thread',
+            persistIdemKey,
+            requestFingerprint,
+          );
+          if (replay.hit) {
+            return zMailAiSummarizeThreadResult.parse(replay.result);
+          }
+        }
+        throw error;
+      }
+    }
+
+    return zMailAiSummarizeThreadResult.parse({
+      threadId: source.threadId,
+      summary: data.summary,
+      bullets: data.bullets,
+      keyDecisions: data.keyDecisions,
+      openQuestions: data.openQuestions,
+      nextSteps: data.nextSteps,
+      aiState,
+      source: sourceKind,
+      tainted: true,
+      humanApprovalRequired: true,
+      persisted: false,
+    });
+  } finally {
+    releaseInFlight?.();
+  }
 }
 
 /**
@@ -310,115 +348,16 @@ export async function draftMailReplyInteractive(
     userGuidance,
   });
 
-  if (input.idempotencyKey) {
-    const replay = await lookupIdempotencyReplay(
-      deps.runtime,
-      orgId,
-      actor,
-      'mail.ai.draft_reply',
-      input.idempotencyKey,
-      requestFingerprint,
-    );
-    if (replay.hit) {
-      return zMailAiDraftReplyResult.parse(replay.result);
-    }
-  }
-
-  const source = await deps.runtime.query<MailAiDraftReplySourceView>(
-    'mail.ai.draft_reply_source',
-    { threadId: input.threadId },
-    { actor, orgId },
+  const releaseInFlight = acquireInFlightIdempotency(
+    orgId,
+    actor.userId,
+    'mail.ai.draft_reply',
+    input.idempotencyKey,
+    requestFingerprint,
   );
 
-  const agentInput: MailReplyDraftInput = {
-    language,
-    tone,
-    threadSubject: source.threadSubject,
-    messages: source.messages,
-    senderDisplayName: source.senderDisplayName,
-    orgName: source.orgName,
-    signatureText: source.signatureText,
-    userGuidance,
-  };
-
-  let data: MailReplyDraftData = buildFallbackMailReplyDraft(agentInput);
-  let sourceKind: 'ai' | 'deterministic' = 'deterministic';
-  let aiState: MailAiState = 'fallback_ai_off';
-
-  if (!source.vyAllowed || source.aiStopped) {
-    aiState = 'fallback_paused';
-  } else if (!deps.aiEnabled || !deps.aiPort || !deps.meter) {
-    aiState = 'fallback_ai_off';
-  } else {
-    const ticket = deps.budget.take(orgId, actor.userId);
-    if (!ticket.allowed) {
-      aiState = 'fallback_busy';
-    } else {
-      try {
-        const guarded = makeMailKillSwitchGuard(
-          deps.runtime,
-          orgId,
-          actor,
-          deps.meter,
-          () => ticket.refund?.(),
-        );
-        const res = await withAiScope(
-          {
-            orgId,
-            ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
-            meter: guarded,
-          },
-          () => deps.aiPort!.draftReply(agentInput),
-        );
-        if (res.kind === 'ok') {
-          data = res.data;
-          sourceKind = 'ai';
-          aiState = 'used';
-        } else if (res.kind === 'refused') {
-          aiState = 'fallback_refused';
-        } else {
-          aiState = 'fallback_error';
-        }
-      } catch (error: unknown) {
-        if (error instanceof AiMeterMissingError) throw error;
-        if (error instanceof AiBudgetExhaustedError) {
-          aiState = 'fallback_budget';
-        } else if (error instanceof MailAiDisabledError) {
-          aiState = 'fallback_ai_off';
-        } else if (error instanceof DomainError && (error.code === 'AI_STOPPED' || error.code === 'VY_NOT_ALLOWED')) {
-          aiState = 'fallback_paused';
-        } else {
-          aiState = 'fallback_error';
-        }
-      } finally {
-        ticket.release();
-      }
-    }
-  }
-
   try {
-    const saved = await deps.runtime.execute<{ result: MailAiDraftReplyResult }>(
-      'mail.ai.draft_reply',
-      {
-        threadId: source.threadId,
-        subject: data.subject,
-        bodyText: data.bodyText,
-        replyAll,
-        sourceMessageId: source.sourceMessageId,
-        source: sourceKind,
-        aiState,
-        cautionNote: data.cautionNote,
-        requestFingerprint,
-      },
-      {
-        actor,
-        orgId,
-        ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
-      },
-    );
-    return zMailAiDraftReplyResult.parse(saved.result);
-  } catch (error: unknown) {
-    if (input.idempotencyKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+    if (input.idempotencyKey) {
       const replay = await lookupIdempotencyReplay(
         deps.runtime,
         orgId,
@@ -431,7 +370,119 @@ export async function draftMailReplyInteractive(
         return zMailAiDraftReplyResult.parse(replay.result);
       }
     }
-    throw error;
+
+    const source = await deps.runtime.query<MailAiDraftReplySourceView>(
+      'mail.ai.draft_reply_source',
+      { threadId: input.threadId },
+      { actor, orgId },
+    );
+
+    const agentInput: MailReplyDraftInput = {
+      language,
+      tone,
+      threadSubject: source.threadSubject,
+      messages: source.messages,
+      senderDisplayName: source.senderDisplayName,
+      orgName: source.orgName,
+      signatureText: source.signatureText,
+      userGuidance,
+    };
+
+    let data: MailReplyDraftData = buildFallbackMailReplyDraft(agentInput);
+    let sourceKind: 'ai' | 'deterministic' = 'deterministic';
+    let aiState: MailAiState = 'fallback_ai_off';
+
+    if (!source.vyAllowed || source.aiStopped) {
+      aiState = 'fallback_paused';
+    } else if (!deps.aiEnabled || !deps.aiPort || !deps.meter) {
+      aiState = 'fallback_ai_off';
+    } else {
+      const ticket = deps.budget.take(orgId, actor.userId);
+      if (!ticket.allowed) {
+        aiState = 'fallback_busy';
+      } else {
+        try {
+          const guarded = makeMailKillSwitchGuard(
+            deps.runtime,
+            orgId,
+            actor,
+            deps.meter,
+            () => ticket.refund?.(),
+          );
+          const res = await withAiScope(
+            {
+              orgId,
+              ...(source.memberVyAgentId ? { agentId: source.memberVyAgentId } : {}),
+              meter: guarded,
+            },
+            () => deps.aiPort!.draftReply(agentInput),
+          );
+          if (res.kind === 'ok') {
+            data = res.data;
+            sourceKind = 'ai';
+            aiState = 'used';
+          } else if (res.kind === 'refused') {
+            aiState = 'fallback_refused';
+          } else {
+            aiState = 'fallback_error';
+          }
+        } catch (error: unknown) {
+          if (error instanceof AiMeterMissingError) throw error;
+          if (error instanceof AiBudgetExhaustedError) {
+            aiState = 'fallback_budget';
+          } else if (error instanceof MailAiDisabledError) {
+            aiState = 'fallback_ai_off';
+          } else if (error instanceof DomainError && (error.code === 'AI_STOPPED' || error.code === 'VY_NOT_ALLOWED')) {
+            aiState = 'fallback_paused';
+          } else {
+            aiState = 'fallback_error';
+          }
+        } finally {
+          ticket.release();
+        }
+      }
+    }
+
+    const persistIdemKey = aiState === 'fallback_busy' ? undefined : input.idempotencyKey;
+    try {
+      const saved = await deps.runtime.execute<{ result: MailAiDraftReplyResult }>(
+        'mail.ai.draft_reply',
+        {
+          threadId: source.threadId,
+          subject: data.subject,
+          bodyText: data.bodyText,
+          replyAll,
+          sourceMessageId: source.sourceMessageId,
+          source: sourceKind,
+          aiState,
+          cautionNote: data.cautionNote,
+          requestFingerprint,
+        },
+        {
+          actor,
+          orgId,
+          ...(persistIdemKey ? { idempotencyKey: persistIdemKey } : {}),
+        },
+      );
+      return zMailAiDraftReplyResult.parse(saved.result);
+    } catch (error: unknown) {
+      if (persistIdemKey && error instanceof DomainError && error.code === 'IDEMPOTENCY_MISMATCH') {
+        const replay = await lookupIdempotencyReplay(
+          deps.runtime,
+          orgId,
+          actor,
+          'mail.ai.draft_reply',
+          persistIdemKey,
+          requestFingerprint,
+        );
+        if (replay.hit) {
+          return zMailAiDraftReplyResult.parse(replay.result);
+        }
+      }
+      throw error;
+    }
+  } finally {
+    releaseInFlight?.();
   }
 }
 

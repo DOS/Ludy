@@ -357,6 +357,29 @@ export const mailCrossAppAttachmentForFinance = defineQuery({
       ]);
       existingFileGeneration = fileRow?.generation ?? null;
       existingLink = linkRow ? toThreadLinkView(linkRow) : null;
+    } else {
+      // Fail closed BEFORE BlobStore copy if an incompatible or erased file already owns (org_id, sha256).
+      const preExisting = await ctx.trx
+        .selectFrom('ludy_kernel.file')
+        .select(['source', 'promoted_at', 'erased_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('sha256', '=', row.sha256.toLowerCase())
+        .executeTakeFirst();
+      if (preExisting) {
+        const compatible =
+          preExisting.source === 'upload' ||
+          preExisting.source === 'email' ||
+          preExisting.promoted_at !== null ||
+          preExisting.source === 'social' ||
+          preExisting.source === 'expense_receipt';
+        if (!compatible || preExisting.erased_at !== null) {
+          throw new DomainError(
+            'FILE_SOURCE_CONFLICT',
+            409,
+            'Tệp này đã tồn tại với mục đích khác trong tổ chức nên không thể chuyển sang Tài chính',
+          );
+        }
+      }
     }
 
     return zMailCrossAppAttachmentForFinanceView.parse({

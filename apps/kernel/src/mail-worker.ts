@@ -1061,6 +1061,7 @@ export async function runMailAiTriageJob(
 
   let triageData: MailTriageData | null = null;
   let mode: 'ai' | 'deterministic' = 'deterministic';
+  let privateAgentId: string | null = null;
 
   if (meta.mailboxScope === 'private') {
     if (!meta.ownerUserId) {
@@ -1080,6 +1081,7 @@ export async function runMailAiTriageJob(
           { userId: meta.ownerUserId, feature: 'vy.routine_run', subjectId: meta.threadId },
           { actor: SYSTEM_TRIAGE_ACTOR, orgId },
         );
+        privateAgentId = started.agentId;
         vy = memberVyRuntime(deps.runtime, orgId, { agentId: started.agentId, runId: started.runId });
         await vy.query('kernel.member_vy.run.check', {});
       } catch (error: unknown) {
@@ -1299,11 +1301,15 @@ export async function runMailAiTriageJob(
         actionItems: triageData.actionItems,
         invoiceAttachmentNames: triageData.invoiceAttachmentNames,
         mode,
+        agentId: privateAgentId,
       },
       { actor: SYSTEM_TRIAGE_ACTOR, orgId },
     );
   } catch (error: unknown) {
-    if (error instanceof DomainError && (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' || error.code === 'MAIL_THREAD_NOT_FOUND')) {
+    if (
+      error instanceof DomainError &&
+      (error.code === 'MAIL_TRIAGE_NOT_ELIGIBLE' || error.code === 'MAIL_THREAD_NOT_FOUND' || error.code === 'AI_STOPPED')
+    ) {
       return { status: 'skipped', mode: 'skipped', reason: error.code };
     }
     throw error;

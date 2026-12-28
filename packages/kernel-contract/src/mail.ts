@@ -693,6 +693,21 @@ export const zMailAiMessageInputView = z.strictObject({
 });
 export type MailAiMessageInputView = z.infer<typeof zMailAiMessageInputView>;
 
+export const zMailAiCheckStatusInput = z.strictObject({
+  agentId: zId.nullable().optional(),
+});
+export type MailAiCheckStatusInput = z.infer<typeof zMailAiCheckStatusInput>;
+
+export const zMailAiUserStatusInput = z.strictObject({});
+export type MailAiUserStatusInput = z.infer<typeof zMailAiUserStatusInput>;
+
+export const zMailAiIdempotencyReplayInput = z.strictObject({
+  command: z.enum(['mail.ai.summarize_thread', 'mail.ai.draft_reply']),
+  idempotencyKey: z.string().min(1).max(200),
+  requestFingerprint: z.string().min(1).max(128),
+});
+export type MailAiIdempotencyReplayInput = z.infer<typeof zMailAiIdempotencyReplayInput>;
+
 export const zMailAiTriageMetaInput = z.strictObject({
   mailboxId: zId,
   threadId: zId,
@@ -763,6 +778,7 @@ export const zMailAiTriageApplyInput = z.strictObject({
   actionItems: z.array(zMailAiActionItem).max(5),
   invoiceAttachmentNames: z.array(z.string().max(160)).max(20),
   mode: z.enum(['ai', 'deterministic']),
+  agentId: zId.nullable().optional(),
 });
 export type MailAiTriageApplyInput = z.infer<typeof zMailAiTriageApplyInput>;
 

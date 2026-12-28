@@ -4,13 +4,13 @@
 // and author-private tainted reply drafts. Model calls live exclusively in apps/kernel/src/mail-ai.ts
 // and apps/kernel/src/mail-worker.ts via @ludy/agent.
 import { sql } from 'kysely';
-import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
-  zId,
+  zMailAiCheckStatusInput,
   zMailAiDraftReplyResult,
   zMailAiDraftReplySaveInput,
   zMailAiDraftReplySourceView,
+  zMailAiIdempotencyReplayInput,
   zMailAiSummarizeThreadResult,
   zMailAiSummaryPersistInput,
   zMailAiSummarySourceView,
@@ -19,6 +19,7 @@ import {
   zMailAiTriageMetaView,
   zMailAiTriageSourceInput,
   zMailAiTriageSourceView,
+  zMailAiUserStatusInput,
   zMailAiUserStatusView,
   zMailDraftSaveResult,
   zMailThreadGetInput,
@@ -241,7 +242,7 @@ async function checkThreadInSpamOrTrash(
 
 export const mailAiCheckStatus = defineQuery({
   name: 'mail.ai.check_status',
-  input: z.strictObject({ agentId: zId.nullable().optional() }),
+  input: zMailAiCheckStatusInput,
   access: 'system',
   handler: async (ctx, input): Promise<{ aiStopped: boolean }> => {
     requireSystemMailActor(ctx);
@@ -588,6 +589,15 @@ export const mailAiTriageApply = defineCommand({
       throw new DomainError('MAIL_TRIAGE_NOT_ELIGIBLE', 409, 'Chuỗi email đã nằm trong thư rác hoặc thùng rác');
     }
 
+    // Re-check live kill switches before persisting AI-generated triage output so late model results
+    // cannot be written after an org/module/agent/global AI kill switch is engaged mid-flight.
+    if (input.mode === 'ai') {
+      const { stopped } = await isMailAiStopped(ctx, input.agentId ?? null);
+      if (stopped) {
+        throw new DomainError('AI_STOPPED', 422, 'Công tắc dừng AI đang bật nên không lưu kết quả phân loại AI');
+      }
+    }
+
     let invoiceFlagged = thread.has_invoice_candidate;
     if (input.invoiceAttachmentNames.length > 0) {
       const lowerNames = [...new Set(input.invoiceAttachmentNames.map((n) => n.trim().toLowerCase()).filter(Boolean))];
@@ -661,7 +671,7 @@ export const mailAiTriageApply = defineCommand({
 
 export const mailAiUserStatus = defineQuery({
   name: 'mail.ai.user_status',
-  input: z.strictObject({}),
+  input: zMailAiUserStatusInput,
   access: READERS,
   handler: async (ctx): Promise<MailAiUserStatusView> => {
     requireHumanMailUser(ctx);
@@ -676,11 +686,7 @@ export const mailAiUserStatus = defineQuery({
 
 export const mailAiIdempotencyReplay = defineQuery({
   name: 'mail.ai.idempotency_replay',
-  input: z.strictObject({
-    command: z.enum(['mail.ai.summarize_thread', 'mail.ai.draft_reply']),
-    idempotencyKey: z.string().min(1).max(200),
-    requestFingerprint: z.string().min(1).max(128),
-  }),
+  input: zMailAiIdempotencyReplayInput,
   access: READERS,
   handler: async (ctx, input): Promise<{ hit: true; result: unknown } | { hit: false }> => {
     const { userId } = requireHumanMailUser(ctx);
