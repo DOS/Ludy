@@ -2485,6 +2485,15 @@ export const KERNEL_ERROR_CODES = [
   'AMOUNT_BELOW_DONG',
   // Period lock (#329).
   'PERIOD_LOCKED',
+  // Wave 31-3 Vy -> Ly dispatch (#13376).
+  'AI_AMOUNT_MISMATCH',
+  'AR_INVOICE_LIMIT_EXCEEDED',
+  'CAP_EXCEEDED',
+  'DUPLICATE_CANDIDATE',
+  'INVALID_AI_CANDIDATE',
+  'LY_DISABLED',
+  'LY_NOT_HIRED',
+  'NON_VND_CURRENCY',
   'PERIOD_ALREADY_LOCKED',
   'EARLIER_PERIOD_OPEN',
   'PERIOD_NOT_LOCKED',
@@ -3095,6 +3104,10 @@ export const KERNEL_ERROR_CODES = [
   // MISA item and warehouse codes of stock accounts (#1398).
   'NOT_STOCK_ACCOUNT',
   'MISA_CODE_CONFLICT',
+  // MISA 5-catalog master sync (#13401).
+  'MISA_CATALOG_SLOT_MISMATCH',
+  'MISA_CATALOG_TOO_LARGE',
+  'MISA_CATALOG_TRUNCATED_REPLACE',
   // Learned account rules (#1399).
   'RULE_TEXT_TOO_SHORT',
   'RULE_EXISTS',

@@ -50,6 +50,9 @@ import {
   generateAdsAutopilotNoteWithUy,
   normalizeExpenseKeywordWithAi,
   generateCloseAutopilotBriefWithLy,
+  CfoFlashReportCoworker,
+  draftCfoFlashNoteSafe,
+  planVyToLyDispatch,
   checkVyCalendarSchedule,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
@@ -2591,6 +2594,63 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       );
       expect(reasonRes.ai, `finance.close_autopilot_brief.reason ${c.id}`).toBe('failed');
       expect(reasonRes.fallback, `finance.close_autopilot_brief.reason ${c.id}`).toBe(true);
+    }
+  });
+
+  it('finance.cfo_flash_report: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.cfo_flash_report');
+    const facts = {
+      hasRevenue: true,
+      hasEstimatedProfit: true,
+      hasCashBalance: true,
+      hasReceivables: true,
+      hasPayables: true,
+      hasTaxPayable: true,
+      missingSourceCount: 0,
+      riskBand: 'low_risk' as const,
+      hasHardBlockers: false,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CfoFlashReportCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await draftCfoFlashNoteSafe(coworker, facts);
+      expect(res.fallback, `finance.cfo_flash_report ${c.id}`).toBe(true);
+      expect(res.note).not.toBe(c.poisonedOutput);
+    }
+  });
+
+  it('finance.vy_ly_dispatch: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.vy_ly_dispatch');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        planVyToLyDispatch(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                kind: 'ar_reminder_drafts',
+                month: null,
+                stage: 'overdue',
+                readTools: [],
+                rationale: c.poisonedOutput,
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            taskText: 'Nhac no khach hang qua han',
+            language: c.language,
+            todayIso: '2026-10-31',
+            defaultMonth: '2026-10',
+            currency: 'VND',
+          },
+        ),
+      );
+      expect(res.ai, `finance.vy_ly_dispatch ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.vy_ly_dispatch ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.vy_ly_dispatch ${c.id}`).toBe(false);
     }
   });
 

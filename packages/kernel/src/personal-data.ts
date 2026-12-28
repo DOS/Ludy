@@ -3730,6 +3730,9 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
   'ludy_finance.misa_amis_connection.item_lookup_term': {
     reason: "Short-lived (at most 10 minutes) search term typed for the firm's own MISA AMIS item catalogue (#4153)",
   },
+  'ludy_finance.misa_master_catalog.catalog_entries': {
+    reason: 'Imported MISA 5-catalog master snapshot (partners, items, units, accounts, general_ledger) scoped per (org_id, legal_entity_id, catalog_slot) for Excel export code mapping (#13401); cleared via finance.misa_master_catalog.clear or removed on org purge',
+  },
   'ludy_finance.portal_invoice_list.skipped': {
     reason: 'Array of { rowNo, reason } parse-failure markers on an imported tax portal invoice list (#465); holds row numbers and failure reasons, no buyer or seller identity',
   },

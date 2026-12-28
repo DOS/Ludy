@@ -104,6 +104,7 @@ import {
   type ConversationAttachmentKind,
   zRecordingStopReason,
   type ConversationAttachmentType,
+  type ExportTemplateBuiltinId,
   HELP_CENTER_PUBLIC_PREFIX,
   WEB_CHAT_TOKEN_HEADER,
   WEB_CHAT_WIDGET_HEADER,
@@ -163,9 +164,16 @@ import {
   buildS2dWorkbook,
   buildS2eWorkbook,
   buildMisaWorkbook,
+  applyMisaCatalogToTemplate,
+  buildMisaCatalogCodeIndex,
+  EMPTY_MISA_CATALOG_STORE,
+  type MisaCatalogCodeIndex,
+  type MisaCatalogEntry,
+  type MisaCatalogSlot,
   buildCustomExportWorkbook,
   buildPresetExportWorkbook,
   isBuiltinExportPresetId,
+  purchaseRows,
   resolveCashField,
   resolvePurchaseField,
   resolveSalesField,
@@ -14923,6 +14931,24 @@ export function createHttpApp(deps: HttpDeps) {
       }
     });
 
+    const loadCatalogIndexForExport = async (actor: ReturnType<typeof actorOf>, orgId: string, entity: { legalEntityId?: string }): Promise<MisaCatalogCodeIndex | undefined> => {
+      const slots = await runtime.query<Array<{ catalogSlot: MisaCatalogSlot; entries: MisaCatalogEntry[] }>>(
+        'finance.misa_master_catalog.list',
+        { ...entity, slots: ['partners', 'items', 'units', 'accounts'] },
+        { actor, orgId },
+      );
+      if (slots.length === 0) return undefined;
+      const store = {
+        partners: [...EMPTY_MISA_CATALOG_STORE.partners],
+        items: [...EMPTY_MISA_CATALOG_STORE.items],
+        units: [...EMPTY_MISA_CATALOG_STORE.units],
+        accounts: [...EMPTY_MISA_CATALOG_STORE.accounts],
+        general_ledger: [...EMPTY_MISA_CATALOG_STORE.general_ledger],
+      };
+      for (const s of slots) store[s.catalogSlot] = s.entries;
+      return buildMisaCatalogCodeIndex(store);
+    };
+
     // Purchase vouchers in the MISA SME import template (issue #317), same roles, range and audit as the journal
     // export above. Lines on a stock account (152, 153, 156) are left out: they go to the goods purchase file below
     // (#1398), and the audit row says so. `entries` counts the vouchers with a line in the file.
@@ -14931,13 +14957,20 @@ export function createHttpApp(deps: HttpDeps) {
         const user = c.get('user');
         const orgSlug = readOrgHeader(c);
         const orgId = await resolveOrg(runtime, user, orgSlug);
-        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entityQuery(c) };
+        const entity = entityQuery(c);
+        const range = { from: c.req.query('from') || undefined, to: c.req.query('to') || undefined, limit: JOURNAL_EXPORT_LIMIT, ...entity };
         const vouchers = await runtime.query<PurchaseVoucher[]>('finance.vouchers.purchases', range, { actor: actorOf(user), orgId });
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entity);
+        const template = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_SERVICE, catalogIndex, {
+          party: (r) => r.voucher.vendor,
+          itemDescription: (r) => r.line.description,
+          unit: (r) => r.line.unit,
+        });
         const perVoucher = vouchers.map(servicePurchaseRows).filter((rows) => rows.length > 0);
-        const bytes = await buildMisaWorkbook(MISA_SME_PURCHASE_SERVICE, perVoucher.flat(), config.BRAND_NAME);
+        const bytes = await buildMisaWorkbook(template, perVoucher.flat(), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: perVoucher.length, format: 'misa_sme_purchases', stockLines: 'excluded' },
@@ -14973,7 +15006,14 @@ export function createHttpApp(deps: HttpDeps) {
         const chart = await runtime.query<Array<{ code: string; parentCode: string | null }>>('finance.accounts.list', {}, { actor: actorOf(user), orgId });
         const parents = accountParents(chart);
         const perVoucher = vouchers.map((v) => goodsPurchaseRows(v, codes, parents)).filter((rows) => rows.length > 0);
-        const bytes = await buildMisaWorkbook(MISA_SME_PURCHASE_GOODS, perVoucher.flat(), config.BRAND_NAME);
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+        const goodsTemplate = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_GOODS, catalogIndex, {
+          party: (r) => r.voucher.vendor,
+          itemDescription: (r) => r.line.description,
+          itemCodeHint: (r) => r.goods.itemCode,
+          unit: (r) => r.line.unit,
+        });
+        const bytes = await buildMisaWorkbook(goodsTemplate, perVoucher.flat(), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: perVoucher.length, format: 'misa_sme_goods_purchases' },
@@ -15002,7 +15042,13 @@ export function createHttpApp(deps: HttpDeps) {
         if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
           throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
         }
-        const bytes = await buildMisaWorkbook(MISA_SME_SALES, vouchers.flatMap(salesRows), config.BRAND_NAME);
+        const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+        const salesTemplate = applyMisaCatalogToTemplate(MISA_SME_SALES, catalogIndex, {
+          party: (r) => r.voucher.customer,
+          itemDescription: (r) => r.line.description,
+          unit: (r) => r.line.unit,
+        });
+        const bytes = await buildMisaWorkbook(salesTemplate, vouchers.flatMap(salesRows), config.BRAND_NAME);
         await runtime.execute(
           'finance.journal.export',
           { from: range.from, to: range.to, ...entityQuery(c), entries: vouchers.length, format: 'misa_sme_sales' },
@@ -15040,7 +15086,11 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
-          const bytes = await buildMisaWorkbook(cash.template, vouchers.flatMap(cashRows), config.BRAND_NAME);
+          const catalogIndex = await loadCatalogIndexForExport(actorOf(user), orgId, entityQuery(c));
+          const cashTemplate = applyMisaCatalogToTemplate(cash.template, catalogIndex, {
+            party: (r) => r.voucher.party,
+          });
+          const bytes = await buildMisaWorkbook(cashTemplate, vouchers.flatMap(cashRows), config.BRAND_NAME);
           await runtime.execute(
             'finance.journal.export',
             { from: range.from, to: range.to, ...entityQuery(c), entries: vouchers.length, format: cash.format },
@@ -15077,7 +15127,7 @@ export function createHttpApp(deps: HttpDeps) {
         let fileTag: string;
         let effectiveEntity: { legalEntityId?: string } = requestedEntity;
         let customTemplate: { sheetName: string; dateFormat: 'DD/MM/YYYY' | 'YYYY-MM-DD'; columns: Array<{ header: string; fieldKey: string; staticValue?: string | undefined }> } | null = null;
-        let presetId: 'misa_sme' | 'fast_accounting' | 'bravo' | null = null;
+        let presetId: ExportTemplateBuiltinId | null = null;
 
         if (templateId) {
           const loaded = await runtime.query<{
@@ -15113,7 +15163,9 @@ export function createHttpApp(deps: HttpDeps) {
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
             throw new DomainError('EXPORT_TOO_LARGE', 422, 'Quá nhiều chứng từ để xuất một lần; hãy chọn khoảng ngày ngắn hơn');
           }
-          const rows = vouchers.flatMap(servicePurchaseRows);
+          const rows = presetId === 'smart_pro' || presetId === 'easybooks'
+            ? vouchers.flatMap(purchaseRows)
+            : vouchers.flatMap(servicePurchaseRows);
           entryCount = vouchers.length;
           bytes = presetId
             ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME)

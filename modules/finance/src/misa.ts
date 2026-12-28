@@ -29,6 +29,12 @@ import {
 import { isInflow, isStockAccount, resolveMisaGoodsCodes, type AccountParents, type MisaGoodsCode, type ResolvedMisaGoodsCodes, type VoucherType } from '@ludy/kernel-contract';
 import { DomainError } from '@ludy/kernel-runtime';
 import { canonical, roundToCurrency } from './domain/money.ts';
+import {
+  resolveCatalogItemCode,
+  resolveCatalogPartnerCode,
+  resolveCatalogUnitCode,
+  type MisaCatalogCodeIndex,
+} from './domain/misa-catalog.ts';
 import { decimalCell, textCell } from './export.ts';
 import { pace, streamWorkbook, type StreamedWorkbook } from './xlsx-stream.ts';
 
@@ -814,6 +820,65 @@ function excelDate(value: string): Date {
 /** One sheet named as MISA's template, its header row, then one row per voucher line. */
 // brand: the product name users see (BRAND_NAME, #1045), as the file's creator.
 // Written as a stream (#2121), like the journal: a voucher export holds up to 50,000 vouchers.
+export function applyMisaCatalogToTemplate<Row>(
+  template: MisaTemplate<Row>,
+  catalog: MisaCatalogCodeIndex | undefined,
+  resolvers: {
+    party?: (row: Row) => { taxCode?: string | null; name?: string | null } | null | undefined;
+    itemDescription?: (row: Row) => string | null | undefined;
+    itemCodeHint?: (row: Row) => string | null | undefined;
+    unit?: (row: Row) => string | null | undefined;
+  },
+): MisaTemplate<Row> {
+  if (!catalog) return template;
+  const PARTY_HEADERS = new Set(['Mã nhà cung cấp', 'Mã NCC', 'Mã khách hàng', 'Mã đối tượng']);
+  const ITEM_HEADERS = new Set(['Mã hàng (*)', 'Mã dịch vụ (*)']);
+  const UNIT_HEADERS = new Set(['ĐVT']);
+  return {
+    ...template,
+    columns: template.columns.map((col) => {
+      if (PARTY_HEADERS.has(col.header) && resolvers.party) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            if (existing.kind !== 'blank') return existing;
+            const mapped = resolveCatalogPartnerCode(catalog, resolvers.party?.(row));
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      if (ITEM_HEADERS.has(col.header) && (resolvers.itemDescription || resolvers.itemCodeHint)) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            if (existing.kind !== 'blank') return existing;
+            const mapped = resolveCatalogItemCode(
+              catalog,
+              resolvers.itemDescription?.(row),
+              resolvers.itemCodeHint?.(row),
+            );
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      if (UNIT_HEADERS.has(col.header) && resolvers.unit) {
+        return {
+          ...col,
+          cell: (row: Row) => {
+            const existing = col.cell(row);
+            if (existing.kind !== 'blank') return existing;
+            const mapped = resolveCatalogUnitCode(catalog, resolvers.unit?.(row));
+            return mapped ? { kind: 'text', value: mapped } : existing;
+          },
+        };
+      }
+      return col;
+    }),
+  };
+}
+
 export function buildMisaWorkbook<Row>(template: MisaTemplate<Row>, rows: readonly Row[], brand = 'Ludy'): Promise<Uint8Array> {
   return streamWorkbook((workbook) => writeMisa(workbook, template, rows, brand));
 }
