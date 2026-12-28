@@ -1,26 +1,56 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
+import type { MessengerCoworkerKey, MessengerCoworkerReadiness } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import type { CoworkerCustomNames } from '@ludy/mod-messenger';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
-import { dispatchMessengerVyMention, type MessengerVyResponder } from '../src/messenger-vy.ts';
+import {
+  dispatchMessengerCoworkerMention,
+  dispatchMessengerVyMention,
+  type MessengerVyResponder,
+} from '../src/messenger-vy.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_ID = '00000000-0000-4000-8000-000000000002';
 const CHANNEL_ID = '00000000-0000-4000-8000-000000000003';
 const MESSAGE_ID = '00000000-0000-4000-8000-000000000004';
+const PARENT_ID = '00000000-0000-4000-8000-000000000009';
 const REPLY_ID = '00000000-0000-4000-8000-000000000005';
+const PROPOSAL_ID = '00000000-0000-4000-8000-000000000006';
 const ACTOR: UserActor = { type: 'user', userId: USER_ID, aal: 'aal1' };
 
-function makeRuntime(opts?: { allowed?: boolean; existingReplyId?: string | null; stopped?: boolean }): Runtime {
+function makeRuntime(opts?: {
+  allowed?: boolean;
+  existingReplyId?: string | null;
+  stopped?: boolean;
+  killSwitched?: boolean;
+  readiness?: MessengerCoworkerReadiness;
+  displayName?: string;
+  coworkerKey?: MessengerCoworkerKey;
+  customNames?: CoworkerCustomNames;
+}): Runtime {
   return {
     query: vi.fn(async (name: string) => {
       if (name === 'messenger.message.vy_reply_status') {
-        return { allowed: opts?.allowed ?? true, existingReplyId: opts?.existingReplyId ?? null };
+        return {
+          allowed: opts?.allowed ?? true,
+          existingReplyId: opts?.existingReplyId ?? null,
+          killSwitched: opts?.killSwitched ?? false,
+          ...(opts?.readiness ? { readiness: opts.readiness } : {}),
+          ...(opts?.displayName ? { displayName: opts.displayName } : {}),
+          ...(opts?.coworkerKey ? { coworkerKey: opts.coworkerKey } : {}),
+          ...(opts?.customNames ? { customNames: opts.customNames } : {}),
+        };
       }
       return { stopped: opts?.stopped ?? false };
     }),
-    execute: vi.fn(async () => ({ id: REPLY_ID })),
+    execute: vi.fn(async (name: string) => {
+      if (name === 'kernel.coworker.messenger_proposal.create') {
+        return { proposalId: PROPOSAL_ID, status: 'pending', tainted: true };
+      }
+      return { id: REPLY_ID };
+    }),
   } as unknown as Runtime;
 }
 
@@ -107,7 +137,7 @@ describe('dispatchMessengerVyMention (#9580)', () => {
     expect(runtime.execute).not.toHaveBeenCalled();
   });
 
-  it('calls responder and persists validated reply via messenger.message.vy_reply', async () => {
+  it('calls responder and persists validated thread-scoped reply via messenger.message.vy_reply', async () => {
     const runtime = makeRuntime();
     const responder: MessengerVyResponder = vi.fn(async () => ({
       text: 'Cashflow looks healthy this week.',
@@ -137,6 +167,7 @@ describe('dispatchMessengerVyMention (#9580)', () => {
       'messenger.message.vy_reply',
       expect.objectContaining({
         channelId: CHANNEL_ID,
+        parentMessageId: MESSAGE_ID,
         body: 'Cashflow looks healthy this week.',
         clientIdempotencyKey: `vy-reply:${MESSAGE_ID}`,
       }),
@@ -168,5 +199,231 @@ describe('dispatchMessengerVyMention (#9580)', () => {
 
     expect(res.status).toBe('budget_exhausted');
     expect(runtime.execute).not.toHaveBeenCalled();
+  });
+});
+
+describe('dispatchMessengerCoworkerMention (#13387)', () => {
+  it('posts a zero-token Vietnamese thread notice when an add-on coworker is unhired', async () => {
+    const runtime = makeRuntime({ readiness: 'unhired', displayName: 'Ly', coworkerKey: 'finance' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly kiểm tra công nợ',
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('unhired');
+    expect(res.replyMessageId).toBe(REPLY_ID);
+    expect(responder).not.toHaveBeenCalled();
+    expect(runtime.execute).toHaveBeenCalledWith(
+      'messenger.message.vy_reply',
+      expect.objectContaining({
+        channelId: CHANNEL_ID,
+        parentMessageId: MESSAGE_ID,
+        coworkerKey: 'finance',
+        clientIdempotencyKey: `coworker-reply:finance:${MESSAGE_ID}`,
+      }),
+      expect.objectContaining({
+        orgId: ORG_ID,
+        idempotencyKey: `coworker-reply:finance:${MESSAGE_ID}`,
+      }),
+    );
+  });
+
+  it('keeps replies inside existing thread parentMessageId and attributes custom coworker display name', async () => {
+    const runtime = makeRuntime({ readiness: 'active', displayName: 'Minh Anh', coworkerKey: 'finance' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({
+      text: 'Công nợ quá hạn tuần này là 2 hóa đơn.',
+    }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: PARENT_ID,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Minh Anh kiểm tra công nợ quá hạn',
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res).toEqual({
+      coworkerKey: 'finance',
+      displayName: 'Minh Anh',
+      status: 'replied',
+      replyMessageId: REPLY_ID,
+      proposalId: null,
+      note: null,
+    });
+    expect(responder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        user: 'kiểm tra công nợ quá hạn',
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(runtime.execute).toHaveBeenCalledWith(
+      'messenger.message.vy_reply',
+      expect.objectContaining({
+        channelId: CHANNEL_ID,
+        parentMessageId: PARENT_ID,
+        coworkerKey: 'finance',
+        clientIdempotencyKey: `coworker-reply:finance:${MESSAGE_ID}`,
+      }),
+      expect.anything(),
+    );
+  });
+
+  it('enqueues a tainted proposal and thread approval card without calling responder on R3 money requests', async () => {
+    const runtime = makeRuntime({ readiness: 'active', displayName: 'Ly', coworkerKey: 'finance' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly chuyển khoản 25 triệu trả nhà cung cấp ABC',
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res).toEqual({
+      coworkerKey: 'finance',
+      displayName: 'Ly',
+      status: 'proposal_created',
+      replyMessageId: REPLY_ID,
+      proposalId: PROPOSAL_ID,
+      note: 'Created tainted R3 proposal for human approval',
+    });
+    expect(responder).not.toHaveBeenCalled();
+    expect(runtime.execute).toHaveBeenCalledWith(
+      'kernel.coworker.messenger_proposal.create',
+      expect.objectContaining({
+        coworkerKey: 'finance',
+        channelId: CHANNEL_ID,
+        triggerMessageId: MESSAGE_ID,
+        risk: 'R3',
+        category: 'money',
+      }),
+      expect.anything(),
+    );
+    expect(runtime.execute).toHaveBeenCalledWith(
+      'messenger.message.vy_reply',
+      expect.objectContaining({
+        channelId: CHANNEL_ID,
+        parentMessageId: MESSAGE_ID,
+        coworkerKey: 'finance',
+        approvalId: PROPOSAL_ID,
+      }),
+      expect.anything(),
+    );
+  });
+
+  it('short-circuits to disabled with zero DB writes when AI is off for add-on coworkers', async () => {
+    const runtime = makeRuntime({ readiness: 'unhired', displayName: 'Ly', coworkerKey: 'finance' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Ly kiểm tra công nợ',
+      coworkerKey: 'finance',
+      aiEnabled: false,
+      responder: null,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res).toEqual({
+      coworkerKey: 'finance',
+      displayName: 'Ly',
+      status: 'disabled',
+      replyMessageId: null,
+      proposalId: null,
+      note: 'AI is disabled for this deployment',
+    });
+    expect(runtime.query).not.toHaveBeenCalled();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
+  });
+
+  it('halts even unhired add-on coworkers when kill switch is active', async () => {
+    const runtime = makeRuntime({ readiness: 'unhired', stopped: true, displayName: 'Uy', coworkerKey: 'marketing' });
+    const responder: MessengerVyResponder = vi.fn(async () => ({ text: 'Should not run' }));
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Uy kiểm tra chiến dịch',
+      coworkerKey: 'marketing',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('kill_switched');
+    expect(res.replyMessageId).toBeNull();
+    expect(runtime.execute).not.toHaveBeenCalled();
+    expect(responder).not.toHaveBeenCalled();
+  });
+
+  it('isolates custom coworker names in multi-coworker messages so another coworker R2/R3 segment does not leak', async () => {
+    const customNames: CoworkerCustomNames = {
+      finance: 'Minh Anh',
+      sales: 'Bảo',
+    };
+    const runtime = makeRuntime({
+      readiness: 'active',
+      displayName: 'Minh Anh',
+      coworkerKey: 'finance',
+      customNames,
+    });
+    const responder: MessengerVyResponder = vi.fn(async (prompt) => {
+      expect(prompt.user).toContain('kiểm tra dòng tiền');
+      expect(prompt.user).not.toContain('gửi báo giá');
+      return { text: 'Dòng tiền ổn định.' };
+    });
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Minh Anh kiểm tra dòng tiền; @Bảo gửi báo giá cho khách',
+      coworkerKey: 'finance',
+      displayName: 'Minh Anh',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('replied');
+    expect(res.proposalId).toBeNull();
+    expect(responder).toHaveBeenCalledTimes(1);
   });
 });

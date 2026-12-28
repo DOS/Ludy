@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unified AI coworker @mention parser and deterministic R2/R3 action intent classifier for Ludy Chat (#13387, Refs #13378).
+// Recognizes explicit @<name> mentions for all 4 org-chart coworkers (gm/Vy, finance/Ly, marketing/Uy, sales/Dy)
+// using both default COWORKER_ROSTER names and any org-customized display names from ludy_kernel.agent.
+// Ignores email addresses, fenced and inline code blocks, and identifier substrings.
+import {
+  COWORKER_ROSTER,
+  MESSENGER_COWORKER_KEYS,
+  type MessengerCoworkerKey,
+} from '@ludy/kernel-contract';
+
+export type CoworkerCustomNames = Partial<Record<MessengerCoworkerKey, string | null | undefined>>;
+
+export const MESSENGER_COWORKER_ROLE_TITLES: Readonly<Record<MessengerCoworkerKey, string>> = {
+  gm: 'Trợ lý điều hành',
+  finance: 'Kế toán & Nhân sự',
+  marketing: 'Tiếp thị & Quảng cáo',
+  sales: 'Bán hàng & CSKH',
+};
+
+const EMAIL_OR_IDENT_BEFORE_RE = /[\p{L}\p{N}._%+-]/u;
+const IDENT_AFTER_RE = /[\p{L}\p{N}_]/u;
+const DOMAIN_CHAR_RE = /[\p{L}\p{N}]/u;
+
+interface AliasEntry {
+  key: MessengerCoworkerKey;
+  raw: string;
+  normalized: string;
+}
+
+function normalizeAlias(value: string): string {
+  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Strip fenced code blocks (```...``` / ~~~...~~~) and inline code spans (`...`) using a single-pass linear scanner
+ * so @mentions inside code snippets are never triggered and input cannot cause regex backtracking.
+ */
+export function stripMarkdownCode(body: string): string {
+  const len = body.length;
+  const out: string[] = [];
+  let i = 0;
+
+  while (i < len) {
+    // Check fenced code block at start of string or start of line (allowing up to 3 leading spaces).
+    const atLineStart = i === 0 || body[i - 1] === '\n';
+    if (atLineStart) {
+      let lead = i;
+      while (lead < len && lead - i < 3 && body[lead] === ' ') lead += 1;
+      const ch = body[lead];
+      if (ch === '`' || ch === '~') {
+        let fenceLen = 0;
+        while (lead + fenceLen < len && body[lead + fenceLen] === ch) fenceLen += 1;
+        if (fenceLen >= 3) {
+          // Advance past opening fence line.
+          let cursor = lead + fenceLen;
+          while (cursor < len && body[cursor] !== '\n') cursor += 1;
+          if (cursor < len) cursor += 1;
+          // Scan lines until matching closing fence or EOF.
+          while (cursor < len) {
+            let closeLead = cursor;
+            while (closeLead < len && closeLead - cursor < 3 && body[closeLead] === ' ') closeLead += 1;
+            let closeLen = 0;
+            while (closeLead + closeLen < len && body[closeLead + closeLen] === ch) closeLen += 1;
+            let lineEnd = closeLead + closeLen;
+            while (lineEnd < len && body[lineEnd] !== '\n') lineEnd += 1;
+            const trailingOnlySpace =
+              closeLen >= fenceLen &&
+              body.slice(closeLead + closeLen, lineEnd).trim().length === 0;
+            cursor = lineEnd < len ? lineEnd + 1 : len;
+            if (trailingOnlySpace) break;
+          }
+          out.push(body.slice(i, cursor).replace(/[^\n]/g, ' '));
+          i = cursor;
+          continue;
+        }
+      }
+    }
+
+    // Inline code span starting with one or more backticks.
+    if (body[i] === '`') {
+      let tickLen = 0;
+      while (i + tickLen < len && body[i + tickLen] === '`') tickLen += 1;
+      const needle = '`'.repeat(tickLen);
+      let closePos = body.indexOf(needle, i + tickLen);
+      // Ensure closing delimiter has exact tick length (not a longer run).
+      while (closePos !== -1) {
+        const beforeIsTick = closePos > 0 && body[closePos - 1] === '`';
+        const afterIsTick = closePos + tickLen < len && body[closePos + tickLen] === '`';
+        if (!beforeIsTick && !afterIsTick) break;
+        closePos = body.indexOf(needle, closePos + tickLen);
+      }
+      if (closePos !== -1) {
+        const spanEnd = closePos + tickLen;
+        out.push(body.slice(i, spanEnd).replace(/[^\n]/g, ' '));
+        i = spanEnd;
+        continue;
+      }
+      // Unclosed backtick run: emit literally.
+      out.push(needle);
+      i += tickLen;
+      continue;
+    }
+
+    out.push(body[i]!);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+function buildAliasEntries(
+  keys: readonly MessengerCoworkerKey[],
+  customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
+): AliasEntry[] {
+  // Custom org names take precedence on collision over default roster names.
+  const entries: AliasEntry[] = [];
+  const seenNormalized = new Set<string>();
+
+  for (const key of keys) {
+    const custom = customNames?.[key];
+    if (typeof custom === 'string') {
+      const normalized = normalizeAlias(custom);
+      if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
+        seenNormalized.add(normalized);
+        entries.push({ key, raw: custom.trim(), normalized });
+      }
+    }
+  }
+
+  for (const key of keys) {
+    const fallback = COWORKER_ROSTER[key];
+    const normalized = normalizeAlias(fallback);
+    if (normalized.length > 0 && !seenNormalized.has(normalized) && !excludeNames?.has(normalized)) {
+      seenNormalized.add(normalized);
+      entries.push({ key, raw: fallback, normalized });
+    }
+  }
+
+  // Longest normalized alias first so multi-word custom names match before shorter prefixes.
+  entries.sort((a, b) => b.normalized.length - a.normalized.length);
+  return entries;
+}
+
+function isValidMentionStart(text: string, atIndex: number): boolean {
+  if (atIndex <= 0) return true;
+  const prev = text[atIndex - 1]!;
+  return !EMAIL_OR_IDENT_BEFORE_RE.test(prev);
+}
+
+function isValidMentionEnd(text: string, endIndex: number): boolean {
+  if (endIndex >= text.length) return true;
+  const next = text[endIndex]!;
+  if (IDENT_AFTER_RE.test(next)) return false;
+  // Reject domain-like tokens such as "@vy.example.com" even at start of string.
+  if (next === '.' && endIndex + 1 < text.length && DOMAIN_CHAR_RE.test(text[endIndex + 1]!)) {
+    return false;
+  }
+  return true;
+}
+
+interface MatchedSpan {
+  key: MessengerCoworkerKey;
+  start: number;
+  end: number;
+}
+
+function scanCoworkerMentions(
+  source: string,
+  keys: readonly MessengerCoworkerKey[],
+  customNames?: CoworkerCustomNames,
+  excludeNames?: ReadonlySet<string>,
+): MatchedSpan[] {
+  const aliases = buildAliasEntries(keys, customNames, excludeNames);
+  if (aliases.length === 0) return [];
+
+  const nfc = source.normalize('NFC');
+  const lower = nfc.toLowerCase();
+  const spans: MatchedSpan[] = [];
+  let i = 0;
+
+  while (i < nfc.length) {
+    if (nfc[i] === '@' && isValidMentionStart(nfc, i)) {
+      let matched: AliasEntry | null = null;
+      let matchEnd = -1;
+      for (const alias of aliases) {
+        const candidateEnd = i + 1 + alias.normalized.length;
+        if (candidateEnd <= lower.length && lower.slice(i + 1, candidateEnd) === alias.normalized) {
+          if (isValidMentionEnd(nfc, candidateEnd)) {
+            matched = alias;
+            matchEnd = candidateEnd;
+            break;
+          }
+        }
+      }
+      if (matched && matchEnd > i) {
+        spans.push({ key: matched.key, start: i, end: matchEnd });
+        i = matchEnd;
+        continue;
+      }
+    }
+    i += 1;
+  }
+
+  return spans;
+}
+
+/**
+ * Returns the ordered unique list of explicitly @mentioned AI coworkers (`gm`, `finance`, `marketing`, `sales`).
+ * Ignores emails, fenced/inline code blocks, substrings, uninvited messages, and any alias explicitly claimed by
+ * a validated human teammate mention in `excludeNames`.
+ */
+export function detectCoworkerMentions(
+  body: string,
+  customNames?: CoworkerCustomNames,
+  allowedKeys: readonly MessengerCoworkerKey[] = MESSENGER_COWORKER_KEYS,
+  excludeNames?: ReadonlySet<string>,
+): MessengerCoworkerKey[] {
+  const stripped = stripMarkdownCode(body.normalize('NFC'));
+  const spans = scanCoworkerMentions(stripped, allowedKeys, customNames, excludeNames);
+  const ordered: MessengerCoworkerKey[] = [];
+  const seen = new Set<MessengerCoworkerKey>();
+  for (const span of spans) {
+    if (!seen.has(span.key)) {
+      seen.add(span.key);
+      ordered.push(span.key);
+    }
+  }
+  return ordered;
+}
+
+function removeSpansPreservingText(nfc: string, spans: readonly MatchedSpan[]): string {
+  if (spans.length === 0) return nfc.trim();
+  let cursor = 0;
+  const parts: string[] = [];
+  for (const span of spans) {
+    parts.push(nfc.slice(cursor, span.start));
+    cursor = span.end;
+  }
+  parts.push(nfc.slice(cursor));
+  return parts
+    .join(' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim();
+}
+
+/**
+ * Removes explicit @<name> tokens for the specified coworker outside code spans while preserving inline/fenced code
+ * verbatim. Falls back to the trimmed message body when nothing remains.
+ */
+export function extractCoworkerPrompt(
+  body: string,
+  coworkerKey: MessengerCoworkerKey,
+  customNames?: CoworkerCustomNames,
+): string {
+  const nfc = body.normalize('NFC');
+  const stripped = stripMarkdownCode(nfc);
+  const targetSpans = scanCoworkerMentions(stripped, [coworkerKey], customNames);
+  if (targetSpans.length === 0) return nfc.trim();
+
+  const cleaned = removeSpansPreservingText(nfc, targetSpans);
+  return cleaned.length > 0 ? cleaned : body.trim();
+}
+
+const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
+
+/**
+ * Extracts the prompt segment scoped specifically to `coworkerKey` when multiple coworkers are mentioned in the same
+ * message (e.g. "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá"), preventing cross-coworker R2/R3 bleed.
+ * When only one coworker is mentioned or adjacent mentions share a single instruction ("@Vy @Ly tóm tắt tuần này"),
+ * returns the shared cleaned prompt.
+ */
+export function extractCoworkerSegment(
+  body: string,
+  coworkerKey: MessengerCoworkerKey,
+  customNames?: CoworkerCustomNames,
+): string {
+  const nfc = body.normalize('NFC');
+  const stripped = stripMarkdownCode(nfc);
+  const allSpans = scanCoworkerMentions(stripped, MESSENGER_COWORKER_KEYS, customNames);
+  const distinctKeys = new Set(allSpans.map((s) => s.key));
+  if (distinctKeys.size <= 1) {
+    return extractCoworkerPrompt(body, coworkerKey, customNames);
+  }
+
+  const segments: string[] = [];
+  for (let idx = 0; idx < allSpans.length; idx += 1) {
+    const span = allSpans[idx]!;
+    if (span.key !== coworkerKey) continue;
+    const nextOther = allSpans.slice(idx + 1).find((s) => s.key !== coworkerKey);
+    const endPos = nextOther ? nextOther.start : nfc.length;
+    const rawSlice = nfc.slice(span.end, endPos);
+    const localStripped = stripMarkdownCode(rawSlice);
+    const localSelfSpans = scanCoworkerMentions(localStripped, [coworkerKey], customNames);
+    const cleaned = removeSpansPreservingText(rawSlice, localSelfSpans)
+      .replace(/^[,;:\-\s]+/, '')
+      .replace(/[,;:\-\s]+$/, '')
+      .trim();
+    const normCheck = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+    if (cleaned.length > 0 && !CONNECTOR_ONLY_RE.test(normCheck)) {
+      segments.push(cleaned);
+    }
+  }
+
+  if (segments.length > 0) {
+    return segments.join(' ').trim();
+  }
+
+  // Adjacent mentions sharing one instruction (e.g. "@Vy @Ly tóm tắt doanh thu"): strip all coworker mentions.
+  const shared = removeSpansPreservingText(nfc, allSpans);
+  return shared.length > 0 ? shared : body.trim();
+}
+
+export interface CoworkerActionIntent {
+  readonly risk: 'R2' | 'R3';
+  readonly category: 'money' | 'outbound' | 'spend';
+  readonly labelVi: string;
+}
+
+function stripDiacritics(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+}
+
+// Read-only / drafting prefixes that exempt a single clause when asking for analysis, summaries, or drafts rather than execution.
+const READ_OR_DRAFT_ONLY_RE =
+  /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)\b/;
+
+// Clause splitters so compound prompts like "Kiểm tra giúp rồi chuyển khoản 25 triệu" or "Xem lại và xuất hóa đơn ngay"
+// cannot bypass R2/R3 gating by starting with a read-only prefix.
+const CLAUSE_SPLIT_RE =
+  /[.!?;:,\n]+|\b(?:roi|sau do|xong|tiep theo|dong thoi|va|then|and then|after that|afterwards|and)\b/g;
+
+// R3 money movement / ledger posting / payroll / e-invoice issuance imperatives.
+const R3_MONEY_RE =
+  /\b(?:chuyen tien|chuyen khoan|thanh toan|chi tien|lap phieu chi|ghi so|hach toan|xuat hoa don|phat hanh hoa don|tra luong|chi luong|giai ngan|duyet chi|transfer money|wire funds|pay (?:the )?(?:invoice|bill|supplier|vendor)|execute payment|post (?:the )?(?:journal|voucher|entry)|issue (?:the )?(?:e-?invoice|invoice)|run payroll|disburse)\b/;
+
+// R3 ad spend / campaign launch / budget raise imperatives.
+const R3_SPEND_RE =
+  /\b(?:tang ngan sach|chay quang cao|bat chien dich|tang budget|chi quang cao|launch (?:the )?(?:ad|campaign)|raise (?:the )?(?:ad )?budget|increase (?:the )?ad spend|resume (?:the )?(?:ad|campaign))\b/;
+
+// R2 external outbound communication / public publishing imperatives.
+const R2_OUTBOUND_RE =
+  /\b(?:gui email|gui mail|gui tin nhan|gui bao gia|gui zns|gui zalo|gui sms|gui nhac no|dang bai|xuat ban bai|phat song|send (?:an? )?(?:email|message|quote|zns|sms|reminder)|publish (?:the )?(?:post|article)|broadcast)\b/;
+
+/**
+ * Deterministic classifier for R2/R3 money, ad spend, or external outbound action requests in Messenger mentions.
+ * Splits compound prompts into clauses so a leading read/draft verb cannot exempt a chained imperative,
+ * and returns the highest-risk match (R3 money > R3 spend > R2 outbound).
+ * When matched, the coworker dispatcher MUST enqueue a tainted ludy_kernel.proposal instead of executing directly.
+ */
+export function detectR2R3ActionIntent(prompt: string): CoworkerActionIntent | null {
+  // Split into clauses BEFORE collapsing newlines so multiline prompts like
+  // "Kiểm tra số dư\nChuyển khoản 25 triệu" never bypass R2/R3 gating.
+  const raw = stripDiacritics(prompt).trim();
+  if (raw.length === 0) return null;
+
+  const clauses = raw
+    .split(CLAUSE_SPLIT_RE)
+    .map((c) => c.replace(/\s+/g, ' ').trim())
+    .filter((c) => c.length > 0);
+
+  let matched: CoworkerActionIntent | null = null;
+  for (const clause of clauses) {
+    if (READ_OR_DRAFT_ONLY_RE.test(clause)) continue;
+
+    if (R3_MONEY_RE.test(clause)) {
+      return { risk: 'R3', category: 'money', labelVi: 'Giao dịch tài chính / kế toán' };
+    }
+    if (R3_SPEND_RE.test(clause)) {
+      matched = { risk: 'R3', category: 'spend', labelVi: 'Ngân sách / chiến dịch quảng cáo' };
+      continue;
+    }
+    if (matched === null && R2_OUTBOUND_RE.test(clause)) {
+      matched = { risk: 'R2', category: 'outbound', labelVi: 'Gửi thông điệp / xuất bản ra ngoài' };
+    }
+  }
+  return matched;
+}

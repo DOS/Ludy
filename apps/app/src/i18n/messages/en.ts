@@ -4286,6 +4286,7 @@ export const en = {
         hr_shift_published: 'Shift schedule published',
         hr_payslip_published: 'New payslip available',
         hr_certificate_renewal_due: 'Certificate or training renewal due',
+        messenger_mention: 'Mentioned in Messenger',
       },
       fields: {
         title: 'Title',
@@ -4374,6 +4375,7 @@ export const en = {
         hrShifts: 'Open shift schedule',
         hrPayslips: 'Open payslips',
         hrCertificates: 'Open certificates & training',
+        messenger: 'Open Messenger',
         openItem: 'Open',
       },
     },
@@ -4445,10 +4447,12 @@ export const en = {
       hr_shift_published: 'My shift roster schedule is published',
       hr_payslip_published: 'My new payslip is ready to view',
       hr_certificate_renewal_due: 'Reminders when certificates or mandatory training are expiring soon or expired',
+      messenger_mention: 'When someone @mentions me in Messenger',
     },
     text: {
       conversation_new: 'A new conversation needs your answer. Open the Inbox to read it.',
       conversation_note_mention: 'A teammate mentioned you in an internal note. Open the Inbox to read it.',
+      messenger_mention: 'A teammate @mentioned you in a Messenger conversation. Open Messenger to read and reply.',
       approval_waiting: 'Waiting for your approval: {title}',
       file_unreadable: 'Could not read the file {filename}',
       original_differs: 'The original e-invoice attached to {title} differs from the posted invoice. Please check it; the ledger was not changed.',
@@ -61162,6 +61166,9 @@ export const en = {
       read: {
         mark: 'Mark a Messenger channel as read',
       },
+      mention: {
+        candidates: 'List human teammates and AI coworkers available to @mention in a Messenger channel',
+      },
       incoming_webhook: {
         list: 'List Messenger channel Incoming Webhooks',
         create: 'Create a Messenger channel Incoming Webhook',
@@ -64972,6 +64979,10 @@ export const en = {
         },
         kill_switch: {
           check: 'Check AI coworker kill switches',
+        },
+        messenger_action_approved: 'Record approval of an AI coworker action proposal from Messenger',
+        messenger_proposal: {
+          create: 'Create an approval proposal for an AI coworker action requested in Messenger',
         },
         provision: {
           record: "Record that the gateway created or removed an organization's Gm agent (provisioning sweep)",
