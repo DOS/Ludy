@@ -52,6 +52,7 @@ function fakeRuntime(
       if (name === 'kernel.calendar.busy_replace') return { replaced: true, added: 2, removed: 1 };
       if (name === 'kernel.calendar.refresh') return { refreshed: true, updatedAt: '2026-11-03T05:30:00.000Z' };
       if (name === 'kernel.calendar.finish_disconnect') return { finished: true };
+      if (name === 'kernel.calendar.link.prepare') return { prepared: true };
       return { marked: true };
     },
   } as unknown as Runtime;
@@ -593,6 +594,20 @@ describe('write-back in the sweep', () => {
         throw new Error(`unexpected query ${name}`);
       },
       execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.link.prepare') {
+          const eventId = String(input.eventId);
+          const prev = links.get(eventId);
+          if (!prev || prev.state === 'removed' || prev.syncedHash === 'deleted') {
+            links.set(eventId, {
+              state: 'pending',
+              syncedHash: 'pending',
+              attempts: 0,
+              updatedAtMs: clockMs,
+              error: null,
+            });
+          }
+          return { connectionId: CONNECTION, eventId, prepared: true };
+        }
         if (name === 'kernel.calendar.link.record') {
           const eventId = String(input.eventId);
           const state = String(input.state);
@@ -892,6 +907,50 @@ describe('write-back in the sweep', () => {
     expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
     expect(a.writes).toEqual(['write ext1ext1ext1']);
     expect(records(base.calls)).toEqual([{ eventId: 'e1', state: 'written', hash: 'sha256:aaa', error: undefined }]);
+  });
+
+  it('persists pending link intent via kernel.calendar.link.prepare before external upsert and skips writeEvent when prepare rejects (#13427)', async () => {
+    const e2 = { ...upsert, eventId: 'e2', externalId: 'ext2ext2ext2', summary: 'Opted out right before prepare', hash: 'sha256:e2' };
+    const { runtime: baseRuntime, calls } = fakeRuntime(on, seal(SECRET), { actions: [upsert, e2, remove] });
+    const baseExec = (baseRuntime as unknown as { execute: (n: string, i: Record<string, unknown>) => Promise<unknown> }).execute;
+    const sequence: string[] = [];
+    const runtime = {
+      ...baseRuntime,
+      execute: async (name: string, input: Record<string, unknown>) => {
+        if (name === 'kernel.calendar.link.prepare') {
+          sequence.push(`prepare:${String(input.eventId)}`);
+          calls.push({ kind: 'execute', name, input });
+          return { prepared: input.eventId !== 'e2' };
+        }
+        if (name === 'kernel.calendar.link.record') {
+          sequence.push(`record:${String(input.eventId)}:${String(input.state)}`);
+        }
+        return baseExec(name, input);
+      },
+    } as unknown as Runtime;
+    const a = adapter({
+      writeEvent: async (_secret, event) => {
+        sequence.push(`write:${event.externalId}`);
+        a.writes.push(`write ${event.externalId}`);
+        return { ok: true };
+      },
+      removeEvent: async (_secret, externalId) => {
+        sequence.push(`remove:${externalId}`);
+        a.writes.push(`remove ${externalId}`);
+        return { ok: true };
+      },
+    });
+    expect(await run(runtime, a)).toMatchObject({ outcome: 'synced' });
+    // e1 prepared before writeEvent and recorded after; e2 skipped when prepare returns false; delete (remove) skips prepare.
+    expect(sequence).toEqual([
+      'prepare:e1',
+      'write:ext1ext1ext1',
+      'record:e1:written',
+      'prepare:e2',
+      'remove:ext2ext2ext2',
+      'record:e2:removed',
+    ]);
+    expect(a.writes).toEqual(['write ext1ext1ext1', 'remove ext2ext2ext2']);
   });
 });
 

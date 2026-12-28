@@ -759,6 +759,12 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
           ...(a.timeZone ? { timeZone: a.timeZone } : {}),
           ...(a.conference ? { conference: true } : {}),
         });
+  const prepare = (a: WriteBackAction) =>
+    b.runtime.execute<{ prepared?: boolean }>(
+      'kernel.calendar.link.prepare',
+      { connectionId: b.connectionId, eventId: a.eventId, externalId: a.externalId },
+      b.options,
+    );
   const record = (a: WriteBackAction, state: 'written' | 'removed' | 'error', error: string) =>
     b.runtime.execute(
       'kernel.calendar.link.record',
@@ -792,6 +798,15 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       b.onIncomplete?.();
       continue;
     }
+    // Persist durable 'pending' link intent before calling the external provider (#13427) so a crash before link.record
+    // followed by sync_external = false or cancellation still has a deterministic external_id row for remote cleanup.
+    if (action.kind === 'upsert') {
+      const prep = await prepare(action);
+      if (prep?.prepared === false) {
+        b.onIncomplete?.();
+        continue;
+      }
+    }
     let result = await call(action, b.secret());
     if ('refused' in result) {
       const next = await b.onRefused(result.refused);
@@ -800,6 +815,13 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       if (!action) {
         b.onIncomplete?.();
         continue;
+      }
+      if (action.kind === 'upsert') {
+        const prep = await prepare(action);
+        if (prep?.prepared === false) {
+          b.onIncomplete?.();
+          continue;
+        }
       }
       result = await call(action, next);
       if ('refused' in result) {

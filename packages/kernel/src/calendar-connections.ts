@@ -937,6 +937,7 @@ export const calendarConnectionState = defineQuery({
         .where('e.kind', '=', 'todo')
         .where((eb) =>
           eb.or([
+            eb('l.state', '=', 'pending'),
             eb.and([eb('l.state', '=', 'written'), eb('l.synced_hash', '<>', DELETED_HASH)]),
             eb.and([
               eb('l.state', '=', 'error'),
@@ -959,6 +960,7 @@ export const calendarConnectionState = defineQuery({
         .where((eb) => eb.or([eb('e.status', '=', 'cancelled'), eb('e.sync_external', '=', false)]))
         .where((eb) =>
           eb.or([
+            eb('l.state', '=', 'pending'),
             eb.and([eb('l.state', '=', 'written'), eb('l.synced_hash', '<>', DELETED_HASH)]),
             eb.and([
               eb('l.state', '=', 'error'),
@@ -1061,6 +1063,7 @@ export function writeBackHash(
   return `sha256:${createHash('sha256').update(`${startsAt.getTime()}|${endsAt.getTime()}|${title ?? ''}${suffix}`).digest('hex')}`;
 }
 const DELETED_HASH = 'deleted';
+const PENDING_HASH = 'pending';
 // How far back a booking still matters (a day), and the most actions one plan holds.
 const WRITE_BACK_BACK_MS = 86_400_000;
 const PLAN_LIMIT = 100;
@@ -1304,8 +1307,9 @@ export const calendarWriteBackPlan = defineQuery({
     const deleteNeeded = (link: PlanLink | undefined, window: boolean): boolean => {
       // No link: a write may have reached the provider without its record (a crash between the two), so a booking, todo, or opted-in manual event cancelled
       // in the window is deleted by its derived id; the provider's "not there" is recorded and ends it. Outside the window
-      // only a link that says something is there is looked at.
+      // only a link that says something is there (or a pending pre-write intent) is looked at.
       if (!link) return window;
+      if (link.state === 'pending') return true;
       if (link.state === 'written') return link.synced_hash !== DELETED_HASH;
       if (link.state === 'error') {
         if (link.synced_hash !== DELETED_HASH) return true;
@@ -1457,7 +1461,7 @@ export const calendarWriteBackPlan = defineQuery({
                           eb('e.status', '=', 'active'),
                           eb('e.sync_external', '=', true),
                           eb('e.ends_at', '<=', since),
-                          eb.or([eb('e.updated_at', '>', eb.ref('l.updated_at')), eb('l.state', '=', 'error')]),
+                          eb.or([eb('e.updated_at', '>', eb.ref('l.updated_at')), eb('l.state', 'in', ['error', 'pending'])]),
                         ]),
                         eb.and([eb('e.kind', '=', 'manual'), eb('e.sync_external', '=', false)]),
                       ]
@@ -1478,6 +1482,7 @@ export const calendarWriteBackPlan = defineQuery({
         )
         .where((eb) =>
           eb.or([
+            eb('l.state', '=', 'pending'),
             eb.and([eb('l.state', '=', 'written'), eb('l.synced_hash', '<>', DELETED_HASH)]),
             eb.and([
               eb('l.state', '=', 'error'),
@@ -1498,6 +1503,107 @@ export const calendarWriteBackPlan = defineQuery({
       owedCursor = { endsAt: new Date(last.ends_at), id: last.id };
     }
     return { actions: actions.slice(0, PLAN_LIMIT) };
+  },
+});
+
+// Records durable write-back intent before calling the external calendar provider (#13427): if the worker crashes
+// between external event creation and kernel.calendar.link.record, the deterministic external_id is already persisted
+// as a 'pending' link row so both retries (idempotent upsert with zero duplicates) and opt-out/cancellation cleanup
+// (remote deletion even after sync_external = false) find it reliably.
+export const calendarLinkPrepare = defineCommand({
+  name: 'kernel.calendar.link.prepare',
+  input: z.strictObject({
+    connectionId: zId,
+    eventId: zId,
+    externalId: z.string().min(5).max(1024),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.calendar_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    const conn = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_connection')
+      .select(['user_id', 'status', 'provider', 'scopes', 'write_back', 'write_back_todos'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!conn) throw new DomainError('CALENDAR_NOT_FOUND', 404, 'Không tìm thấy lịch đã kết nối này');
+    if (conn.status !== 'active' || !canWriteBackWith(conn.provider, conn.scopes)) {
+      return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+    }
+    const event = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event')
+      .select(['id', 'kind', 'status', 'sync_external'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.eventId)
+      .where('user_id', '=', conn.user_id)
+      .where('kind', 'in', ['booking', 'todo', 'manual'])
+      .forKeyShare()
+      .executeTakeFirst();
+    if (!event || event.status !== 'active') {
+      return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+    }
+    if (event.kind === 'booking' && !conn.write_back) {
+      return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+    }
+    if (event.kind === 'todo') {
+      if (!conn.write_back_todos) {
+        return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+      }
+      const notesOn = (await sql<{ on: boolean }>`SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'notes') AS on`.execute(ctx.trx)).rows[0]?.on === true;
+      if (!notesOn) {
+        return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+      }
+    }
+    if (event.kind === 'manual' && (conn.provider !== 'google' || !conn.write_back || !event.sync_external)) {
+      return { connectionId: input.connectionId, eventId: input.eventId, prepared: false as const };
+    }
+    if (input.externalId !== writeBackEventId(ctx.orgId, input.eventId, input.connectionId)) {
+      throw new DomainError('VALIDATION', 422, 'Mã sự kiện trên lịch ngoài không khớp với lịch hẹn này');
+    }
+    const existing = await ctx.trx
+      .selectFrom('ludy_kernel.calendar_event_link')
+      .select(['id', 'state', 'synced_hash'])
+      .where('org_id', '=', ctx.orgId)
+      .where('connection_id', '=', input.connectionId)
+      .where('event_id', '=', input.eventId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      await ctx.trx
+        .insertInto('ludy_kernel.calendar_event_link')
+        .values({
+          org_id: ctx.orgId,
+          connection_id: input.connectionId,
+          event_id: input.eventId,
+          user_id: conn.user_id,
+          external_id: input.externalId,
+          state: 'pending',
+          synced_hash: PENDING_HASH,
+          attempts: 0,
+          last_error: null,
+          updated_at: sql<Date>`pg_catalog.clock_timestamp()`,
+        })
+        .execute();
+    } else if (existing.state === 'removed' || existing.synced_hash === DELETED_HASH) {
+      await ctx.trx
+        .updateTable('ludy_kernel.calendar_event_link')
+        .set({
+          state: 'pending',
+          synced_hash: PENDING_HASH,
+          attempts: 0,
+          last_error: null,
+          updated_at: sql<Date>`pg_catalog.clock_timestamp()`,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .execute();
+    }
+    ctx.audit({ connection_id: input.connectionId, event_id: input.eventId, prepared: true });
+    return { connectionId: input.connectionId, eventId: input.eventId, prepared: true as const };
   },
 });
 
@@ -1624,6 +1730,7 @@ export const calendarWriteBackConnections = defineQuery({
               )
               .where((eb2) =>
                 eb2.or([
+                  eb2('l.state', '=', 'pending'),
                   eb2('l.state', '=', 'written'),
                   eb2.and([
                     eb2('l.state', '=', 'error'),
@@ -1664,7 +1771,7 @@ export const calendarDisconnectLinks = defineQuery({
       .select(['id', 'event_id', 'external_id'])
       .where('org_id', '=', ctx.orgId)
       .where('connection_id', '=', input.connectionId)
-      .where('state', 'in', ['written', 'error'])
+      .where('state', 'in', ['pending', 'written', 'error'])
       .$if(input.afterId !== undefined, (q) => q.where('id', '>', input.afterId as string))
       .orderBy('id')
       .limit(PLAN_LIMIT)
@@ -1737,5 +1844,5 @@ const calendarInboundTodoLinks = defineQuery({
   },
 });
 
-export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarWriteBackTodosSet, calendarReadEventsSet, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarReseal, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
+export const calendarConnectionCommands = [calendarOAuthBegin, calendarOAuthConsume, calendarConnect, calendarDisconnect, calendarFinishDisconnect, calendarWriteBackSet, calendarWriteBackTodosSet, calendarReadEventsSet, calendarLinkPrepare, calendarLinkRecord, calendarMarkFailed, calendarRefresh, calendarReseal, calendarBusyReplace, calendarBusyAdd, calendarLiveTake];
 export const calendarConnectionQueries = [calendarCredential, calendarConnectionState, calendarConnections, calendarWriteBackPlan, calendarWriteBackConnections, calendarDisconnectLinks, calendarInboundTodoLinks, calendarConnectionsOf];
