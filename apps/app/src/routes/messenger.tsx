@@ -134,7 +134,6 @@ export function MessengerPage() {
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(search.channel ?? null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(search.thread ?? null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
@@ -165,7 +164,6 @@ export function MessengerPage() {
       prevSlugRef.current = slug;
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
-      setSearchQuery('');
       setTaskDialogMessage(null);
       setSaveNoteState({ open: false });
       setVyPackagerState({ open: false });
@@ -183,9 +181,10 @@ export function MessengerPage() {
     prevSearchChannelRef.current = search.channel;
     if (search.channel && (channels.length === 0 || channels.some((c) => c.id === search.channel))) {
       setSelectedChannelId(search.channel);
-      setMobilePane('chat');
+      setActiveThreadId(search.thread ?? null);
+      setMobilePane(search.thread ? 'thread' : 'chat');
     }
-  }, [search.channel, channels]);
+  }, [search.channel, search.thread, channels]);
 
   const prevSearchThreadRef = useRef(search.thread);
   useEffect(() => {
@@ -261,10 +260,23 @@ export function MessengerPage() {
   }, [messagesQuery.data?.pages]);
   const groupedMessages = useMemo(() => groupMessagesByDate(messages), [messages]);
 
-  const activeThreadParent: MessengerMessageView | null = useMemo(
+  const activeThreadParentInList: MessengerMessageView | null = useMemo(
     () => (activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null),
     [messages, activeThreadId],
   );
+  const activeThreadParentQuery = useQuery({
+    ...orpc.messenger.messageGet.queryOptions({
+      input: {
+        channelId: activeChannel?.id ?? '',
+        messageId: activeThreadId ?? '',
+      },
+    }),
+    enabled: Boolean(activeChannel && activeThreadId && !activeThreadParentInList),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const activeThreadParent: MessengerMessageView | null =
+    activeThreadParentInList ?? (activeThreadId ? activeThreadParentQuery.data ?? null : null);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -542,8 +554,6 @@ export function MessengerPage() {
           <MessengerChannelSidebar
             channels={channels}
             selectedChannelId={activeChannel?.id ?? null}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
             onSelectChannel={handleSelectChannel}
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}

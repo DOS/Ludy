@@ -101,4 +101,25 @@ describe('CommandPalette with search results', () => {
     expect(src).toContain("from '@ludy/ui/components/dialog'");
     expect(src).not.toContain('<dialog');
   });
+
+  it('renders Messenger channels and message hits under localized groups in VI and EN (#13395)', () => {
+    const chatFound: PaletteEntry[] = [
+      { id: 'messenger-channel:c1', group: 'messengerChannels', label: '#Kế toán', detail: 'Kênh chat', badge: '2', run: none },
+      { id: 'messenger-message:m1', group: 'messengerMessages', label: 'Chốt hóa đơn tháng 12', detail: '#Kế toán · 28/12/2026', run: none },
+    ];
+    const viHtml = render({ found: chatFound }, 'vi');
+    const viOrder = [
+      t.groups.go,
+      t.groups.messengerChannels,
+      '#Kế toán',
+      t.groups.messengerMessages,
+      'Chốt hóa đơn tháng 12',
+    ].map((s) => viHtml.indexOf(s));
+    expect(viOrder.every((i) => i >= 0)).toBe(true);
+    expect(viOrder).toEqual([...viOrder].sort((a, b) => a - b));
+
+    const enHtml = render({ found: chatFound }, 'en');
+    expect(enHtml).toContain(enMessages.palette.groups.messengerChannels);
+    expect(enHtml).toContain(enMessages.palette.groups.messengerMessages);
+  });
 });

@@ -5,8 +5,15 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { APP_ORDER, type AppId } from './apps.ts';
 
 export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
+export const APP_RAIL_WIDTH_STORAGE_KEY = 'ludy-app-rail-width';
 export const APP_RAIL_ORDER_STORAGE_PREFIX = 'ludy-app-rail-order:';
 export const APP_RAIL_HIDDEN_STORAGE_PREFIX = 'ludy-app-rail-hidden:';
+
+export const APP_RAIL_COMPACT_WIDTH = 76;
+export const APP_RAIL_SNAP_THRESHOLD = 116;
+export const APP_RAIL_EXPANDED_MIN_WIDTH = 168;
+export const APP_RAIL_EXPANDED_DEFAULT_WIDTH = 200;
+export const APP_RAIL_EXPANDED_MAX_WIDTH = 224;
 
 export type AppRailOrderStorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
   Partial<Pick<Storage, 'key'>> & {
@@ -116,6 +123,115 @@ function subscribeAppRailCollapsed(listener: () => void): () => void {
 export function useAppRailCollapsed(): readonly [boolean, (next: boolean | ((prev: boolean) => boolean)) => void] {
   const collapsed = useSyncExternalStore(subscribeAppRailCollapsed, readAppRailCollapsed, () => true);
   return [collapsed, setAppRailCollapsed] as const;
+}
+
+const widthListeners = new Set<() => void>();
+let memoryWidth = APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+let widthStorageWriteFailed = false;
+let stopWidthStorageListener: (() => void) | null = null;
+
+export function clampAppRailExpandedWidth(width: number): number {
+  if (!Number.isFinite(width)) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  return Math.max(APP_RAIL_EXPANDED_MIN_WIDTH, Math.min(APP_RAIL_EXPANDED_MAX_WIDTH, Math.round(width)));
+}
+
+export function resolveAppRailDragSnap(pointerWidth: number): { collapsed: boolean; width: number } {
+  if (!Number.isFinite(pointerWidth) || pointerWidth < APP_RAIL_SNAP_THRESHOLD) {
+    return { collapsed: true, width: APP_RAIL_COMPACT_WIDTH };
+  }
+  return { collapsed: false, width: clampAppRailExpandedWidth(pointerWidth) };
+}
+
+function parseStoredWidth(value: string | null): number {
+  if (value === null) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  return clampAppRailExpandedWidth(parsed);
+}
+
+export function readAppRailWidth(): number {
+  if (widthStorageWriteFailed) return memoryWidth;
+  const store = localStorageOrNull();
+  if (!store) return memoryWidth;
+  try {
+    return parseStoredWidth(store.getItem(APP_RAIL_WIDTH_STORAGE_KEY));
+  } catch {
+    return memoryWidth;
+  }
+}
+
+function notifyWidth(): void {
+  for (const listener of widthListeners) listener();
+}
+
+export function setAppRailWidth(next: number | ((prev: number) => number)): void {
+  const current = readAppRailWidth();
+  const resolved = clampAppRailExpandedWidth(typeof next === 'function' ? next(current) : next);
+  memoryWidth = resolved;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.setItem(APP_RAIL_WIDTH_STORAGE_KEY, String(resolved));
+      widthStorageWriteFailed = false;
+    } catch {
+      widthStorageWriteFailed = true;
+    }
+  }
+  notifyWidth();
+}
+
+export function resetAppRailWidth(): void {
+  const prev = memoryWidth;
+  memoryWidth = APP_RAIL_EXPANDED_DEFAULT_WIDTH;
+  widthStorageWriteFailed = false;
+  const store = localStorageOrNull();
+  if (store) {
+    try {
+      store.removeItem(APP_RAIL_WIDTH_STORAGE_KEY);
+    } catch {
+      // Ignore blocked storage during logout/user-switch cleanup.
+    }
+  }
+  if (prev !== APP_RAIL_EXPANDED_DEFAULT_WIDTH) notifyWidth();
+}
+
+function attachWidthStorageSync(): void {
+  if (stopWidthStorageListener || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  memoryWidth = readAppRailWidth();
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== APP_RAIL_WIDTH_STORAGE_KEY && event.key !== null) return;
+    if (event.storageArea && event.storageArea !== localStorageOrNull()) return;
+    widthStorageWriteFailed = false;
+    const prev = memoryWidth;
+    const next = event.key === APP_RAIL_WIDTH_STORAGE_KEY ? parseStoredWidth(event.newValue) : readAppRailWidth();
+    if (next !== prev) {
+      memoryWidth = next;
+      notifyWidth();
+    }
+  };
+  window.addEventListener('storage', onStorage);
+  stopWidthStorageListener = () => {
+    window.removeEventListener('storage', onStorage);
+    stopWidthStorageListener = null;
+  };
+}
+
+function subscribeAppRailWidth(listener: () => void): () => void {
+  widthListeners.add(listener);
+  attachWidthStorageSync();
+  return () => {
+    widthListeners.delete(listener);
+    if (widthListeners.size === 0) stopWidthStorageListener?.();
+  };
+}
+
+export function useAppRailWidth(): readonly [number, (next: number | ((prev: number) => number)) => void] {
+  const width = useSyncExternalStore(
+    subscribeAppRailWidth,
+    readAppRailWidth,
+    () => APP_RAIL_EXPANDED_DEFAULT_WIDTH,
+  );
+  return [width, setAppRailWidth] as const;
 }
 
 const memoryOrderByKey = new Map<string, readonly AppId[]>();

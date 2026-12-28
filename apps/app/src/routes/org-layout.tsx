@@ -53,6 +53,8 @@ import { isPaletteShortcut, searchTerm } from '../lib/palette.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
 import {
   buildEmployeePaletteEntries,
+  buildMessengerChannelPaletteEntries,
+  buildMessengerMessagePaletteEntries,
   buildQuickActionEntries,
   buildRecentPaletteEntries,
   formatEmployeeRecentDetail,
@@ -598,7 +600,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn || projectsOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = (financeOn || notesOn || projectsOn || messengerOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -620,6 +622,12 @@ export function OrgLayout() {
     enabled: projectsOn && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Tenant + channel-member scoped full-text search across Ludy Messenger messages (#13395).
+  const messengerMessagesFound = useQuery({
+    ...orpc.messenger.messageSearch.queryOptions({ input: { q: term ?? '', limit: 8 } }),
+    enabled: messengerOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+  });
   // Salary-safe HR directory quick search (#9515): strictly managers (owner/admin), never members/viewers, and never hr.payroll.employees.list.
   const employeesFound = useQuery({
     ...orpc.hr.team.directory.queryOptions({ input: { search: term ?? '' } }),
@@ -632,12 +640,14 @@ export function OrgLayout() {
       : (financeOn && found.isError) ||
           (notesOn && notesFound.isError) ||
           (projectsOn && commsFound.isError) ||
+          (messengerOn && messengerMessagesFound.isError) ||
           (hrEmployeeSearchOn && employeesFound.isError)
         ? 'failed'
         : term !== typed ||
             (financeOn && (!entity.ready || found.isFetching)) ||
             (notesOn && notesFound.isFetching) ||
             (projectsOn && commsFound.isFetching) ||
+            (messengerOn && messengerMessagesFound.isFetching) ||
             (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching))
           ? 'searching'
           : 'idle';
@@ -877,6 +887,58 @@ export function OrgLayout() {
         },
       };
     });
+    const messengerChannelEntries =
+      messengerOn && Boolean(org) && paletteOpen && paletteQuery.trim().length > 0
+        ? buildMessengerChannelPaletteEntries({
+            channels: messengerChannelsQuery.data ?? [],
+            query: paletteQuery,
+            strings: {
+              channel: tp('messengerChannel'),
+              dm: tp('messengerDm'),
+              objectThread: tp('messengerObjectThread'),
+            },
+            onSelect: (channel) => {
+              const relPath = `/messenger?channel=${encodeURIComponent(channel.id)}`;
+              rememberSearchRecord(
+                relPath,
+                channel.kind === 'dm' ? channel.name : `${channel.kind === 'private' ? '🔒 ' : '#'}${channel.name}`,
+                channel.kind === 'dm' ? tp('messengerDm') : tp('messengerChannel'),
+              );
+              void navigate({
+                to: '/$slug/messenger',
+                params: { slug },
+                search: { channel: channel.id },
+              });
+            },
+          })
+        : [];
+    const messengerMessageEntries =
+      settled && messengerOn && Boolean(org) && messengerMessagesFound.data
+        ? buildMessengerMessagePaletteEntries({
+            hits: messengerMessagesFound.data.hits,
+            strings: {
+              threadReply: tp('messengerThreadReply'),
+            },
+            formatDate: (iso) => f.date(iso),
+            onSelect: (hit) => {
+              const relPath = hit.parentMessageId
+                ? `/messenger?channel=${encodeURIComponent(hit.channelId)}&thread=${encodeURIComponent(hit.parentMessageId)}`
+                : `/messenger?channel=${encodeURIComponent(hit.channelId)}`;
+              const channelLabel =
+                hit.channelKind === 'dm'
+                  ? hit.channelName
+                  : `${hit.channelKind === 'private' ? '🔒 ' : '#'}${hit.channelName}`;
+              rememberSearchRecord(relPath, hit.excerpt, channelLabel);
+              void navigate({
+                to: '/$slug/messenger',
+                params: { slug },
+                search: hit.parentMessageId
+                  ? { channel: hit.channelId, thread: hit.parentMessageId }
+                  : { channel: hit.channelId },
+              });
+            },
+          })
+        : [];
     const employeeEntries =
       settled && hrEmployeeSearchOn && employeesFound.data
         ? buildEmployeePaletteEntries(employeesFound.data.items, (emp) => {
@@ -893,7 +955,15 @@ export function OrgLayout() {
           })
         : [];
     const data = settled && financeOn ? found.data : undefined;
-    if (!data) return [...noteEntries, ...commsEntries, ...employeeEntries];
+    if (!data) {
+      return [
+        ...noteEntries,
+        ...commsEntries,
+        ...messengerChannelEntries,
+        ...messengerMessageEntries,
+        ...employeeEntries,
+      ];
+    }
     return [
       ...data.parties.map((p) => {
         const detail = p.taxCode ? tp('taxCode', { code: p.taxCode }) : undefined;
@@ -959,9 +1029,11 @@ export function OrgLayout() {
       }),
       ...noteEntries,
       ...commsEntries,
+      ...messengerChannelEntries,
+      ...messengerMessageEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, hrEmployeeSearchOn, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, employeesFound.data, financeOn, notesOn, projectsOn, messengerOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,
