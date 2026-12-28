@@ -22,12 +22,18 @@ describe('Wave 22 CSS motion tokens, View Transitions, and dark mode elevation',
   it('defines 3-tier dark elevation and Modern Web Guidance motion tokens in packages/ui globals.css', () => {
     const css = read('../src/styles/globals.css');
 
-    // Dark surface elevation steps cleanly from background (0.155) -> card (0.19) -> popover (0.228).
-    expect(css).toContain('--background: oklch(0.155 0.008 285);');
-    expect(css).toContain('--card: oklch(0.19 0.01 285);');
-    expect(css).toContain('--popover: oklch(0.228 0.013 285);');
-    expect(css).toContain('--muted: oklch(0.218 0.011 285);');
-    expect(css).toContain('--accent: oklch(0.252 0.015 285);');
+    // Light surface polarity: calm cool-gray outer L-frame (--sidebar) behind pure-white workspace sheet (--background) (#13449).
+    expect(css).toContain('--background: oklch(1 0 0);');
+    expect(css).toContain('--sidebar: oklch(0.955 0.004 290);');
+    expect(css).toContain('--sidebar-accent: oklch(0.915 0.006 290);');
+
+    // Dark surface elevation steps cleanly from outer L-frame sidebar (0.135) -> workspace background (0.175) -> card (0.205) -> popover (0.235) (#13449).
+    expect(css).toContain('--sidebar: oklch(0.135 0.007 285);');
+    expect(css).toContain('--background: oklch(0.175 0.009 285);');
+    expect(css).toContain('--card: oklch(0.205 0.01 285);');
+    expect(css).toContain('--popover: oklch(0.235 0.012 285);');
+    expect(css).toContain('--muted: oklch(0.228 0.011 285);');
+    expect(css).toContain('--accent: oklch(0.26 0.014 285);');
 
     // GPU motion tokens and inline springs (inline linear() curves live on component rules in @layer components).
     expect(css).toContain('interpolate-size: allow-keywords;');

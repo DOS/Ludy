@@ -38,22 +38,10 @@ const ROUTE_TAB_TESTID: Record<string, string> = {
 
 
 // A menu item of the first group, by the name the menu gives it.
-// On the 3-column Customer Inbox (>= 1280px, #12162, #13245, #13300), the CRM secondary sidebar is replaced by Col 1 `inbox-facets`
-// and CRM section links (Hộp thư, Liên hệ, Deals, Lịch hẹn) sit inside the Col 1 `crm-inbox-switcher` popover (or inline top header on < xl).
 export async function openMenu(page: Page, name: string): Promise<void> {
   const navLink = page.getByRole('navigation', { name: 'Menu chính' }).getByRole('link', { name, exact: true });
-  const crmTopLink = page.getByTestId('crm-inbox-top-nav').getByRole('link', { name, exact: true });
-  const crmSwitcher = page.getByTestId('crm-inbox-switcher');
-  await expect(navLink.or(crmTopLink).or(crmSwitcher).first()).toBeVisible();
-  if ((await navLink.count()) > 0 && (await navLink.isVisible())) {
-    await navLink.click();
-    return;
-  }
-  if ((await crmTopLink.count()) === 0 || !(await crmTopLink.isVisible())) {
-    await crmSwitcher.click();
-  }
-  await expect(crmTopLink).toBeVisible();
-  await crmTopLink.click();
+  await expect(navLink).toBeVisible();
+  await navLink.click();
 }
 
 // A menu item of the "Thêm" group: unfolds the group when it is folded (it is open on one of its own screens), then opens the item.
@@ -62,19 +50,7 @@ export async function openMoreItem(page: Page, name: string): Promise<void> {
   const nav = page.getByRole('navigation', { name: 'Menu chính' });
   const navLink = nav.getByRole('link', { name, exact: true });
   const toggle = nav.getByRole('button', { name: 'Thêm', exact: true });
-  const crmTopLink = page.getByTestId('crm-inbox-top-nav').getByRole('link', { name, exact: true });
-  const crmSwitcher = page.getByTestId('crm-inbox-switcher');
-  await expect(navLink.or(toggle).or(crmTopLink).or(crmSwitcher).first()).toBeVisible();
-  if ((await crmTopLink.count()) > 0 && (await crmTopLink.isVisible())) {
-    await crmTopLink.click();
-    return;
-  }
-  if ((await crmSwitcher.count()) > 0 && (await crmSwitcher.isVisible())) {
-    await crmSwitcher.click();
-    await expect(crmTopLink).toBeVisible();
-    await crmTopLink.click();
-    return;
-  }
+  await expect(navLink.or(toggle).first()).toBeVisible();
   if ((await toggle.count()) > 0 && (await toggle.isVisible())) {
     if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');

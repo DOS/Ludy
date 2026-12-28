@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regression tests for Navigation & Shell v2 Slice 1 (#13300):
 // - Shared --shell-topbar-h token in styles.css (3.75rem mobile, 2.5rem desktop md+)
-// - Desktop (>= xl) Customer Inbox zero-dead-header layout (header/footer docked in Col 1 InboxFacetRail)
+// - Desktop (>= xl) Customer Inbox zero-dead-header layout (header/footer docked in the unified list pane)
 // - Desktop subsidebar NavItemPinMenu hover/focus overlay so labels never lose 24px at rest in w-56
 import { readFileSync } from 'node:fs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -177,7 +177,7 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     }
   });
 
-  it('omits <header data-inbox-intro> on desktop (>= xl) and docks title, CRM switcher, availability, and settings inside Col 1 InboxFacetRail', () => {
+  it('omits <header data-inbox-intro> on desktop (>= xl) and docks Hộp thư filter header, settings, and availability cleanly in the flat list pane (#13300, #13449)', () => {
     state.split = true;
     const html = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
@@ -190,12 +190,16 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     expect(html).not.toMatch(/<header\b[^>]*data-inbox-intro/);
     expect(html).not.toContain('<header');
     expect(html).toContain('xl:h-[max(34rem,calc(100dvh-var(--shell-topbar-h)))]');
-    expect(html).toContain('data-testid="inbox-facets"');
-    expect(html).toContain('data-testid="inbox-facets-header"');
-    expect(html).toMatch(/<h1[^>]*>Hộp thư<\/h1>/);
-    expect(html).toContain('data-testid="crm-inbox-switcher"');
-    expect(html).toContain('data-testid="inbox-facets-footer"');
+    expect(html).toContain('data-testid="inbox-list-header"');
+    expect(html).toContain('data-testid="inbox-filter-trigger"');
+    expect(html).toContain('aria-label="Hộp thư"');
     expect(html).toContain('data-testid="inbox-settings-trigger"');
+    expect(html).toContain('data-testid="inbox-list-footer"');
+    expect(html).toContain('data-testid="conversation-tab-new"');
+    expect(html).not.toContain('data-testid="inbox-facets"');
+    expect(html).not.toContain('data-testid="crm-inbox-switcher"');
+    expect(html).not.toContain('data-testid="crm-inbox-top-nav"');
+    expect(html).not.toContain('id="inbox-search"');
   });
 
   it('overlays desktop subsidebar pin trigger on hover/focus instead of reserving resting horizontal width inside w-56', () => {
@@ -271,6 +275,12 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
 
     const calendarSidebarSrc = readFileSync(new URL('../src/components/calendar/calendar-sidebar.tsx', import.meta.url), 'utf8');
     expect(calendarSidebarSrc).toContain('rounded-xl');
+
+    const uiGlobalsCss = readFileSync(new URL('../../../packages/ui/src/styles/globals.css', import.meta.url), 'utf8');
+    expect(uiGlobalsCss).toContain('--background: oklch(1 0 0);');
+    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.955 0.004 290);');
+    expect(uiGlobalsCss).toContain('--sidebar: oklch(0.135 0.007 285);');
+    expect(uiGlobalsCss).toContain('--background: oklch(0.175 0.009 285);');
 
     const vySidebarSrc = readFileSync(new URL('../src/components/vy/vy-left-sidebar.tsx', import.meta.url), 'utf8');
     expect(vySidebarSrc).toContain('lg:border-r lg:border-border/60 lg:bg-background');

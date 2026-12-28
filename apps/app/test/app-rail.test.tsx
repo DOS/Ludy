@@ -408,9 +408,9 @@ describe('AppRail', () => {
     expect(html).toContain('gap-1.5 px-1 py-2.5');
     expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset');
 
-    // Single outer active card box with no inner tinted square behind the icon (#13236).
-    expect(html).toContain('bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10');
-    expect(html).toContain('hover:bg-foreground/[0.06] hover:text-foreground');
+    // Single outer active card box with no inner tinted square behind the icon (#13236, #13449).
+    expect(html).toContain('bg-card font-medium text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10');
+    expect(html).toContain('hover:bg-sidebar-accent hover:text-foreground');
     expect(html).not.toContain('bg-primary/12');
     expect(html).not.toContain('dark:bg-primary/25');
     expect(html).not.toContain('group-hover:bg-foreground/[0.06]');

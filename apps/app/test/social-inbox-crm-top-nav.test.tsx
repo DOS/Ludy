@@ -104,7 +104,7 @@ const renderPage = (locale: 'vi' | 'en' = 'vi') =>
     </QueryClientProvider>,
   );
 
-describe('Customer Inbox promoted top CRM workspace nav (#13245)', () => {
+describe('Customer Inbox unified header under standard CRM shell (#13449)', () => {
   beforeEach(() => {
     state.search = {};
     state.aiEnabled = false;
@@ -117,65 +117,33 @@ describe('Customer Inbox promoted top CRM workspace nav (#13245)', () => {
     setOrgModules(null);
   });
 
-  it('renders Hộp thư (aria-current="page"), Liên hệ, Deals, and Lịch hẹn in the top header when crm module is installed', () => {
-    const viHtml = renderPage('vi');
-    expect(viHtml).toContain('data-testid="crm-inbox-top-nav"');
-    expect(viHtml).toContain('aria-label="Điều hướng CRM"');
-    expect(viHtml).toContain('<h1 class="sr-only">Hộp thư</h1>');
-    expect(viHtml).toContain('overflow-x-clip');
-    expect(viHtml).toContain('max-md:min-h-11 pointer-coarse:min-h-11');
-
-    // Canonical order and links with active aria-current="page" only on Hộp thư.
-    const inboxIdx = viHtml.indexOf('data-testid="crm-inbox-nav-socialInbox"');
-    const contactsIdx = viHtml.indexOf('data-testid="crm-inbox-nav-contacts"');
-    const dealsIdx = viHtml.indexOf('data-testid="crm-inbox-nav-deals"');
-    const bookingsIdx = viHtml.indexOf('data-testid="crm-inbox-nav-bookings"');
-    expect(inboxIdx).toBeGreaterThan(-1);
-    expect(contactsIdx).toBeGreaterThan(inboxIdx);
-    expect(dealsIdx).toBeGreaterThan(contactsIdx);
-    expect(bookingsIdx).toBeGreaterThan(dealsIdx);
-
-    expect(viHtml).toMatch(/<a[^>]*href="\/acme\/social\/inbox"[^>]*aria-current="page"[^>]*data-testid="crm-inbox-nav-socialInbox"|<a[^>]*aria-current="page"[^>]*data-testid="crm-inbox-nav-socialInbox"[^>]*href="\/acme\/social\/inbox"/);
-    expect(viHtml).toContain('href="/acme/contacts"');
-    expect(viHtml).toContain('href="/acme/deals"');
-    expect(viHtml).toContain('href="/acme/bookings"');
-    expect(viHtml).toContain('<span>Hộp thư</span>');
-    expect(viHtml).toContain('<span>Liên hệ</span>');
-    expect(viHtml).toContain('<span>Deals</span>');
-    expect(viHtml).toContain('<span>Lịch hẹn</span>');
-    expect((viHtml.match(/aria-current="page"/g) ?? []).length).toBe(1);
-
-    const enHtml = renderPage('en');
-    expect(enHtml).toContain('aria-label="CRM navigation"');
-    expect(enHtml).toContain('<h1 class="sr-only">Inbox</h1>');
-    expect(enHtml).toContain('<span>Inbox</span>');
-    expect(enHtml).toContain('<span>Contacts</span>');
-    expect(enHtml).toContain('<span>Deals</span>');
-    expect(enHtml).toContain('<span>Bookings</span>');
-  });
-
-  it('keeps the standalone visible <h1> and omits the CRM top nav when crm module is disabled', () => {
-    state.modules = ['kernel', 'social'];
+  it('renders a clean visible <h1>, availability control, and touch-sized settings trigger without redundant crm-inbox-top-nav', () => {
     const viHtml = renderPage('vi');
     expect(viHtml).not.toContain('data-testid="crm-inbox-top-nav"');
+    expect(viHtml).not.toContain('data-testid="crm-inbox-switcher"');
     expect(viHtml).not.toContain('<h1 class="sr-only">');
     expect(viHtml).toMatch(/<h1[^>]*>Hộp thư<\/h1>/);
+    expect(viHtml).toContain('data-testid="availability-stub"');
+    expect(viHtml).toContain('data-testid="inbox-settings-trigger"');
+    expect(viHtml).toContain('max-md:min-h-11 pointer-coarse:min-h-11');
+    expect(viHtml).toContain('bg-background');
+    expect(viHtml).not.toContain('bg-muted/40');
 
     const enHtml = renderPage('en');
     expect(enHtml).not.toContain('data-testid="crm-inbox-top-nav"');
     expect(enHtml).toMatch(/<h1[^>]*>Inbox<\/h1>/);
   });
 
-  it('respects org-level module overrides and viewer role visibility', () => {
+  it('keeps the same clean header regardless of crm module or viewer role', () => {
     seed('viewer');
     setOrgModules(['kernel', 'social']);
-    expect(renderPage('vi')).not.toContain('data-testid="crm-inbox-top-nav"');
+    const socialOnlyHtml = renderPage('vi');
+    expect(socialOnlyHtml).not.toContain('data-testid="crm-inbox-top-nav"');
+    expect(socialOnlyHtml).toMatch(/<h1[^>]*>Hộp thư<\/h1>/);
 
     setOrgModules(['kernel', 'social', 'crm']);
-    const html = renderPage('vi');
-    expect(html).toContain('data-testid="crm-inbox-top-nav"');
-    expect(html).toContain('href="/acme/contacts"');
-    expect(html).toContain('href="/acme/deals"');
-    expect(html).toContain('href="/acme/bookings"');
+    const crmHtml = renderPage('vi');
+    expect(crmHtml).not.toContain('data-testid="crm-inbox-top-nav"');
+    expect(crmHtml).toMatch(/<h1[^>]*>Hộp thư<\/h1>/);
   });
 });

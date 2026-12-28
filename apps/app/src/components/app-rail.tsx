@@ -101,10 +101,10 @@ function railItemClass(layout: RailLayout, isSelected: boolean): string {
   return cn(
     'group relative flex shrink-0 items-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
     RAIL_ITEM_CLASS[layout],
-    layout === 'stacked'
+    layout === 'stacked' || layout === 'row'
       ? isSelected
-        ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
-        : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground'
+        ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
+        : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground'
       : isSelected
         ? 'bg-primary/10 font-medium text-primary dark:bg-foreground/10 dark:text-foreground'
         : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
@@ -117,7 +117,7 @@ function railFooterItemClass(isCollapsed: boolean, isSelected: boolean): string 
     'group relative flex min-h-[42px] w-full shrink-0 items-center justify-center rounded-xl transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none',
     isSelected
       ? 'bg-card text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10'
-      : 'text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground',
+      : 'text-muted-foreground hover:bg-sidebar-accent hover:text-foreground',
   );
 }
 

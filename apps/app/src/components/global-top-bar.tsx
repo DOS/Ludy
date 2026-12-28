@@ -157,7 +157,7 @@ export function GlobalTopBar({
                 type="button"
                 onClick={onOpenPalette}
                 data-testid="topbar-search-btn"
-                className="flex h-7 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-2.5 text-left text-xs text-subtle-foreground hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+                className="flex h-7 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-2.5 text-left text-xs text-subtle-foreground shadow-2xs transition-colors hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none"
               />
             }
           >
