@@ -199,21 +199,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13333 (Unified Calendar Slice 3, graduated from Step 0 #13337): ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
   // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
-  [
-    'ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)',
-    'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13495, Refs #13355)',
-    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.hosted_dkim_key_drop(uuid)',
-    'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13495, Refs #13355)',
-    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.hosted_domain_held_elsewhere(text)',
-    'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13495, Refs #13355)',
-    { reason: '#13495 (Ludy Mail Phase 2 Step 0b, Refs #13355, Slice 5b pending)', expires: '2027-06-30' },
-  ],
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -836,6 +822,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.hook_put(text,jsonb,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_mail.can_manage_shared_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414, graduated from Step 0 #13404)'],
   ['ludy_mail.can_read_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.hosted_dkim_key_drop(uuid)', 'ADR-0053 keeping duty wiping a hosted domain row in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id and either system context or active/offboarding tenant + active owner/admin in SQL so sealed DKIM keys can always be dropped (#13551, graduated from Step 0b #13495)'],
+  ['ludy_mail.hosted_dkim_key_put(uuid,text,text,bytea)', 'sealed-context definer storing a CredentialBroker-sealed 2048-bit RSA DKIM private key envelope in definer-only ludy_mail.hosted_dkim_key; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and owner/admin or system actor in SQL (#13551, graduated from Step 0b #13495)'],
+  ['ludy_mail.hosted_domain_held_elsewhere(text)', 'sealed-context boolean definer checking in system context whether another org holds a verified or failing ludy_mail.hosted_domain row for the given domain without revealing the holder; reachable only after Runtime enforces MODULE_OFF and entitlement (#13551, graduated from Step 0b #13495)'],
   ['ludy_mail.mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414, graduated from Step 0 #13404)'],
   ['ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)', 'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414, graduated from Step 0 #13404)'],
   ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

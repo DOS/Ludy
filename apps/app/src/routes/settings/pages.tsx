@@ -26,6 +26,7 @@ import { MinutesTemplatesCard } from '../../components/minutes-templates.tsx';
 import { OrgApiKeysCard } from '../../components/org-api-keys-card.tsx';
 import { ExternalMcpConnectorsCard } from '../../components/external-mcp-connectors.tsx';
 import { EmailWebhooksCard } from '../../components/email-webhooks-card.tsx';
+import { MailHostedDomainsCard } from '../../components/mail-hosted-domains.tsx';
 import { OrgAppsCard } from '../../components/org-apps.tsx';
 import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx';
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
@@ -465,15 +466,16 @@ export function SettingsConnectionsPage() {
               </Card>
             </Anchor>
           )}
-          {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), and Pillar 3 External MCP Connectors (#11758): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, or #external-mcp-connectors. */}
+          {/* Unified organization API keys (#10368), External Email API v1.1 signed delivery webhooks (#10370), Pillar 3 External MCP Connectors (#11758), and Hosted Mail Domains (#13551): share one collapsed section so Connections stays under 1200 px; opens automatically when linked via #org-api-keys, #email-webhooks, #external-mcp-connectors, or #mail-hosted-domains. */}
           <SettingsSection
             id="org-api-keys"
             title={modules.includes('email') ? t('emailWebhooks.combinedSectionTitle') : t('apiKeys.sectionTitle')}
-            cards={
-              modules.includes('email')
-                ? [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.emailWebhooks, SETTINGS_CARD.externalMcpConnectors]
-                : [SETTINGS_CARD.orgApiKeys, SETTINGS_CARD.externalMcpConnectors]
-            }
+            cards={[
+              SETTINGS_CARD.orgApiKeys,
+              ...(modules.includes('email') ? [SETTINGS_CARD.emailWebhooks] : []),
+              SETTINGS_CARD.externalMcpConnectors,
+              ...(modules.includes('mail') ? [SETTINGS_CARD.mailHostedDomains] : []),
+            ]}
             defaultOpen={false}
           >
             <Anchor id={SETTINGS_CARD.orgApiKeys}>
@@ -487,6 +489,11 @@ export function SettingsConnectionsPage() {
             <Anchor id={SETTINGS_CARD.externalMcpConnectors}>
               <ExternalMcpConnectorsCard key={`external-mcp:${org.slug}`} canManage={canManage} />
             </Anchor>
+            {modules.includes('mail') && (
+              <Anchor id={SETTINGS_CARD.mailHostedDomains}>
+                <MailHostedDomainsCard key={`mail-hosted:${org.slug}`} slug={org.slug} role={org.role} members={org.members} />
+              </Anchor>
+            )}
           </SettingsSection>
           {/* The connections of other AI tools (MCP) sit here with the other integrations (lean nav F8, #4798); the route keeps its address, and the deployment's rule (`aiConnectionsVisible`) still decides whether it shows. */}
           {aiConnectionsVisible(getConfig().mcpEnabled) && (

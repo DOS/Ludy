@@ -494,6 +494,7 @@ export interface LudyKernelSchema {
 
 export interface LudyMailSchema {
   'ludy_mail.folder': MailFolderTable;
+  'ludy_mail.hosted_domain': MailHostedDomainTable;
   'ludy_mail.mailbox_account': MailMailboxAccountTable;
   'ludy_mail.mailbox_member': MailMailboxMemberTable;
   'ludy_mail.message': MailMessageTable;
@@ -8956,6 +8957,8 @@ export interface KernelMemberCoworkerThreadTable {
   pinned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   task_id: string | null;
   proposal_id: string | null;
+  cached_events: ColumnType<unknown, string | undefined, string>;
+  cached_events_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.member_home_layout */
@@ -9767,6 +9770,43 @@ export interface MailFolderTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_mail.hosted_domain */
+export interface MailHostedDomainTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  domain: ColumnType<string, string, NotGranted>;
+  provisioning_provider: ColumnType<string, string | undefined, NotGranted>;
+  status: Generated<string>;
+  dkim_selector: ColumnType<string, string, NotGranted>;
+  dkim_public_key: ColumnType<string, string, NotGranted>;
+  mx_target: ColumnType<string | null, string | null, NotGranted>;
+  spf_include: ColumnType<string | null, string | null, NotGranted>;
+  mx_verified: Generated<boolean>;
+  spf_verified: Generated<boolean>;
+  dkim_verified: Generated<boolean>;
+  dmarc_verified: Generated<boolean>;
+  dmarc_policy: string | null;
+  mx_diagnostic: string | null;
+  spf_diagnostic: string | null;
+  dkim_diagnostic: string | null;
+  dmarc_diagnostic: string | null;
+  check_error: string | null;
+  held_elsewhere: Generated<boolean>;
+  mx_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  spf_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dkim_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  dmarc_verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  checked_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  check_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  failing_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_mail.mailbox_account */
 export interface MailMailboxAccountTable {
   org_id: string;
@@ -9787,6 +9827,12 @@ export interface MailMailboxAccountTable {
   smtp_port: number | null;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  hosted_domain_id: string | null;
+  hosted_external_id: string | null;
+  hosted_quota_bytes: string | null;
+  hosted_aliases: Generated<string[]>;
+  hosted_transferred_to_mailbox_id: string | null;
+  hosted_transferred_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_mail.mailbox_member */

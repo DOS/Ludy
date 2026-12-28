@@ -373,6 +373,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'integrationProbe',
       'connectorProbe',
       'wormVerifier',
+      'mailHosted',
     ],
   },
 

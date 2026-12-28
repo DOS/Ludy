@@ -63,6 +63,7 @@ export const SETTINGS_CARD = {
   emailWebhooks: 'email-webhooks',
   externalMcpConnectors: 'external-mcp-connectors',
   accountingPartner: 'accounting-partner',
+  mailHostedDomains: 'mail-hosted-domains',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -96,6 +97,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.emailWebhooks]: 'connections',
   [SETTINGS_CARD.externalMcpConnectors]: 'connections',
   [SETTINGS_CARD.accountingPartner]: 'accounting',
+  [SETTINGS_CARD.mailHostedDomains]: 'connections',
 };
 
 // Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with

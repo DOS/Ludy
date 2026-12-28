@@ -18,6 +18,7 @@ import {
   createPostmarkProvider,
   createResendProvider,
   createSesProvider,
+  type DnsRecordReader,
   type DnsTxtReader,
   type MailAttachment,
   type MailErrorKind,
@@ -132,8 +133,8 @@ export interface MailQueueDeps {
   sendTimeoutMs?: number;
   // The worker's connection, to read the operator's mail switch (#886) before a send.
   workerDb?: Db;
-  // TXT lookups for the sender domain check (email plan 3.4, #540): resolver queries only. Unset: no domain is checked.
-  dns?: DnsTxtReader;
+  // DNS lookups for sender domain checks (TXT) and hosted mail custom-domain checks (MX + TXT): resolver queries only. Unset: no domain is checked.
+  dns?: DnsTxtReader | DnsRecordReader;
   store?: BlobStore;
   // Optional fetch override used in unit/invariant tests for per-org BYO email provider adapters (#11940).
   byoFetch?: typeof fetch;

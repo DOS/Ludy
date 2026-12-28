@@ -725,7 +725,7 @@ export function VyChatComposer({
               disabled={isStreaming}
               rows={rows}
               data-testid="coworker-chat-input"
-              className="field-sizing-fixed min-h-11 max-h-[160px] resize-none overflow-y-hidden border-0 bg-transparent px-1.5 py-2.5 leading-5 shadow-none focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
+              className="field-sizing-fixed min-h-11 max-h-[160px] resize-none overflow-y-hidden border-0 bg-transparent px-1.5 py-2.5 leading-5 shadow-none placeholder:truncate focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
             />
           </div>
 
