@@ -26,6 +26,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { CopyField } from '@ludy/ui/components/copy-field';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { client, errorMessage, isStepUpRequired, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
@@ -597,19 +598,19 @@ export function MailHostedDomainsView({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="space-y-1.5">
                   <Label htmlFor="mail-hosted-select-domain">{t('selectDomainLabel')}</Label>
-                  <select
+                  <NativeSelect
                     id="mail-hosted-select-domain"
                     value={selectedDomain?.id ?? ''}
                     onChange={(e) => setSelectedDomainId(e.target.value)}
-                    className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                    className="w-full"
                     data-testid="mail-hosted-select-domain"
                   >
                     {verifiedDomains.map((d) => (
-                      <option key={d.id} value={d.id}>
+                      <NativeSelectOption key={d.id} value={d.id}>
                         @{d.domain}
-                      </option>
+                      </NativeSelectOption>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </div>
 
                 <div className="space-y-1.5">
@@ -838,36 +839,36 @@ export function MailHostedDomainsView({
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                           <div className="space-y-1.5">
                             <Label htmlFor={`transfer-target-${mb.id}`}>{t('transferTargetLabel')}</Label>
-                            <select
+                            <NativeSelect
                               id={`transfer-target-${mb.id}`}
                               value={transferTargetId}
                               onChange={(e) => setTransferTargetId(e.target.value)}
-                              className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                              className="w-full"
                               data-testid="mail-hosted-transfer-target-select"
                             >
-                              <option value="">{t('transferTargetPlaceholder')}</option>
+                              <NativeSelectOption value="">{t('transferTargetPlaceholder')}</NativeSelectOption>
                               {transferTargets.map((candidate) => (
-                                <option key={candidate.id} value={candidate.id}>
+                                <NativeSelectOption key={candidate.id} value={candidate.id}>
                                   {candidate.emailAddress} ({candidate.displayName})
-                                </option>
+                                </NativeSelectOption>
                               ))}
-                            </select>
+                            </NativeSelect>
                           </div>
 
                           <div className="space-y-1.5">
                             <Label htmlFor={`transfer-mode-${mb.id}`}>{t('transferModeLabel')}</Label>
-                            <select
+                            <NativeSelect
                               id={`transfer-mode-${mb.id}`}
                               value={transferMode}
                               onChange={(e) => setTransferMode(e.target.value as MailHostedTransferMode)}
-                              className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                              className="w-full"
                               data-testid="mail-hosted-transfer-mode-select"
                             >
-                              <option value="alias_and_suspend">{t('transferModes.alias_and_suspend')}</option>
+                              <NativeSelectOption value="alias_and_suspend">{t('transferModes.alias_and_suspend')}</NativeSelectOption>
                               {provider !== 'stalwart' && (
-                                <option value="reassign_owner">{t('transferModes.reassign_owner')}</option>
+                                <NativeSelectOption value="reassign_owner">{t('transferModes.reassign_owner')}</NativeSelectOption>
                               )}
-                            </select>
+                            </NativeSelect>
                           </div>
                         </div>
 
@@ -875,38 +876,38 @@ export function MailHostedDomainsView({
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div className="space-y-1.5">
                               <Label htmlFor={`transfer-departing-${mb.id}`}>{t('transferDepartingMemberLabel')}</Label>
-                              <select
+                              <NativeSelect
                                 id={`transfer-departing-${mb.id}`}
                                 value={transferDepartingUserId}
                                 onChange={(e) => setTransferDepartingUserId(e.target.value)}
-                                className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                                className="w-full"
                                 data-testid="mail-hosted-transfer-departing-select"
                               >
-                                <option value="">{t('transferMemberNone')}</option>
+                                <NativeSelectOption value="">{t('transferMemberNone')}</NativeSelectOption>
                                 {members.map((member) => (
-                                  <option key={member.userId} value={member.userId}>
+                                  <NativeSelectOption key={member.userId} value={member.userId}>
                                     {member.displayName ? `${member.displayName} (${member.email})` : member.email}
-                                  </option>
+                                  </NativeSelectOption>
                                 ))}
-                              </select>
+                              </NativeSelect>
                             </div>
 
                             <div className="space-y-1.5">
                               <Label htmlFor={`transfer-manager-${mb.id}`}>{t('transferTargetManagerLabel')}</Label>
-                              <select
+                              <NativeSelect
                                 id={`transfer-manager-${mb.id}`}
                                 value={transferTargetManagerUserId}
                                 onChange={(e) => setTransferTargetManagerUserId(e.target.value)}
-                                className="flex min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground"
+                                className="w-full"
                                 data-testid="mail-hosted-transfer-manager-select"
                               >
-                                <option value="">{t('transferMemberNone')}</option>
+                                <NativeSelectOption value="">{t('transferMemberNone')}</NativeSelectOption>
                                 {eligibleManagerMembers.map((member) => (
-                                  <option key={member.userId} value={member.userId}>
+                                  <NativeSelectOption key={member.userId} value={member.userId}>
                                     {member.displayName ? `${member.displayName} (${member.email})` : member.email}
-                                  </option>
+                                  </NativeSelectOption>
                                 ))}
-                              </select>
+                              </NativeSelect>
                             </div>
                           </div>
                         )}

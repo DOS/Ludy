@@ -3527,6 +3527,7 @@ export const flowList = defineQuery({
       .selectAll()
       .where('org_id', '=', ctx.orgId);
     if (input.status) q = q.where('status', '=', input.status);
+    else if (input.includeArchived === false) q = q.where('status', '!=', 'archived');
     if (input.triggerEvent) q = q.where('trigger_event', '=', input.triggerEvent);
     const rows = await q
       .orderBy('created_at', 'desc')

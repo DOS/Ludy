@@ -8,6 +8,7 @@ import { adsContract, emailContract, projectsContract } from './contract-ads-pro
 import { signContract } from './contract-sign.ts';
 import { analyticsContract } from './contract-analytics.ts';
 import { messengerContract } from './contract-messenger.ts';
+import { mailContract } from './contract-mail.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 import { automationFlowsContract } from './automation-flows.ts';
 import { mailHostedContract } from './contract-mail-hosted.ts';
@@ -140,6 +141,7 @@ export type ContractRouter = {
   sign: typeof signContract;
   analytics: typeof analyticsContract;
   messenger: typeof messengerContract;
+  mail: typeof mailContract;
   mailHosted: typeof mailHostedContract;
   flows: typeof automationFlowsContract;
 };
@@ -265,6 +267,7 @@ export const contract: ContractRouter = {
   sign: signContract,
   analytics: analyticsContract,
   messenger: messengerContract,
+  mail: mailContract,
   mailHosted: mailHostedContract,
   flows: automationFlowsContract,
 };

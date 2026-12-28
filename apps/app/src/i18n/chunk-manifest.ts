@@ -365,6 +365,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'appsHubPage',
       'aiUsagePage',
       'aiConnectionsPage',
+      'aiFlowsPage',
       'integrations',
       'integrationProbe',
       'connectorProbe',

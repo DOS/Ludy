@@ -39,7 +39,11 @@ function assertPairedLabels(html: string): void {
   const labelForMatches = new Set(Array.from(html.matchAll(/<label[^>]+for="([^"]+)"/g), (m) => m[1]!));
   for (const tagMatch of html.matchAll(/<(input|select|textarea)\b[^>]*>/g)) {
     const tag = tagMatch[0];
-    if (tag.includes('type="hidden"') || tag.includes('aria-hidden="true"') || tag.includes('readonly=""')) continue;
+    if (tag.includes('type="hidden"') || tag.includes('aria-hidden="true"')) continue;
+    if (/\breadonly\b/i.test(tag)) {
+      expect(tag, `readonly control missing aria-label: ${tag}`).toMatch(/\baria-label="[^"]+"/);
+      continue;
+    }
     const idMatch = tag.match(/\bid="([^"]+)"/);
     expect(idMatch, `control missing id: ${tag}`).not.toBeNull();
     expect(labelForMatches.has(idMatch![1]!), `control missing paired <label for="${idMatch![1]}">`).toBe(true);

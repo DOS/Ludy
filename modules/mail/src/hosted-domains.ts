@@ -595,7 +595,6 @@ export const mailHostedDomainRemove = defineCommand({
   risk: 'R2',
   sideEffect: 'internal',
   access: ADMINS,
-  runsWhenOff: true,
   writes: [
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_domain', ['domain']),
     tableWrite(mailManifest.tables, 'ludy_mail', 'hosted_dkim_key', ['hosted_domain_id']),

@@ -284,6 +284,14 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
       }
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
+      case 'kernel.flow_notice':
+        return t('text.flow_notice');
+      case 'kernel.flow_paused': {
+        const reason = n.detail.reason;
+        if (reason === 'actor_permission_lost') return t('text.flow_paused_permission_lost');
+        if (reason === 'consecutive_failures') return t('text.flow_paused_consecutive_failures');
+        return t('text.flow_paused_other');
+      }
       case 'email.guard_paused':
         return t('text.email_guard_paused');
       case 'email.api_guard_paused':
@@ -383,6 +391,10 @@ export function useNotificationTitle() {
         return titles('kernel_quota_warning');
       case 'kernel.mcp_engage_reads':
         return titles('kernel_mcp_engage_reads');
+      case 'kernel.flow_notice':
+        return titles('kernel_flow_notice');
+      case 'kernel.flow_paused':
+        return titles('kernel_flow_paused');
       case 'email.guard_paused':
         return titles('email_guard_paused');
       case 'email.api_guard_paused':
@@ -663,6 +675,12 @@ export function NotificationTargetLink({
     case 'aiConnections':
       return (
         <Link to="/$slug/ai-connections" params={{ slug }} {...shared}>
+          {children}
+        </Link>
+      );
+    case 'aiFlows':
+      return (
+        <Link to="/$slug/ai-flows" params={{ slug }} {...shared}>
           {children}
         </Link>
       );

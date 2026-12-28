@@ -93,7 +93,7 @@ function mapProvisioningError(error: unknown, secrets: readonly string[] = []): 
       case 'MAILBOX_NOT_FOUND':
         return new DomainError('HOSTED_MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư trên máy chủ cấp phát');
       case 'AUTH_FAILED':
-        return new DomainError('MAIL_PROVISIONING_AUTH_FAILED', 502, 'Xác thực với máy chủ cấp phát hộp thư thất bại');
+        return new DomainError('MAIL_PROVISIONING_AUTH_FAILED', 503, 'Xác thực với máy chủ cấp phát hộp thư thất bại');
       case 'RATE_LIMITED':
         return new DomainError('MAIL_PROVISIONING_RATE_LIMITED', 429, 'Máy chủ cấp phát hộp thư đang giới hạn tần suất, vui lòng thử lại sau');
       case 'UNREACHABLE':

@@ -2,7 +2,7 @@
 // a proposal. The server decides every approval; these only shape the requests and the keys.
 
 import { z } from 'zod';
-import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, zId, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
@@ -22,9 +22,11 @@ export const isEInvoiceIssueKind = (kind: string): boolean => kind === EINVOICE_
 export const INBOX_TABS = ['pending', 'executed', 'rejected', 'expired'] as const;
 export type InboxTab = (typeof INBOX_TABS)[number];
 
-// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. Not ?tab=, which the Social screen's
-// search reducer types for its own tabs.
-const zInboxSearch = z.object({ status: z.enum(INBOX_TABS).optional().catch(undefined) });
+// ?status= of the Inbox (#1513): the tab, left out for the pending proposals. ?flow= filters by Ludy Flows source_flow_id or 'any' (#13542).
+const zInboxSearch = z.object({
+  status: z.enum(INBOX_TABS).optional().catch(undefined),
+  flow: z.union([z.literal('any'), zId]).optional().catch(undefined),
+});
 export type InboxSearch = Defined<z.output<typeof zInboxSearch>>;
 export const parseInboxSearch = (search: Record<string, unknown>): InboxSearch => readSearch(zInboxSearch, search);
 
@@ -145,6 +147,47 @@ export function highConfidenceSelectable<
   },
 >(items: readonly T[], reversalKind: string): T[] {
   return items.filter((item) => item.confidenceTier === 'high' && bulkSelectable(item, reversalKind));
+}
+
+// Ludy Flows attribution filter & batch vs single-approval bucket split (#13542, Refs #13365).
+export type FlowProposalFilter = 'all' | 'any_flow' | string;
+
+export function isFlowOriginated(item: { sourceFlowId?: string | null | undefined }): boolean {
+  return typeof item.sourceFlowId === 'string' && item.sourceFlowId.length > 0;
+}
+
+export function countFlowOriginated(items: ReadonlyArray<{ sourceFlowId?: string | null | undefined }>): number {
+  return items.filter(isFlowOriginated).length;
+}
+
+export function matchesFlowFilter(
+  item: { sourceFlowId?: string | null | undefined },
+  filter: FlowProposalFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'any_flow') return isFlowOriginated(item);
+  return item.sourceFlowId === filter;
+}
+
+export function splitFlowApprovalBuckets<
+  T extends {
+    status: string;
+    failedChecks: number;
+    kind: string;
+    duplicateOf: string | null;
+    unclassifiedLines?: number;
+    anomalyChecks?: number | undefined;
+    costObjects?: readonly unknown[] | undefined;
+    sourceFlowId?: string | null | undefined;
+  },
+>(items: readonly T[], reversalKind: string): { batchEligible: T[]; singleOnly: T[] } {
+  const batchEligible: T[] = [];
+  const singleOnly: T[] = [];
+  for (const item of items) {
+    if (bulkSelectable(item, reversalKind)) batchEligible.push(item);
+    else singleOnly.push(item);
+  }
+  return { batchEligible, singleOnly };
 }
 
 // Whether a list row shows the "matched" success badge: only when invoice checks ran and none failed or warned. A

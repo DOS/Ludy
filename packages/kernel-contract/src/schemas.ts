@@ -846,6 +846,10 @@ export const zInboxItem = z.object({
   confidenceTier: zConfidenceTier.optional(),
   confidenceScore: zConfidenceScore.optional(),
   confidenceReasons: z.array(zConfidenceReasonCode).optional(),
+  // Ludy Flows provenance (#13408, #13542): set when a cross-app automation flow enqueued this proposal.
+  sourceFlowId: zId.nullable().optional(),
+  sourceFlowRunId: zId.nullable().optional(),
+  sourceFlowName: z.string().nullable().optional(),
 });
 export type InboxItem = z.infer<typeof zInboxItem>;
 

@@ -299,14 +299,14 @@ describe('module screens against the router (#1652)', () => {
       ['sign', [['sign', ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings']]]],
       // The Analytics app (#9060, D-1): opt-in per-org analytics workspace.
       ['analytics', [['analytics', ['analytics']]]],
-      // Unified Apps & AI Hub (#3225, #7771, #13388): apps catalog, AI coworkers, budgets for managers, AI connections when MCP is enabled.
-      ['ai', [['ai', ['apps', 'agents', 'ai-usage', 'ai-connections']]]],
+      // Unified Apps & AI Hub (#3225, #7771, #13388, #13542): apps catalog, AI coworkers, Flows, budgets for managers, AI connections when MCP is enabled.
+      ['ai', [['ai', ['apps', 'agents', 'ai-flows', 'ai-usage', 'ai-connections']]]],
     ]);
     expect(TOP_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/overview', 'overview']]);
     expect(BELL_ITEM && [BELL_ITEM.to, BELL_ITEM.label]).toEqual(['/$slug/notifications', 'alerts']);
     expect(ADMIN_ITEMS.map((i) => [i.to, i.label])).toEqual([['/$slug/settings', 'settings']]);
     expect(ALL_NAV.map((i) => i.label)).toEqual([
-      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
+      'overview', 'messenger', 'tasks', 'calendar', 'projects', 'notes', 'meetings', 'accountingOverview', 'documents', 'salesInvoices', 'vendors', 'bank', 'tax', 'stock', 'journal', 'socialInbox', 'helpCenter', 'contacts', 'deals', 'bookings', 'social', 'ads', 'email', 'reports', 'employees', 'hrAttendance', 'payroll', 'recruiting', 'hrMy', 'signEnvelopes', 'signTemplates', 'signVerify', 'signSettings', 'analytics', 'appsHub', 'agents', 'aiFlows', 'aiUsage', 'aiConnections', 'alerts', 'settings', 'inbox', 'settingsMembers', 'settingsApps', 'settingsBookings', 'settingsSales', 'settingsQuotes', 'settingsAccounting', 'settingsConnections', 'settingsIntegrations', 'settingsNotifications', 'settingsSecurity', 'settingsData', 'monthEndHub', 'financeReports', 'riskControl', 'form01Tndn', 'fct', 'taxCalendarHub', 'staffAdvances', 'voucherRecovery', 'financeCosting', 'documentsAll', 'vouchers', 'recurringSalesInvoices', 'household', 'marketplace', 'fixedAssets', 'budgets', 'ledger', 'portalList', 'customers', 'paymentReminders', 'declarations', 'bankTemplates', 'socialChannels', 'socialSnippets', 'socialLabels', 'socialIdeas', 'socialFeeds', 'socialListening', 'socialBio', 'socialLandingPages', 'socialQrStudio', 'socialCampaigns', 'socialNotifications', 'adsCampaigns', 'quotes', 'salesOrders', 'orderReturns', 'giftCards', 'affiliates', 'feedback', 'companies', 'myWork',
     ]);
   });
 
@@ -327,7 +327,7 @@ describe('module screens against the router (#1652)', () => {
 
     const aiMember = forMember.find((a) => a.id === 'ai');
     expect(aiMember?.home).toBe('/$slug/apps');
-    expect(aiMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/apps', '/$slug/agents']);
+    expect(aiMember?.groups[0]?.items.map((i) => i.to)).toEqual(['/$slug/apps', '/$slug/agents', '/$slug/ai-flows']);
 
     const forViewer = visibleApps(base, { manager: false, hrMember: false, showAiConnections: false });
     expect(forViewer.find((a) => a.id === 'hr')).toBeUndefined();

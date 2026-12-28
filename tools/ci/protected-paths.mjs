@@ -80,7 +80,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/mcp-(endpoint|protocol|engage-write|proposal-tools|wake[^/]*)\.ts$/, 'MCP edge, write/proposal tools and wake-up webhook'],
   [/^apps\/kernel\/src\/partner-api-v1\.ts$/, 'Accounting Partner Connect v1 HTTP edge'],
   [/^apps\/kernel\/src\/(public-edge|public-page-gate|document-request-link|balance-confirm-link|sign-link|sign-direct-link|sign-public-hub|review-link|quote-link|order-link|customer-portal-link|feedback-link|gift-card-link|help-center-public|report-link|minutes-link|notes-share-link|booking-page|short-link|campaign-qr-link|bio-page|landing-page-http|web-chat-http|email-signup|email-unsubscribe|email-unsubscribe-tokens|email-click|calendar-feed|booking-feed|projects-public-roadmap|projects-portal|projects-intake-link|projects-work-order-link|projects-calendar-feed|notes-todo-feed|hr-preboarding-http|hr-interview-booking-http|hr-careers-http|hr-kiosk-http|email-open|sign-api-v1|email-api-v1|social-api-v1)\.ts$/, 'public-link capability resolver'],
-  [/^apps\/kernel\/src\/(media-ticket|email-preview-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
+  [/^apps\/kernel\/src\/(media-ticket|email-preview-ticket|mail-preview-ticket|stream)\.ts$/, 'ticket and SSE stream edge'],
   [/^apps\/kernel\/src\/credentials\.ts$/, 'credential broker'],
   [/^apps\/kernel\/src\/credential-reseal\.ts$/, 'credential and key rotation resealer'],
   [/^apps\/kernel\/src\/email-provider-rpc\.ts$/, 'BYO email provider credential sealing and health check'],
@@ -89,6 +89,7 @@ export const PROTECTED_PATHS = [
   [/^apps\/kernel\/src\/media-seal\.ts$/, 'media sealing'],
   // Sandboxes, vision gateway, media wrapper, browser extension trust boundary, and desktop trust boundary.
   [/^apps\/extract\/src\/sandbox\.ts$/, 'extraction parser sandbox'],
+  [/^apps\/extract\/src\/mail-mime\.ts$/, 'Ludy Mail MIME parser and HTML pre-sanitizer trust boundary'],
   [/^apps\/extract\/src\/seal\.ts$/, 'PDF inspection and sealing'],
   [/^apps\/extract\/src\/image-vision\.ts$/, 'vision image metadata stripping and bounds'],
   [/^packages\/agent\/src\/external-agent-(http|port)\.ts$/, 'external agent gateway client, auth, and vision trust boundary'],
