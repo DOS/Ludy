@@ -8958,6 +8958,8 @@ export interface KernelMemberCoworkerThreadTable {
   pinned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   task_id: string | null;
   proposal_id: string | null;
+  cached_events: ColumnType<unknown, string | undefined, string>;
+  cached_events_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.member_home_layout */
