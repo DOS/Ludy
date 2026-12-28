@@ -5228,6 +5228,8 @@ export interface FinanceRecurringExpenseTemplateTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  cost_object_kind: string | null;
+  cost_object_code: string | null;
 }
 
 /** ludy_finance.recurring_invoice_generation */

@@ -89,7 +89,7 @@ import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { ThemeSwitcher } from './theme-switcher.tsx';
 import { Logo } from './ui.tsx';
 
-const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-md px-2 py-1 text-[13px] leading-5 transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1';
+const SIDEBAR_SUBITEM_CLASS = 'flex min-h-11 min-w-0 items-center gap-2 rounded-xl px-2.5 py-1 text-[13px] leading-5 transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1';
 
 
 // Clearer names inside the menu: Engage's posts item says what it holds, since the app itself is named "Engage" in the
@@ -270,7 +270,7 @@ const SIDEBAR_ACTIVE_PILL_CLASS =
 
 const sidebarRowClass = (active: boolean) =>
   cn(
-    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
+    'flex min-h-11 min-w-0 items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
     active ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
   );
 
@@ -307,7 +307,7 @@ function NavItemPinMenu({
           type="button"
           data-testid={`nav-pin-trigger-${labelKey}`}
           aria-label={t('pinMenu.actions', { name: itemLabel })}
-          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:pointer-events-none md:absolute md:top-1/2 md:right-1 md:z-10 md:size-6 md:min-h-0 md:min-w-0 md:-translate-y-1/2 md:bg-sidebar/95 md:opacity-0 md:group-hover/nav-item:pointer-events-auto md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:pointer-events-auto md:group-focus-within/nav-item:opacity-100 md:data-popup-open:pointer-events-auto md:data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-opacity hover:bg-foreground/[0.06] hover:text-foreground focus-visible:opacity-100 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none data-popup-open:opacity-100 md:pointer-events-none md:absolute md:top-1/2 md:right-1 md:z-10 md:size-6 md:min-h-0 md:min-w-0 md:-translate-y-1/2 md:bg-background/95 md:opacity-0 md:group-hover/nav-item:pointer-events-auto md:group-hover/nav-item:opacity-100 md:group-focus-within/nav-item:pointer-events-auto md:group-focus-within/nav-item:opacity-100 md:data-popup-open:pointer-events-auto md:data-popup-open:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 motion-reduce:transition-none"
         >
           <MoreHorizontalIcon className="size-3.5" />
         </DropdownMenuTrigger>
@@ -591,7 +591,7 @@ export function ShellNav({
           }}
           onContextMenu={onContextMenu}
           className={cn(
-            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-9 md:py-1.5',
+            'flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 py-1.5 text-sm transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
             isCurrent && !hasActiveNestedChild
               ? SIDEBAR_ACTIVE_PILL_CLASS
               : isCurrent && hasActiveNestedChild
@@ -1200,7 +1200,7 @@ export function ShellNav({
                 <section
                   aria-labelledby={`${groupIdBase}-sign-folders`}
                   data-testid="sidebar-sign-folders"
-                  className="mt-3 border-t border-sidebar-border/60 pt-2.5"
+                  className="mt-3 border-t border-border/60 pt-2.5"
                 >
                   <button
                     type="button"
@@ -1209,7 +1209,7 @@ export function ShellNav({
                     aria-expanded={signFoldersOpen}
                     aria-controls={`${groupIdBase}-sign-folders-list`}
                     onClick={() => setSignFoldersOpen((prev) => !prev)}
-                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-left text-xs font-medium text-subtle-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-7"
+                    className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-1 text-left text-xs font-medium text-subtle-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-7"
                   >
                     <span>{t('signSidebar.foldersHeading')}</span>
                     <NavIcon
@@ -1229,7 +1229,7 @@ export function ShellNav({
                             data-testid={`sidebar-sign-folder-${folder.id}`}
                             {...(isFolderActive ? { 'aria-current': 'page' as const } : {})}
                             className={cn(
-                              cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5'),
+                              SIDEBAR_SUBITEM_CLASS,
                               isFolderActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
                             )}
                           >
@@ -1250,7 +1250,7 @@ export function ShellNav({
                           href={buildSignEnvelopesHref(slug, {})}
                           onClick={(event) => navigateSignShortcut({}, event)}
                           data-testid="sidebar-sign-folders-view-all"
-                          className={cn(SIDEBAR_SUBITEM_CLASS, 'rounded-lg px-2.5 text-xs font-medium text-primary')}
+                          className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
                         >
                           <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
                         </a>
@@ -1263,7 +1263,7 @@ export function ShellNav({
           ) : null}
         </div>
         {showMarketingSettingsFooter && (
-          <div ref={marketingSettingsHostRef} className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div ref={marketingSettingsHostRef} className="shrink-0 border-t border-border/60 pt-2">
             <DropdownMenu>
               <DropdownMenuTrigger
                 type="button"
@@ -1334,7 +1334,7 @@ export function ShellNav({
           </div>
         )}
         {hasCrmSettings && (
-          <div className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div className="shrink-0 border-t border-border/60 pt-2">
             <Link
               to="/$slug/settings/sales"
               params={{ slug }}
@@ -1352,7 +1352,7 @@ export function ShellNav({
           </div>
         )}
         {hasFinanceSettings && (
-          <div className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div className="shrink-0 border-t border-border/60 pt-2">
             <Link
               to="/$slug/settings/accounting"
               params={{ slug }}
@@ -1370,7 +1370,7 @@ export function ShellNav({
           </div>
         )}
         {hasHrManagerSettings && (
-          <div className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div className="shrink-0 border-t border-border/60 pt-2">
             <Link
               to="/$slug/hr/employees"
               params={{ slug }}
@@ -1389,14 +1389,14 @@ export function ShellNav({
           </div>
         )}
         {current?.id === 'teamwork' && (showProjectsCustomize || hasTeamworkSettingsLink) && (
-          <div className="shrink-0 space-y-0.5 border-t border-sidebar-border/60 pt-2" data-testid="sidebar-teamwork-settings-footer">
+          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-teamwork-settings-footer">
             {showProjectsCustomize && (
               <>
                 <button
                   type="button"
                   onClick={() => setCustomizeNavOpen(true)}
                   data-testid="project-nav-customize-trigger"
-                  className="flex min-h-11 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-8 md:py-1"
+                  className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1"
                 >
                   <ProjectIcon name="filters" className="size-3.5 shrink-0" />
                   <span className="truncate">{t('projectNavCustomize.trigger')}</span>
@@ -1424,7 +1424,7 @@ export function ShellNav({
           </div>
         )}
         {hasSignSettingsItem && (
-          <div className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div className="shrink-0 border-t border-border/60 pt-2">
             <Link
               to="/$slug/sign/settings"
               params={{ slug }}
@@ -1444,7 +1444,7 @@ export function ShellNav({
           </div>
         )}
         {hasAiConnectionsItem && (
-          <div className="shrink-0 border-t border-sidebar-border/60 pt-2">
+          <div className="shrink-0 border-t border-border/60 pt-2">
             <Link
               to="/$slug/ai-connections"
               params={{ slug }}
@@ -1561,7 +1561,7 @@ function MoreGroup({ id, className, label, containsCurrent, hasBadge, children }
         aria-expanded={open}
         aria-controls={listId}
         onClick={() => setOpen((value) => !value)}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-xs font-medium text-subtle-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:min-h-0 md:py-1"
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs font-medium text-subtle-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-0 md:py-1"
       >
         <span>{label}</span>
         {/* A count on a folded item would be out of sight: a dot on the closed button says something waits inside, as the rail's dot does. */}

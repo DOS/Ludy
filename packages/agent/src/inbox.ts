@@ -199,6 +199,11 @@ import {
   type WorkingCapitalCommentaryResult,
 } from './working-capital-commentary.ts';
 import {
+  CostingAllocationNoteCoworker,
+  type CostingAllocationNoteFacts,
+  type CostingAllocationNoteResult,
+} from './costing-allocation-note.ts';
+import {
   InventoryHealthCommentaryCoworker,
   type InventoryHealthCommentaryFacts,
   type InventoryHealthCommentaryResult,
@@ -2016,6 +2021,7 @@ export class InboxReader {
   private readonly citEvidenceSummaryCoworker: CitEvidenceSummaryCoworker;
   private readonly taxDossierReadinessCoworker: TaxDossierReadinessCoworker;
   private readonly workingCapitalCommentaryCoworker: WorkingCapitalCommentaryCoworker;
+  private readonly costingAllocationNoteCoworker: CostingAllocationNoteCoworker;
   private readonly inventoryHealthCommentaryCoworker: InventoryHealthCommentaryCoworker;
   private readonly statementVarianceCommentaryCoworker: StatementVarianceCommentaryCoworker;
   private readonly openingInvoiceDraftCoworker: OpeningInvoiceDraftCoworker;
@@ -2042,6 +2048,7 @@ export class InboxReader {
     this.citEvidenceSummaryCoworker = new CitEvidenceSummaryCoworker(config);
     this.taxDossierReadinessCoworker = new TaxDossierReadinessCoworker(config);
     this.workingCapitalCommentaryCoworker = new WorkingCapitalCommentaryCoworker(config);
+    this.costingAllocationNoteCoworker = new CostingAllocationNoteCoworker(config);
     this.inventoryHealthCommentaryCoworker = new InventoryHealthCommentaryCoworker(config);
     this.statementVarianceCommentaryCoworker = new StatementVarianceCommentaryCoworker(config);
     this.openingInvoiceDraftCoworker = new OpeningInvoiceDraftCoworker(config);
@@ -4072,6 +4079,14 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<WorkingCapitalCommentaryResult> {
     return this.workingCapitalCommentaryCoworker.draft(facts, onUsage);
+  }
+
+  /** Ly coworker's metered strictly zero-PII overhead allocation commentary (Wave 30-3, #13358). */
+  costingAllocationNote(
+    facts: CostingAllocationNoteFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<CostingAllocationNoteResult> {
+    return this.costingAllocationNoteCoworker.draft(facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Inventory Capital Health commentary (Wave 8C-1, #11094). */

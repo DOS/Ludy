@@ -1234,6 +1234,13 @@ export const KERNEL_ERROR_CODES = [
   // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): one standing or pending per entity and asOf date, plus TK 2294 reversal balance guard.
   'DUPLICATE_PROVISION_PROPOSAL',
   'INVENTORY_PROVISION_REVERSAL_EXCEEDS_BALANCE',
+  // Overhead allocation engine ([OHA:<YYYY-MM>:<digest>], #13358): guards and validation.
+  'EMPTY_TARGETS',
+  'OVERHEAD_ALLOCATION_EXISTS',
+  'OVERHEAD_ALLOCATION_KEY_RESERVED',
+  'OVERHEAD_ALLOCATION_PENDING',
+  'OVERHEAD_ALLOCATION_STALE',
+  'TOO_MANY_LINES',
   // The items an owner enters into the 90-day cash forecast (#5326).
   'CASH_FORECAST_ITEM_LIMIT',
   'RECURRING_EXPENSE_TEMPLATE_LIMIT',

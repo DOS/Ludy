@@ -391,8 +391,9 @@ describe('AppRail', () => {
     expect(html).not.toContain('md:w-[200px]');
     expect(html).not.toContain('max-md:fixed');
 
-    // Recessed rail background & comfortable spacing.
-    expect(html).toContain('bg-muted/55 dark:bg-background/95');
+    // Seamless outer L-frame rail background (bg-sidebar, no desktop border-r) & comfortable spacing (#13348).
+    expect(html).toContain('bg-sidebar');
+    expect(html).not.toContain('border-r border-sidebar-border');
     expect(html).toContain('gap-1.5 px-1 py-2.5');
     expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset');
 

@@ -119,12 +119,12 @@ function railIconClass(layout: RailLayout, isSelected: boolean, animateHover = t
 function railBadgeClass(layout: RailLayout, isDotOnly = false): string {
   if (isDotOnly) {
     return cn(
-      'absolute rounded-full bg-primary ring-2 ring-background',
+      'absolute rounded-full bg-primary ring-2 ring-sidebar',
       layout === 'stacked' ? '-top-0.5 -right-0.5 size-2.5' : 'top-1.5 right-1.5 size-2.5',
     );
   }
   return cn(
-    'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background',
+    'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar',
     layout === 'stacked' ? '-top-1 -right-1.5' : 'top-1.5 right-1.5',
   );
 }
@@ -1002,11 +1002,11 @@ export function AppRail({
     <nav
       aria-label={t('appsLabel')}
       className={cn(
-        'border-r border-sidebar-border bg-muted/55 dark:bg-background/95 print:hidden',
+        'print:hidden',
         isDrawer
-          ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto py-1 pr-1.5'
+          ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto border-r border-sidebar-border bg-muted/55 py-1 pr-1.5 dark:bg-background/95'
           : cn(
-              'hidden flex-col transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
+              'hidden flex-col bg-sidebar transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
               isCollapsed ? 'md:w-[76px]' : 'md:w-[200px]',
             ),
       )}

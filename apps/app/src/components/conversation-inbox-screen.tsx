@@ -38,7 +38,7 @@ import { sortByIntent } from '../lib/conversation-intent.ts';
 import { INBOX_SPLIT_UP, useMediaQuery } from '../lib/media.ts';
 import { isFocusLost, usePendingStatusTabFocus } from '../lib/conversation-focus.ts';
 import { TOUCH_BUTTON } from '../lib/conversation-touch.ts';
-import { useScrollRoom } from '../lib/scroll-room.ts';
+import { APP_SHELL_SCROLLER_SELECTOR, useScrollRoom } from '../lib/scroll-room.ts';
 import { useSuppressVyDock } from '../lib/vy-floating-dock.ts';
 import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
@@ -600,11 +600,11 @@ function InboxFacetRail({
 
   const rowClass = (active: boolean) =>
     cn(
-      'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+      'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none motion-reduce:transition-none',
       TOUCH_BUTTON,
       active
-        ? 'bg-primary/10 font-medium text-foreground'
-        : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground',
+        ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15 hover:text-primary dark:bg-foreground/10 dark:text-foreground dark:hover:bg-foreground/15 dark:hover:text-foreground'
+        : 'text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground',
     );
 
   const countPill = (value: number | undefined, testId?: string) =>
@@ -1029,18 +1029,40 @@ export function InboxScreen({
   const restoreTargetRef = useRef<{ anchorId: string | null; anchorOffset: number; minPages: number } | null>(
     initialDeepLinkRestoreTarget(list.pageCount, search.c, list.items),
   );
+  const getShellScroller = (): HTMLElement | null => {
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+    const el = document.querySelector<HTMLElement>(APP_SHELL_SCROLLER_SELECTOR);
+    if (!el) return null;
+    const overflowY =
+      typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(el).overflowY
+        : '';
+    return overflowY === 'auto' || overflowY === 'scroll' ? el : null;
+  };
   const captureAnchorNow = () => {
     if (hideList) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
-    const scrollPos = isContainerScroll ? container.scrollTop : typeof window !== 'undefined' ? (window.scrollY ?? 0) : 0;
+    const pageScroller = isContainerScroll ? null : getShellScroller();
+    const scrollPos = isContainerScroll
+      ? container.scrollTop
+      : pageScroller
+        ? pageScroller.scrollTop
+        : typeof window !== 'undefined'
+          ? (window.scrollY ?? 0)
+          : 0;
     if (isContainerScroll) listScrollTopRef.current = scrollPos;
-    else if (typeof window !== 'undefined') windowScrollYRef.current = scrollPos;
+    else if (pageScroller || typeof window !== 'undefined') windowScrollYRef.current = scrollPos;
     if (scrollPos <= 0) {
       lastVisibleAnchorRef.current = null;
       return;
     }
-    const viewportTop = isContainerScroll && container ? container.getBoundingClientRect().top : 0;
+    const viewportTop =
+      isContainerScroll && container
+        ? container.getBoundingClientRect().top
+        : pageScroller
+          ? pageScroller.getBoundingClientRect().top
+          : 0;
     lastVisibleAnchorRef.current = findScrollAnchor(listUlRef.current, viewportTop);
   };
   const scheduleScrollCapture = (containerTop?: number) => {
@@ -1051,8 +1073,13 @@ export function InboxScreen({
     // Invalidate any prior row anchor as soon as the user scrolls so opening Settings before the 80ms debounce fires
     // falls back to the latest numeric scroll offset instead of reverting to an older row.
     lastVisibleAnchorRef.current = null;
-    if (containerTop !== undefined) listScrollTopRef.current = containerTop;
-    else if (typeof window !== 'undefined') windowScrollYRef.current = window.scrollY;
+    if (containerTop !== undefined) {
+      listScrollTopRef.current = containerTop;
+    } else {
+      const pageScroller = getShellScroller();
+      if (pageScroller) windowScrollYRef.current = pageScroller.scrollTop;
+      else if (typeof window !== 'undefined') windowScrollYRef.current = window.scrollY;
+    }
     if (anchorTimerRef.current !== null) clearTimeout(anchorTimerRef.current);
     anchorTimerRef.current = setTimeout(() => {
       anchorTimerRef.current = null;
@@ -1061,10 +1088,16 @@ export function InboxScreen({
   };
   useEffect(() => {
     if (hideList || !showList || typeof window === 'undefined') return;
-    const onWindowScroll = () => scheduleScrollCapture();
-    window.addEventListener('scroll', onWindowScroll, { passive: true });
+    const onPageScroll = () => scheduleScrollCapture();
+    window.addEventListener('scroll', onPageScroll, { passive: true });
+    const shellEl =
+      typeof document !== 'undefined' && typeof document.querySelector === 'function'
+        ? document.querySelector<HTMLElement>(APP_SHELL_SCROLLER_SELECTOR)
+        : null;
+    shellEl?.addEventListener('scroll', onPageScroll, { passive: true });
     return () => {
-      window.removeEventListener('scroll', onWindowScroll);
+      window.removeEventListener('scroll', onPageScroll);
+      shellEl?.removeEventListener('scroll', onPageScroll);
       if (anchorTimerRef.current !== null) {
         clearTimeout(anchorTimerRef.current);
         anchorTimerRef.current = null;
@@ -1100,6 +1133,7 @@ export function InboxScreen({
     if (!showList || (items.length > 0 && !listUlRef.current)) return;
     const container = listScrollRef.current;
     const isContainerScroll = container !== null && container.scrollHeight > container.clientHeight;
+    const pageScroller = isContainerScroll ? null : getShellScroller();
     const target = restoreTargetRef.current;
     let hasRoomBelowAnchor = true;
     if (!hideList && !listRefetchFailed && list.loaded && target?.anchorId && listUlRef.current) {
@@ -1114,7 +1148,14 @@ export function InboxScreen({
       }
       const lastRow = ul.lastElementChild as HTMLElement | null;
       if (anchorEl && lastRow) {
-        const viewportHeight = isContainerScroll && container ? container.clientHeight : typeof window !== 'undefined' ? window.innerHeight : 0;
+        const viewportHeight =
+          isContainerScroll && container
+            ? container.clientHeight
+            : pageScroller
+              ? pageScroller.clientHeight
+              : typeof window !== 'undefined'
+                ? window.innerHeight
+                : 0;
         const availableBelow = lastRow.getBoundingClientRect().bottom - anchorEl.getBoundingClientRect().top + target.anchorOffset;
         hasRoomBelowAnchor = viewportHeight <= 0 || availableBelow >= viewportHeight - 1;
       }
@@ -1160,6 +1201,12 @@ export function InboxScreen({
           if (anchorRow && target) {
             const delta = anchorRow.getBoundingClientRect().top - container.getBoundingClientRect().top - target.anchorOffset;
             container.scrollTop = Math.max(0, container.scrollTop + delta);
+          }
+        } else if (pageScroller) {
+          if (windowScrollYRef.current > 0) pageScroller.scrollTop = windowScrollYRef.current;
+          if (anchorRow && target) {
+            const delta = anchorRow.getBoundingClientRect().top - pageScroller.getBoundingClientRect().top - target.anchorOffset;
+            if (Math.abs(delta) > 1) pageScroller.scrollTop = Math.max(0, pageScroller.scrollTop + delta);
           }
         } else if (typeof window !== 'undefined') {
           if (windowScrollYRef.current > 0) window.scrollTo({ top: windowScrollYRef.current, behavior: 'instant' });

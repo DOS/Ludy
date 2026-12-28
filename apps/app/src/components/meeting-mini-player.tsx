@@ -1238,7 +1238,7 @@ export function MeetingMiniPlayer({
         aria-label={t('regionLabel')}
         aria-busy="true"
         className={cn(
-          'meetings-shimmer sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm',
+          'meetings-shimmer sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm md:top-3',
           stickyClassName,
         )}
         data-testid="meeting-mini-player-loading"
@@ -1280,7 +1280,7 @@ export function MeetingMiniPlayer({
       tabIndex={-1}
       aria-label={t('regionLabel')}
       className={cn(
-        'meetings-mini-player-surface sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+        'meetings-mini-player-surface sticky top-14 z-20 rounded-xl border border-border bg-card p-3 shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:top-3',
         stickyClassName,
       )}
       data-playing={isPlaying ? 'true' : undefined}

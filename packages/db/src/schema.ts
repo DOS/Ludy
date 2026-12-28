@@ -804,6 +804,7 @@ export type RecurringExpenseTemplateTable = Refine<
   {
     category: ColumnType<ExpenseBudgetCategory, ExpenseBudgetCategory, ExpenseBudgetCategory>;
     voucher_type: ColumnType<RecurringExpenseVoucherType, RecurringExpenseVoucherType, RecurringExpenseVoucherType>;
+    cost_object_kind: ColumnType<CostObjectKind | null, CostObjectKind | null | undefined, CostObjectKind | null>;
   }
 >;
 export type RecurringExpenseGenerationTable = G.FinanceRecurringExpenseGenerationTable;
