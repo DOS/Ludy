@@ -269,6 +269,10 @@ suite('meetings recorder locks and clock hardening (#11210)', () => {
         meetingId: beforeCase.meetingId,
         enabled: true,
         reason: null,
+        state: 'none',
+        runId: null,
+        errorCode: null,
+        copied: false,
       });
       expect(await query('recorder', 'meetings.label.suggest_status', { meetingId: beforeCase.meetingId })).toEqual({
         meetingId: beforeCase.meetingId,
@@ -506,11 +510,19 @@ suite('meetings recorder locks and clock hardening (#11210)', () => {
       meetingId,
       enabled: true,
       reason: null,
+      state: 'none',
+      runId: null,
+      errorCode: null,
+      copied: false,
     });
     expect(await query('reader', 'meetings.summary.status', { meetingId })).toEqual({
       meetingId,
       enabled: false,
       reason: 'not_recorder',
+      state: 'none',
+      runId: null,
+      errorCode: null,
+      copied: false,
     });
     expect(await refuses(exec('nouse', 'meetings.summary.start', { meetingId }))).toEqual({
       code: 'VY_NOT_ALLOWED',
@@ -522,6 +534,10 @@ suite('meetings recorder locks and clock hardening (#11210)', () => {
       meetingId,
       enabled: false,
       reason: 'off',
+      state: 'none',
+      runId: null,
+      errorCode: null,
+      copied: false,
     });
   });
 

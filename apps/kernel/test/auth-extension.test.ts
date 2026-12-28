@@ -71,6 +71,7 @@ describe('the routes an extension token may reach', () => {
       'POST /api/files/uploads meetings write=true',
       'POST /api/meetings/:id/media meetings write=true',
       'POST /api/meetings/:id/live-chunk meetings write=true',
+      'POST /api/meetings/:id/live-assemble meetings write=true',
       'POST /api/rpc/notes/clip notes write=true',
       'POST /api/rpc/notes/todos/quickCapture notes write=true',
       'POST /api/rpc/notifications/desktopFeed notifications write=false',

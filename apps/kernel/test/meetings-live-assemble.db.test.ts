@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { SignJWT } from 'jose';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { kernelCommands, kernelQueries } from '@ludy/kernel';
@@ -21,6 +21,7 @@ import { createHttpApp, type HttpDeps } from '../src/http.ts';
 import { assembleLivePieces } from '../src/meetings-live-assemble.ts';
 import type { MediaMeasurer } from '../src/meetings-measure.ts';
 import { runMeetingsRetention, sweepMeetingMedia } from '../src/meetings-retention.ts';
+import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia } from '../src/meetings-transcribe.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -261,8 +262,16 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
   };
 
   const windowPassed = (meetingId: string) => rows("UPDATE ludy_meetings.meeting SET started_at = now() - interval '5 hours' WHERE id = $1", [meetingId]);
-  const click = async (name: string, meetingId: string, bearer?: string) => {
-    const res = await app.request(`/api/meetings/${meetingId}/live-assemble`, { method: 'POST', headers: { authorization: `Bearer ${bearer ?? (await token(name))}`, 'x-ludy-org': slug } });
+  const click = async (name: string, meetingId: string, bearer?: string, body?: Record<string, unknown>) => {
+    const res = await app.request(`/api/meetings/${meetingId}/live-assemble`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${bearer ?? (await token(name))}`,
+        'x-ludy-org': slug,
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
     return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
   const liveStatus = async (name: string, meetingId: string) => (await rpc('meetings/liveStatus', name, { meetingId })).body as { assemble: { available: boolean; reason: string | null; pieces: number; missing: number[] } };
@@ -403,14 +412,15 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       const seen = (await liveStatus(who, meetingId)).assemble;
       if (seen !== undefined) expect(seen).toEqual({ available: false, reason: 'no_pieces', pieces: 0, missing: [] });
     }
-    // An extension token reaches only the routes of its scope list, and this is not one.
+    // An extension token reaches only meetings its own extension_token_id created: a web-created meeting returns 404.
     const bearer = `crx_${randomBytes(32).toString('base64url')}`;
     await rows(
       `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
        VALUES ($1, $2, $3, $4, 'Test device', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
       [orgId, randomUUID(), userIds.get('recorder'), hashExtensionSecret(bearer)],
     );
-    expect((await click('recorder', meetingId, bearer)).status).toBeGreaterThanOrEqual(400);
+    const foreignExt = await click('recorder', meetingId, bearer, { finalize: true });
+    expect([foreignExt.status, foreignExt.body.code]).toEqual([404, 'MEETING_NOT_FOUND']);
     // The command refuses a caller that did not record the meeting: told it does not exist when they cannot read it, told no when they can.
     const refused = await appRuntime.execute('meetings.live.assemble_record', assembleInput(meetingId, { pieces: 2, lastSeq: 1 }), { actor: userActor('attendee'), orgId }).then(
       () => null,
@@ -423,6 +433,101 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     expect(await audioRows(meetingId)).toBe(0);
     expect(store.storage.size).toBe(stored);
     expect(await chunkCount(meetingId)).toBe(2);
+  });
+
+  it('lets the creating extension token finalize immediately with stopReason, persists recording_stop_reason, and never returns wrapped keys (#13450)', async () => {
+    const extBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    const otherBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    await rows(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Ext Primary', ARRAY['meetings'], now(), now() + interval '30 days', $3),
+              ($1, $5, $3, $6, 'Ext Other', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
+      [orgId, randomUUID(), userIds.get('recorder'), hashExtensionSecret(extBearer), randomUUID(), hashExtensionSecret(otherBearer)],
+    );
+    const createdRes = await app.request('/api/rpc/meetings/create', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { title: 'Hop extension stream', visibility: 'attendees', consentMethod: 'told_at_start', keepVideo: false, liveNotes: true } }),
+    });
+    expect(createdRes.status).toBe(200);
+    const createdJson = (await createdRes.json()) as { json?: { meetingId?: string } };
+    const extMeetingId = String(createdJson.json?.meetingId);
+    expect(extMeetingId).toBeTruthy();
+
+    expect((await sendChunk('recorder', extMeetingId, 0, piece('ext0', 0), { bearer: extBearer })).status).toBe(200);
+    expect((await sendChunk('recorder', extMeetingId, 1, piece('ext1', 1), { bearer: extBearer })).status).toBe(200);
+
+    // Another extension token of the same recorder cannot finalize this meeting.
+    const wrongTokenRes = await click('recorder', extMeetingId, otherBearer, { finalize: true, stopReason: 'tab_closed' });
+    expect([wrongTokenRes.status, wrongTokenRes.body.code]).toEqual([404, 'MEETING_NOT_FOUND']);
+
+    // The creating token finalizes immediately (window NOT passed) with finalize: true, expectedLengthSeconds, and stopReason: 'tab_closed'.
+    sandbox.seconds = 32;
+    const finalized = await click('recorder', extMeetingId, extBearer, { finalize: true, expectedLengthSeconds: 32, stopReason: 'tab_closed' });
+    expect(finalized.status).toBe(200);
+    expect(finalized.body).toMatchObject({ meetingId: extMeetingId, fileId: expect.any(String), pieces: 2, missing: [], lengthSeconds: 32 });
+    // Wrapped piece keys must NEVER leave the server handler.
+    const serialized = JSON.stringify(finalized.body);
+    expect(serialized).not.toMatch(/wrappedKey|wrapped_key|keyId|key_id/i);
+
+    const row = (
+      await rows<{ recording_stop_reason: string | null }>(
+        'SELECT recording_stop_reason FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2',
+        [orgId, extMeetingId],
+      )
+    )[0];
+    expect(row?.recording_stop_reason).toBe('tab_closed');
+    // Extension status must reflect the measured audio_segment duration so lost-response recovery can verify completeness.
+    const extStatusRes = await app.request('/api/rpc/meetings/extensionStatus', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { meetingId: extMeetingId } }),
+    });
+    expect(extStatusRes.status).toBe(200);
+    const extStatusJson = (await extStatusRes.json()) as { json?: { hasAudio?: boolean; lengthSeconds?: number | null } };
+    expect(extStatusJson.json).toMatchObject({ hasAudio: true, lengthSeconds: 32 });
+    expect(await audioRows(extMeetingId)).toBe(1);
+    expect(await chunkCount(extMeetingId)).toBe(0);
+    // Outbox carries zero-PII meetings.media.recorded event for verified complete audio.
+    const recordedEvents = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2",
+      [orgId, extMeetingId],
+    );
+    expect(recordedEvents).toHaveLength(1);
+    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', joinedFromPieces: true, complete: true });
+    expect(shouldAutoTranscribeRecordedMedia(recordedEvents[0]!.payload)).toBe(true);
+  });
+
+  it('never marks a gapped recovery join as complete, so auto-transcribe does not stamp audio_used_at and a late full upload replaces it (#3187, #13450)', async () => {
+    const meetingId = await liveMeeting();
+    await sendAll(meetingId, [0, 1, 3], 'recovery-gap');
+    await windowPassed(meetingId);
+    const recovered = await click('recorder', meetingId);
+    expect(recovered.status).toBe(200);
+    expect(recovered.body).toMatchObject({ pieces: 3, missing: [2] });
+
+    const events = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2",
+      [orgId, meetingId],
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]?.payload).toEqual({ meetingId, kind: 'audio', joinedFromPieces: true, complete: false });
+    // Worker relay gate must skip recovery joins so audio_used_at stays NULL.
+    expect(shouldAutoTranscribeRecordedMedia(events[0]!.payload)).toBe(false);
+    const beforeLate = (await rows<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]))[0];
+    expect(beforeLate?.audio_used_at).toBeNull();
+
+    // Late full upload returns 200, replaces the gapped joined audio, and emits complete: true for auto-transcription.
+    const late = await lateUpload(meetingId, 'late-full-after-recovery');
+    expect(late.status).toBe(200);
+    expect((await segmentOf(meetingId)).joined).toBe(false);
+    const allEvents = await rows<{ payload: Record<string, unknown> }>(
+      "SELECT payload FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'meetings.media.recorded' AND payload->>'meetingId' = $2 ORDER BY id",
+      [orgId, meetingId],
+    );
+    expect(allEvents).toHaveLength(2);
+    expect(allEvents[1]?.payload).toEqual({ meetingId, kind: 'audio', joinedFromPieces: false, complete: true });
+    expect(shouldAutoTranscribeRecordedMedia(allEvents[1]!.payload)).toBe(true);
   });
 
   it('reports a piece whose key is gone as missing, joins the rest, and says so in the answer and the audit', async () => {
@@ -751,5 +856,139 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       () => appRuntime.query('meetings.live.assemble_plan', { meetingId }, { actor: userActor('recorder'), orgId }),
       'LIVE_FIRST_PIECE_MISSING',
     );
+  });
+
+  it('rejects truncated finalize via expectedLengthSeconds before committing, enforces worker-only post-call helpers, and runs real autoStart privately (#13450)', async () => {
+    const extBearer = `crx_${randomBytes(32).toString('base64url')}`;
+    await rows(
+      `INSERT INTO ludy_kernel.extension_token (org_id, id, user_id, token_hash, device_name, scopes, created_at, expires_at, created_by)
+       VALUES ($1, $2, $3, $4, 'Ext AutoTest', ARRAY['meetings'], now(), now() + interval '30 days', $3)`,
+      [orgId, randomUUID(), userIds.get('recorder'), hashExtensionSecret(extBearer)],
+    );
+    const createdRes = await app.request('/api/rpc/meetings/create', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { title: 'Hop tu dong DB', visibility: 'attendees', consentMethod: 'told_at_start', keepVideo: false, liveNotes: false } }),
+    });
+    expect(createdRes.status).toBe(200);
+    const meetingId = String(((await createdRes.json()) as { json?: { meetingId?: string } }).json?.meetingId);
+    expect((await sendChunk('recorder', meetingId, 0, piece('a0', 0), { bearer: extBearer })).status).toBe(200);
+    expect((await sendChunk('recorder', meetingId, 1, piece('a1', 1), { bearer: extBearer })).status).toBe(200);
+
+    // 1. Server rejects truncated finalize BEFORE committing sealed media when expectedLengthSeconds exceeds measured length past tolerance.
+    sandbox.seconds = 30;
+    const shortRes = await click('recorder', meetingId, extBearer, { finalize: true, expectedLengthSeconds: 120 });
+    expect([shortRes.status, shortRes.body.code]).toEqual([409, 'LIVE_ASSEMBLE_INCOMPLETE']);
+    expect(await audioRows(meetingId)).toBe(0);
+    expect(await chunkCount(meetingId)).toBe(2);
+
+    // Complete finalize succeeds when expectedLengthSeconds matches measured duration.
+    const okRes = await click('recorder', meetingId, extBearer, { finalize: true, expectedLengthSeconds: 32 });
+    expect(okRes.status).toBe(200);
+    expect(await audioRows(meetingId)).toBe(1);
+
+    // 2. Worker-only SECURITY DEFINER guards: ludy_app / user context and cross-org system context are refused.
+    const SYSTEM = { type: 'system' as const, component: 'meetings.transcribe' };
+    await refusedWith(
+      () => appRuntime.query('meetings.post_call.owner', { meetingId }, { actor: userActor('recorder'), orgId }),
+      'FORBIDDEN',
+    );
+    await refusedWith(
+      () => appRuntime.execute('meetings.post_call.mark_used', { meetingId }, { actor: userActor('recorder'), orgId }),
+      'FORBIDDEN',
+    );
+    const appSqlDenied = await pool.query('SELECT * FROM ludy_meetings.meeting_post_call_owner($1::uuid, $2::uuid)', [orgId, meetingId]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect((appSqlDenied as { code?: string })?.code).toBe('42501');
+    const appMarkDenied = await pool.query('SELECT ludy_meetings.meeting_post_call_mark_used($1::uuid, $2::uuid)', [orgId, meetingId]).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect((appMarkDenied as { code?: string })?.code).toBe('42501');
+
+    // Mismatched org_id returns 42501 inside worker system context.
+    const workerClient = await workerPool.connect();
+    try {
+      await workerClient.query('BEGIN');
+      await workerClient.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgId]);
+      const crossOrgErr = await workerClient
+        .query('SELECT * FROM ludy_meetings.meeting_post_call_owner($1::uuid, $2::uuid)', [randomUUID(), meetingId])
+        .then(
+          () => null,
+          (e: unknown) => e,
+        );
+      expect((crossOrgErr as { code?: string })?.code).toBe('42501');
+      await workerClient.query('ROLLBACK');
+    } finally {
+      workerClient.release();
+    }
+
+    // 3. Expired audio retention or inactive/demoted recorder returns null from meetings.post_call.owner; restoring both resolves the recorder.
+    await rows(`UPDATE ludy_meetings.meeting SET audio_retention_date = ${yesterday} WHERE org_id = $1 AND id = $2`, [orgId, meetingId]);
+    expect(await worker.query('meetings.post_call.owner', { meetingId }, { actor: SYSTEM, orgId })).toBeNull();
+    await rows("UPDATE ludy_meetings.meeting SET audio_retention_date = (pg_catalog.timezone('Asia/Ho_Chi_Minh', pg_catalog.now()))::date + 30 WHERE org_id = $1 AND id = $2", [orgId, meetingId]);
+
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'viewer' WHERE org_id = $1 AND user_id = $2", [orgId, userIds.get('recorder')]);
+    expect(await worker.query('meetings.post_call.owner', { meetingId }, { actor: SYSTEM, orgId })).toBeNull();
+    await rows("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgId, userIds.get('recorder')]);
+
+    expect(await worker.query('meetings.post_call.owner', { meetingId }, { actor: SYSTEM, orgId })).toEqual({
+      meetingId,
+      recorderUserId: userIds.get('recorder'),
+    });
+
+    // 4. Real end-to-end autoStart on PostgreSQL: stamps audio_used_at, writes strictly private member_vy_result rows,
+    //    and writes ZERO org-visible transcript_segment or meeting_result rows.
+    const outcome = await runMeetingsTranscribe(
+      {
+        runtime: worker,
+        store,
+        broker,
+        measurer,
+        provider: {
+          baseURL: 'https://stt.test/v1',
+          apiKey: 'test-key',
+          model: 'whisper-1',
+          fetch: (async () =>
+            new Response(JSON.stringify({ segments: [{ start: 0, end: 15, text: 'Noi dung hop rieng tu' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })) as typeof fetch,
+        },
+        summaryWriter: {
+          writePostCallSummary: vi.fn(async () => ({
+            body: JSON.stringify({ summary: 'Tom tat rieng tu', decisions: [], actionItems: [] }),
+          })),
+        },
+        price: { inputPerMTok: '0.10', outputPerMTok: '0.40', audioPerMinute: '0.006' },
+      },
+      { orgId, meetingId, autoStart: true },
+    );
+    expect(outcome).toBe('succeeded');
+
+    const usedRow = (await rows<{ audio_used_at: Date | null }>('SELECT audio_used_at FROM ludy_meetings.meeting WHERE org_id = $1 AND id = $2', [orgId, meetingId]))[0];
+    expect(usedRow?.audio_used_at).not.toBeNull();
+    // Once audio_used_at is stamped, default owner check (requireUnused=true) returns null, while requireUnused=false still resolves recorder.
+    expect(await worker.query('meetings.post_call.owner', { meetingId }, { actor: SYSTEM, orgId })).toBeNull();
+    expect(await worker.query('meetings.post_call.owner', { meetingId, requireUnused: false }, { actor: SYSTEM, orgId })).toEqual({
+      meetingId,
+      recorderUserId: userIds.get('recorder'),
+    });
+
+    const privateResults = await rows<{ feature: string; status: string; private_read: boolean }>(
+      `SELECT feature, status, private_read FROM ludy_kernel.member_vy_result
+       WHERE org_id = $1 AND subject_type = 'meeting' AND subject_id = $2
+       ORDER BY feature`,
+      [orgId, meetingId],
+    );
+    expect(privateResults).toEqual([
+      { feature: 'meetings.summary', status: 'ready', private_read: true },
+      { feature: 'meetings.transcribe', status: 'ready', private_read: true },
+    ]);
+    // Strictly zero org-visible transcript or summary rows until the recorder explicitly clicks publish/copy.
+    expect(await count('SELECT 1 FROM ludy_meetings.transcript_segment WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);
+    expect(await count('SELECT 1 FROM ludy_meetings.meeting_result WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId])).toBe(0);
   });
 });

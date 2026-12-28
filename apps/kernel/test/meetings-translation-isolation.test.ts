@@ -585,6 +585,8 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_finance_expense_categorization_rules.sql',
       // #13414 (Ludy Mail Slice 1, Refs #13355): org_purge restates the full table list adding all 9 ludy_mail.* tables plus mail/<org_id>/ blob key cleanup, preserving the meetings translation policy intact.
       'ludy_mail_core.sql',
+      // #13453 (Social scoped API keys /api/v1/social/*): org_purge restates the full table list adding ludy_social.api_key in v_social, preserving the meetings translation policy intact.
+      'ludy_social_api_keys.sql',
     ]);
   });
 });
