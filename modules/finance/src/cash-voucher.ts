@@ -420,10 +420,10 @@ export async function buildVoucherProposal(
               ? account === controlRoot || account.startsWith(`${controlRoot}.`)
               : levelOneAccount(account) === controlRoot;
           const controlAmount = sum(input.lines.filter((l) => isControlLine(l.account)).map((l) => l.amount));
-          const totalAmount = sum(input.lines.map((l) => l.amount));
-          const settlesControl = controlAmount.greaterThan(0) && controlAmount.equals(totalAmount);
-          // Only attach matchedBy.invoice when the voucher lines fully settle the matching AR/AP control account,
-          // so posting to an expense account (e.g. 642) never marks the invoice as settled (#13497).
+          const settlesControl = controlAmount.greaterThan(0);
+          // Only attach matchedBy.invoice when the voucher lines touch the matching AR/AP control account:
+          // pure expense vouchers (e.g. 642) never mark the invoice settled, while partial AR/AP splits keep
+          // the link so settledMatchedInvoices still blocks duplicate full-amount matches (#13497).
           matchedBy = settlesControl
             ? propagated.matchedBy
             : { kind: 'suggested', reason: propagated.matchedBy.reason };
