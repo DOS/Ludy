@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
@@ -41,11 +41,11 @@ import { isMailPath } from '../src/lib/sidebar-rail.ts';
 function renderWithIntl(node: ReactNode, locale: 'vi' | 'en' = 'vi'): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
-    createElement(
-      QueryClientProvider,
-      { client: qc },
-      createElement(IntlProvider, { locale, messages: catalog(locale) }, node),
-    ),
+    <QueryClientProvider client={qc}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        {node}
+      </IntlProvider>
+    </QueryClientProvider>,
   );
 }
 

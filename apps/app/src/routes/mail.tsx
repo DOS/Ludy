@@ -121,6 +121,12 @@ export function MailPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<MailComposerDraft | null>(null);
   const composerSessionIdRef = useRef(0);
+  const composerReplyContextRef = useRef<{
+    threadId: string | null;
+    inReplyTo: string | undefined;
+    referencesIds: string[] | undefined;
+  } | null>(null);
+  const threadQueryKeyRef = useRef('');
   const savePendingRef = useRef(false);
   const inFlightSavePromiseRef = useRef<Promise<unknown> | null>(null);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -191,6 +197,7 @@ export function MailPage() {
   useEffect(() => {
     setExtraThreads([]);
     setCursorOverride(undefined);
+    setLoadingMore(false);
   }, [activeMailboxId, activeFolderId, debouncedSearch]);
 
   const threadListInput = useMemo(
@@ -484,6 +491,9 @@ export function MailPage() {
       const finalBody = applySignature
         ? appendSignatureToBody(draft.bodyText, draft.signatureId, signatures)
         : draft.bodyText;
+      const capturedReply = composerReplyContextRef.current;
+      const resolvedThreadId =
+        draft.mode !== 'new' ? (capturedReply?.threadId ?? activeThreadId) : null;
       const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
         (m) => m.id !== draft.draftId && m.status !== 'draft',
       );
@@ -499,11 +509,14 @@ export function MailPage() {
           : undefined;
       const inReplyTo =
         draft.mode !== 'new'
-          ? (targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo)
+          ? (capturedReply?.inReplyTo ?? targetMsg?.rfcMessageId ?? fallbackRfcInReplyTo)
           : undefined;
       const referencesIds =
-        draft.mode !== 'new' && targetMsg?.rfcMessageId
-          ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+        draft.mode !== 'new'
+          ? (capturedReply?.referencesIds ??
+            (targetMsg?.rfcMessageId
+              ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+              : undefined))
           : undefined;
 
       const attachmentsPayload = draft.attachments
@@ -521,7 +534,7 @@ export function MailPage() {
       const promise = client.mail.draftSave({
         mailboxId: activeMailboxId,
         ...(draft.draftId ? { messageId: draft.draftId } : {}),
-        ...(draft.mode !== 'new' && activeThreadId ? { threadId: activeThreadId } : {}),
+        ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
         toAddresses: draft.to.map((email) => ({ email })),
         ccAddresses: draft.cc.map((email) => ({ email })),
         bccAddresses: draft.bcc.map((email) => ({ email })),
@@ -654,7 +667,7 @@ export function MailPage() {
         nextDraft.bcc.length > 0 ||
         nextDraft.subject.trim().length > 0 ||
         nextDraft.bodyText.trim().length > 0;
-      if (!hasContent) return;
+      if (!hasContent && !nextDraft.draftId) return;
       const sessionId = composerSessionIdRef.current;
       const runAutosave = () => {
         if (sessionId !== composerSessionIdRef.current) return;
@@ -797,20 +810,27 @@ export function MailPage() {
     [t],
   );
 
+  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${debouncedSearch}`;
+
   const handleLoadMoreThreads = useCallback(async () => {
     if (!nextCursor || loadingMore || !activeMailboxId) return;
+    const requestKey = threadQueryKeyRef.current;
     setLoadingMore(true);
     try {
       const page = await client.mail.threadList({
         ...threadListInput,
         cursor: nextCursor,
       });
+      if (threadQueryKeyRef.current !== requestKey) return;
       setExtraThreads((prev) => [...prev, ...page.items]);
       setCursorOverride(page.nextCursor);
     } catch (err) {
+      if (threadQueryKeyRef.current !== requestKey) return;
       setActionError(errorMessage(err));
     } finally {
-      setLoadingMore(false);
+      if (threadQueryKeyRef.current === requestKey) {
+        setLoadingMore(false);
+      }
     }
   }, [activeMailboxId, loadingMore, nextCursor, threadListInput]);
 
@@ -963,6 +983,7 @@ export function MailPage() {
           onSelectMailbox={(mailboxId) => {
             if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
             composerSessionIdRef.current += 1;
+            composerReplyContextRef.current = null;
             setDirectOpenThreadId(null);
             setComposerDraft(null);
             latestDraftRef.current = null;
@@ -995,6 +1016,28 @@ export function MailPage() {
             const nextDraft = draft
               ? { ...draft, resetNonce: draft.resetNonce ?? composerSessionIdRef.current }
               : null;
+            if (!nextDraft || nextDraft.mode === 'new') {
+              composerReplyContextRef.current = null;
+            } else {
+              const nonDraftMessages = (threadDetailQuery.data?.messages ?? []).filter(
+                (m) => m.id !== nextDraft.draftId && m.status !== 'draft',
+              );
+              const targetMsg =
+                (nextDraft.replyToMessageId
+                  ? nonDraftMessages.find(
+                      (m) =>
+                        m.id === nextDraft.replyToMessageId ||
+                        m.rfcMessageId === nextDraft.replyToMessageId,
+                    )
+                  : undefined) ?? nonDraftMessages[nonDraftMessages.length - 1];
+              composerReplyContextRef.current = {
+                threadId: activeThreadId,
+                inReplyTo: targetMsg?.rfcMessageId ?? undefined,
+                referencesIds: targetMsg?.rfcMessageId
+                  ? [...(targetMsg.referencesIds ?? []), targetMsg.rfcMessageId].slice(-50)
+                  : undefined,
+              };
+            }
             setComposerDraft(nextDraft);
             latestDraftRef.current = nextDraft;
             if (!nextDraft) {
@@ -1014,6 +1057,15 @@ export function MailPage() {
               signatures[0]?.id ?? null,
               composerSessionIdRef.current,
             );
+            composerReplyContextRef.current =
+              next.mode === 'new'
+                ? null
+                : {
+                    threadId: serverDraft.threadId,
+                    inReplyTo: serverDraft.inReplyTo ?? undefined,
+                    referencesIds:
+                      serverDraft.referencesIds.length > 0 ? serverDraft.referencesIds : undefined,
+                  };
             setComposerConflict(null);
             setComposerDraft(next);
             latestDraftRef.current = next;
