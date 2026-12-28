@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Focused unit tests for Wave 33-2 kernel helpers:
 // - Zero-PII CFO Flash Report AI facts, kill-switch/cache bypass, fallback states
-// - Closing Dossier preview readiness summary and ludy-extract PDF integrity verification
+// - Closing Dossier preview readiness summary, direct extract PDF integrity, and split API/worker relay
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { AiBudgetExhaustedError } from '@ludy/agent';
 import { EXTRACT_LIMITS, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { DomainError } from '@ludy/kernel-runtime';
+import { DomainError, type BlobStore, type UserActor } from '@ludy/kernel-runtime';
 import type { CfoFlashReportDraft } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
@@ -15,13 +15,17 @@ import {
   cfoFlashAi,
   closingDossierFilename,
   enrichCfoFlashDraftWithAi,
+  readClosingDossierJobResult,
   renderClosingDossierPdfWithExtract,
+  renderClosingDossierPdfWithRelay,
 } from '../src/finance-cfo-dossier.ts';
 
 const SAMPLE_HASH = 'a'.repeat(64);
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const ENTITY_ID = '00000000-0000-4000-8000-000000000002';
 const USER_ID = '00000000-0000-4000-8000-000000000003';
+const JOB_ID = '00000000-0000-4000-8000-000000000004';
+const ACTOR: UserActor = { type: 'user', userId: USER_ID, sessionId: 'sess-1' };
 
 function makeDraft(overrides: Partial<CfoFlashReportDraft> = {}): CfoFlashReportDraft {
   return {
@@ -124,7 +128,10 @@ describe('finance-cfo-dossier helpers', () => {
   });
 
   it('falls back deterministically when AI is off or kill-switched and bypasses cache', async () => {
-    const draftNote = vi.fn(async () => ({ note: 'Vui lòng rà soát trước khi gửi.', fallback: false }));
+    const draftNote = vi.fn(async () => ({
+      kind: 'note' as const,
+      note: 'Vui lòng rà soát trước khi gửi.',
+    }));
     const liveAi = cfoFlashAi({ draftNote }, new DraftBudget());
     const draft = makeDraft();
 
@@ -153,10 +160,10 @@ describe('finance-cfo-dossier helpers', () => {
     expect(stopped.aiNote).not.toBe(first.aiNote);
   });
 
-  it('falls back cleanly when AI budget is exhausted or reader fails', async () => {
+  it('falls back cleanly when AI budget is exhausted or rate limit is busy', async () => {
     const draft = makeDraft();
     const budgetAi = cfoFlashAi(
-      { draftNote: async () => { throw new AiBudgetExhaustedError('org'); } },
+      { draftNote: async () => { throw new AiBudgetExhaustedError('org', null); } },
       new DraftBudget(),
     );
     const budgetOut = await enrichCfoFlashDraftWithAi(budgetAi, ORG_ID, USER_ID, draft, true);
@@ -164,9 +171,11 @@ describe('finance-cfo-dossier helpers', () => {
     expect(budgetOut.aiFallback).toBe(true);
     expect(budgetOut.aiNote).toBeTruthy();
 
-    const busyBudget = new DraftBudget({ perUserPerMinute: 0, perOrgPerMinute: 0 });
+    const busyBudget = {
+      take: () => ({ allowed: false as const, retryAfterSeconds: 5, reason: 'busy' as const }),
+    } as unknown as DraftBudget;
     const busyAi = cfoFlashAi(
-      { draftNote: async () => ({ note: 'Should not run', fallback: false }) },
+      { draftNote: async () => ({ kind: 'note' as const, note: 'Should not run' }) },
       busyBudget,
     );
     const busyOut = await enrichCfoFlashDraftWithAi(busyAi, ORG_ID, USER_ID, draft, true);
@@ -213,11 +222,91 @@ describe('finance-cfo-dossier helpers', () => {
     };
 
     const out = await renderClosingDossierPdfWithExtract(fakeClient, makeDossierSource());
+    expect(out.status).toBe('ready');
     expect(out.filename).toBe('bao-cao-khoa-ky-2026-11.pdf');
     expect(out.contentType).toBe('application/pdf');
     expect(out.sha256).toBe(validSha);
     expect(out.pageCount).toBe(2);
     expect(out.bytes).toBe(pdfBytes.byteLength);
+  });
+
+  it('relays closing dossier PDF through worker job when API has no extract client', async () => {
+    const pdfBytes = new Uint8Array(Buffer.from('%PDF-1.7\nworker-relayed\n'));
+    const validSha = createHash('sha256').update(pdfBytes).digest('hex');
+    const fakeStore = {
+      get: vi.fn(async () => ({ bytes: pdfBytes, contentType: 'application/pdf', generation: 'g1' })),
+    } as unknown as BlobStore;
+
+    let calls = 0;
+    const fakeRuntime = {
+      execute: vi.fn(async (_cmd: string, input: { jobId: string; period: string }) => ({
+        jobId: input.jobId,
+        period: input.period,
+      })),
+      query: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return { status: 'pending', jobId: JOB_ID, period: '2026-11' };
+        return {
+          status: 'ready',
+          jobId: JOB_ID,
+          period: '2026-11',
+          storageKey: `tmp/${ORG_ID}/${validSha}`,
+          generation: 'g1',
+          sha256: validSha,
+          pageCount: 2,
+          bytes: pdfBytes.byteLength,
+          payloadSha256: SAMPLE_HASH,
+        };
+      }),
+    };
+
+    const readyOut = await renderClosingDossierPdfWithRelay(
+      { runtime: fakeRuntime, store: fakeStore, waitMs: 500, pollIntervalMs: 5 },
+      ORG_ID,
+      ACTOR,
+      { period: '2026-11' },
+    );
+    expect(readyOut.status).toBe('ready');
+    if (readyOut.status === 'ready') {
+      expect(readyOut.sha256).toBe(validSha);
+      expect(readyOut.filename).toBe('bao-cao-khoa-ky-2026-11.pdf');
+    }
+
+    const pendingRuntime = {
+      execute: vi.fn(async (_cmd: string, input: { jobId: string; period: string }) => ({
+        jobId: input.jobId,
+        period: input.period,
+      })),
+      query: vi.fn(async () => ({ status: 'pending', jobId: JOB_ID, period: '2026-11' })),
+    };
+    const pendingOut = await renderClosingDossierPdfWithRelay(
+      { runtime: pendingRuntime, store: fakeStore, waitMs: 15, pollIntervalMs: 5 },
+      ORG_ID,
+      ACTOR,
+      { period: '2026-11' },
+    );
+    expect(pendingOut.status).toBe('pending');
+
+    await expect(
+      renderClosingDossierPdfWithRelay(
+        { runtime: fakeRuntime, store: undefined },
+        ORG_ID,
+        ACTOR,
+        { period: '2026-11' },
+      ),
+    ).rejects.toMatchObject({ code: 'CLOSING_DOSSIER_PDF_UNAVAILABLE', status: 503 });
+
+    const failedRuntime = {
+      query: vi.fn(async () => ({
+        status: 'failed',
+        jobId: JOB_ID,
+        period: '2026-11',
+        errorCode: 'CLOSING_DOSSIER_PDF_BUSY',
+      })),
+    };
+    await expect(
+      readClosingDossierJobResult({ runtime: failedRuntime, store: fakeStore }, ORG_ID, ACTOR, JOB_ID),
+    ).rejects.toMatchObject({ code: 'CLOSING_DOSSIER_PDF_BUSY', status: 503 });
   });
 
   it('fails closed on missing extract client, oversized payload, errors, and SHA-256 mismatch', async () => {

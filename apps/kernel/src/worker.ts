@@ -290,6 +290,12 @@ import {
   type PeriodBalanceReconciliationOptions,
   type PeriodBalanceReconciliationResult,
 } from './period-balance.ts';
+import {
+  CLOSING_DOSSIER_RETRY_LIMIT,
+  isClosingDossierPdfJob,
+  runClosingDossierPdfJob,
+  type ClosingDossierPdfJob,
+} from './finance-closing-dossier-worker.ts';
 import { runYearArchive } from './year-archive.ts';
 import {
   ARCHIVE_VERIFY_CRON,
@@ -2269,8 +2275,16 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Fiscal year archive packages (#922). A build that keeps failing is logged after its last attempt, as for the org
   // export; the owner sees the request as still in progress until it is recorded, and may ask again an hour later.
-  if (finance) await background.add(QUEUES.yearArchive, () => boss.work<YearArchiveJob>(QUEUES.yearArchive, { batchSize: 1 }, async ([job]) => {
+  if (finance) await background.add(QUEUES.yearArchive, () => boss.work<YearArchiveJob | ClosingDossierPdfJob>(QUEUES.yearArchive, { batchSize: 1 }, async ([job]) => {
     if (!job) return;
+    if (isClosingDossierPdfJob(job.data)) {
+      await runClosingDossierPdfJob(
+        { runtime: deps.runtime, store: deps.store, extract: deps.extract },
+        job.data,
+        job.retryCount,
+      );
+      return;
+    }
     const { orgId, year, requestCommandId } = job.data;
     try {
       const done = await runYearArchive({ runtime: deps.runtime, store: deps.store, ...(deps.brand ? { brand: deps.brand } : {}) }, orgId, year, { requestCommandId });
@@ -6770,9 +6784,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 (row.type === 'kernel.file.ingested' ||
                   row.type === 'kernel.file.reextract_requested' ||
                   row.type === 'finance.portal_list.import_requested' ||
-                  row.type === 'finance.archive_requested')
+                  row.type === 'finance.archive_requested' ||
+                  row.type === 'finance.closing_dossier.render_queued')
               ) {
                 return null;
+              }
+              if (row.type === 'finance.closing_dossier.render_queued') {
+                const jobId = String(row.payload.jobId);
+                const period = String(row.payload.period);
+                const legalEntityId = String(row.payload.legalEntityId);
+                return boss.send(
+                  QUEUES.yearArchive,
+                  { orgId: row.org_id, targetKind: 'closing_dossier_pdf', jobId, period, legalEntityId } satisfies ClosingDossierPdfJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.yearArchive, `dossier-${jobId}`),
+                    retryLimit: CLOSING_DOSSIER_RETRY_LIMIT,
+                    retryDelay: 10,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (row.type === 'finance.portal_list.import_requested') {
                 const listId = String(row.payload.listId);

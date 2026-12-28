@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Kernel-side helpers for Wave 33-2 CFO Flash Report 5-line snapshot (optional metered zero-PII
 // AI polish with deterministic fallback) and Closing Dossier PDF rendering via ludy-extract
-// (`closing_dossier_pdf`, Refs #13539, #13401).
+// (`closing_dossier_pdf`, direct or via split API/worker relay, Refs #13539, #13401).
 // Strictly zero PII leaves the server boundary; kill-switch check runs in rpc.ts before cache lookup.
 import {
   AiBudgetExhaustedError,
   deterministicCfoFlashPolishFallback,
   type CfoFlashPolishFacts,
+  type CfoFlashPolishResult,
 } from '@ludy/agent';
 import {
   EXTRACT_LIMITS,
@@ -16,15 +17,24 @@ import {
 import type {
   FinanceCfoFlashDraftOut,
   FinanceClosingDossierPreviewOut,
+  FinanceClosingDossierReadyOut,
   FinanceClosingDossierRenderPdfOut,
 } from '@ludy/kernel-contract';
-import { DomainError, sha256Hex } from '@ludy/kernel-runtime';
-import type { CfoFlashReportDraft } from '@ludy/mod-finance';
+import {
+  DomainError,
+  readVerified,
+  sha256Hex,
+  type BlobStore,
+  type Runtime,
+  type UserActor,
+} from '@ludy/kernel-runtime';
+import type { CfoFlashReportDraft, ClosingDossierJobStatus } from '@ludy/mod-finance';
+import { randomUUID } from 'node:crypto';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface CfoFlashAi {
   reader: {
-    draftNote: (facts: CfoFlashPolishFacts) => Promise<{ note: string; fallback: boolean }>;
+    draftNote: (facts: CfoFlashPolishFacts) => Promise<CfoFlashPolishResult>;
   } | null;
   budget: DraftBudget;
   kept: Map<string, { note: string; at: number }>;
@@ -32,6 +42,8 @@ export interface CfoFlashAi {
 
 export const CFO_FLASH_AI_KEEP_MS = 30 * 60 * 1000;
 export const CFO_FLASH_AI_KEEP_MAX = 200;
+export const CLOSING_DOSSIER_RELAY_WAIT_MS = 6_000;
+const CLOSING_DOSSIER_POLL_INTERVAL_MS = 150;
 
 export function cfoFlashAi(
   reader: CfoFlashAi['reader'],
@@ -96,7 +108,9 @@ export async function enrichCfoFlashDraftWithAi(
 
   const facts = buildCfoFlashPolishFacts(draft);
   const fallbackNote = deterministicCfoFlashPolishFallback(facts);
-  const withFallback = (aiState: Exclude<FinanceCfoFlashDraftOut['aiState'], 'used' | 'skipped'>): FinanceCfoFlashDraftOut => ({
+  const withFallback = (
+    aiState: Exclude<FinanceCfoFlashDraftOut['aiState'], 'used' | 'skipped'>,
+  ): FinanceCfoFlashDraftOut => ({
     ...draft,
     lines: [...draft.lines] as [string, string, string, string, string],
     missingSources: [...draft.missingSources],
@@ -113,6 +127,9 @@ export async function enrichCfoFlashDraftWithAi(
   const key = cfoFlashAiCacheKey(orgId, draft);
   const hit = ai.kept.get(key);
   if (hit && now() - hit.at < CFO_FLASH_AI_KEEP_MS) {
+    // Refresh insertion order for true LRU eviction.
+    ai.kept.delete(key);
+    ai.kept.set(key, hit);
     return {
       ...draft,
       lines: [...draft.lines] as [string, string, string, string, string],
@@ -131,7 +148,7 @@ export async function enrichCfoFlashDraftWithAi(
 
   try {
     const result = await ai.reader.draftNote(facts);
-    if (result.fallback || !result.note.trim()) {
+    if (result.kind !== 'note' || !result.note.trim()) {
       return withFallback('failed');
     }
     if (ai.kept.size >= CFO_FLASH_AI_KEEP_MAX) {
@@ -193,10 +210,45 @@ export function closingDossierFilename(period: string): string {
   return `bao-cao-khoa-ky-${safePeriod}.pdf`;
 }
 
+export function closingDossierErrorFromCode(code: string): DomainError {
+  switch (code) {
+    case 'CLOSING_DOSSIER_TOO_LARGE':
+      return new DomainError(
+        'CLOSING_DOSSIER_TOO_LARGE',
+        413,
+        'Dữ liệu hồ sơ khóa sổ vượt quá giới hạn cho phép',
+      );
+    case 'CLOSING_DOSSIER_PDF_BUSY':
+      return new DomainError(
+        'CLOSING_DOSSIER_PDF_BUSY',
+        503,
+        'Dịch vụ tạo tệp PDF hồ sơ khóa sổ đang bận, vui lòng thử lại',
+      );
+    case 'CLOSING_DOSSIER_PDF_INVALID':
+      return new DomainError(
+        'CLOSING_DOSSIER_PDF_INVALID',
+        422,
+        'Tệp PDF hồ sơ khóa sổ tạo ra không hợp lệ',
+      );
+    case 'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH':
+      return new DomainError(
+        'CLOSING_DOSSIER_PDF_INTEGRITY_MISMATCH',
+        500,
+        'Tệp PDF hồ sơ khóa sổ không khớp mã kiểm tra toàn vẹn SHA-256',
+      );
+    default:
+      return new DomainError(
+        'CLOSING_DOSSIER_PDF_FAILED',
+        422,
+        'Không tạo được tệp PDF hồ sơ khóa sổ',
+      );
+  }
+}
+
 export async function renderClosingDossierPdfWithExtract(
   extractClient: ExtractClient | undefined,
   source: ClosingDossierPdfInput,
-): Promise<FinanceClosingDossierRenderPdfOut> {
+): Promise<FinanceClosingDossierReadyOut> {
   if (!extractClient) {
     throw new DomainError(
       'CLOSING_DOSSIER_PDF_UNAVAILABLE',
@@ -244,6 +296,7 @@ export async function renderClosingDossierPdfWithExtract(
   }
 
   return {
+    status: 'ready',
     filename: closingDossierFilename(source.period),
     contentType: 'application/pdf',
     pdfBase64: result.pdfBase64,
@@ -252,4 +305,78 @@ export async function renderClosingDossierPdfWithExtract(
     bytes: result.bytes,
     payloadSha256: source.payloadSha256,
   };
+}
+
+export async function readClosingDossierJobResult(
+  deps: { runtime: Pick<Runtime, 'query'>; store: BlobStore },
+  orgId: string,
+  actor: UserActor,
+  jobId: string,
+): Promise<FinanceClosingDossierRenderPdfOut> {
+  const status = await deps.runtime.query<ClosingDossierJobStatus>(
+    'finance.closing_dossier.status',
+    { jobId },
+    { actor, orgId },
+  );
+  if (status.status === 'pending') {
+    return { status: 'pending', jobId: status.jobId, period: status.period };
+  }
+  if (status.status === 'failed') {
+    throw closingDossierErrorFromCode(status.errorCode);
+  }
+  const bytes = await readVerified(
+    deps.store,
+    { key: status.storageKey, sha256: status.sha256, generation: status.generation },
+    EXTRACT_LIMITS.maxClosingDossierPdfBytes,
+  );
+  return {
+    status: 'ready',
+    filename: closingDossierFilename(status.period),
+    contentType: 'application/pdf',
+    pdfBase64: Buffer.from(bytes).toString('base64'),
+    sha256: status.sha256,
+    pageCount: status.pageCount,
+    bytes: status.bytes,
+    payloadSha256: status.payloadSha256,
+  };
+}
+
+export async function renderClosingDossierPdfWithRelay(
+  deps: {
+    runtime: Pick<Runtime, 'query' | 'execute'>;
+    store: BlobStore | undefined;
+    waitMs?: number;
+    pollIntervalMs?: number;
+  },
+  orgId: string,
+  actor: UserActor,
+  input: { period: string; legalEntityId?: string | undefined },
+): Promise<FinanceClosingDossierRenderPdfOut> {
+  if (!deps.store) {
+    throw new DomainError(
+      'CLOSING_DOSSIER_PDF_UNAVAILABLE',
+      503,
+      'Dịch vụ tạo tệp PDF hồ sơ khóa sổ chưa được cấu hình',
+    );
+  }
+  const jobId = randomUUID();
+  const req = await deps.runtime.execute<{ jobId: string; period: string }>(
+    'finance.closing_dossier.request',
+    { jobId, period: input.period, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+    { actor, orgId },
+  );
+  const waitMs = deps.waitMs ?? CLOSING_DOSSIER_RELAY_WAIT_MS;
+  const intervalMs = deps.pollIntervalMs ?? CLOSING_DOSSIER_POLL_INTERVAL_MS;
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    const polled = await readClosingDossierJobResult(
+      { runtime: deps.runtime, store: deps.store },
+      orgId,
+      actor,
+      req.jobId,
+    );
+    if (polled.status === 'ready') return polled;
+  }
+  return { status: 'pending', jobId: req.jobId, period: req.period };
 }

@@ -9,7 +9,7 @@ export const CLOSING_DOSSIER_PDF_MAX_BYTES = 5 * 1024 * 1024;
 export const CLOSING_DOSSIER_PDF_MAX_BASE64 = Math.ceil((CLOSING_DOSSIER_PDF_MAX_BYTES / 3) * 4) + 16;
 
 const zSha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
-const zNullableMoney = z.string().nullable();
+const zNullableMoney = z.string().regex(/^-?\d+(\.\d+)?$/).nullable();
 
 export const CFO_FLASH_SOURCE_KEYS = [
   'revenue',
@@ -91,7 +91,8 @@ export const zFinanceClosingDossierPreviewOut = z.object({
 });
 export type FinanceClosingDossierPreviewOut = z.infer<typeof zFinanceClosingDossierPreviewOut>;
 
-export const zFinanceClosingDossierRenderPdfOut = z.object({
+export const zFinanceClosingDossierReadyOut = z.object({
+  status: z.literal('ready'),
   filename: z.string().min(1).max(160),
   contentType: z.literal('application/pdf'),
   pdfBase64: z.string().min(1).max(CLOSING_DOSSIER_PDF_MAX_BASE64),
@@ -100,4 +101,25 @@ export const zFinanceClosingDossierRenderPdfOut = z.object({
   bytes: z.number().int().min(1).max(CLOSING_DOSSIER_PDF_MAX_BYTES),
   payloadSha256: zSha256Hex,
 });
+export type FinanceClosingDossierReadyOut = z.infer<typeof zFinanceClosingDossierReadyOut>;
+
+export const zFinanceClosingDossierPendingOut = z.object({
+  status: z.literal('pending'),
+  jobId: zId,
+  period: zCloseMonth,
+});
+export type FinanceClosingDossierPendingOut = z.infer<typeof zFinanceClosingDossierPendingOut>;
+
+export const zFinanceClosingDossierRenderPdfOut = z.discriminatedUnion('status', [
+  zFinanceClosingDossierReadyOut,
+  zFinanceClosingDossierPendingOut,
+]);
 export type FinanceClosingDossierRenderPdfOut = z.infer<typeof zFinanceClosingDossierRenderPdfOut>;
+
+export const zFinanceClosingDossierPollInput = z.object({
+  jobId: zId,
+});
+export type FinanceClosingDossierPollInput = z.infer<typeof zFinanceClosingDossierPollInput>;
+
+export const zFinanceClosingDossierPollOut = zFinanceClosingDossierRenderPdfOut;
+export type FinanceClosingDossierPollOut = FinanceClosingDossierRenderPdfOut;

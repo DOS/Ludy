@@ -845,7 +845,9 @@ import {
   buildClosingDossierPreview,
   cfoFlashAi,
   enrichCfoFlashDraftWithAi,
+  readClosingDossierJobResult,
   renderClosingDossierPdfWithExtract,
+  renderClosingDossierPdfWithRelay,
 } from './finance-cfo-dossier.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
@@ -12446,13 +12448,29 @@ export function createRpcHandler(
       ),
       renderPdf: os.financeClosingDossier.renderPdf.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const source = await runtime.query<ClosingDossierPdfInput>(
-            'finance.closing_dossier.source',
-            input,
-            { actor, orgId },
-          );
           const extractClient = extract ?? getRuntimeExtractClient(runtime);
-          return renderClosingDossierPdfWithExtract(extractClient, source);
+          if (extractClient) {
+            const source = await runtime.query<ClosingDossierPdfInput>(
+              'finance.closing_dossier.source',
+              input,
+              { actor, orgId },
+            );
+            return renderClosingDossierPdfWithExtract(extractClient, source);
+          }
+          // Split API/worker topology (EXTRACT_URL is unset on API): relay through worker job on finance queue.
+          return renderClosingDossierPdfWithRelay({ runtime, store }, orgId, actor, input);
+        }),
+      ),
+      poll: os.financeClosingDossier.poll.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          if (!store) {
+            throw new DomainError(
+              'CLOSING_DOSSIER_PDF_UNAVAILABLE',
+              503,
+              'Dịch vụ tạo tệp PDF hồ sơ khóa sổ chưa được cấu hình',
+            );
+          }
+          return readClosingDossierJobResult({ runtime, store }, orgId, actor, input.jobId);
         }),
       ),
     },

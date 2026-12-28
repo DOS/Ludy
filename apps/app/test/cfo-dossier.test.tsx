@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Focused SSR and pure-helper tests for Wave 33-2 CFO Flash Report 5-line UI & Closing Dossier PDF
-// download card (Refs #13539). Verifies AI-off/AI-on states, non-VND currency formatting, copy live
-// region, PDF download success/error/unlocked/forbidden states, DESIGN.md 1.1 zero chat buttons,
-// and EN/VI copy parity.
+// download card (Refs #13539). Verifies AI-off/AI-on/busy/budget/failed badges, non-VND currency
+// formatting, copy live region, PDF download success/error/unlocked/forbidden/load-error states,
+// DESIGN.md 1.1 zero chat buttons, and EN/VI copy parity.
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
@@ -20,7 +20,7 @@ import {
   isClosingDossierPeriodOpenError,
   nextAnnouncementMessage,
 } from '../src/lib/cfo-dossier.ts';
-import { catalog } from '../src/i18n/catalog.ts';
+import { catalog } from '../src/i18n/runtime.ts';
 
 const SAMPLE_SHA = 'a'.repeat(64);
 const ENTITY_ID = '00000000-0000-4000-8000-000000000002';
@@ -95,7 +95,7 @@ function makePreview(
 
 function renderWithIntl(locale: 'vi' | 'en', node: React.ReactNode): string {
   return renderToStaticMarkup(
-    <IntlProvider locale={locale} messages={catalog(locale)}>
+    <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
       {node}
     </IntlProvider>,
   );
@@ -112,11 +112,11 @@ function collectLeafKeys(obj: unknown, prefix = ''): string[] {
 }
 
 describe('CFO Flash Report & Closing Dossier PDF UI', () => {
-  it('renders 5-line CFO Flash Report with AI-off fallback, copy button, and zero chat triggers', () => {
-    const html = renderWithIntl(
+  it('renders 5-line CFO Flash Report with distinct AI fallback badges, copy button, and zero chat triggers', () => {
+    const htmlOff = renderWithIntl(
       'vi',
       <CfoFlashReportCardContent
-        draft={makeDraft()}
+        draft={makeDraft({ aiState: 'off', aiFallback: true })}
         period="2026-11"
         periods={['2026-11', '2026-10']}
         onPeriodChange={() => {}}
@@ -125,16 +125,49 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
       />,
     );
 
-    expect(html).toContain('Báo cáo nhanh CFO 5 dòng');
-    expect(html).toContain('Ghi chú hệ thống (AI tắt)');
-    expect(html).toContain('cfo-flash-copy-btn');
-    expect(html).toContain('role="status"');
-    expect(html).toContain('Đã sao chép');
-    expect(html).toContain('min-h-11');
-    expect(html).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
+    expect(htmlOff).toContain('Báo cáo nhanh CFO 5 dòng');
+    expect(htmlOff).toContain('Ghi chú hệ thống (AI tắt)');
+    expect(htmlOff).toContain('cfo-flash-copy-btn');
+    expect(htmlOff).toContain('role="status"');
+    expect(htmlOff).toContain('Đã sao chép');
+    expect(htmlOff).toContain('min-h-11');
+    expect(htmlOff).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
+
+    const htmlBusy = renderWithIntl(
+      'vi',
+      <CfoFlashReportCardContent
+        draft={makeDraft({ aiState: 'busy', aiFallback: true })}
+        period="2026-11"
+        periods={['2026-11']}
+        onPeriodChange={() => {}}
+      />,
+    );
+    expect(htmlBusy).toContain('AI đang bận');
+
+    const htmlBudget = renderWithIntl(
+      'vi',
+      <CfoFlashReportCardContent
+        draft={makeDraft({ aiState: 'budget', aiFallback: true })}
+        period="2026-11"
+        periods={['2026-11']}
+        onPeriodChange={() => {}}
+      />,
+    );
+    expect(htmlBudget).toContain('Hết ngân sách AI');
+
+    const htmlFailed = renderWithIntl(
+      'vi',
+      <CfoFlashReportCardContent
+        draft={makeDraft({ aiState: 'failed', aiFallback: true })}
+        period="2026-11"
+        periods={['2026-11']}
+        onPeriodChange={() => {}}
+      />,
+    );
+    expect(htmlFailed).toContain('AI tạm lỗi');
   });
 
-  it('renders AI-on badge and formats non-VND currency with decimal precision', () => {
+  it('renders AI-on badge and formats non-VND currency with decimal precision in English', () => {
     const usdDraft = makeDraft({
       currency: 'USD',
       aiState: 'used',
@@ -162,11 +195,12 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
 
     expect(html).toContain('AI note');
     expect(html).toContain('12,345.67');
-    expect(html).toContain('Chưa có dữ liệu');
+    expect(html).toContain('No data yet');
+    expect(html).not.toContain('Chưa có dữ liệu');
     expect(html).not.toContain('VND');
   });
 
-  it('renders Closing Dossier PDF readiness, 1-click download button, success, and error states', () => {
+  it('renders Closing Dossier PDF readiness, 1-click download button, success, error, and picker-kept load-error states', () => {
     const readyHtml = renderWithIntl(
       'vi',
       <ClosingDossierPdfCardContent
@@ -190,6 +224,18 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
     expect(readyHtml).toContain('closing-dossier-explanations');
     expect(readyHtml).not.toMatch(/Hỏi Ly|Nhờ Ly|Ask Ly/i);
 
+    // Controlled period change drops stale downloaded metadata when parent passes null
+    const switchedPeriodHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent
+        period="2026-10"
+        preview={makePreview({ period: '2026-10' })}
+        state="ready"
+        downloaded={null}
+      />,
+    );
+    expect(switchedPeriodHtml).not.toContain('bao-cao-khoa-ky-2026-11.pdf');
+
     const errHtml = renderWithIntl(
       'vi',
       <ClosingDossierPdfCardContent
@@ -201,6 +247,18 @@ describe('CFO Flash Report & Closing Dossier PDF UI', () => {
     );
     expect(errHtml).toContain('role="alert"');
     expect(errHtml).toContain('Dịch vụ PDF tạm bận');
+
+    const loadErrHtml = renderWithIntl(
+      'vi',
+      <ClosingDossierPdfCardContent
+        period="2026-11"
+        periods={['2026-11', '2026-10']}
+        onPeriodChange={() => {}}
+        state="error"
+        loadError={new Error('network error')}
+      />,
+    );
+    expect(loadErrHtml).toContain('closing-dossier-period-select');
 
     const unlockedHtml = renderWithIntl(
       'vi',

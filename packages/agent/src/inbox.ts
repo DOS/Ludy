@@ -175,8 +175,8 @@ import {
 } from './tax-risk-explanation-draft.ts';
 import {
   CfoFlashReportCoworker,
-  draftCfoFlashNoteSafe,
   type CfoFlashPolishFacts,
+  type CfoFlashPolishResult,
 } from './cfo-flash-report.ts';
 import {
   OwnerTaxBriefCoworker,
@@ -4080,8 +4080,8 @@ export class InboxReader {
   cfoFlashNote(
     facts: CfoFlashPolishFacts,
     onUsage?: (usage: AiUsage) => void,
-  ): Promise<{ note: string; fallback: boolean }> {
-    return draftCfoFlashNoteSafe(this.cfoFlashReportCoworker, facts, onUsage);
+  ): Promise<CfoFlashPolishResult> {
+    return this.cfoFlashReportCoworker.draftNote(facts, onUsage);
   }
 
   /** Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814). */
