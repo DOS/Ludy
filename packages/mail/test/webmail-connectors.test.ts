@@ -493,4 +493,96 @@ describe('@ludy/mail webmail connectors', () => {
     expect(res2.upserts.map((m) => m.providerUid)).toEqual([14_996]);
     expect(res2.hasMore).toBe(true);
   });
+
+  it('bounds Outlook syncIncremental by maxRawBytes and drains buffered pendingItems across passes without refetching (#13572)', async () => {
+    const mimeFetchOrder: string[] = [];
+    let deltaCalls = 0;
+    const mockRequest = async (url: string) => {
+      const wkMatch = /\/me\/mailFolders\/([a-z]+)\?\$select=id$/.exec(url);
+      if (wkMatch) {
+        return wkMatch[1] === 'inbox'
+          ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'inbox-1' }), 'utf8') }
+          : { status: 404, headers: {}, body: Buffer.from('{}', 'utf8') };
+      }
+      if (url.includes('/me/mailFolders?$top=50')) {
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({ value: [{ id: 'inbox-1', displayName: 'Inbox', childFolderCount: 0 }] }),
+            'utf8',
+          ),
+        };
+      }
+      if (url.includes('/messages/delta')) {
+        deltaCalls += 1;
+        if (url.includes('$deltatoken=done')) {
+          return {
+            status: 200,
+            headers: {},
+            body: Buffer.from(
+              JSON.stringify({
+                value: [],
+                '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=done',
+              }),
+              'utf8',
+            ),
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(
+            JSON.stringify({
+              value: [
+                { id: 'om-1', conversationId: 'c-1', isRead: false, parentFolderId: 'inbox-1' },
+                { id: 'om-2', conversationId: 'c-2', isRead: true, parentFolderId: 'inbox-1' },
+                { id: 'om-3', conversationId: 'c-3', isRead: false, parentFolderId: 'inbox-1' },
+              ],
+              '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=done',
+            }),
+            'utf8',
+          ),
+        };
+      }
+      const mimeMatch = /\/me\/messages\/([^/]+)\/\$value$/.exec(url);
+      if (mimeMatch?.[1]) {
+        mimeFetchOrder.push(mimeMatch[1]);
+        return {
+          status: 200,
+          headers: {},
+          body: Buffer.from(`Subject: ${mimeMatch[1]}\r\n\r\n${'M'.repeat(800)}`, 'utf8'),
+        };
+      }
+      throw new Error(`unexpected outlook url ${url}`);
+    };
+
+    const outlook = new LudyMailOutlookConnector({
+      clientId: 'oid',
+      clientSecret: 'osec',
+      requestFn: mockRequest as never,
+    });
+
+    // Pass 1: maxRawBytes = 1000 fetches om-1 (~820 bytes), sees om-2 would exceed 1000, buffers om-2 & om-3 in cursor.
+    const pass1 = await outlook.syncIncremental('access-tok', null, { maxMessages: 50, maxRawBytes: 1_000 });
+    expect(pass1.upserts.map((m) => m.providerMessageId)).toEqual(['om-1']);
+    expect(deltaCalls).toBe(1);
+
+    // Pass 2: drains om-2 from pendingItems without re-hitting the delta page or refetching om-1.
+    const pass2 = await outlook.syncIncremental('access-tok', pass1.nextCursor, { maxMessages: 50, maxRawBytes: 1_000 });
+    expect(pass2.upserts.map((m) => m.providerMessageId)).toEqual(['om-2']);
+    expect(deltaCalls).toBe(1);
+
+    // Pass 3: drains om-3 and leaves a clean deltaLink cursor with no pendingItems.
+    const pass3 = await outlook.syncIncremental('access-tok', pass2.nextCursor, { maxMessages: 50, maxRawBytes: 1_000 });
+    expect(pass3.upserts.map((m) => m.providerMessageId)).toEqual(['om-3']);
+    expect(JSON.parse(pass3.nextCursor ?? '{}')).toEqual({
+      folderDeltaLinks: {
+        'inbox-1': 'https://graph.microsoft.com/v1.0/me/mailFolders/inbox-1/messages/delta?$deltatoken=done',
+      },
+    });
+    expect(mimeFetchOrder).toContain('om-1');
+    expect(mimeFetchOrder).toContain('om-2');
+    expect(mimeFetchOrder).toContain('om-3');
+  });
 });

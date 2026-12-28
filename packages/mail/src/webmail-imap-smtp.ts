@@ -27,9 +27,11 @@ const MAX_LINE_BYTES = 65_536;
 const MAX_LITERAL_BYTES = 25 * 1024 * 1024;
 const MAX_LIST_FOLDERS = 200;
 // 4,000 max-width 32-bit UIDs (10 digits + space) fit in ~44 KiB, well under MAX_LINE_BYTES (65,536).
+// Cap sequential windowed searches at 16 round-trips (64,000 UIDs) to stay well within DEFAULT_TIMEOUT_MS;
+// larger folders (up to MAX_SEARCH_UIDS) use a single streaming `UID SEARCH ALL` parsed by readSearchTagged.
 const UID_SEARCH_CHUNK_SIZE = 4_000;
-const MAX_UID_SEARCH_CHUNKS = 128;
-const MAX_SEARCH_UIDS = UID_SEARCH_CHUNK_SIZE * MAX_UID_SEARCH_CHUNKS;
+const MAX_WINDOWED_SEARCH_CHUNKS = 16;
+const MAX_SEARCH_UIDS = 512_000;
 const MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024;
 
 export type GuardedTlsConnectFn = typeof guardedTlsConnect;
@@ -720,7 +722,7 @@ export class LudyMailImapSmtpConnector {
       const canUseUidWindows =
         uidnext !== null &&
         uidnext > 1 &&
-        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_UID_SEARCH_CHUNKS &&
+        Math.ceil((uidnext - 1) / UID_SEARCH_CHUNK_SIZE) <= MAX_WINDOWED_SEARCH_CHUNKS &&
         (existsCount === null || uidnext - 1 <= Math.max(existsCount * 4, UID_SEARCH_CHUNK_SIZE * 4));
 
       if (existsCount === 0) {
@@ -734,19 +736,25 @@ export class LudyMailImapSmtpConnector {
         if (existsCount > MAX_SEARCH_UIDS) {
           throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP folder message count exceeded sync limit');
         }
-        let shifted = false;
-        for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
-          const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
-          const { sawExpunge } = await runUidSearch(`${start}:${end}`);
-          if (sawExpunge) {
-            shifted = true;
-            break;
+        if (Math.ceil(existsCount / UID_SEARCH_CHUNK_SIZE) <= MAX_WINDOWED_SEARCH_CHUNKS) {
+          let shifted = false;
+          for (let start = 1; start <= existsCount; start += UID_SEARCH_CHUNK_SIZE) {
+            const end = Math.min(start + UID_SEARCH_CHUNK_SIZE - 1, existsCount);
+            const { sawExpunge } = await runUidSearch(`${start}:${end}`);
+            if (sawExpunge) {
+              shifted = true;
+              break;
+            }
           }
-        }
-        if (shifted) {
-          // Concurrent EXPUNGE shifted sequence numbers between pages: re-scan atomically with streaming SEARCH ALL
-          // so no shifted surviving UID is ever misclassified as deleted.
-          serverUidSet.clear();
+          if (shifted) {
+            // Concurrent EXPUNGE shifted sequence numbers between pages: re-scan atomically with streaming SEARCH ALL
+            // so no shifted surviving UID is ever misclassified as deleted.
+            serverUidSet.clear();
+            await runUidSearch('ALL');
+          }
+        } else {
+          // Above MAX_WINDOWED_SEARCH_CHUNKS, a single streaming `UID SEARCH ALL` avoids >16 sequential RTTs
+          // under DEFAULT_TIMEOUT_MS while readSearchTagged bounds line memory and total UIDs.
           await runUidSearch('ALL');
         }
       } else {

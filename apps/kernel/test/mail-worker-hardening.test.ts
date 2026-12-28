@@ -227,13 +227,15 @@ describe('mail-worker P1 hardening (#13572)', () => {
       'apply:Sent-1:cursor',
     ]);
 
-    // uidvalidityReset runs only on the first INBOX flush; imapUidnext/imapHighestmodseq commit on the final INBOX flush.
+    // uidvalidityReset runs only on the first INBOX flush (clearing old-epoch watermarks to null);
+    // new imapUidnext/imapHighestmodseq commit strictly on the final INBOX flush.
     expect(applyCalls[0]?.folders[0]).toMatchObject({
       providerFolderId: 'INBOX',
       imapUidvalidity: 11,
+      imapUidnext: null,
+      imapHighestmodseq: null,
       uidvalidityReset: true,
     });
-    expect(applyCalls[0]?.folders[0]?.imapHighestmodseq).toBeUndefined();
     expect(applyCalls[1]?.folders[0]).toMatchObject({
       providerFolderId: 'INBOX',
       imapUidvalidity: 11,

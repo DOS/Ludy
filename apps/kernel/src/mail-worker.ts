@@ -696,6 +696,9 @@ async function syncSingleMailbox(
         {
           ...baseFolderMeta,
           imapUidvalidity: res.state.uidvalidity,
+          // When UIDVALIDITY resets across multiple flushes, clear stale old-epoch watermarks on the first flush
+          // so an interrupted multi-flush sync never sends CHANGEDSINCE with a stale MODSEQ on retry.
+          ...(res.state.uidvalidityReset ? { imapUidnext: null, imapHighestmodseq: null } : {}),
           uidvalidityReset: res.state.uidvalidityReset ?? false,
         },
       ];
@@ -765,6 +768,7 @@ async function syncSingleMailbox(
       if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return;
       batch = await deps.mailProviders.outlook.syncIncremental(activeSecret.accessToken, ctx.syncCursor, {
         maxMessages: 50,
+        maxRawBytes: maxRawBufferBytes,
       });
       for (const f of batch.folders ?? []) {
         folderApplyItems.push({
