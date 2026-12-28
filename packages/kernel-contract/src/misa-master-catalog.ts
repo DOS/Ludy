@@ -13,6 +13,10 @@ export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
 export type MisaCatalogSyncMode = (typeof MISA_CATALOG_SYNC_MODES)[number];
 export const zMisaCatalogSyncMode = z.enum(MISA_CATALOG_SYNC_MODES);
 
+export const MISA_CATALOG_SYNC_STATUSES = ['idle', 'pending', 'failed'] as const;
+export type MisaCatalogSyncStatus = (typeof MISA_CATALOG_SYNC_STATUSES)[number];
+export const zMisaCatalogSyncStatus = z.enum(MISA_CATALOG_SYNC_STATUSES);
+
 // Mirrors EXTRACT_LIMITS.maxMisaCatalogBytes and MAX_IMPORT_BYTES (10 MiB).
 export const MISA_CATALOG_MAX_BYTES = 10 * 1024 * 1024;
 export const MISA_CATALOG_MAX_PREVIEW_LIMIT = 200;
@@ -43,6 +47,12 @@ export const zMisaCatalogSlotSummary = z.object({
   syncMode: zMisaCatalogSyncMode,
   sourceSha256: z.string().nullable(),
   updatedAt: z.string(),
+  syncStatus: zMisaCatalogSyncStatus,
+  pendingFileName: z.string().nullable(),
+  pendingMode: zMisaCatalogSyncMode.nullable(),
+  syncErrorCode: z.string().nullable(),
+  syncErrorMessage: z.string().nullable(),
+  syncRequestedAt: z.string().nullable(),
 });
 export type MisaCatalogSlotSummary = z.infer<typeof zMisaCatalogSlotSummary>;
 
@@ -76,17 +86,10 @@ export type MisaCatalogUploadAndSyncInput = z.infer<typeof zMisaCatalogUploadAnd
 export const zMisaCatalogUploadAndSyncResult = z.object({
   legalEntityId: zId,
   catalogSlot: zMisaCatalogSlot,
+  fileId: zId,
   syncMode: zMisaCatalogSyncMode,
-  addedCount: z.number().int().min(0),
-  updatedCount: z.number().int().min(0),
-  unchangedCount: z.number().int().min(0),
-  replacedCount: z.number().int().min(0),
-  totalCount: z.number().int().min(0),
-  skippedCount: z.number().int().min(0),
-  truncated: z.boolean(),
-  sheetName: z.string(),
-  sourceSha256: z.string().nullable(),
-  updatedAt: z.string(),
+  syncStatus: z.literal('pending'),
+  requestedAt: z.string(),
 });
 export type MisaCatalogUploadAndSyncResult = z.infer<typeof zMisaCatalogUploadAndSyncResult>;
 

@@ -179,7 +179,29 @@ export async function takeDeadLetter(runtime: Runtime, job: DeadLetter): Promise
                   label: 'Sign Template Document Inspect',
                   idemKey: `dead-letter-extract:${queue}:${deadTemplateId}:${deadDocumentId}`,
                 }
-              : null;
+              : queue === 'finance-misa-catalog-sync' &&
+                  deadJobData &&
+                  typeof deadJobData.legalEntityId === 'string' &&
+                  UUID.test(deadJobData.legalEntityId) &&
+                  typeof deadJobData.fileId === 'string' &&
+                  UUID.test(deadJobData.fileId) &&
+                  typeof deadJobData.catalogSlot === 'string' &&
+                  ['partners', 'items', 'units', 'accounts', 'general_ledger'].includes(deadJobData.catalogSlot)
+                ? {
+                    command: 'finance.misa_master_catalog.record_sync',
+                    input: {
+                      legalEntityId: deadJobData.legalEntityId,
+                      catalogSlot: deadJobData.catalogSlot,
+                      fileId: deadJobData.fileId,
+                      outcome: 'failed',
+                      errorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
+                      errorMessage: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp.',
+                    },
+                    component: 'finance.misa_catalog',
+                    label: 'MISA Catalog Sync',
+                    idemKey: `dead-letter-extract:${queue}:${deadJobData.legalEntityId}:${deadJobData.catalogSlot}:${deadJobData.fileId}`,
+                  }
+                : null;
   if (deadExtractCommand) {
     try {
       await runtime.execute(deadExtractCommand.command, deadExtractCommand.input, {

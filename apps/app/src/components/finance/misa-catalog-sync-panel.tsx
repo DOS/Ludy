@@ -50,9 +50,11 @@ import {
   canManageMisaCatalog,
   formatCatalogDecimal,
   formatCatalogFileSize,
+  hasPendingMisaCatalogSync,
   validateMisaCatalogFile,
   type MisaCatalogFileValidationError,
 } from '../../lib/misa-catalog.ts';
+import { ApiError } from '../../lib/errors.ts';
 
 export interface MisaCatalogSyncPanelProps {
   slug: string;
@@ -105,6 +107,7 @@ export function MisaCatalogSyncPanel({
   const list = useQuery({
     ...orpc.financeMisaCatalog.list.queryOptions({ input: listInput }),
     enabled: ready,
+    refetchInterval: (query) => (hasPendingMisaCatalogSync(query.state.data) ? 2_000 : false),
   });
 
   const preview = useQuery({
@@ -280,13 +283,41 @@ export function MisaCatalogSyncPanel({
                     ) : (
                       <Badge variant="outline">{t('notSynced')}</Badge>
                     )}
-                    {row.syncMode && (
+                    {row.syncMode && row.synced && (
                       <Badge variant="outline">{t(`modes.${row.syncMode}.badge`)}</Badge>
+                    )}
+                    {row.syncStatus === 'pending' && (
+                      <Badge variant="outline" data-testid={`misa-catalog-status-pending-${row.catalogSlot}`}>
+                        {t('syncPendingBadge')}
+                      </Badge>
+                    )}
+                    {row.syncStatus === 'failed' && (
+                      <Badge variant="destructive" data-testid={`misa-catalog-status-failed-${row.catalogSlot}`}>
+                        {t('syncFailedBadge')}
+                      </Badge>
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground">{t(`slots.${row.catalogSlot}.hint`)}</p>
+                  {row.syncStatus === 'pending' && row.pendingFileName && (
+                    <p className="break-all text-xs text-muted-foreground">
+                      {t('syncPendingFile', { name: row.pendingFileName })}
+                    </p>
+                  )}
+                  {row.syncStatus === 'failed' && (
+                    <p className="break-words text-xs font-medium text-destructive" role="alert">
+                      {row.syncErrorCode
+                        ? errorMessage(
+                            new ApiError(
+                              row.syncErrorCode,
+                              422,
+                              row.syncErrorMessage ?? t('syncErrorFallback'),
+                            ),
+                          )
+                        : (row.syncErrorMessage ?? t('syncErrorFallback'))}
+                    </p>
+                  )}
                   <p className="text-xs text-subtle-foreground">
-                    {row.updatedAt
+                    {row.updatedAt && row.synced
                       ? t('lastSyncedAt', { date: f.dateTime(row.updatedAt) })
                       : t('neverSynced')}
                   </p>
@@ -589,26 +620,9 @@ export function MisaCatalogSyncPanel({
 
             {lastSync && (
               <Alert role="status" aria-live="polite" data-testid="misa-catalog-sync-result">
-                <AlertTitle>{t('syncSuccessTitle', { slot: t(`slots.${lastSync.catalogSlot}.label`) })}</AlertTitle>
-                <AlertDescription className="space-y-1">
-                  <p>
-                    {lastSync.syncMode === 'replace'
-                      ? t('syncSuccessReplace', {
-                          replaced: String(lastSync.replacedCount),
-                          total: String(lastSync.totalCount),
-                          skipped: String(lastSync.skippedCount),
-                        })
-                      : t('syncSuccessMerge', {
-                          added: String(lastSync.addedCount),
-                          updated: String(lastSync.updatedCount),
-                          unchanged: String(lastSync.unchangedCount),
-                          total: String(lastSync.totalCount),
-                          skipped: String(lastSync.skippedCount),
-                        })}
-                  </p>
-                  {lastSync.truncated && (
-                    <p className="text-xs font-medium text-warning">{t('syncTruncatedWarning')}</p>
-                  )}
+                <AlertTitle>{t('syncQueuedTitle', { slot: t(`slots.${lastSync.catalogSlot}.label`) })}</AlertTitle>
+                <AlertDescription>
+                  <p>{t('syncQueuedDesc')}</p>
                 </AlertDescription>
               </Alert>
             )}

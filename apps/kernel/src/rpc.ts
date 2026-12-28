@@ -42,7 +42,6 @@ import { runConversationCommentMiningForOrg } from './inbox-comment-mining.ts';
 import { getRuntimeExtractClient, runHrIdOcrAutofill } from './hr-id-ocr.ts';
 import {
   misaCatalogSummaryOf,
-  runMisaCatalogUploadAndSync,
   sliceMisaCatalogView,
   type StoredMisaCatalogSlotView,
 } from './finance-misa-catalog.ts';
@@ -15763,15 +15762,8 @@ export function createRpcHandler(
               { retryAfterSeconds: limit.retryAfterSeconds },
             );
           }
-          const extractClient = extract ?? getRuntimeExtractClient(runtime);
-          return runMisaCatalogUploadAndSync({
-            runtime,
-            store,
-            extract: extractClient,
-            orgId,
-            actor,
-            input,
-          });
+          // Always enqueue via outbox -> worker queue so split API/worker deployments (EXTRACT_URL unset on API) work identically.
+          return runtime.execute('finance.misa_master_catalog.request_sync', input, { actor, orgId });
         }),
       ),
       clear: os.financeMisaCatalog.clear.handler(({ context, input }) =>

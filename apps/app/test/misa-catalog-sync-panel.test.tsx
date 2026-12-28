@@ -17,6 +17,7 @@ import {
   buildPresetExportUrl,
   formatCatalogDecimal,
   formatCatalogFileSize,
+  hasPendingMisaCatalogSync,
   validateMisaCatalogFile,
 } from '../src/lib/misa-catalog.ts';
 
@@ -70,6 +71,12 @@ const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
     syncMode: 'merge',
     sourceSha256: 'a'.repeat(64),
     updatedAt: '2026-12-20T08:00:00.000Z',
+    syncStatus: 'idle',
+    pendingFileName: null,
+    pendingMode: null,
+    syncErrorCode: null,
+    syncErrorMessage: null,
+    syncRequestedAt: null,
   },
   {
     legalEntityId: '01950000-0000-7000-8000-000000000010',
@@ -78,6 +85,26 @@ const SAMPLE_SLOTS: MisaCatalogSlotSummary[] = [
     syncMode: 'replace',
     sourceSha256: 'b'.repeat(64),
     updatedAt: '2026-12-25T09:30:00.000Z',
+    syncStatus: 'pending',
+    pendingFileName: 'nkc-2026.xlsx',
+    pendingMode: 'merge',
+    syncErrorCode: null,
+    syncErrorMessage: null,
+    syncRequestedAt: '2026-12-28T10:00:00.000Z',
+  },
+  {
+    legalEntityId: '01950000-0000-7000-8000-000000000010',
+    catalogSlot: 'units',
+    entryCount: 0,
+    syncMode: 'merge',
+    sourceSha256: null,
+    updatedAt: '2026-12-28T09:00:00.000Z',
+    syncStatus: 'failed',
+    pendingFileName: 'dvt.xlsx',
+    pendingMode: null,
+    syncErrorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
+    syncErrorMessage: 'Đồng bộ thất bại',
+    syncRequestedAt: '2026-12-28T09:00:00.000Z',
   },
 ];
 
@@ -176,11 +203,16 @@ describe('MisaCatalogSyncPanel SSR (#13538)', () => {
       expect(html).toContain('data-testid="misa-catalog-export-preset-easybooks"');
       expect(html).toContain('data-testid="misa-catalog-export-from"');
       expect(html).toContain('data-testid="misa-catalog-export-to"');
+      expect(html).toContain('data-testid="misa-catalog-status-pending-general_ledger"');
+      expect(html).toContain('data-testid="misa-catalog-status-failed-units"');
+      expect(html).toContain('nkc-2026.xlsx');
       expect(html).toContain('Smart Pro');
       expect(html).toContain('EasyBooks');
       expect(html).toContain('min-h-11');
       expect(html).not.toMatch(/(?:Hỏi|Ask|Nhờ)\s+Ly\b/i);
     }
+    expect(hasPendingMisaCatalogSync(SAMPLE_SLOTS)).toBe(true);
+    expect(hasPendingMisaCatalogSync([SAMPLE_SLOTS[0]!])).toBe(false);
   });
 
   it('hides upload form and clear controls for read-only viewers while keeping export presets visible', () => {

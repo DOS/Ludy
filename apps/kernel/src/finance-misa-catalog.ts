@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Server-side bridge for MISA 5-catalog upload/sync RPC procedures (Wave 33-1, Refs #13538).
-// Reads a verified purpose='import' .xlsx file from BlobStore outside any DB transaction, parses it
-// inside the ludy-extract sandbox (/parse/misa-catalog via extract.extract('misa_catalog', ...)),
-// and commits atomically via Runtime.execute('finance.misa_master_catalog.sync', ...).
+// Worker-side bridge for async MISA 5-catalog .xlsx sync (Wave 33-1, Refs #13538).
+// Reads a verified pending file from BlobStore outside any DB transaction, parses it strictly inside the
+// worker's ludy-extract sandbox (/parse/misa-catalog via extract.extract('misa_catalog', ...)), and records
+// the result atomically via system command finance.misa_master_catalog.record_sync (with CAS on pending_file_id).
 import {
   EXTRACT_LIMITS,
   ExtractServiceError,
@@ -17,19 +17,28 @@ import {
   type MisaCatalogSlotSummary,
   type MisaCatalogSlotView,
   type MisaCatalogSyncMode,
-  type MisaCatalogUploadAndSyncInput,
-  type MisaCatalogUploadAndSyncResult,
+  type MisaCatalogSyncStatus,
 } from '@ludy/kernel-contract';
 import {
   BlobIntegrityError,
   BlobNotFoundError,
   BlobTooLargeError,
-  DomainError,
   readVerified,
   type BlobStore,
   type Runtime,
-  type UserActor,
 } from '@ludy/kernel-runtime';
+
+export const MISA_CATALOG_WORKER_ACTOR = {
+  type: 'system' as const,
+  component: 'finance.misa_catalog',
+};
+
+export interface MisaCatalogSyncJob {
+  readonly orgId: string;
+  readonly legalEntityId: string;
+  readonly catalogSlot: MisaCatalogSlot;
+  readonly fileId: string;
+}
 
 export interface StoredMisaCatalogSlotView {
   readonly legalEntityId: string;
@@ -39,28 +48,26 @@ export interface StoredMisaCatalogSlotView {
   readonly sourceSha256: string | null;
   readonly entries: ReadonlyArray<MisaCatalogEntryView>;
   readonly updatedAt: string;
+  readonly syncStatus: MisaCatalogSyncStatus;
+  readonly pendingFileName: string | null;
+  readonly pendingMode: MisaCatalogSyncMode | null;
+  readonly syncErrorCode: string | null;
+  readonly syncErrorMessage: string | null;
+  readonly syncRequestedAt: string | null;
 }
 
-interface StoredMisaCatalogSyncResult {
+interface MisaCatalogSourceRow {
   readonly legalEntityId: string;
   readonly catalogSlot: MisaCatalogSlot;
-  readonly syncMode: MisaCatalogSyncMode;
-  readonly addedCount: number;
-  readonly updatedCount: number;
-  readonly unchangedCount: number;
-  readonly replacedCount: number;
-  readonly totalCount: number;
-  readonly sourceSha256: string | null;
-  readonly updatedAt: string;
-}
-
-interface KernelFileRow {
-  readonly id: string;
-  readonly sha256: string;
-  readonly storage_key: string;
-  readonly generation: string | null;
-  readonly size_bytes: string;
-  readonly source: string;
+  readonly fileId: string;
+  readonly mode: MisaCatalogSyncMode;
+  readonly pending: boolean;
+  readonly file: {
+    readonly key: string;
+    readonly generation: string | null;
+    readonly sha256: string;
+    readonly sizeBytes: number;
+  };
 }
 
 export function misaCatalogSummaryOf(view: StoredMisaCatalogSlotView): MisaCatalogSlotSummary {
@@ -71,6 +78,12 @@ export function misaCatalogSummaryOf(view: StoredMisaCatalogSlotView): MisaCatal
     syncMode: view.syncMode,
     sourceSha256: view.sourceSha256,
     updatedAt: view.updatedAt,
+    syncStatus: view.syncStatus,
+    pendingFileName: view.pendingFileName,
+    pendingMode: view.pendingMode,
+    syncErrorCode: view.syncErrorCode,
+    syncErrorMessage: view.syncErrorMessage,
+    syncRequestedAt: view.syncRequestedAt,
   };
 }
 
@@ -101,50 +114,55 @@ function isZipMagicBytes(bytes: Uint8Array): boolean {
   );
 }
 
-export async function runMisaCatalogUploadAndSync(params: {
+export async function runMisaCatalogSyncJob(params: {
   runtime: Runtime;
-  store: BlobStore | undefined;
+  store: BlobStore;
   extract: ExtractClient | undefined;
-  orgId: string;
-  actor: UserActor;
-  input: MisaCatalogUploadAndSyncInput;
-}): Promise<MisaCatalogUploadAndSyncResult> {
-  const { runtime, store, extract, orgId, actor, input } = params;
-  const file = await runtime.query<KernelFileRow>(
-    'kernel.file.get',
-    { id: input.fileId },
-    { actor, orgId },
+  job: MisaCatalogSyncJob;
+  retryCount: number;
+  retryLimit: number;
+}): Promise<{ outcome: 'idle' | 'failed' | 'skipped' }> {
+  const { runtime, store, extract, job, retryCount, retryLimit } = params;
+  const source = await runtime.query<MisaCatalogSourceRow | null>(
+    'finance.misa_master_catalog.source',
+    {
+      legalEntityId: job.legalEntityId,
+      catalogSlot: job.catalogSlot,
+      fileId: job.fileId,
+    },
+    { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
   );
-  if (
-    file.id.toLowerCase() !== input.fileId.toLowerCase() ||
-    (file.source !== 'import' && file.source !== 'upload')
-  ) {
-    throw new DomainError(
-      'MISA_CATALOG_INVALID_FILE',
-      422,
-      'Tệp danh mục MISA phải được tải lên qua mục nhập Excel (.xlsx)',
+  if (!source || !source.pending) {
+    return { outcome: 'skipped' };
+  }
+
+  const recordFailure = async (errorCode: string, errorMessage: string) => {
+    const done = await runtime.execute<{ applied: boolean; status: 'idle' | 'failed' | 'stale' }>(
+      'finance.misa_master_catalog.record_sync',
+      {
+        legalEntityId: job.legalEntityId,
+        catalogSlot: job.catalogSlot,
+        fileId: job.fileId,
+        outcome: 'failed',
+        errorCode,
+        errorMessage,
+      },
+      { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
     );
+    return { outcome: done.applied ? ('failed' as const) : ('skipped' as const) };
+  };
+
+  if (!Number.isSafeInteger(source.file.sizeBytes) || source.file.sizeBytes <= 0) {
+    return recordFailure('MISA_CATALOG_INVALID_FILE', 'Tệp Excel danh mục MISA rỗng');
   }
-  const sizeBytes = Number(file.size_bytes);
-  if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
-    throw new DomainError('MISA_CATALOG_INVALID_FILE', 422, 'Tệp Excel danh mục MISA rỗng');
-  }
-  if (sizeBytes > EXTRACT_LIMITS.maxMisaCatalogBytes) {
-    throw new DomainError(
-      'MISA_CATALOG_TOO_LARGE',
-      413,
-      'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB',
-    );
-  }
-  if (!store) {
-    throw new DomainError('STORAGE_UNAVAILABLE', 503, 'Kho lưu trữ tệp chưa sẵn sàng');
+  if (source.file.sizeBytes > EXTRACT_LIMITS.maxMisaCatalogBytes) {
+    return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
   }
   if (!extract) {
-    throw new DomainError(
-      'SERVICE_UNAVAILABLE',
-      503,
-      'Dịch vụ đọc tệp Excel danh mục MISA chưa sẵn sàng',
-    );
+    if (retryCount < retryLimit) {
+      throw new ExtractServiceError('unavailable', 'ludy-extract is not configured on worker');
+    }
+    return recordFailure('SERVICE_UNAVAILABLE', 'Dịch vụ đọc tệp Excel danh mục MISA chưa sẵn sàng');
   }
 
   let bytes: Uint8Array;
@@ -152,27 +170,22 @@ export async function runMisaCatalogUploadAndSync(params: {
     bytes = await readVerified(
       store,
       {
-        key: file.storage_key,
-        generation: file.generation,
-        sha256: file.sha256.toLowerCase(),
+        key: source.file.key,
+        generation: source.file.generation,
+        sha256: source.file.sha256.toLowerCase(),
       },
       EXTRACT_LIMITS.maxMisaCatalogBytes,
     );
   } catch (error) {
     if (error instanceof BlobTooLargeError) {
-      throw new DomainError(
-        'MISA_CATALOG_TOO_LARGE',
-        413,
-        'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB',
-      );
+      return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
     }
     if (error instanceof BlobNotFoundError) {
-      throw new DomainError('MISA_CATALOG_FILE_MISSING', 404, 'Không tìm thấy tệp Excel đã tải lên');
+      return recordFailure('MISA_CATALOG_FILE_MISSING', 'Không tìm thấy tệp Excel đã tải lên');
     }
     if (error instanceof BlobIntegrityError) {
-      throw new DomainError(
+      return recordFailure(
         'MISA_CATALOG_INTEGRITY_ERROR',
-        409,
         'Dữ liệu tệp Excel đã thay đổi; vui lòng tải lên lại',
       );
     }
@@ -180,25 +193,17 @@ export async function runMisaCatalogUploadAndSync(params: {
   }
 
   if (bytes.byteLength === 0 || !isZipMagicBytes(bytes)) {
-    throw new DomainError(
-      'MISA_CATALOG_INVALID_FILE',
-      422,
-      'Tệp tải lên không phải định dạng Excel (.xlsx) hợp lệ',
-    );
+    return recordFailure('MISA_CATALOG_INVALID_FILE', 'Tệp tải lên không phải định dạng Excel (.xlsx) hợp lệ');
   }
 
   const envelopeBytes = new TextEncoder().encode(
     JSON.stringify({
-      expectedSlot: input.expectedSlot,
+      expectedSlot: source.catalogSlot,
       xlsxBase64: Buffer.from(bytes).toString('base64'),
     }),
   );
   if (envelopeBytes.byteLength > EXTRACT_LIMITS.maxMisaCatalogRequestBytes) {
-    throw new DomainError(
-      'MISA_CATALOG_TOO_LARGE',
-      413,
-      'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB',
-    );
+    return recordFailure('MISA_CATALOG_TOO_LARGE', 'Tệp Excel danh mục MISA vượt quá giới hạn 10 MB');
   }
 
   let extracted: ExtractResult<'misa_catalog'>;
@@ -206,9 +211,9 @@ export async function runMisaCatalogUploadAndSync(params: {
     extracted = await extract.extract('misa_catalog', envelopeBytes);
   } catch (error) {
     if (error instanceof ExtractServiceError) {
-      throw new DomainError(
+      if (retryCount < retryLimit) throw error;
+      return recordFailure(
         'SERVICE_UNAVAILABLE',
-        503,
         'Dịch vụ đọc tệp Excel danh mục MISA tạm thời không sẵn sàng',
       );
     }
@@ -217,47 +222,41 @@ export async function runMisaCatalogUploadAndSync(params: {
 
   if (!extracted.ok) {
     const isSlotMismatch = extracted.message.startsWith('Tệp tải lên không khớp danh mục:');
-    throw new DomainError(
+    return recordFailure(
       isSlotMismatch ? 'MISA_CATALOG_SLOT_MISMATCH' : 'MISA_CATALOG_PARSE_FAILED',
-      422,
       extracted.message || 'Không đọc được tệp Excel danh mục MISA',
     );
   }
-  if (extracted.detectedSlot !== input.expectedSlot) {
-    throw new DomainError(
+  if (extracted.detectedSlot !== source.catalogSlot) {
+    return recordFailure(
       'MISA_CATALOG_SLOT_MISMATCH',
-      422,
-      `Tệp tải lên không khớp danh mục: đang chọn "${input.expectedSlot}" nhưng tệp thuộc "${extracted.detectedSlot}"`,
-      { expectedSlot: input.expectedSlot, detectedSlot: extracted.detectedSlot },
+      `Tệp tải lên không khớp danh mục: đang chọn "${source.catalogSlot}" nhưng tệp thuộc "${extracted.detectedSlot}"`,
     );
   }
 
   const entries = extracted.rows.map(({ rowNo: _rowNo, ...entry }) => entry);
-  if (input.mode === 'replace' && entries.length === 0) {
-    throw new DomainError(
+  if (source.mode === 'replace' && entries.length === 0) {
+    return recordFailure(
       'MISA_CATALOG_EMPTY_REPLACE',
-      422,
       'Tệp tải lên không có dòng dữ liệu hợp lệ nên không thể thay thế toàn bộ danh mục; hãy kiểm tra tệp hoặc dùng nút Xóa',
     );
   }
-  const synced = await runtime.execute<StoredMisaCatalogSyncResult>(
-    'finance.misa_master_catalog.sync',
+
+  const done = await runtime.execute<{ applied: boolean; status: 'idle' | 'failed' | 'stale' }>(
+    'finance.misa_master_catalog.record_sync',
     {
-      ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
-      expectedSlot: input.expectedSlot,
+      legalEntityId: job.legalEntityId,
+      catalogSlot: job.catalogSlot,
+      fileId: job.fileId,
+      outcome: 'ok',
       detectedSlot: extracted.detectedSlot,
-      mode: input.mode,
+      mode: source.mode,
       truncated: extracted.truncated,
-      sourceSha256: file.sha256.toLowerCase(),
+      sourceSha256: source.file.sha256.toLowerCase(),
       entries,
     },
-    { actor, orgId },
+    { actor: MISA_CATALOG_WORKER_ACTOR, orgId: job.orgId },
   );
 
-  return {
-    ...synced,
-    skippedCount: extracted.skippedCount,
-    truncated: extracted.truncated,
-    sheetName: extracted.sheetName,
-  };
+  return { outcome: done.applied ? done.status : 'skipped' };
 }

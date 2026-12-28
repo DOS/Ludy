@@ -4948,6 +4948,14 @@ export interface FinanceMisaMasterCatalogTable {
   updated_by: string | null;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  sync_status: Generated<string>;
+  pending_file_id: string | null;
+  pending_file_name: string | null;
+  pending_mode: string | null;
+  sync_error_code: string | null;
+  sync_error_message: string | null;
+  sync_requested_at: Date | null;
+  sync_requested_by: string | null;
 }
 
 /** ludy_finance.opening_invoice */

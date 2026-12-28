@@ -9,6 +9,7 @@ import {
   type MisaCatalogSlot,
   type MisaCatalogSlotSummary,
   type MisaCatalogSyncMode,
+  type MisaCatalogSyncStatus,
 } from '@ludy/kernel-contract';
 import { exportQuery } from './legal-entity-choice.ts';
 
@@ -37,6 +38,18 @@ export interface MisaCatalogDisplayRow {
   readonly syncMode: MisaCatalogSyncMode | null;
   readonly updatedAt: string | null;
   readonly synced: boolean;
+  readonly syncStatus: MisaCatalogSyncStatus;
+  readonly pendingFileName: string | null;
+  readonly pendingMode: MisaCatalogSyncMode | null;
+  readonly syncErrorCode: string | null;
+  readonly syncErrorMessage: string | null;
+  readonly syncRequestedAt: string | null;
+}
+
+export function hasPendingMisaCatalogSync(
+  summaries: readonly Pick<MisaCatalogSlotSummary, 'syncStatus'>[] | undefined,
+): boolean {
+  return Boolean(summaries?.some((row) => row.syncStatus === 'pending'));
 }
 
 export function canManageMisaCatalog(role: string | null | undefined): boolean {
@@ -86,6 +99,12 @@ export function buildMisaCatalogSlotRows(
         syncMode: null,
         updatedAt: null,
         synced: false,
+        syncStatus: 'idle',
+        pendingFileName: null,
+        pendingMode: null,
+        syncErrorCode: null,
+        syncErrorMessage: null,
+        syncRequestedAt: null,
       };
     }
     return {
@@ -94,6 +113,12 @@ export function buildMisaCatalogSlotRows(
       syncMode: found.syncMode,
       updatedAt: found.updatedAt,
       synced: found.entryCount > 0,
+      syncStatus: found.syncStatus,
+      pendingFileName: found.pendingFileName,
+      pendingMode: found.pendingMode,
+      syncErrorCode: found.syncErrorCode,
+      syncErrorMessage: found.syncErrorMessage,
+      syncRequestedAt: found.syncRequestedAt,
     };
   });
 }
