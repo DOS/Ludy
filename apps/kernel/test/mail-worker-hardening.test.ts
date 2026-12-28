@@ -681,13 +681,13 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
             ok: true,
             kind: 'mail_mime',
             message: {
-              from: { address: oversizedAddr, name: '   Evil Sender   ' },
+              from: { address: oversizedAddr, name: `${'a'.repeat(199)}😀` },
               to: [
                 { address: 'a@', name: 'Too Short' },
                 { address: '@nodomain.test', name: null },
                 { address: 'dot@bad.', name: null },
                 { address: oversizedAddr, name: 'Too Long' },
-                { address: 'Valid.To@Example.COM', name: '  Valid To  ' },
+                { address: 'Valid.To@Example.COM', name: `${'b'.repeat(199)}🚀` },
               ],
               cc: [
                 { address: 'x@', name: null },
@@ -791,8 +791,11 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
     expect(first?.providerFolderIds).toEqual(['INBOX']);
     expect(first?.fromAddress).toBe('unknown@invalid.local');
     expect(first?.direction).toBe('inbound');
-    expect(first?.fromName).toBe('Evil Sender');
-    expect(first?.toAddresses).toEqual([{ email: 'valid.to@example.com', name: 'Valid To' }]);
+    // Surrogate-safe cut avoids splitting a trailing emoji at UTF-16 index 199 (Postgres jsonb safe).
+    expect(first?.fromName).toBe('a'.repeat(199));
+    expect(first?.fromName?.isWellFormed()).toBe(true);
+    expect(first?.toAddresses).toEqual([{ email: 'valid.to@example.com', name: 'b'.repeat(199) }]);
+    expect(first?.toAddresses[0]?.name?.isWellFormed()).toBe(true);
     expect(first?.ccAddresses).toEqual([{ email: 'valid-cc@example.com', name: null }]);
     expect(first?.bccAddresses).toEqual([]);
     expect(first?.sentAt).toBe('2026-12-28T10:00:00.000Z');
@@ -901,7 +904,112 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       ]);
     }
 
-    // Case 2: Transient timeout on second message retries once, flushes first message WITHOUT nextCursor, and throws.
+    // Case 2: Persistent input-limit timeout retries once (EXTRACT_LIMIT_RETRIES=1), then stores a placeholder
+    // so subsequent messages still sync and one crafted email cannot permanently stall the mailbox.
+    {
+      const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
+      const extractAttempts: string[] = [];
+      const extractStub: ExtractClient = {
+        async extract(_kind, bytes) {
+          const text = Buffer.from(bytes).toString('utf8');
+          extractAttempts.push(text);
+          if (text.includes('POISON_TIMEOUT')) {
+            return { ok: false, code: 'timeout', message: 'parse timed out' };
+          }
+          return {
+            ok: true,
+            kind: 'mail_mime',
+            message: {
+              from: { address: 'alice@example.com', name: 'Alice' },
+              to: [{ address: 'inbox@example.com', name: null }],
+              cc: [],
+              bcc: [],
+              replyTo: [],
+              subject: 'After Timeout',
+              messageId: '<after-timeout@example.com>',
+              inReplyTo: null,
+              references: [],
+              sentAt: '2026-12-28T10:00:00.000Z',
+              bodyText: 'Delivered cleanly after poison message',
+              sanitizedHtml: null,
+              hasRemoteImages: false,
+              strippedTrackingPixels: 0,
+              attachments: [],
+              truncatedAttachments: 0,
+              automated: false,
+              multipleFrom: false,
+              authResults: [],
+            },
+          } as never;
+        },
+      };
+
+      const gmailStub = {
+        provider: 'gmail' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'gm-timeout-1',
+                providerThreadId: 'gt-timeout-1',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('POISON_TIMEOUT', 'utf8'),
+              },
+              {
+                providerMessageId: 'gm-ok-2',
+                providerThreadId: 'gt-ok-2',
+                providerFolderIds: ['INBOX'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('GOOD_MSG_2', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'gm-cursor-after-timeout-placeholder',
+          };
+        },
+      } as unknown as LudyMailGmailConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            gmail: gmailStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      // Poison message tried twice (initial + EXTRACT_LIMIT_RETRIES=1); following message synced normally.
+      expect(extractAttempts).toEqual(['POISON_TIMEOUT', 'POISON_TIMEOUT', 'GOOD_MSG_2']);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('gm-cursor-after-timeout-placeholder');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'gm-timeout-1',
+          providerUid: null,
+          fromAddress: 'unknown@invalid.local',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: timeout]',
+        },
+        {
+          providerMessageId: 'gm-ok-2',
+          subject: 'After Timeout',
+        },
+      ]);
+    }
+
+    // Case 3: Service failure ('busy') on second message retries once, flushes first message WITHOUT nextCursor, and throws.
     {
       const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
       const extractAttempts: string[] = [];
@@ -910,7 +1018,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
           const text = Buffer.from(bytes).toString('utf8');
           extractAttempts.push(text);
           if (text.includes('MSG2')) {
-            return { ok: false, code: 'timeout', message: 'parse timed out under load' };
+            return { ok: false, code: 'busy', message: 'sandbox overloaded' };
           }
           return {
             ok: true,
@@ -955,8 +1063,8 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
                 rawRfc822: Buffer.from('MSG1', 'utf8'),
               },
               {
-                providerMessageId: 'gm-timeout-2',
-                providerThreadId: 'gt-timeout-2',
+                providerMessageId: 'gm-busy-2',
+                providerThreadId: 'gt-busy-2',
                 providerFolderIds: ['INBOX'],
                 isRead: false,
                 isFlagged: false,
@@ -997,7 +1105,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       expect(applyCalls[0]?.deletedProviderMessageIds).toEqual([]);
     }
 
-    // Case 3: Transient timeout that succeeds on bounded retry persists message AND advances nextCursor.
+    // Case 4: Transient timeout that succeeds on bounded retry persists message AND advances nextCursor.
     {
       const { runtime, applyCalls } = makeContractCheckingRuntime(ctxView);
       let attempts = 0;
@@ -1144,7 +1252,70 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       ]);
     }
 
-    // Case 2: Outlook transient 'memory' failure with rotated OAuth token preserves refreshedCredential WITHOUT advancing cursor.
+    // Case 2: Outlook persistent 'memory' retries once, then stores placeholder and advances cursor (no permanent DoS).
+    {
+      const outlookCtx = makeOAuthContext(broker, 'outlook');
+      const { runtime, applyCalls } = makeContractCheckingRuntime(outlookCtx);
+      let extractCalls = 0;
+      const extractStub: ExtractClient = {
+        async extract() {
+          extractCalls += 1;
+          return { ok: false, code: 'memory', message: 'sandbox OOM on crafted message' };
+        },
+      };
+      const outlookStub = {
+        provider: 'outlook' as const,
+        async syncIncremental() {
+          return {
+            folders: [{ providerFolderId: 'inbox-id', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
+            upserts: [
+              {
+                providerMessageId: 'ol-oom-1',
+                providerThreadId: 'ol-thr-oom',
+                providerFolderIds: ['inbox-id'],
+                isRead: false,
+                isFlagged: false,
+                rawRfc822: Buffer.from('HEAVY', 'utf8'),
+              },
+            ],
+            deletedProviderMessageIds: [],
+            flagUpdates: [],
+            nextCursor: 'ol-delta-after-oom',
+          };
+        },
+      } as unknown as LudyMailOutlookConnector;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: extractStub,
+          broker,
+          mailProviders: {
+            outlook: outlookStub,
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+
+      expect(extractCalls).toBe(2);
+      expect(applyCalls).toHaveLength(1);
+      expect(applyCalls[0]?.nextCursor).toBe('ol-delta-after-oom');
+      expect(applyCalls[0]?.messages).toMatchObject([
+        {
+          providerMessageId: 'ol-oom-1',
+          providerUid: null,
+          fromAddress: 'unknown@invalid.local',
+          subject: '[Unreadable message]',
+          bodyText: '[Message content could not be parsed: memory]',
+        },
+      ]);
+    }
+
+    // Case 3: Outlook service failure ('busy') with rotated OAuth token preserves refreshedCredential WITHOUT advancing cursor.
     {
       const nearExpiry = new Date(Date.now() + 60_000).toISOString();
       const outlookCtx = makeOAuthContext(broker, 'outlook', {
@@ -1156,7 +1327,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       const extractStub: ExtractClient = {
         async extract() {
           extractCalls += 1;
-          return { ok: false, code: 'memory', message: 'sandbox OOM' };
+          return { ok: false, code: 'busy', message: 'sandbox busy' };
         },
       };
       const outlookStub = {
@@ -1175,12 +1346,12 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
             folders: [{ providerFolderId: 'inbox-id', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }],
             upserts: [
               {
-                providerMessageId: 'ol-oom-1',
-                providerThreadId: 'ol-thr-oom',
+                providerMessageId: 'ol-busy-1',
+                providerThreadId: 'ol-thr-busy',
                 providerFolderIds: ['inbox-id'],
                 isRead: false,
                 isFlagged: false,
-                rawRfc822: Buffer.from('HEAVY', 'utf8'),
+                rawRfc822: Buffer.from('BUSY_MSG', 'utf8'),
               },
             ],
             deletedProviderMessageIds: [],
@@ -1216,7 +1387,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       expect(applyCalls[0]?.nextCursor).toBeUndefined();
     }
 
-    // Case 3: IMAP folder transient timeout holds imapUidnext/imapHighestmodseq & nextCursor and stops before next folder.
+    // Case 4: IMAP folder service failure ('internal') holds imapUidnext/imapHighestmodseq & nextCursor and stops before next folder.
     {
       const imapSealed = broker.seal(
         JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
@@ -1279,7 +1450,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
                 providerUid: 2,
                 isRead: false,
                 isFlagged: false,
-                rawRfc822: Buffer.from('IMAP_TIMEOUT', 'utf8'),
+                rawRfc822: Buffer.from('IMAP_INTERNAL', 'utf8'),
               },
             ],
             deletedUids: [],
@@ -1294,7 +1465,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
         async extract(_kind, bytes) {
           const text = Buffer.from(bytes).toString('utf8');
           if (text === 'IMAP_INVALID') return { ok: false, code: 'invalid', message: 'bad mime' };
-          return { ok: false, code: 'timeout', message: 'timeout' };
+          return { ok: false, code: 'internal', message: 'sandbox internal error' };
         },
       };
 
@@ -1317,7 +1488,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
 
       expect(syncedFolders).toEqual(['INBOX']);
       expect(applyCalls).toHaveLength(1);
-      // Permanent failure UID 1 stored as placeholder; transient UID 2 held without committing final watermarks or cursor.
+      // Permanent failure UID 1 stored as placeholder; service-failed UID 2 held without committing final watermarks or cursor.
       expect(applyCalls[0]?.messages).toMatchObject([
         {
           providerMessageId: 'imap:INBOX:77:1',
@@ -1336,7 +1507,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       expect(applyCalls[0]?.nextCursor).toBeUndefined();
     }
 
-    // Case 4: Thrown ExtractServiceError (unreachable sandbox) also holds cursor and flushes prior messages safely.
+    // Case 5: Thrown ExtractServiceError (unreachable sandbox) also holds cursor and flushes prior messages safely.
     {
       const gmailCtx = makeOAuthContext(broker, 'gmail');
       const { runtime, applyCalls } = makeContractCheckingRuntime(gmailCtx);
