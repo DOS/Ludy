@@ -39,12 +39,15 @@ const HR_CHAT_ALLOWED_META_SET = new Set<string>(HR_CHAT_SUMMARY_META_KEYS);
 const HR_CHAT_SENSITIVE_VALUE_RE =
   /(bot[0-9]{5,}:|hooks\.slack\.com\/services\/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)/iu;
 // Strip exact uppercase system-generated employee codes (NV-<8 hex>) before scanning,
-// because valid UUID hex can contain CCCD (for example NV-1ACCCD07). Lowercase and
-// free-text variants stay scanned. Replace with a space so neighbours never concatenate.
-const HR_CHAT_SYSTEM_EMPLOYEE_CODE_RE = /(?<![\p{L}\p{N}_])NV-[0-9A-F]{8}(?![\p{L}\p{N}_])/gu;
+// because valid UUID hex can contain CCCD (for example NV-1ACCCD07). Normalize to NFC
+// and reject adjacent Unicode letters, combining marks, numbers, or underscores so NFD
+// Vietnamese diacritics and free-text variants stay scanned. Replace with a space so
+// neighbours never concatenate.
+const HR_CHAT_SYSTEM_EMPLOYEE_CODE_RE = /(?<![\p{L}\p{M}\p{N}_])NV-[0-9A-F]{8}(?![\p{L}\p{M}\p{N}_])/gu;
 
 function hasHrChatSensitiveValue(value: string): boolean {
-  return HR_CHAT_SENSITIVE_VALUE_RE.test(value.replace(HR_CHAT_SYSTEM_EMPLOYEE_CODE_RE, ' '));
+  const normalized = value.normalize('NFC');
+  return HR_CHAT_SENSITIVE_VALUE_RE.test(normalized.replace(HR_CHAT_SYSTEM_EMPLOYEE_CODE_RE, ' '));
 }
 const HR_CHAT_GROUP_FORBIDDEN_RE =
   /(payslip|payroll|salary|luong|lương|phieu\s*luong|phiếu\s*lương)/iu;

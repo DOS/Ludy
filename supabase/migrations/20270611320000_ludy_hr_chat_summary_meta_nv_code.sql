@@ -54,13 +54,18 @@ BEGIN
       IF pg_catalog.char_length(v_str) > 200 THEN
         RETURN false;
       END IF;
-      -- Strip exact uppercase system-generated employee codes (NV-<8 hex>) with a space
-      -- before scanning so adjacent tokens never concatenate. Flag 'gc' keeps matching
-      -- global and case-sensitive; \m and \M are zero-width word boundaries so adjacent
-      -- codes like 'NV-1ACCCD07 NV-2BCCCD08' are both stripped while free-text, mixed-case
-      -- and embedded forms stay rejected.
-      v_scan := pg_catalog.regexp_replace(v_str, '\mNV-[0-9A-F]{8}\M', ' ', 'gc');
-      IF v_scan ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)' THEN
+      -- Normalize to NFC with deterministic Unicode-aware collation (pg_c_utf8) so NFD
+      -- Vietnamese text matches TS and locale cannot weaken word boundaries. Strip exact
+      -- uppercase system-generated employee codes (NV-<8 hex>) with a space before scanning
+      -- so adjacent tokens never concatenate, and skip stripping if any combining mark is
+      -- adjacent to an NV-<8 hex> code (fail-closed for non-composing combining marks).
+      -- Flag 'gc' keeps matching global and case-sensitive; \m and \M are zero-width word
+      -- boundaries so adjacent codes like 'NV-1ACCCD07 NV-2BCCCD08' are both stripped.
+      v_scan := pg_catalog.normalize(v_str, 'NFC');
+      IF (v_scan COLLATE pg_catalog."pg_c_utf8") !~ '([\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]NV-[0-9A-F]{8}|NV-[0-9A-F]{8}[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f])' THEN
+        v_scan := pg_catalog.regexp_replace(v_scan COLLATE pg_catalog."pg_c_utf8", '\mNV-[0-9A-F]{8}\M', ' ', 'gc');
+      END IF;
+      IF (v_scan COLLATE pg_catalog."pg_c_utf8") ~* '(bot[0-9]{5,}:|hooks\.slack\.com/services/|luong|lương|salary|gross|net_?pay|thue|thuế|tncn|bhxh|bhyt|bhtn|bao hiem|bảo hiểm|cccd|cmnd|iban|so tai khoan|tai khoan|tài khoản|bank_?account|payslip\.pdf)' THEN
         RETURN false;
       END IF;
     END IF;
