@@ -41363,6 +41363,7 @@ export const en = {
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
+      finance_vy_ly_dispatch: '{gm} dispatches draft-only action proposals (close pack, AR reminders, AP payout drafts) to {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',
       finance_document_request_assist: 'Document request upload review and minor variance explanation from {finance}',
@@ -62647,6 +62648,11 @@ export const en = {
       close: {
         autopilot_preview: 'Preview auto-close readiness and pending draft proposals for a month',
         autopilot_prepare: 'Prepare unposted month-end draft proposals for human approval',
+      },
+      vy_ly: {
+        readiness: 'Check finance coworker hiring and readiness status for task dispatch',
+        dispatch: 'Dispatch draft-only close pack, AR reminder, or AP payout proposals to the finance coworker',
+        draft_acknowledge: 'Record human review of an AI coworker draft proposal (no posting, no outbound send, no bank transfer)',
       },
       tax_risk_audit: {
         period: 'Read the 6-pair cross-audit and tax risk score of a month',

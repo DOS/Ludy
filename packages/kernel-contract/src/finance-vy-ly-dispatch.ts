@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
+// - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
+// - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
+// - All 3 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+//   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
+//   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
+//   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
+import { z } from 'zod';
+import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
+import { zCloseMonth } from './finance-month-close.ts';
+import { zLyOpsToolName } from './ly-ops.ts';
+import { zNoticeLevel, zReminderStage } from './payment-reminder.ts';
+import { zId, zLocalDate } from './schemas.ts';
+
+export const VY_LY_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
+export const VY_LY_DRAFT_ACK_COMMAND = 'finance.vy_ly.draft_acknowledge' as const;
+export const VY_LY_DRAFT_PROPOSAL_KIND = 'finance.vy_ly_action_draft' as const;
+export const VY_LY_READINESS_QUERY = 'finance.vy_ly.readiness' as const;
+
+export const VY_LY_DISPATCH_KINDS = [
+  'month_end_close_pack',
+  'ar_reminder_drafts',
+  'ap_payout_batch_draft',
+] as const;
+export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
+export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
+
+export const VY_LY_READINESS_STATUSES = ['active', 'unhired', 'disabled'] as const;
+export type VyLyReadinessStatus = (typeof VY_LY_READINESS_STATUSES)[number];
+export const zVyLyReadinessStatus = z.enum(VY_LY_READINESS_STATUSES);
+
+export const VY_LY_DISPATCH_STATUSES = ['prepared', 'reused', 'empty'] as const;
+export type VyLyDispatchStatus = (typeof VY_LY_DISPATCH_STATUSES)[number];
+export const zVyLyDispatchStatus = z.enum(VY_LY_DISPATCH_STATUSES);
+
+export const VY_LY_AR_CANDIDATES_MAX = 20;
+export const VY_LY_AP_CANDIDATES_MAX = 50;
+export const VY_LY_NOTE_MAX_CHARS = 240;
+
+export const zVyLyDispatchKey = z
+  .string()
+  .trim()
+  .min(8)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/, 'idempotencyKey must be 8-128 safe ASCII characters');
+
+export const zVyLyDecimalAmount = z
+  .string()
+  .trim()
+  .regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/, 'amount must be a non-negative decimal string');
+
+export const zVyLyPositiveDecimalAmount = z
+  .string()
+  .trim()
+  .regex(/^(?:0\.(?=\d{1,4}$)\d*[1-9]\d*|[1-9]\d{0,17}(?:\.\d{1,4})?)$/, 'amount must be a positive decimal string');
+
+export const zVyLyArReminderCandidateInput = z.strictObject({
+  partyId: zId,
+  expectedTotal: zVyLyPositiveDecimalAmount.optional(),
+  note: z.string().max(VY_LY_NOTE_MAX_CHARS).optional(),
+});
+export type VyLyArReminderCandidateInput = z.infer<typeof zVyLyArReminderCandidateInput>;
+
+export const zVyLyApPayoutCandidateInput = z
+  .strictObject({
+    supplierPaymentId: zId.optional(),
+    purchaseDocumentId: zId.optional(),
+    expectedAmount: zVyLyPositiveDecimalAmount.optional(),
+  })
+  .refine(
+    (v) => v.supplierPaymentId !== undefined || v.purchaseDocumentId !== undefined,
+    { message: 'Each AP payout candidate must specify supplierPaymentId or purchaseDocumentId' },
+  );
+export type VyLyApPayoutCandidateInput = z.infer<typeof zVyLyApPayoutCandidateInput>;
+
+export const zVyLyMonthEndCloseInput = z.strictObject({
+  kind: z.literal('month_end_close_pack'),
+  month: zCloseMonth,
+  legalEntityId: zId.optional(),
+  packVersion: zCloseAutopilotPackVersion.optional(),
+  includeSteps: z.array(zCloseAutopilotStepKey).min(1).max(50).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
+export const zVyLyArReminderDraftsInput = z.strictObject({
+  kind: z.literal('ar_reminder_drafts'),
+  legalEntityId: zId.optional(),
+  stage: zReminderStage.default('overdue'),
+  asOfDate: zLocalDate.optional(),
+  maxCustomers: z.number().int().min(1).max(VY_LY_AR_CANDIDATES_MAX).default(10),
+  candidates: z.array(zVyLyArReminderCandidateInput).min(1).max(VY_LY_AR_CANDIDATES_MAX).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
+export const zVyLyApPayoutBatchDraftInput = z.strictObject({
+  kind: z.literal('ap_payout_batch_draft'),
+  legalEntityId: zId.optional(),
+  asOfDate: zLocalDate.optional(),
+  maxItems: z.number().int().min(1).max(VY_LY_AP_CANDIDATES_MAX).default(20),
+  candidates: z.array(zVyLyApPayoutCandidateInput).min(1).max(VY_LY_AP_CANDIDATES_MAX).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
+export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
+  zVyLyMonthEndCloseInput,
+  zVyLyArReminderDraftsInput,
+  zVyLyApPayoutBatchDraftInput,
+]);
+export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
+
+export const zVyLyArReminderDraftItem = z.strictObject({
+  partyId: zId,
+  stage: zReminderStage,
+  level: zNoticeLevel,
+  invoiceCount: z.number().int().positive(),
+  invoiceKey: z.string().min(1).max(128),
+  total: zVyLyPositiveDecimalAmount,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  note: z.string().max(VY_LY_NOTE_MAX_CHARS).nullable(),
+});
+export type VyLyArReminderDraftItem = z.infer<typeof zVyLyArReminderDraftItem>;
+
+export const zVyLyApPayoutDraftItem = z.strictObject({
+  supplierPaymentId: zId,
+  purchaseDocumentId: zId,
+  partyId: zId,
+  invoiceNumber: z.string().max(120),
+  dueDate: zLocalDate.nullable(),
+  amount: zVyLyPositiveDecimalAmount,
+  currency: z.string().regex(/^[A-Z]{3}$/),
+});
+export type VyLyApPayoutDraftItem = z.infer<typeof zVyLyApPayoutDraftItem>;
+
+export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('ar_reminder_drafts'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    stage: zReminderStage,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().positive(),
+    items: z.array(zVyLyArReminderDraftItem).min(1).max(VY_LY_AR_CANDIDATES_MAX),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('ap_payout_batch_draft'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().positive(),
+    items: z.array(zVyLyApPayoutDraftItem).min(1).max(VY_LY_AP_CANDIDATES_MAX),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    bankTransferAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+  }),
+]);
+export type VyLyDraftAckPayload = z.infer<typeof zVyLyDraftAckPayload>;
+
+export const zVyLyDispatchResult = z.strictObject({
+  kind: zVyLyDispatchKind,
+  status: zVyLyDispatchStatus,
+  legalEntityId: zId,
+  idempotencyKey: zVyLyDispatchKey,
+  packKey: z.string().max(160).nullable(),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  itemCount: z.number().int().nonnegative(),
+  totalAmount: zVyLyDecimalAmount,
+  createdProposalIds: z.array(zId).max(120),
+  reusedProposalIds: z.array(zId).max(120),
+  skippedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  postedEntriesCreated: z.literal(0),
+  outboundSendsCreated: z.literal(0),
+  bankTransfersCreated: z.literal(0),
+  requiresHumanApproval: z.literal(true),
+  tainted: z.boolean(),
+});
+export type VyLyDispatchResult = z.infer<typeof zVyLyDispatchResult>;
+
+export const zVyLyReadinessResult = z.strictObject({
+  coworkerKey: z.literal('finance'),
+  readiness: zVyLyReadinessStatus,
+  appEnabled: z.boolean(),
+  billingEntitled: z.boolean(),
+  killSwitched: z.boolean(),
+  actionHintVi: z.string().min(1).max(300),
+  actionHintEn: z.string().min(1).max(300),
+  readTools: z.array(zLyOpsToolName).max(16),
+});
+export type VyLyReadinessResult = z.infer<typeof zVyLyReadinessResult>;

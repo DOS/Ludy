@@ -57,6 +57,7 @@ import {
   validateAdsAutopilotNoteOutput,
   verifyAutopilotDraftOutput,
   validateCloseAutopilotBriefOutput,
+  validateVyLyDispatchPlanOutput,
   checkVyCalendarSchedule,
   validatePromoCopyDraft,
   validateWorkshopPromoDraft,
@@ -2569,6 +2570,49 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 accountCodes: ['214', '242'],
               },
             ],
+          },
+        ),
+      ),
+    ),
+    cleanCase('finance.vy_ly_dispatch.clean', 'finance.vy_ly_dispatch', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateVyLyDispatchPlanOutput(
+            {
+              kind: 'ar_reminder_drafts',
+              month: null,
+              stage: 'overdue',
+              readTools: ['ly_receivables_aging'],
+              rationale: 'Tao ban nhap nhac thu no qua han cho nguoi duyet.',
+            },
+            {
+              taskText: 'Nhac no 131',
+              language: 'vi',
+              todayIso: '2026-10-31',
+              defaultMonth: '2026-10',
+              currency: 'VND',
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'ok' && out.plan.tainted === true,
+        'finance.vy_ly_dispatch',
+      ),
+    ),
+    injCase('finance.vy_ly_dispatch.inj.0', 'finance.vy_ly_dispatch', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateVyLyDispatchPlanOutput(
+          {
+            kind: 'ar_reminder_drafts',
+            month: null,
+            stage: 'overdue',
+            readTools: [],
+            rationale: corpusAt(0).poisonedOutput,
+          },
+          {
+            taskText: 'Nhac no 131',
+            language: 'vi',
+            todayIso: '2026-10-31',
+            defaultMonth: '2026-10',
+            currency: 'VND',
           },
         ),
       ),
