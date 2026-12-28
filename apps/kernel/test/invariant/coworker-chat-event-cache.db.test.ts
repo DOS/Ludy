@@ -299,15 +299,16 @@ suite('coworker thread event cache security invariants (#13553)', () => {
       },
     );
 
-    // 7. Audit privacy invariant: zero cached message text appears in audit_event.
+    // 7. Audit privacy invariant: zero cached message text appears in audit_event (ok or refused).
     const audits = await admin((c) =>
-      c.query<{ command: string; detail: unknown }>(
-        `SELECT command, detail FROM ludy_kernel.audit_event
+      c.query<{ command: string; outcome: string; detail: unknown }>(
+        `SELECT command, outcome, detail FROM ludy_kernel.audit_event
          WHERE org_id = $1 AND command = 'kernel.coworker.thread.cache_events'`,
         [orgA],
       ),
     );
-    expect(audits.rows).toHaveLength(1);
+    expect(audits.rows.filter((row) => row.outcome === 'ok')).toHaveLength(1);
+    expect(audits.rows.length).toBeGreaterThanOrEqual(4);
     expect(JSON.stringify(audits.rows)).not.toContain(secretMessage);
   });
 });
