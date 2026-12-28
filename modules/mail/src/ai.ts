@@ -62,39 +62,20 @@ const MAX_DRAFT_MESSAGES = 10;
 const MAX_CRM_CANDIDATE_LINKS = 15;
 const MAX_AI_SUMMARY_CHARS = 2000;
 const PDPL_REDACTED_MARK = '[đã xóa]';
-const PDPL_REDACTED_EMAIL = 'redacted@erased.invalid';
 
 type ThreadErasureState = {
   erasedMessageCount: number;
   latestMessageErasedAt: string | null;
   redactedAttachmentCount: number;
-  threadRedactionMarks: number;
 };
 
-function countRedactionMarks(text: string): number {
-  let count = 0;
-  if (text.includes(PDPL_REDACTED_MARK)) {
-    count += text.split(PDPL_REDACTED_MARK).length - 1;
-  }
-  if (text.includes(PDPL_REDACTED_EMAIL)) {
-    count += text.split(PDPL_REDACTED_EMAIL).length - 1;
-  }
-  return count;
-}
+type ReplaySourceSnapshot = {
+  sourceDigest: string;
+  sourceMessageIds: string[];
+};
 
-function countThreadMetadataRedactionMarks(thread: {
-  subject: string;
-  snippet: string;
-  participants: unknown;
-}): number {
-  const participantsText =
-    typeof thread.participants === 'string' ? thread.participants : JSON.stringify(thread.participants ?? []);
-  return (
-    countRedactionMarks(thread.subject) +
-    countRedactionMarks(thread.snippet) +
-    countRedactionMarks(participantsText)
-  );
-}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 function parseStoredErasureState(raw: unknown): ThreadErasureState | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -105,10 +86,7 @@ function parseStoredErasureState(raw: unknown): ThreadErasureState | null {
     obj.erasedMessageCount < 0 ||
     typeof obj.redactedAttachmentCount !== 'number' ||
     !Number.isInteger(obj.redactedAttachmentCount) ||
-    obj.redactedAttachmentCount < 0 ||
-    typeof obj.threadRedactionMarks !== 'number' ||
-    !Number.isInteger(obj.threadRedactionMarks) ||
-    obj.threadRedactionMarks < 0
+    obj.redactedAttachmentCount < 0
   ) {
     return null;
   }
@@ -120,7 +98,30 @@ function parseStoredErasureState(raw: unknown): ThreadErasureState | null {
     erasedMessageCount: obj.erasedMessageCount,
     latestMessageErasedAt: latest,
     redactedAttachmentCount: obj.redactedAttachmentCount,
-    threadRedactionMarks: obj.threadRedactionMarks,
+  };
+}
+
+function parseStoredSourceSnapshot(raw: unknown): ReplaySourceSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.sourceDigest !== 'string' || !SHA256_HEX_RE.test(obj.sourceDigest)) {
+    return null;
+  }
+  if (!Array.isArray(obj.sourceMessageIds) || obj.sourceMessageIds.length > MAX_SUMMARY_MESSAGES) {
+    return null;
+  }
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const item of obj.sourceMessageIds) {
+    if (typeof item !== 'string' || !UUID_RE.test(item)) return null;
+    const lower = item.toLowerCase();
+    if (seen.has(lower)) return null;
+    seen.add(lower);
+    ids.push(lower);
+  }
+  return {
+    sourceDigest: obj.sourceDigest,
+    sourceMessageIds: ids,
   };
 }
 
@@ -129,13 +130,11 @@ function hasErasureProgressed(current: ThreadErasureState, recorded: ThreadErasu
     return (
       current.erasedMessageCount > 0 ||
       current.latestMessageErasedAt !== null ||
-      current.redactedAttachmentCount > 0 ||
-      current.threadRedactionMarks > 0
+      current.redactedAttachmentCount > 0
     );
   }
   if (current.erasedMessageCount > recorded.erasedMessageCount) return true;
   if (current.redactedAttachmentCount > recorded.redactedAttachmentCount) return true;
-  if (current.threadRedactionMarks > recorded.threadRedactionMarks) return true;
   if (current.latestMessageErasedAt !== null) {
     if (recorded.latestMessageErasedAt === null) return true;
     if (Date.parse(current.latestMessageErasedAt) > Date.parse(recorded.latestMessageErasedAt)) return true;
@@ -146,7 +145,7 @@ function hasErasureProgressed(current: ThreadErasureState, recorded: ThreadErasu
 async function loadThreadErasureState(
   ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
   mailboxId: string,
-  thread: { id: string; subject: string; snippet: string; participants: unknown },
+  threadId: string,
 ): Promise<ThreadErasureState> {
   const [msgRow, attRow] = await Promise.all([
     ctx.trx
@@ -157,7 +156,7 @@ async function loadThreadErasureState(
       ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailboxId)
-      .where('thread_id', '=', thread.id)
+      .where('thread_id', '=', threadId)
       .where('status', '<>', 'draft')
       .where('pii_erased_at', 'is not', null)
       .executeTakeFirst(),
@@ -172,7 +171,7 @@ async function loadThreadErasureState(
       .select(sql<number>`pg_catalog.count(*)::int`.as('redacted_att_count'))
       .where('a.org_id', '=', ctx.orgId)
       .where('a.mailbox_id', '=', mailboxId)
-      .where('m.thread_id', '=', thread.id)
+      .where('m.thread_id', '=', threadId)
       .where('m.status', '<>', 'draft')
       .where(sql<boolean>`pg_catalog.strpos(a.filename, ${PDPL_REDACTED_MARK}) > 0`)
       .executeTakeFirst(),
@@ -182,7 +181,6 @@ async function loadThreadErasureState(
     erasedMessageCount: Number(msgRow?.erased_count ?? 0),
     latestMessageErasedAt: msgRow?.latest_erased_at ? isoOf(msgRow.latest_erased_at) : null,
     redactedAttachmentCount: Number(attRow?.redacted_att_count ?? 0),
-    threadRedactionMarks: countThreadMetadataRedactionMarks(thread),
   };
 }
 
@@ -348,12 +346,12 @@ async function loadDigestAttachments(
   return attMap;
 }
 
-async function computeVisibleThreadDigest(
+async function computeVisibleThreadSnapshot(
   ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
   mailboxId: string,
   threadId: string,
   limit: number,
-): Promise<string> {
+): Promise<ReplaySourceSnapshot> {
   const rows = await ctx.trx
     .selectFrom('ludy_mail.message')
     .select([
@@ -378,12 +376,66 @@ async function computeVisibleThreadDigest(
     .limit(limit)
     .execute();
   const ordered = rows.reverse();
+  const sourceMessageIds = ordered.map((r) => r.id.toLowerCase());
+  const attMap = await loadDigestAttachments(ctx, mailboxId, sourceMessageIds);
+  return {
+    sourceDigest: digestVisibleMessages(ordered, attMap),
+    sourceMessageIds,
+  };
+}
+
+async function computeVisibleThreadDigest(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  mailboxId: string,
+  threadId: string,
+  limit: number,
+): Promise<string> {
+  const snapshot = await computeVisibleThreadSnapshot(ctx, mailboxId, threadId, limit);
+  return snapshot.sourceDigest;
+}
+
+async function isRecordedSourceSnapshotIntact(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  mailboxId: string,
+  threadId: string,
+  recorded: ReplaySourceSnapshot,
+): Promise<boolean> {
+  if (recorded.sourceMessageIds.length === 0) {
+    return recorded.sourceDigest === digestVisibleMessages([], new Map());
+  }
+  const rows = await ctx.trx
+    .selectFrom('ludy_mail.message')
+    .select([
+      'id',
+      'created_at',
+      'sent_at',
+      'direction',
+      'from_address',
+      'from_name',
+      'to_addresses',
+      'cc_addresses',
+      'subject',
+      'body_text',
+    ])
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('thread_id', '=', threadId)
+    .where('status', '<>', 'draft')
+    .where('pii_erased_at', 'is', null)
+    .where('id', 'in', recorded.sourceMessageIds)
+    .orderBy(sql`COALESCE(sent_at, created_at)`, 'desc')
+    .orderBy('id', 'desc')
+    .execute();
+  if (rows.length !== recorded.sourceMessageIds.length) {
+    return false;
+  }
+  const ordered = rows.reverse();
   const attMap = await loadDigestAttachments(
     ctx,
     mailboxId,
     ordered.map((r) => r.id),
   );
-  return digestVisibleMessages(ordered, attMap);
+  return digestVisibleMessages(ordered, attMap) === recorded.sourceDigest;
 }
 
 async function loadNonDraftThreadMessages(
@@ -956,7 +1008,13 @@ export const mailAiIdempotencyReplay = defineQuery({
       throw new DomainError('RETRY', 409, 'Yêu cầu đang được xử lý');
     }
     const stored = existing.response as {
-      value?: { result?: unknown; requestFingerprint?: string | null; erasureState?: unknown };
+      value?: {
+        result?: unknown;
+        requestFingerprint?: string | null;
+        erasureState?: unknown;
+        sourceSnapshot?: unknown;
+        aiUpdatedAt?: unknown;
+      };
     } | null;
     const envelope = stored?.value;
     if (!envelope || envelope.requestFingerprint !== input.requestFingerprint || envelope.result === undefined) {
@@ -964,6 +1022,11 @@ export const mailAiIdempotencyReplay = defineQuery({
     }
 
     const recordedErasure = parseStoredErasureState(envelope.erasureState);
+    const recordedSnapshot = parseStoredSourceSnapshot(envelope.sourceSnapshot);
+    const recordedAiUpdatedAt =
+      typeof envelope.aiUpdatedAt === 'string' && !Number.isNaN(Date.parse(envelope.aiUpdatedAt))
+        ? isoOf(envelope.aiUpdatedAt)
+        : null;
 
     // Revalidate live caller mailbox ACL and thread PDPL erasure state (#13578) before replaying
     // cached summary/draft results within the 7-day idempotency TTL.
@@ -974,7 +1037,7 @@ export const mailAiIdempotencyReplay = defineQuery({
       }
       const thread = await ctx.trx
         .selectFrom('ludy_mail.thread')
-        .select(['id', 'mailbox_id', 'subject', 'snippet', 'participants', 'ai_summary'])
+        .select(['id', 'mailbox_id', 'ai_summary', 'ai_updated_at'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', parsed.data.threadId)
         .executeTakeFirst();
@@ -983,12 +1046,17 @@ export const mailAiIdempotencyReplay = defineQuery({
       }
       await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
-      const currentErasure = await loadThreadErasureState(ctx, thread.mailbox_id, thread);
-      if (
-        hasErasureProgressed(currentErasure, recordedErasure) ||
-        thread.ai_summary === null ||
-        countRedactionMarks(thread.ai_summary) > countRedactionMarks(parsed.data.summary)
-      ) {
+      const [currentErasure, snapshotIntact] = await Promise.all([
+        loadThreadErasureState(ctx, thread.mailbox_id, thread.id),
+        recordedSnapshot
+          ? isRecordedSourceSnapshotIntact(ctx, thread.mailbox_id, thread.id, recordedSnapshot)
+          : Promise.resolve(true),
+      ]);
+      const aiSummaryStale =
+        thread.ai_summary !== parsed.data.summary ||
+        (recordedAiUpdatedAt !== null &&
+          (!thread.ai_updated_at || isoOf(thread.ai_updated_at) !== recordedAiUpdatedAt));
+      if (!snapshotIntact || hasErasureProgressed(currentErasure, recordedErasure) || aiSummaryStale) {
         throw new DomainError(
           'MAIL_THREAD_CHANGED',
           409,
@@ -1004,11 +1072,11 @@ export const mailAiIdempotencyReplay = defineQuery({
     }
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'mailbox_id', 'subject', 'snippet', 'participants'])
+      .select(['id', 'mailbox_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', parsed.data.draft.threadId)
       .executeTakeFirst();
-    if (!thread || thread.mailbox_id !== parsed.data.draft.message.mailboxId) {
+    if (!thread || thread.mailbox_id.toLowerCase() !== parsed.data.draft.message.mailboxId.toLowerCase()) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
     const { mailbox } = await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
@@ -1016,8 +1084,11 @@ export const mailAiIdempotencyReplay = defineQuery({
       throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
     }
 
-    const [currentErasure, draftRow] = await Promise.all([
-      loadThreadErasureState(ctx, thread.mailbox_id, thread),
+    const [currentErasure, snapshotIntact, draftRow] = await Promise.all([
+      loadThreadErasureState(ctx, thread.mailbox_id, thread.id),
+      recordedSnapshot
+        ? isRecordedSourceSnapshotIntact(ctx, thread.mailbox_id, thread.id, recordedSnapshot)
+        : Promise.resolve(true),
       ctx.trx
         .selectFrom('ludy_mail.message')
         .select(['id', 'status', 'pii_erased_at', 'draft_content_hash'])
@@ -1029,6 +1100,7 @@ export const mailAiIdempotencyReplay = defineQuery({
     ]);
 
     if (
+      !snapshotIntact ||
       hasErasureProgressed(currentErasure, recordedErasure) ||
       !draftRow ||
       draftRow.pii_erased_at !== null ||
@@ -1100,10 +1172,12 @@ export const mailAiSummarizeThread = defineCommand({
     result: MailAiSummarizeThreadResult;
     requestFingerprint: string | null;
     erasureState: ThreadErasureState;
+    sourceSnapshot: ReplaySourceSnapshot;
+    aiUpdatedAt: string;
   }> => {
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'mailbox_id', 'subject', 'snippet', 'participants'])
+      .select(['id', 'mailbox_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
       .forUpdate()
@@ -1122,16 +1196,15 @@ export const mailAiSummarizeThread = defineCommand({
       }
     }
 
-    // Guard against PDPL erasure / mid-flight message edits re-introducing scrubbed content into ai_summary.
-    if (input.sourceDigest !== undefined) {
-      const currentDigest = await computeVisibleThreadDigest(ctx, thread.mailbox_id, thread.id, MAX_SUMMARY_MESSAGES);
-      if (currentDigest !== input.sourceDigest) {
-        throw new DomainError(
-          'MAIL_THREAD_CHANGED',
-          409,
-          'Chuỗi email đã thay đổi hoặc xóa dữ liệu cá nhân trong lúc tóm tắt; vui lòng thử lại',
-        );
-      }
+    // Guard against PDPL erasure / mid-flight message edits re-introducing scrubbed content into ai_summary,
+    // and capture the exact grounded source message snapshot for idempotency replay validation (#13578).
+    const sourceSnapshot = await computeVisibleThreadSnapshot(ctx, thread.mailbox_id, thread.id, MAX_SUMMARY_MESSAGES);
+    if (input.sourceDigest !== undefined && sourceSnapshot.sourceDigest !== input.sourceDigest) {
+      throw new DomainError(
+        'MAIL_THREAD_CHANGED',
+        409,
+        'Chuỗi email đã thay đổi hoặc xóa dữ liệu cá nhân trong lúc tóm tắt; vui lòng thử lại',
+      );
     }
 
     const boundedSummary = input.summary.trim().slice(0, MAX_AI_SUMMARY_CHARS);
@@ -1174,12 +1247,14 @@ export const mailAiSummarizeThread = defineCommand({
       persisted: true,
     });
 
-    const erasureState = await loadThreadErasureState(ctx, thread.mailbox_id, thread);
+    const erasureState = await loadThreadErasureState(ctx, thread.mailbox_id, thread.id);
 
     return {
       result,
       requestFingerprint: input.requestFingerprint ?? null,
       erasureState,
+      sourceSnapshot,
+      aiUpdatedAt: isoOf(ctx.now),
     };
   },
 });
@@ -1258,13 +1333,14 @@ export const mailAiDraftReply = defineCommand({
     result: MailAiDraftReplyResult;
     requestFingerprint: string | null;
     erasureState: ThreadErasureState;
+    sourceSnapshot: ReplaySourceSnapshot;
   }> => {
     // Hard-enforce human user actor: agents, MCP, and workers can never write AI reply drafts.
     const { userId } = requireHumanMailUser(ctx);
 
     const thread = await ctx.trx
       .selectFrom('ludy_mail.thread')
-      .select(['id', 'mailbox_id', 'subject', 'snippet', 'participants'])
+      .select(['id', 'mailbox_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
       .forUpdate()
@@ -1322,15 +1398,13 @@ export const mailAiDraftReply = defineCommand({
       );
     }
 
-    if (input.sourceDigest !== undefined) {
-      const currentDigest = await computeVisibleThreadDigest(ctx, mailbox.id, thread.id, MAX_DRAFT_MESSAGES);
-      if (currentDigest !== input.sourceDigest) {
-        throw new DomainError(
-          'MAIL_THREAD_CHANGED',
-          409,
-          'Nội dung chuỗi email đã thay đổi hoặc bị xóa trong lúc soạn nháp; vui lòng thử lại',
-        );
-      }
+    const sourceSnapshot = await computeVisibleThreadSnapshot(ctx, mailbox.id, thread.id, MAX_DRAFT_MESSAGES);
+    if (input.sourceDigest !== undefined && sourceSnapshot.sourceDigest !== input.sourceDigest) {
+      throw new DomainError(
+        'MAIL_THREAD_CHANGED',
+        409,
+        'Nội dung chuỗi email đã thay đổi hoặc bị xóa trong lúc soạn nháp; vui lòng thử lại',
+      );
     }
 
     const selfEmail = mailbox.email_address.trim().toLowerCase();
@@ -1486,12 +1560,13 @@ export const mailAiDraftReply = defineCommand({
       humanApprovalRequired: true,
     });
 
-    const erasureState = await loadThreadErasureState(ctx, mailbox.id, thread);
+    const erasureState = await loadThreadErasureState(ctx, mailbox.id, thread.id);
 
     return {
       result,
       requestFingerprint: input.requestFingerprint ?? null,
       erasureState,
+      sourceSnapshot,
     };
   },
 });

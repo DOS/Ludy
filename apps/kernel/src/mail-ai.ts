@@ -170,7 +170,7 @@ async function lookupSummaryIdempotencyReplay(
   );
   if (!replay.hit) return null;
   const parsed = zMailAiSummarizeThreadResult.parse(replay.result);
-  if (parsed.threadId !== threadId) {
+  if (parsed.threadId.toLowerCase() !== threadId.toLowerCase()) {
     throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
   }
   return parsed;
@@ -194,7 +194,7 @@ async function lookupDraftReplyIdempotencyReplay(
   );
   if (!replay.hit) return null;
   const parsed = zMailAiDraftReplyResult.parse(replay.result);
-  if (parsed.draft.threadId !== threadId) {
+  if (parsed.draft.threadId.toLowerCase() !== threadId.toLowerCase()) {
     throw new DomainError('IDEMPOTENCY_MISMATCH', 422, 'Khóa idempotency đã dùng cho yêu cầu khác');
   }
   return parsed;
@@ -214,11 +214,12 @@ export async function summarizeMailThreadInteractive(
   actor: UserActor,
   input: MailAiSummarizeThreadInput & { idempotencyKey?: string | undefined },
 ): Promise<MailAiSummarizeThreadResult> {
+  const normalizedThreadId = input.threadId.toLowerCase();
   const language = input.language ?? 'vi';
   const persist = input.persist !== false;
   const requestFingerprint = requestFingerprintOf({
     command: 'mail.ai.summarize_thread',
-    threadId: input.threadId,
+    threadId: normalizedThreadId,
     language,
     persist,
   });
@@ -395,13 +396,14 @@ export async function draftMailReplyInteractive(
   actor: UserActor,
   input: MailAiDraftReplyInput & { idempotencyKey?: string | undefined },
 ): Promise<MailAiDraftReplyResult> {
+  const normalizedThreadId = input.threadId.toLowerCase();
   const language = input.language ?? 'vi';
   const tone = input.tone ?? 'professional';
   const replyAll = input.replyAll ?? false;
   const userGuidance = input.userGuidance ?? null;
   const requestFingerprint = requestFingerprintOf({
     command: 'mail.ai.draft_reply',
-    threadId: input.threadId,
+    threadId: normalizedThreadId,
     language,
     tone,
     replyAll,
