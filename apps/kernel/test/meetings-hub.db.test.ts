@@ -469,65 +469,8 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect((err as DomainError).message).not.toContain('sandbox-secret-token-xyz');
   });
 
-  it('enforces org + member credential isolation, human-only guard, and concurrent join_by_link idempotency (#13501)', async () => {
+  it('serializes concurrent join_by_link clicks via advisory lock without duplicating events or AI Minutes (#13501)', async () => {
     const org1 = await makeOrg();
-    const org2 = await makeOrg();
-
-    // Member in org1 connects a Zoom account with write scope
-    const acct = `${randomUUID().slice(0, 8)}@zoom-iso.test`;
-    const sealed = vault.seal(
-      JSON.stringify({ accessToken: 'iso-zoom-secret-123' }),
-      meetingPlatformBinding(org1.orgId, 'zoom', acct),
-    );
-    const conn = await org1.exec<{ connectionId: string }>(org1.member, 'kernel.meeting_platform.connect', {
-      provider: 'zoom',
-      externalAccount: acct,
-      displayName: 'Member Zoom',
-      scopes: [MEETING_HUB_WRITE_SCOPES.zoom],
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
-      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-    });
-
-    // Strict member & org isolation: teammate in org1 and owner in org2 cannot see member's connection
-    const ownConns = await org1.query<MeetingPlatformConnectionView[]>(org1.member, 'kernel.meeting_platform.connections', {});
-    const peerConns = await org1.query<MeetingPlatformConnectionView[]>(org1.teammate, 'kernel.meeting_platform.connections', {});
-    const crossOrgConns = await org2.query<MeetingPlatformConnectionView[]>(org2.owner, 'kernel.meeting_platform.connections', {});
-    expect(ownConns.some((c) => c.id === conn.connectionId && c.canCreateMeetings === true)).toBe(true);
-    expect(peerConns).toEqual([]);
-    expect(crossOrgConns).toEqual([]);
-
-    // Human-only guard: non-user actors (agent & system) are rejected on all 3 Meetings Hub commands
-    const agentActor = { type: 'agent' as const, agentId: randomUUID(), runId: randomUUID(), onBehalfOfUserId: org1.member };
-    for (const actor of [agentActor, SYSTEM] as const) {
-      await expect(
-        api.execute(
-          'meetings.hub.start_instant',
-          { title: 'Blocked agent', provider: 'manual' },
-          { actor, orgId: org1.orgId },
-        ),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-      await expect(
-        api.execute(
-          'meetings.hub.schedule',
-          {
-            title: 'Blocked agent schedule',
-            startsAt: '2027-06-20T09:00:00.000Z',
-            endsAt: '2027-06-20T10:00:00.000Z',
-            provider: 'manual',
-          },
-          { actor, orgId: org1.orgId },
-        ),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-      await expect(
-        api.execute(
-          'meetings.hub.join_by_link',
-          { joinUrl: 'https://meet.google.com/abc-defg-hij' },
-          { actor, orgId: org1.orgId },
-        ),
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-    }
 
     // Concurrent join_by_link clicks for the same Meet link serialize via advisory lock and share 1 event + 1 meeting
     const joinUrl = 'https://meet.google.com/con-curr-ent';

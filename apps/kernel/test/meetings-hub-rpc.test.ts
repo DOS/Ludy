@@ -138,10 +138,18 @@ function makeHarness(opts: {
     query: queryFn,
   } as unknown as Runtime;
 
+  const defaultConfiguredPlatforms: Partial<Record<string, MeetingPlatformAdapter>> | undefined = opts.creator
+    ? ({
+        google_meet: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
+        zoom: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
+        microsoft_teams: { createMeeting: vi.fn(), updateMeeting: vi.fn(), cancelMeeting: vi.fn() },
+      } as unknown as Partial<Record<string, MeetingPlatformAdapter>>)
+    : undefined;
+
   const channels = {
     broker: { id: 'test-vault', seal: vi.fn(), open: vi.fn() },
     meetingHubCreator: opts.creator,
-    meetingPlatforms: opts.meetingPlatforms,
+    meetingPlatforms: 'meetingPlatforms' in opts ? opts.meetingPlatforms : defaultConfiguredPlatforms,
   } as unknown as RpcChannels;
 
   const handler = createRpcHandler(runtime, undefined, channels);
@@ -175,6 +183,23 @@ describe('Meetings Hub Slice 2 RPC orchestration (#13501)', () => {
     });
     expect(res.status).toBe(409);
     expect(readRpcErrorCode(res.body)).toBe('MEETING_PROVIDER_NOT_CONNECTED');
+    expect(creator.create).not.toHaveBeenCalled();
+    expect(h.executeFn).not.toHaveBeenCalled();
+  });
+
+  it('returns MEETING_PROVIDER_CREATE_UNAVAILABLE (503) when the deployment does not configure the requested provider adapter', async () => {
+    const creator: MeetingHubCreator = {
+      create: vi.fn(),
+      update: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const h = makeHarness({ connections: [], creator, meetingPlatforms: {} });
+    const res = await h.callRpc('meetings/hub/startInstant', {
+      title: 'Unconfigured Zoom',
+      provider: 'zoom',
+    });
+    expect(res.status).toBe(503);
+    expect(readRpcErrorCode(res.body)).toBe('MEETING_PROVIDER_CREATE_UNAVAILABLE');
     expect(creator.create).not.toHaveBeenCalled();
     expect(h.executeFn).not.toHaveBeenCalled();
   });

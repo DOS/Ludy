@@ -3555,11 +3555,11 @@ export function createRpcHandler(
     if (params.connectionId && !matching) {
       throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy kết nối nền tảng họp phù hợp');
     }
-    // Fail early with 503 when this deployment does not configure automatic conference creation for the
+    // Fail closed with 503 when this deployment does not configure automatic conference creation for the
     // requested provider; otherwise the server supports it and the member simply needs to connect (409).
     const serverSupportsProvider =
       Boolean(channels?.meetingHubCreator) &&
-      (channels?.meetingPlatforms === undefined || hasMeetingCreation(channels.meetingPlatforms[requestedProvider]));
+      hasMeetingCreation(channels?.meetingPlatforms?.[requestedProvider]);
     if (!serverSupportsProvider) {
       throw new DomainError(
         'MEETING_PROVIDER_CREATE_UNAVAILABLE',
