@@ -19,11 +19,12 @@ import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AiMeter } from '../components/ai-meter.tsx';
-import { CoworkerEntitlements } from '../components/coworker-entitlements.tsx';
+import { CoworkerEntitlements, entitlementState } from '../components/coworker-entitlements.tsx';
 import { FormDialog, useLive } from '../components/form-dialog.tsx';
 import { StepUpPrompt } from '../components/two-factor.tsx';
 import { DataTable, Empty, ErrorText, Field, focusFirstInvalid, ListSkeleton, LoadError, PageCanvas, PageHeader, TableSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
+import { listCoworkers, type CoworkerEntitlementView } from '../lib/coworker-chat.ts';
 import {
   EVERY_ENTITY,
   LE_SCOPE_MAX,
@@ -1171,22 +1172,70 @@ function coworkerDescKey(key: ActiveCoworkerKey, modules: readonly string[]): Co
   return hasSocial ? 'marketingSocial' : 'marketingAds';
 }
 
+function resolveCoworkerWorkspacePath(
+  key: ActiveCoworkerKey,
+  coveredModules: readonly string[],
+  isManager: boolean,
+  isHrMember: boolean,
+): '/$slug/vy' | '/$slug/accounting' | '/$slug/hr/employees' | '/$slug/hr/my' | '/$slug/social/inbox' | '/$slug/deals' | '/$slug/social' | '/$slug/ads' | null {
+  if (key === 'gm') return '/$slug/vy';
+  if (key === 'finance') {
+    if (coveredModules.includes('finance')) return '/$slug/accounting';
+    if (coveredModules.includes('hr')) {
+      if (isManager) return '/$slug/hr/employees';
+      return isHrMember ? '/$slug/hr/my' : null;
+    }
+    return null;
+  }
+  if (key === 'sales') {
+    if (coveredModules.includes('social')) return '/$slug/social/inbox';
+    if (coveredModules.includes('crm')) return '/$slug/deals';
+    return null;
+  }
+  if (coveredModules.includes('social')) return '/$slug/social';
+  if (coveredModules.includes('ads')) return '/$slug/ads';
+  return null;
+}
+
 function CoworkerTeam({
   agents,
   templateModules,
   killSwitches,
   budgetsEnabled,
+  canConfigure,
+  hrMember,
 }: {
   agents: Agent[];
   templateModules: ReadonlyMap<string, string>;
   killSwitches: KillSwitch[];
   budgetsEnabled: boolean;
+  canConfigure: boolean;
+  hrMember: boolean;
 }) {
   const t = useTranslations('agents');
   const f = useFormat();
+  const moduleName = useModuleName();
+  const { slug } = useParams({ strict: false }) as { slug?: string };
   useModulesVersion();
   const modules = installedModules();
   const budgets = useQuery({ ...orpc.agents.budgets.queryOptions(), enabled: budgetsEnabled });
+  const me = useQuery({ ...orpc.me.get.queryOptions(), enabled: canConfigure && Boolean(slug) });
+  const orgId = slug ? (me.data?.orgs.find((o) => o.slug === slug)?.orgId ?? '') : '';
+  const entitlementsQuery = useQuery({
+    queryKey: ['coworker-chat', 'coworkers', orgId],
+    queryFn: ({ signal }) => listCoworkers({ orgId, orgSlug: slug ?? '', signal }),
+    enabled: canConfigure && orgId !== '',
+    retry: false,
+  });
+  const entitlementsByKey = useMemo(() => {
+    const map = new Map<string, CoworkerEntitlementView>();
+    for (const item of entitlementsQuery.data?.coworkers ?? []) {
+      map.set(item.coworkerKey, item);
+    }
+    return map;
+  }, [entitlementsQuery.data]);
+  const provisioningEnabled = entitlementsQuery.data?.provisioningEnabled === true;
+
   const coworkers = activeCoworkers({
     modules,
     agents,
@@ -1195,36 +1244,162 @@ function CoworkerTeam({
     budgets: budgetsEnabled ? budgets.data : undefined,
   });
 
+  const scrollToEntitlements = () => {
+    if (typeof document === 'undefined') return;
+    const section = document.getElementById('coworker-entitlements');
+    if (section && typeof section.scrollIntoView === 'function') {
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      section.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+  };
+
   return (
     <section className="mb-8" data-testid="coworkers-section">
       <h2 className="text-sm font-semibold text-foreground">{t('teamTitle')}</h2>
-      <p className="mt-1 mb-3 text-xs text-muted-foreground">{t('teamHint')}</p>
-      <ul className="grid gap-3 md:grid-cols-2">
+      <p className="mt-1 mb-4 text-xs text-muted-foreground">{t('teamHint')}</p>
+      <ul className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         {coworkers.map((c) => {
           const usage = c.budget ? budgetUsage(c.budget.spent, c.budget.monthlyLimit, c.budget.warnPercent) : null;
+          const gatewayEnabled = entitlementsQuery.data?.enabled === true;
+          const entitlement = gatewayEnabled ? entitlementsByKey.get(c.key) : undefined;
+          const liveEntitlement = gatewayEnabled
+            ? entitlementState(entitlement, provisioningEnabled)
+            : null;
+          const scopeBadges =
+            c.key === 'gm'
+              ? [t('coworkerScopeCore')]
+              : c.coveredModules.filter((m) => m !== 'kernel').map((m) => moduleName(m));
+          const workspacePath = slug ? resolveCoworkerWorkspacePath(c.key, c.coveredModules, canConfigure, hrMember) : null;
+          const monogram = c.name.trim().slice(0, 2).toUpperCase();
+          const barWidth = usage ? Math.min(100, Math.max(0, usage.percent)) : 0;
+
           return (
             <li key={c.key}>
-              <Card className="h-full gap-1.5 p-3" data-testid="coworker-card">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-foreground">{c.name}</span>
-                    <Badge variant="secondary">{t('aiBadge')}</Badge>
-                    {c.stopState === 'stopped' && <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>}
-                    {c.stopState === 'partial' && <Badge variant="warning">{t('coworkerPartialStopBadge')}</Badge>}
+              <Card
+                className="flex h-full flex-col justify-between gap-3 p-4"
+                data-testid="coworker-card"
+                data-coworker-key={c.key}
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
+                      <span
+                        aria-hidden="true"
+                        className={
+                          c.key === 'gm'
+                            ? 'flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-sm font-semibold text-primary'
+                            : 'flex size-10 shrink-0 items-center justify-center rounded-xl border border-border bg-muted text-sm font-semibold text-foreground'
+                        }
+                      >
+                        {monogram}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">{c.name}</span>
+                          <Badge variant="secondary">{t('aiBadge')}</Badge>
+                          {c.stopState === 'stopped' ? (
+                            <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>
+                          ) : c.stopState === 'partial' ? (
+                            <Badge variant="warning">{t('coworkerPartialStopBadge')}</Badge>
+                          ) : liveEntitlement === 'off' ? (
+                            <Badge variant="outline">{t('coworkerStatusOff')}</Badge>
+                          ) : liveEntitlement === 'suspended' ? (
+                            <Badge variant="warning">{t('coworkerStatusPaused')}</Badge>
+                          ) : liveEntitlement === 'preparing' ? (
+                            <Badge variant="warning">{t('entitlements.status.preparing')}</Badge>
+                          ) : (
+                            <Badge variant="success">{t('coworkerStatusActive')}</Badge>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs font-medium text-subtle-foreground">
+                          {t(`coworkerRole.${coworkerRoleKey(c.key, c.coveredModules)}`)}
+                        </p>
+                      </div>
+                    </div>
                   </div>
-                  <span className="text-xs text-subtle-foreground">{t(`coworkerRole.${coworkerRoleKey(c.key, c.coveredModules)}`)}</span>
-                </div>
-                <p className="text-xs text-muted-foreground">{t(`coworkerDesc.${coworkerDescKey(c.key, c.coveredModules)}`)}</p>
-                {budgetsEnabled && budgets.data !== undefined && (
-                  <p className={`text-xs ${usage?.state === 'spent' ? 'text-destructive' : usage?.state === 'warn' ? 'text-warning' : 'text-subtle-foreground'}`}>
-                    {c.budget && usage
-                      ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
-                          spent: f.aiAmount(c.budget.spent),
-                          limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
-                          percent: String(usage.percent),
-                        })
-                      : t('coworkerBudgetNone')}
+
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t(`coworkerDesc.${coworkerDescKey(c.key, c.coveredModules)}`)}
                   </p>
+
+                  {scopeBadges.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {scopeBadges.map((label) => (
+                        <Badge key={label} variant="outline" className="text-[11px] font-normal">
+                          {label}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
+                  {budgetsEnabled && budgets.data !== undefined && (
+                    <div className="space-y-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-2">
+                      <p
+                        className={`text-xs ${
+                          usage?.state === 'spent'
+                            ? 'text-destructive'
+                            : usage?.state === 'warn'
+                              ? 'text-warning'
+                              : 'text-subtle-foreground'
+                        }`}
+                      >
+                        {c.budget && usage
+                          ? t(c.budget.scope === 'org' ? 'coworkerBudgetOrg' : 'coworkerBudgetDedicated', {
+                              spent: f.aiAmount(c.budget.spent),
+                              limit: `${f.aiAmount(c.budget.monthlyLimit)} ${c.budget.currency ?? t('budgetUnitDefault')}`,
+                              percent: String(usage.percent),
+                            })
+                          : t('coworkerBudgetNone')}
+                      </p>
+                      {c.budget && usage && (
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <div
+                            className={
+                              usage.state === 'spent'
+                                ? 'h-full rounded-full bg-destructive'
+                                : usage.state === 'warn'
+                                  ? 'h-full rounded-full bg-warning'
+                                  : 'h-full rounded-full bg-primary'
+                            }
+                            style={{ width: `${barWidth}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {(workspacePath || canConfigure) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                    {workspacePath && slug ? (
+                      <Link
+                        to={workspacePath}
+                        params={{ slug }}
+                        data-testid={`coworker-open-${c.key}`}
+                        className={`${buttonVariants({ variant: c.key === 'gm' ? 'default' : 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
+                      >
+                        {c.key === 'gm' ? t('coworkerOpenVy') : t('coworkerOpenWorkspace')}
+                      </Link>
+                    ) : (
+                      <span />
+                    )}
+                    {canConfigure && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid={`coworker-configure-${c.key}`}
+                        aria-label={t('coworkerConfigureAria', { name: c.name })}
+                        onClick={scrollToEntitlements}
+                        className="min-h-11 md:min-h-8"
+                      >
+                        {t('coworkerConfigure')}
+                      </Button>
+                    )}
+                  </div>
                 )}
               </Card>
             </li>
@@ -1311,6 +1486,8 @@ export function AgentsPage() {
                 templateModules={templateModules}
                 killSwitches={chart.data.killSwitches}
                 budgetsEnabled={perms.budgets}
+                canConfigure={perms.stop}
+                hrMember={org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member'}
               />
               {/* Owners and admins (the server's rule for the entitlement command); `manage` is owners only. */}
               {perms.stop && <CoworkerEntitlements />}

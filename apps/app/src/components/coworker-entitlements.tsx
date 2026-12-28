@@ -61,7 +61,7 @@ export function CoworkerEntitlements() {
   const data = list.data;
   const provisioningEnabled = data?.provisioningEnabled ?? readConfigProvisioning();
   return (
-    <section className="mb-8" aria-label={t('title')} data-testid="coworker-entitlements">
+    <section id="coworker-entitlements" className="mb-8" aria-label={t('title')} data-testid="coworker-entitlements">
       <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
       <p className="mt-1 mb-3 text-xs text-muted-foreground">{provisioningEnabled ? t('hintSelfServe') : t('hint')}</p>
       {data?.enabled === false && <p className="mb-3 text-xs text-muted-foreground">{t('gatewayOff')}</p>}

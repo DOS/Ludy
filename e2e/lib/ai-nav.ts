@@ -3,7 +3,7 @@
 import type { Page } from '@playwright/test';
 import { openMenu } from './finance-nav.ts';
 
-// Ngân sách: direct sidebar item under Ludy AI (owners and admins only).
+// Ngân sách AI: footer-pinned sidebar item under Ứng dụng & AI (owners and admins only, #13388).
 export async function openAiBudget(page: Page): Promise<void> {
-  await openMenu(page, 'Ngân sách');
+  await openMenu(page, 'Ngân sách AI');
 }

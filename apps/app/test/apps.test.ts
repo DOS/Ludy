@@ -19,7 +19,7 @@ describe('apps of the shell (#1528, #3225)', () => {
     // The screens Ctrl K finds that are no menu item still open in their app.
     for (const path of ['marketplace', 'household', 'payment-reminders', 'customers', 'customers/0190-abc', 'ledger', 'fixed-assets']) expect(appOfPath(`/acme/${path}`), path).toBe('finance');
     for (const path of ['tasks', 'tasks/0190-abc', 'calendar', 'projects', 'projects/0190-abc', 'my-work', 'notes', 'meetings']) expect(appOfPath(`/acme/${path}`), path).toBe('teamwork');
-    for (const path of ['agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
+    for (const path of ['apps', 'agents', 'ai-usage', 'ai-connections']) expect(appOfPath(`/acme/${path}`), path).toBe('ai');
     expect(appOfPath('/acme/hr/employees')).toBe('hr');
     for (const path of ['sign/envelopes', 'sign/envelopes/0190-abc', 'sign/templates', 'sign/verify', 'sign/settings']) expect(appOfPath(`/acme/${path}`), path).toBe('sign');
     expect(appOfPath('/acme/social')).toBe('marketing');

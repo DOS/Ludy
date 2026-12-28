@@ -38,7 +38,7 @@ export const WORKPLACE_CATEGORIES: readonly WorkplaceCategoryDefinition[] = [
   { id: 'intelligence', appIds: ['ai', 'analytics'] },
 ] as const;
 
-const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
+export const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
   messenger: 'collaboration',
   teamwork: 'collaboration',
   crm: 'growth',
@@ -50,7 +50,7 @@ const WORKPLACE_APP_CATEGORY: Record<AppId, WorkplaceCategoryId> = {
   analytics: 'intelligence',
 };
 
-const WORKPLACE_SEARCH_KEYWORDS: Record<AppId, string> = {
+export const WORKPLACE_SEARCH_KEYWORDS: Record<AppId, string> = {
   messenger: 'tin nhan chat kenh dm thao luan messenger channels messages',
   teamwork: 'cong tac viec lich du an ghi chu cuoc hop tasks calendar projects notes meetings',
   crm: 'kinh doanh khach hang hop thu lien he co hoi lich hen bao gia don ban sales inbox contacts deals bookings quotes orders',

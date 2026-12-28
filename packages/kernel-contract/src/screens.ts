@@ -25,8 +25,9 @@ const KERNEL_SCREENS = {
     { path: 'tasks' },
     { path: 'tasks/$id', app: 'teamwork' },
     { path: 'calendar' },
+    // Unified Apps & AI Hub (#13388): full-page app catalog, AI coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
+    { path: 'apps' },
     { path: 'agents' },
-    // Ludy AI direct sidebar items (#7771): coworkers, monthly budgets (managers only), and MCP AI connections (when MCP is enabled).
     { path: 'ai-usage' },
     { path: 'ai-connections' },
     { path: 'settings' },
@@ -59,6 +60,7 @@ const KERNEL_SCREENS = {
     { app: 'teamwork', group: 'work', path: 'calendar', label: 'calendar' },
     // The Inbox is Finance's "Chứng từ" (its first tab is "Chờ duyệt"): shown where finance runs.
     { app: 'finance', group: 'books', path: 'inbox', label: 'documents', modules: ['finance'] },
+    { app: 'ai', group: 'ai', path: 'apps', label: 'appsHub' },
     { app: 'ai', group: 'ai', path: 'agents', label: 'agents' },
     { app: 'ai', group: 'ai', path: 'ai-usage', label: 'aiUsage' },
     { app: 'ai', group: 'ai', path: 'ai-connections', label: 'aiConnections' },
