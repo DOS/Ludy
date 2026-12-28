@@ -408,20 +408,58 @@ export class LudyMailOutlookConnector {
   async syncIncremental(
     accessToken: string,
     cursor: string | null,
-    opts?: { maxMessages?: number },
+    opts?: { maxMessages?: number; maxRawBytes?: number },
   ): Promise<WebmailSyncBatchResult> {
+    const MAX_CURSOR_BYTES = 65_536;
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    const maxRawBytes =
+      opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
+        ? Math.floor(opts.maxRawBytes)
+        : null;
     const folders = await this.listFolders(accessToken);
 
+    interface OutlookPendingItem {
+      id: string;
+      conversationId: string;
+      providerFolderId: string;
+      isRead: boolean;
+      isFlagged: boolean;
+      receivedDateTime: string | null;
+      direction: 'inbound' | 'outbound';
+    }
+
     let deltaByFolder: Record<string, string> = {};
+    let pendingItems: OutlookPendingItem[] = [];
     if (cursor) {
       try {
-        const parsed = JSON.parse(cursor) as { folderDeltaLinks?: Record<string, string> };
-        if (parsed && typeof parsed === 'object' && parsed.folderDeltaLinks && typeof parsed.folderDeltaLinks === 'object') {
-          deltaByFolder = { ...parsed.folderDeltaLinks };
+        const parsed = JSON.parse(cursor) as {
+          folderDeltaLinks?: Record<string, string>;
+          pendingItems?: unknown[];
+        };
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.folderDeltaLinks && typeof parsed.folderDeltaLinks === 'object') {
+            deltaByFolder = { ...parsed.folderDeltaLinks };
+          }
+          if (Array.isArray(parsed.pendingItems)) {
+            pendingItems = parsed.pendingItems.filter(
+              (item): item is OutlookPendingItem =>
+                Boolean(item) &&
+                typeof item === 'object' &&
+                typeof (item as Partial<OutlookPendingItem>).id === 'string' &&
+                typeof (item as Partial<OutlookPendingItem>).conversationId === 'string' &&
+                typeof (item as Partial<OutlookPendingItem>).providerFolderId === 'string' &&
+                typeof (item as Partial<OutlookPendingItem>).isRead === 'boolean' &&
+                typeof (item as Partial<OutlookPendingItem>).isFlagged === 'boolean' &&
+                ((item as Partial<OutlookPendingItem>).receivedDateTime === null ||
+                  typeof (item as Partial<OutlookPendingItem>).receivedDateTime === 'string') &&
+                ((item as Partial<OutlookPendingItem>).direction === 'inbound' ||
+                  (item as Partial<OutlookPendingItem>).direction === 'outbound'),
+            );
+          }
         }
       } catch {
         deltaByFolder = {};
+        pendingItems = [];
       }
     }
 
@@ -430,20 +468,84 @@ export class LudyMailOutlookConnector {
     const flagUpdates: WebmailFlagUpdate[] = [];
     // Preserve existing cursors for every folder so a capped pass never resets or skips untouched folders.
     const nextDeltaByFolder: Record<string, string> = { ...deltaByFolder };
+    let nextPendingItems: OutlookPendingItem[] = [];
+    let rawBytes = 0;
+    let byteCapReached = false;
+
+    const serializeCursor = (pending: OutlookPendingItem[]): string => {
+      const withPending = JSON.stringify({
+        folderDeltaLinks: nextDeltaByFolder,
+        ...(pending.length > 0 ? { pendingItems: pending } : {}),
+      });
+      if (withPending.length <= MAX_CURSOR_BYTES) {
+        return withPending;
+      }
+      return JSON.stringify({ folderDeltaLinks: nextDeltaByFolder });
+    };
+
+    // Drain any buffered pendingItems from a prior capped pass before fetching new delta pages.
+    if (pendingItems.length > 0) {
+      for (let i = 0; i < pendingItems.length; i += 1) {
+        if (upserts.length >= maxMessages) {
+          nextPendingItems = pendingItems.slice(i);
+          break;
+        }
+        const item = pendingItems[i]!;
+        const mimeBytes = await this.getMessageMime(accessToken, item.id);
+        if (mimeBytes) {
+          const msgBytes = mimeBytes.byteLength;
+          if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+            nextPendingItems = pendingItems.slice(i);
+            byteCapReached = true;
+            break;
+          }
+          upserts.push({
+            providerMessageId: item.id,
+            providerThreadId: item.conversationId,
+            providerFolderIds: [item.providerFolderId],
+            rawRfc822: mimeBytes,
+            isRead: item.isRead,
+            isFlagged: item.isFlagged,
+            internalDate: item.receivedDateTime,
+            direction: item.direction,
+          });
+          rawBytes += msgBytes;
+          if (maxRawBytes !== null && rawBytes >= maxRawBytes) {
+            nextPendingItems = pendingItems.slice(i + 1);
+            byteCapReached = true;
+            break;
+          }
+        } else {
+          flagUpdates.push({
+            providerMessageId: item.id,
+            isRead: item.isRead,
+            isFlagged: item.isFlagged,
+            providerFolderIds: [item.providerFolderId],
+          });
+        }
+      }
+      return {
+        folders,
+        upserts,
+        deletedProviderMessageIds,
+        flagUpdates,
+        nextCursor: serializeCursor(nextPendingItems),
+      };
+    }
 
     const syncFolders = folders
       .filter((f) => f.kind === 'inbox' || f.kind === 'sent' || f.kind === 'archive' || f.kind === 'trash' || f.kind === 'spam')
       .slice(0, 6);
 
     for (const folder of syncFolders) {
-      if (upserts.length >= maxMessages) break;
+      if (upserts.length >= maxMessages || byteCapReached) break;
 
       let url: string | undefined =
         deltaByFolder[folder.providerFolderId] ??
         `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(folder.providerFolderId)}/messages/delta?$top=50&$select=id,conversationId,isRead,flag,parentFolderId,receivedDateTime`;
 
       for (let page = 0; page < 5 && url; page += 1) {
-        if (upserts.length >= maxMessages) break;
+        if (upserts.length >= maxMessages || byteCapReached) break;
 
         const validated = assertAllowedOAuthMailboxUrl('outlook', url);
         if (validated.hostname.toLowerCase() !== 'graph.microsoft.com') {
@@ -484,22 +586,51 @@ export class LudyMailOutlookConnector {
           throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Microsoft Graph delta failed (HTTP ${res.status})`);
         }
 
-        let pageIncomplete = false;
-        for (const item of res.data?.value ?? []) {
+        const pageItems = res.data?.value ?? [];
+        const enqueueRemaining = (startIdx: number) => {
+          for (let j = startIdx; j < pageItems.length; j += 1) {
+            const rem = pageItems[j];
+            if (!rem?.id) continue;
+            if (rem['@removed']) {
+              deletedProviderMessageIds.push(rem.id);
+              continue;
+            }
+            nextPendingItems.push({
+              id: rem.id,
+              conversationId: rem.conversationId ?? rem.id,
+              providerFolderId: rem.parentFolderId ?? folder.providerFolderId,
+              isRead: rem.isRead === true,
+              isFlagged: rem.flag?.flagStatus === 'flagged',
+              receivedDateTime: rem.receivedDateTime ?? null,
+              direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
+            });
+          }
+        };
+
+        let pageCapped = false;
+        for (let idx = 0; idx < pageItems.length; idx += 1) {
+          const item = pageItems[idx]!;
           if (!item.id) continue;
           if (item['@removed']) {
             deletedProviderMessageIds.push(item.id);
             continue;
           }
           if (upserts.length >= maxMessages) {
-            // Do not advance this folder's cursor past unfetched items; next sync pass resumes from this page.
-            pageIncomplete = true;
+            enqueueRemaining(idx);
+            pageCapped = true;
             break;
           }
           const isRead = item.isRead === true;
           const isFlagged = item.flag?.flagStatus === 'flagged';
           const mimeBytes = await this.getMessageMime(accessToken, item.id);
           if (mimeBytes) {
+            const msgBytes = mimeBytes.byteLength;
+            if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+              enqueueRemaining(idx);
+              byteCapReached = true;
+              pageCapped = true;
+              break;
+            }
             upserts.push({
               providerMessageId: item.id,
               providerThreadId: item.conversationId ?? item.id,
@@ -510,6 +641,13 @@ export class LudyMailOutlookConnector {
               internalDate: item.receivedDateTime ?? null,
               direction: folder.kind === 'sent' ? 'outbound' : 'inbound',
             });
+            rawBytes += msgBytes;
+            if (maxRawBytes !== null && rawBytes >= maxRawBytes) {
+              enqueueRemaining(idx + 1);
+              byteCapReached = true;
+              pageCapped = true;
+              break;
+            }
           } else {
             flagUpdates.push({
               providerMessageId: item.id,
@@ -520,34 +658,39 @@ export class LudyMailOutlookConnector {
           }
         }
 
-        if (pageIncomplete) {
-          // Persist the current page URL (when validated) so the next pass resumes here without advancing past unfetched rows.
-          nextDeltaByFolder[folder.providerFolderId] = validated.toString();
-          break;
-        }
-
+        let nextPageUrl: string | undefined;
         if (typeof res.data?.['@odata.deltaLink'] === 'string') {
           const deltaValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.deltaLink']);
           if (deltaValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
             nextDeltaByFolder[folder.providerFolderId] = deltaValidated.toString();
           }
-          url = undefined;
         } else if (typeof res.data?.['@odata.nextLink'] === 'string') {
           const nextValidated = assertAllowedOAuthMailboxUrl('outlook', res.data['@odata.nextLink']);
           if (nextValidated.hostname.toLowerCase() === 'graph.microsoft.com') {
-            // Save @odata.nextLink immediately so hitting the 5-page cap or maxMessages resumes at the next page.
+            // Save @odata.nextLink immediately so hitting the 5-page cap or byte/message cap resumes at the next page.
             nextDeltaByFolder[folder.providerFolderId] = nextValidated.toString();
-            url = nextValidated.toString();
-          } else {
-            url = undefined;
+            nextPageUrl = nextValidated.toString();
           }
-        } else {
-          url = undefined;
         }
+
+        if (pageCapped) {
+          // If cursor with pendingItems would overflow MAX_CURSOR_BYTES, retain current page URL and drop pendingItems.
+          const candidateCursor = JSON.stringify({
+            folderDeltaLinks: nextDeltaByFolder,
+            ...(nextPendingItems.length > 0 ? { pendingItems: nextPendingItems } : {}),
+          });
+          if (candidateCursor.length > MAX_CURSOR_BYTES) {
+            nextPendingItems = [];
+            nextDeltaByFolder[folder.providerFolderId] = validated.toString();
+          }
+          break;
+        }
+
+        url = nextPageUrl;
       }
     }
 
-    const serializedCursor = JSON.stringify({ folderDeltaLinks: nextDeltaByFolder });
+    const serializedCursor = serializeCursor(nextPendingItems);
     return {
       folders,
       upserts,

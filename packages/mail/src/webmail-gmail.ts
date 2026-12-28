@@ -381,6 +381,9 @@ export class LudyMailGmailConnector {
       throw new DomainError('MAILBOX_SYNC_FAILED', 503, `Gmail message fetch failed (HTTP ${res.status})`);
     }
     const labelIds = Array.isArray(res.data.labelIds) ? res.data.labelIds : [];
+    if (labelIds.includes('DRAFT')) {
+      return null;
+    }
     const internalMs = res.data.internalDate && /^\d+$/.test(res.data.internalDate) ? Number(res.data.internalDate) : null;
     const isSent = labelIds.includes('SENT');
     return {
@@ -422,10 +425,14 @@ export class LudyMailGmailConnector {
   async syncIncremental(
     accessToken: string,
     cursor: string | null,
-    opts?: { maxMessages?: number },
+    opts?: { maxMessages?: number; maxRawBytes?: number },
   ): Promise<WebmailSyncBatchResult> {
     const MAX_CURSOR_BYTES = 65536;
     const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    const maxRawBytes =
+      opts?.maxRawBytes !== undefined && Number.isFinite(opts.maxRawBytes) && opts.maxRawBytes > 0
+        ? Math.floor(opts.maxRawBytes)
+        : null;
     const folders = await this.listFolders(accessToken);
 
     interface GmailStructuredCursor {
@@ -463,11 +470,25 @@ export class LudyMailGmailConnector {
     // Drain any buffered pendingIds from a prior capped pass before advancing historyId or list pagination.
     if (parsedCursor?.pendingIds && parsedCursor.pendingIds.length > 0) {
       const batchIds = parsedCursor.pendingIds.slice(0, maxMessages);
-      const remainingIds = parsedCursor.pendingIds.slice(maxMessages);
+      let remainingIds = parsedCursor.pendingIds.slice(maxMessages);
       const upserts: WebmailSyncedRawMessage[] = [];
-      for (const id of batchIds) {
+      let rawBytes = 0;
+      for (let i = 0; i < batchIds.length; i += 1) {
+        const id = batchIds[i]!;
         const fetched = await this.getMessageRaw(accessToken, id);
-        if (fetched) upserts.push(fetched);
+        if (fetched) {
+          const msgBytes = fetched.rawRfc822.byteLength;
+          if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+            remainingIds = [...batchIds.slice(i), ...remainingIds];
+            break;
+          }
+          upserts.push(fetched);
+          rawBytes += msgBytes;
+          if (maxRawBytes !== null && rawBytes >= maxRawBytes && i + 1 < batchIds.length) {
+            remainingIds = [...batchIds.slice(i + 1), ...remainingIds];
+            break;
+          }
+        }
       }
       let resumedCursor: string;
       if (remainingIds.length > 0) {
@@ -529,7 +550,7 @@ export class LudyMailGmailConnector {
           historyId?: string;
           nextPageToken?: string;
           history?: Array<{
-            messagesAdded?: Array<{ message?: { id?: string } }>;
+            messagesAdded?: Array<{ message?: { id?: string; labelIds?: string[] } }>;
             messagesDeleted?: Array<{ message?: { id?: string } }>;
             labelsAdded?: Array<{ message?: { id?: string; labelIds?: string[] }; labelIds?: string[] }>;
             labelsRemoved?: Array<{ message?: { id?: string; labelIds?: string[] }; labelIds?: string[] }>;
@@ -558,6 +579,9 @@ export class LudyMailGmailConnector {
         for (const item of histRes.data?.history ?? []) {
           for (const added of item.messagesAdded ?? []) {
             if (added.message?.id) {
+              if (Array.isArray(added.message.labelIds) && added.message.labelIds.includes('DRAFT')) {
+                continue;
+              }
               deletedIds.delete(added.message.id);
               addedIds.add(added.message.id);
             }
@@ -572,6 +596,9 @@ export class LudyMailGmailConnector {
           for (const changed of [...(item.labelsAdded ?? []), ...(item.labelsRemoved ?? [])]) {
             const msgId = changed.message?.id;
             if (msgId) {
+              if (Array.isArray(changed.message?.labelIds) && changed.message.labelIds.includes('DRAFT')) {
+                continue;
+              }
               // Gmail History API labelsAdded/labelsRemoved records often omit full labelIds on message;
               // record the message ID so we fetch authoritative current labelIds via format=minimal below.
               labelChangedIds.add(msgId);
@@ -620,7 +647,7 @@ export class LudyMailGmailConnector {
 
       const listParams = new URLSearchParams({
         maxResults: String(maxMessages),
-        q: 'newer_than:14d',
+        q: 'newer_than:14d -in:drafts',
       });
       if (parsedCursor?.mode === 'initial' && parsedCursor.listPageToken) {
         listParams.set('pageToken', parsedCursor.listPageToken);
@@ -654,20 +681,37 @@ export class LudyMailGmailConnector {
 
     const allAddedIds = [...addedIds];
     const fetchIds = allAddedIds.slice(0, maxMessages);
-    const overflowIds = allAddedIds.slice(maxMessages);
-    const fetchedIdSet = new Set<string>(fetchIds);
+    let overflowIds = allAddedIds.slice(maxMessages);
+    const fetchedIdSet = new Set<string>();
     const upserts: WebmailSyncedRawMessage[] = [];
-    for (const id of fetchIds) {
+    let rawBytes = 0;
+    for (let i = 0; i < fetchIds.length; i += 1) {
+      const id = fetchIds[i]!;
       const fetched = await this.getMessageRaw(accessToken, id);
-      if (fetched) upserts.push(fetched);
+      if (fetched) {
+        const msgBytes = fetched.rawRfc822.byteLength;
+        if (maxRawBytes !== null && upserts.length > 0 && rawBytes + msgBytes > maxRawBytes) {
+          overflowIds = [...fetchIds.slice(i), ...overflowIds];
+          break;
+        }
+        fetchedIdSet.add(id);
+        upserts.push(fetched);
+        rawBytes += msgBytes;
+        if (maxRawBytes !== null && rawBytes >= maxRawBytes && i + 1 < fetchIds.length) {
+          overflowIds = [...fetchIds.slice(i + 1), ...overflowIds];
+          break;
+        }
+      } else {
+        fetchedIdSet.add(id);
+      }
     }
 
     // Resolve authoritative current labels for messages touched by labelsAdded/labelsRemoved
-    // (skipping ones we already fetched in full or deleted in this pass).
+    // (skipping ones we already fetched in full or deleted in this pass, and ignoring DRAFT messages).
     for (const msgId of labelChangedIds) {
       if (fetchedIdSet.has(msgId) || deletedIds.has(msgId)) continue;
       const currentLabels = await this.getMessageLabels(accessToken, msgId);
-      if (currentLabels) {
+      if (currentLabels && !currentLabels.includes('DRAFT')) {
         flagUpdatesMap.set(msgId, {
           providerMessageId: msgId,
           isRead: !currentLabels.includes('UNREAD'),
