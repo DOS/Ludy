@@ -579,6 +579,31 @@ export function createScopedDomHarness(onTeardown?: () => void) {
         }
       },
     );
+    const prevDispatchEvent =
+      typeof (globalThis as Record<string, unknown>).dispatchEvent === 'function'
+        ? ((globalThis as Record<string, unknown>).dispatchEvent as (e: unknown) => boolean)
+        : null;
+    setGlobal('dispatchEvent', (event: { type?: string } & Record<string, unknown>) => {
+      const type = event?.type;
+      if (type) {
+        const set = winListeners.get(type);
+        if (set) {
+          if (!event.preventDefault) event.preventDefault = () => undefined;
+          if (!event.stopPropagation) event.stopPropagation = () => undefined;
+          for (const entry of Array.from(set)) {
+            entry.fn(event);
+          }
+        }
+      }
+      if (prevDispatchEvent) {
+        try {
+          prevDispatchEvent.call(globalThis, event);
+        } catch {
+          // Ignore if a pre-existing native dispatchEvent rejects a plain fake event object.
+        }
+      }
+      return true;
+    });
     setGlobal('window', globalThis);
     setGlobal('HTMLElement', FakeDomNode);
     setGlobal('HTMLButtonElement', FakeDomNode);

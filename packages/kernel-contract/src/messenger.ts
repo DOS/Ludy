@@ -203,6 +203,13 @@ export const zMessengerMessageListInput = z
   });
 export type MessengerMessageListInput = z.infer<typeof zMessengerMessageListInput>;
 
+export const zMessengerMessageSearchInput = z.strictObject({
+  q: z.string().trim().min(2).max(100),
+  channelId: zId.optional(),
+  limit: z.number().int().min(1).max(20).default(8),
+});
+export type MessengerMessageSearchInput = z.infer<typeof zMessengerMessageSearchInput>;
+
 export const zMessengerReactionToggleInput = z.strictObject({
   messageId: zId,
   emoji: zEmoji,
@@ -273,6 +280,7 @@ export const zMessengerChannelView = z.object({
   isMember: z.boolean(),
   memberRole: zMessengerChannelMemberRole.nullable(),
   unreadCount: z.number().int().nonnegative(),
+  unreadMentionCount: z.number().int().nonnegative().optional(),
 });
 export type MessengerChannelView = z.infer<typeof zMessengerChannelView>;
 
@@ -387,6 +395,24 @@ export const zMessengerMessageListResult = z.object({
   hasMore: z.boolean(),
 });
 export type MessengerMessageListResult = z.infer<typeof zMessengerMessageListResult>;
+
+export const zMessengerMessageSearchHit = z.object({
+  messageId: zId,
+  channelId: zId,
+  channelName: z.string(),
+  channelKind: zMessengerChannelKind,
+  parentMessageId: zId.nullable(),
+  senderKind: zMessengerMessageSenderKind,
+  authorUserId: zId.nullable(),
+  excerpt: z.string(),
+  createdAt: z.string(),
+});
+export type MessengerMessageSearchHit = z.infer<typeof zMessengerMessageSearchHit>;
+
+export const zMessengerMessageSearchResult = z.object({
+  hits: z.array(zMessengerMessageSearchHit),
+});
+export type MessengerMessageSearchResult = z.infer<typeof zMessengerMessageSearchResult>;
 
 export const zMessengerReactionToggleResult = z.object({
   messageId: zId,

@@ -821,4 +821,240 @@ suite('HR evidence file source isolation and HR/self ACL invariants (#13235)', (
       }),
     ).rejects.toThrow(/FILE_ERASED_IMMUTABLE/);
   });
+
+  it('erases replaced employee certificate hr_evidence attachments during PDPL erasure while preserving shared references (#13423)', async () => {
+    const o = await setupOrg();
+    const today = localDateInTimeZone(new Date(), 'UTC');
+    const shaOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    const ingestEvidence = (userId: string, label: string) => {
+      const bytes = new TextEncoder().encode(`%PDF-1.4 ${label}-${randomUUID()}`);
+      const sha256 = shaOf(bytes);
+      return rt.execute<{ fileId: string }>(
+        'kernel.file.ingest',
+        {
+          filename: `${label}.pdf`,
+          contentType: 'application/pdf',
+          sizeBytes: bytes.byteLength,
+          sha256,
+          storageKey: `org/${o.orgId}/${sha256}`,
+          generation: `content:${sha256}`,
+          source: 'hr_evidence',
+        },
+        { actor: asUser(userId), orgId: o.orgId },
+      );
+    };
+
+    const fileA = await ingestEvidence(o.admin, 'cert-a');
+    const fileB = await ingestEvidence(o.admin, 'cert-b');
+    const fileB2 = await ingestEvidence(o.admin, 'cert-b2');
+    const fileDetached = await ingestEvidence(o.admin, 'cert-detached');
+    const fileSharedA = await ingestEvidence(o.admin, 'cert-shared-a');
+    const fileSharedC = await ingestEvidence(o.admin, 'cert-shared-c');
+
+    const emp1 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Replaced Cert One',
+        jobTitle: 'Operator',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '12000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp2 = await o.exec<HrWritten>(
+      o.owner,
+      'hr.payroll.employee.add',
+      {
+        displayName: 'Shared Cert Two',
+        jobTitle: 'Operator',
+        employment: { effectiveFrom: '2025-01-10', contractType: 'indefinite', region: 'I', baseWage: '12000000' },
+      },
+      asMfa(o.owner),
+    );
+    const emp1Id = emp1.employeeId as string;
+    const emp2Id = emp2.employeeId as string;
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp1Id, userId: o.staffA }, asMfa(o.owner));
+    await o.exec(o.owner, 'hr.payroll.employee.link_member', { employeeId: emp2Id, userId: o.staffB }, asMfa(o.owner));
+
+    // Attach fileA, then replace fileA -> fileB -> fileB2 as admin (not owner) to ensure admin replacement stays valid
+    // without relaxing the owner-only file_erased_guard rule.
+    const cert1 = await o.exec<{ certificateId: string }>(o.admin, 'hr.certificates.create', {
+      employeeId: emp1Id,
+      category: 'ehs_safety',
+      title: 'Safety Cert Replaced',
+      issuedOn: today,
+      fileId: fileA.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: cert1.certificateId,
+      fileId: fileB.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: cert1.certificateId,
+      fileId: fileB2.fileId,
+    });
+
+    // Attach an unshared fileDetached and detach it (fileId: null) so erasure must still tombstone it.
+    const certDetached = await o.exec<{ certificateId: string }>(o.admin, 'hr.certificates.create', {
+      employeeId: emp1Id,
+      category: 'data_privacy',
+      title: 'Detached Privacy Cert',
+      issuedOn: today,
+      fileId: fileDetached.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: certDetached.certificateId,
+      fileId: null,
+    });
+
+    // Attach fileSharedA to both emp1 and emp2, then replace emp1's copy with null (detached).
+    const certShared1 = await o.exec<{ certificateId: string }>(o.admin, 'hr.certificates.create', {
+      employeeId: emp1Id,
+      category: 'fire_pccc',
+      title: 'Shared Fire Cert One',
+      issuedOn: today,
+      fileId: fileSharedA.fileId,
+    });
+    await o.exec(o.admin, 'hr.certificates.update', {
+      certificateId: certShared1.certificateId,
+      fileId: null,
+    });
+    await o.exec(o.admin, 'hr.certificates.create', {
+      employeeId: emp2Id,
+      category: 'fire_pccc',
+      title: 'Shared Fire Cert Two',
+      issuedOn: today,
+      fileId: fileSharedA.fileId,
+    });
+
+    // Unrelated shared file C attached only to emp2 must remain untouched.
+    await o.exec(o.admin, 'hr.certificates.create', {
+      employeeId: emp2Id,
+      category: 'safety_atld',
+      title: 'Unrelated Shared Cert C',
+      issuedOn: today,
+      fileId: fileSharedC.fileId,
+    });
+
+    // Direct tampering with previous_file_ids is refused for DB owner and normalized to '{}' on INSERT.
+    const { rows: [defaultLe] } = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true`,
+      [o.orgId],
+    );
+    const { rows: [insertedCert] } = await adminPool.query<{ id: string; previous_file_ids: string[] }>(
+      `INSERT INTO ludy_hr.employee_certificate (org_id, legal_entity_id, employee_id, category, title, issued_on, previous_file_ids)
+       VALUES ($1, $2, $3, 'other', 'Tampered insert', $4, ARRAY[$5::uuid])
+       RETURNING id, previous_file_ids`,
+      [o.orgId, defaultLe!.id, emp2Id, today, fileSharedC.fileId],
+    );
+    expect(insertedCert?.previous_file_ids).toEqual([]);
+    await expect(
+      adminPool.query(
+        `UPDATE ludy_hr.employee_certificate SET previous_file_ids = ARRAY[$3::uuid] WHERE org_id = $1 AND id = $2`,
+        [o.orgId, insertedCert!.id, fileSharedC.fileId],
+      ),
+    ).rejects.toThrow(/HR_CERTIFICATE_IMMUTABLE_COLUMN/);
+    const adminDb = createDb(adminPool);
+    const tenantRole = ids.roleName('ludy_tenant');
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        await sql`
+          UPDATE ludy_hr.employee_certificate
+             SET previous_file_ids = ARRAY[${fileSharedC.fileId}::uuid]
+           WHERE org_id = ${o.orgId}::uuid AND id = ${insertedCert!.id}::uuid
+        `.execute(trx);
+      }),
+    ).rejects.toThrow(/permission denied/i);
+
+    // PDPL erase emp1: both replaced fileA and active fileB must be tombstoned and unreadable via kernel.file.get
+    // and readAccessibleOrgFile (owner, admin, linked member, viewer, and system), while fileSharedA and fileSharedC stay readable.
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp1Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp1Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp1Id }, asMfa(o.owner));
+
+    const { rows: emp1CertsAfterErase } = await adminPool.query<{
+      file_id: string | null;
+      previous_file_ids: string[];
+    }>(
+      `SELECT file_id, previous_file_ids
+         FROM ludy_hr.employee_certificate
+        WHERE org_id = $1 AND employee_id = $2`,
+      [o.orgId, emp1Id],
+    );
+    expect(emp1CertsAfterErase).toHaveLength(3);
+    expect(emp1CertsAfterErase.every((r) => r.file_id === null && r.previous_file_ids.length === 0)).toBe(true);
+
+    for (const erasedFileId of [fileA.fileId, fileB.fileId, fileB2.fileId, fileDetached.fileId]) {
+      const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, erasedFileId],
+      );
+      expect(tombstone?.erased_at).toBeInstanceOf(Date);
+      for (const u of [o.owner, o.admin, o.staffA, o.staffB, o.viewer]) {
+        await expect(o.query(u, 'kernel.file.get', { id: erasedFileId })).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          status: 404,
+        });
+      }
+      await expect(
+        workerRt.query('kernel.file.get', { id: erasedFileId }, { actor: SYSTEM, orgId: o.orgId }),
+      ).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+
+    // Shared fileSharedA (still attached to emp2) and unrelated fileSharedC stay untouched and readable.
+    for (const keptFileId of [fileSharedA.fileId, fileSharedC.fileId]) {
+      const { rows: [row] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, keptFileId],
+      );
+      expect(row?.erased_at).toBeNull();
+      await expect(o.query(o.staffB, 'kernel.file.get', { id: keptFileId })).resolves.toMatchObject({
+        id: keptFileId,
+      });
+      await expect(o.query(o.owner, 'kernel.file.get', { id: keptFileId })).resolves.toMatchObject({
+        id: keptFileId,
+      });
+    }
+    // Verify readAccessibleOrgFile rejects erased replaced fileA even inside a tenant-scoped admin transaction.
+    await expect(
+      adminDb.transaction().execute(async (trx) => {
+        await sql`SELECT ludy_kernel.ctx_write(jsonb_build_object(
+          'v', 1, 'org', ${o.orgId}::uuid, 'actor', 'user', 'user', ${o.owner}::uuid,
+          'role', 'owner', 'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
+        ))`.execute(trx);
+        await sql`SET LOCAL ROLE ${sql.id(tenantRole)}`.execute(trx);
+        return readAccessibleOrgFile({ trx, orgId: o.orgId }, fileA.fileId);
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+
+    // Once emp2 is also erased, fileSharedA and fileSharedC are tombstoned too.
+    await o.exec(o.owner, 'hr.payroll.employee.end', { employeeId: emp2Id, endedOn: today });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee SET ended_on = '2010-01-01' WHERE org_id = $1 AND id = $2`,
+      [o.orgId, emp2Id],
+    );
+    await o.exec<HrEmployeeErased>(o.owner, 'hr.payroll.employee.erase', { employeeId: emp2Id }, asMfa(o.owner));
+    for (const erasedLater of [fileSharedA.fileId, fileSharedC.fileId]) {
+      const { rows: [tombstone] } = await adminPool.query<{ erased_at: Date | null }>(
+        `SELECT erased_at FROM ludy_kernel.file WHERE org_id = $1 AND id = $2`,
+        [o.orgId, erasedLater],
+      );
+      expect(tombstone?.erased_at).toBeInstanceOf(Date);
+      await expect(o.query(o.owner, 'kernel.file.get', { id: erasedLater })).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+        status: 404,
+      });
+    }
+  });
 });

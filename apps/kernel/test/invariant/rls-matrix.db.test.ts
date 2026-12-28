@@ -129,6 +129,9 @@ const MACHINERY = new Set([
   // #12307 (Wave E5, Step 0): definer-only website live chat visitor sessions storing SHA-256 token hashes only (token_sha256):
   // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
   'ludy_kernel.web_chat_session',
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): definer-only CredentialBroker-sealed Gmail/Outlook OAuth and IMAP/SMTP credential envelope per mailbox:
+  // reached only by definers, RLS enabled, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_mail.mailbox_credential',
   // The wrapped data key of a meeting's media (ADR-0047 point 4): definer-only, no login role grant.
   'ludy_meetings.media_key',
   // #6080 (L4b-2, ADR-0052): the session of a meeting bot and the SHA-256 of its capture grant (never the grant): reached only by definers, RLS enabled, no login role grant. Its table landed in #6089, which removed it from PENDING_TABLES.
@@ -332,6 +335,16 @@ const PENDING_TABLES = new Set<string>([
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): tenant-scoped private/shared mailbox tables plus definer-only mailbox_credential (MACHINERY). Land before their Slice 1 migration.
+  'ludy_mail.folder',
+  'ludy_mail.mailbox_account',
+  'ludy_mail.mailbox_credential',
+  'ludy_mail.mailbox_member',
+  'ludy_mail.message',
+  'ludy_mail.message_attachment',
+  'ludy_mail.thread',
+  'ludy_mail.thread_folder',
+  'ludy_mail.thread_link',
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
@@ -585,6 +598,14 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.vy_routine_run', () => 'false'], // Vy Routines (#13366, Step 0 #13385): restricted by vy_routine_run_parent_visibility; member_vy agent context reads none.
   ['ludy_kernel.vy_routine_run_proposal', () => 'false'], // Vy Routines (#13366, Step 0 #13385): dual-parent restrictive RLS via vy_routine_run and proposal; member_vy agent context reads none.
   ['ludy_kernel.web_chat_widget', () => 'false'], // Website live chat widget settings (#12307); read in user and system contexts only, agent contexts read none.
+  ['ludy_mail.folder', () => 'false'], // Ludy Mail folders (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
+  ['ludy_mail.mailbox_account', () => 'false'], // Ludy Mail mailbox accounts (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system sync worker only.
+  ['ludy_mail.mailbox_member', () => 'false'], // Ludy Mail shared mailbox memberships (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.message', () => 'false'], // Ludy Mail messages (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.message_attachment', () => 'false'], // Ludy Mail message attachments (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread', () => 'false'], // Ludy Mail threads (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread_folder', () => 'false'], // Ludy Mail thread-folder memberships (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
+  ['ludy_mail.thread_link', () => 'false'], // Ludy Mail cross-app thread links (#13355, Step 0 #13404): closed to member_vy by member_vy_sealed_closed; mailbox owner/member in user context or system worker only.
   ['ludy_meetings.action_item', () => 'false'], // As above (action items, ADR-0047).
   ['ludy_meetings.audio_segment', () => 'false'], // Meetings read through the recorder and the readers, who are users (ADR-0047).
   ['ludy_meetings.calendar_agenda', () => 'false'], // A member's own calendar meetings, read by that member, a user (meetings integrations B1, #3165).
@@ -11142,6 +11163,398 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
           channel_connection_id: conn,
           external_user_id_hash: hex64(),
           reason: 'unfollow',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): mailbox folder metadata (inbox, sent, drafts, archive, spam, trash, custom). Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.folder': {
+    update: { set: 'name = name' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          kind: 'inbox',
+          name: 'Inbox',
+          provider_folder_id: `folder-${tag()}`,
+          sort_order: 0,
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): connected private or shared mailbox account (PRIMARY KEY (org_id, id), RESTRICTIVE mailbox_visibility, mcp_sealed_closed, member_vy_sealed_closed). Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.mailbox_account': {
+    update: { set: 'display_name = display_name' },
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        scope: 'private',
+        owner_user_id: o.owner,
+        provider: 'sandbox',
+        email_address: `rls-${tag()}@mail.test`,
+        display_name: 'RLS matrix mailbox',
+        status: 'active',
+      },
+    }),
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): definer-only CredentialBroker-sealed OAuth/IMAP/SMTP credential envelope per mailbox (MACHINERY, zero grants to login/tenant roles). Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.mailbox_credential': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          key_id: 'rls-matrix',
+          envelope: '\\x00',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): explicit shared mailbox membership (manager, sender, viewer). Seeds a shared mailbox parent so private-mailbox owner-only triggers are never tripped. Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.mailbox_member': {
+    update: { set: 'role = role' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'shared',
+              provider: 'sandbox',
+              email_address: `rls-shared-${tag()}@mail.test`,
+              display_name: 'RLS matrix shared mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          user_id: o.owner,
+          role: 'manager',
+          added_by: o.owner,
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): synced or drafted email message (PRIMARY KEY (org_id, id), RESTRICTIVE mailbox_visibility, author_only draft isolation, mcp_sealed_closed, member_vy_sealed_closed). Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.message': {
+    update: { set: 'subject = subject' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          thread_id: threadId,
+          folder_id: folderId,
+          provider_message_id: `msg-${tag()}`,
+          direction: 'inbound',
+          status: 'received',
+          from_address: 'sender@example.com',
+          to_addresses: '["owner@mail.test"]',
+          subject: 'RLS matrix message',
+          body_text: 'RLS matrix body',
+          sent_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): email message attachment metadata pointing to mail/<org_id>/<sha256> BlobStore storage. Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.message_attachment': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      const messageId = randomUUID();
+      const sha = hex64();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+          {
+            table: 'ludy_mail.message',
+            values: {
+              org_id: o.id,
+              id: messageId,
+              mailbox_id: mailboxId,
+              thread_id: threadId,
+              folder_id: folderId,
+              provider_message_id: `msg-${tag()}`,
+              direction: 'inbound',
+              status: 'received',
+              from_address: 'sender@example.com',
+              to_addresses: '["owner@mail.test"]',
+              subject: 'RLS matrix message',
+              body_text: 'RLS matrix body',
+              sent_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          message_id: messageId,
+          filename: 'rls-matrix.pdf',
+          content_type: 'application/pdf',
+          size_bytes: 128,
+          sha256: sha,
+          storage_key: `mail/${o.id}/${sha}`,
+          is_inline: 'false',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): email conversation thread summary and metadata. Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.thread': {
+    update: { set: 'subject = subject' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          provider_thread_id: `thr-${tag()}`,
+          subject: 'RLS matrix thread',
+          snippet: 'Preview snippet',
+          last_message_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): thread-to-folder join table backing per-folder keyset pagination. Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.thread_folder': {
+    update: { set: 'last_message_at = last_message_at' },
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const folderId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.folder',
+            values: {
+              org_id: o.id,
+              id: folderId,
+              mailbox_id: mailboxId,
+              kind: 'inbox',
+              name: 'Inbox',
+              provider_folder_id: `folder-${tag()}`,
+              sort_order: 0,
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          folder_id: folderId,
+          thread_id: threadId,
+          last_message_at: '2026-12-28T00:00:00Z',
+        },
+      };
+    },
+  },
+  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): cross-app link from an email thread to Messenger, Teamwork task, CRM party/deal, or Finance document. Lands in PENDING_TABLES before its Slice 1 migration.
+  'ludy_mail.thread_link': {
+    make: (o) => {
+      const mailboxId = randomUUID();
+      const threadId = randomUUID();
+      return {
+        setup: [
+          {
+            table: 'ludy_mail.mailbox_account',
+            values: {
+              org_id: o.id,
+              id: mailboxId,
+              scope: 'private',
+              owner_user_id: o.owner,
+              provider: 'sandbox',
+              email_address: `rls-${tag()}@mail.test`,
+              display_name: 'RLS matrix mailbox',
+              status: 'active',
+            },
+          },
+          {
+            table: 'ludy_mail.thread',
+            values: {
+              org_id: o.id,
+              id: threadId,
+              mailbox_id: mailboxId,
+              provider_thread_id: `thr-${tag()}`,
+              subject: 'RLS matrix thread',
+              snippet: 'Preview snippet',
+              last_message_at: '2026-12-28T00:00:00Z',
+            },
+          },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          mailbox_id: mailboxId,
+          thread_id: threadId,
+          target_kind: 'crm_party',
+          target_id: o.party,
+          created_by: o.owner,
         },
       };
     },

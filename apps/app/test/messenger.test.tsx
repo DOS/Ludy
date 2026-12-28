@@ -13,7 +13,9 @@ import type { MessengerApprovalCardView, MessengerChannelView, MessengerMessageV
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildOptimisticMessage,
+  computeSidebarFilterCounts,
   detectVyMentionClient,
+  filterChannelsBySidebarFilter,
   groupMessagesByDate,
   insertVyMention,
   isOptimisticMessageId,
@@ -209,6 +211,46 @@ describe('messenger pure helpers (#9639)', () => {
     expect(groups.map((g) => g.dateKey)).toEqual(['2026-12-16', '2026-12-17']);
   });
 
+  it('filters channels cleanly across all 6 DingTalk/Lark sidebar filters and computes unread counts (#13395)', () => {
+    const readChannel: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      id: '01950000-0000-7000-8000-000000000020',
+      name: 'announcements',
+      isDefault: false,
+      unreadCount: 0,
+      unreadMentionCount: 0,
+    };
+    const mentionedGroup: MessengerChannelView = {
+      ...CHANNEL_GENERAL,
+      unreadCount: 3,
+      unreadMentionCount: 2,
+    };
+    const all = [mentionedGroup, CHANNEL_DM, CHANNEL_OBJECT, readChannel];
+
+    expect(filterChannelsBySidebarFilter(all, 'all')).toHaveLength(4);
+    expect(filterChannelsBySidebarFilter(all, 'unread').map((c) => c.id)).toEqual([
+      mentionedGroup.id,
+      CHANNEL_DM.id,
+      CHANNEL_OBJECT.id,
+    ]);
+    expect(filterChannelsBySidebarFilter(all, 'dm').map((c) => c.id)).toEqual([CHANNEL_DM.id]);
+    expect(filterChannelsBySidebarFilter(all, 'group').map((c) => c.id)).toEqual([
+      mentionedGroup.id,
+      readChannel.id,
+    ]);
+    expect(filterChannelsBySidebarFilter(all, 'mentions').map((c) => c.id)).toEqual([mentionedGroup.id]);
+    expect(filterChannelsBySidebarFilter(all, 'object').map((c) => c.id)).toEqual([CHANNEL_OBJECT.id]);
+
+    expect(computeSidebarFilterCounts(all)).toEqual({
+      allUnread: 6,
+      unreadChannels: 3,
+      dmUnread: 2,
+      groupUnread: 3,
+      mentionUnread: 2,
+      objectUnread: 1,
+    });
+  });
+
   it('resolves deep links for every supported MessengerObjectType', () => {
     expect(objectRecordPath('acme', 'proposal', 'abc')).toBe('/acme/inbox/abc');
     expect(objectRecordPath('acme', 'task', 'abc')).toBe('/acme/tasks/abc');
@@ -221,25 +263,58 @@ describe('messenger pure helpers (#9639)', () => {
 });
 
 describe('messenger UI components & WCAG 2.2 AA / Vy-only invariants (#9639)', () => {
-  it('renders ChannelSidebar with unread badges, object threads, and 44px mobile touch targets', () => {
+  it('renders DingTalk/Lark Chat filter header without duplicate search input, plus unread badges and 44px mobile targets (#9639, #13395)', () => {
+    const mentionedGeneral: MessengerChannelView = { ...CHANNEL_GENERAL, unreadMentionCount: 1 };
     const html = renderWithIntl(
       createElement(MessengerChannelSidebar, {
-        channels: [CHANNEL_GENERAL, CHANNEL_DM, CHANNEL_OBJECT],
-        selectedChannelId: CHANNEL_GENERAL.id,
-        searchQuery: '',
-        onSearchChange: () => {},
+        channels: [mentionedGeneral, CHANNEL_DM, CHANNEL_OBJECT],
+        selectedChannelId: mentionedGeneral.id,
         onSelectChannel: () => {},
         onOpenCreateChannel: () => {},
         onOpenStartDm: () => {},
         canCreateChannel: true,
       }),
     );
+    expect(html).not.toContain('data-testid="messenger-channel-search"');
+    expect(html).toContain('data-testid="messenger-chat-filter-trigger"');
+    expect(html).toContain('data-testid="messenger-new-chat-btn"');
+    expect(html).toContain('data-testid="messenger-filter-header-unread"');
+    expect(html).toContain(`data-testid="messenger-mention-${mentionedGeneral.id}"`);
     expect(html).toContain('general');
     expect(html).toContain('Lan Nguyen');
     expect(html).toContain('HD-0042');
-    expect(html).toContain(`data-testid="messenger-unread-${CHANNEL_GENERAL.id}"`);
+    expect(html).toContain(`data-testid="messenger-unread-${mentionedGeneral.id}"`);
     expect(html).toContain('min-h-11');
     expect(html).toContain('motion-reduce:transition-none');
+
+    const dmOnlyHtml = renderWithIntl(
+      createElement(MessengerChannelSidebar, {
+        channels: [mentionedGeneral, CHANNEL_DM, CHANNEL_OBJECT],
+        selectedChannelId: CHANNEL_DM.id,
+        activeFilter: 'dm',
+        onSelectChannel: () => {},
+        onOpenCreateChannel: () => {},
+        onOpenStartDm: () => {},
+        canCreateChannel: true,
+      }),
+    );
+    expect(dmOnlyHtml).toContain('Lan Nguyen');
+    expect(dmOnlyHtml).not.toContain(`data-testid="messenger-channel-item-${mentionedGeneral.id}"`);
+    expect(dmOnlyHtml).not.toContain(`data-testid="messenger-channel-item-${CHANNEL_OBJECT.id}"`);
+
+    const emptyMentionsHtml = renderWithIntl(
+      createElement(MessengerChannelSidebar, {
+        channels: [CHANNEL_GENERAL, CHANNEL_DM],
+        selectedChannelId: CHANNEL_GENERAL.id,
+        activeFilter: 'mentions',
+        onSelectChannel: () => {},
+        onOpenCreateChannel: () => {},
+        onOpenStartDm: () => {},
+        canCreateChannel: true,
+      }),
+    );
+    expect(emptyMentionsHtml).toContain('data-testid="messenger-filter-empty"');
+    expect(emptyMentionsHtml).toContain('data-testid="messenger-filter-reset-btn"');
   });
 
   it('renders 1-click Approval Card with Approve/Reject for authorized users and read-only for viewers', () => {

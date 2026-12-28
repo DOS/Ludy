@@ -275,7 +275,12 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     case 'messenger_channel':
       return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.memberList';
     case 'messenger_message':
-      return path === 'messenger.channelList' || path === 'messenger.channelGet' || path === 'messenger.messageList';
+      return (
+        path === 'messenger.channelList' ||
+        path === 'messenger.channelGet' ||
+        path === 'messenger.messageList' ||
+        path === 'messenger.messageGet'
+      );
   }
 }
 

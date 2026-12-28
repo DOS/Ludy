@@ -29,9 +29,9 @@ type N = { type: string; start: number; end: number; [key: string]: any };
 // Node network module, never allowed).
 export type Reach = 'tenant_url' | `provider:${string}` | 'publishers' | 'raw_network';
 
-// The egress guard (packages/kernel-runtime/src/egress.ts). guardedStream, the streaming sibling of guardedRequest that the meeting import job downloads through (#3173), is named
-// here before it exists on main, so a job that imports it counts as reaching tenant_url from the day it lands.
-const GUARDS: ReadonlySet<string> = new Set(['guardedFetch', 'guardedRequest', 'guardedStream', 'egressFetch']);
+// The egress guard (packages/kernel-runtime/src/egress.ts). guardedStream (#3173) and guardedTlsConnect (Ludy Mail Step 0 #13355 / #13404, ADR-0071, DNS-pinned public-IP TLS guard for IMAP/SMTP) are named
+// here before they exist on main/dev, so a job that imports them counts as reaching tenant_url from the day it lands.
+const GUARDS: ReadonlySet<string> = new Set(['guardedFetch', 'guardedRequest', 'guardedStream', 'guardedTlsConnect', 'egressFetch']);
 // What @ludy/channel exports that reaches no platform: its constants, its errors and these helpers. Anything else
 // (publishers, connectors, refreshers, logins, checks, send helpers) reaches one: Telegram or Discord when it names
 // them, provider:channel otherwise.
@@ -188,6 +188,9 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The shipping carrier adapters for modules/crm (#6823, GHN first carrier): bound strictly to the carrier's official API hosts (online-gateway.ghn.vn / dev-online-gateway.ghn.vn) via guardedRequest/egressFetch (maxRedirects: 0).
   // Reached only by the CRM shipping worker job(s). Classified before the field exists (step 0, as for channels.misaAmis and channels.github: the base copy of this suite must know it when the field lands).
   'channels.shippingCarriers': ['provider:shipping'],
+  // The Ludy Mail provider adapters (@ludy/mail, #13355, Step 0 #13404, ADR-0071): Gmail OAuth/API hosts (provider:gmail), Microsoft Graph OAuth/API hosts (provider:outlook), and tenant-supplied IMAP/SMTP hosts over guardedTlsConnect (tenant_url).
+  // Reached only by mail-sync and mail-send worker jobs. Classified before the field exists (step 0, as for channels.calendars and channels.shippingCarriers).
+  'channels.mailProviders': ['provider:gmail', 'provider:outlook', 'tenant_url'],
   publicUrl: [],
   // Where the links in mail and chat alerts open the web app (APP_URL, #2261): a string, no egress.
   appUrl: [],

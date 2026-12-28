@@ -23,8 +23,12 @@
     "hono": "catalog:",
     "pdf-lib": "catalog:",
     "postal-mime": "catalog:",
+    "sanitize-html": "catalog:",
     "unpdf": "catalog:",
     "xml-crypto": "catalog:",
     "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/sanitize-html": "catalog:"
   }
 }

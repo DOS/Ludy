@@ -4,9 +4,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { useTranslations } from 'use-intl';
@@ -33,7 +35,19 @@ import {
   type NavItem,
 } from '../lib/apps.ts';
 import { APP_ICON, menuIcon } from '../lib/menu-icons.ts';
-import { useAppRailCollapsed, useAppRailHidden, useAppRailOrder } from '../lib/app-rail-prefs.ts';
+import {
+  APP_RAIL_COMPACT_WIDTH,
+  APP_RAIL_EXPANDED_DEFAULT_WIDTH,
+  APP_RAIL_EXPANDED_MAX_WIDTH,
+  APP_RAIL_EXPANDED_MIN_WIDTH,
+  APP_RAIL_SNAP_THRESHOLD,
+  clampAppRailExpandedWidth,
+  resolveAppRailDragSnap,
+  useAppRailCollapsed,
+  useAppRailHidden,
+  useAppRailOrder,
+  useAppRailWidth,
+} from '../lib/app-rail-prefs.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 import { AccountPopover } from './app-nav.tsx';
@@ -734,8 +748,23 @@ export function AppRail({
   const locationOrPath = useLocation({ select: (s) => s.pathname }) as string | { pathname?: string } | undefined;
   const pathname = typeof locationOrPath === 'string' ? locationOrPath : (locationOrPath?.pathname ?? '');
   const [collapsed, setCollapsed] = useAppRailCollapsed();
+  const [expandedWidth, setExpandedWidth] = useAppRailWidth();
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const isDrawer = variant === 'drawer';
-  const isCollapsed = isDrawer ? true : collapsed;
+  const isResizing = !isDrawer && dragWidth !== null;
+  const isCollapsed = isDrawer ? true : dragWidth !== null ? dragWidth < APP_RAIL_SNAP_THRESHOLD : collapsed;
+  const currentDesktopWidth = isResizing
+    ? dragWidth
+    : collapsed
+      ? APP_RAIL_COMPACT_WIDTH
+      : expandedWidth;
+  const useCustomDesktopWidth =
+    !isDrawer && (isResizing || (!isCollapsed && expandedWidth !== APP_RAIL_EXPANDED_DEFAULT_WIDTH));
+  const desktopWidthStyle = useCustomDesktopWidth
+    ? ({ '--app-rail-w': `${currentDesktopWidth}px` } as CSSProperties)
+    : undefined;
   const effectivePrefOrgKey = prefOrgKey === undefined ? slug : prefOrgKey;
   const canCustomizeRail = Boolean(effectivePrefOrgKey && effectivePrefOrgKey.trim());
   const {
@@ -768,9 +797,160 @@ export function AppRail({
         clearTimeout(clearSuppressTimerRef.current);
         clearSuppressTimerRef.current = null;
       }
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
     },
     [],
   );
+
+  const announceRailMode = (nextCollapsed: boolean) => {
+    setAnnouncement(
+      t(nextCollapsed ? 'railResize.collapsedAnnouncement' : 'railResize.expandedAnnouncement'),
+    );
+  };
+
+  const handleResizePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (isDrawer || event.button !== 0) return;
+    event.preventDefault();
+    resizeCleanupRef.current?.();
+
+    const startX = event.clientX;
+    const startCollapsed = collapsed;
+    const startWidth = startCollapsed ? APP_RAIL_COMPACT_WIDTH : expandedWidth;
+    const rect =
+      typeof navRef.current?.getBoundingClientRect === 'function'
+        ? navRef.current.getBoundingClientRect()
+        : null;
+    const hasMeasuredRect = Boolean(rect && rect.width > 0);
+
+    const computeCandidateWidth = (clientX: number): number => {
+      const raw = hasMeasuredRect && rect ? clientX - rect.left : startWidth + (clientX - startX);
+      return Math.max(APP_RAIL_COMPACT_WIDTH, Math.min(APP_RAIL_EXPANDED_MAX_WIDTH, Math.round(raw)));
+    };
+
+    let didDrag = false;
+    let lastWidth = startWidth;
+    const prevBodyCursor =
+      typeof document !== 'undefined' && document.body?.style ? document.body.style.cursor : null;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('keydown', onEscapeKey);
+      if (prevBodyCursor !== null && typeof document !== 'undefined' && document.body?.style) {
+        document.body.style.cursor = prevBodyCursor;
+      }
+      if (resizeCleanupRef.current === cleanup) {
+        resizeCleanupRef.current = null;
+      }
+      setDragWidth(null);
+    };
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (!didDrag && Math.abs(moveEvent.clientX - startX) < 3) return;
+      if (!didDrag && typeof document !== 'undefined' && document.body?.style) {
+        document.body.style.cursor = 'col-resize';
+      }
+      didDrag = true;
+      const candidate = computeCandidateWidth(moveEvent.clientX);
+      lastWidth = candidate;
+      setDragWidth(candidate);
+    };
+
+    const onPointerUp = () => {
+      cleanup();
+      if (!didDrag) return;
+      const snapped = resolveAppRailDragSnap(lastWidth);
+      if (snapped.collapsed) {
+        setCollapsed(true);
+        if (!startCollapsed) announceRailMode(true);
+      } else {
+        setExpandedWidth(snapped.width);
+        setCollapsed(false);
+        if (startCollapsed) announceRailMode(false);
+      }
+    };
+
+    const onPointerCancel = () => {
+      cleanup();
+    };
+
+    const onEscapeKey = (keyEvent: globalThis.KeyboardEvent) => {
+      if (keyEvent.key === 'Escape') {
+        keyEvent.preventDefault();
+        cleanup();
+      }
+    };
+
+    resizeCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('keydown', onEscapeKey);
+  };
+
+  const handleResizeDoubleClick = () => {
+    if (isDrawer) return;
+    const nextCollapsed = !collapsed;
+    setCollapsed(nextCollapsed);
+    announceRailMode(nextCollapsed);
+  };
+
+  const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (isDrawer || event.altKey || event.ctrlKey || event.metaKey) return;
+    const step = 12;
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      event.stopPropagation();
+      const nextCollapsed = !collapsed;
+      setCollapsed(nextCollapsed);
+      announceRailMode(nextCollapsed);
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (collapsed) {
+        setCollapsed(false);
+        announceRailMode(false);
+      } else {
+        setExpandedWidth((prev) => clampAppRailExpandedWidth(prev + step));
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!collapsed) {
+        if (expandedWidth - step >= APP_RAIL_EXPANDED_MIN_WIDTH) {
+          setExpandedWidth((prev) => clampAppRailExpandedWidth(prev - step));
+        } else {
+          setCollapsed(true);
+          announceRailMode(true);
+        }
+      }
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!collapsed) {
+        setCollapsed(true);
+        announceRailMode(true);
+      }
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      event.stopPropagation();
+      setExpandedWidth(APP_RAIL_EXPANDED_MAX_WIDTH);
+      if (collapsed) {
+        setCollapsed(false);
+        announceRailMode(false);
+      }
+    }
+  };
 
   const scheduleClearSuppressClick = () => {
     if (clearSuppressTimerRef.current !== null) clearTimeout(clearSuppressTimerRef.current);
@@ -1003,14 +1183,21 @@ export function AppRail({
 
   return (
     <nav
+      ref={navRef}
       aria-label={t('appsLabel')}
+      style={desktopWidthStyle}
       className={cn(
         'print:hidden',
         isDrawer
           ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto border-r border-sidebar-border bg-muted/55 py-1 pr-1.5 dark:bg-background/95'
           : cn(
-              'hidden flex-col bg-sidebar transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
-              isCollapsed ? 'md:w-[76px]' : 'md:w-[200px]',
+              'relative hidden flex-col bg-sidebar z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0',
+              isResizing ? 'transition-none' : 'transition-[width] duration-300 ease-out',
+              useCustomDesktopWidth
+                ? 'md:w-[var(--app-rail-w)]'
+                : isCollapsed
+                  ? 'md:w-[76px]'
+                  : 'md:w-[200px]',
             ),
       )}
       onKeyDown={(e) => {
@@ -1018,6 +1205,7 @@ export function AppRail({
         const navEl = e.currentTarget;
         const target = e.target as HTMLElement | null;
         if (!target || !navEl.contains(target)) return;
+        if (target.getAttribute('role') === 'separator') return;
         const overlaySelector =
           '[role="menu"], [role="dialog"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"], [data-slot="sheet-content"]';
         const isInsideNestedOverlay = (node: HTMLElement): boolean => {
@@ -1412,42 +1600,39 @@ export function AppRail({
             compact={isCollapsed}
             variant="rail"
           />
+        </div>
+      )}
 
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  onClick={() => setCollapsed((c) => !c)}
-                  aria-label={isCollapsed ? t('expandAppRail') : t('collapseAppRail')}
-                  className={railFooterItemClass(isCollapsed, false)}
-                >
-                  {isCollapsed ? (
-                    <span className="relative flex size-8 shrink-0 items-center justify-center text-muted-foreground transition-colors group-hover:text-foreground motion-reduce:transition-none">
-                      <NavIcon
-                        name="sidebarExpand"
-                        strokeWidth={1.85}
-                        className="size-[18px] shrink-0"
-                      />
-                    </span>
-                  ) : (
-                    <RailItemBody
-                      layout="row"
-                      label={t('collapseAppRailShort')}
-                      icon={
-                        <NavIcon
-                          name="sidebarCollapse"
-                          strokeWidth={1.85}
-                          className={railIconClass('row', false, false)}
-                        />
-                      }
-                    />
-                  )}
-                </button>
-              }
-            />
-            <TooltipContent side="right">{isCollapsed ? t('expandAppRail') : t('collapseAppRail')}</TooltipContent>
-          </Tooltip>
+      {!isDrawer && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('railResize.label')}
+          aria-valuemin={APP_RAIL_COMPACT_WIDTH}
+          aria-valuemax={APP_RAIL_EXPANDED_MAX_WIDTH}
+          aria-valuenow={currentDesktopWidth}
+          aria-valuetext={
+            isCollapsed
+              ? t('railResize.compact', { width: String(APP_RAIL_COMPACT_WIDTH) })
+              : t('railResize.expanded', { width: String(currentDesktopWidth) })
+          }
+          tabIndex={0}
+          data-testid="app-rail-resize-handle"
+          data-dragging={isResizing ? 'true' : undefined}
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={handleResizeDoubleClick}
+          onKeyDown={handleResizeKeyDown}
+          className="group/resize absolute top-0 -right-1.5 bottom-0 z-50 hidden w-3 cursor-col-resize touch-none select-none items-center justify-center focus-visible:outline-none md:flex"
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              'h-full w-0.5 rounded-full transition-colors motion-reduce:transition-none',
+              isResizing
+                ? 'bg-primary'
+                : 'bg-transparent group-hover/resize:bg-primary/50 group-focus-visible/resize:bg-primary',
+            )}
+          />
         </div>
       )}
     </nav>

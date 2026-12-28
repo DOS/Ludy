@@ -64,6 +64,7 @@ import { toast } from '../lib/toast.ts';
 export interface MessengerSearch {
   channel?: string | undefined;
   thread?: string | undefined;
+  message?: string | undefined;
   objectType?: MessengerObjectType | undefined;
   objectId?: string | undefined;
 }
@@ -134,7 +135,6 @@ export function MessengerPage() {
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(search.channel ?? null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(search.thread ?? null);
-  const [searchQuery, setSearchQuery] = useState('');
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const [startDmOpen, setStartDmOpen] = useState(false);
   const [webhooksOpen, setWebhooksOpen] = useState(false);
@@ -154,7 +154,11 @@ export function MessengerPage() {
     setThreadReplies((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
   }, []);
   const [mobilePane, setMobilePane] = useState<MobilePane>(
-    search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels',
+    search.thread
+      ? 'thread'
+      : search.channel || (search.objectType && search.objectId)
+        ? 'chat'
+        : 'channels',
   );
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
@@ -165,15 +169,31 @@ export function MessengerPage() {
       prevSlugRef.current = slug;
       setSelectedChannelId(search.channel ?? null);
       setActiveThreadId(search.thread ?? null);
-      setSearchQuery('');
       setTaskDialogMessage(null);
       setSaveNoteState({ open: false });
       setVyPackagerState({ open: false });
       setThreadReplies([]);
-      setMobilePane(search.channel || (search.objectType && search.objectId) ? 'chat' : 'channels');
+      setMobilePane(
+        search.thread
+          ? 'thread'
+          : search.channel || (search.objectType && search.objectId)
+            ? 'chat'
+            : 'channels',
+      );
       setLiveAnnouncement('');
     }
   }, [slug, search.channel, search.thread, search.objectType, search.objectId]);
+
+  const missingDeepLinkChannelId =
+    search.channel && !channels.some((c) => c.id === search.channel) ? search.channel : null;
+  const fallbackChannelQuery = useQuery({
+    ...orpc.messenger.channelGet.queryOptions({
+      input: { channelId: missingDeepLinkChannelId ?? '' },
+    }),
+    enabled: Boolean(missingDeepLinkChannelId) && !channelsQuery.isPending,
+    retry: false,
+    staleTime: 30_000,
+  });
 
   // Keep channel/thread selection in sync ONLY when the URL search params themselves change
   // (never fighting local selection or stale/missing ?channel= UUIDs).
@@ -181,11 +201,12 @@ export function MessengerPage() {
   useEffect(() => {
     if (search.channel === prevSearchChannelRef.current) return;
     prevSearchChannelRef.current = search.channel;
-    if (search.channel && (channels.length === 0 || channels.some((c) => c.id === search.channel))) {
+    if (search.channel) {
       setSelectedChannelId(search.channel);
-      setMobilePane('chat');
+      setActiveThreadId(search.thread ?? null);
+      setMobilePane(search.thread ? 'thread' : 'chat');
     }
-  }, [search.channel, channels]);
+  }, [search.channel, search.thread]);
 
   const prevSearchThreadRef = useRef(search.thread);
   useEffect(() => {
@@ -195,10 +216,23 @@ export function MessengerPage() {
     if (search.thread) setMobilePane('thread');
   }, [search.thread]);
 
+  // Reopen chat/thread pane on mobile when a Cmd+K message target changes inside the same channel.
+  const prevSearchMessageRef = useRef(search.message);
+  useEffect(() => {
+    if (search.message === prevSearchMessageRef.current) return;
+    prevSearchMessageRef.current = search.message;
+    if (search.message) {
+      setMobilePane(search.thread ? 'thread' : 'chat');
+    }
+  }, [search.message, search.thread]);
+
   // Auto-select default #general (or first available) channel when none is chosen yet.
   useEffect(() => {
     if (channels.length === 0) return;
     if (selectedChannelId && channels.some((c) => c.id === selectedChannelId)) return;
+    if (selectedChannelId && selectedChannelId === missingDeepLinkChannelId) {
+      if (fallbackChannelQuery.isPending || fallbackChannelQuery.data) return;
+    }
     const preferred =
       (search.channel ? channels.find((c) => c.id === search.channel) : undefined) ??
       channels.find((c) => c.isDefault) ??
@@ -206,11 +240,22 @@ export function MessengerPage() {
     if (preferred) {
       setSelectedChannelId(preferred.id);
     }
-  }, [channels, selectedChannelId, search.channel]);
+  }, [
+    channels,
+    selectedChannelId,
+    search.channel,
+    missingDeepLinkChannelId,
+    fallbackChannelQuery.isPending,
+    fallbackChannelQuery.data,
+  ]);
 
   const activeChannel: MessengerChannelView | null = useMemo(
-    () => channels.find((c) => c.id === selectedChannelId) ?? null,
-    [channels, selectedChannelId],
+    () =>
+      channels.find((c) => c.id === selectedChannelId) ??
+      (selectedChannelId && fallbackChannelQuery.data?.id === selectedChannelId
+        ? fallbackChannelQuery.data
+        : null),
+    [channels, selectedChannelId, fallbackChannelQuery.data],
   );
 
   // Query key uses the ['messenger', 'messageList'] prefix so SSE invalidation (apps/app/src/lib/stream.ts)
@@ -261,10 +306,56 @@ export function MessengerPage() {
   }, [messagesQuery.data?.pages]);
   const groupedMessages = useMemo(() => groupMessagesByDate(messages), [messages]);
 
-  const activeThreadParent: MessengerMessageView | null = useMemo(
+  const activeThreadParentInList: MessengerMessageView | null = useMemo(
     () => (activeThreadId ? messages.find((m) => m.id === activeThreadId) ?? null : null),
     [messages, activeThreadId],
   );
+  const activeThreadParentQuery = useQuery({
+    ...orpc.messenger.messageGet.queryOptions({
+      input: {
+        channelId: activeChannel?.id ?? '',
+        messageId: activeThreadId ?? '',
+      },
+    }),
+    enabled: Boolean(activeChannel && activeThreadId && !activeThreadParentInList),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const activeThreadParent: MessengerMessageView | null =
+    activeThreadParentInList ?? (activeThreadId ? activeThreadParentQuery.data ?? null : null);
+
+  // Auto-load older pages (bounded to 10 pages) when a root ?message=<id> target sits beyond the initial 50 messages.
+  const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
+  useEffect(() => {
+    if (!search.message || search.thread || !activeChannel) return;
+    if (messagesQuery.isPending || messagesQuery.isFetchingNextPage || !messagesQuery.hasNextPage) return;
+    if (messages.some((m) => m.id === search.message)) return;
+    const fetchKey = `${activeChannel.id}:${search.message}`;
+    if (autoFetchTargetRef.current.key !== fetchKey) {
+      autoFetchTargetRef.current = { key: fetchKey, pages: 0 };
+    }
+    if (autoFetchTargetRef.current.pages >= 10) return;
+    autoFetchTargetRef.current.pages += 1;
+    void messagesQuery.fetchNextPage();
+  }, [
+    search.message,
+    search.thread,
+    activeChannel,
+    messages,
+    messagesQuery.isPending,
+    messagesQuery.isFetchingNextPage,
+    messagesQuery.hasNextPage,
+    messagesQuery.fetchNextPage,
+  ]);
+
+  // Scroll deep-linked ?message=<id> (from unified Cmd+K search) into view once rendered.
+  useEffect(() => {
+    if (!search.message || typeof document === 'undefined' || !/^[a-zA-Z0-9_-]+$/.test(search.message)) return;
+    const target = document.querySelector(`[data-testid="messenger-message-${search.message}"]`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [search.message, activeChannel?.id, messages, threadReplies]);
 
   // Single batched live Project/Task card preview query (zero N+1, chunked <= 20, org & epoch fenced).
   const cardPreviewRefs = useMemo(
@@ -426,11 +517,18 @@ export function MessengerPage() {
       await queryClient.invalidateQueries({ queryKey: messagesQueryKey });
     }
     if (activeChannel && activeThreadId) {
-      await queryClient.invalidateQueries({
-        queryKey: orpc.messenger.messageList.queryOptions({
-          input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
-        }).queryKey,
-      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: orpc.messenger.messageList.queryOptions({
+            input: { channelId: activeChannel.id, parentMessageId: activeThreadId, limit: 100 },
+          }).queryKey,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: orpc.messenger.messageGet.queryOptions({
+            input: { channelId: activeChannel.id, messageId: activeThreadId },
+          }).queryKey,
+        }),
+      ]);
     }
   };
 
@@ -542,8 +640,6 @@ export function MessengerPage() {
           <MessengerChannelSidebar
             channels={channels}
             selectedChannelId={activeChannel?.id ?? null}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
             onSelectChannel={handleSelectChannel}
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
