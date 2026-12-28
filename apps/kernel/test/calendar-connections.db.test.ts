@@ -6,11 +6,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { CalendarAdapter, CalendarWriteResult } from '@ludy/channel';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { LIVE_CONNECTION_PER_MINUTE, LIVE_ORG_PER_MINUTE, createOrg, kernelCommands, kernelQueries, upsertIdentity, writeBackBackoffMs, writeBackEventId, writeBackHash, type SealedCalendarCredential, type WriteBackAction } from '@ludy/kernel';
 import { GOOGLE_CALENDAR_EVENTS_READ_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE, CALDAV_WRITE_SCOPE, MICROSOFT_CALENDAR_READ_SCOPE, MICROSOFT_CALENDAR_WRITE_SCOPE, calendarBinding, isVietnamHoliday, weekdayOf, zonedDate, zonedInstant } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey } from '@ludy/kernel-runtime';
+import { runCalendarWriteBack } from '../src/calendar-sync.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -1145,6 +1147,166 @@ suite('outside calendars on PostgreSQL (#2123)', () => {
     expect(cancelPlan).toHaveLength(1);
     expect(cancelPlan[0]).toMatchObject({ eventId: syncedEv.id, kind: 'delete' });
     await record(o, c.connectionId, cancelPlan[0]!, 'removed');
+    expect(await plan(o, c.connectionId)).toEqual([]);
+  });
+
+  it('re-checks sync_external, status, and latest fields immediately before each outbound Google Calendar write in writeBackBatch (#13426)', async () => {
+    const o = await org();
+    const day = nextWorkday();
+    const c = await connectWriter(o, o.member);
+    await o.exec(o.member, 'kernel.calendar.write_back.set', { connectionId: c.connectionId, enabled: true });
+
+    // Member isolation: single-event writeback_plan must never expose another member's event.
+    const otherEv = await o.exec<{ id: string }>(o.other, 'kernel.calendar.event.add', {
+      startsAt: at(day, 500),
+      endsAt: at(day, 530),
+      timeZone: VN,
+      title: 'Other Member Synced',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const crossMember = await o.sysQuery<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', {
+      connectionId: c.connectionId,
+      eventId: otherEv.id,
+    });
+    expect(crossMember.actions).toEqual([]);
+
+    // Phase 1: three newly opted-in manual events ordered by starts_at.
+    // While ev1 is writing to Google, ev2 flips syncExternal=false and ev3 is cancelled.
+    const ev1 = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 540),
+      endsAt: at(day, 600),
+      timeZone: VN,
+      title: 'First Batch Event',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const ev2 = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 660),
+      endsAt: at(day, 720),
+      timeZone: VN,
+      title: 'Opted Out Mid-Batch',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const ev3 = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 780),
+      endsAt: at(day, 840),
+      timeZone: VN,
+      title: 'Cancelled Mid-Batch',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const ext1 = writeBackEventId(o.orgId, ev1.id, c.connectionId);
+    const ext2 = writeBackEventId(o.orgId, ev2.id, c.connectionId);
+    const ext3 = writeBackEventId(o.orgId, ev3.id, c.connectionId);
+
+    const writtenCalls: Array<{ externalId: string; summary: string }> = [];
+    const removedCalls: string[] = [];
+    const mockAdapter = {
+      provider: 'google',
+      writeEvent: async (_secret: string, event: { externalId: string; summary: string }): Promise<CalendarWriteResult> => {
+        writtenCalls.push({ externalId: event.externalId, summary: event.summary });
+        if (event.externalId === ext1) {
+          await o.exec(o.member, 'kernel.calendar.event.update', { eventId: ev2.id, syncExternal: false });
+          await o.exec(o.member, 'kernel.calendar.event.cancel', { eventId: ev3.id });
+        }
+        return { ok: true };
+      },
+      removeEvent: async (_secret: string, externalId: string): Promise<CalendarWriteResult> => {
+        removedCalls.push(externalId);
+        return { ok: true };
+      },
+    } as unknown as CalendarAdapter;
+
+    const firstBatch = await runCalendarWriteBack(
+      { runtime: worker, broker: vault, adapters: { google_calendar: mockAdapter } },
+      { orgId: o.orgId },
+    );
+    expect(firstBatch).toEqual({ connections: 1, ran: 1, busy: 0, expiring: 0 });
+    expect(writtenCalls).toEqual([{ externalId: ext1, summary: 'First Batch Event' }]);
+    expect(writtenCalls.some((w) => w.externalId === ext2 || w.externalId === ext3)).toBe(false);
+    expect(removedCalls).toEqual([]);
+    const phase1Links = await admin((cl) =>
+      cl.query<{ event_id: string; state: string }>(
+        'SELECT event_id, state FROM ludy_kernel.calendar_event_link WHERE org_id = $1 AND connection_id = $2 ORDER BY event_id',
+        [o.orgId, c.connectionId],
+      ),
+    );
+    expect(phase1Links.rows).toEqual([{ event_id: ev1.id, state: 'written' }]);
+
+    // Phase 2: already-synced events queued for update; while ev1 updates, evB opts out and evC updates its title again.
+    const evB = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 900),
+      endsAt: at(day, 960),
+      timeZone: VN,
+      title: 'Synced Then Opted Out',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const evC = await o.exec<{ id: string }>(o.member, 'kernel.calendar.event.add', {
+      startsAt: at(day, 1020),
+      endsAt: at(day, 1080),
+      timeZone: VN,
+      title: 'Synced Then Edited',
+      kind: 'manual',
+      syncExternal: true,
+    });
+    const extB = writeBackEventId(o.orgId, evB.id, c.connectionId);
+    const extC = writeBackEventId(o.orgId, evC.id, c.connectionId);
+    const seedAdapter = {
+      provider: 'google',
+      writeEvent: async (): Promise<CalendarWriteResult> => ({ ok: true }),
+      removeEvent: async (): Promise<CalendarWriteResult> => ({ ok: true }),
+    } as unknown as CalendarAdapter;
+    await runCalendarWriteBack(
+      { runtime: worker, broker: vault, adapters: { google_calendar: seedAdapter } },
+      { orgId: o.orgId },
+    );
+
+    // Queue updates for ev1, evB, and evC.
+    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: ev1.id, title: 'First Batch Updated' });
+    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evB.id, title: 'Stale Title Should Not Send' });
+    await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evC.id, title: 'Stale Intermediate Title' });
+
+    writtenCalls.length = 0;
+    removedCalls.length = 0;
+    const phase2Adapter = {
+      provider: 'google',
+      writeEvent: async (_secret: string, event: { externalId: string; summary: string }): Promise<CalendarWriteResult> => {
+        writtenCalls.push({ externalId: event.externalId, summary: event.summary });
+        if (event.externalId === ext1) {
+          await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evB.id, syncExternal: false });
+          await o.exec(o.member, 'kernel.calendar.event.update', { eventId: evC.id, title: 'Fresh Mid-Batch Title' });
+        }
+        return { ok: true };
+      },
+      removeEvent: async (_secret: string, externalId: string): Promise<CalendarWriteResult> => {
+        removedCalls.push(externalId);
+        return { ok: true };
+      },
+    } as unknown as CalendarAdapter;
+
+    await runCalendarWriteBack(
+      { runtime: worker, broker: vault, adapters: { google_calendar: phase2Adapter } },
+      { orgId: o.orgId },
+    );
+    // evB receives zero outbound writeEvent; evC receives the fresh title (never the stale intermediate title).
+    expect(writtenCalls).toEqual([
+      { externalId: ext1, summary: 'First Batch Updated' },
+      { externalId: extC, summary: 'Fresh Mid-Batch Title' },
+    ]);
+    expect(removedCalls).toEqual([]);
+
+    // Next write-back pass cleans up evB's pre-existing Google copy cleanly and leaves the plan empty.
+    writtenCalls.length = 0;
+    removedCalls.length = 0;
+    await runCalendarWriteBack(
+      { runtime: worker, broker: vault, adapters: { google_calendar: phase2Adapter } },
+      { orgId: o.orgId },
+    );
+    expect(writtenCalls).toEqual([]);
+    expect(removedCalls).toEqual([extB]);
     expect(await plan(o, c.connectionId)).toEqual([]);
   });
 });

@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
+-- Dy AI CSKH & Sales Automation Slice 2 (#13463, docs/plan/dy-cskh-sales-automation.md):
+-- 1. Add nullable `dy_stale_followup_days` on `ludy_crm.deal_setting` (1..60, NULL defaults to 5 days
+--    out of the box for OPC/SME use without altering existing `stale_days` 7..60 / default 14 rule #2381).
+-- 2. Add nullable internal JSONB metadata column `dy_stale_triage` on `ludy_crm.deal` to persist
+--    automatic safe internal stale-deal priority, internal tags, idle days, and activity watermark via
+--    Runtime.execute() (Owner Decision A2: safe internal write; zero outbound auto-send).
+SET LOCAL lock_timeout = '2s';
+
+ALTER TABLE ludy_crm.deal_setting
+  ADD COLUMN IF NOT EXISTS dy_stale_followup_days smallint;
+ALTER TABLE ludy_crm.deal_setting
+  DROP CONSTRAINT IF EXISTS deal_setting_dy_stale_followup_days_check;
+ALTER TABLE ludy_crm.deal_setting
+  ADD CONSTRAINT deal_setting_dy_stale_followup_days_check
+  CHECK (dy_stale_followup_days IS NULL OR (dy_stale_followup_days BETWEEN 1 AND 60));
+
+GRANT UPDATE (dy_stale_followup_days) ON ludy_crm.deal_setting TO ludy_tenant;
+
+ALTER TABLE ludy_crm.deal
+  ADD COLUMN IF NOT EXISTS dy_stale_triage jsonb;
+ALTER TABLE ludy_crm.deal
+  DROP CONSTRAINT IF EXISTS deal_dy_stale_triage_check;
+ALTER TABLE ludy_crm.deal
+  ADD CONSTRAINT deal_dy_stale_triage_check
+  CHECK (dy_stale_triage IS NULL OR pg_catalog.jsonb_typeof(dy_stale_triage) = 'object');
+
+GRANT UPDATE (dy_stale_triage) ON ludy_crm.deal TO ludy_tenant;
+
+-- 3. Worker-only keyset definer listing active CRM-enabled orgs that have at least one open deal
+--    whose updated_at is at or past the org's configured Dy stale threshold (COALESCE(dy_stale_followup_days, 5)),
+--    regardless of deal_next_step state so 1..6-day thresholds and deals with existing next steps are always covered.
+CREATE OR REPLACE FUNCTION ludy_crm.dy_stale_deal_orgs(p_after uuid DEFAULT NULL, p_limit integer DEFAULT 200)
+RETURNS TABLE (org_id uuid)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER')
+     OR ludy_kernel.ctx_actor_type() IS NOT NULL THEN
+    RAISE EXCEPTION 'CRM_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  RETURN QUERY
+  SELECT t.org_id
+  FROM ludy_kernel.tenant t
+  LEFT JOIN ludy_crm.deal_setting ds
+    ON ds.org_id = t.org_id
+  WHERE t.status = 'active'
+    AND (p_after IS NULL OR t.org_id > p_after)
+    AND ludy_kernel.org_app_on(t.org_id, 'crm')
+    AND EXISTS (
+      SELECT 1
+      FROM ludy_crm.deal d
+      JOIN ludy_crm.pipeline_stage s
+        ON s.org_id = d.org_id
+       AND s.id = d.stage_id
+      WHERE d.org_id = t.org_id
+        AND d.closed_at IS NULL
+        AND s.kind = 'open'
+        AND d.updated_at <= pg_catalog.now() - pg_catalog.make_interval(days => COALESCE(ds.dy_stale_followup_days, 5)::integer)
+    )
+  ORDER BY t.org_id ASC
+  LIMIT LEAST(GREATEST(COALESCE(p_limit, 200), 1), 1000);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_crm.dy_stale_deal_orgs(uuid, integer) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_crm.dy_stale_deal_orgs(uuid, integer) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_crm.dy_stale_deal_orgs(uuid, integer) TO ludy_worker;

@@ -735,7 +735,18 @@ interface WriteBackBatch {
 // and each outcome is recorded as it happens, so a crash between a call and its record only repeats a call. Null when the
 // batch ended (done, or left for the next sweep), an outcome when the connection must stop there.
 async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | null> {
-  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId, now: b.now().toISOString() }, b.options);
+  const planNow = b.now().toISOString();
+  const plan = await b.runtime.query<{ actions: WriteBackAction[] }>('kernel.calendar.writeback_plan', { connectionId: b.connectionId, now: planNow }, b.options);
+  const recheckAction = async (planned: WriteBackAction): Promise<WriteBackAction | null> => {
+    const freshPlan = await b.runtime.query<{ actions: WriteBackAction[] }>(
+      'kernel.calendar.writeback_plan',
+      { connectionId: b.connectionId, now: planNow, eventId: planned.eventId },
+      b.options,
+    );
+    const fresh = freshPlan.actions.find((x) => x.eventId === planned.eventId);
+    if (!fresh || fresh.kind !== planned.kind) return null;
+    return fresh;
+  };
   const call = (a: WriteBackAction, secret: string) =>
     a.kind === 'delete' || a.summary === null || a.startsAt === null || a.endsAt === null
       ? b.adapter.removeEvent(secret, a.externalId)
@@ -775,11 +786,22 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       }
     }
     first = false;
-    let result = await call(a, b.secret());
+    // Re-check the event's current DB state (sync_external, status, latest fields) immediately before the external call (#13426).
+    let action = await recheckAction(a);
+    if (!action) {
+      b.onIncomplete?.();
+      continue;
+    }
+    let result = await call(action, b.secret());
     if ('refused' in result) {
       const next = await b.onRefused(result.refused);
       if (typeof next !== 'string') return next;
-      result = await call(a, next);
+      action = await recheckAction(a);
+      if (!action) {
+        b.onIncomplete?.();
+        continue;
+      }
+      result = await call(action, next);
       if ('refused' in result) {
         const stopped = await b.onRefused(result.refused);
         return typeof stopped === 'string' ? { outcome: 'retry', reason: result.refused } : stopped;
@@ -796,7 +818,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     if ('failed' in result && result.transient === true) {
       b.onIncomplete?.();
       forbiddenRun = 0;
-      await record(a, 'error', result.failed);
+      await record(action, 'error', result.failed);
       transientRun += 1;
       if (transientRun >= 2) return null;
       continue;
@@ -807,7 +829,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // in a row if the permission was removed for the connection. Reconnecting or re-enabling write-back resets attempts.
     if ('scope' in result) {
       b.onIncomplete?.();
-      await record(a, 'error', 'forbidden');
+      await record(action, 'error', 'forbidden');
       forbiddenRun += 1;
       if (forbiddenRun >= 3) return null;
       continue;
@@ -820,10 +842,10 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // written below, and the booking learns its outcome from the delayed crm-booking-meet job within minutes. The settle is the crm module's
     // command: with crm off there is no booking to tell.
     let conferenceStillPending = false;
-    if (a.kind === 'upsert' && a.conference && 'ok' in result) {
+    if (action.kind === 'upsert' && action.conference && 'ok' in result) {
       if (b.runtime.installed('crm')) {
         try {
-          await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
+          await b.runtime.execute('crm.booking.meeting_settle', { calendarEventId: action.eventId, url: result.meetUrl ?? null }, b.options);
         } catch (error: unknown) {
           console.error('[calendar-sync] settling the Meet of a booking failed', error instanceof Error ? error.name : typeof error);
         }
@@ -832,7 +854,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       try {
         const settled = await b.runtime.execute<{ settled: boolean; updated: boolean; pending?: boolean }>(
           'kernel.calendar.event.settle_join_url',
-          { calendarEventId: a.eventId, url: result.meetUrl ?? null, ...(result.meetPending ? { pending: true } : {}) },
+          { calendarEventId: action.eventId, url: result.meetUrl ?? null, ...(result.meetPending ? { pending: true } : {}) },
           b.options,
         );
         if (settled.pending === true) conferenceStillPending = true;
@@ -845,8 +867,8 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // gone: the member deleted the event by hand (an upsert) or it was not there (a delete): either way it stays gone
     // until its booking changes.
     await record(
-      a,
-      written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error',
+      action,
+      written ? (action.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error',
       conferenceStillPending ? 'conference_pending' : 'failed' in result ? result.failed : 'failed',
     );
   }
