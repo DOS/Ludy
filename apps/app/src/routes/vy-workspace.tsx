@@ -225,7 +225,7 @@ export function VyWorkspacePage() {
   const orgId = orgEntry?.orgId ?? '';
   const roleHere = orgEntry?.role;
 
-  const { orgDetail, canUseVy } = useOrgPermissions(Boolean(orgId));
+  const { orgDetail, role: orgDetailRole, canUseVy } = useOrgPermissions(Boolean(orgId));
   const permissionsLoaded = orgDetail.isSuccess;
 
   const aiMeter = useQuery({
@@ -1249,6 +1249,7 @@ export function VyWorkspacePage() {
               canUseVy={canUseVy}
               permissionsLoaded={permissionsLoaded}
               aiMeter={aiMeter.data}
+              role={orgDetailRole ?? roleHere}
               embedded={true}
               layout="workspace"
               starterPrompts={starterPrompts}

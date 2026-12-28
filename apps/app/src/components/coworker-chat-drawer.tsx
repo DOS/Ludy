@@ -70,6 +70,7 @@ import {
 } from '../lib/coworker-chat-attachments.ts';
 import { ApiError } from '../lib/errors.ts';
 import { isKernelErrorCode } from '../lib/kernel-errors.ts';
+import type { Role } from '../lib/members.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
@@ -247,6 +248,7 @@ export interface CoworkerChatPanelProps {
   canUseVy: boolean;
   permissionsLoaded: boolean;
   aiMeter: AiMeterData | undefined;
+  role?: Role | undefined;
   initialPrompt?: string | null | undefined;
   onClose?: (() => void) | undefined;
   composerRef?: RefObject<HTMLTextAreaElement | null> | undefined;
@@ -287,6 +289,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   canUseVy,
   permissionsLoaded,
   aiMeter,
+  role,
   initialPrompt = null,
   onClose,
   composerRef,
@@ -2138,7 +2141,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               <SafeChatMarkdown text={message.text} />
             )}
             {connectors.map((connector) => (
-              <VyInlineConnectCard key={connector} connector={connector} slug={slug} installedModules={orgInstalledModules} onNavigate={onClose} />
+              <VyInlineConnectCard
+                key={connector}
+                connector={connector}
+                slug={slug}
+                installedModules={orgInstalledModules}
+                canConnectPersonal={role !== 'viewer'}
+                onNavigate={onClose}
+              />
             ))}
             {onOpenEntity && entityRefs.length > 0 ? (
               <div className="flex flex-wrap gap-1.5" data-testid="vy-entity-chips">

@@ -784,7 +784,7 @@ export const vi = {
     streamingLabel: '{name} đang trả lời...',
     toolTrace: {
       working: 'Đang xử lý...',
-      used: 'Đã dùng {count} công cụ',
+      used: 'Đã dùng {count, number} công cụ',
       unnamedTool: 'Công cụ',
       seconds: '{value} giây',
       status: {

@@ -180,6 +180,11 @@ describe('components', () => {
     expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={['crm']} />)).toContain('href="/acme/settings/sales#rep-mailbox"');
     expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} />)).toContain('href="/acme/ai-connections"');
     expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={[]} />)).toBe('');
+    expect(render(<VyInlineConnectCard connector="gmail" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toBe('');
+    expect(render(<VyInlineConnectCard connector="google_calendar" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toBe('');
+    expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} canConnectPersonal={false} />)).toContain(
+      'href="/acme/ai-connections"',
+    );
     config.mcpEnabled = false;
     expect(render(<VyInlineConnectCard connector="ludy_mcp" slug="acme" installedModules={['crm']} />)).toBe('');
     expect(missingConnectorsOf([{ id: 'c1', tool: null, status: 'error', missingConnector: 'gmail' }])).toEqual(['gmail']);

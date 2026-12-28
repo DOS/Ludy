@@ -26,15 +26,19 @@ export function VyInlineConnectCard({
   connector,
   slug,
   installedModules,
+  canConnectPersonal = true,
   onNavigate,
 }: {
   connector: VyConnector;
   slug: string;
   installedModules: readonly string[];
+  canConnectPersonal?: boolean | undefined;
   onNavigate?: (() => void) | undefined;
 }) {
   const t = useTranslations('coworkerChat.connectCard');
   if (connector === 'ludy_mcp' && !mcpScreenOn()) return null;
+  // Viewers cannot connect personal mailboxes (hidden section) or external calendars (read-only) in Settings.
+  if ((connector === 'gmail' || connector === 'google_calendar') && !canConnectPersonal) return null;
   // The member's own mailbox is a section of the CRM settings.
   if (connector === 'gmail' && !installedModules.includes('crm')) return null;
   const target = VY_CONNECT_CARD_TARGETS[connector];
