@@ -66356,6 +66356,7 @@ export const en = {
         },
         thread: {
           archive: 'Archive an AI coworker conversation thread',
+          cache_events: 'Cache conversation message history for an AI coworker thread',
           create: 'Create an AI coworker conversation thread',
           get: 'Get an AI coworker conversation thread',
           list: 'List AI coworker conversation threads',

@@ -66406,6 +66406,7 @@ export const vi = {
         },
         thread: {
           archive: 'Lưu trữ cuộc trò chuyện với đồng nghiệp AI',
+          cache_events: 'Lưu bộ nhớ đệm lịch sử tin nhắn của cuộc trò chuyện với đồng nghiệp AI',
           create: 'Tạo cuộc trò chuyện mới với đồng nghiệp AI',
           get: 'Xem thông tin một cuộc trò chuyện với đồng nghiệp AI',
           list: 'Xem danh sách cuộc trò chuyện với đồng nghiệp AI',
