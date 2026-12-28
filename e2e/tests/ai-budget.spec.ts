@@ -25,8 +25,8 @@ test('the AI meter says AI is off, the Agents page shows the month by feature, a
     await expect(page.getByRole('heading', { name: 'Chứng từ chờ duyệt' })).toBeVisible();
     const meter = page.getByTestId('ai-meter');
     await expect(meter).toHaveAttribute('data-state', 'off');
-    await expect(meter).toContainText('AI đang tắt trên máy chủ này');
-    await expect(meter).toContainText('Sổ sách, duyệt chứng từ và xuất báo cáo vẫn chạy bình thường');
+    await expect(meter).toContainText('AI đang tắt trên hệ thống');
+    await expect(meter).toContainText('sổ sách và duyệt chứng từ vẫn chạy bình thường');
   });
 
   await test.step('the month so far, by feature, from the ledger (numbers only)', async () => {

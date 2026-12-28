@@ -77,9 +77,10 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await expect(page.getByTestId('org-app-social').getByRole('switch')).toBeChecked();
   await page.goto(`/${slug}/social`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/social`));
-  // The screen is there, not a loading or an error state: Marketing is active in the App Switcher and the Social page shows its own subtitle.
+  // The screen is there, not a loading or an error state: Marketing is active in the App Switcher and the Social page shows its own heading and (i) info trigger.
   await expect(page.getByRole('navigation', { name: 'Ứng dụng' }).getByRole('link', { name: /Marketing/ })).toBeVisible();
-  await expect(page.getByRole('main').getByText('Soạn một lần, chỉnh theo từng kênh')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { name: 'Bài đăng' })).toBeVisible();
+  await expect(page.getByRole('main').getByRole('button', { name: 'Bài đăng' })).toBeVisible();
 });
 
 // Another open tab of the same company follows within seconds, through the stream: a screen of the app that was switched off goes to the overview.

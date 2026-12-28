@@ -475,7 +475,9 @@ describe('FinanceCostingPage Global & VN parity (#12437)', () => {
         </OrgCurrencyProvider>
       </QueryClientProvider>,
     );
-    expect(htmlEn).not.toMatch(/<button[^>]*aria-label=/);
+    // Static SSR check: no text button with aria-label diverging from visible text (icon-only InfoPopover triggers require aria-label)
+    const htmlWithoutInfoTriggers = htmlEn.replace(/<button[^>]*data-slot="info-popover-trigger"[^>]*>[\s\S]*?<\/button>/g, '');
+    expect(htmlWithoutInfoTriggers).not.toMatch(/<button[^>]*aria-label=/);
 
     // 1:1 en.ts / vi.ts financeCosting namespace parity and zero em dashes
     const enKeys = collectKeyPaths(en.financeCosting as unknown as Record<string, unknown>);

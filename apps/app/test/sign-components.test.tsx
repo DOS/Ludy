@@ -8,6 +8,14 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { catalog } from '../src/i18n/runtime.ts';
 
+vi.mock('@ludy/ui/components/info-popover', async () => {
+  const { createElement } = await import('react');
+  return {
+    InfoPopover: ({ label, children }: { label: string; children?: ReactNode }) =>
+      createElement('span', { 'data-slot': 'info-popover-trigger', 'aria-label': label }, children),
+  };
+});
+
 vi.mock('@ludy/ui/components/sheet', async () => {
   const { createElement } = await import('react');
   return {
