@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// API-side orchestrator for Dy AI CSKH & Sales Slice 1 (#13371, docs/plan/dy-cskh-sales-automation.md):
+// 1. Help Center RAG Cited Reply Draft (`draftHelpCenterReplyForConversation`):
+//    - Queries strictly org-scoped published Help Center articles under caller RLS (`crm.dy_cskh.help_rag_source`).
+//    - Runs metered `crm.help_center_reply_draft` outside any DB transaction, verifying every cited articleId
+//      against the org-scoped retrieved set.
+//    - Falls back cleanly with `matchedArticles` quick-insert links when AI is off, kill-switched, budget-exhausted,
+//      or refused. Never writes to DB and never sends any outbound message.
+// 2. Automatic Safe Internal Lead Triage (`triageConversationForInbox`):
+//    - Computes deterministic baseline + optional metered `crm.lead_triage` outside any DB transaction.
+//    - Persists strictly internal non-PII triage metadata via `Runtime.execute('crm.dy_cskh.triage_save', ...)`
+//      (Owner Decision A2: safe internal write; zero outbound customer sends).
+import {
+  AiBudgetExhaustedError,
+  computeDeterministicLeadTriage,
+  type InboxReader,
+} from '@ludy/agent';
+import {
+  DY_HELP_RAG_CITATIONS_MAX,
+  DY_HELP_RAG_MATCHES_MAX,
+  type DyConversationTriage,
+  type DyConversationTriageInput,
+  type DyConversationTriageResult,
+  type DyHelpCitation,
+  type DyHelpReplyAiState,
+  type DyHelpReplyDraftInput,
+  type DyHelpReplyDraftResult,
+  type DyTriageAiState,
+} from '@ludy/kernel-contract';
+import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import type { DyHelpRagCandidateArticle, DyHelpRagSource, DyTriageSource } from '@ludy/mod-crm';
+import type { DraftBudget } from './ai-draft-limit.ts';
+
+export interface DyCskhAi {
+  reader: Partial<Pick<InboxReader, 'draftHelpCenterReply' | 'classifyLeadTriage'>> | null;
+  draftBudget: DraftBudget;
+  triageBudget: DraftBudget;
+}
+
+export function dyCskhAi(
+  reader: DyCskhAi['reader'],
+  draftBudget: DraftBudget,
+  triageBudget: DraftBudget,
+): DyCskhAi {
+  return { reader, draftBudget, triageBudget };
+}
+
+function toCitation(article: DyHelpRagCandidateArticle): DyHelpCitation {
+  return {
+    articleId: article.articleId,
+    slug: article.slug,
+    title: article.title,
+    summary: article.summary,
+    publicPath: article.publicPath,
+  };
+}
+
+export async function draftHelpCenterReplyForConversation(
+  runtime: Runtime,
+  ai: DyCskhAi,
+  orgId: string,
+  actor: UserActor,
+  input: DyHelpReplyDraftInput,
+): Promise<DyHelpReplyDraftResult> {
+  const source = await runtime.query<DyHelpRagSource>('crm.dy_cskh.help_rag_source', input, {
+    actor,
+    orgId,
+  });
+
+  const matchedArticles = source.matchedArticles
+    .slice(0, DY_HELP_RAG_MATCHES_MAX)
+    .map(toCitation);
+
+  const fallback = (state: DyHelpReplyAiState): DyHelpReplyDraftResult => ({
+    ai: state,
+    tainted: false,
+    portalEnabled: source.portalEnabled,
+    orgSlug: source.orgSlug,
+    draft: null,
+    citations: [],
+    matchedArticles,
+  });
+
+  const hasCustomerText =
+    source.hasPendingCustomerMessage &&
+    source.messages.some((m) => m.direction === 'in' && m.body.trim().length > 0);
+  if (!hasCustomerText) return fallback('no_text');
+  if (source.matchedArticles.length === 0) return fallback('no_articles');
+
+  const ask = ai.reader?.draftHelpCenterReply;
+  if (!ask || source.aiStopped) return fallback('off');
+  if (!source.wordsAllowed) return fallback('words_off');
+
+  const ticket = ai.draftBudget.take(orgId, actor.userId);
+  if (!ticket.allowed) return fallback('busy');
+
+  try {
+    const result = await ask({
+      language: source.language,
+      orgName: source.orgName,
+      messages: source.messages,
+      articles: source.matchedArticles,
+    });
+    if (result.kind !== 'ok') {
+      if (result.code === 'NO_ARTICLES') return fallback('no_articles');
+      if (result.code === 'EMPTY') return fallback('no_text');
+      return fallback('refused');
+    }
+
+    // Re-verify citation IDs against the org-scoped retrieved map before returning to caller.
+    const byId = new Map(source.matchedArticles.map((a) => [a.articleId, a]));
+    const citations: DyHelpCitation[] = [];
+    for (const id of result.citedArticleIds) {
+      const matched = byId.get(id);
+      if (!matched) return fallback('refused');
+      citations.push(toCitation(matched));
+      if (citations.length >= DY_HELP_RAG_CITATIONS_MAX) break;
+    }
+    if (citations.length === 0) return fallback('refused');
+
+    return {
+      ai: 'used',
+      tainted: true,
+      portalEnabled: source.portalEnabled,
+      orgSlug: source.orgSlug,
+      draft: result.draft,
+      citations,
+      matchedArticles,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AiBudgetExhaustedError) return fallback('budget');
+    console.error(
+      '[dy-cskh-ai] Help Center reply draft failed',
+      error instanceof Error ? error.name : typeof error,
+    );
+    return fallback('failed');
+  } finally {
+    ticket.release();
+  }
+}
+
+export async function triageConversationForInbox(
+  runtime: Runtime,
+  ai: DyCskhAi,
+  orgId: string,
+  actor: UserActor,
+  input: DyConversationTriageInput,
+): Promise<DyConversationTriageResult> {
+  const source = await runtime.query<DyTriageSource>('crm.dy_cskh.triage_source', input, {
+    actor,
+    orgId,
+  });
+
+  // Idempotent per (conversationId, lastSeq) unless caller explicitly forces refresh.
+  if (
+    !input.force &&
+    source.existingTriage !== null &&
+    source.existingTriage.lastSeq === source.lastSeq
+  ) {
+    return {
+      ai: 'cached',
+      persisted: false,
+      triage: source.existingTriage,
+    };
+  }
+
+  const triageInput = {
+    language: source.language,
+    channelProvider: source.channelProvider,
+    conversationKind: source.conversationKind,
+    hasLinkedParty: source.hasLinkedParty,
+    hasMatchedHelpArticle: source.hasMatchedHelpArticle,
+    inboundMessages: source.inboundMessages,
+  };
+
+  const baseline = computeDeterministicLeadTriage(triageInput);
+  let aiState: DyTriageAiState = 'off';
+  let finalComputed = baseline;
+  let triageSource: 'ai' | 'deterministic' = 'deterministic';
+
+  const ask = ai.reader?.classifyLeadTriage;
+  if (source.inboundMessages.length === 0) {
+    aiState = 'off';
+  } else if (!ask || source.aiStopped) {
+    aiState = 'off';
+  } else if (!source.wordsAllowed) {
+    aiState = 'words_off';
+  } else {
+    const ticket = ai.triageBudget.take(orgId, actor.userId);
+    if (!ticket.allowed) {
+      aiState = 'busy';
+    } else {
+      try {
+        const result = await ask(triageInput);
+        if (result.kind === 'ok') {
+          finalComputed = result.triage;
+          triageSource = 'ai';
+          aiState = 'used';
+        } else {
+          aiState = 'refused';
+        }
+      } catch (error: unknown) {
+        if (error instanceof AiBudgetExhaustedError) {
+          aiState = 'budget';
+        } else {
+          console.error(
+            '[dy-cskh-ai] Lead triage failed',
+            error instanceof Error ? error.name : typeof error,
+          );
+          aiState = 'failed';
+        }
+      } finally {
+        ticket.release();
+      }
+    }
+  }
+
+  const triage: DyConversationTriage = {
+    intent: finalComputed.intent,
+    score: finalComputed.score,
+    tier: finalComputed.tier,
+    rationale: finalComputed.rationale,
+    tags: [...finalComputed.tags],
+    source: triageSource,
+    lastSeq: source.lastSeq,
+    triagedAt: new Date().toISOString(),
+  };
+
+  // Owner Decision A2: strictly internal safe write through Runtime.execute(); ZERO outbound sends.
+  const saved = await runtime.execute<DyConversationTriage>(
+    'crm.dy_cskh.triage_save',
+    {
+      conversationId: source.conversationId,
+      triage,
+    },
+    { actor, orgId },
+  );
+
+  return {
+    ai: aiState,
+    persisted: true,
+    triage: saved,
+  };
+}

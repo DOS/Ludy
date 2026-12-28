@@ -780,6 +780,14 @@ import {
   zHelpCollectionUpdateInput,
 } from './crm-help-center.ts';
 import {
+  zDyConversationTriageGetInput,
+  zDyConversationTriageGetResult,
+  zDyConversationTriageInput,
+  zDyConversationTriageResult,
+  zDyHelpReplyDraftInput,
+  zDyHelpReplyDraftResult,
+} from './crm-dy-cskh.ts';
+import {
   zOrderReturnClaimCloseInput,
   zOrderReturnClaimCreateInput,
   zOrderReturnClaimCreateReplacementInput,
@@ -2349,6 +2357,12 @@ export const crmContract = {
     draftFromConversation: oc
       .input(zHelpArticleDraftFromConversationInput)
       .output(zHelpArticleDraftFromConversationResult),
+  },
+  // Dy AI CSKH & Sales Slice 1 (#13371): org-scoped Help Center RAG cited reply drafts and automatic safe internal lead triage.
+  dyCskh: {
+    helpReplyDraft: oc.input(zDyHelpReplyDraftInput).output(zDyHelpReplyDraftResult),
+    triageConversation: oc.input(zDyConversationTriageInput).output(zDyConversationTriageResult),
+    triageGet: oc.input(zDyConversationTriageGetInput).output(zDyConversationTriageGetResult),
   },
   // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
   orderReturns: {
