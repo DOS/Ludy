@@ -2,6 +2,7 @@ import { pricingEn } from './pricing';
 import type { Dictionary } from './vi';
 import { N, team } from './roster';
 import { GITHUB_URL } from './site';
+import { STATS } from './stats';
 
 // English copy. The example company, its vendors, amounts and document numbers stay Vietnamese: they are the sample
 // documents a Vietnamese business would see.
@@ -284,7 +285,7 @@ export const en: Dictionary = {
   },
   appCards: {
     title: 'Nine core apps. One shared source of truth.',
-    desc: 'All 9 core apps across 13 modules on one shared ledger, with no re-entry across invoices, deals, payroll, or team chat.',
+    desc: `All 9 core apps across ${STATS.modules} modules on one shared ledger, with no re-entry across invoices, deals, payroll, or team chat.`,
     details: 'Learn more',
     tryCta: 'Start free',
     coworkerPrefix: 'AI coworker:',
