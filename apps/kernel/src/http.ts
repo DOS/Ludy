@@ -92,6 +92,8 @@ import {
   VOUCHER_TYPES,
   type VoucherType,
   zEmailPreviewTicketInput,
+  zMailMessagePreviewTicketInput,
+  type MailMessagePreviewSourceView,
   zMeetingTranscriptImport,
   BALANCE_CONFIRMATION_TOKEN_PATTERN,
   DOCUMENT_REQUEST_TOKEN_PATTERN,
@@ -244,6 +246,16 @@ import {
   verifyEmailPreviewTicket,
   wellFormedEmailPreviewTicket,
 } from './email-preview-ticket.ts';
+import {
+  MAIL_PREVIEW_TICKET_KEY_LABEL,
+  MAIL_PREVIEW_TICKET_MAX_TTL_SECONDS,
+  MAIL_PREVIEW_TICKET_PURPOSE,
+  mailPreviewCsp,
+  mailPreviewTicketKey,
+  signMailPreviewTicket,
+  verifyMailPreviewTicket,
+  wellFormedMailPreviewTicket,
+} from './mail-preview-ticket.ts';
 import { BODY_STALL_TIMEOUT_MS } from './upload-timeouts.ts';
 import { logEvent, runWithLogContext, setLogContext } from './log.ts';
 import { apiOrigins, appOrigins, appUrl, isAllowedAppOrigin, publicAuthUrl, resolveAllowedApiOrigin, type Config } from './config.ts';
@@ -2125,6 +2137,61 @@ export function createHttpApp(deps: HttpDeps) {
   const canonicalAppOrigin = URL.canParse(appUrl(config)) ? new URL(appUrl(config)).origin : null;
   const oauthPendingSelections = deps.channels?.oauthPendingSelections ?? new OAuthPendingSelectionStore(deps.channels?.connectClock ? { now: deps.channels.connectClock } : {});
   const rpcChannels = deps.channels ? { ...deps.channels, oauthPendingSelections, allowedAppOrigins: configuredAppOrigins } : undefined;
+  const deriveMailPreviewTicketKey = (): Buffer | null => {
+    try {
+      const broker = deps.broker ?? createCredentialBroker(config);
+      if (broker.id !== 'none' && broker.derive) {
+        return broker.derive(MAIL_PREVIEW_TICKET_KEY_LABEL);
+      }
+    } catch {
+      // Fall through to AUTH_JWT_SECRET check below.
+    }
+    if (typeof config.AUTH_JWT_SECRET === 'string' && config.AUTH_JWT_SECRET.trim().length > 0) {
+      return mailPreviewTicketKey(config.AUTH_JWT_SECRET);
+    }
+    return null;
+  };
+  const mintMailPreviewTicket = (args: {
+    orgId: string;
+    user: AuthUser;
+    messageId: string;
+    allowRemoteImages: boolean;
+  }): { previewUrl: string; expiresInSeconds: number } => {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const tokenExp = args.user.tokenExp;
+    if (tokenExp === undefined) {
+      throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+    }
+    if (tokenExp <= nowSeconds) {
+      throw new DomainError('UNAUTHENTICATED', 401, 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn');
+    }
+    const exp = Math.min(nowSeconds + MAIL_PREVIEW_TICKET_MAX_TTL_SECONDS, tokenExp);
+    const key = deriveMailPreviewTicketKey();
+    if (!key) {
+      throw new DomainError('MAIL_PREVIEW_UNAVAILABLE', 503, 'Không thể cấp vé xem trước thư lúc này');
+    }
+    try {
+      const ticket = signMailPreviewTicket(key, {
+        orgId: args.orgId,
+        userId: args.user.userId,
+        sessionId: args.user.sessionId,
+        aal: args.user.aal,
+        mfaAt: args.user.mfaAt,
+        messageId: args.messageId,
+        allowRemoteImages: args.allowRemoteImages,
+        purpose: MAIL_PREVIEW_TICKET_PURPOSE,
+        iat: nowSeconds,
+        exp,
+      });
+      const previewOrigin = trimTrailingSlashes(config.USER_CONTENT_URL ?? config.PUBLIC_URL);
+      return {
+        previewUrl: `${previewOrigin}/api/mail/message-preview?ticket=${encodeURIComponent(ticket)}`,
+        expiresInSeconds: exp - nowSeconds,
+      };
+    } finally {
+      key.fill(0);
+    }
+  };
   const rpc = createRpcHandler(
     runtime,
     deps.mailer ? createInviteMailSender(deps.mailer, appUrl(config), {}, config.INBOUND_DOMAIN && config.INBOUND_SECRET ? config.INBOUND_DOMAIN : null, config.BRAND_NAME) : undefined,
@@ -2170,6 +2237,7 @@ export function createHttpApp(deps: HttpDeps) {
           return res;
         }
       : undefined,
+    mintMailPreviewTicket,
   );
   const perMinute = config.API_RATE_LIMIT_PER_MINUTE;
   const limiter = deps.rateLimiter !== undefined ? deps.rateLimiter : perMinute > 0 ? new RateLimiter({ perMinute }) : null;
@@ -2225,8 +2293,9 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
   // Allow cross-origin iframe embedding on /-/sign ONLY when ?embed=1&org=<slug> emitted validated HTTPS frame-ancestors (#9930),
-  // and cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307).
-  // Runs outside secureHeaders so the outer pass preserves Cross-Origin-Resource-Policy: cross-origin after secureHeaders runs.
+  // cross-origin script embedding for the public website live chat widget on GET/HEAD /api/web-chat/widget.js (#12307),
+  // and iframe embedding for GET/HEAD /api/mail/message-preview using its strict CSP frame-ancestors (#13487).
+  // Runs outside secureHeaders so the outer pass preserves headers after secureHeaders runs without registering an ALL route on GET-only endpoints.
   app.use('*', async (c, next) => {
     await next();
     if (c.req.path === SIGN_PAGE_PATH || c.req.path.startsWith(`${HELP_CENTER_PUBLIC_PREFIX}/`)) {
@@ -2235,6 +2304,11 @@ export function createHttpApp(deps: HttpDeps) {
         c.res.headers.delete('x-frame-options');
         c.res.headers.set('cross-origin-resource-policy', 'cross-origin');
       }
+    } else if (
+      c.req.path === '/api/mail/message-preview' &&
+      (c.req.method === 'GET' || c.req.method === 'HEAD')
+    ) {
+      c.res.headers.delete('x-frame-options');
     } else if (
       c.req.path === '/api/web-chat/widget.js' &&
       (c.req.method === 'GET' || c.req.method === 'HEAD') &&
@@ -11366,6 +11440,110 @@ export function createHttpApp(deps: HttpDeps) {
     }
   });
 
+  // Sandboxed HTML message preview for Ludy Mail (#13487, Refs #13355, ADR-0071).
+  // Ticket-authenticated, bound to active session/user/org/mailbox RLS, with strict sandbox CSP.
+  const mailPreviewFailures = new RateLimiter({ perMinute: STREAM_REDEEM_FAILURES_PER_MINUTE });
+  const escapePlainTextHtml = (text: string): string =>
+    text
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  app.get('/api/mail/message-preview', async (c) => {
+    if (!runtime.installed('mail')) return c.notFound();
+    const client = clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS));
+    const budget = mailPreviewFailures.take(client);
+    if (!budget.allowed) {
+      c.header('retry-after', String(budget.retryAfterSeconds));
+      return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: budget.retryAfterSeconds }, 429);
+    }
+    const outcome = { refused: false };
+    try {
+      const refused = () => {
+        warnIfUntrustedProxy(c, config.TRUSTED_PROXY_HOPS);
+        outcome.refused = true;
+        return c.json({ code: 'MAIL_PREVIEW_TICKET_INVALID' }, 401);
+      };
+      const ticket = c.req.query('ticket');
+      if (!wellFormedMailPreviewTicket(ticket)) return refused();
+      const key = deriveMailPreviewTicketKey();
+      if (!key) return refused();
+      let payload;
+      try {
+        payload = verifyMailPreviewTicket(ticket, key, Math.floor(Date.now() / 1000));
+      } finally {
+        key.fill(0);
+      }
+      if (!payload || payload.purpose !== MAIL_PREVIEW_TICKET_PURPOSE) return refused();
+      const decision = limiter?.take(payload.userId);
+      if (decision && !decision.allowed) {
+        c.header('retry-after', String(decision.retryAfterSeconds));
+        return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds: decision.retryAfterSeconds }, 429);
+      }
+      setLogContext({ orgId: payload.orgId });
+      const actor: UserActor = {
+        type: 'user',
+        userId: payload.userId,
+        aal: payload.aal,
+        sessionId: payload.sessionId,
+        mfaAt: payload.mfaAt,
+      };
+      let source: MailMessagePreviewSourceView;
+      try {
+        await runtime.query(STREAM_CHECK_QUERY, {}, { actor, orgId: payload.orgId });
+        source = await runtime.query<MailMessagePreviewSourceView>(
+          'mail.message.preview_source',
+          { messageId: payload.messageId },
+          { actor, orgId: payload.orgId },
+        );
+      } catch (error) {
+        if (error instanceof DomainError && error.status >= 400 && error.status < 500) return refused();
+        return problem(c, error);
+      }
+
+      let htmlBody: string;
+      if (source.sanitizedHtmlKey) {
+        const keyLower = source.sanitizedHtmlKey.toLowerCase();
+        const expectedPrefix = `mail/${payload.orgId.toLowerCase()}/`;
+        const expectedSha = keyLower.startsWith(expectedPrefix) ? keyLower.slice(expectedPrefix.length) : '';
+        if (!/^[0-9a-f]{64}$/.test(expectedSha)) {
+          return refused();
+        }
+        try {
+          const bytes = await store.get(source.sanitizedHtmlKey, null, 2 * 1024 * 1024);
+          if (sha256Hex(bytes) !== expectedSha) {
+            return refused();
+          }
+          htmlBody = Buffer.from(bytes).toString('utf8');
+        } catch (error) {
+          if (error instanceof BlobNotFoundError) {
+            htmlBody = `<!doctype html><html><head><meta charset="utf-8"></head><body><pre style="white-space:pre-wrap;font-family:system-ui,-apple-system,sans-serif;margin:0">${escapePlainTextHtml(source.bodyText)}</pre></body></html>`;
+          } else {
+            return problem(c, error);
+          }
+        }
+      } else {
+        htmlBody = `<!doctype html><html><head><meta charset="utf-8"></head><body><pre style="white-space:pre-wrap;font-family:system-ui,-apple-system,sans-serif;margin:0">${escapePlainTextHtml(source.bodyText)}</pre></body></html>`;
+      }
+
+      return new Response(htmlBody, {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': mailPreviewCsp(previewFrameAncestors, payload.allowRemoteImages),
+          'referrer-policy': 'no-referrer',
+          'cache-control': 'private, no-store',
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'same-site',
+          'content-disposition': 'inline',
+        },
+      });
+    } finally {
+      if (!outcome.refused) mailPreviewFailures.refund(client);
+    }
+  });
+
   const rateLimited = (c: Context, retryAfterSeconds: number) => {
     c.header('retry-after', String(retryAfterSeconds));
     return c.json({ code: 'RATE_LIMITED', message: 'Bạn gửi quá nhiều yêu cầu, hãy thử lại sau', retryAfterSeconds }, 429);
@@ -11689,6 +11867,34 @@ export function createHttpApp(deps: HttpDeps) {
         previewUrl: `${previewOrigin}/api/email/preview?ticket=${encodeURIComponent(ticket)}`,
         expiresInSeconds: exp - nowSeconds,
       });
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // Short-lived ticket for GET /api/mail/message-preview (#13487, Refs #13355), behind bearer check.
+  app.post('/api/mail/message-preview/ticket', bodyLimit({ maxSize: 2048 }), async (c) => {
+    c.header('cache-control', 'no-store');
+    try {
+      if (!runtime.installed('mail')) return c.notFound();
+      const user = c.get('user');
+      const body = await c.req.json().catch(() => null);
+      const parsed = zMailMessagePreviewTicketInput.safeParse(body);
+      if (!parsed.success) throw new DomainError('VALIDATION', 422, 'Yêu cầu xem trước thư không hợp lệ');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      await runtime.query<MailMessagePreviewSourceView>(
+        'mail.message.preview_source',
+        { messageId: parsed.data.messageId },
+        { actor: actorOf(user), orgId },
+      );
+      return c.json(
+        mintMailPreviewTicket({
+          orgId,
+          user,
+          messageId: parsed.data.messageId,
+          allowRemoteImages: parsed.data.allowRemoteImages,
+        }),
+      );
     } catch (error) {
       return problem(c, error);
     }

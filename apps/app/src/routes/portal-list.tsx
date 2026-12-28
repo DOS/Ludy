@@ -15,6 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/ta
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { PortalSyncPanel } from '../components/portal-sync.tsx';
+import { EinvoicePullPreviewPanel } from '../components/finance/einvoice-pull-preview-panel.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { keepEntity } from '../lib/legal-entity-choice.ts';
 import { canSyncFromPortal } from '../lib/portal-sync.ts';
@@ -279,6 +280,7 @@ function MissingInvoiceRequest({ period, missing, editor, canManage, slug, legal
 // hoadondientu.gdt.gov.vn, and see which invoices the tax authority has that Ludy lacks, and the other way round.
 export function PortalListPage() {
   const t = useTranslations('portalList');
+  const tPull = useTranslations('einvoicePull');
   const tv = useTranslations('vat');
   const f = useFormat();
   const { slug } = useParams({ strict: false }) as { slug: string };
@@ -464,6 +466,22 @@ export function PortalListPage() {
       {canSync && !sales && syncOpen && (
         <div className="mb-6">
           <PortalSyncPanel key={period} period={period} periodLabel={formatPeriod(period)} onChanged={refresh} onClose={() => setSyncOpen(false)} />
+        </div>
+      )}
+
+      {data && (
+        <div className="mb-6">
+          <DisclosureCard title={`${tPull('title')} · ${t(`tabs.${direction}`)} (${formatPeriod(period)})`} keepMounted data-testid="portal-einvoice-pull-disclosure">
+            <EinvoicePullPreviewPanel
+              key={`${direction}:${period}:${activeEntityId ?? ''}`}
+              slug={slug}
+              legalEntityId={activeEntityId}
+              defaultDirection={direction}
+              defaultFromDate={data.period.from}
+              defaultToDate={data.period.to}
+              canManage={org.data?.role === 'owner' || org.data?.role === 'admin'}
+            />
+          </DisclosureCard>
         </div>
       )}
 

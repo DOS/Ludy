@@ -107,6 +107,7 @@ import { runEmailCampaignReplyAi, runEmailCampaignReplyEval, type EmailCampaignR
 import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts';
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
+import { runMailRevokeJob, runMailSendJob, runMailSyncJob, type MailProvidersBundle, type MailRevokeJob, type MailSendJob, type MailSyncJob } from './mail-worker.ts';
 import { MISSING_INVOICE_SWEEP_MS, sweepMissingInvoiceReminders } from './missing-invoice-mail.ts';
 import { ExportSealer } from './export-seal.ts';
 import {
@@ -625,8 +626,8 @@ export interface JobSender {
 export const KEEPING_EVENT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
   // A stop of ads, or a revocation, pauses the launches at the platform: spend stops whatever the switch says.
   'ads.pause.queued': ['ads.pause.begin', 'ads.pause.record', 'ads.pause.pending'],
-  // A member who left or changed role: the booking feed, the to-do feed, the review and report links and the private notes of a leaver go.
-  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member'],
+  // A member who left or changed role: the booking feed, the to-do feed, the review and report links, private mail credentials and the private notes of a leaver go.
+  'kernel.member.removed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.member_items.purge', 'notes.todo_feed.revoke_for_member', 'mail.mailbox.revoke_for_member'],
   'kernel.member.role_changed': ['crm.booking_feed.revoke_for_member', 'social.links.revoke_for_member', 'notes.todo_feed.revoke_for_member'],
 };
 
@@ -1798,6 +1799,8 @@ export interface WorkerDeps {
     github?: GithubClient;
     gitlab?: GitlabClient;
     bitbucket?: BitbucketClient;
+    // Ludy Mail provider adapters (#13487, Refs #13355, ADR-0071): Gmail, Outlook, DNS-pinned IMAP/SMTP, and local sandbox.
+    mailProviders?: MailProvidersBundle;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -2097,10 +2100,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
-    loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue]),
+    loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue, QUEUES.mailSend]),
   });
   boss.on('error', (error) => console.error('[pg-boss]', error));
   await boss.start();
@@ -2118,6 +2121,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sign = deps.runtime.installed('sign');
   const ads = deps.runtime.installed('ads');
   const email = deps.runtime.installed('email');
+  const ludyMail = deps.runtime.installed('mail');
   const hr = deps.runtime.installed('hr');
   const projects = deps.runtime.installed('projects');
   // A cron job of a module left out (#1471): a schedule a run with the module saved stays in pg-boss, which would queue
@@ -4956,6 +4960,46 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.emailDomainCheck);
   }
 
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
+  const mailProviders = deps.channels?.mailProviders;
+  if (ludyMail && mailProviders) {
+    await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailSyncJob(
+        {
+          workerDb: deps.workerDb,
+          runtime: deps.runtime,
+          store: deps.store,
+          extract: deps.extract,
+          broker: deps.channels?.broker ?? null,
+          mailProviders,
+        },
+        job.data,
+      );
+    });
+    await boss.schedule(QUEUES.mailSync, '*/5 * * * *', { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
+    await boss.work<MailSendJob>(QUEUES.mailSend, { batchSize: 1, includeMetadata: true }, async ([job]) => {
+      if (!job) return;
+      await runMailSendJob(
+        {
+          runtime: deps.runtime,
+          store: deps.store,
+          broker: deps.channels?.broker ?? null,
+          mailProviders,
+        },
+        job.data,
+      );
+    });
+  } else {
+    await dropCron(QUEUES.mailSync);
+  }
+  if (ludyMail) {
+    await boss.work<MailRevokeJob>(QUEUES.mailRevoke, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailRevokeJob({ runtime: deps.runtime }, job.data);
+    });
+  }
+
   // The revoke at the platform of a closed ads connection's token (#2296, W2-1): a sweep with no data, every minute, whether or not a platform is
   // configured: with no revoker or no credential key the copies wait (nothing is recorded, so a configuration fix restores the revoke) and the seventh day ends them.
   if (ads) {
@@ -6969,6 +7013,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
+              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes even while Mail is off.
+              if (ludyMail && row.type === 'kernel.member.removed') {
+                const userId = String(row.payload.userId ?? row.payload.user_id ?? '');
+                if (userId) {
+                  await boss.send(
+                    QUEUES.mailRevoke,
+                    { orgId: row.org_id, userId } satisfies MailRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailRevoke, userId),
+                      retryLimit: 3,
+                      retryDelay: 5,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
               // The recorder asked for a meeting to be transcribed (#2578, M4b): ids only in the job. With no provider here the run stays running until it expires
               // (the command refuses to start one when transcription is off, so this only happens when a deployment turned it off after the click).
               if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.transcript.requested') {
@@ -7962,6 +8022,42 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     singletonKey: jobKey(row.org_id, QUEUES.crmDyBundleGenerate, genParsed.data.bundleKey),
                     retryLimit: 2,
                     retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (
+                ludyMail &&
+                (row.type === 'mail.mailbox.connected' ||
+                  row.type === 'mail.mailbox.sync_requested' ||
+                  row.type === 'mail.mailbox.disconnect_requested')
+              ) {
+                const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
+                if (!mailboxId) return null;
+                return boss.send(
+                  QUEUES.mailSync,
+                  { orgId: row.org_id, mailboxId } satisfies MailSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailSync, mailboxId),
+                    retryLimit: 3,
+                    retryDelay: 15,
+                    retryBackoff: true,
+                  },
+                );
+              }
+              if (ludyMail && row.type === 'mail.message.send_queued') {
+                const messageId = typeof row.payload.messageId === 'string' ? row.payload.messageId : '';
+                const externalCallKey = typeof row.payload.externalCallKey === 'string' ? row.payload.externalCallKey : messageId;
+                if (!messageId) return null;
+                // retryLimit 2 is strictly reconcile-only after a crash: mail.message.begin_send sees external_call.state = 'started'
+                // and returns action = 'reconcile_only', guaranteeing 0 duplicate provider sends while settling crashed sends (#13487).
+                return boss.send(
+                  QUEUES.mailSend,
+                  { orgId: row.org_id, messageId } satisfies MailSendJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.mailSend, externalCallKey),
+                    retryLimit: 2,
+                    retryDelay: 30,
                     retryBackoff: true,
                   },
                 );

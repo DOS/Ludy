@@ -91,7 +91,7 @@ describe('@ludy/mail webmail connectors', () => {
       rawRfc822: 'From: demo@sandbox.ludy.local\r\nTo: client@example.com\r\nSubject: Hi\r\n\r\nHello',
     });
     expect(sent.providerMessageId).toMatch(/^sandbox-msg-/);
-    expect(await sandbox.revokeToken()).toEqual({ revoked: true });
+    expect(await sandbox.revokeOAuthToken()).toEqual({ revoked: true });
   });
 
   it('fails closed when OAuth token exchange omits required mail scopes', async () => {

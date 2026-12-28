@@ -8,6 +8,7 @@ import { adsContract, emailContract, projectsContract } from './contract-ads-pro
 import { signContract } from './contract-sign.ts';
 import { analyticsContract } from './contract-analytics.ts';
 import { messengerContract } from './contract-messenger.ts';
+import { mailContract } from './contract-mail.ts';
 import { inboxContractParts } from './contract-inbox.ts';
 import { automationFlowsContract } from './automation-flows.ts';
 
@@ -128,6 +129,8 @@ export type ContractRouter = {
   financeMisaCatalog: typeof financeContractParts.financeMisaCatalog;
   integrationProbes: typeof financeContractParts.integrationProbes;
   financePartnerConnect: typeof financeContractParts.financePartnerConnect;
+  financeEinvoicePull: typeof financeContractParts.financeEinvoicePull;
+  financeEinvoiceLifecycle: typeof financeContractParts.financeEinvoiceLifecycle;
   ads: typeof adsContract;
   email: typeof emailContract;
   chart: typeof inboxContractParts.chart;
@@ -138,6 +141,7 @@ export type ContractRouter = {
   sign: typeof signContract;
   analytics: typeof analyticsContract;
   messenger: typeof messengerContract;
+  mail: typeof mailContract;
   flows: typeof automationFlowsContract;
 };
 
@@ -251,6 +255,8 @@ export const contract: ContractRouter = {
   financeMisaCatalog: financeContractParts.financeMisaCatalog,
   integrationProbes: financeContractParts.integrationProbes,
   financePartnerConnect: financeContractParts.financePartnerConnect,
+  financeEinvoicePull: financeContractParts.financeEinvoicePull,
+  financeEinvoiceLifecycle: financeContractParts.financeEinvoiceLifecycle,
   ads: adsContract,
   email: emailContract,
   chart: inboxContractParts.chart,
@@ -261,6 +267,7 @@ export const contract: ContractRouter = {
   sign: signContract,
   analytics: analyticsContract,
   messenger: messengerContract,
+  mail: mailContract,
   flows: automationFlowsContract,
 };
 

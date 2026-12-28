@@ -26,7 +26,7 @@ export const QUEUES = {
   agentProposal: 'kernel-agent-proposal',
   // Created by the portal invoice list migration (20261020060000).
   portalList: 'finance-portal-list',
-  // Created by the MISA catalog async sync migration (20270612200000, #13538).
+  // Created by the MISA catalog async sync migration (20270612210000, #13538).
   misaCatalogSync: 'finance-misa-catalog-sync',
   // Created by the mail events migration (20261021100000).
   mailEvent: 'kernel-mail-event',
@@ -255,6 +255,10 @@ export const QUEUES = {
   projectsAutomationWebhook: 'projects-automation-webhook',
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): mailbox incremental sync, crash-safe outbound send, and member-removal revocation.
+  mailSync: 'mail-sync',
+  mailSend: 'mail-send',
+  mailRevoke: 'mail-revoke',
   // Ludy Flows deterministic event-driven flow dispatch (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
   automationFlowRun: 'kernel-automation-flow-run',
   // Created by the Vy Routines migration (20270612160000, #13418, Refs #13366): 1-minute sweep for scheduled & manual Vy routine runs and stale-lease recovery.
@@ -521,6 +525,10 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.projectsAutomationWebhook]: ['tenant_url'],
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS via channels.publishers.zalo_oa.sendZnsTemplate.
   [QUEUES.projectsPortalZnsDeliver]: CHANNELS,
+  // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): Gmail/Outlook OAuth APIs and DNS-pinned IMAP/SMTP through channels.mailProviders; mail-revoke touches Postgres only.
+  [QUEUES.mailSync]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailSend]: ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  [QUEUES.mailRevoke]: 'none',
   // Ludy Flows deterministic runner (#13408, Refs #13365): runs kernel.flow.dispatch inside Postgres only, zero network egress.
   [QUEUES.automationFlowRun]: 'none',
   // Vy Routines 1-minute sweep (#13418, Refs #13366): runs deterministic owner-RLS reads and optional metered AI synthesis via VyRoutineWriter ('provider:ai'); falls back deterministically when AI is off.

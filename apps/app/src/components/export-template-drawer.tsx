@@ -25,6 +25,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { ConfirmDialog } from './confirm-dialog.tsx';
+import { ExportLifecycleGuardBanner, isEinvoiceLifecycleExportBlockedError } from './finance/export-lifecycle-guard-banner.tsx';
 import { ErrorText, RowsSkeleton } from './ui.tsx';
 import { apiFetch, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { createSuggestGuard } from '../lib/export-template-suggest-guard.ts';
@@ -205,8 +206,12 @@ export function ExportTemplateDrawer({
     );
   };
 
+  const [lastDownloadKind, setLastDownloadKind] = useState<ExportTemplateVoucherKind>(voucherKind);
+
   const downloadFile = useMutation({
     mutationFn: async (target: { preset?: ExportTemplatePreset; template?: ExportTemplate }) => {
+      const actualKind = target.template?.voucherKind ?? target.preset?.voucherKind ?? voucherKind;
+      setLastDownloadKind(actualKind);
       const baseParams = exportQuery(
         { ...(from ? { from } : {}), ...(to ? { to } : {}) },
         legalEntityId,
@@ -222,9 +227,6 @@ export function ExportTemplateDrawer({
         filename = `${getCurrentOrg() ?? 'org'}-${target.preset.id}-${target.preset.voucherKind}.xlsx`;
       }
       const response = await apiFetch(`/api/export/custom.xlsx?${query.toString()}`);
-      if (!response.ok) {
-        throw new Error(`Export failed (${response.status})`);
-      }
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
       link.href = url;
@@ -233,6 +235,10 @@ export function ExportTemplateDrawer({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   });
+  const { reset: resetDownloadFile } = downloadFile;
+  useEffect(() => {
+    resetDownloadFile();
+  }, [legalEntityId, from, to, open, resetDownloadFile]);
 
   const startClone = (preset: ExportTemplatePreset) => {
     resetSuggestState();
@@ -338,7 +344,21 @@ export function ExportTemplateDrawer({
           <SheetDescription>{t('subtitle')}</SheetDescription>
         </SheetHeader>
         <SheetBody className="space-y-6">
-          {downloadFile.error && <ErrorText>{errorMessage(downloadFile.error)}</ErrorText>}
+          {downloadFile.error && (
+            isEinvoiceLifecycleExportBlockedError(downloadFile.error) ? (
+              <ExportLifecycleGuardBanner
+                slug={getCurrentOrg() ?? ''}
+                error={downloadFile.error}
+                direction={lastDownloadKind === 'sale' ? 'sale' : 'purchase'}
+                legalEntityId={legalEntityId}
+                from={from}
+                to={to}
+                useRange
+              />
+            ) : (
+              <ErrorText>{errorMessage(downloadFile.error)}</ErrorText>
+            )
+          )}
           {list.isLoading ? (
             <RowsSkeleton />
           ) : list.error ? (
