@@ -7,13 +7,14 @@
 // - finance.tax_brief.confirm (owner-only, user-only, R2 when hardBlockers === 0 / escalates to R3 fresh MFA
 //   when hardBlockers > 0): recomputes brief inside tx, refuses 409 TAX_BRIEF_STALE on fingerprint drift,
 //   inserts append-only confirmation row, and writes metadata-only audit detail.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import { CIT_RATE_FIRST_YEAR, zId, zMonth } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, hasFreshMfa, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { orgBookCurrency } from './book-currency.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { canonical } from './domain/money.ts';
 import { ledgerPeriod } from './domain/ledger-reports.ts';
@@ -43,7 +44,12 @@ import {
   type OwnerTaxBriefVatSummary,
 } from './domain/owner-tax-brief.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { buildCfoFlashReport, type CfoFlashReportDraft } from './domain/cfo-flash-report.ts';
+import {
+  buildCfoFlashReport,
+  cfoFlashAccountPrefixes,
+  type CfoFlashReportDraft,
+} from './domain/cfo-flash-report.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { readTt58ProfileView } from './tt58-profile.ts';
 import { loadVatReport } from './vat.ts';
@@ -552,23 +558,34 @@ export const taxBriefConfirm = defineCommand({
   },
 });
 
+function anyPrefixSql(column: RawBuilder<unknown>, prefixes: readonly string[]): RawBuilder<boolean> {
+  if (prefixes.length === 0) return sql<boolean>`FALSE`;
+  const combined = prefixes.slice(1).reduce<RawBuilder<boolean>>(
+    (acc, prefix) => sql<boolean>`${acc} OR ${prefixConditionSql(column, prefix)}`,
+    prefixConditionSql(column, prefixes[0]!),
+  );
+  return sql<boolean>`(${combined})`;
+}
+
 async function computeCfoFlashDraft(
   ctx: QueryContext,
   period: string,
   legalEntityId: string,
 ): Promise<CfoFlashReportDraft> {
   const b = monthBounds(period);
-  const p511 = prefixConditionSql(sql.ref('l.account_code'), '511');
-  const p512 = prefixConditionSql(sql.ref('l.account_code'), '512');
-  const p521 = prefixConditionSql(sql.ref('l.account_code'), '521');
-  const p515 = prefixConditionSql(sql.ref('l.account_code'), '515');
-  const p711 = prefixConditionSql(sql.ref('l.account_code'), '711');
-  const p6 = prefixConditionSql(sql.ref('l.account_code'), '6');
-  const p811 = prefixConditionSql(sql.ref('l.account_code'), '811');
-  const p111 = prefixConditionSql(sql.ref('l.account_code'), '111');
-  const p112 = prefixConditionSql(sql.ref('l.account_code'), '112');
-  const p131 = prefixConditionSql(sql.ref('l.account_code'), '131');
-  const p331 = prefixConditionSql(sql.ref('l.account_code'), '331');
+  const [bookCurrency, effBooks] = await Promise.all([
+    orgBookCurrency(ctx),
+    effectiveBooksRegime(ctx, legalEntityId, b.last),
+  ]);
+  const prefixes = cfoFlashAccountPrefixes(effBooks.regime);
+  const accountCol = sql.ref('l.account_code');
+  const revenueCond = anyPrefixSql(accountCol, prefixes.revenue);
+  const deductionsCond = anyPrefixSql(accountCol, prefixes.deductions);
+  const otherIncomeCond = anyPrefixSql(accountCol, prefixes.otherIncome);
+  const expensesCond = anyPrefixSql(accountCol, prefixes.expenses);
+  const cashCond = anyPrefixSql(accountCol, prefixes.cash);
+  const receivablesCond = anyPrefixSql(accountCol, prefixes.receivables);
+  const payablesCond = anyPrefixSql(accountCol, prefixes.payables);
 
   const { rows: periodRows } = await sql<{
     entry_count: string;
@@ -579,10 +596,10 @@ async function computeCfoFlashDraft(
   }>`
     SELECT
       pg_catalog.count(DISTINCT e.id)::text AS entry_count,
-      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p511} OR ${p512}), 0)::text AS revenue,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p521}), 0)::text AS deductions,
-      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p515} OR ${p711}), 0)::text AS other_income,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p6} OR ${p811}), 0)::text AS expenses
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${revenueCond}), 0)::text AS revenue,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${deductionsCond}), 0)::text AS deductions,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${otherIncomeCond}), 0)::text AS other_income,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${expensesCond}), 0)::text AS expenses
     FROM ludy_finance.journal_entry e
     LEFT JOIN ludy_finance.journal_line l
       ON l.org_id = e.org_id AND l.entry_id = e.id
@@ -617,9 +634,9 @@ async function computeCfoFlashDraft(
   }>`
     SELECT
       pg_catalog.count(DISTINCT e.id)::text AS entry_count,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p111} OR ${p112}), 0)::text AS cash,
-      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${p131}), 0)::text AS receivables,
-      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${p331}), 0)::text AS payables
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${cashCond}), 0)::text AS cash,
+      COALESCE(pg_catalog.sum(l.debit - l.credit) FILTER (WHERE ${receivablesCond}), 0)::text AS receivables,
+      COALESCE(pg_catalog.sum(l.credit - l.debit) FILTER (WHERE ${payablesCond}), 0)::text AS payables
     FROM ludy_finance.journal_entry e
     LEFT JOIN ludy_finance.journal_line l
       ON l.org_id = e.org_id AND l.entry_id = e.id
@@ -649,6 +666,7 @@ async function computeCfoFlashDraft(
   return buildCfoFlashReport({
     period,
     legalEntityId,
+    currency: bookCurrency,
     revenue,
     estimatedProfit,
     cashBalance,

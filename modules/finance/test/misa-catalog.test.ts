@@ -11,7 +11,15 @@ import {
   resolveCatalogPartnerCode,
   resolveCatalogUnitCode,
 } from '../src/domain/misa-catalog.ts';
-import { MISA_SME_PURCHASE_SERVICE, applyMisaCatalogToTemplate, purchaseRows, type PurchaseVoucher } from '../src/misa.ts';
+import {
+  MISA_SME_PURCHASE_GOODS,
+  MISA_SME_PURCHASE_SERVICE,
+  applyMisaCatalogToTemplate,
+  goodsPurchaseRows,
+  purchaseRows,
+  type PurchaseVoucher,
+} from '../src/misa.ts';
+import { parseStoredEntries } from '../src/misa-master-catalog.ts';
 
 function blankEntry(code: string, overrides: Partial<MisaCatalogEntry> = {}): MisaCatalogEntry {
   return {
@@ -163,5 +171,145 @@ describe('MISA 5-catalog sync and per-slot isolation', () => {
     expect(byHeader.get('Mã nhà cung cấp')).toEqual({ kind: 'text', value: 'NCC01' });
     expect(byHeader.get('Mã dịch vụ (*)')).toEqual({ kind: 'text', value: 'DV_CLOUD' });
     expect(byHeader.get('ĐVT')).toEqual({ kind: 'text', value: 'THANG' });
+  });
+
+  it('overrides fallback NVL/CCDC/HH codes with matching catalog items while keeping configured codes', () => {
+    const index = buildMisaCatalogCodeIndex({
+      ...EMPTY_MISA_CATALOG_STORE,
+      items: [
+        blankEntry('HH', { name: 'Hàng hóa chung' }),
+        blankEntry('AO-COTTON-01', { name: 'Áo thun cotton' }),
+        blankEntry('THEP-H-01', { name: 'Thép hình H' }),
+      ],
+    });
+    const voucher: PurchaseVoucher = {
+      sourceId: '00000000-0000-7000-8000-000000000010',
+      entryId: '00000000-0000-7000-8000-0000000000bb',
+      entryDate: '2026-11-20',
+      description: 'Mua hàng nhập kho',
+      invoice: { series: '1C26TAA', number: '00000022', date: '2026-11-20' },
+      vendor: { name: 'NCC A', taxCode: '0312345678', address: 'TP.HCM' },
+      vatAmount: '0',
+      lines: [
+        {
+          lineNo: 1,
+          description: 'Áo thun cotton',
+          unit: 'Cái',
+          quantity: '10',
+          unitPrice: '100000',
+          amount: '1000000',
+          vatRate: '0%',
+          debitAccount: '1561',
+        },
+        {
+          lineNo: 2,
+          description: 'Thép hình H',
+          unit: 'Cây',
+          quantity: '5',
+          unitPrice: '200000',
+          amount: '1000000',
+          vatRate: '0%',
+          debitAccount: '1521',
+        },
+      ],
+    };
+    const parents = new Map<string, string | null>([
+      ['156', null],
+      ['1561', '156'],
+      ['152', null],
+      ['1521', '152'],
+    ]);
+    // 156 has explicit user-configured code; 152 falls back to default NVL (from: null).
+    const rows = goodsPurchaseRows(
+      voucher,
+      [{ accountCode: '156', itemCode: 'USER-HH', warehouseCode: 'KHO-USER' }],
+      parents,
+    );
+    const mappedTemplate = applyMisaCatalogToTemplate(MISA_SME_PURCHASE_GOODS, index, {
+      party: (r) => r.voucher.vendor,
+      itemDescription: (r) => r.line.description,
+      itemCodeHint: (r) => r.goods.itemCode,
+      unit: (r) => r.line.unit,
+    });
+    const itemCol = mappedTemplate.columns.find((c) => c.header === 'Mã hàng (*)')!;
+    // Configured code is preserved even though catalog matches description.
+    expect(itemCol.cell(rows[0]!)).toEqual({ kind: 'text', value: 'USER-HH' });
+    // Fallback default NVL is overridden by the catalog item matching description.
+    expect(itemCol.cell(rows[1]!)).toEqual({ kind: 'text', value: 'THEP-H-01' });
+
+    // Even when catalog contains a generic 'HH' item, unconfigured fallback 'HH' still resolves by description.
+    const defaultOnlyRows = goodsPurchaseRows(voucher, [], parents);
+    expect(itemCol.cell(defaultOnlyRows[0]!)).toEqual({ kind: 'text', value: 'AO-COTTON-01' });
+  });
+
+  it('uses content-only stable GL keys when voucherNo is absent or descriptions differ', () => {
+    const noVoucherRowAt4 = {
+      ...blankEntry('NKC-4', {
+        entryDate: '2026-11-15',
+        voucherNo: null,
+        name: 'Thu tiền khách hàng',
+        debitAccount: '1121',
+        creditAccount: '131',
+        amount: '5000000',
+      }),
+      entryKey: undefined,
+    };
+    const noVoucherRowAt12 = {
+      ...noVoucherRowAt4,
+      code: 'NKC-12',
+    };
+    const s1 = applyMisaCatalogSync(EMPTY_MISA_CATALOG_STORE, {
+      expectedSlot: 'general_ledger',
+      detectedSlot: 'general_ledger',
+      mode: 'merge',
+      entries: [noVoucherRowAt4],
+    });
+    const s2 = applyMisaCatalogSync(s1.store, {
+      expectedSlot: 'general_ledger',
+      detectedSlot: 'general_ledger',
+      mode: 'merge',
+      entries: [noVoucherRowAt12],
+    });
+    expect(s2.addedCount).toBe(0);
+    expect(s2.totalCount).toBe(1);
+
+    // Same tuple, distinct descriptions: partial re-import of B must not overwrite A.
+    const rowA = {
+      ...blankEntry('PKT01', {
+        entryDate: '2026-11-15',
+        voucherNo: 'PKT01',
+        name: 'Diễn giải A',
+        debitAccount: '6422',
+        creditAccount: '331',
+        amount: '1000000',
+      }),
+      entryKey: undefined,
+    };
+    const rowB = {
+      ...rowA,
+      name: 'Diễn giải B',
+    };
+    const d1 = applyMisaCatalogSync(EMPTY_MISA_CATALOG_STORE, {
+      expectedSlot: 'general_ledger',
+      detectedSlot: 'general_ledger',
+      mode: 'merge',
+      entries: [rowA, rowB],
+    });
+    const d2 = applyMisaCatalogSync(d1.store, {
+      expectedSlot: 'general_ledger',
+      detectedSlot: 'general_ledger',
+      mode: 'merge',
+      entries: [rowB],
+    });
+    expect(d2.addedCount).toBe(0);
+    expect(d2.unchangedCount).toBe(1);
+    expect(d2.totalCount).toBe(2);
+    expect(d2.store.general_ledger.map((r) => r.name).sort()).toEqual(['Diễn giải A', 'Diễn giải B']);
+  });
+
+  it('degrades malformed JSON strings to an empty array in parseStoredEntries', () => {
+    expect(parseStoredEntries('{not valid json')).toEqual([]);
+    expect(parseStoredEntries('{"not":"an array"}')).toEqual([]);
+    expect(parseStoredEntries(null)).toEqual([]);
   });
 });
