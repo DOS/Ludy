@@ -5640,10 +5640,15 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         )
       ).rows;
-      // Step 0 (#13385, Refs #13366): allow vy.routine_run once Step 1 registers it in both MEMBER_VY_FEATURES and
-      // ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
+      // Step 0 (#13385, Refs #13366; #13450, Epic #13392, ADR-0049 2026-12-28 amendment): allow vy.routine_run and
+      // recorder-initiated post-call meetings.transcribe / meetings.summary once their Step 1 PRs register them in both
+      // MEMBER_VY_FEATURES and ludy_kernel.member_vy_system_feature, while preserving exact DB-to-code parity and blocking any unlisted feature.
       const requiredSystemFeatures = [{ feature: "meetings.brief_daily", module: "meetings" }];
-      const pendingSystemFeatures = [{ feature: "vy.routine_run", module: "kernel" }];
+      const pendingSystemFeatures = [
+        { feature: "meetings.summary", module: "meetings" },
+        { feature: "meetings.transcribe", module: "meetings" },
+        { feature: "vy.routine_run", module: "kernel" },
+      ];
       const pendingFeatureKeys = new Set(pendingSystemFeatures.map((r) => `${r.feature}:${r.module}`));
       const allowedFeatureKeys = new Set([...requiredSystemFeatures, ...pendingSystemFeatures].map((r) => `${r.feature}:${r.module}`));
       expect(
@@ -5658,6 +5663,56 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         systemStartableEntries,
         "MEMBER_VY_FEATURES systemStartable (feature, module) entries match member_vy_system_feature",
       ).toEqual(catalogRows);
+
+      const dualModeCols = (
+        await admin((c) =>
+          c.query<{ attname: string; typname: string; attnotnull: boolean; default_expr: string | null }>(
+            `SELECT a.attname,
+                    t.typname,
+                    a.attnotnull,
+                    pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+             LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+             WHERE a.attrelid = 'ludy_kernel.member_vy_system_feature'::regclass
+               AND a.attname IN ('allow_user_start', 'counts_only')
+               AND NOT a.attisdropped
+             ORDER BY 1`,
+          ),
+        )
+      ).rows;
+      expect([0, 2], "member_vy_system_feature must have both dual-mode columns or neither").toContain(dualModeCols.length);
+      const hasDualModeCols = dualModeCols.length === 2;
+      const allowDualFeatures = new Set(["meetings.transcribe", "meetings.summary"]);
+      if (catalogRows.some((r) => allowDualFeatures.has(r.feature))) {
+        expect(
+          hasDualModeCols,
+          "allow_user_start and counts_only columns are required when meetings.transcribe or meetings.summary is cataloged",
+        ).toBe(true);
+      }
+      if (hasDualModeCols) {
+        expect(dualModeCols, "dual-mode columns keep fail-closed NOT NULL boolean defaults").toEqual([
+          { attname: "allow_user_start", typname: "bool", attnotnull: true, default_expr: "false" },
+          { attname: "counts_only", typname: "bool", attnotnull: true, default_expr: "true" },
+        ]);
+        const dualRows = (
+          await admin((c) =>
+            c.query<{ feature: string; module: string; allow_user_start: boolean; counts_only: boolean }>(
+              "SELECT feature, module, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+            ),
+          )
+        ).rows;
+        for (const row of dualRows) {
+          if (allowDualFeatures.has(row.feature)) {
+            expect(row.module, `${row.feature} module`).toBe("meetings");
+            expect(row.allow_user_start, `${row.feature} stays user-startable`).toBe(true);
+            expect(row.counts_only, `${row.feature} stores full private JSON result`).toBe(false);
+          } else {
+            expect(row.allow_user_start, `${row.feature} stays system-only`).toBe(false);
+            expect(row.counts_only, `${row.feature} stays counts-only`).toBe(true);
+          }
+        }
+      }
 
       const memberActiveExec = await admin((c) =>
         auditRoleFunctionExecute(
@@ -5912,13 +5967,21 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "ludy_app (owner) cannot insert meetings.brief_daily result row for vyUser",
       ).toMatchObject({ ok: false, code: "42501" });
 
-      const savedCatalog = (
-        await admin((c) =>
-          c.query<{ feature: string; module: string; adr: string }>(
-            "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
-          ),
-        )
-      ).rows;
+      const savedCatalog = hasDualModeCols
+        ? (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string; allow_user_start: boolean; counts_only: boolean }>(
+                "SELECT feature, module, adr, allow_user_start, counts_only FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows
+        : (
+            await admin((c) =>
+              c.query<{ feature: string; module: string; adr: string }>(
+                "SELECT feature, module, adr FROM ludy_kernel.member_vy_system_feature ORDER BY 1",
+              ),
+            )
+          ).rows;
       await admin((c) => c.query("DELETE FROM ludy_kernel.member_vy_system_feature"));
       try {
         const emptyAgentFail = await outcome(
@@ -5950,10 +6013,18 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       } finally {
         await admin(async (c) => {
           for (const row of savedCatalog) {
-            await c.query(
-              "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
-              [row.feature, row.module, row.adr],
-            );
+            if ("allow_user_start" in row && "counts_only" in row) {
+              await c.query(
+                `INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr, allow_user_start, counts_only)
+                 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (feature) DO NOTHING`,
+                [row.feature, row.module, row.adr, row.allow_user_start, row.counts_only],
+              );
+            } else {
+              await c.query(
+                "INSERT INTO ludy_kernel.member_vy_system_feature (feature, module, adr) VALUES ($1, $2, $3) ON CONFLICT (feature) DO NOTHING",
+                [row.feature, row.module, row.adr],
+              );
+            }
           }
         });
       }
