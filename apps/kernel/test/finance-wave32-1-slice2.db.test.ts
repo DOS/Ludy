@@ -870,4 +870,84 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     expect(((groupsAfterSplitExp.body.clean as Array<{ line: { reference: string } }>) ?? []).map((r) => r.line.reference)).not.toContain('FT-SPLIT-EXP-EXTRA');
     expect(((groupsAfterSplitExp.body.look as Array<{ line: { reference: string }; why: string }>) ?? []).find((r) => r.line.reference === 'FT-SPLIT-EXP-EXTRA')?.why).toBe('no_invoice');
   });
+
+  it('matches late-posted cancelled invoices by journal_entry.entry_date when checkExport uses range mode (#13540)', async () => {
+    const vendorId = randomUUID();
+    const docId = randomUUID();
+    const jeId = randomUUID();
+    const fileId = randomUUID();
+    const listId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+         VALUES ($1, $2, 'organization', 'NCC Tre Ky', '9900000099')`,
+        [org.orgId, vendorId],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.file (org_id, id, object_key, filename, mime_type, byte_size, sha256, purpose, uploaded_by)
+         VALUES ($1, $2, $3, 'portal-nov-late.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 10, $4, 'import', $5)`,
+        [org.orgId, fileId, fileKey(org.orgId, randomUUID()), sha256Hex(Buffer.from('nov-late')), owner.userId],
+      );
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      // Invoice dated Nov 30, posted into journal on Dec 5.
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, 'C26TZZ', '0000077', '2026-11-30', 'VND', 2000000, 200000, 2200000)`,
+        [org.orgId, docId, entityA, vendorId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-12-05', 'Mua hang tre ky', 'finance.purchase_document', $3, $4)`,
+        [org.orgId, jeId, docId, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
+         VALUES ($1, $2, 1, '6422', 2000000, 0, $3, $4), ($1, $2, 2, '1331', 200000, 0, $3, $4), ($1, $2, 3, '331', 0, 2200000, $3, $4)`,
+        [org.orgId, jeId, entityA, vendorId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.portal_invoice_list (org_id, id, period, direction, legal_entity_id, file_id, filename, status, row_count, recorded_at, created_by)
+         VALUES ($1, $2, '2026-11', 'purchase', $3, $4, 'portal-nov-late.xlsx', 'done', 1, pg_catalog.now(), $5)`,
+        [org.orgId, listId, entityA, fileId, owner.userId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.portal_invoice_row (org_id, list_id, row_no, legal_entity_id, seller_tax_code, series, number, issue_date, status, status_label)
+         VALUES ($1, $2, 1, $3, '9900000099', 'C26TZZ', '77', '2026-11-30', 'cancelled', 'Hóa đơn đã bị hủy')`,
+        [org.orgId, listId, entityA],
+      );
+      await c.query('COMMIT');
+    });
+
+    const decCheck = await rpc('financeEinvoiceLifecycle/checkExport', owner, {
+      legalEntityId: entityA,
+      direction: 'purchase',
+      from: '2026-12-01',
+      to: '2026-12-31',
+      useRange: true,
+    });
+    expect(decCheck.status).toBe(200);
+    expect(decCheck.body.blocked).toBe(true);
+    expect(decCheck.body.blockedItems).toEqual([
+      expect.objectContaining({
+        documentId: docId,
+        voucherNo: null,
+        invoiceSeries: 'C26TZZ',
+        invoiceNumber: '0000077',
+        lifecycleStatus: 'cancelled',
+        amount: '2200000',
+      }),
+    ]);
+
+    const novCheck = await rpc('financeEinvoiceLifecycle/checkExport', owner, {
+      legalEntityId: entityA,
+      direction: 'purchase',
+      from: '2026-11-01',
+      to: '2026-11-30',
+      useRange: true,
+    });
+    expect(novCheck.status).toBe(200);
+    expect(novCheck.body.blocked).toBe(false);
+  });
 });

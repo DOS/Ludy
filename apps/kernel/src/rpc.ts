@@ -12460,11 +12460,14 @@ export function createRpcHandler(
             errorCode: null,
           };
 
-          if (!legalEntityId || !selectedProvider || !selectedState?.configured) {
+          if (!legalEntityId) {
             return base;
           }
           if (!channels?.einvoicePullCredential) {
             return { ...base, state: 'unavailable', errorCode: 'PROVIDER_PULL_NOT_READY' };
+          }
+          if (!selectedProvider || !selectedState?.configured) {
+            return base;
           }
 
           const { role } = await resolveMembership(runtime, context.user, context.orgSlug);

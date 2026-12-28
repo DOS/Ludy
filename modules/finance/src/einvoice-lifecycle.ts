@@ -295,35 +295,74 @@ export const einvoiceLifecycleExportCheckQuery = defineQuery({
       };
     }
 
-    let query = ctx.trx
-      .selectFrom('ludy_finance.purchase_document as d')
-      .innerJoin('ludy_kernel.party as p', (join) =>
-        join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
-      )
-      .select([
-        'd.id',
-        'd.invoice_series',
-        'd.invoice_number',
-        'd.total',
-        'p.tax_code as party_tax_code',
-      ])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.legal_entity_id', '=', legalEntityId)
-      .where('d.direction', '=', input.direction);
+    let rows: Array<{
+      id: string;
+      invoice_series: string;
+      invoice_number: string;
+      total: string;
+      party_tax_code: string | null;
+    }>;
 
     if (uniqueDocIds.length > 0) {
-      query = query.where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`);
+      rows = await ctx.trx
+        .selectFrom('ludy_finance.purchase_document as d')
+        .innerJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+        )
+        .select([
+          'd.id',
+          'd.invoice_series',
+          'd.invoice_number',
+          'd.total',
+          'p.tax_code as party_tax_code',
+        ])
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.direction', '=', input.direction)
+        .where(sql<boolean>`d.id = ANY(${uniqueDocIds}::uuid[])`)
+        .execute();
     } else {
+      // Match loadVouchers (queries.ts): select posted non-voided documents by journal_entry.entry_date
+      // so late-posted invoices (e.g. invoice_date in Nov, entry_date in Dec) match the exported period.
+      let rangeQuery = ctx.trx
+        .selectFrom('ludy_finance.journal_entry as j')
+        .innerJoin('ludy_finance.purchase_document as d', (join) =>
+          join
+            .onRef('d.org_id', '=', 'j.org_id')
+            .onRef('d.id', '=', 'j.source_id')
+            .on('j.source_type', '=', 'finance.purchase_document')
+            .on(latestRevision('j')),
+        )
+        .innerJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'd.org_id').onRef('p.id', '=', 'd.party_id'),
+        )
+        .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+        )
+        .select([
+          'd.id',
+          'd.invoice_series',
+          'd.invoice_number',
+          'd.total',
+          'p.tax_code as party_tax_code',
+        ])
+        .where('j.org_id', '=', ctx.orgId)
+        .where('j.legal_entity_id', '=', legalEntityId)
+        .where('d.legal_entity_id', '=', legalEntityId)
+        .where('d.direction', '=', input.direction)
+        .where('j.reverses_entry_id', 'is', null)
+        .where('v.document_id', 'is', null)
+        .orderBy('j.entry_date', 'desc')
+        .orderBy('j.id', 'desc')
+        .limit(JOURNAL_EXPORT_LIMIT + 1);
       if (input.from) {
-        query = query.where('d.invoice_date', '>=', input.from);
+        rangeQuery = rangeQuery.where('j.entry_date', '>=', input.from);
       }
       if (input.to) {
-        query = query.where('d.invoice_date', '<=', input.to);
+        rangeQuery = rangeQuery.where('j.entry_date', '<=', input.to);
       }
-      query = query.orderBy('d.invoice_date', 'desc').orderBy('d.id', 'desc').limit(JOURNAL_EXPORT_LIMIT + 1);
+      rows = await rangeQuery.execute();
     }
-
-    const rows = await query.execute();
     if (checkByRange && rows.length > JOURNAL_EXPORT_LIMIT) {
       throw new DomainError(
         'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',

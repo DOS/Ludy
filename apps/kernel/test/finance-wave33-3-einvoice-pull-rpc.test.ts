@@ -98,8 +98,12 @@ const activeViettelConn = {
 };
 
 describe('financeEinvoicePull.preview oRPC handler (#13540)', () => {
-  it('allows non-admin member via finance.legal_entities.list and returns unconfigured when none connected', async () => {
-    const { callRpc, query } = makeHarness({ role: 'member', connections: [] });
+  it('allows non-admin member via finance.legal_entities.list and returns unconfigured when resolver is wired and none connected', async () => {
+    const { callRpc, query } = makeHarness({
+      role: 'member',
+      connections: [],
+      einvoicePullCredential: async () => null,
+    });
     const res = await callRpc('financeEinvoicePull/preview', {
       provider: 'viettel_sinvoice',
       direction: 'purchase',
