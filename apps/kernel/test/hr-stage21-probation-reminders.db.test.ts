@@ -868,4 +868,61 @@ suite('HR Stage 21 probation 30/60-day milestone queue & PDPL reminders (#8267)'
       );
     }
   });
+
+  it('queues both reminders when an employee id ends in cccd (NV-0000CCCD) alongside another employee (#13217)', async () => {
+    const today = vietnamToday();
+    const cccdEmpId = '01950000-0000-7000-8000-00000000cccd';
+
+    await saveHrChatChannel(
+      apiDeps(),
+      { orgId, orgSlug, actor: asUser('owner'), role: 'owner' },
+      { kind: 'slack', label: 'HR Slack CCCD Hex', webhookUrl: SLACK_URL },
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, $4, 'Nhan vien CCCD Hex', 'active', $5)`,
+      [orgId, cccdEmpId, legalEntityId, deptAId, users.owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment (
+         org_id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage,
+         probation_role_tier, probation_end_on, probation_wage, created_by
+       ) VALUES ($1, $2, $3, $4, 'fixed_term', 'I', 18000000, 'college_or_above', $5, 15500000, $6)`,
+      [
+        orgId,
+        legalEntityId,
+        cccdEmpId,
+        addCalendarDaysIso(today, -57)!,
+        addCalendarDaysIso(today, 2)!,
+        users.owner,
+      ],
+    );
+
+    const otherEmpId = await createEmployeeWithProbation({
+      name: 'Nhan vien thu hai',
+      departmentId: deptAId,
+      legalEntityId,
+      effectiveFrom: addCalendarDaysIso(today, -57)!,
+      probationEndOn: addCalendarDaysIso(today, 2)!,
+    });
+
+    const sent = await exec<HrProbationRemindersResult>('owner', 'hr.probation.reminders.send', {});
+    expect(sent.candidatesCount).toBe(2);
+    expect(sent.queuedCount).toBe(2);
+    expect(sent.skippedNoChannelCount).toBe(0);
+    expect(sent.skippedRefusedCount).toBe(0);
+    expect(sent.items.map((i) => i.employeeId).sort()).toEqual([cccdEmpId, otherEmpId].sort());
+
+    const deliveries = await adminPool.query<{ dedupe_key: string; summary_meta: Record<string, unknown> }>(
+      `SELECT dedupe_key, summary_meta
+       FROM ludy_hr.chat_delivery
+       WHERE org_id = $1 AND kind = 'probation_milestone_reminder'
+       ORDER BY dedupe_key ASC`,
+      [orgId],
+    );
+    expect(deliveries.rows).toHaveLength(2);
+    const cccdRow = deliveries.rows.find((r) => r.dedupe_key.startsWith(`prob_rem:${cccdEmpId}:`))!;
+    expect(String(cccdRow.summary_meta.title)).toContain('(NV-0000CCCD)');
+  });
 });

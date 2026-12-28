@@ -169,6 +169,8 @@ export const zHrContractLifecycleReminderDispatchItem = z.strictObject({
   queuedChannels: z.number().int().nonnegative(),
   deduplicated: z.boolean(),
   skippedNoChannel: z.boolean(),
+  skippedRefused: z.boolean().optional(),
+  skipCode: z.string().optional(),
 });
 export type HrContractLifecycleReminderDispatchItem = z.infer<typeof zHrContractLifecycleReminderDispatchItem>;
 
@@ -179,6 +181,7 @@ export const zHrContractLifecycleRemindersResult = z.strictObject({
   queuedCount: z.number().int().nonnegative(),
   deduplicatedCount: z.number().int().nonnegative(),
   skippedNoChannelCount: z.number().int().nonnegative(),
+  skippedRefusedCount: z.number().int().nonnegative().optional(),
   deferredCount: z.number().int().nonnegative().default(0),
   items: z.array(zHrContractLifecycleReminderDispatchItem),
 });
