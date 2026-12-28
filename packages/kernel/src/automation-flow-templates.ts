@@ -84,6 +84,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             dealId: '{{trigger.deal.id}}',
             partyId: '{{trigger.party.id}}',
             amount: '{{trigger.deal.amount}}',
+            currency: '{{trigger.deal.currency}}',
             description: 'Doanh thu triển khai theo cơ hội {{trigger.deal.id}}',
           },
         },
@@ -110,6 +111,12 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'move_deal',
         kind: 'action',
         actionType: 'crm.flow.move_deal',
+        when: {
+          kind: 'rule',
+          field: 'envelope.hasDeal',
+          op: 'eq',
+          value: true,
+        },
         config: {
           dealId: '{{trigger.deal.id}}',
           ...(d.wonStageId ? { stageId: d.wonStageId } : {}),
@@ -127,6 +134,12 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
         id: 'propose_deposit_draft',
         kind: 'action',
         actionType: 'finance.einvoice_draft.create_approved',
+        when: {
+          kind: 'rule',
+          field: 'envelope.hasDeposit',
+          op: 'eq',
+          value: true,
+        },
         config: {
           title: 'Tạo nháp hóa đơn cọc cho hợp đồng {{trigger.envelope.id}}',
           payload: {

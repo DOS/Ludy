@@ -365,7 +365,8 @@ export function normalizeTriggerEvent(
     case 'finance.invoice.overdue': {
       const invoiceId = readUuid(rawPayload, 'invoiceId', 'invoice_id');
       const overdueDays = readNum(rawPayload, 'overdueDays', 'overdue_days');
-      return { eventType, recordId: invoiceId, ids: { invoiceId }, scalars: { overdueDays } };
+      const amountDue = readStr(rawPayload, 'amountDue', 'amount_due');
+      return { eventType, recordId: invoiceId, ids: { invoiceId }, scalars: { overdueDays, amountDue } };
     }
     case 'projects.task.created': {
       const taskId = readUuid(rawPayload, 'taskId', 'task_id');

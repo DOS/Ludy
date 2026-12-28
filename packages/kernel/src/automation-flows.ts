@@ -16,6 +16,8 @@ import {
   FLOW_LIMITS,
   FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  PAYMENT_REMINDER_SUBJECT_MAX,
+  PAYMENT_REMINDER_TEXT_MAX,
   VOUCHER_KIND,
   hasNamePlaceholder,
   zAdsCampaignLaunchPayload,
@@ -809,30 +811,78 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       typeof raw.amount === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(raw.amount.trim())
         ? raw.amount.trim()
         : null;
+    let sourceCurrency: string | null =
+      typeof raw.currency === 'string' && /^[A-Za-z]{3}$/.test(raw.currency.trim())
+        ? raw.currency.trim().toUpperCase()
+        : null;
+    let quoteLines:
+      | Array<{
+          description: string;
+          unit: string | null;
+          quantity: string;
+          unitPrice: string;
+          vatRate: string;
+        }>
+      | null = null;
 
-    if ((!partyId || !amountStr) && isUuid(raw.dealId)) {
+    if ((!partyId || !amountStr || !sourceCurrency) && isUuid(raw.dealId)) {
       const deal = await ctx.trx
         .selectFrom('ludy_crm.deal')
-        .select(['party_id', 'amount'])
+        .select(['party_id', 'amount', 'currency'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', raw.dealId)
         .executeTakeFirst();
       if (deal) {
         if (!partyId) partyId = deal.party_id;
         if (!amountStr && deal.amount) amountStr = deal.amount;
+        if (!sourceCurrency && deal.currency) sourceCurrency = deal.currency.toUpperCase();
       }
     }
-    if ((!partyId || !amountStr) && isUuid(raw.quoteId)) {
+    if (isUuid(raw.quoteId)) {
       const quote = await ctx.trx
         .selectFrom('ludy_crm.quote')
-        .select(['party_id', 'total', 'issuer_entity_id'])
+        .select(['party_id', 'subtotal', 'total', 'currency', 'issuer_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', raw.quoteId)
         .executeTakeFirst();
       if (quote) {
         assertRecordEntityMatchesFlowScope(quote.issuer_entity_id, input.legalEntityId);
         if (!partyId) partyId = quote.party_id;
-        if (!amountStr && quote.total) amountStr = quote.total;
+        if (!sourceCurrency && quote.currency) sourceCurrency = quote.currency.toUpperCase();
+        // Load selected pre-tax quote lines so VAT is never applied twice on top of quote.total.
+        const qLines = await ctx.trx
+          .selectFrom('ludy_crm.quote_line')
+          .select(['description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'optional', 'selected'])
+          .where('org_id', '=', ctx.orgId)
+          .where('quote_id', '=', raw.quoteId)
+          .orderBy('line_no', 'asc')
+          .execute();
+        const activeLines = qLines.filter((l) => !l.optional || l.selected);
+        const mappedLines = activeLines
+          .filter((l) => l.description.trim().length > 0 && money(l.amount ?? '0').gt(0))
+          .map((l) => {
+            const qty = l.quantity && money(l.quantity).gt(0) ? l.quantity : '1';
+            const unitPrice =
+              l.unit_price && money(l.unit_price).gt(0)
+                ? l.unit_price
+                : money(l.amount).div(money(qty)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+            const vatRate =
+              l.vat_rate && l.vat_rate.trim().length > 0 ? l.vat_rate.trim() : '0';
+            return {
+              description: l.description.trim().slice(0, 500),
+              unit: l.unit?.trim() || 'Gói',
+              quantity: qty,
+              unitPrice,
+              vatRate,
+            };
+          });
+        if (mappedLines.length > 0) {
+          quoteLines = mappedLines;
+          if (!amountStr) amountStr = quote.subtotal || quote.total;
+        } else if (!amountStr) {
+          // Fall back to pre-tax subtotal with 0% VAT rather than double-taxing quote.total.
+          amountStr = quote.subtotal && money(quote.subtotal).gt(0) ? quote.subtotal : quote.total;
+        }
       }
     }
     if (!amountStr && isUuid(raw.envelopeId)) {
@@ -845,14 +895,34 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       if (deposit?.amount) amountStr = deposit.amount;
     }
 
-    if (!amountStr || !money(amountStr).greaterThan(0)) {
+    if (!quoteLines && (!amountStr || !money(amountStr).greaterThan(0))) {
       throw new DomainError('VALIDATION', 422, 'E-invoice draft proposal requires a positive amount');
+    }
+
+    // Refuse silently relabeling a foreign-currency deal or quote into the org's book currency.
+    if (sourceCurrency) {
+      const tenantRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['localization_pack', 'base_currency'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const bookCurrency =
+        tenantRow?.localization_pack && tenantRow.localization_pack !== 'vn' && tenantRow.base_currency
+          ? tenantRow.base_currency.toUpperCase()
+          : 'VND';
+      if (sourceCurrency !== bookCurrency) {
+        throw new DomainError(
+          'CURRENCY_MISMATCH',
+          422,
+          `Source currency ${sourceCurrency} does not match invoice book currency ${bookCurrency}`,
+        );
+      }
     }
 
     const party = partyId
       ? await ctx.trx
           .selectFrom('ludy_kernel.party')
-          .select(['id', 'kind', 'name', 'tax_code', 'email'])
+          .select(['id', 'kind', 'name', 'tax_code', 'address', 'email'])
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', partyId)
           .executeTakeFirst()
@@ -874,7 +944,9 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     const rawVat =
       typeof raw.vatRate === 'string' && raw.vatRate.trim().length > 0 && raw.vatRate.trim().length <= 20
         ? raw.vatRate.trim()
-        : '8';
+        : isUuid(raw.quoteId)
+          ? '0'
+          : '8';
     const dateStr =
       typeof raw.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.date)
         ? raw.date
@@ -888,20 +960,20 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       lateReason: null,
       seriesId: defaultSeries?.id ?? null,
       buyer: {
-        kind: party?.kind === 'organization' ? 'company' : 'individual',
+        kind: party?.kind === 'organization' ? 'business' : 'individual',
         partyId: party?.id ?? null,
         taxCode: party?.tax_code ?? null,
         name: party?.name ?? 'Khách hàng',
-        address: null,
+        address: party?.address ?? null,
         email: party?.email ?? null,
         identity: null,
       },
-      lines: [
+      lines: quoteLines ?? [
         {
           description: rawDesc,
           unit: 'Gói',
           quantity: '1',
-          unitPrice: amountStr,
+          unitPrice: amountStr!,
           vatRate: rawVat,
         },
       ],
@@ -961,18 +1033,18 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
         ...(raw.stage === 'overdue' || raw.stage === 'due' || raw.stage === 'pre_due_3d'
           ? { stage: raw.stage }
           : {}),
-        ...(raw.channel === 'email' || raw.channel === 'zalo_oa' ? { channel: raw.channel } : {}),
+        channel: 'email',
         ...(typeof raw.subject === 'string' && raw.subject.trim().length > 0
-          ? { subject: raw.subject.slice(0, 200) }
+          ? { subject: raw.subject.slice(0, PAYMENT_REMINDER_SUBJECT_MAX) }
           : {}),
         ...(typeof raw.greeting === 'string' && raw.greeting.trim().length > 0
-          ? { greeting: raw.greeting.slice(0, 1200) }
+          ? { greeting: raw.greeting.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
           : {}),
         ...(typeof raw.lead === 'string' && raw.lead.trim().length > 0
-          ? { lead: raw.lead.slice(0, 1200) }
+          ? { lead: raw.lead.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
           : {}),
         ...(typeof raw.closing === 'string' && raw.closing.trim().length > 0
-          ? { closing: raw.closing.slice(0, 1200) }
+          ? { closing: raw.closing.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
           : {}),
         ...(raw.payToId === null || isUuid(raw.payToId) ? { payToId: raw.payToId } : {}),
         aiLead: input.tainted,
@@ -1014,6 +1086,25 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
   'ads.campaign.launch': async (ctx, input, actorCtx) => {
     const parsed = zAdsCampaignLaunchPayload.safeParse(input.payload);
     if (!parsed.success) {
+      // Template #12 passes { postId, variantId }: never invent ad spend automatically; require a human-authored
+      // draft for that post (or an explicit draftId payload) before queueing an ads.campaign.launch proposal.
+      if (isUuid(input.payload.postId)) {
+        const linkedDraft = await ctx.trx
+          .selectFrom('ludy_ads.ad_campaign_draft')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('source_post_id', '=', input.payload.postId)
+          .where('status', '=', 'draft')
+          .orderBy('created_at', 'desc')
+          .executeTakeFirst();
+        if (!linkedDraft) {
+          throw new DomainError(
+            'AD_DRAFT_REQUIRED',
+            422,
+            'Create an ad campaign draft for this post before launching a boost proposal',
+          );
+        }
+      }
       throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
     }
     const draft = await ctx.trx
@@ -1129,7 +1220,7 @@ async function prepareFinanceVoucherProposal(
         ? input.payload.amount.trim()
         : null;
     if (rawAmount !== null) {
-      let amountDec: Decimal | null = null;
+      let amountDec: ReturnType<typeof money> | null = null;
       try {
         const d = money(rawAmount);
         if (d.gt(0)) amountDec = d;
@@ -1372,11 +1463,24 @@ async function hydrateTriggerSnapshot(
       if (!dealId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const deal = await trx
         .selectFrom('ludy_crm.deal')
-        .select(['id', 'amount', 'currency', 'stage_id', 'owner_user_id', 'party_id', 'source_conversation_id', 'updated_at'])
+        .select([
+          'id',
+          'amount',
+          'currency',
+          'stage_id',
+          'owner_user_id',
+          'party_id',
+          'source_conversation_id',
+          'closed_at',
+          'updated_at',
+        ])
         .where('org_id', '=', orgId)
         .where('id', '=', dealId)
         .executeTakeFirst();
       if (!deal) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (triggerEvent === 'crm.deal.stale' && deal.closed_at !== null) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       const stage = await trx
         .selectFrom('ludy_crm.pipeline_stage')
         .select(['id', 'kind'])
@@ -1398,13 +1502,14 @@ async function hydrateTriggerSnapshot(
       values['deal.stageKind'] = stage?.kind ?? ref.scalars.stageKind ?? null;
       values['deal.ownerUserId'] = deal.owner_user_id;
       if (ref.ids.fromStageId) values['deal.fromStageId'] = ref.ids.fromStageId;
-      if (ref.scalars.staleDays !== null && ref.scalars.staleDays !== undefined) {
-        values['deal.staleDays'] = ref.scalars.staleDays;
-      } else if (triggerEvent === 'crm.deal.stale') {
+      if (triggerEvent === 'crm.deal.stale') {
+        // Always recompute live staleness from deal.updated_at so deals touched after the sweep are not misreported.
         const updatedMs = new Date(deal.updated_at).getTime();
         if (!Number.isNaN(updatedMs)) {
           values['deal.staleDays'] = Math.max(0, Math.floor((Date.now() - updatedMs) / 86_400_000));
         }
+      } else if (ref.scalars.staleDays !== null && ref.scalars.staleDays !== undefined) {
+        values['deal.staleDays'] = ref.scalars.staleDays;
       }
       if (triggerEvent === 'crm.deal.stale') {
         if (deal.source_conversation_id) {
@@ -1675,7 +1780,11 @@ async function hydrateTriggerSnapshot(
         .executeTakeFirst();
       values['invoice.id'] = doc.id;
       values['invoice.overdueDays'] = overdueDays;
-      values['invoice.amountDue'] = doc.total;
+      const liveAmountDue =
+        typeof ref.scalars.amountDue === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(ref.scalars.amountDue)
+          ? ref.scalars.amountDue
+          : doc.total;
+      values['invoice.amountDue'] = liveAmountDue;
       values['invoice.currency'] = doc.currency;
       values['invoice.legalEntityId'] = doc.legal_entity_id;
       values['party.id'] = doc.party_id;
@@ -2730,6 +2839,21 @@ export const flowDispatch = defineCommand({
         ? new Date(existingLocked.lease_expires_at)
         : null;
       if (existingLease && existingLease > ctx.now) {
+        // When a worker retry arrives for an already-parked waiting_ai run (e.g., boss.send to automation-flow-ai failed
+        // after waiting_ai committed), return pendingAiStep so the worker can idempotently re-enqueue via singletonKey.
+        const pendingRetry =
+          existingLocked.status === 'waiting_ai' && input.deferAiSteps === true
+            ? {
+                flowId: flow.id,
+                runId: existingLocked.id,
+                stepIndex: existingLocked.next_step_index,
+                idempotencyKey: existingLocked.idempotency_key,
+                triggerEventId: existingLocked.trigger_event_id,
+                triggerEventType: existingLocked.trigger_event_type as FlowTriggerEvent,
+                rawPayload: input.rawPayload,
+                triggerActorUserId: input.triggerActorUserId ?? null,
+              }
+            : undefined;
         return {
           runId: existingLocked.id,
           status: existingLocked.status as FlowRunStatus,
@@ -2737,6 +2861,7 @@ export const flowDispatch = defineCommand({
           deduplicated: true,
           stepsExecuted: 0,
           proposalsEnqueued: [],
+          ...(pendingRetry ? { pendingAiStep: pendingRetry } : {}),
         };
       }
       const failResumed = async (
@@ -4505,9 +4630,10 @@ async function checkFourLevelKillSwitch(
   trx: Transaction<Database>,
   orgId: string,
   triggerModule: string,
+  coworkerModules: readonly string[],
   agentTargets: readonly string[],
 ): Promise<{ readonly blocked: boolean; readonly level: 'global' | 'org' | 'module' | 'agent' | null }> {
-  const moduleTargets = Array.from(new Set(['kernel', triggerModule]));
+  const moduleTargets = Array.from(new Set(['kernel', triggerModule, ...coworkerModules]));
   const normalizedAgents = agentTargets
     .map((t) => t.trim().toLowerCase())
     .filter((t) => t.length > 0 && t.length <= 128);
@@ -4584,6 +4710,12 @@ export type FlowAiPreflightResult =
   | {
       readonly proceed: false;
       readonly reasonCode: string;
+      readonly resumeDispatch?: {
+        readonly flowId: string;
+        readonly idempotencyKey: string;
+        readonly triggerEventId: string;
+        readonly triggerEventType: FlowTriggerEvent;
+      };
     }
   | {
       readonly proceed: true;
@@ -4682,7 +4814,7 @@ export const flowAiPreflight = defineCommand({
     rawPayload: z.record(z.string(), z.unknown()).default({}),
   }),
   risk: 'R0',
-  sideEffect: 'none',
+  sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.automation_flow_run', id: input.runId }),
   handler: async (ctx, input): Promise<FlowAiPreflightResult> => {
@@ -4695,9 +4827,57 @@ export const flowAiPreflight = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.runId)
       .executeTakeFirst();
-    if (!run || run.status !== 'waiting_ai' || run.next_step_index !== input.stepIndex) {
+    if (!run) {
       return { proceed: false, reasonCode: 'RUN_NOT_WAITING_AI' };
     }
+    // Crash-recovery: if this AI step already committed to 'queued' at next_step_index = stepIndex + 1
+    // (e.g. boss.send back to automationFlowRun failed), tell the AI worker to re-enqueue dispatch without re-running AI.
+    if (run.status === 'queued' && run.next_step_index === input.stepIndex + 1) {
+      return {
+        proceed: false,
+        reasonCode: 'ALREADY_RECORDED',
+        resumeDispatch: {
+          flowId: run.flow_id,
+          idempotencyKey: run.idempotency_key,
+          triggerEventId: run.trigger_event_id,
+          triggerEventType: run.trigger_event_type as FlowTriggerEvent,
+        },
+      };
+    }
+    if (run.status !== 'waiting_ai' || run.next_step_index !== input.stepIndex) {
+      return { proceed: false, reasonCode: 'RUN_NOT_WAITING_AI' };
+    }
+
+    const terminateWaitingRun = async (
+      status: 'blocked' | 'skipped' | 'failed',
+      reasonCode: string,
+      pauseReason?: string,
+    ): Promise<FlowAiPreflightResult> => {
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow_run')
+        .set({
+          status,
+          reason_code: reasonCode,
+          lease_expires_at: null,
+          updated_at: ctx.now,
+          finished_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', run.id)
+        .execute();
+      if (pauseReason) {
+        await autoPauseAndAlert(ctx, run.flow_id, run.id, pauseReason);
+      }
+      ctx.audit({
+        flow_id: run.flow_id,
+        run_id: run.id,
+        status,
+        reason_code: reasonCode,
+        step_index: input.stepIndex,
+      });
+      return { proceed: false, reasonCode };
+    };
+
     const flow = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow')
       .selectAll()
@@ -4705,7 +4885,7 @@ export const flowAiPreflight = defineCommand({
       .where('id', '=', run.flow_id)
       .executeTakeFirst();
     if (!flow || flow.status !== 'enabled' || flow.version !== run.flow_version || flow.enabled_by !== run.acting_user_id) {
-      return { proceed: false, reasonCode: 'FLOW_STATE_CHANGED' };
+      return terminateWaitingRun('skipped', 'FLOW_STATE_CHANGED');
     }
     const actorCtx = await loadAutomationActorContext(ctx, run.acting_user_id);
     const actorOk =
@@ -4715,34 +4895,41 @@ export const flowAiPreflight = defineCommand({
       (actorCtx.role === 'owner' || actorCtx.role === 'admin') &&
       (flow.legal_entity_id === null || actorHasEntityAccess(actorCtx, flow.legal_entity_id));
     if (!actorOk || !actorCtx) {
-      return { proceed: false, reasonCode: 'ACTOR_REVOKED' };
+      return terminateWaitingRun('blocked', 'ACTOR_REVOKED', 'actor_permission_lost');
     }
 
     let offApps: readonly string[] | null = null;
     for (const mod of flow.required_modules) {
       if (mod === 'kernel') continue;
       if (ctx.appEnabled) {
-        if (!(await ctx.appEnabled(mod))) return { proceed: false, reasonCode: 'MODULE_DISABLED' };
+        if (!(await ctx.appEnabled(mod))) return terminateWaitingRun('skipped', 'MODULE_DISABLED');
       } else {
         if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
-        if (!ctx.installed(mod) || offApps.includes(mod)) return { proceed: false, reasonCode: 'MODULE_DISABLED' };
+        if (!ctx.installed(mod) || offApps.includes(mod)) return terminateWaitingRun('skipped', 'MODULE_DISABLED');
       }
     }
 
     const parsedSteps = zFlowSteps.safeParse(flow.steps);
-    if (!parsedSteps.success) return { proceed: false, reasonCode: 'INVALID_FLOW_STEPS' };
+    if (!parsedSteps.success) return terminateWaitingRun('failed', 'INVALID_FLOW_STEPS');
     const step = parsedSteps.data[input.stepIndex];
-    if (!step || step.kind !== 'ai') return { proceed: false, reasonCode: 'STEP_NOT_AI' };
+    if (!step || step.kind !== 'ai') return terminateWaitingRun('failed', 'STEP_NOT_AI');
 
     const triggerEvent = run.trigger_event_type as FlowTriggerEvent;
     const triggerModule = FLOW_TRIGGER_SPECS[triggerEvent].module;
     const coworkerKey = resolveStepCoworkerKey(step.config, triggerModule);
+    const coworkerModules = COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel'];
     const { targets: agentTargets, primaryAgentId } = await resolveCanonicalAgentTargets(
       ctx.trx,
       ctx.orgId,
       coworkerKey,
     );
-    const killSwitch = await checkFourLevelKillSwitch(ctx.trx, ctx.orgId, triggerModule, agentTargets);
+    const killSwitch = await checkFourLevelKillSwitch(
+      ctx.trx,
+      ctx.orgId,
+      triggerModule,
+      coworkerModules,
+      agentTargets,
+    );
 
     const normalizedRef = normalizeTriggerEvent(triggerEvent, input.rawPayload);
     const hydrated = await hydrateTriggerSnapshot(
@@ -4754,7 +4941,7 @@ export const flowAiPreflight = defineCommand({
       flow.legal_entity_id,
     );
     if (!hydrated.ok) {
-      return { proceed: false, reasonCode: hydrated.reasonCode };
+      return terminateWaitingRun('blocked', hydrated.reasonCode);
     }
 
     const priorSteps = await ctx.trx
@@ -5103,39 +5290,59 @@ export const flowScheduleCandidates = defineCommand({
 
     switch (triggerEvent) {
       case 'finance.invoice.overdue': {
+        if (!ctx.command('finance.flow.overdue_candidates')) break;
         const minOverdueDays =
           typeof cfg.minOverdueDays === 'number' && Number.isFinite(cfg.minOverdueDays) && cfg.minOverdueDays >= 1
             ? Math.min(Math.floor(cfg.minOverdueDays), 365)
             : 7;
-        let q = ctx.trx
-          .selectFrom('ludy_finance.purchase_document as d')
-          .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
-            join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
-          )
-          .leftJoin('ludy_finance.customer_collection as cc', (join) =>
-            join.onRef('cc.org_id', '=', 'd.org_id').onRef('cc.party_id', '=', 'd.party_id'),
-          )
-          .select(['d.id', 'd.invoice_date', 'd.due_date', 'd.legal_entity_id', 'cc.terms_days'])
-          .where('d.org_id', '=', ctx.orgId)
-          .where('d.direction', '=', 'sale')
-          .where('v.document_id', 'is', null);
-        if (flow.legal_entity_id) {
-          q = q.where('d.legal_entity_id', '=', flow.legal_entity_id);
+        // Collect today's already-dispatched party+entity pairs in one query so overdue sweeps never starve
+        // past the first batch and never duplicate reminders for multi-invoice customers.
+        const keyPrefix = `sched:${flow.id}:overdue:`;
+        const keySuffix = `:${clock.date}`;
+        const existingRuns = await ctx.trx
+          .selectFrom('ludy_kernel.automation_flow_run')
+          .select('idempotency_key')
+          .where('org_id', '=', ctx.orgId)
+          .where('flow_id', '=', flow.id)
+          .where('idempotency_key', 'like', `${keyPrefix}%${keySuffix}`)
+          .limit(500)
+          .execute();
+        const excludePartyEntityKeys: string[] = [];
+        for (const r of existingRuns) {
+          if (r.idempotency_key.startsWith(keyPrefix) && r.idempotency_key.endsWith(keySuffix)) {
+            excludePartyEntityKeys.push(
+              r.idempotency_key.slice(keyPrefix.length, r.idempotency_key.length - keySuffix.length),
+            );
+          }
         }
-        const rows = await q.orderBy('d.invoice_date', 'asc').limit(input.limit * 3).execute();
-        for (const row of rows) {
-          if (candidates.length >= input.limit) break;
-          const overdueDays = row.due_date
-            ? Math.max(0, daysBetweenIsoDates(row.due_date, clock.date))
-            : Math.max(0, daysBetweenIsoDates(row.invoice_date, clock.date) - (row.terms_days ?? 30));
-          if (overdueDays < minOverdueDays) continue;
-          const idempotencyKey = `sched:${flow.id}:${row.id}:${clock.date}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
+        const overdue = await ctx.run<
+          Array<{
+            readonly partyId: string;
+            readonly legalEntityId: string;
+            readonly invoiceId: string;
+            readonly overdueDays: number;
+            readonly amountDue: string;
+            readonly currency: string;
+          }>
+        >('finance.flow.overdue_candidates', {
+          legalEntityId: flow.legal_entity_id,
+          minOverdueDays,
+          limit: input.limit,
+          excludePartyEntityKeys,
+        });
+        for (const row of overdue) {
+          const idempotencyKey = `${keyPrefix}${row.partyId}:${row.legalEntityId}${keySuffix}`;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'finance.invoice.overdue',
             idempotencyKey,
-            rawPayload: { invoiceId: row.id, overdueDays, legalEntityId: row.legal_entity_id },
+            rawPayload: {
+              invoiceId: row.invoiceId,
+              partyId: row.partyId,
+              overdueDays: row.overdueDays,
+              amountDue: row.amountDue,
+              legalEntityId: row.legalEntityId,
+            },
           });
         }
         break;
@@ -5147,23 +5354,29 @@ export const flowScheduleCandidates = defineCommand({
             ? Math.min(Math.floor(cfg.minStaleDays), 365)
             : 14;
         const cutoff = new Date(ctx.now.getTime() - minStaleDays * 86_400_000);
-        const deals = await ctx.trx
-          .selectFrom('ludy_crm.deal')
-          .select(['id', 'updated_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('closed_at', 'is', null)
-          .where('updated_at', '<=', cutoff)
-          .orderBy('updated_at', 'asc')
-          .limit(input.limit * 2)
-          .execute();
+        const keyPrefix = `sched:${flow.id}:`;
+        const keySuffix = `:${clock.date}`;
+        // Filter already-dispatched deals in SQL BEFORE LIMIT so deal #51+ is never starved and no N+1 queries run.
+        const { rows: deals } = await sql<{ id: string; updated_at: Date }>`
+          SELECT d.id, d.updated_at
+          FROM ludy_crm.deal d
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.closed_at IS NULL
+            AND d.updated_at <= ${cutoff}
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ${keyPrefix} || d.id::text || ${keySuffix}
+            )
+          ORDER BY d.updated_at ASC, d.id ASC
+          LIMIT ${input.limit}`.execute(ctx.trx);
         for (const deal of deals) {
-          if (candidates.length >= input.limit) break;
           const staleDays = Math.max(
             minStaleDays,
             Math.floor((ctx.now.getTime() - new Date(deal.updated_at).getTime()) / 86_400_000),
           );
-          const idempotencyKey = `sched:${flow.id}:${deal.id}:${clock.date}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
+          const idempotencyKey = `${keyPrefix}${deal.id}${keySuffix}`;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'crm.deal.stale',
@@ -5180,25 +5393,30 @@ export const flowScheduleCandidates = defineCommand({
             ? Math.min(Math.floor(cfg.withinDays), 30)
             : 3;
         const horizon = new Date(ctx.now.getTime() + withinDays * 86_400_000);
-        const envelopes = await ctx.trx
-          .selectFrom('ludy_sign.envelope')
-          .select(['id', 'expires_at'])
-          .where('org_id', '=', ctx.orgId)
-          .where('status', 'in', ['sent', 'in_progress'])
-          .where('expires_at', 'is not', null)
-          .where('expires_at', '>', ctx.now)
-          .where('expires_at', '<=', horizon)
-          .orderBy('expires_at', 'asc')
-          .limit(input.limit * 2)
-          .execute();
+        const keyPrefix = `sched:${flow.id}:`;
+        const keySuffix = `:${clock.date}`;
+        const { rows: envelopes } = await sql<{ id: string; expires_at: Date }>`
+          SELECT e.id, e.expires_at
+          FROM ludy_sign.envelope e
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.status IN ('sent', 'in_progress')
+            AND e.expires_at IS NOT NULL
+            AND e.expires_at > ${ctx.now}
+            AND e.expires_at <= ${horizon}
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ${keyPrefix} || e.id::text || ${keySuffix}
+            )
+          ORDER BY e.expires_at ASC, e.id ASC
+          LIMIT ${input.limit}`.execute(ctx.trx);
         for (const env of envelopes) {
-          if (candidates.length >= input.limit || !env.expires_at) break;
           const daysUntilExpiry = Math.max(
             0,
             Math.ceil((new Date(env.expires_at).getTime() - ctx.now.getTime()) / 86_400_000),
           );
-          const idempotencyKey = `sched:${flow.id}:${env.id}:${clock.date}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
+          const idempotencyKey = `${keyPrefix}${env.id}${keySuffix}`;
           candidates.push({
             triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
             triggerEventType: 'sign.envelope.expiring_soon',
@@ -5323,6 +5541,7 @@ export const flowInstallTemplate = defineCommand({
 
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId) {
+      // Only auto-select a public channel the installer belongs to (never a DM or private channel).
       const ch = await ctx.trx
         .selectFrom('ludy_messenger.channel as c')
         .innerJoin('ludy_messenger.channel_member as cm', (join) =>
@@ -5331,6 +5550,7 @@ export const flowInstallTemplate = defineCommand({
         .select('c.id')
         .where('c.org_id', '=', ctx.orgId)
         .where('cm.user_id', '=', ctx.actor.userId)
+        .where('c.kind', '=', 'public')
         .where('c.archived_at', 'is', null)
         .orderBy('c.is_default', 'desc')
         .orderBy('c.created_at', 'asc')
@@ -5410,7 +5630,21 @@ export const flowInstallTemplate = defineCommand({
       }
     }
 
-    const shouldEnable = input.enable && allModulesReady;
+    // Keep template in draft if any step still lacks a required target destination (channel/project/stage).
+    const allTargetsReady = steps.every((s) => {
+      if (s.actionType === 'messenger.message.system_post') {
+        return typeof s.config.channelId === 'string' && s.config.channelId.length > 0;
+      }
+      if (s.actionType === 'projects.flow.create_task') {
+        return typeof s.config.projectId === 'string' && s.config.projectId.length > 0;
+      }
+      if (s.actionType === 'crm.flow.move_deal') {
+        return typeof s.config.stageId === 'string' && s.config.stageId.length > 0;
+      }
+      return true;
+    });
+
+    const shouldEnable = input.enable && allModulesReady && allTargetsReady;
     if (shouldEnable) {
       await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('automation_flow_enable:' || ${ctx.orgId}::text))`.execute(
         ctx.trx,

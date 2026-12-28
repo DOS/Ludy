@@ -65,6 +65,21 @@ export async function runAutomationFlowAiJob(
   );
 
   if (!preflight.proceed) {
+    if (preflight.resumeDispatch) {
+      return {
+        resume: true,
+        reasonCode: preflight.reasonCode,
+        dispatchJob: {
+          orgId: job.orgId,
+          flowId: preflight.resumeDispatch.flowId,
+          triggerEventId: preflight.resumeDispatch.triggerEventId,
+          triggerEventType: preflight.resumeDispatch.triggerEventType,
+          rawPayload: job.rawPayload,
+          triggerActorUserId: job.triggerActorUserId ?? null,
+          idempotencyKey: preflight.resumeDispatch.idempotencyKey,
+        },
+      };
+    }
     return { resume: false, reasonCode: preflight.reasonCode };
   }
 
@@ -164,7 +179,9 @@ export async function runAutomationFlowAiJob(
       if (err instanceof AiBudgetExhaustedError) {
         outcome = degrade('AI_BUDGET_EXHAUSTED');
       } else {
-        throw err;
+        // Degrade cleanly on provider timeouts, network failures, or transient AI gateway errors
+        // so flows configured with use_deterministic_fallback never stall in waiting_ai.
+        outcome = degrade('AI_PROVIDER_ERROR');
       }
     }
   }

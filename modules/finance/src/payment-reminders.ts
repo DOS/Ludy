@@ -1284,6 +1284,7 @@ const zPaymentReminderSendApprovedPayload = zPaymentReminderSend.extend({
 
 // Proposal-only twin for sending a payment reminder queued by Ludy Flows (#13534, Refs #13365).
 // Batch-eligible in Approval Inbox; anti-BEC wording checks and live overdue freshness run inside sendPaymentReminderCore.
+// Restricted to email until an outbox-driven Zalo OA reminder worker delivers approved Zalo OA proposals.
 export const paymentReminderSendApproved = defineCommand({
   name: 'finance.payment_reminder.send_approved',
   input: zApprovedCall(zPaymentReminderSendApprovedPayload),
@@ -1295,7 +1296,14 @@ export const paymentReminderSendApproved = defineCommand({
     if (ctx.actor.type !== 'user' || ctx.actor.mcp || !ctx.proposalId) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ chạy được qua đề xuất đã được người có thẩm quyền duyệt');
     }
-    return sendPaymentReminderCore(ctx, input.payload);
+    if (input.payload.channel === 'zalo_oa') {
+      throw new DomainError(
+        'CHANNEL_NOT_SUPPORTED',
+        422,
+        'Đề xuất nhắc nợ qua Ludy Flows hiện chỉ hỗ trợ kênh email',
+      );
+    }
+    return sendPaymentReminderCore(ctx, { ...input.payload, channel: 'email' });
   },
 });
 
@@ -1320,6 +1328,13 @@ export const flowPreparePaymentReminder = defineCommand({
   sideEffect: 'none',
   access: 'system',
   handler: async (ctx, input): Promise<z.infer<typeof zPaymentReminderSendApprovedPayload>> => {
+    if (input.channel === 'zalo_oa') {
+      throw new DomainError(
+        'CHANNEL_NOT_SUPPORTED',
+        422,
+        'Đề xuất nhắc nợ qua Ludy Flows hiện chỉ hỗ trợ kênh email',
+      );
+    }
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
     const today = await databaseToday(ctx.trx);
     const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
@@ -1331,9 +1346,8 @@ export const flowPreparePaymentReminder = defineCommand({
     if (customer.paused) throw customerPaused();
 
     const locale = await orgLocale(ctx);
-    const isGlobal = isGlobalPack({ localizationPack: locale.localizationPack });
-    const requestedChannel: ReminderChannel = input.channel ?? (isGlobal ? 'email' : orgSetting.defaultChannel);
-    const channel: ReminderChannel = requestedChannel === 'zalo_oa' && isGlobal ? 'email' : requestedChannel;
+    // Proposal-approved reminders execute asynchronously via the outbox mail worker; keep channel on email.
+    const channel: ReminderChannel = 'email';
     const trueNoticeLevel: NoticeLevel | null = stage === 'overdue' ? (noticeLevel(stageInvoices) as NoticeLevel) : null;
     const level: NoticeLevel = trueNoticeLevel ?? 1;
     const total = totalOf(stageInvoices);
@@ -1546,5 +1560,94 @@ export const paymentReminderVietQr = defineQuery({
   },
 });
 
+// System-only helper invoked by Ludy Flows scheduled sweep to list customers with real open overdue AR balances
+// (reusing loadCustomers + invoicesForStage so paid/voided/paused customers are skipped and deduped per party+entity).
+export const flowOverdueCandidates = defineCommand({
+  name: 'finance.flow.overdue_candidates',
+  input: z.strictObject({
+    legalEntityId: zId.nullable().optional(),
+    minOverdueDays: z.number().int().min(1).max(365).default(7),
+    limit: z.number().int().min(1).max(50).default(25),
+    excludePartyEntityKeys: z.array(z.string().max(128)).max(500).default([]),
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (
+    ctx,
+    input,
+  ): Promise<
+    Array<{
+      readonly partyId: string;
+      readonly legalEntityId: string;
+      readonly invoiceId: string;
+      readonly overdueDays: number;
+      readonly amountDue: string;
+      readonly currency: string;
+    }>
+  > => {
+    const today = await databaseToday(ctx.trx);
+    const orgSetting = await readCollectionSetting(ctx);
+    const excluded = new Set(input.excludePartyEntityKeys);
+
+    const entityIds: string[] = [];
+    if (input.legalEntityId) {
+      entityIds.push(await resolveLegalEntity(ctx, input.legalEntityId));
+    } else {
+      const entities = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .orderBy('is_default', 'desc')
+        .orderBy('id', 'asc')
+        .limit(20)
+        .execute();
+      for (const e of entities) entityIds.push(e.id);
+    }
+
+    const results: Array<{
+      readonly partyId: string;
+      readonly legalEntityId: string;
+      readonly invoiceId: string;
+      readonly overdueDays: number;
+      readonly amountDue: string;
+      readonly currency: string;
+    }> = [];
+
+    for (const entity of entityIds) {
+      if (results.length >= input.limit) break;
+      const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
+      const customers = await loadCustomers(ctx, entity, today, undefined, {
+        accountPrefix,
+        customers: Math.min(200, input.limit * 4 + excluded.size),
+      });
+      for (const customer of customers) {
+        if (results.length >= input.limit) break;
+        if (customer.paused) continue;
+        const pairKey = `${customer.partyId}:${entity}`;
+        if (excluded.has(pairKey)) continue;
+        const overdueInvoices = invoicesForStage(customer.receivable, 'overdue', orgSetting.preDueDays).filter(
+          (inv) => inv.daysOverdue >= input.minOverdueDays,
+        );
+        if (overdueInvoices.length === 0) continue;
+        const oldest = overdueInvoices.reduce((best, cur) =>
+          cur.daysOverdue > best.daysOverdue ? cur : best,
+        );
+        const totalDue = totalOf(overdueInvoices);
+        if (!money(totalDue).gt(0)) continue;
+        results.push({
+          partyId: customer.partyId,
+          legalEntityId: entity,
+          invoiceId: oldest.id,
+          overdueDays: oldest.daysOverdue,
+          amountDue: totalDue,
+          currency: oldest.currency,
+        });
+      }
+    }
+    return results;
+  },
+});
+
 export const paymentReminderQueries = [paymentRemindersList, paymentReminderDraft, paymentReminderVietQr, paymentReminderZaloTarget];
-export const paymentReminderCommands = [paymentReminderSend, paymentReminderSendApproved, flowPreparePaymentReminder, paymentReminderZaloSettle];
+export const paymentReminderCommands = [paymentReminderSend, paymentReminderSendApproved, flowPreparePaymentReminder, flowOverdueCandidates, paymentReminderZaloSettle];

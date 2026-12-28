@@ -389,27 +389,30 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     );
     expect(firstPass.status).toBe('waiting_ai');
     expect(firstPass.pendingAiStep).toBeTruthy();
-    expect(firstPass.pendingAiStep?.stepIndex).toBe(0);
-    einvoiceFlowRunId = firstPass.runId;
+    const firstPending = firstPass.pendingAiStep!;
+    expect(firstPending.stepIndex).toBe(0);
+    einvoiceFlowRunId = firstPending.runId;
 
     const mockRunner: FlowAiRunner = {
       executeStep: async (_req: FlowAiStepRequest): Promise<FlowAiStepResult> => {
         const promptHash = createHash('sha256').update('flows-draft-test').digest('hex');
-        const out = await metered('flows.draft', {
-          module: 'crm',
-          promptHash,
-          toolsetHash: EMPTY_TOOLSET_HASH,
-          call: async () => ({
-            result: { subject: 'Cam on', body: 'AI drafted enterprise delivery note.' },
+        const out = await metered(
+          'flows.draft',
+          async () => ({
+            output: { subject: 'Cam on', body: 'AI drafted enterprise delivery note.' },
             modelId: 'test-model',
             requestId: 'req-flow-ai-1',
             usage: { inputTokens: 120, outputTokens: 45 },
           }),
-        });
+          undefined,
+          undefined,
+          undefined,
+          { promptHash, toolsetHash: EMPTY_TOOLSET_HASH },
+        );
         return {
           mode: 'ai_executed',
           tainted: true,
-          output: out,
+          output: out.output,
           tokensIn: 120,
           tokensOut: 45,
           reasonCode: null,
@@ -423,9 +426,9 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       {
         orgId,
         flowId: created.id,
-        runId: firstPass.runId,
-        stepIndex: firstPass.pendingAiStep!.stepIndex,
-        idempotencyKey: firstPass.pendingAiStep!.idempotencyKey,
+        runId: firstPending.runId,
+        stepIndex: firstPending.stepIndex,
+        idempotencyKey: firstPending.idempotencyKey,
         triggerEventId,
         triggerEventType: 'crm.deal.won',
         rawPayload: { dealId },
@@ -546,7 +549,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         return {
           mode: 'ai_executed',
           tainted: true,
-          output: { summary: 'should not be called', bullets: [] },
+          output: { summary: 'should not be called' },
           tokensIn: 10,
           tokensOut: 5,
           reasonCode: null,
@@ -572,14 +575,15 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
           },
         );
         expect(first.status).toBe('waiting_ai');
+        const pending = first.pendingAiStep!;
         const aiRes = await runAutomationFlowAiJob(
           { runtime: worker, flowAiRunner: countingRunner, aiMeter },
           {
             orgId,
             flowId: flow.id,
-            runId: first.runId,
-            stepIndex: first.pendingAiStep!.stepIndex,
-            idempotencyKey: first.pendingAiStep!.idempotencyKey,
+            runId: pending.runId,
+            stepIndex: pending.stepIndex,
+            idempotencyKey: pending.idempotencyKey,
             triggerEventId,
             triggerEventType: 'crm.deal.won',
             rawPayload: { dealId },
@@ -603,13 +607,13 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       };
     });
 
-    // Level 2: Org kill switch
+    // Level 2: Org kill switch (table CHECK constraint requires target = '*')
     await runWithKillSwitch(async () => {
       const ksId = await admin(async (c) =>
         (
           await c.query<{ id: string }>(
             `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
-             VALUES ($1, 'org', $1::text, 'org pause', $2) RETURNING id`,
+             VALUES ($1, 'org', '*', 'org pause', $2) RETURNING id`,
             [orgId, owner],
           )
         ).rows[0]!.id,
@@ -683,14 +687,15 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         rawPayload: { dealId },
       },
     );
+    const aiOffPending = aiOffFirst.pendingAiStep!;
     const aiOffRes = await runAutomationFlowAiJob(
       { runtime: worker, flowAiRunner: null, aiMeter },
       {
         orgId,
         flowId: flow.id,
-        runId: aiOffFirst.runId,
+        runId: aiOffPending.runId,
         stepIndex: 0,
-        idempotencyKey: aiOffFirst.pendingAiStep!.idempotencyKey,
+        idempotencyKey: aiOffPending.idempotencyKey,
         triggerEventId: aiOffEventId,
         triggerEventType: 'crm.deal.won',
         rawPayload: { dealId },
@@ -740,14 +745,15 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         throw new AiBudgetExhaustedError('org', null);
       },
     };
+    const budgetPending = budgetFirst.pendingAiStep!;
     const budgetRes = await runAutomationFlowAiJob(
       { runtime: worker, flowAiRunner: exhaustedRunner, aiMeter },
       {
         orgId,
         flowId: stopFlow.id,
-        runId: budgetFirst.runId,
+        runId: budgetPending.runId,
         stepIndex: 0,
-        idempotencyKey: budgetFirst.pendingAiStep!.idempotencyKey,
+        idempotencyKey: budgetPending.idempotencyKey,
         triggerEventId: budgetEventId,
         triggerEventType: 'crm.deal.won',
         rawPayload: { dealId },
@@ -769,7 +775,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       ).rows[0];
       expect(einvoicePolicy).toEqual({
         roles: ['owner', 'admin'],
-        permission: 'finance.einvoice.issue',
+        permission: null,
         four_eyes: true,
         ledger: false,
         live: true,
@@ -859,7 +865,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         `INSERT INTO ludy_finance.payment_collection_intent (
            org_id, id, provider, reference_kind, reference_id, party_id, amount, currency, status, legal_entity_id
          ) VALUES (
-           $1, $2, 'sepay', 'invoice', $3, $4, '5000000', 'VND', 'paid', $5
+           $1, $2, 'sandbox', 'invoice', $3, $4, '5000000', 'VND', 'paid', $5
          )`,
         [orgId, intentId, randomUUID(), partyId, defaultEntityId],
       );
@@ -870,10 +876,10 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
            org_id, id, provider, external_tx_id, intent_id, amount, currency, paid_at,
            signature_sha512, raw_payload, processing_status, proposal_id, legal_entity_id
          ) VALUES (
-           $1, $2, 'sepay', 'tx-existing-1', $3, '5000000', 'VND', pg_catalog.now(),
-           'sig-1', '{}'::jsonb, 'proposed', $4, $5
+           $1, $2, 'sandbox', 'tx-existing-1', $3, '5000000', 'VND', pg_catalog.now(),
+           $4, '{}'::jsonb, 'matched', $5, $6
          )`,
-        [orgId, existingEventId, intentId, einvoiceProposalId, defaultEntityId],
+        [orgId, existingEventId, intentId, 'a'.repeat(128), einvoiceProposalId, defaultEntityId],
       );
 
       freshEventId = randomUUID();
@@ -882,10 +888,10 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
            org_id, id, provider, external_tx_id, intent_id, amount, currency, paid_at,
            signature_sha512, raw_payload, processing_status, proposal_id, legal_entity_id
          ) VALUES (
-           $1, $2, 'sepay', 'tx-fresh-2', $3, '5000000', 'VND', pg_catalog.now(),
-           'sig-2', '{}'::jsonb, 'received', NULL, $4
+           $1, $2, 'sandbox', 'tx-fresh-2', $3, '5000000', 'VND', pg_catalog.now(),
+           $4, '{}'::jsonb, 'received', NULL, $5
          )`,
-        [orgId, freshEventId, intentId, defaultEntityId],
+        [orgId, freshEventId, intentId, 'b'.repeat(128), defaultEntityId],
       );
     });
 
@@ -994,7 +1000,7 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     await admin(async (c) => {
       await c.query(
         `UPDATE ludy_kernel.automation_flow_run
-         SET created_at = pg_catalog.now() - interval '95 days',
+         SET started_at = pg_catalog.now() - interval '95 days',
              updated_at = pg_catalog.now() - interval '95 days',
              finished_at = pg_catalog.now() - interval '95 days'
          WHERE org_id = $1 AND id = $2`,

@@ -152,20 +152,62 @@ function hasNonAsciiDigit(text: string): boolean {
   return false;
 }
 
+function normalizeDecimalParts(intPart: string, fracPart?: string): string {
+  const cleanInt = intPart.replace(/^0+(?=\d)/, '') || '0';
+  if (!fracPart) return cleanInt;
+  const cleanFrac = fracPart.replace(/0+$/, '');
+  return cleanFrac.length > 0 ? `${cleanInt}.${cleanFrac}` : cleanInt;
+}
+
+// Parse a numeric token into exact canonical decimal string(s) without using JS Number()
+// and without stripping decimal points into inflated integers (e.g., 12.50 never matches 1250).
+function canonicalNumberValues(rawToken: string): string[] {
+  if (/^\d+$/.test(rawToken)) {
+    return [normalizeDecimalParts(rawToken)];
+  }
+  // Unambiguous multi-group thousands integer (e.g. 1.250.000 or 1,250,000)
+  if (/^\d{1,3}(?:\.\d{3})+$/.test(rawToken) && rawToken.indexOf('.') !== rawToken.lastIndexOf('.')) {
+    return [normalizeDecimalParts(rawToken.replace(/\./g, ''))];
+  }
+  if (/^\d{1,3}(?:,\d{3})+$/.test(rawToken) && rawToken.indexOf(',') !== rawToken.lastIndexOf(',')) {
+    return [normalizeDecimalParts(rawToken.replace(/,/g, ''))];
+  }
+  // Unambiguous mixed separators: vi-VN (1.250.000,50) or en-US (1,250,000.50)
+  if (/^\d{1,3}(?:\.\d{3})+,\d+$/.test(rawToken)) {
+    const [i, f] = rawToken.split(',');
+    return [normalizeDecimalParts(i!.replace(/\./g, ''), f)];
+  }
+  if (/^\d{1,3}(?:,\d{3})+\.\d+$/.test(rawToken)) {
+    const [i, f] = rawToken.split('.');
+    return [normalizeDecimalParts(i!.replace(/,/g, ''), f)];
+  }
+  // Single separator: either decimal or single-group thousands (when exactly 3 trailing digits and 1..3 leading digits)
+  const singleMatch = /^(\d+)([.,])(\d+)$/.exec(rawToken);
+  if (singleMatch) {
+    const [, i, , f] = singleMatch;
+    if (f!.length === 3 && i!.length >= 1 && i!.length <= 3) {
+      // Could be either 1.000 (1000) or 1.000 (1); return both canonical forms so vi-VN/en-US thousands match cleanly,
+      // while non-3-digit decimals like 12.50 strictly stay 12.5 and never collapse to 1250.
+      return Array.from(new Set([normalizeDecimalParts(i! + f!), normalizeDecimalParts(i!, f!)]));
+    }
+    return [normalizeDecimalParts(i!, f!)];
+  }
+  return [rawToken];
+}
+
 function collectAllowedNumberTokens(
   sourceText: string,
   facts: Readonly<Record<string, string | number | boolean | null>>,
-): Set<string> {
-  const allowed = new Set<string>();
+): { readonly exact: Set<string>; readonly canonical: Set<string> } {
+  const exact = new Set<string>();
+  const canonical = new Set<string>();
   const addTokens = (raw: string) => {
     const nfkc = raw.normalize('NFKC');
     for (const m of nfkc.matchAll(DIGIT_TOKEN_RE)) {
       const tok = m[0];
-      allowed.add(tok);
-      const compact = tok.replace(/[.,]/g, '');
-      if (compact) allowed.add(compact);
-      if (/^\d+$/.test(tok)) {
-        allowed.add(String(Number(tok)));
+      exact.add(tok);
+      for (const c of canonicalNumberValues(tok)) {
+        canonical.add(c);
       }
     }
   };
@@ -179,7 +221,7 @@ function collectAllowedNumberTokens(
       addTokens(value);
     }
   }
-  return allowed;
+  return { exact, canonical };
 }
 
 function hasUngroundedDigits(
@@ -192,12 +234,22 @@ function hasUngroundedDigits(
   const nfkc = text.normalize('NFKC');
   for (const m of nfkc.matchAll(DIGIT_TOKEN_RE)) {
     const tok = m[0];
-    const compact = tok.replace(/[.,]/g, '');
-    if (!allowed.has(tok) && !allowed.has(compact)) {
+    if (allowed.exact.has(tok)) continue;
+    const forms = canonicalNumberValues(tok);
+    if (!forms.some((c) => allowed.canonical.has(c))) {
       return true;
     }
   }
   return false;
+}
+
+function usageFromNoObjectError(err: unknown): { tokensIn: number; tokensOut: number } | undefined {
+  if (!err || typeof err !== 'object' || !('usage' in err)) return undefined;
+  const u = (err as { usage?: { inputTokens?: unknown; outputTokens?: unknown } }).usage;
+  if (!u || typeof u !== 'object') return undefined;
+  const tokensIn = typeof u.inputTokens === 'number' && Number.isFinite(u.inputTokens) ? u.inputTokens : 0;
+  const tokensOut = typeof u.outputTokens === 'number' && Number.isFinite(u.outputTokens) ? u.outputTokens : 0;
+  return { tokensIn, tokensOut };
 }
 
 function hasUnsafeText(raw: string): boolean {
@@ -627,7 +679,7 @@ export class FlowAiWriter {
       };
     } catch (err) {
       if (NoObjectGeneratedError.isInstance(err)) {
-        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED');
+        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
       }
       throw err;
     }
@@ -690,7 +742,7 @@ export class FlowAiWriter {
       };
     } catch (err) {
       if (NoObjectGeneratedError.isInstance(err)) {
-        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED');
+        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
       }
       throw err;
     }
@@ -749,7 +801,7 @@ export class FlowAiWriter {
       };
     } catch (err) {
       if (NoObjectGeneratedError.isInstance(err)) {
-        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED');
+        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
       }
       throw err;
     }
@@ -814,7 +866,7 @@ export class FlowAiWriter {
       };
     } catch (err) {
       if (NoObjectGeneratedError.isInstance(err)) {
-        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED');
+        return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
       }
       throw err;
     }

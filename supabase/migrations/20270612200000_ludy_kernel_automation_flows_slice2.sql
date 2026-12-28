@@ -42,14 +42,23 @@ BEGIN
       SELECT
         f.org_id,
         f.id AS flow_id,
-        pg_catalog.row_number() OVER (PARTITION BY f.org_id ORDER BY f.id) AS org_rank
+        pg_catalog.row_number() OVER (
+          PARTITION BY f.org_id
+          ORDER BY COALESCE(lr.last_started_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
+        ) AS org_rank,
+        COALESCE(lr.last_started_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_run_at
       FROM ludy_kernel.automation_flow f
+      LEFT JOIN LATERAL (
+        SELECT MAX(r.started_at) AS last_started_at
+        FROM ludy_kernel.automation_flow_run r
+        WHERE r.org_id = f.org_id AND r.flow_id = f.id
+      ) lr ON true
       WHERE f.status = 'enabled'
         AND f.trigger_type = 'schedule'
     )
     SELECT r.org_id, r.flow_id
     FROM ranked r
-    ORDER BY r.org_rank, r.org_id, r.flow_id
+    ORDER BY r.org_rank, r.last_run_at ASC, r.org_id, r.flow_id
     LIMIT p_limit;
 END $$;
 
