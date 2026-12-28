@@ -199,6 +199,13 @@ describe('bank-match partner MST and name propagation (Wave 32-1, #13399)', () =
     expect(
       propagateBankMatchMstToDraft({
         draft: makeDraft(),
+        bankLine: { ...cleanLine, description: 'TT MST 9900000010 002' },
+        match: cleanMatch,
+      }).reason,
+    ).toBe('multi_mst_detected');
+    expect(
+      propagateBankMatchMstToDraft({
+        draft: makeDraft(),
         bankLine: { ...cleanLine, amount: '-5500000.51' },
         match: cleanMatch,
       }).reason,

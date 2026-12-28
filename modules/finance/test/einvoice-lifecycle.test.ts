@@ -179,6 +179,43 @@ describe('e-invoice lifecycle export guard (Wave 32-1, #13399)', () => {
     expect(result.blockingFindings[0]?.lifecycleStatus).toBe('cancelled');
   });
 
+  it('merges loose-key unique-seller cancelled record even when documentId-linked record is active', () => {
+    const result = evaluateLifecycleExportGate(
+      [
+        {
+          documentId: 'doc-no-mst',
+          voucherNo: 'MH00101',
+          legalEntityId: ENTITY_A,
+          direction: 'purchase',
+          sellerTaxCode: null,
+          invoiceSeries: 'C26TAA',
+          invoiceNumber: '101',
+          amount: '1500000',
+          approvedOrPosted: true,
+        },
+      ],
+      [
+        {
+          documentId: 'doc-no-mst',
+          legalEntityId: ENTITY_A,
+          sellerTaxCode: '9900000010',
+          invoiceSeries: 'C26TAA',
+          invoiceNumber: '101',
+          status: 'active',
+        },
+        {
+          legalEntityId: ENTITY_A,
+          sellerTaxCode: '9900000010',
+          invoiceSeries: 'C26TAA',
+          invoiceNumber: '0000101',
+          status: 'cancelled',
+        },
+      ],
+    );
+    expect(result.blocked).toBe(true);
+    expect(result.blockingFindings[0]?.lifecycleStatus).toBe('cancelled');
+  });
+
   it('merges lifecycle batches monotonically without mutating retained raw XML bytes', () => {
     const originalXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon></HDon>');
     const replacementXml = new TextEncoder().encode('<HDon><SHDon>1</SHDon><New>true</New></HDon>');

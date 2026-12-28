@@ -103,13 +103,33 @@ function skip(
 
 function extractTaxCodesForConflictCheck(text: string): string[] {
   const found = new Set<string>();
-  for (const code of taxCodesIn(text)) {
-    found.add(normalizeEnterpriseOrBranchMst(code) ?? code);
+  const matchedSpans: Array<{ start: number; end: number }> = [];
+  // Match 13-digit branch MSTs first (hyphen, whitespace, dot, or contiguous) so we never collapse them to 10-digit HQ codes.
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?:[\s.-]+([0-9]{3})|([0-9]{3}))(?![0-9])/g)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const branch = m[2] ?? m[3];
+    const normalized = normalizeEnterpriseOrBranchMst(`${m[1]}-${branch}`);
+    if (normalized) {
+      found.add(normalized);
+      matchedSpans.push({ start, end });
+    }
   }
-  // Also catch contiguous 13-digit branch MSTs (e.g. "9900000010002") without a hyphen.
-  for (const m of text.matchAll(/(?<![0-9])([0-9]{13})(?![0-9])/g)) {
+  const insideBranch = (idx: number): boolean =>
+    matchedSpans.some((s) => idx >= s.start && idx < s.end);
+  for (const m of text.matchAll(/(?<![0-9])([0-9]{10})(?![0-9])/g)) {
+    const idx = m.index ?? 0;
+    if (insideBranch(idx)) continue;
     const normalized = normalizeEnterpriseOrBranchMst(m[1]);
     if (normalized) found.add(normalized);
+  }
+  for (const code of taxCodesIn(text)) {
+    const norm = normalizeEnterpriseOrBranchMst(code) ?? code;
+    if (norm.includes('-')) {
+      found.add(norm);
+    } else if (![...found].some((existing) => existing.startsWith(`${norm}-`))) {
+      found.add(norm);
+    }
   }
   return [...found];
 }

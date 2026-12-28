@@ -173,10 +173,13 @@ export function evaluateLifecycleExportGate(
     // active documentId record can never mask a terminal cancelled/replaced portal record.
     let status: LifecycleStatus | undefined =
       byId && byKey ? mergeLifecycleStatus(byId, byKey) : (byId ?? byKey);
-    if (status === undefined && !normalizeTaxKey(voucher.sellerTaxCode)) {
+    if (!normalizeTaxKey(voucher.sellerTaxCode)) {
       const sellers = looseKeySellerCount.get(looseKey);
       if (sellers && sellers.size === 1) {
-        status = byLooseKey.get(looseKey);
+        const byLoose = byLooseKey.get(looseKey);
+        if (byLoose) {
+          status = status ? mergeLifecycleStatus(status, byLoose) : byLoose;
+        }
       }
     }
 

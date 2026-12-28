@@ -251,7 +251,7 @@ interface ProviderSpec {
     pageSize: number;
     cursor: string | null;
   }): { method: 'GET' | 'POST'; url: string; headers: Readonly<Record<string, string>>; body: string | null };
-  parseListPage(provider: EInvoicePullProviderId, json: unknown): {
+  parseListPage(provider: EInvoicePullProviderId, json: unknown, page: number, pageSize: number): {
     items: EInvoicePullItem[];
     nextCursor: string | null;
     hasMore: boolean;
@@ -372,7 +372,7 @@ const VIETTEL_SPEC: ProviderSpec = {
       }),
     };
   },
-  parseListPage(provider, json) {
+  parseListPage(provider, json, page, pageSize) {
     if (!isObj(json)) throw new EInvoicePullSecurityError('unavailable', 'Unexpected Viettel response shape');
     if (json.success === false || (typeof json.errorCode === 'string' && json.errorCode.trim() !== '')) {
       throw new EInvoicePullSecurityError('unavailable', 'Viettel returned an error response');
@@ -399,7 +399,11 @@ const VIETTEL_SPEC: ProviderSpec = {
     );
     const nextCursor = asText(json.nextCursor);
     const totalRows = typeof json.totalRows === 'number' && Number.isFinite(json.totalRows) ? json.totalRows : null;
-    const hasMore = json.hasMore === true || nextCursor !== null || (totalRows !== null && items.length > 0 && Boolean(json.hasNext));
+    const hasMore =
+      json.hasMore === true ||
+      nextCursor !== null ||
+      json.hasNext === true ||
+      (totalRows !== null && page * pageSize < totalRows);
     return { items, nextCursor, hasMore };
   },
   buildXmlRequest({ baseUrl, creds, query }) {
@@ -716,12 +720,14 @@ function buildPullProvider(spec: ProviderSpec, options: EInvoicePullAdapterOptio
           maxBytes,
         });
         const parsedJson = parseJsonBody(res.body, maxBytes);
-        const pageResult = spec.parseListPage(spec.id, parsedJson);
+        const pageResult = spec.parseListPage(spec.id, parsedJson, page, pageSize);
         pagesFetched += 1;
         if (pageResult.items.length > pageSize) {
+          collected.push(...pageResult.items.slice(0, pageSize));
           truncated = true;
+          break;
         }
-        collected.push(...pageResult.items.slice(0, pageSize));
+        collected.push(...pageResult.items);
 
         if (!pageResult.hasMore) {
           break;

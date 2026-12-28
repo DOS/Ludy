@@ -87,7 +87,7 @@ export async function loadLifecycleStatusesForEntity(
   if (numberFilter && numberFilter.length > 0) {
     // Normalize invoice numbers identically to @ludy/l10n-vn normalizeNumber() in SQL so arbitrary leading zeros match.
     query = query.where(
-      sql<boolean>`pg_catalog.coalesce(pg_catalog.nullif(pg_catalog.ltrim(pg_catalog.btrim(r.number), '0'), ''), '0') = ANY(${numberFilter}::text[])`,
+      sql<boolean>`COALESCE(NULLIF(pg_catalog.ltrim(pg_catalog.btrim(r.number), '0'), ''), '0') = ANY(${numberFilter}::text[])`,
     );
   }
 
