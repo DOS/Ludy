@@ -124,8 +124,14 @@ export interface MailMessageView {
 
 export interface MailAiReplyDraftProposal {
   id: string;
+  mode?: MailComposerMode | undefined;
+  replyToMessageId?: string | null | undefined;
+  to?: string[] | undefined;
+  cc?: string[] | undefined;
+  bcc?: string[] | undefined;
   subject?: string | undefined;
   bodyText: string;
+  attachments?: MailComposerAttachment[] | undefined;
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;

@@ -83977,6 +83977,7 @@ export const vi = {
     aiDraftReplyBtn: '{gm} gợi ý trả lời',
     aiDraftReplySuccess: 'Đã mở bản nháp gợi ý từ {gm}. Hãy kiểm tra trước khi gửi.',
     aiDraftReplyFallback: 'Đã tạo bản nháp khung để bạn kiểm tra trước khi gửi.',
+    aiDraftReplySavedToBanner: '{gm} đã tạo bản nháp riêng tư. Mở từ khung gợi ý để giữ nguyên nội dung bạn đang soạn.',
     linkedChipsLabel: 'Liên kết sang ứng dụng khác',
     linkedChipChat: 'Chat',
     linkedChipTask: 'Công việc',

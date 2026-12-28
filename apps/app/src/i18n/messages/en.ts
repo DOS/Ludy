@@ -83971,6 +83971,7 @@ export const en = {
     aiDraftReplyBtn: '{gm} reply draft',
     aiDraftReplySuccess: 'Opened a private reply draft from {gm}. Review before sending.',
     aiDraftReplyFallback: 'Opened a reply draft template for your review before sending.',
+    aiDraftReplySavedToBanner: '{gm} saved a private reply draft. Open it from the suggestion banner to keep your current edits.',
     linkedChipsLabel: 'Linked items in other apps',
     linkedChipChat: 'Chat',
     linkedChipTask: 'Task',

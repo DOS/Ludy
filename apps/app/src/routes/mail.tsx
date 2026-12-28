@@ -46,6 +46,7 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   resolveMailCrossAppCapabilities,
+  shouldApplyAiDraftToComposer,
 } from '../components/mail/mail-mappers.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
@@ -548,6 +549,7 @@ export function MailPage() {
       threadId: string;
       replyAll: boolean;
       sessionId: number;
+      bodySnapshot: string | null;
     }) =>
       client.mail.aiDraftReply({
         threadId,
@@ -555,10 +557,16 @@ export function MailPage() {
         replyAll,
       }),
     onSuccess: (res, vars) => {
-      if (
-        vars.sessionId !== composerSessionIdRef.current ||
-        res.draft.threadId !== activeThreadIdRef.current
-      ) {
+      const canApply = shouldApplyAiDraftToComposer({
+        requestedSessionId: vars.sessionId,
+        currentSessionId: composerSessionIdRef.current,
+        requestedThreadId: res.draft.threadId,
+        currentThreadId: activeThreadIdRef.current,
+        requestedBodySnapshot: vars.bodySnapshot,
+        currentDraft: latestDraftRef.current,
+      });
+      if (!canApply) {
+        setSyncBanner({ state: 'synced', message: t('aiDraftReplySavedToBanner') });
         invalidateMailQueries();
         return;
       }
@@ -1178,12 +1186,19 @@ export function MailPage() {
             activeThreadId &&
             composerDraft?.mode !== 'new' &&
             composerDraft?.mode !== 'forward'
-              ? () =>
+              ? () => {
+                  const snapshot = latestDraftRef.current;
+                  if (snapshot && snapshot.bodyText.trim().length > 0 && !composerConflict && !savePendingRef.current) {
+                    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+                    saveDraftMutation.mutate({ draft: snapshot, sessionId: composerSessionIdRef.current });
+                  }
                   aiDraftReplyMutation.mutate({
                     threadId: activeThreadId,
                     replyAll: composerDraft?.mode === 'reply_all',
                     sessionId: composerSessionIdRef.current,
-                  })
+                    bodySnapshot: snapshot ? snapshot.bodyText : null,
+                  });
+                }
               : undefined
           }
           onForwardToChat={
@@ -1299,7 +1314,11 @@ export function MailPage() {
             composerSessionIdRef.current += 1;
             const next = mapServerDraftToComposer(
               serverDraft,
-              serverDraft.inReplyTo ? 'reply' : 'new',
+              serverDraft.inReplyTo
+                ? serverDraft.ccAddresses.length > 0
+                  ? 'reply_all'
+                  : 'reply'
+                : 'new',
               signatures[0]?.id ?? null,
               composerSessionIdRef.current,
             );

@@ -32,6 +32,7 @@ import {
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
   resolveMailCrossAppCapabilities,
+  shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
@@ -405,6 +406,92 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(composerDraft.tainted).toBe(true);
     expect(composerDraft.cautionNote).toBe('Kiểm tra kỹ số tiền trước khi gửi.');
     expect(composerDraft.draftContentHash).toBe('c'.repeat(64));
+
+    // Reopening a saved Vy draft preserves To, Cc, Bcc, inReplyTo, and attachments verbatim.
+    const savedVyDraftMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      id: '88888888-8888-4888-8888-888888888888',
+      status: 'draft',
+      direction: 'outbound',
+      inReplyTo: '<msg-1@sandbox.example>',
+      toAddresses: [{ email: 'partner@sandbox.example', name: 'Đối tác Mẫu' }],
+      ccAddresses: [{ email: 'ketoan@company.test', name: 'Kế toán' }],
+      bccAddresses: [{ email: 'audit@company.test', name: 'Kiểm soát' }],
+      draftVisibility: 'author_only',
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      tainted: true,
+    };
+    const detailWithSavedVyDraft = mapThreadDetailToUi(
+      { thread: triagedThread, messages: [stampedAttachmentMsg, savedVyDraftMsg] },
+      {},
+    );
+    expect(detailWithSavedVyDraft.aiReplyDraft).toMatchObject({
+      id: savedVyDraftMsg.id,
+      mode: 'reply_all',
+      replyToMessageId: '<msg-1@sandbox.example>',
+      to: ['partner@sandbox.example'],
+      cc: ['ketoan@company.test'],
+      bcc: ['audit@company.test'],
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      visibility: 'author_only',
+      tainted: true,
+    });
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments).toHaveLength(1);
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments?.[0]?.filename).toBe('hoa-don-mau.xml');
+
+    // Stale/in-flight Vy draft guard never overwrites user-typed text or mismatched sessions/threads.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedBodySnapshot: null,
+        currentDraft: null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedBodySnapshot: '',
+        currentDraft: { ...composerDraft, bodyText: '' },
+      }),
+    ).toBe(true);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedBodySnapshot: '',
+        currentDraft: { ...composerDraft, bodyText: 'Nội dung người dùng vừa gõ' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedBodySnapshot: null,
+        currentDraft: { ...composerDraft, bodyText: '' },
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 2,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedBodySnapshot: null,
+        currentDraft: null,
+      }),
+    ).toBe(false);
 
     // Cross-app capabilities gate cleanly on org modules and caller roles.
     expect(

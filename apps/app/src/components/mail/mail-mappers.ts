@@ -176,8 +176,27 @@ export function mapThreadDetailToUi(
   const aiReplyDraft: MailAiReplyDraftProposal | null = latestAiDraft
     ? {
         id: latestAiDraft.id,
+        mode: latestAiDraft.inReplyTo
+          ? latestAiDraft.ccAddresses.length > 0
+            ? 'reply_all'
+            : 'reply'
+          : 'new',
+        replyToMessageId: latestAiDraft.inReplyTo,
+        to: latestAiDraft.toAddresses.map((a) => a.email),
+        cc: latestAiDraft.ccAddresses.map((a) => a.email),
+        bcc: latestAiDraft.bccAddresses.map((a) => a.email),
         subject: latestAiDraft.subject,
         bodyText: latestAiDraft.bodyText,
+        attachments: latestAiDraft.attachments
+          .filter((a) => !a.isInline)
+          .map((a) => ({
+            id: a.id,
+            filename: a.filename,
+            sizeBytes: a.sizeBytes,
+            contentType: a.contentType,
+            sha256: a.sha256,
+            storageKey: a.storageKey,
+          })),
         draftVersion: latestAiDraft.draftVersion,
         draftContentHash: latestAiDraft.draftContentHash ?? '',
         visibility: latestAiDraft.draftVisibility,
@@ -226,6 +245,29 @@ export function mapAiDraftResultToComposer(
     cautionNote: result.cautionNote,
     resetNonce,
   };
+}
+
+export function shouldApplyAiDraftToComposer(input: {
+  requestedSessionId: number;
+  currentSessionId: number;
+  requestedThreadId: string;
+  currentThreadId: string | null;
+  requestedBodySnapshot: string | null;
+  currentDraft: MailComposerDraft | null;
+}): boolean {
+  if (input.requestedSessionId !== input.currentSessionId) return false;
+  if (input.requestedThreadId !== input.currentThreadId) return false;
+  if (!input.currentDraft) {
+    return input.requestedBodySnapshot === null;
+  }
+  if (input.currentDraft.bodyText.trim().length > 0) return false;
+  if (
+    input.requestedBodySnapshot !== null &&
+    input.currentDraft.bodyText !== input.requestedBodySnapshot
+  ) {
+    return false;
+  }
+  return true;
 }
 
 interface MailCrossAppCapabilities {

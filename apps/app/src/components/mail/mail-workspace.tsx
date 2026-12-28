@@ -498,11 +498,22 @@ export function MailWorkspace({
   const handleOpenAiDraft = useCallback(
     (proposal: MailAiReplyDraftProposal) => {
       if (!canSend || !selectedThreadSummary) return;
+      if (
+        onEditDraft &&
+        resolvedThreadDetail?.messages.some((m) => m.id === proposal.id && m.status === 'draft')
+      ) {
+        onEditDraft(proposal.id);
+        setMobilePane('reader');
+        setAnnouncement('Đã mở bản nháp gợi ý AI để bạn kiểm tra trước khi gửi.');
+        return;
+      }
       composeNonceRef.current += 1;
+      const fallbackMode =
+        proposal.mode && proposal.mode !== 'new' ? proposal.mode : 'reply';
       const base = buildReplyDraft(
         resolvedThreadDetail,
         selectedThreadSummary,
-        'reply',
+        fallbackMode,
         activeMailbox?.emailAddress ?? null,
         defaultSignatureId,
       );
@@ -510,8 +521,15 @@ export function MailWorkspace({
         {
           ...base,
           draftId: proposal.id,
+          mode: proposal.mode ?? base.mode,
+          replyToMessageId:
+            proposal.replyToMessageId !== undefined ? proposal.replyToMessageId : base.replyToMessageId,
+          to: proposal.to !== undefined ? proposal.to : base.to,
+          cc: proposal.cc !== undefined ? proposal.cc : base.cc,
+          bcc: proposal.bcc !== undefined ? proposal.bcc : base.bcc,
           subject: proposal.subject || base.subject,
           bodyText: proposal.bodyText,
+          attachments: proposal.attachments !== undefined ? proposal.attachments : base.attachments,
           draftVersion: proposal.draftVersion,
           draftContentHash: proposal.draftContentHash,
           visibility: proposal.visibility,
@@ -523,7 +541,15 @@ export function MailWorkspace({
       setMobilePane('reader');
       setAnnouncement('Đã mở bản nháp gợi ý AI để bạn kiểm tra trước khi gửi.');
     },
-    [activeMailbox?.emailAddress, canSend, defaultSignatureId, resolvedThreadDetail, selectedThreadSummary, setDraft],
+    [
+      activeMailbox?.emailAddress,
+      canSend,
+      defaultSignatureId,
+      onEditDraft,
+      resolvedThreadDetail,
+      selectedThreadSummary,
+      setDraft,
+    ],
   );
 
   const handleCloseComposer = useCallback(() => {
