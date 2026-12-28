@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure-JS WordprocessingML (.docx) to tagged A4 PDF converter (#4721).
 // Runs inside the isolated crove-extract sandbox with zero external binaries or network egress.
-import { PDFDocument, PageSizes, rgb, type PDFPage } from 'pdf-lib';
+import { PDFDocument, PageSizes, rgb, type Color, type PDFPage } from 'pdf-lib';
 import {
   DOCX_MERGE_VAR_KEY_PATTERN,
   EXTRACT_LIMITS,
@@ -13,7 +13,15 @@ import {
   type DocxToPdfWarning,
 } from '@ludy/extract-contract';
 import { DocxError } from './docx-text.ts';
-import { PdfFontContext, type FontWeight } from './fonts.ts';
+import {
+  PdfFontContext,
+  isAsciiOpenPunctuation,
+  isCjkBreakableCodePoint,
+  isNoLineEndPunctuation,
+  isNoLineStartPunctuation,
+  tokenizeBreakableText,
+  type FontWeight,
+} from './fonts.ts';
 import { extractPdfPagesText } from './pdf-pages-text.ts';
 import { inspectPdf } from './seal.ts';
 import { ArchiveError, readZipParts, type ZipLimits } from './zip.ts';
@@ -51,6 +59,10 @@ const TABLE_CELL_PAD_Y = 5;
 
 const TEXT_COLOR = rgb(0.09, 0.11, 0.14);
 const BORDER_COLOR = rgb(0.75, 0.78, 0.83);
+const HYPERLINK_DEFAULT_COLOR = '0563C1';
+const AUTO_COLOR_SENTINEL = 'AUTO';
+const HEX_RGB_PATTERN = /^[0-9a-fA-F]{6}$/;
+const TOKEN_WIDTH_CACHE_LIMIT = 4096;
 
 const TRACK_CHANGE_TAGS = new Set([
   'w:ins',
@@ -129,6 +141,8 @@ interface StyleProps {
   outlineLvl: number | undefined;
   bold: boolean | undefined;
   fontSizePt: number | undefined;
+  color: string | undefined;
+  underline: boolean | undefined;
   align: ParagraphAlign | undefined;
   spaceBeforePt: number | undefined;
   spaceAfterPt: number | undefined;
@@ -144,6 +158,8 @@ interface ResolvedStyle {
   headingLevel: number | undefined;
   bold: boolean;
   fontSizePt: number;
+  color: string | undefined;
+  underline: boolean | undefined;
   align: ParagraphAlign;
   spaceBeforePt: number;
   spaceAfterPt: number;
@@ -180,6 +196,8 @@ interface RawRun {
   text: string;
   bold: boolean;
   fontSizePt: number;
+  color?: string | undefined;
+  underline?: boolean | undefined;
 }
 
 interface DocParagraph {
@@ -226,6 +244,8 @@ interface RenderToken {
   text: string;
   weight: FontWeight;
   sizePt: number;
+  color: string | undefined;
+  underline: boolean;
   whitespace: boolean;
   isTag: boolean;
 }
@@ -234,6 +254,8 @@ interface RenderSpan {
   text: string;
   weight: FontWeight;
   sizePt: number;
+  color: string | undefined;
+  underline: boolean;
 }
 
 interface WrappedLine {
@@ -699,9 +721,48 @@ function parseParagraphPropsMeta(pPr: XmlElement | undefined): {
   };
 }
 
+function parseColorAttr(val: string | undefined): string | undefined {
+  if (val === undefined) return undefined;
+  const trimmed = val.trim();
+  if (trimmed.toLowerCase() === 'auto') return AUTO_COLOR_SENTINEL;
+  if (!HEX_RGB_PATTERN.test(trimmed)) return undefined;
+  return trimmed.toUpperCase();
+}
+
+function srgbChannelToLinear(channel: number): number {
+  return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+}
+
+function hexToPdfColor(hex: string): Color {
+  const r = Number.parseInt(hex.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(hex.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(hex.slice(4, 6), 16) / 255;
+  // Guard against white-on-white or very low-contrast text on the white A4 page background.
+  const luminance = 0.2126 * srgbChannelToLinear(r) + 0.7152 * srgbChannelToLinear(g) + 0.0722 * srgbChannelToLinear(b);
+  const contrastVsWhite = 1.05 / (luminance + 0.05);
+  if (contrastVsWhite < 2.5) {
+    return TEXT_COLOR;
+  }
+  return rgb(r, g, b);
+}
+
+function resolvePdfColor(color: string | undefined): Color {
+  if (!color || color === AUTO_COLOR_SENTINEL) return TEXT_COLOR;
+  return hexToPdfColor(color);
+}
+
+function parseUnderline(uNode: XmlElement | undefined): boolean | undefined {
+  if (!uNode) return undefined;
+  const val = uNode.attrs['w:val']?.trim().toLowerCase();
+  if (val === undefined || val === '') return true;
+  return val !== 'none' && val !== '0' && val !== 'false';
+}
+
 function parseRunPropsMeta(rPr: XmlElement | undefined): {
   bold?: boolean | undefined;
   fontSizePt?: number | undefined;
+  color?: string | undefined;
+  underline?: boolean | undefined;
   rStyle?: string | undefined;
   vanish?: boolean | undefined;
 } {
@@ -711,9 +772,11 @@ function parseRunPropsMeta(rPr: XmlElement | undefined): {
   const bold = boldNode ? isOoxmlBoolTrue(boldNode.attrs['w:val'], true) : undefined;
   const szHalfPt = parseIntAttr(findChild(rPr, 'w:sz')?.attrs['w:val']);
   const fontSizePt = szHalfPt !== undefined && szHalfPt > 0 ? clampFontSizePt(szHalfPt / 2) : undefined;
+  const color = parseColorAttr(findChild(rPr, 'w:color')?.attrs['w:val']);
+  const underline = parseUnderline(findChild(rPr, 'w:u'));
   const vanishNode = findChild(rPr, 'w:vanish') ?? findChild(rPr, 'w:specVanish');
   const vanish = vanishNode ? isOoxmlBoolTrue(vanishNode.attrs['w:val'], true) : undefined;
-  return { bold, fontSizePt, rStyle, vanish };
+  return { bold, fontSizePt, color, underline, rStyle, vanish };
 }
 
 interface ParsedStyles {
@@ -767,6 +830,8 @@ function parseStylesXml(root: XmlElement | null): ParsedStyles {
       outlineLvl: pMeta.outlineLvl,
       bold: rMeta.bold,
       fontSizePt: rMeta.fontSizePt,
+      color: rMeta.color,
+      underline: rMeta.underline,
       align: pMeta.align,
       spaceBeforePt: pMeta.spaceBeforePt,
       spaceAfterPt: pMeta.spaceAfterPt,
@@ -807,6 +872,8 @@ function resolveStyle(styles: ParsedStyles, styleId: string | undefined): Resolv
   let outlineLvl: number | undefined;
   let bold: boolean | undefined;
   let fontSizePt: number | undefined;
+  let color: string | undefined;
+  let underline: boolean | undefined;
   let align: ParagraphAlign | undefined;
   let spaceBeforePt: number | undefined;
   let spaceAfterPt: number | undefined;
@@ -822,6 +889,8 @@ function resolveStyle(styles: ParsedStyles, styleId: string | undefined): Resolv
     if (s.outlineLvl !== undefined) outlineLvl = s.outlineLvl;
     if (s.bold !== undefined) bold = s.bold;
     if (s.fontSizePt !== undefined) fontSizePt = s.fontSizePt;
+    if (s.color !== undefined) color = s.color;
+    if (s.underline !== undefined) underline = s.underline;
     if (s.align !== undefined) align = s.align;
     if (s.spaceBeforePt !== undefined) spaceBeforePt = s.spaceBeforePt;
     if (s.spaceAfterPt !== undefined) spaceAfterPt = s.spaceAfterPt;
@@ -861,6 +930,8 @@ function resolveStyle(styles: ParsedStyles, styleId: string | undefined): Resolv
     headingLevel,
     bold: resolvedBold,
     fontSizePt: clampFontSizePt(resolvedSize),
+    color,
+    underline,
     align: align ?? 'left',
     spaceBeforePt: Math.min(36, resolvedBefore),
     spaceAfterPt: Math.min(36, resolvedAfter),
@@ -1065,6 +1136,8 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
   const align = pMeta.align ?? resolved.align;
   const defaultFontSizePt = pMarkRunMeta.fontSizePt ?? resolved.fontSizePt;
   const defaultBold = pMarkRunMeta.bold ?? resolved.bold;
+  const defaultColor = pMarkRunMeta.color ?? resolved.color;
+  const defaultUnderline = pMarkRunMeta.underline ?? resolved.underline ?? false;
   const spaceBeforePt = pMeta.spaceBeforePt ?? resolved.spaceBeforePt;
   const spaceAfterPt = pMeta.spaceAfterPt ?? resolved.spaceAfterPt;
   const rawIndentLeftPt = Math.max(0, pMeta.indentLeftPt ?? resolved.indentLeftPt);
@@ -1101,7 +1174,13 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
   };
   if (listPrefix.length > 0) {
     trackTextBudget(listPrefix.length);
-    currentRuns.push({ text: listPrefix, bold: defaultBold, fontSizePt: defaultFontSizePt });
+    currentRuns.push({
+      text: listPrefix,
+      bold: defaultBold,
+      fontSizePt: defaultFontSizePt,
+      color: defaultColor,
+      underline: defaultUnderline,
+    });
   }
 
   const flushRuns = (keepIfEmpty = false) => {
@@ -1111,18 +1190,30 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
     currentRuns = [];
   };
 
-  const appendRunText = (text: string, bold: boolean, fontSizePt: number) => {
+  const appendRunText = (
+    text: string,
+    bold: boolean,
+    fontSizePt: number,
+    color: string | undefined,
+    underline: boolean,
+  ) => {
     if (!text) return;
     trackTextBudget(text.length);
     const prev = currentRuns[currentRuns.length - 1];
-    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+    if (
+      prev &&
+      prev.bold === bold &&
+      prev.fontSizePt === fontSizePt &&
+      prev.color === color &&
+      Boolean(prev.underline) === underline
+    ) {
       prev.text += text;
     } else {
-      currentRuns.push({ text, bold, fontSizePt });
+      currentRuns.push({ text, bold, fontSizePt, color, underline });
     }
   };
 
-  const walkRun = (rNode: XmlElement) => {
+  const walkRun = (rNode: XmlElement, inHyperlink: boolean) => {
     const rMeta = parseRunPropsMeta(findChild(rNode, 'w:rPr'));
     const charStyle = rMeta.rStyle ? resolveStyle(ctx.styles, rMeta.rStyle) : undefined;
     if (rMeta.vanish === true || (charStyle?.vanish && rMeta.vanish !== false)) {
@@ -1130,20 +1221,22 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
     }
     const bold = rMeta.bold ?? charStyle?.bold ?? defaultBold;
     const fontSizePt = rMeta.fontSizePt ?? charStyle?.fontSizePt ?? defaultFontSizePt;
+    const color = rMeta.color ?? charStyle?.color ?? (inHyperlink ? HYPERLINK_DEFAULT_COLOR : defaultColor);
+    const underline = rMeta.underline ?? charStyle?.underline ?? (inHyperlink ? true : defaultUnderline);
 
     const walkRunChild = (ch: XmlElement) => {
       if (ch.name === 'w:t') {
-        appendRunText(elementText(ch), bold, fontSizePt);
+        appendRunText(elementText(ch), bold, fontSizePt, color, underline);
       } else if (ch.name === 'w:tab') {
-        appendRunText('    ', bold, fontSizePt);
+        appendRunText('    ', bold, fontSizePt, color, underline);
       } else if (ch.name === 'w:noBreakHyphen') {
-        appendRunText('-', bold, fontSizePt);
+        appendRunText('-', bold, fontSizePt, color, underline);
       } else if (ch.name === 'w:br' || ch.name === 'w:cr') {
         if (ch.name === 'w:br' && ch.attrs['w:type'] === 'page') {
           flushRuns(false);
           segments.push({ kind: 'page_break' });
         } else {
-          appendRunText('\n', bold, fontSizePt);
+          appendRunText('\n', bold, fontSizePt, color, underline);
         }
       } else if (ch.name === 'w:drawing' || ch.name === 'w:pict') {
         scanNonBodyWarnings(ch, ctx.warnings);
@@ -1166,18 +1259,20 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
     }
   };
 
-  const walkContainer = (container: XmlElement) => {
+  const walkContainer = (container: XmlElement, inHyperlink: boolean) => {
     for (const ch of childElements(container)) {
       if (ch.name === 'w:r') {
-        walkRun(ch);
-      } else if (ch.name === 'w:hyperlink' || ch.name === 'w:fldSimple' || ch.name === 'w:smartTag') {
-        walkContainer(ch);
+        walkRun(ch, inHyperlink);
+      } else if (ch.name === 'w:hyperlink') {
+        walkContainer(ch, true);
+      } else if (ch.name === 'w:fldSimple' || ch.name === 'w:smartTag') {
+        walkContainer(ch, inHyperlink);
       } else if (ch.name === 'w:sdt') {
         const content = findChild(ch, 'w:sdtContent');
-        if (content) walkContainer(content);
+        if (content) walkContainer(content, inHyperlink);
       } else if (ch.name === 'mc:AlternateContent') {
         const choice = findChild(ch, 'mc:Choice') ?? findChild(ch, 'mc:Fallback');
-        if (choice) walkContainer(choice);
+        if (choice) walkContainer(choice, inHyperlink);
       } else if (ch.name === 'w:object') {
         ctx.warnings.add('ole_objects_skipped');
       } else if (ch.name === 'w:drawing' || ch.name === 'w:pict') {
@@ -1189,7 +1284,7 @@ function extractParagraphBlocks(pNode: XmlElement, ctx: ExtractContext): DocBloc
   const pSectPr = pPr ? findChild(pPr, 'w:sectPr') : undefined;
   const hasSectionBreak = Boolean(pSectPr && isSectionPageBreak(pSectPr));
 
-  walkContainer(pNode);
+  walkContainer(pNode, false);
   // Keep empty <w:p/> spacer paragraphs when they do not carry a page or section break; standalone breaks emit only DocPageBreak.
   flushRuns(segments.length === 0 && !hasSectionBreak);
 
@@ -1403,26 +1498,93 @@ function findTagIntervals(text: string): Array<[number, number]> {
   return intervals;
 }
 
-function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
+function firstCodePointChar(text: string): string {
+  for (const ch of text) return ch;
+  return '';
+}
+
+function isOnlyNoLineStartPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isNoLineStartPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isOnlyNoLineEndPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isNoLineEndPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isOnlyAsciiOpenPunctuation(text: string): boolean {
+  if (text.length === 0) return false;
+  for (const ch of text) {
+    if (!isAsciiOpenPunctuation(ch)) return false;
+  }
+  return true;
+}
+
+function isTrimmedWhitespaceToken(tok: RenderToken): boolean {
+  return tok.whitespace && !tok.underline;
+}
+
+async function preSanitizeParagraph(fonts: PdfFontContext, paragraph: DocParagraph): Promise<DocParagraph> {
+  let rawChars = 0;
+  for (const run of paragraph.runs) {
+    rawChars += run.text.length;
+  }
+  if (rawChars > MAX_DOCX_PARAGRAPH_CHARS) {
+    throw new DocxError('Đoạn văn bản trong tệp Word vượt quá giới hạn độ dài cho phép (100.000 ký tự)');
+  }
+  if (rawChars === 0) return { ...paragraph, runs: [] };
+
+  const sanitizedRuns: RawRun[] = [];
+  for (const run of paragraph.runs) {
+    const weight: FontWeight = run.bold ? 'bold' : 'regular';
+    const expanded = run.text.includes('\t') ? run.text.replace(/\t/g, '    ') : run.text;
+    const sanitizedText = await fonts.sanitize(expanded, weight, true);
+    if (sanitizedText.length === 0) continue;
+    const prev = sanitizedRuns[sanitizedRuns.length - 1];
+    if (
+      prev &&
+      prev.bold === run.bold &&
+      prev.fontSizePt === run.fontSizePt &&
+      prev.color === run.color &&
+      Boolean(prev.underline) === Boolean(run.underline)
+    ) {
+      prev.text += sanitizedText;
+    } else {
+      sanitizedRuns.push({ ...run, text: sanitizedText });
+    }
+  }
+  return { ...paragraph, runs: sanitizedRuns };
+}
+
+function buildLineTokens(paragraph: DocParagraph, checkParagraphLength = true): RenderToken[][] {
   if (paragraph.runs.length === 0) return [[]];
 
   let totalChars = 0;
   for (const run of paragraph.runs) {
     totalChars += run.text.length;
   }
-  if (totalChars > MAX_DOCX_PARAGRAPH_CHARS) {
+  if (checkParagraphLength && totalChars > MAX_DOCX_PARAGRAPH_CHARS) {
     throw new DocxError('Đoạn văn bản trong tệp Word vượt quá giới hạn độ dài cho phép (100.000 ký tự)');
   }
   if (totalChars === 0) return [[]];
 
   let fullText = '';
-  const charStyles: Array<{ weight: FontWeight; sizePt: number }> = [];
+  const charStyles: Array<{ weight: FontWeight; sizePt: number; color: string | undefined; underline: boolean }> = [];
   for (const run of paragraph.runs) {
     const weight: FontWeight = run.bold ? 'bold' : 'regular';
     const sizePt = run.fontSizePt;
+    const color = run.color;
+    const underline = Boolean(run.underline);
     for (let i = 0; i < run.text.length; i++) {
       fullText += run.text[i]!;
-      charStyles.push({ weight, sizePt });
+      charStyles.push({ weight, sizePt, color, underline });
     }
   }
 
@@ -1434,6 +1596,32 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
     for (let i = start; i < end; i++) charStyles[i] = baseStyle;
     tagEndAt.set(start, end);
   }
+
+  let cachedTrailingScanEnd = -1;
+  let cachedTrailingScanResult = false;
+  const isTrailingOpenBeforeCjk = (afterIdx: number): boolean => {
+    if (afterIdx <= cachedTrailingScanEnd) return cachedTrailingScanResult;
+    let pos = afterIdx;
+    while (pos < fullText.length) {
+      if (tagEndAt.has(pos)) {
+        cachedTrailingScanEnd = pos;
+        cachedTrailingScanResult = false;
+        return false;
+      }
+      const cp = fullText.codePointAt(pos)!;
+      const ch = String.fromCodePoint(cp);
+      if (isNoLineEndPunctuation(ch) || isAsciiOpenPunctuation(ch)) {
+        pos += ch.length;
+        continue;
+      }
+      cachedTrailingScanEnd = pos;
+      cachedTrailingScanResult = isCjkBreakableCodePoint(cp);
+      return cachedTrailingScanResult;
+    }
+    cachedTrailingScanEnd = fullText.length;
+    cachedTrailingScanResult = false;
+    return false;
+  };
 
   const lines: RenderToken[][] = [];
   let curTokens: RenderToken[] = [];
@@ -1454,6 +1642,8 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
         text: fullText.slice(i, tagEnd),
         weight: style.weight,
         sizePt: style.sizePt,
+        color: style.color,
+        underline: style.underline,
         whitespace: false,
         isTag: true,
       });
@@ -1465,7 +1655,15 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
       const style = charStyles[i]!;
       let j = i;
       let text = '';
-      while (j < fullText.length && (fullText[j] === ' ' || fullText[j] === '\t')) {
+      while (
+        j < fullText.length &&
+        (fullText[j] === ' ' || fullText[j] === '\t') &&
+        !tagEndAt.has(j) &&
+        charStyles[j]!.weight === style.weight &&
+        charStyles[j]!.sizePt === style.sizePt &&
+        charStyles[j]!.color === style.color &&
+        charStyles[j]!.underline === style.underline
+      ) {
         text += fullText[j] === '\t' ? '    ' : ' ';
         j++;
       }
@@ -1473,6 +1671,8 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
         text,
         weight: style.weight,
         sizePt: style.sizePt,
+        color: style.color,
+        underline: style.underline,
         whitespace: true,
         isTag: false,
       });
@@ -1489,17 +1689,25 @@ function buildLineTokens(paragraph: DocParagraph): RenderToken[][] {
       fullText[j] !== '\t' &&
       !tagEndAt.has(j) &&
       charStyles[j]!.weight === style.weight &&
-      charStyles[j]!.sizePt === style.sizePt
+      charStyles[j]!.sizePt === style.sizePt &&
+      charStyles[j]!.color === style.color &&
+      charStyles[j]!.underline === style.underline
     ) {
       j++;
     }
-    curTokens.push({
-      text: fullText.slice(i, j),
-      weight: style.weight,
-      sizePt: style.sizePt,
-      whitespace: false,
-      isTag: false,
-    });
+    const segmentText = fullText.slice(i, j);
+    const trailingNextIsCjk = isAsciiOpenPunctuation(fullText[j - 1]!) && isTrailingOpenBeforeCjk(j);
+    for (const piece of tokenizeBreakableText(segmentText, trailingNextIsCjk)) {
+      curTokens.push({
+        text: piece,
+        weight: style.weight,
+        sizePt: style.sizePt,
+        color: style.color,
+        underline: style.underline,
+        whitespace: false,
+        isTag: false,
+      });
+    }
     i = j;
   }
 
@@ -1513,24 +1721,36 @@ function mergeLineSpans(tokens: RenderToken[]): { spans: RenderSpan[]; hasTag: b
   for (const tok of tokens) {
     if (tok.isTag) hasTag = true;
     const prev = spans[spans.length - 1];
-    if (prev && prev.weight === tok.weight && prev.sizePt === tok.sizePt) {
+    if (
+      prev &&
+      prev.weight === tok.weight &&
+      prev.sizePt === tok.sizePt &&
+      prev.color === tok.color &&
+      prev.underline === tok.underline
+    ) {
       prev.text += tok.text;
     } else {
-      spans.push({ text: tok.text, weight: tok.weight, sizePt: tok.sizePt });
+      spans.push({
+        text: tok.text,
+        weight: tok.weight,
+        sizePt: tok.sizePt,
+        color: tok.color,
+        underline: tok.underline,
+      });
     }
   }
   return { spans, hasTag };
 }
 
-async function fitTagFontSize(
+function fitTagFontSize(
   fonts: PdfFontContext,
   text: string,
   weight: FontWeight,
   sizePt: number,
   maxWidthPt: number,
-): Promise<number> {
+): number {
   let candidate = sizePt;
-  while (candidate > 6 && (await fonts.measureWidth(text, weight, candidate)) > maxWidthPt) {
+  while (candidate > 6 && fonts.measureSanitizedWidth(text, weight, candidate) > maxWidthPt) {
     candidate = Math.max(6, candidate - 1);
   }
   return candidate;
@@ -1543,8 +1763,21 @@ async function wrapParagraphLayout(
 ): Promise<ParagraphLayout> {
   const minFloor = Math.min(Math.max(1, maxWidthPt), 24);
   const safeMax = Math.max(minFloor, maxWidthPt - paragraph.indentLeftPt - paragraph.indentRightPt);
-  const rawLines = buildLineTokens(paragraph);
+  const sanitizedParagraph = await preSanitizeParagraph(fonts, paragraph);
+  const rawLines = buildLineTokens(sanitizedParagraph, false);
   const wrappedLines: WrappedLine[] = [];
+  const widthCache = new Map<string, number>();
+
+  const measureTokenWidth = (text: string, weight: FontWeight, sizePt: number): number => {
+    const key = `${weight}:${sizePt}:${text}`;
+    const cached = widthCache.get(key);
+    if (cached !== undefined) return cached;
+    const width = fonts.measureSanitizedWidth(text, weight, sizePt);
+    if (widthCache.size < TOKEN_WIDTH_CACHE_LIMIT) {
+      widthCache.set(key, width);
+    }
+    return width;
+  };
 
   for (const rawTokens of rawLines) {
     if (rawTokens.length === 0) {
@@ -1560,11 +1793,15 @@ async function wrapParagraphLayout(
     let lineTokens: Array<{ token: RenderToken; widthPt: number }> = [];
     let lineWidth = 0;
 
-    const flushLine = () => {
-      while (lineTokens.length > 0 && lineTokens[lineTokens.length - 1]!.token.whitespace) {
+    const trimTrailingWhitespace = () => {
+      while (lineTokens.length > 0 && isTrimmedWhitespaceToken(lineTokens[lineTokens.length - 1]!.token)) {
         const popped = lineTokens.pop()!;
         lineWidth = Math.max(0, lineWidth - popped.widthPt);
       }
+    };
+
+    const flushLine = () => {
+      trimTrailingWhitespace();
       const trimmedWidth = lineTokens.reduce((sum, item) => sum + item.widthPt, 0);
       const { spans, hasTag } = mergeLineSpans(lineTokens.map((item) => item.token));
       let maxFont = paragraph.defaultFontSizePt;
@@ -1582,35 +1819,110 @@ async function wrapParagraphLayout(
     };
 
     for (const tok of rawTokens) {
-      if (tok.whitespace && lineTokens.length === 0) {
+      if (isTrimmedWhitespaceToken(tok) && lineTokens.length === 0) {
         continue;
       }
+      // Cross-run {{...}} tags unify onto the opening run's weight, so ensure that weight's subsets are loaded.
+      const tokText = tok.isTag ? await fonts.sanitize(tok.text, tok.weight, false) : tok.text;
       let tokSize = tok.sizePt;
-      let tokWidth = await fonts.measureWidth(tok.text, tok.weight, tokSize);
+      let tokWidth = measureTokenWidth(tokText, tok.weight, tokSize);
 
       if (tok.isTag && tokWidth > safeMax) {
-        tokSize = await fitTagFontSize(fonts, tok.text, tok.weight, tokSize, safeMax);
-        tokWidth = await fonts.measureWidth(tok.text, tok.weight, tokSize);
+        tokSize = fitTagFontSize(fonts, tokText, tok.weight, tokSize, safeMax);
+        tokWidth = measureTokenWidth(tokText, tok.weight, tokSize);
       }
 
       if (lineTokens.length > 0 && lineWidth + tokWidth > safeMax) {
-        // Trim width before flushing if trailing whitespace exists.
-        while (lineTokens.length > 0 && lineTokens[lineTokens.length - 1]!.token.whitespace) {
-          const popped = lineTokens.pop()!;
-          lineWidth = Math.max(0, lineWidth - popped.widthPt);
+        const endsWithWhitespace = lineTokens[lineTokens.length - 1]!.token.whitespace;
+        let carried: Array<{ token: RenderToken; widthPt: number }> = [];
+
+        if (!tok.whitespace && !tok.isTag && !endsWithWhitespace) {
+          let splitIdx = lineTokens.length;
+          if (isNoLineStartPunctuation(firstCodePointChar(tok.text))) {
+            while (
+              splitIdx > 0 &&
+              !lineTokens[splitIdx - 1]!.token.whitespace &&
+              isOnlyNoLineStartPunctuation(lineTokens[splitIdx - 1]!.token.text)
+            ) {
+              splitIdx -= 1;
+            }
+            if (splitIdx > 0 && !lineTokens[splitIdx - 1]!.token.whitespace) {
+              splitIdx -= 1;
+            }
+          }
+
+          const firstCarriedOrIncoming =
+            splitIdx < lineTokens.length ? lineTokens[splitIdx]!.token.text : tok.text;
+          const carryingCjkChain = isCjkBreakableCodePoint(
+            firstCodePointChar(firstCarriedOrIncoming).codePointAt(0) ?? 0,
+          );
+
+          while (splitIdx > 0 && !lineTokens[splitIdx - 1]!.token.whitespace) {
+            const prevText = lineTokens[splitIdx - 1]!.token.text;
+            if (isOnlyNoLineEndPunctuation(prevText)) {
+              splitIdx -= 1;
+              continue;
+            }
+            if (carryingCjkChain && isOnlyAsciiOpenPunctuation(prevText)) {
+              splitIdx -= 1;
+              continue;
+            }
+            break;
+          }
+
+          if (splitIdx < lineTokens.length) {
+            const hasContentBeforeSplit = lineTokens
+              .slice(0, splitIdx)
+              .some((item) => !isTrimmedWhitespaceToken(item.token));
+            if (hasContentBeforeSplit) {
+              const candidateCarry = lineTokens.slice(splitIdx);
+              const carriedWidth = candidateCarry.reduce((sum, item) => sum + item.widthPt, 0);
+              if (carriedWidth + tokWidth <= safeMax) {
+                carried = candidateCarry;
+                lineTokens = lineTokens.slice(0, splitIdx);
+              }
+            }
+          }
         }
+
+        trimTrailingWhitespace();
         if (lineTokens.length > 0) flushLine();
-        if (tok.whitespace) continue;
+        if (carried.length > 0) {
+          lineTokens = carried;
+          lineWidth = carried.reduce((sum, item) => sum + item.widthPt, 0);
+        }
+        if (isTrimmedWhitespaceToken(tok)) continue;
+      }
+
+      if (!tok.isTag && tok.whitespace && tok.underline && tokWidth > safeMax && lineTokens.length === 0) {
+        const spaceW = measureTokenWidth(' ', tok.weight, tokSize);
+        const maxSpaces = spaceW > 0 ? Math.max(1, Math.floor(safeMax / spaceW)) : tok.text.length;
+        for (let sIdx = 0; sIdx < tok.text.length; sIdx += maxSpaces) {
+          const chunk = tok.text.slice(sIdx, sIdx + maxSpaces);
+          const chunkWidth = measureTokenWidth(chunk, tok.weight, tokSize);
+          lineTokens = [{ token: { ...tok, text: chunk }, widthPt: chunkWidth }];
+          lineWidth = chunkWidth;
+          if (sIdx + maxSpaces < tok.text.length) flushLine();
+        }
+        continue;
       }
 
       if (!tok.isTag && !tok.whitespace && tokWidth > safeMax && lineTokens.length === 0) {
         const pieces = await fonts.wrapLines(tok.text, tok.weight, tokSize, safeMax);
         for (let pIdx = 0; pIdx < pieces.length; pIdx++) {
           const piece = pieces[pIdx]!;
-          const pieceWidth = await fonts.measureWidth(piece, tok.weight, tokSize);
+          const pieceWidth = measureTokenWidth(piece, tok.weight, tokSize);
           lineTokens = [
             {
-              token: { text: piece, weight: tok.weight, sizePt: tokSize, whitespace: false, isTag: false },
+              token: {
+                text: piece,
+                weight: tok.weight,
+                sizePt: tokSize,
+                color: tok.color,
+                underline: tok.underline,
+                whitespace: false,
+                isTag: false,
+              },
               widthPt: pieceWidth,
             },
           ];
@@ -1620,7 +1932,8 @@ async function wrapParagraphLayout(
         continue;
       }
 
-      const sizedTok = tokSize === tok.sizePt ? tok : { ...tok, sizePt: tokSize };
+      const sizedTok =
+        tokSize === tok.sizePt && tokText === tok.text ? tok : { ...tok, text: tokText, sizePt: tokSize };
       lineTokens.push({ token: sizedTok, widthPt: tokWidth });
       lineWidth += tokWidth;
     }
@@ -1719,6 +2032,28 @@ class PdfPaginator {
     }
   }
 
+  private async drawStyledSpan(page: PDFPage, span: RenderSpan, x: number, baselineY: number): Promise<number> {
+    const color = resolvePdfColor(span.color);
+    const drawnW = await this.fonts.drawText(page, span.text, {
+      weight: span.weight,
+      sizePt: span.sizePt,
+      color,
+      x,
+      y: baselineY,
+    });
+    if (span.underline && drawnW > 0) {
+      const thickness = Math.max(0.5, span.sizePt * 0.06);
+      const underlineY = baselineY - Math.max(1.0, span.sizePt * 0.12);
+      page.drawLine({
+        start: { x, y: underlineY },
+        end: { x: x + drawnW, y: underlineY },
+        thickness,
+        color,
+      });
+    }
+    return drawnW;
+  }
+
   async drawParagraph(layout: ParagraphLayout): Promise<void> {
     this.ensurePage();
     const firstLine = layout.lines[0];
@@ -1748,14 +2083,7 @@ class PdfPaginator {
           drawX = baseX + Math.max(0, usableW - line.widthPt);
         }
         for (const span of line.spans) {
-          const drawnW = await this.fonts.drawText(this.page!, span.text, {
-            weight: span.weight,
-            sizePt: span.sizePt,
-            color: TEXT_COLOR,
-            x: drawX,
-            y: baselineY,
-          });
-          drawX += drawnW;
+          drawX += await this.drawStyledSpan(this.page!, span, drawX, baselineY);
         }
       }
       this.cursorY -= lineHeight;
@@ -1851,14 +2179,7 @@ class PdfPaginator {
                 drawX = baseX + Math.max(0, cellAlignW - line.widthPt);
               }
               for (const span of line.spans) {
-                const drawnW = await this.fonts.drawText(page, span.text, {
-                  weight: span.weight,
-                  sizePt: span.sizePt,
-                  color: TEXT_COLOR,
-                  x: drawX,
-                  y: baselineY,
-                });
-                drawX += drawnW;
+                drawX += await this.drawStyledSpan(page, span, drawX, baselineY);
               }
             }
             cellCursorY -= lineHeight;
@@ -2022,7 +2343,13 @@ function substituteParagraphVariables(
   });
 
   const nextRuns: RawRun[] = [];
-  const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
+  const pushRun = (
+    text: string,
+    bold: boolean,
+    fontSizePt: number,
+    color: string | undefined,
+    underline: boolean | undefined,
+  ): void => {
     if (!text) return;
     let safeText = text;
     const prevTail = lastSignificantCharOfRuns(nextRuns);
@@ -2031,11 +2358,17 @@ function substituteParagraphVariables(
       safeText = ` ${safeText}`;
     }
     const prev = nextRuns[nextRuns.length - 1];
-    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+    if (
+      prev &&
+      prev.bold === bold &&
+      prev.fontSizePt === fontSizePt &&
+      prev.color === color &&
+      Boolean(prev.underline) === Boolean(underline)
+    ) {
       prev.text += safeText;
       return;
     }
-    nextRuns.push({ text: safeText, bold, fontSizePt });
+    nextRuns.push({ text: safeText, bold, fontSizePt, color, underline });
   };
 
   let cursor = 0;
@@ -2047,18 +2380,18 @@ function substituteParagraphVariables(
       const rep = replacements[repIdx];
       if (!rep || rep.start >= runEnd) {
         const sliceStart = cursor - runStart;
-        pushRun(run.text.slice(sliceStart), run.bold, run.fontSizePt);
+        pushRun(run.text.slice(sliceStart), run.bold, run.fontSizePt, run.color, run.underline);
         cursor = runEnd;
         break;
       }
       if (rep.start > cursor) {
         const sliceStart = cursor - runStart;
         const sliceEnd = rep.start - runStart;
-        pushRun(run.text.slice(sliceStart, sliceEnd), run.bold, run.fontSizePt);
+        pushRun(run.text.slice(sliceStart, sliceEnd), run.bold, run.fontSizePt, run.color, run.underline);
         cursor = rep.start;
       }
       if (rep.start === cursor && rep.start >= runStart && rep.start < runEnd) {
-        pushRun(rep.value, run.bold, run.fontSizePt);
+        pushRun(rep.value, run.bold, run.fontSizePt, run.color, run.underline);
         cursor = rep.end;
         repIdx += 1;
       } else {
@@ -2154,14 +2487,26 @@ function stripParagraphTableLoopMarkers(paragraph: DocParagraph, totalCharsState
   if (removals.length === 0) return;
 
   const nextRuns: RawRun[] = [];
-  const pushRun = (text: string, bold: boolean, fontSizePt: number): void => {
+  const pushRun = (
+    text: string,
+    bold: boolean,
+    fontSizePt: number,
+    color: string | undefined,
+    underline: boolean | undefined,
+  ): void => {
     if (!text) return;
     const prev = nextRuns[nextRuns.length - 1];
-    if (prev && prev.bold === bold && prev.fontSizePt === fontSizePt) {
+    if (
+      prev &&
+      prev.bold === bold &&
+      prev.fontSizePt === fontSizePt &&
+      prev.color === color &&
+      Boolean(prev.underline) === Boolean(underline)
+    ) {
       prev.text += text;
       return;
     }
-    nextRuns.push({ text, bold, fontSizePt });
+    nextRuns.push({ text, bold, fontSizePt, color, underline });
   };
 
   let cursor = 0;
@@ -2172,12 +2517,12 @@ function stripParagraphTableLoopMarkers(paragraph: DocParagraph, totalCharsState
     while (cursor < runEnd) {
       const rem = removals[remIdx];
       if (!rem || rem.start >= runEnd) {
-        pushRun(run.text.slice(cursor - runStart), run.bold, run.fontSizePt);
+        pushRun(run.text.slice(cursor - runStart), run.bold, run.fontSizePt, run.color, run.underline);
         cursor = runEnd;
         break;
       }
       if (rem.start > cursor) {
-        pushRun(run.text.slice(cursor - runStart, rem.start - runStart), run.bold, run.fontSizePt);
+        pushRun(run.text.slice(cursor - runStart, rem.start - runStart), run.bold, run.fontSizePt, run.color, run.underline);
         cursor = rem.start;
       }
       if (rem.start === cursor && rem.start >= runStart && rem.start < runEnd) {
@@ -2435,6 +2780,10 @@ async function renderDocxToPdfInternal(
   }
 
   paginator.finalizePages();
+
+  if (fonts.hasUnsupportedGlyphs()) {
+    warnings.add('unsupported_glyphs_replaced');
+  }
 
   const pdfBytes = await pdfDoc.save({ useObjectStreams: true, updateFieldAppearances: false });
   if (pdfBytes.byteLength > EXTRACT_LIMITS.maxFileBytes) {

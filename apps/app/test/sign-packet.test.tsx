@@ -45,7 +45,9 @@ const {
   runCeremonyDocumentSelect,
   SignCeremonyReadyView,
 } = await import('../src/routes/sign-ceremony.tsx');
-const { resolvePrimaryEnvelopeSource } = await import('../src/routes/sign-envelope-detail.tsx');
+const { resolveEnvelopeStudioSendDisabledReasonKey, resolvePrimaryEnvelopeSource } = await import(
+  '../src/routes/sign-envelope-detail.tsx'
+);
 const { checkSendReadiness } = await import('../src/lib/sign-fields.ts');
 const { publicSignApi } = await import('../src/lib/sign-api.ts');
 
@@ -721,5 +723,70 @@ describe('Multi-document signing packet frontend (#4722)', () => {
     );
     expect(sealed.sourceFileId).toBe('01900000-0000-7000-8000-000000000091');
     expect(sealed.reusableDoc1Bytes).toBeNull();
+  });
+
+  it('resolves approval-blocked sendDisabledReason keys when readinessIssue is null (#13314)', () => {
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: 'MISSING_SIGNATURE_FIELD',
+        configuredApproversCount: 2,
+        approvalStatus: 'pending',
+        approvalContentStale: false,
+      }),
+    ).toBe('sendConfirm.readyHints.MISSING_SIGNATURE_FIELD');
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 1,
+        approvalStatus: 'none',
+        approvalContentStale: false,
+      }),
+    ).toBe('approval.banners.none.body');
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 1,
+        approvalStatus: 'pending',
+        approvalContentStale: false,
+      }),
+    ).toBe('approval.banners.pending.body');
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 1,
+        approvalStatus: 'changes_requested',
+        approvalContentStale: false,
+      }),
+    ).toBe('approval.banners.changes_requested.body');
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 1,
+        approvalStatus: 'approved',
+        approvalContentStale: false,
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 1,
+        approvalStatus: 'approved',
+        approvalContentStale: true,
+      }),
+    ).toBe('approval.staleAlertBody');
+
+    expect(
+      resolveEnvelopeStudioSendDisabledReasonKey({
+        readinessIssue: null,
+        configuredApproversCount: 0,
+        approvalStatus: 'none',
+        approvalContentStale: false,
+      }),
+    ).toBeNull();
   });
 });

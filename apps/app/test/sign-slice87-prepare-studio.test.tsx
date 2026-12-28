@@ -74,6 +74,7 @@ vitest.mock('../src/lib/sign-pdf.ts', () => ({
   PDF_UNSUPPORTED_IMAGE_DECODER_ERROR: 'PDF_UNSUPPORTED_IMAGE_DECODER_ERROR',
 }));
 
+import { PdfPageThumbnailsRail } from '../src/components/sign/pdf-page-thumbnails-rail.tsx';
 import { SignPrepareStudio } from '../src/components/sign/sign-prepare-studio.tsx';
 
 function makeField(overrides: Partial<DraftFieldPlacement> = {}): DraftFieldPlacement {
@@ -403,12 +404,207 @@ describe('sign-prepare-studio helpers (#8763)', () => {
       expect(html).toContain('data-testid="palette-quick-add-id-photo"');
       expect(html).toContain('data-testid="studio-snapping-toggle"');
       expect(html).toContain('data-testid="studio-thumbnails-rail"');
-      expect(html).toContain('data-testid="studio-coachmark"');
+      expect(html).toContain('data-testid="pdf-floating-toolbar"');
+      expect(html).toContain('data-testid="studio-palette-group-signature"');
+      expect(html).toContain('data-testid="studio-palette-group-inputs"');
+      expect(html).toContain('data-testid="studio-palette-group-advanced"');
+      expect(html).toContain('data-testid="studio-right-rail-toggle"');
+      // Center canvas clutter removed so PDF starts directly beneath the compact topbar (#13297)
+      expect(html).not.toContain('data-testid="studio-coachmark"');
+      expect(html).not.toContain('data-testid="studio-role-balance-bar"');
+      expect(html).not.toContain('data-testid="studio-field-checklist"');
+      // Single consolidated zoom control (no duplicate in topbar + PDF header)
+      expect(html.match(/data-testid="studio-zoom-value"/g)).toHaveLength(1);
+      // Advanced disclosure starts collapsed inside Studio (@ludy/ui Collapsible)
+      expect(html).toContain('data-testid="studio-palette-advanced-trigger"');
+      const advTriggerTag = html.match(/<button[^>]*data-testid="studio-palette-advanced-trigger"[^>]*>/)?.[0] ?? '';
+      expect(advTriggerTag).toContain('aria-expanded="false"');
       expect(html).toContain('data-testid="sign-save-fields-btn"');
       expect(html).toContain('data-testid="sign-send-open-btn"');
       expect(html).toContain('data-testid="studio-vy-suggest-btn"');
       expect(html).toContain('role="status"');
       expect(html).not.toMatch(/[\u2013\u2014]/);
     }
+
+    // Disabled Send button renders accessible explanation tooltip/toggletip (#13297)
+    const disabledSendHtml = renderWithIntl(
+      'vi',
+      <SignPrepareStudio
+        open
+        onClose={() => {}}
+        orgKey="org-demo"
+        envelopeTitle="Hợp đồng dịch vụ 2026"
+        pdfBytes={null}
+        pageNumber={1}
+        pageCount={1}
+        scale={1}
+        onPageChange={() => {}}
+        onScaleChange={() => {}}
+        documents={[]}
+        activeDocKey="doc-1"
+        onSelectDocument={() => {}}
+        signers={signers}
+        activeSignerId="s1"
+        onSelectSigner={() => {}}
+        fields={[]}
+        fieldsOnDoc={[]}
+        proposals={[]}
+        selectedFieldId={null}
+        onSelectField={() => {}}
+        onAddField={() => {}}
+        onUpdateFieldBox={() => {}}
+        onDeleteField={() => {}}
+        onApplyProposal={() => {}}
+        onDismissProposal={() => {}}
+        onAddAttachmentPack={() => {}}
+        initialAllPosition="bottom-right"
+        onChangeInitialAllPosition={() => {}}
+        initialAllScope="preceding"
+        onChangeInitialAllScope={() => {}}
+        onInitialAllPrecedingPages={() => {}}
+        signingSignersCount={1}
+        onInitialAllSigners={() => {}}
+        initialCoverage={{ coveredPages: 0, targetPages: 0 }}
+        docInitialsCount={0}
+        onClearPlacedInitials={() => {}}
+        canUndo={false}
+        canRedo={false}
+        onUndo={() => {}}
+        onRedo={() => {}}
+        snappingEnabled
+        onToggleSnapping={() => {}}
+        fieldsDirty={false}
+        savingFields={false}
+        onSaveDraft={() => {}}
+        canSend={false}
+        sendDisabledReason="Mỗi người ký cần ít nhất một ô Chữ ký trên tài liệu."
+        onOpenSend={() => {}}
+        inspectorContent={null}
+      />,
+    );
+    expect(disabledSendHtml).toContain('data-testid="studio-send-disabled-hint-btn"');
+    expect(disabledSendHtml).toContain('data-testid="studio-send-disabled-reason"');
+    expect(disabledSendHtml).toContain('data-testid="studio-recipient-add-sig-s1"');
+
+    // Single-page PDF hides useless Up/Down/Delete page controls while keeping Rotate 90° (#13297)
+    const onePageRail = renderWithIntl(
+      'vi',
+      <PdfPageThumbnailsRail
+        pdfBytes={null}
+        pageCount={1}
+        activePage={1}
+        fieldsOnDoc={[]}
+        onSelectPage={() => {}}
+        canPrepPages
+        onApplyPagePrep={() => {}}
+      />,
+    );
+    expect(onePageRail).toContain('data-testid="studio-page-rotate-1"');
+    expect(onePageRail).not.toContain('data-testid="studio-page-up-1"');
+    expect(onePageRail).not.toContain('data-testid="studio-page-down-1"');
+    expect(onePageRail).not.toContain('data-testid="studio-page-delete-1"');
+
+    // Multi-page PDF keeps all 4 page-prep buttons visible
+    const multiPageRail = renderWithIntl(
+      'vi',
+      <PdfPageThumbnailsRail
+        pdfBytes={null}
+        pageCount={2}
+        activePage={1}
+        fieldsOnDoc={[]}
+        onSelectPage={() => {}}
+        canPrepPages
+        onApplyPagePrep={() => {}}
+      />,
+    );
+    expect(multiPageRail).toContain('data-testid="studio-page-rotate-1"');
+    expect(multiPageRail).toContain('data-testid="studio-page-up-1"');
+    expect(multiPageRail).toContain('data-testid="studio-page-down-1"');
+    expect(multiPageRail).toContain('data-testid="studio-page-delete-1"');
+
+    // Zero duplicate palette labels across fieldLabels and contactPresets (no duplicate "Họ tên")
+    const viLabels = [
+      ...Object.values(viCatalog.sign.prepareStudio.fieldLabels),
+      ...Object.values(viCatalog.sign.prepareStudio.contactPresets),
+    ];
+    expect(new Set(viLabels).size).toBe(viLabels.length);
+    const enLabels = [
+      ...Object.values(en.sign.prepareStudio.fieldLabels),
+      ...Object.values(en.sign.prepareStudio.contactPresets),
+    ];
+    expect(new Set(enLabels).size).toBe(enLabels.length);
+
+    // Multi-page VI floating pill overrides NativeSelect sm radius specificity and uses compact desktop spacing (#13314)
+    const multiPageStudioVi = renderWithIntl(
+      'vi',
+      <SignPrepareStudio
+        open
+        onClose={() => {}}
+        orgKey="org-demo"
+        envelopeTitle="Hợp đồng nhiều trang 2026"
+        pdfBytes={null}
+        pageNumber={1}
+        pageCount={5}
+        scale={1}
+        onPageChange={() => {}}
+        onScaleChange={() => {}}
+        documents={[]}
+        activeDocKey="doc-1"
+        onSelectDocument={() => {}}
+        signers={signers}
+        activeSignerId="s1"
+        onSelectSigner={() => {}}
+        fields={[]}
+        fieldsOnDoc={[]}
+        proposals={[]}
+        selectedFieldId={null}
+        onSelectField={() => {}}
+        onAddField={() => {}}
+        onUpdateFieldBox={() => {}}
+        onDeleteField={() => {}}
+        onApplyProposal={() => {}}
+        onDismissProposal={() => {}}
+        onAddAttachmentPack={() => {}}
+        initialAllPosition="bottom-right"
+        onChangeInitialAllPosition={() => {}}
+        initialAllScope="preceding"
+        onChangeInitialAllScope={() => {}}
+        onInitialAllPrecedingPages={() => {}}
+        signingSignersCount={1}
+        onInitialAllSigners={() => {}}
+        initialCoverage={{ coveredPages: 0, targetPages: 5 }}
+        docInitialsCount={0}
+        onClearPlacedInitials={() => {}}
+        canUndo={false}
+        canRedo={false}
+        onUndo={() => {}}
+        onRedo={() => {}}
+        snappingEnabled
+        onToggleSnapping={() => {}}
+        fieldsDirty={false}
+        savingFields={false}
+        onSaveDraft={() => {}}
+        canSend
+        onOpenSend={() => {}}
+        inspectorContent={null}
+      />,
+    );
+    expect(multiPageStudioVi).toContain('data-testid="pdf-floating-toolbar"');
+    expect(multiPageStudioVi).toContain('[&amp;&gt;select[data-size=sm]]:rounded-full');
+    expect(multiPageStudioVi).toContain('lg:px-2');
+    expect(multiPageStudioVi).toContain('lg:min-w-8');
+
+    // senderPrefill.emptyHint matches the current Nhập liệu / Nâng cao (Inputs / Advanced) group names (#13314)
+    const viEmptyHint = viCatalog.sign.prepareStudio.senderPrefill.emptyHint;
+    const enEmptyHint = en.sign.prepareStudio.senderPrefill.emptyHint;
+    expect(viEmptyHint).toContain('Nhập liệu');
+    expect(viEmptyHint).toContain('Nâng cao');
+    expect(viEmptyHint).not.toContain('Thông tin liên hệ');
+    expect(viEmptyHint).not.toMatch(/[\u2013\u2014]/);
+    expect(viEmptyHint).not.toMatch(/Hỏi\s+\w+/);
+    expect(enEmptyHint).toContain('Inputs');
+    expect(enEmptyHint).toContain('Advanced');
+    expect(enEmptyHint).not.toContain('Contact Info');
+    expect(enEmptyHint).not.toMatch(/[\u2013\u2014]/);
   });
 });

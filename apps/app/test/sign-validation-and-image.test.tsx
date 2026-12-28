@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Frontend tests for eSign Wave 33C / Slice 98 (#9616):
-//   - STUDIO_PALETTE_GROUPS includes 'image' in actions + DEFAULT_FIELD_SIZE.image
+//   - STUDIO_PALETTE_GROUPS includes 'image' in advanced + DEFAULT_FIELD_SIZE.image
 //   - FieldValidationEditor renders for text fields and hides for non-text fields
 //   - Ceremony validation blocks invalid MST/CCCD/phone/email (including optional non-empty) and skips hidden fields
 //   - SignCeremonyReadyView renders live validation errors and inline image capture/preview controls
@@ -75,8 +75,8 @@ describe('eSign Slice 98 UI validation & inline image field (#9616)', () => {
   it('registers image field in SIGN_FIELD_TYPES, DEFAULT_FIELD_SIZE, and STUDIO_PALETTE_GROUPS', () => {
     expect(SIGN_FIELD_TYPES).toContain('image');
     expect(DEFAULT_FIELD_SIZE.image).toEqual({ wNorm: 0.22, hNorm: 0.14 });
-    const actionsGroup = STUDIO_PALETTE_GROUPS.find((g) => g.id === 'actions');
-    expect(actionsGroup?.fieldTypes).toContain('image');
+    const advancedGroup = STUDIO_PALETTE_GROUPS.find((g) => g.id === 'advanced');
+    expect(advancedGroup?.fieldTypes).toContain('image');
   });
 
   it('renders FieldValidationEditor only for text fields', () => {
