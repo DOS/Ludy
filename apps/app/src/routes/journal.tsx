@@ -408,6 +408,17 @@ export function JournalPage() {
   // One error line for the four exports: starting one clears the others' errors, so the line is always about the
   // export just tried.
   const exports = [exportXlsx, exportMisa, exportMisaGoods, exportMisaSales];
+  const { reset: resetExportXlsx } = exportXlsx;
+  const { reset: resetExportMisa } = exportMisa;
+  const { reset: resetExportMisaGoods } = exportMisaGoods;
+  const { reset: resetExportMisaSales } = exportMisaSales;
+  // Clear prior export errors whenever org, entity, or date range changes so a stale banner never re-queries the new scope.
+  useEffect(() => {
+    resetExportXlsx();
+    resetExportMisa();
+    resetExportMisaGoods();
+    resetExportMisaSales();
+  }, [slug, entity.legalEntityId, from, to, resetExportXlsx, resetExportMisa, resetExportMisaGoods, resetExportMisaSales]);
   const startExport = (chosen: (typeof exports)[number]) => {
     for (const other of exports) if (other !== chosen) other.reset();
     chosen.mutate();

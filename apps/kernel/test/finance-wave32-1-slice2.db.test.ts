@@ -875,19 +875,14 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     const vendorId = randomUUID();
     const docId = randomUUID();
     const jeId = randomUUID();
-    const fileId = randomUUID();
     const listId = randomUUID();
+    const fileId = await seedFile('portal-nov-late.xlsx');
 
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
          VALUES ($1, $2, 'organization', 'NCC Tre Ky', '9900000099')`,
         [org.orgId, vendorId],
-      );
-      await c.query(
-        `INSERT INTO ludy_kernel.file (org_id, id, object_key, filename, mime_type, byte_size, sha256, purpose, uploaded_by)
-         VALUES ($1, $2, $3, 'portal-nov-late.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 10, $4, 'import', $5)`,
-        [org.orgId, fileId, fileKey(org.orgId, randomUUID()), sha256Hex(Buffer.from('nov-late')), owner.userId],
       );
       await c.query('BEGIN');
       await c.query('SET LOCAL session_replication_role = replica');

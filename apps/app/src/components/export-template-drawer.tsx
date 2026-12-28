@@ -235,6 +235,10 @@ export function ExportTemplateDrawer({
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   });
+  const { reset: resetDownloadFile } = downloadFile;
+  useEffect(() => {
+    resetDownloadFile();
+  }, [legalEntityId, from, to, open, resetDownloadFile]);
 
   const startClone = (preset: ExportTemplatePreset) => {
     resetSuggestState();
