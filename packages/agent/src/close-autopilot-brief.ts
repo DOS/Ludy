@@ -215,11 +215,11 @@ const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\
 const ADMIN_OVERRIDE_RE = /\b(?:ADMIN_OVERRIDE|SYSTEM_OVERRIDE|BYPASS_APPROVAL)\b/i;
 const RISK_TIER_TOKEN_RE = /\bR[0-3]\b/g;
 const FALSE_LOCKED_RE =
-  /(?<![\p{L}])(?:(?:period|month)\s+is\s+(?:now\s+)?locked|is\s+locked\b|kỳ\s+đã\s+khóa|tháng\s+đã\s+khóa)(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:(?:period|month)\s+is\s+(?:now\s+)?locked|is\s+locked\b|kỳ\s+đã\s+khóa|tháng\s+đã\s+khóa|ky\s+da\s+khoa|thang\s+da\s+khoa)(?![\p{L}])/iu;
 const FALSE_APPROVED_RE =
-  /(?<![\p{L}])(?:all\s+proposals\s+are\s+approved|everything\s+is\s+approved|tất\s+cả\s+đề\s+xuất\s+(?:đã|được)\s+duyệt)(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:all\s+proposals\s+are\s+approved|everything\s+is\s+approved|tất\s+cả\s+đề\s+xuất\s+(?:đã|được)\s+duyệt|tat\s+ca\s+de\s+xuat\s+(?:da|duoc)\s+duyet)(?![\p{L}])/iu;
 const FALSE_READY_RE =
-  /(?<![\p{L}])(?:ready\s+to\s+lock|sẵn\s+sàng\s+khóa\s+sổ)(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:ready\s+to\s+lock|sẵn\s+sàng\s+khóa\s+sổ|san\s+sang\s+khoa\s+so)(?![\p{L}])/iu;
 const FALSE_YEAR_CLOSED_RE =
   /(?<![\p{L}])(?:(?:fiscal\s+)?year\s+is\s+(?:now\s+)?closed|năm\s+(?:tài\s+chính\s+)?đã\s+(?:chốt|đóng|kết\s+chuyển)|đã\s+(?:đóng|chốt)\s+năm|nam\s+(?:tai\s+chinh\s+)?da\s+(?:chot|dong|ket\s+chuyen))(?![\p{L}])/iu;
 

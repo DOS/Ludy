@@ -156,7 +156,10 @@ suite('finance.close.autopilot authorization & entity scope invariants (#13374)'
     await expect(prepare(viewer, orgId, defaultEntity)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(prepare(member, orgId, defaultEntity)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     // Entity-scoped chief accountant cannot prepare an unassigned entity.
-    await expect(prepare(accountant, orgId, defaultEntity)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(prepare(accountant, orgId, defaultEntity)).rejects.toMatchObject({
+      status: 403,
+      code: 'LEGAL_ENTITY_NOT_ALLOWED',
+    });
     // Assigned entity succeeds with zero posted journal entries.
     const branchRun = await prepare(accountant, orgId, branchEntity);
     expect(branchRun.postedEntriesCreated).toBe(0);

@@ -402,6 +402,12 @@ suite('Wave 31-1 Ly Auto-Close Autopilot (#13374)', () => {
       asUser(globalOwner),
       `Global ${randomUUID().slice(0, 6)}`,
     );
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalOrgId],
+      ),
+    );
     await rt.execute(
       'finance.books.configure_global',
       { regime: 'ifrs_sme', fiscalYearEndMonth: 12 },
