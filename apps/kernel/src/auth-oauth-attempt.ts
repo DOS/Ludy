@@ -184,10 +184,13 @@ const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 export async function destroyChannelOAuthAttemptMetaByHash(
   runtime: Pick<Runtime, 'orgless'>,
-  stateHashHex: string,
+  stateHash: string,
 ): Promise<void> {
-  if (typeof runtime.orgless !== 'function' || !SHA256_HEX_RE.test(stateHashHex)) return;
-  const keyHash = Buffer.from(stateHashHex, 'hex');
+  if (typeof runtime.orgless !== 'function') return;
+  // Accept both `sha256:<64 hex>` (returned by oauthStateHash / stored in authorize_state_hash) and bare 64-char hex.
+  const hex = stateHash.startsWith('sha256:') ? stateHash.slice('sha256:'.length) : stateHash;
+  if (!SHA256_HEX_RE.test(hex)) return;
+  const keyHash = Buffer.from(hex, 'hex');
   await runtime.orgless((db) =>
     sql`SELECT ludy_kernel.oauth_record_destroy(${CHANNEL_OAUTH_ATTEMPT_MODEL}::text, ${keyHash}::bytea)`.execute(db),
   );

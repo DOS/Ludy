@@ -1265,7 +1265,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(
         await rpc('channels/oauthResolveAttempt', memberTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
       ).toMatchObject({ status: 200, body: { orgSlug: null } });
-      await destroyChannelOAuthAttemptMetaByHash(runtime, createHash('sha256').update(mailState).digest('hex'));
+      await destroyChannelOAuthAttemptMetaByHash(runtime, `sha256:${createHash('sha256').update(mailState).digest('hex')}`);
       expect(await returnOriginOf('mail_gmail', mailState)).toMatchObject({ status: 200, body: { returnOrigin: null } });
       expect(
         await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
