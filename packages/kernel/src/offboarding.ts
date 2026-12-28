@@ -1049,7 +1049,8 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.global_deduction_rule': { from: 'ludy_hr.global_deduction_rule', omit: [] },
   'hr.contract_addendum': { from: 'ludy_hr.contract_addendum', omit: [] },
   'hr.employee_asset_handover': { from: 'ludy_hr.employee_asset_handover', omit: [] },
-  'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: [] },
+  // Omit trigger-only previous_file_ids history so tombstoned UUIDs never leak in org exports (#13423).
+  'hr.employee_certificate': { from: 'ludy_hr.employee_certificate', omit: ['previous_file_ids'] },
   'hr.employee_document': { from: 'ludy_hr.employee_document', omit: [] },
   'hr.employee_lifecycle_change': { from: 'ludy_hr.employee_lifecycle_change', omit: [] },
   'hr.employee_profile_change_request': { from: 'ludy_hr.employee_profile_change_request', omit: ['proposed_bank_account_sealed'] },
