@@ -995,7 +995,7 @@ export const mailMessageBeginSend = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', msg.id)
         .execute();
-      ctx.audit({ messageId: msg.id, externalCallKey: msg.external_call_key, action: 'noop', reason: 'pii_erased' });
+      ctx.audit({ messageId: msg.id, externalCallKey: msg.external_call_key, action: 'noop', piiErased: true });
       return empty('noop');
     }
 
