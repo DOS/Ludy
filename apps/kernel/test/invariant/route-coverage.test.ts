@@ -542,6 +542,23 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
     }
   });
 
+  it('keeps /api/v1/social/* routes restricted to their declared HTTP methods once registered (#13453)', () => {
+    const allowed: Record<string, readonly string[]> = {
+      '/api/v1/social/channels': ['GET', 'HEAD'],
+      '/api/v1/social/channel-sets': ['GET', 'HEAD'],
+      '/api/v1/social/media': ['POST'],
+      '/api/v1/social/posts': ['POST'],
+      '/api/v1/social/posts/:id': ['GET', 'HEAD'],
+    };
+    const routes = routesOf(app(refusingAuthenticate({ count: 0 })));
+    for (const [path, methods] of Object.entries(allowed)) {
+      const registered = routes.filter((r) => r.path === path);
+      for (const route of registered) {
+        expect(methods, `${path} must allow only ${methods.join('/')}, found ${route.method}`).toContain(route.method);
+      }
+    }
+  });
+
   it('keeps /-/o/:token GET-only once registered (#9082)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 }))).filter((r) => r.path === '/-/o/:token');
     expect(registered.length).toBeGreaterThanOrEqual(1);

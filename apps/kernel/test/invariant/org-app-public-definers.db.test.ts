@@ -1799,6 +1799,12 @@ suite('the public definers carry the app check and catalog coverage (ADR-0053, #
         if (entry.callerFile === 'sign-api-v1.ts') {
           blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
         } else if (entry.callerFile === 'social-api-v1.ts') {
+          const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateApiKey');
+          expect(authBlock, 'social-api-v1.ts must define top-level authenticateApiKey').toBeTruthy();
+          expect(authBlock!.body, `social-api-v1.ts:authenticateApiKey must enforce entitledTo(..., '${entry.app}')`).toMatch(entitledRe);
+          expect(authBlock!.body, 'social-api-v1.ts:authenticateApiKey must call ludy_social.api_key_authenticate').toMatch(
+            /\bludy_social\.api_key_authenticate\s*\(/,
+          );
           blockGateRe = bareName === 'api_key_authenticate' ? entitledRe : /\bauthenticateApiKey\s*\(/;
         } else if (entry.callerFile === 'email-api-v1.ts') {
           const authBlock = extractTopLevelFunctionBlocks(src).find((b) => b.name === 'authenticateEmailApiKey');
