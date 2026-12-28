@@ -1691,6 +1691,15 @@ export const KERNEL_ERROR_CODES = [
   'MEETING_PLATFORM_PAIR_TAKEN',
   'MEETING_PLATFORM_PICK_REQUIRED',
   'MEETING_PLATFORM_STATE',
+  'MEETING_PLATFORM_EXPIRED',
+  'MEETING_PLATFORM_WRITE_SCOPE_MISSING',
+  'MEETING_PROVIDER_CREATE_UNAVAILABLE',
+  'MEETING_PROVIDER_INVALID_URL',
+  'MEETING_PROVIDER_UNAVAILABLE',
+  'INVALID_JOIN_URL',
+  'JOIN_URL_PROVIDER_MISMATCH',
+  'CALENDAR_EVENT_JOIN_URL_MISMATCH',
+  'MEETING_HUB_AMBIGUOUS_EVENT',
   'MEETING_SETTINGS_INVALID',
   // A transcript file the recorder imported is refused (#6177): the reason is in the details; the app parses the file first and words each reason itself.
   'TRANSCRIPT_FILE_INVALID',
@@ -2829,6 +2838,7 @@ export const KERNEL_ERROR_CODES = [
   'EINVOICE_TAX_CODE_NEEDED',
   'EINVOICE_TAX_CODE_MISMATCH',
   'EINVOICE_CONNECTION_EXISTS',
+  'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',
   'EINVOICE_CONNECTION_NOT_FOUND',
   'EINVOICE_CONNECTION_LIVE',
   'EINVOICE_PROVIDER_UNKNOWN',
@@ -4693,18 +4703,26 @@ function ruleOf(code: KernelErrorCode, details: unknown): KernelErrorRule | null
   return KERNEL_ERROR_RULES[rule as KernelErrorRule] === code ? (rule as KernelErrorRule) : null;
 }
 
+// Codes included in the `core` and `public-core` partial locale chunks (chunk-manifest.ts) so early boot refusals
+// like `ACCOUNT_NOT_ALLOWED` translate immediately in every locale before the lazy `kernel-errors` chunk loads (#13412).
+const CORE_PARTIAL_KERNEL_ERROR_CODES = new Set<KernelErrorCode>(['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED']);
+
 // The message for a known code, or null for a code the SPA does not word. `server` is the kernel's message when the
 // caller wants it shown as is (the user reads the kernel's language); it is then returned for every kernel-worded
 // code.
 export function kernelErrorMessage(code: string, details: unknown, t: Translate, options: { server: string | null }): string | null {
   if (!isKernelErrorCode(code)) return null;
   if (options.server && !LIBRARY_CODES.has(code)) return options.server;
+  const rule = ruleOf(code, details);
+  const availableInCore =
+    !rule &&
+    CORE_PARTIAL_KERNEL_ERROR_CODES.has(code) &&
+    (isLocaleChunkLoaded('core') || isLocaleChunkLoaded('public-core'));
   // Load the heavy kernelErrors catalog on demand (also warmed on idle after first render in main.tsx, #12172);
   // callers fall back to generic/server text while the chunk is still in flight.
-  if (!isLocaleChunkLoaded('kernel-errors')) {
+  if (!isLocaleChunkLoaded('kernel-errors') && !availableInCore) {
     void ensureLocaleChunksLoaded(['kernel-errors']).catch(() => {});
     return null;
   }
-  const rule = ruleOf(code, details);
   return rule ? t(`kernelErrors.rules.${rule}`) : t(`kernelErrors.codes.${code}`);
 }

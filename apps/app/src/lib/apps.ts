@@ -64,6 +64,7 @@ export const ITEM_ORDER: Partial<Record<AppId, readonly string[]>> = {
   finance: ['accounting', 'inbox', 'sales-invoices', 'vendors', 'bank', 'vat', 'stock', 'journal'],
   hr: ['hr/employees', 'hr/attendance', 'hr/payroll', 'hr/recruiting', 'hr/my'],
   sign: ['sign/envelopes', 'sign/templates', 'sign/verify', 'sign/settings'],
+  ai: ['apps', 'agents', 'ai-usage', 'ai-connections'],
 };
 
 // Every app with its groups, each in the order its first item appears in the manifests, unless GROUP_ORDER fixes it. An item a manifest flags `more` leaves its group for the app's last group, `more` (#4790),
@@ -352,6 +353,7 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   affiliates: 'ctv koc cong tac vien tiep thi lien ket hoa hong doi soat affiliate commission statement',
   helpCenter: 'tro giup ho tro faq cau hoi thuong gap trung tam tro giup help center knowledge base',
   // Nhân sự (Stage 34 S34-2, #9515): unaccented Vietnamese + English keywords for all 7 HR routes.
+  appsHub: 'ung dung app apps catalog kho ung dung bat tat cai dat them go workspace launcher',
   employees: 'nhan vien nhan su ho so hop dong thu viec nghi viec employee staff directory hr',
   hrAttendance: 'cham cong ca lam viec tang ca duyet don bang cong attendance shifts overtime timesheet hr',
   recruiting: 'tuyen dung ung vien phong van thu moi tiep nhan recruiting hiring candidates interviews offers hr',

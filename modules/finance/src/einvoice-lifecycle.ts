@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database-backed e-invoice lifecycle export guard for PMKT exports (Wave 32-1, #13399).
+// Reuses existing `ludy_finance.portal_invoice_row`, `ludy_finance.portal_invoice_list`,
+// `ludy_finance.purchase_document`, and `ludy_finance.purchase_document_void` tables (zero new tables).
+// Blocks PMKT exports when a cancelled or replaced invoice still carries an approved/posted voucher.
+import { sql } from 'kysely';
+import {
+  applyLifecycleUpdate,
+  mapVietnameseLifecycleLabel,
+  type EInvoiceLifecycleStatus,
+  type LifecycleUpdateResult,
+  type RetainedLifecycleRecord,
+} from '@ludy/einvoice';
+import { normalizeNumber } from '@ludy/l10n-vn';
+import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
+  evaluateLifecycleExportGate,
+  lifecycleMatchKey,
+  mergeLifecycleStatus,
+  type LifecycleExportGateResult,
+  type LifecycleExportVoucherInput,
+  type LifecycleStatusRecordInput,
+} from './domain/einvoice-lifecycle.ts';
+import { latestRevision } from './source-entry.ts';
+
+const LIFECYCLE_PORTAL_ROW_LIMIT = 10_000;
+
+function portalRowToLifecycleStatus(status: string, statusLabel: string | null): EInvoiceLifecycleStatus {
+  const normalized = status.trim().toLowerCase();
+  if (normalized === 'cancelled') return 'cancelled';
+  if (normalized === 'replaced') return 'replaced';
+  if (normalized === 'adjusted') return 'adjusted_original';
+  if (normalized === 'adjustment') return 'adjusted';
+  if (normalized === 'original' || normalized === 'replacement') return 'active';
+  if (statusLabel) {
+    // Text-only Vietnamese label mapper: never apply provider-specific numeric codes to generic GDT portal rows.
+    return mapVietnameseLifecycleLabel(statusLabel);
+  }
+  return 'active';
+}
+
+export interface LoadLifecycleStatusesInput {
+  readonly legalEntityId: string;
+  readonly direction: 'purchase' | 'sale';
+  readonly invoiceNumbers?: readonly string[] | undefined;
+  readonly limit?: number | undefined;
+  readonly extraRecords?: readonly LifecycleStatusRecordInput[] | undefined;
+}
+
+// Loads monotonic lifecycle statuses for one legal entity and direction from completed (`status = 'done'`) portal lists,
+// bounded by row limit and optional normalized invoice numbers, merged monotonically with caller-supplied snapshots.
+export async function loadLifecycleStatusesForEntity(
+  ctx: QueryContext,
+  input: LoadLifecycleStatusesInput,
+): Promise<LifecycleStatusRecordInput[]> {
+  const rowLimit = Math.min(Math.max(1, input.limit ?? LIFECYCLE_PORTAL_ROW_LIMIT), LIFECYCLE_PORTAL_ROW_LIMIT);
+  const numberFilter =
+    input.invoiceNumbers && input.invoiceNumbers.length > 0
+      ? [...new Set(input.invoiceNumbers.map((n) => normalizeNumber(n)).filter((n) => n !== ''))]
+      : null;
+
+  let query = ctx.trx
+    .selectFrom('ludy_finance.portal_invoice_row as r')
+    .innerJoin('ludy_finance.portal_invoice_list as l', (join) =>
+      join
+        .onRef('l.org_id', '=', 'r.org_id')
+        .onRef('l.id', '=', 'r.list_id')
+        .on('l.legal_entity_id', '=', input.legalEntityId),
+    )
+    .select([
+      'r.legal_entity_id',
+      'r.seller_tax_code',
+      'r.series',
+      'r.number',
+      'r.status',
+      'r.status_label',
+    ])
+    .where('r.org_id', '=', ctx.orgId)
+    .where('r.legal_entity_id', '=', input.legalEntityId)
+    .where('l.direction', '=', input.direction)
+    .where('l.status', '=', 'done')
+    .where('l.removed_at', 'is', null)
+    .orderBy('l.recorded_at', 'desc')
+    .limit(rowLimit + 1);
+
+  if (numberFilter && numberFilter.length > 0) {
+    // Normalize invoice numbers identically to @ludy/l10n-vn normalizeNumber() in SQL so arbitrary leading zeros match.
+    query = query.where(
+      sql<boolean>`COALESCE(NULLIF(pg_catalog.ltrim(pg_catalog.btrim(r.number), '0'), ''), '0') = ANY(${numberFilter}::text[])`,
+    );
+  }
+
+  const rows = await query.execute();
+  if (rows.length > rowLimit) {
+    // Fail closed rather than silently dropping older terminal cancelled/replaced history rows.
+    throw new DomainError(
+      'EINVOICE_LIFECYCLE_QUERY_TRUNCATED',
+      503,
+      'Quá nhiều bản ghi lịch sử hóa đơn để kiểm tra đầy đủ trạng thái hủy/thay thế; hãy thu hẹp phạm vi chứng từ xuất',
+      { limit: rowLimit },
+    );
+  }
+
+  const merged = new Map<string, LifecycleStatusRecordInput>();
+  const add = (rec: LifecycleStatusRecordInput): void => {
+    const key = lifecycleMatchKey(rec.legalEntityId, rec.sellerTaxCode, rec.invoiceSeries, rec.invoiceNumber);
+    const prev = merged.get(key);
+    if (!prev) {
+      merged.set(key, rec);
+      return;
+    }
+    const status = mergeLifecycleStatus(prev.status, rec.status);
+    merged.set(key, {
+      ...prev,
+      status,
+      rawStatus: status !== prev.status ? rec.rawStatus : prev.rawStatus,
+      ...(prev.documentId || rec.documentId ? { documentId: prev.documentId ?? rec.documentId } : {}),
+    });
+  };
+
+  for (const row of rows) {
+    add({
+      legalEntityId: row.legal_entity_id,
+      sellerTaxCode: row.seller_tax_code,
+      invoiceSeries: row.series,
+      invoiceNumber: row.number,
+      status: portalRowToLifecycleStatus(row.status, row.status_label),
+      rawStatus: row.status_label ?? row.status,
+    });
+  }
+
+  for (const extra of input.extraRecords ?? []) {
+    if (extra.legalEntityId !== input.legalEntityId) continue;
+    add(extra);
+  }
+
+  return [...merged.values()];
+}
+
+export interface CheckLifecycleExportGateInput {
+  readonly legalEntityId: string;
+  readonly direction: 'purchase' | 'sale';
+  readonly vouchers: readonly LifecycleExportVoucherInput[];
+  readonly extraRecords?: readonly LifecycleStatusRecordInput[] | undefined;
+}
+
+// Evaluates PMKT export gate against live non-voided, non-reversed approved/posted documents and lifecycle statuses.
+export async function checkLifecycleExportGate(
+  ctx: QueryContext,
+  input: CheckLifecycleExportGateInput,
+): Promise<LifecycleExportGateResult> {
+  const scopedVouchers = input.vouchers.filter((v) => v.legalEntityId === input.legalEntityId);
+  if (scopedVouchers.length === 0) {
+    return {
+      blocked: false,
+      checkedVoucherCount: 0,
+      blockingFindings: [],
+      blockedTotalAmount: '0',
+    };
+  }
+
+  // Both purchase and sale documents live in ludy_finance.purchase_document (direction = 'purchase' | 'sale'),
+  // share purchase_document_void, and post under source_type = 'finance.purchase_document'.
+  const docIds = [...new Set(scopedVouchers.map((v) => v.documentId))];
+  const voidedRows = await ctx.trx
+    .selectFrom('ludy_finance.purchase_document_void')
+    .select('document_id')
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', input.legalEntityId)
+    .where('document_id', 'in', docIds)
+    .execute();
+  const voidedIds = new Set(voidedRows.map((r) => r.document_id.toLowerCase()));
+
+  const reversedRows = await ctx.trx
+    .selectFrom('ludy_finance.journal_entry as e')
+    .innerJoin('ludy_finance.journal_entry as r', (join) =>
+      join
+        .onRef('r.org_id', '=', 'e.org_id')
+        .onRef('r.legal_entity_id', '=', 'e.legal_entity_id')
+        .onRef('r.reverses_entry_id', '=', 'e.id'),
+    )
+    .select('e.source_id')
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', input.legalEntityId)
+    .where('e.source_id', 'in', docIds)
+    .where('e.reverses_entry_id', 'is', null)
+    .where(latestRevision('e'))
+    .where('e.source_type', '=', 'finance.purchase_document')
+    .execute();
+  const reversedIds = new Set(reversedRows.map((r) => r.source_id.toLowerCase()));
+
+  const lifecycleRecords = await loadLifecycleStatusesForEntity(ctx, {
+    legalEntityId: input.legalEntityId,
+    direction: input.direction,
+    invoiceNumbers: scopedVouchers.map((v) => v.invoiceNumber),
+    extraRecords: input.extraRecords,
+  });
+
+  const normalizedVouchers: LifecycleExportVoucherInput[] = scopedVouchers.map((v) => ({
+    ...v,
+    voidedOrReversed:
+      v.voidedOrReversed === true ||
+      voidedIds.has(v.documentId.toLowerCase()) ||
+      reversedIds.has(v.documentId.toLowerCase()),
+  }));
+
+  return evaluateLifecycleExportGate(normalizedVouchers, lifecycleRecords);
+}
+
+// Throws a structured DomainError (metadata only, zero PII) when a PMKT export is blocked by cancelled/replaced invoices.
+export async function assertLifecycleExportAllowed(
+  ctx: QueryContext,
+  input: CheckLifecycleExportGateInput,
+): Promise<LifecycleExportGateResult> {
+  const result = await checkLifecycleExportGate(ctx, input);
+  if (result.blocked) {
+    throw new DomainError(
+      EINVOICE_LIFECYCLE_EXPORT_BLOCKED_CODE,
+      409,
+      `Có ${result.blockingFindings.length} hóa đơn đã hủy/thay thế vẫn đang ghi sổ; hãy đảo chứng từ trước khi xuất PMKT`,
+      {
+        findingsCount: result.blockingFindings.length,
+        blockedTotalAmount: result.blockedTotalAmount,
+        statuses: [...new Set(result.blockingFindings.map((f) => f.lifecycleStatus))],
+        documentIds: result.blockingFindings.map((f) => f.documentId),
+      },
+    );
+  }
+  return result;
+}
+
+// Monotonically merges a batch of incoming lifecycle snapshots into an existing keyed map,
+// guaranteeing retained raw XML bytes are never overwritten.
+export function mergeLifecycleSnapshotBatch(
+  existingByKey: ReadonlyMap<string, RetainedLifecycleRecord>,
+  incomingBatch: readonly Omit<RetainedLifecycleRecord, 'rawXmlSha256'>[],
+  legalEntityId: string,
+): {
+  readonly records: Map<string, RetainedLifecycleRecord>;
+  readonly results: readonly LifecycleUpdateResult[];
+} {
+  const records = new Map<string, RetainedLifecycleRecord>(existingByKey);
+  const results: LifecycleUpdateResult[] = [];
+  for (const incoming of incomingBatch) {
+    const key = lifecycleMatchKey(legalEntityId, incoming.sellerTaxCode, incoming.symbol, incoming.number);
+    const existing = records.get(key) ?? null;
+    const result = applyLifecycleUpdate(existing, incoming);
+    records.set(key, result.record);
+    results.push(result);
+  }
+  return { records, results };
+}

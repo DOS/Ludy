@@ -38,7 +38,7 @@ import { ROUTE_PREFETCH_DELAY_MS } from '../lib/route-prefetch.ts';
 import { isVyWorkspacePath } from '../lib/vy.ts';
 import { AccountPopover } from './app-nav.tsx';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
-import { WorkplaceLauncher, resolveWorkplaceAppBadge } from './workplace-launcher.tsx';
+import { resolveWorkplaceAppBadge } from './workplace-launcher.tsx';
 
 export interface AppRailProps {
   variant?: 'desktop' | 'drawer';
@@ -714,16 +714,16 @@ export function AppRail({
   prefOrgKey,
   apps,
   pinnedItems = [],
-  pinnedPaths,
+  pinnedPaths: _pinnedPaths,
   currentAppId,
   badges,
   appDots,
   onNavigate,
-  onTogglePin,
+  onTogglePin: _onTogglePin,
   onUnpinItem,
   onReorderPin,
   canUseVy: _canUseVy,
-  canManageOrgApps = false,
+  canManageOrgApps: _canManageOrgApps = false,
   gmName,
   orgs = [],
   email,
@@ -741,16 +741,18 @@ export function AppRail({
   const {
     hiddenSet,
     toggle: toggleAppHidden,
-    reset: resetAppHidden,
   } = useAppRailHidden(effectivePrefOrgKey);
-  const pinnedApps = useMemo(() => apps.filter((a) => !hiddenSet.has(a.id)), [apps, hiddenSet]);
+  // Consolidate Ludy AI (`ai`) and the Apps launcher into one always-visible unified rail anchor (#13388).
+  const workspaceApps = useMemo(() => apps.filter((a) => a.id !== 'ai'), [apps]);
+  const aiApp = useMemo(() => apps.find((a) => a.id === 'ai') ?? null, [apps]);
+  const pinnedApps = useMemo(() => workspaceApps.filter((a) => !hiddenSet.has(a.id)), [workspaceApps, hiddenSet]);
   const {
     orderedApps,
     hasCustomOrder,
     reorder: reorderAppOrder,
     move: moveAppOrder,
     reset: resetAppOrder,
-  } = useAppRailOrder(effectivePrefOrgKey, pinnedApps, apps);
+  } = useAppRailOrder(effectivePrefOrgKey, pinnedApps, workspaceApps);
   const [draggingAppId, setDraggingAppId] = useState<AppId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{ targetId: AppId; position: 'before' | 'after' } | null>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -758,7 +760,7 @@ export function AppRail({
   const clearSuppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const appAnchorRefs = useRef<Partial<Record<AppId, HTMLAnchorElement | null>>>({});
   const transientAnchorRef = useRef<HTMLAnchorElement | null>(null);
-  const workplaceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const appsHubAnchorRef = useRef<HTMLAnchorElement | null>(null);
 
   useEffect(
     () => () => {
@@ -860,16 +862,9 @@ export function AppRail({
       scheduleAppFocus(appId);
     } else {
       scheduleFocusElement(() =>
-        appId === currentAppId ? transientAnchorRef.current ?? workplaceTriggerRef.current : workplaceTriggerRef.current,
+        appId === currentAppId ? transientAnchorRef.current ?? appsHubAnchorRef.current : appsHubAnchorRef.current,
       );
     }
-  };
-
-  const handleResetAllRailPrefs = () => {
-    if (!canCustomizeRail) return;
-    resetAppOrder();
-    resetAppHidden();
-    setAnnouncement(t('appOrderMenu.resetAllAnnouncement'));
   };
 
   const handleAppDragStart = (appId: AppId, event: DragEvent<HTMLAnchorElement>) => {
@@ -990,11 +985,19 @@ export function AppRail({
   const settingsSelected = activePinnedTo === null && currentAppId === null && isSettingsPath(pathname);
   const topItems = TOP_ITEMS.filter((item) => item.label !== 'overview');
   const transientActiveApp = useMemo(() => {
-    if (currentAppId === null || activePinnedTo !== null || !hiddenSet.has(currentAppId)) return null;
-    return apps.find((a) => a.id === currentAppId) ?? null;
-  }, [apps, currentAppId, activePinnedTo, hiddenSet]);
-  const hasVisibleHiddenApps = useMemo(() => apps.some((a) => hiddenSet.has(a.id)), [apps, hiddenSet]);
-  const hasCustomPrefs = hasCustomOrder || hasVisibleHiddenApps;
+    if (currentAppId === null || currentAppId === 'ai' || activePinnedTo !== null || !hiddenSet.has(currentAppId)) return null;
+    return workspaceApps.find((a) => a.id === currentAppId) ?? null;
+  }, [workspaceApps, currentAppId, activePinnedTo, hiddenSet]);
+  const appsHubTo = (aiApp?.home ?? '/$slug/apps') as NavItem['to'];
+  const appsHubHref = appsHubTo.replace('$slug', encodedSlug);
+  const appsHubSelected = activePinnedTo === null && currentAppId === 'ai';
+  const appsHubLabel = t('apps.ai');
+  const appsHubBadge = aiApp ? resolveWorkplaceAppBadge(aiApp, badges, appDots) : { badgeCount: null, showDot: false };
+  const appsHubAriaLabel = appsHubBadge.badgeCount
+    ? `${appsHubLabel} (${appsHubBadge.badgeCount})`
+    : appsHubBadge.showDot
+      ? `${appsHubLabel} (${t('unreadBadge')})`
+      : appsHubLabel;
 
   const layout: RailLayout = isDrawer ? 'icon' : isCollapsed ? 'stacked' : 'row';
 
@@ -1233,51 +1236,55 @@ export function AppRail({
           />
         )}
 
-        {apps.length > 0 && (
-          <WorkplaceLauncher
-            mode={isDrawer ? 'sheet' : 'popover'}
-            slug={slug}
-            apps={apps}
-            currentAppId={currentAppId}
-            badges={badges}
-            appDots={appDots}
-            hiddenSet={hiddenSet}
-            hasCustomPrefs={hasCustomPrefs}
-            canCustomizeRail={canCustomizeRail}
-            canManageOrgApps={canManageOrgApps}
-            pinnedPaths={pinnedPaths}
-            onToggleSubAppPin={onTogglePin}
-            onToggleHidden={(id) => handleToggleHiddenApp(id, false)}
-            onResetDefaults={handleResetAllRailPrefs}
-            onLaunchApp={(to) => {
-              void navigate({ to, params: { slug } });
-              onNavigate?.();
-            }}
-            onOpenManageOrgApps={() => {
-              void navigate({ to: '/$slug/settings/apps', params: { slug } });
-              onNavigate?.();
-            }}
-            triggerClassName={railItemClass(layout, false)}
-            triggerAriaLabel={t('workplace.triggerLabel')}
-            triggerRef={(el) => {
-              workplaceTriggerRef.current = el;
-            }}
-            triggerContent={
+        {apps.length > 0 && (() => {
+          const appsHubAnchor = (
+            <a
+              ref={appsHubAnchorRef}
+              href={appsHubHref}
+              data-testid="rail-app-link-ai"
+              draggable={false}
+              aria-current={appsHubSelected ? 'page' : undefined}
+              aria-label={appsHubAriaLabel}
+              onClick={(event) => {
+                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+                  return;
+                }
+                event.preventDefault();
+                void navigate({ to: appsHubTo, params: { slug } });
+                onNavigate?.();
+              }}
+              className={railItemClass(layout, appsHubSelected)}
+            >
               <RailItemBody
                 layout={layout}
-                label={layout === 'row' ? t('workplace.triggerLabel') : t('workplace.triggerShort')}
-                isSelected={false}
+                label={appsHubLabel}
+                isSelected={appsHubSelected}
                 icon={
                   <NavIcon
-                    name="settingsApps"
-                    strokeWidth={1.85}
-                    className={railIconClass(layout, false)}
+                    name={APP_ICON.ai}
+                    strokeWidth={appsHubSelected ? 2 : 1.85}
+                    className={railIconClass(layout, appsHubSelected)}
                   />
                 }
+                badge={
+                  (appsHubBadge.showDot || appsHubBadge.badgeCount) && (
+                    <span className={railBadgeClass(layout, !appsHubBadge.badgeCount)} aria-hidden="true">
+                      {appsHubBadge.badgeCount || ''}
+                    </span>
+                  )
+                }
               />
-            }
-          />
-        )}
+            </a>
+          );
+          return layout === 'stacked' ? (
+            <Tooltip>
+              <TooltipTrigger render={appsHubAnchor} />
+              <TooltipContent side="right">{appsHubLabel}</TooltipContent>
+            </Tooltip>
+          ) : (
+            appsHubAnchor
+          );
+        })()}
       </div>
 
       {!isDrawer && (

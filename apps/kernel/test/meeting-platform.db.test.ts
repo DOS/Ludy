@@ -210,7 +210,7 @@ suite('meeting platforms on PostgreSQL (meetings integrations C1, #3173)', () =>
     await replace(o, c.connectionId, [listed('r1')]);
     const view = await o.query<MeetingPlatformConnectionView[]>(o.lan, 'kernel.meeting_platform.connections');
     expect(view).toMatchObject([{ id: c.connectionId, provider: 'sandbox', status: 'active', statusReason: null }]);
-    expect(Object.keys(view[0] as object).sort()).toEqual(['connectedAt', 'displayName', 'id', 'lastSyncedAt', 'provider', 'status', 'statusReason']);
+    expect(Object.keys(view[0] as object).sort()).toEqual(['canCreateMeetings', 'connectedAt', 'displayName', 'id', 'lastSyncedAt', 'provider', 'status', 'statusReason']);
     expect(await mine(o, o.lan)).toMatchObject([{ connectionId: c.connectionId, provider: 'sandbox', title: 'Họp r1', status: 'suggested', hasAudio: true, sizeBytes: 123_456, lengthSeconds: 1800, meetingId: null, errorCode: null }]);
     // Another member, an owner and a viewer read none of it.
     for (const who of [o.nam, o.owner, o.viewer]) {

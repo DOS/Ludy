@@ -1150,3 +1150,14 @@ export {
   type VatNonCashCheckItem,
 } from './domain/non-cash-payment.ts';
 export * from './domain/cit-non-cash-decree-441.ts';
+export * from './domain/einvoice-lifecycle.ts';
+export {
+  assertLifecycleExportAllowed,
+  checkLifecycleExportGate,
+  loadLifecycleStatusesForEntity,
+  mergeLifecycleSnapshotBatch,
+  type CheckLifecycleExportGateInput,
+  type LoadLifecycleStatusesInput,
+} from './einvoice-lifecycle.ts';
+export * from './domain/supplier-mst-status.ts';
+export * from './domain/bank-match-mst.ts';

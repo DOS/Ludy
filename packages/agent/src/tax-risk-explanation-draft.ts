@@ -7,6 +7,12 @@
 // back deterministically when AI is off, busy, out of budget, or refused. Never writes to DB.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
+import {
+  isCalendarDate,
+  isLegalCitationId,
+  resolveLegalCitation,
+  type LegalCitationId,
+} from '@ludy/l10n-vn';
 import { draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig, type AiUsage } from './index.ts';
 import { metered } from './meter.ts';
@@ -529,5 +535,313 @@ export class TaxRiskExplanationDraftCoworker {
     });
     if (usage) onUsage?.(usage);
     return checkTaxRiskExplanationDraftOutput(facts, output);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Metered AI legal-cited exception triage draft (#13400)
+// Grounded strictly in @ludy/l10n-vn legal-registry.ts (21 bitemporal citations).
+// Explicitly flags `expired` (superseded) and `not_yet_effective` provisions.
+// Draft-only (never auto-resolves findings or posts entries), AI-off fallback included.
+// ---------------------------------------------------------------------------
+
+export type LegalCitationTriageStatus = 'effective' | 'amended' | 'expired' | 'not_yet_effective';
+
+export interface TriageResolvedCitation {
+  id: LegalCitationId;
+  shortCode: string;
+  status: LegalCitationTriageStatus;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  activeSuccessorId: LegalCitationId | null;
+  activeSuccessorShortCode: string | null;
+  warningVi: string | null;
+  warningEn: string | null;
+}
+
+export interface LegalCitedTriageWarning {
+  citationId: string;
+  status: 'expired' | 'not_yet_effective' | 'unknown';
+  messageVi: string;
+  messageEn: string;
+}
+
+export interface LegalCitedExceptionTriageFacts extends TaxRiskExplanationDraftFacts {
+  /** Transaction or period reference date (YYYY-MM-DD) used for bitemporal legal lookup. */
+  asOfDate: string;
+  /** Canonical citation IDs from LEGAL_CITATION_REGISTRY (unknown IDs emit explicit warnings and are never trusted). */
+  citationIds: readonly string[];
+}
+
+export interface LegalCitedExceptionTriageResult {
+  kind: 'draft' | 'fallback';
+  draftOnly: true;
+  autoResolved: false;
+  draft: string;
+  checklist: string[];
+  citations: TriageResolvedCitation[];
+  citationWarnings: LegalCitedTriageWarning[];
+}
+
+function sanitizeUnknownCitationId(raw: string): string {
+  return raw.replace(/\p{Cc}/gu, '').slice(0, 120);
+}
+
+/**
+ * Resolves candidate citation IDs strictly against @ludy/l10n-vn LEGAL_CITATION_REGISTRY
+ * as of `asOfDate`, surfacing explicit warnings for expired (superseded), not_yet_effective,
+ * and unknown citations. Never invents or trusts unverified law references.
+ * Note: `activeSuccessorId` holds the active replacement (successor for `expired`, predecessor
+ * for `not_yet_effective`) when one exists in the registry.
+ */
+export function resolveLegalCitationsForTriage(
+  citationIds: readonly string[],
+  asOfDate: string,
+  _language: 'vi' | 'en',
+): {
+  citations: TriageResolvedCitation[];
+  warnings: LegalCitedTriageWarning[];
+} {
+  if (!isCalendarDate(asOfDate)) {
+    throw new RangeError(`invalid asOfDate (expected YYYY-MM-DD): ${asOfDate}`);
+  }
+  const citations: TriageResolvedCitation[] = [];
+  const warnings: LegalCitedTriageWarning[] = [];
+  const seen = new Set<string>();
+
+  for (const rawId of citationIds) {
+    const id = sanitizeUnknownCitationId(rawId.trim());
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    if (!isLegalCitationId(id)) {
+      warnings.push({
+        citationId: id,
+        status: 'unknown',
+        messageVi: `Mã căn cứ pháp lý không có trong danh mục chuẩn: ${id}`,
+        messageEn: `Citation ID is not present in the verified legal registry: ${id}`,
+      });
+      continue;
+    }
+
+    const resolved = resolveLegalCitation(id, asOfDate);
+    if (!resolved) continue;
+
+    const status: LegalCitationTriageStatus =
+      resolved.status === 'superseded' ? 'expired' : resolved.status;
+    const activeSuccessor =
+      resolved.activeCitation && resolved.activeCitation.id !== resolved.citation.id
+        ? resolved.activeCitation
+        : null;
+
+    let warningVi: string | null = null;
+    let warningEn: string | null = null;
+
+    if (status === 'expired') {
+      const replacementVi = activeSuccessor
+        ? `; tham khảo quy định thay thế ${activeSuccessor.shortCode}`
+        : '';
+      const replacementEn = activeSuccessor
+        ? `; see active successor ${activeSuccessor.shortCode}`
+        : '';
+      warningVi = `Cảnh báo hiệu lực: ${resolved.citation.shortCode} đã hết hiệu lực tại ngày ${asOfDate}${replacementVi}.`;
+      warningEn = `Validity warning: ${resolved.citation.shortCode} expired on or before ${asOfDate}${replacementEn}.`;
+      warnings.push({
+        citationId: resolved.citation.id,
+        status: 'expired',
+        messageVi: warningVi,
+        messageEn: warningEn,
+      });
+    } else if (status === 'not_yet_effective') {
+      const priorVi = activeSuccessor
+        ? `; quy định hiện hành tại ngày ${asOfDate} là ${activeSuccessor.shortCode}`
+        : '';
+      const priorEn = activeSuccessor
+        ? `; active provision on ${asOfDate} is ${activeSuccessor.shortCode}`
+        : '';
+      warningVi = `Cảnh báo hiệu lực: ${resolved.citation.shortCode} chưa có hiệu lực tại ngày ${asOfDate} (hiệu lực từ ${resolved.citation.effectiveFrom})${priorVi}.`;
+      warningEn = `Validity warning: ${resolved.citation.shortCode} is not yet effective on ${asOfDate} (effective from ${resolved.citation.effectiveFrom})${priorEn}.`;
+      warnings.push({
+        citationId: resolved.citation.id,
+        status: 'not_yet_effective',
+        messageVi: warningVi,
+        messageEn: warningEn,
+      });
+    }
+
+    citations.push({
+      id: resolved.citation.id,
+      shortCode: resolved.citation.shortCode,
+      status,
+      effectiveFrom: resolved.citation.effectiveFrom,
+      effectiveTo: resolved.citation.effectiveTo,
+      activeSuccessorId: activeSuccessor?.id ?? null,
+      activeSuccessorShortCode: activeSuccessor?.shortCode ?? null,
+      warningVi,
+      warningEn,
+    });
+  }
+
+  return { citations, warnings };
+}
+
+function dateSafeFallback(facts: LegalCitedExceptionTriageFacts): TaxRiskExplanationDraftContent {
+  const base = deterministicTaxRiskExplanationFallback(facts);
+  // Avoid citing Decree 441/2026/ND-CP before its 2026-12-14 effective date in non-cash VAT fallback text.
+  if (facts.findingCode === 'non_cash_invoice_unchecked' && facts.asOfDate < '2026-12-14') {
+    const prefix = facts.reopened ? reopenedPrefix(facts.directionOfChange, facts.language) : '';
+    const body =
+      facts.language === 'en'
+        ? 'Suggested explanation (input VAT deduction scope): Purchase invoices at or above the statutory VAT non-cash threshold lack linked bank payment evidence. Please attach bank transfer proofs or written deferred payment contracts before the due date to support input VAT deduction.'
+        : 'Gợi ý giải trình (phạm vi khấu trừ thuế GTGT đầu vào): Có hóa đơn mua vào đạt hoặc vượt ngưỡng bắt buộc thanh toán không dùng tiền mặt theo quy định thuế GTGT nhưng chưa gắn chứng từ thanh toán ngân hàng. Cần bổ sung chứng từ chuyển khoản hoặc hợp đồng trả chậm còn hạn theo đúng điều kiện khấu trừ thuế GTGT đầu vào.';
+    return {
+      draft: `${prefix}${body}`.slice(0, TAX_RISK_EXPLANATION_DRAFT_MAX),
+      checklist: base.checklist,
+    };
+  }
+  return base;
+}
+
+/**
+ * Deterministic AI-off fallback for legal-cited exception triage drafts.
+ * Always grounded strictly in legal-registry.ts, date-safe with respect to `asOfDate`,
+ * and always marks draftOnly=true, autoResolved=false.
+ */
+export function deterministicLegalCitedTriageFallback(
+  facts: LegalCitedExceptionTriageFacts,
+): LegalCitedExceptionTriageResult {
+  const base = dateSafeFallback(facts);
+  const { citations, warnings } = resolveLegalCitationsForTriage(
+    facts.citationIds,
+    facts.asOfDate,
+    facts.language,
+  );
+  return {
+    kind: 'fallback',
+    draftOnly: true,
+    autoResolved: false,
+    draft: base.draft,
+    checklist: base.checklist,
+    citations,
+    citationWarnings: warnings,
+  };
+}
+
+export function legalCitedTriagePrompt(
+  facts: LegalCitedExceptionTriageFacts,
+  resolvedCitations: readonly TriageResolvedCitation[],
+): string {
+  const lines = [
+    taxRiskExplanationDraftPrompt(facts),
+    'Verified bitemporal legal citation statuses (computed deterministically; do NOT alter or cite outside this list):',
+  ];
+  for (const c of resolvedCitations) {
+    lines.push(
+      `citation=${c.id} status=${c.status} activeSuccessor=${c.activeSuccessorId ?? 'none'}`,
+    );
+  }
+  if (resolvedCitations.length === 0) {
+    lines.push('citation=none');
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Metered AI legal-cited exception triage drafter (reuses finance.tax_risk_explanation_draft budget).
+ * AI text is validated digit/link/HTML/markdown/promise-free; legal citation statuses and
+ * expired/not_yet_effective warnings are ALWAYS computed deterministically from legal-registry.ts.
+ * Always returns draftOnly=true and autoResolved=false, falling back deterministically on refusal or error.
+ */
+export class LegalCitedExceptionTriageCoworker {
+  private readonly generate: TaxRiskExplanationDraftGenerator;
+
+  constructor(config: AiConfig, generator?: TaxRiskExplanationDraftGenerator) {
+    const timeoutMs = config.timeoutMs ?? 60_000;
+    this.generate =
+      generator ??
+      (async ({ system, prompt }) => {
+        const { output, usage } = await metered('finance.tax_risk_explanation_draft', () =>
+          generateText({
+            model: chatModel(config),
+            output: Output.object({ schema: zTaxRiskExplanationDraftOut }),
+            system,
+            prompt,
+            abortSignal: AbortSignal.timeout(timeoutMs),
+            ...(config.maxRetries === undefined ? {} : { maxRetries: config.maxRetries }),
+          }),
+        );
+        return {
+          output: output ?? null,
+          usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 },
+        };
+      });
+  }
+
+  async triage(
+    facts: LegalCitedExceptionTriageFacts,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<LegalCitedExceptionTriageResult> {
+    const { citations, warnings } = resolveLegalCitationsForTriage(
+      facts.citationIds,
+      facts.asOfDate,
+      facts.language,
+    );
+    if (!FINDING_CODE_RE.test(facts.findingCode)) {
+      const base = dateSafeFallback(facts);
+      return {
+        kind: 'fallback',
+        draftOnly: true,
+        autoResolved: false,
+        draft: base.draft,
+        checklist: base.checklist,
+        citations,
+        citationWarnings: warnings,
+      };
+    }
+
+    let generated: { output: z.infer<typeof zTaxRiskExplanationDraftOut> | null; usage?: AiUsage };
+    try {
+      generated = await this.generate({
+        system: taxRiskExplanationDraftInstructions(facts.language),
+        prompt: legalCitedTriagePrompt(facts, citations),
+      });
+    } catch {
+      const base = dateSafeFallback(facts);
+      return {
+        kind: 'fallback',
+        draftOnly: true,
+        autoResolved: false,
+        draft: base.draft,
+        checklist: base.checklist,
+        citations,
+        citationWarnings: warnings,
+      };
+    }
+    const { output, usage } = generated;
+    if (usage) onUsage?.(usage);
+
+    const checked = checkTaxRiskExplanationDraftOutput(facts, output);
+    if (checked.kind !== 'draft') {
+      const base = dateSafeFallback(facts);
+      return {
+        kind: 'fallback',
+        draftOnly: true,
+        autoResolved: false,
+        draft: base.draft,
+        checklist: base.checklist,
+        citations,
+        citationWarnings: warnings,
+      };
+    }
+
+    return {
+      kind: 'draft',
+      draftOnly: true,
+      autoResolved: false,
+      draft: checked.draft,
+      checklist: checked.checklist,
+      citations,
+      citationWarnings: warnings,
+    };
   }
 }

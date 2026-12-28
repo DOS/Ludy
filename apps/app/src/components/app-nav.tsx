@@ -235,9 +235,10 @@ export function resolveOptimisticPath(pathname: string, pendingPath: string | nu
 
 const MAX_SIDEBAR_DYNAMIC_ITEMS = 6;
 
-// Nav items moved from the primary app list into each app's bottom-pinned settings footer (Navigation & Shell v2 Slice 2, #13301).
+// Nav items moved from the primary app list into each app's bottom-pinned settings footer (Navigation & Shell v2 Slice 2, #13301; unified Apps & AI Hub, #13388).
 const FOOTER_PINNED_NAV_PATHS: ReadonlySet<string> = new Set([
   '/$slug/sign/settings',
+  '/$slug/ai-usage',
   '/$slug/ai-connections',
 ]);
 
@@ -1035,6 +1036,7 @@ export function ShellNav({
   const settingsOrgItems = resolvedSettingsItems.filter((item) => item.group !== 'personal');
   const currentAppItems = current ? current.groups.flatMap((group) => group.items) : [];
   const hasSignSettingsItem = current?.id === 'sign' && currentAppItems.some((item) => item.to === '/$slug/sign/settings');
+  const hasAiUsageItem = current?.id === 'ai' && currentAppItems.some((item) => item.to === '/$slug/ai-usage');
   const hasAiConnectionsItem = current?.id === 'ai' && currentAppItems.some((item) => item.to === '/$slug/ai-connections');
   const hasMarketingSocial = current?.id === 'marketing' && currentAppItems.some((item) => item.to === '/$slug/social');
   const hasMarketingEmail = current?.id === 'marketing' && currentAppItems.some((item) => item.to === '/$slug/email');
@@ -1443,24 +1445,43 @@ export function ShellNav({
             </Link>
           </div>
         )}
-        {hasAiConnectionsItem && (
-          <div className="shrink-0 border-t border-border/60 pt-2">
-            <Link
-              to="/$slug/ai-connections"
-              params={{ slug }}
-              onClick={(event) => {
-                markPendingPath(resolveRoutePath('/$slug/ai-connections'), event);
-                onNavigate?.();
-              }}
-              data-testid="sidebar-app-settings-link"
-              data-app-settings="ai"
-              activeOptions={{ exact: true }}
-              {...(currentTo === '/$slug/ai-connections' ? { 'aria-current': 'page' as const } : {})}
-              className={sidebarRowClass(currentTo === '/$slug/ai-connections')}
-            >
-              <NavIcon name="aiConnections" className={cn('size-4 shrink-0', currentTo === '/$slug/ai-connections' && 'text-primary')} />
-              <span className="min-w-0 flex-1 truncate">{t('appSettings.ai')}</span>
-            </Link>
+        {(hasAiUsageItem || hasAiConnectionsItem) && (
+          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-ai-footer">
+            {hasAiUsageItem && (
+              <Link
+                to="/$slug/ai-usage"
+                params={{ slug }}
+                onClick={(event) => {
+                  markPendingPath(resolveRoutePath('/$slug/ai-usage'), event);
+                  onNavigate?.();
+                }}
+                data-testid="sidebar-ai-usage-link"
+                activeOptions={{ exact: true }}
+                {...(currentTo === '/$slug/ai-usage' ? { 'aria-current': 'page' as const } : {})}
+                className={sidebarRowClass(currentTo === '/$slug/ai-usage')}
+              >
+                <NavIcon name="aiUsage" className={cn('size-4 shrink-0', currentTo === '/$slug/ai-usage' && 'text-primary')} />
+                <span className="min-w-0 flex-1 truncate">{t('aiUsage')}</span>
+              </Link>
+            )}
+            {hasAiConnectionsItem && (
+              <Link
+                to="/$slug/ai-connections"
+                params={{ slug }}
+                onClick={(event) => {
+                  markPendingPath(resolveRoutePath('/$slug/ai-connections'), event);
+                  onNavigate?.();
+                }}
+                data-testid="sidebar-app-settings-link"
+                data-app-settings="ai"
+                activeOptions={{ exact: true }}
+                {...(currentTo === '/$slug/ai-connections' ? { 'aria-current': 'page' as const } : {})}
+                className={sidebarRowClass(currentTo === '/$slug/ai-connections')}
+              >
+                <NavIcon name="aiConnections" className={cn('size-4 shrink-0', currentTo === '/$slug/ai-connections' && 'text-primary')} />
+                <span className="min-w-0 flex-1 truncate">{t('appSettings.ai')}</span>
+              </Link>
+            )}
           </div>
         )}
         {isDrawer && (

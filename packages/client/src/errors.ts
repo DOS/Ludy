@@ -24,6 +24,11 @@ export function isStepUpRequired(error: unknown): boolean {
   return (error as { code?: string } | null)?.code === 'STEP_UP_REQUIRED';
 }
 
+// The deployment restricts access via AUTH_ALLOWED_EMAILS and this account is not on the list (#2704, #13412).
+export function isAccountNotAllowed(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'ACCOUNT_NOT_ALLOWED';
+}
+
 // The session is dead: no token, a bad or expired one, a revoked or signed-out session, a token of another OAuth client.
 export function isUnauthenticated(error: unknown): boolean {
   const e = error as { status?: number; code?: string } | null;

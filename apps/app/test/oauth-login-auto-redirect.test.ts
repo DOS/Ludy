@@ -3,19 +3,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { HostedStorage } from '../src/lib/hosted-login.ts';
 import {
+  OAUTH_ACCOUNT_NOT_ALLOWED_KEY,
   OAUTH_LOGIN_ATTEMPT_KEY,
   OAUTH_LOGIN_ATTEMPT_TTL_MS,
   OAUTH_MFA_ATTEMPT_KEY,
   OAUTH_SIGNED_OUT_KEY,
   OAUTH_STORAGE_KEY,
+  clearOauthAccountNotAllowed,
   clearOauthLoginAttempt,
   clearOauthSignedOut,
+  emailFromAccessToken,
   handlePostLogoutPageShow,
+  hasOauthAccountNotAllowedHold,
   hasOauthSignedOutHold,
   hasRecentOauthLoginAttempt,
   isForcedAutoOauthSearch,
   isOauthSignupSearch,
   isPostLogoutRedirectPending,
+  markOauthAccountNotAllowed,
   markOauthLoginAttempt,
   markOauthMfaAttempt,
   markOauthSignedOut,
@@ -153,6 +158,49 @@ describe('OAuth /login auto-redirect guards (#6961)', () => {
     clearOauthLoginAttempt(storage);
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?mode=signup', storage, now: () => start })).toBe(false);
     expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?mode=signup&auto=1', storage, now: () => start })).toBe(false);
+
+    // ACCOUNT_NOT_ALLOWED hold blocks auto-redirect even with ?auto=1 until explicitly cleared (#13412).
+    markOauthAccountNotAllowed(storage);
+    expect(storage.data.get(OAUTH_ACCOUNT_NOT_ALLOWED_KEY)).toBe('1');
+    expect(hasOauthAccountNotAllowedHold(storage)).toBe(true);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start })).toBe(false);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, search: '?auto=1', storage, now: () => start })).toBe(false);
+    clearOauthAccountNotAllowed(storage);
+    expect(hasOauthAccountNotAllowedHold(storage)).toBe(false);
+    expect(shouldAutoRedirectOauthLogin({ hasOauth: true, hasCallback: false, storage, now: () => start })).toBe(true);
+  });
+
+  it('extracts a safe display email from local JWT claims and ignores malformed or unsafe tokens (#13412)', () => {
+    const jwt = (payload: unknown) => {
+      const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+      const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      return `${header}.${body}.sig-secret-value`;
+    };
+
+    const valid = jwt({ sub: 'u1', email: '  blocked+user@example.vn  ' });
+    expect(emailFromAccessToken(valid)).toBe('blocked+user@example.vn');
+    expect(emailFromAccessToken(valid)).not.toContain('sig-secret-value');
+
+    expect(emailFromAccessToken(null)).toBeNull();
+    expect(emailFromAccessToken(undefined)).toBeNull();
+    expect(emailFromAccessToken('')).toBeNull();
+    expect(emailFromAccessToken('not-a-jwt')).toBeNull();
+    expect(emailFromAccessToken('a.!!!.c')).toBeNull();
+    expect(emailFromAccessToken(jwt({ sub: 'u1' }))).toBeNull();
+    expect(emailFromAccessToken(jwt({ email: 123 }))).toBeNull();
+    expect(emailFromAccessToken(jwt({ email: 'not-an-email' }))).toBeNull();
+    expect(emailFromAccessToken(jwt({ email: 'bad user@example.vn' }))).toBeNull();
+    expect(emailFromAccessToken(jwt({ email: 'bad\n@example.vn' }))).toBeNull();
+    expect(emailFromAccessToken(jwt({ email: `${'a'.repeat(250)}@b.vn` }))).toBeNull();
+
+    // Storage safety for the ACCOUNT_NOT_ALLOWED marker.
+    const throwing = createThrowingStorage();
+    expect(hasOauthAccountNotAllowedHold(null)).toBe(false);
+    expect(hasOauthAccountNotAllowedHold(throwing)).toBe(false);
+    expect(() => markOauthAccountNotAllowed(null)).not.toThrow();
+    expect(() => markOauthAccountNotAllowed(throwing)).not.toThrow();
+    expect(() => clearOauthAccountNotAllowed(null)).not.toThrow();
+    expect(() => clearOauthAccountNotAllowed(throwing)).not.toThrow();
   });
 
   it('parses signup/auto search flags and strips only the one-shot auto param (#13150)', () => {
@@ -500,5 +548,32 @@ describe('maybeRedirectOauthLoginBeforeLoad (#7064)', () => {
     });
     expect(outcome).toBe('redirected');
     expect(assigned).toHaveLength(1);
+  });
+
+  it('skips auto-redirect (even with ?auto=1) when ACCOUNT_NOT_ALLOWED hold is active (#13412)', async () => {
+    const storage = createMemoryStorage();
+    markOauthAccountNotAllowed(storage);
+    const assign = vi.fn();
+    const replaceUrl = vi.fn();
+
+    for (const search of ['', '?auto=1']) {
+      expect(
+        await maybeRedirectOauthLoginBeforeLoad({
+          oauth: OAUTH_CONFIG,
+          hasCallback: false,
+          hasSession: async () => false,
+          origin: 'https://app.example.test',
+          pathname: '/login',
+          search,
+          replaceUrl,
+          storage,
+          assign,
+          waitForNavigation: async () => {},
+        }),
+      ).toBe('skipped');
+    }
+    expect(assign).not.toHaveBeenCalled();
+    expect(replaceUrl).not.toHaveBeenCalled();
+    expect(hasOauthAccountNotAllowedHold(storage)).toBe(true);
   });
 });

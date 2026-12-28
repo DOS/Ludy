@@ -54,8 +54,8 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       meetings: { keys: ['chip'] },
       // Shared upload/download ClientError keys in lib/api.ts and lib/sign-api.ts.
       inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
-      // ClientError('FILE_TOO_LARGE') in lib/api.ts.
-      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
+      // ClientError('FILE_TOO_LARGE') in lib/api.ts and early boot ACCOUNT_NOT_ALLOWED (#13412).
+      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED'] } },
     },
   },
 
@@ -169,7 +169,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       deals: { keys: ['preMeetingBrief'] },
       social: { keys: ['notifications', 'providerBioInquiry', 'providerSandbox'] },
       inbox: { keys: ['fileTooLarge', 'socialFileTooLarge', 'storageUploadFailed', 'storageDownloadFailed'] },
-      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE'] } },
+      kernelErrors: { nested: { codes: ['FILE_TOO_LARGE', 'ACCOUNT_NOT_ALLOWED'] } },
     },
   },
 
@@ -357,6 +357,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'legalEntities',
       'approvalPreset',
       'members',
+      'appsHubPage',
       'aiUsagePage',
       'aiConnectionsPage',
       'integrations',

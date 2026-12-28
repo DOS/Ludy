@@ -29,6 +29,7 @@ import {
   FileTextIcon,
   FolderKanbanIcon,
   GaugeIcon,
+  Grid2x2Icon,
   HandCoinsIcon,
   HandshakeIcon,
   HouseIcon,
@@ -151,6 +152,7 @@ const ICONS = {
   signVerify: ShieldCheckIcon,
   signSettings: KeyRoundIcon,
   analytics: ChartLineIcon,
+  appsHub: Grid2x2Icon,
   aiUsage: CoinsIcon,
   aiConnections: PlugIcon,
   // Settings sub-pages (#4499): one icon per entry so no two Settings items share a picture.
