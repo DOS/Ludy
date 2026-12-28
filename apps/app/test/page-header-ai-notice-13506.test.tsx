@@ -243,5 +243,27 @@ describe('AiMeter unhired coworker vs server AI off (#13506)', () => {
         coworkersPending: true,
       }),
     ).toEqual({ kind: 'hidden' });
+
+    // Also stays hidden in rendered AiMeter while me.get is still pending (no premature off flash).
+    state.qc.clear();
+    state.qc.setQueryData(['ai', 'meter', { module: 'finance' }], METER_OFF);
+    expect(renderMeter('vi', 'finance')).toBe('');
+  });
+
+  it('hides the hire action link for non-manager roles while keeping the unhired status clear', () => {
+    state.qc.setQueryData(['me', 'get'], {
+      orgs: [{ orgId: ORG_ID, slug: 'acme', name: 'Acme', role: 'member' }],
+    });
+    state.qc.setQueryData(['ai', 'meter', { module: 'finance' }], METER_ON_NONE);
+    state.qc.setQueryData(['coworker-chat', 'coworkers', ORG_ID], {
+      enabled: true,
+      coworkers: [],
+    } satisfies CoworkerListResponse);
+
+    const html = renderMeter('vi', 'finance');
+    expect(html).toContain('data-state="unhired"');
+    expect(html).toContain('Chưa thuê đồng nghiệp AI tài chính Ly.');
+    expect(html).not.toContain('data-testid="ai-meter-hire-link"');
+    expect(html).not.toContain('Thuê Ly →');
   });
 });

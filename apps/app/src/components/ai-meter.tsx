@@ -112,7 +112,9 @@ export function AiMeter({ module, className, slug }: { module?: string; classNam
     staleTime: 60_000,
     retry: false,
   });
-  const orgId = me.data?.orgs.find((o) => o.slug === resolvedSlug)?.orgId ?? '';
+  const currentOrg = me.data?.orgs.find((o) => o.slug === resolvedSlug);
+  const orgId = currentOrg?.orgId ?? '';
+  const canManageCoworkers = currentOrg?.role === 'owner' || currentOrg?.role === 'admin';
 
   const coworkers = useQuery({
     queryKey: ['coworker-chat', 'coworkers', orgId],
@@ -126,14 +128,14 @@ export function AiMeter({ module, className, slug }: { module?: string; classNam
     meter: meter.data,
     module,
     coworkers: coworkers.data,
-    coworkersPending: Boolean(target && orgId && coworkers.isPending),
+    coworkersPending: Boolean(target && resolvedSlug && (me.isPending || (orgId && coworkers.isPending))),
   });
 
   if (display.kind === 'hidden') return null;
 
   if (display.kind === 'unhired') {
     const linkClass = cn(
-      'ml-1.5 inline-flex items-center whitespace-nowrap font-medium text-link underline underline-offset-4 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm',
+      'ml-1.5 inline-flex items-center whitespace-nowrap font-medium text-link underline underline-offset-4 hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm max-md:min-w-11',
       PHONE_TARGET,
     );
     return (
@@ -144,13 +146,13 @@ export function AiMeter({ module, className, slug }: { module?: string; classNam
         data-coworker={display.coworkerKey}
       >
         <span>{t(`unhired.${display.domain}`, { name: display.name })}</span>
-        {resolvedSlug ? (
+        {resolvedSlug && canManageCoworkers ? (
           router ? (
             <Link to="/$slug/agents" params={{ slug: resolvedSlug }} className={linkClass} data-testid="ai-meter-hire-link">
               {t('hireAction', { name: display.name })}
             </Link>
           ) : (
-            <a href={`/${resolvedSlug}/agents`} className={linkClass} data-testid="ai-meter-hire-link">
+            <a href={`/${encodeURIComponent(resolvedSlug)}/agents`} className={linkClass} data-testid="ai-meter-hire-link">
               {t('hireAction', { name: display.name })}
             </a>
           )

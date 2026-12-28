@@ -71,7 +71,8 @@ export function PageHeader({
   breadcrumb?: ReactNode;
 }) {
   useScreenTitle(title);
-  const popoverContent = info ?? (subtitle?.trim() ? subtitle : undefined);
+  const hasInfo = info !== undefined && info !== null && info !== false && (typeof info !== 'string' || info.trim() !== '');
+  const popoverContent = hasInfo ? info : subtitle?.trim() ? subtitle : undefined;
   return (
     <div className="mb-6">
       {breadcrumb && <div className="mb-1.5 text-xs text-muted-foreground">{breadcrumb}</div>}
