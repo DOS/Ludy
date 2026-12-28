@@ -52,6 +52,8 @@ const SEALED_STORES = [
   // #11758 (graduated from Step 0 #11796): CredentialBroker-sealed external Remote MCP server tokens (definer-only MACHINERY table; pinned in external-mcp-connectors.db.test.ts).
   'ludy_kernel.external_mcp_server_secret.envelope',
   'ludy_kernel.meeting_platform_credential.envelope',
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): CredentialBroker-sealed 2048-bit RSA DKIM private key per hosted custom domain (definer-only MACHINERY table; pinned in mail-hosted-domains.db.test.ts).
+  'ludy_mail.hosted_dkim_key.envelope',
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): CredentialBroker-sealed Gmail/Microsoft OAuth and IMAP/SMTP credentials per mailbox (definer-only MACHINERY table; pinned in mail-credentials.db.test.ts).
   'ludy_mail.mailbox_credential.envelope',
   'ludy_meetings.chat_channel_target.envelope',
@@ -63,11 +65,7 @@ const SEALED_STORES = [
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
 const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404): ludy_mail.mailbox_credential.envelope graduated to SEALED_STORES above.
-  'ludy_mail.hosted_dkim_key.envelope': {
-    issue: '#13355',
-    expires: '2027-06-30',
-    reason: 'Ludy Mail Phase 2 Step 0b (#13495, Slice 5b): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key per hosted custom domain (AAD { orgId, provider: mail_hosted_dkim, externalAccountId: hostedDomainId }); promoted to SEALED_STORES with pinned DB tests in Slice 5b.',
-  },
+  // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): ludy_mail.hosted_dkim_key.envelope graduated to SEALED_STORES above.
 };
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {

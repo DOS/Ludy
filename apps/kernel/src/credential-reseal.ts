@@ -30,7 +30,7 @@ import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
 import { DomainError, unwrapMediaKeyWithSubkey, wrapMediaKeyWithSubkey, type CredentialBroker, type MediaKind, type Runtime, type SystemActor } from '@ludy/kernel-runtime';
 import { EXTERNAL_MCP_CREDENTIAL_PROVIDER, SUBJECT_KEY_RESEAL_BATCH, type SealedCalendarCredential, type SealedChannelCredential } from '@ludy/kernel';
-import { ADS_CONVERSION_SECRET_PROVIDER, ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, emailProviderSecretBinding, type CalendarProvider, type ChatTarget, type EmailByoProvider, type EmailProviderSecretPurpose, type MailMailboxProvider, type RepMailboxProvider } from '@ludy/kernel-contract';
+import { ADS_CONVERSION_SECRET_PROVIDER, ENRICHMENT_CONNECTOR_BINDING_PROVIDER, HR_CHAT_PROVIDER, MEETING_CHAT_PROVIDER, SOCIAL_LISTENING_BINDING_PROVIDER, calendarBinding, emailProviderSecretBinding, mailHostedDkimBinding, type CalendarProvider, type ChatTarget, type EmailByoProvider, type EmailProviderSecretPurpose, type MailMailboxProvider, type RepMailboxProvider } from '@ludy/kernel-contract';
 import { mailCredentialBinding } from '@ludy/mail';
 import { EMAIL_DKIM_PROVIDER } from '@ludy/mod-email';
 import { CHAT_ALERT_PROVIDER, type SealedChatAlert } from '@ludy/mod-social';
@@ -178,6 +178,9 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         await resealMailMailboxCredentials(deps, db, current, outcome).catch((error: unknown) => {
           console.error('[credential-reseal] mail mailbox pass', error instanceof Error ? error.name : typeof error);
         });
+        await resealMailHostedDkimKeys(deps, db, current, outcome).catch((error: unknown) => {
+          console.error('[credential-reseal] mail hosted dkim pass', error instanceof Error ? error.name : typeof error);
+        });
       }
       const openable = openableKeysOf(deps.broker);
       const openableList = openable ? [...openable] : null;
@@ -208,6 +211,7 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
       const { rows: crmRepMailboxCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_crm.rep_mailbox_credential_key_counts()`.execute(db);
       const { rows: adsConversionCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_ads.conversion_destination_secret_key_counts()`.execute(db);
       const { rows: mailMailboxCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_mail.mailbox_credential_key_counts()`.execute(db);
+      const { rows: mailHostedDkimCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_mail.hosted_dkim_key_key_counts()`.execute(db);
       const { rows: signCaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_sign.ca_connection_key_counts()`.execute(db);
       const { rows: signMemberCaCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_sign.member_ca_connection_key_counts()`.execute(db);
       const { rows: externalMcpCounts } = await sql<{ key_id: string; active: string; inactive: string }>`SELECT key_id, active, inactive FROM ludy_kernel.external_mcp_secret_key_counts()`.execute(db);
@@ -302,6 +306,13 @@ export async function resealCredentials(deps: ResealDeps): Promise<ResealOutcome
         lost(c.key_id, ads ? Number(c.active) : 0, ads ? 0 : Number(c.active));
       }
       for (const c of mailMailboxCounts) {
+        if (c.key_id === current) continue;
+        if (mail) outcome.leftActive += Number(c.active);
+        else outcome.leftWaiting += Number(c.active);
+        outcome.leftInactive += Number(c.inactive);
+        lost(c.key_id, mail ? Number(c.active) : 0, mail ? 0 : Number(c.active));
+      }
+      for (const c of mailHostedDkimCounts) {
         if (c.key_id === current) continue;
         if (mail) outcome.leftActive += Number(c.active);
         else outcome.leftWaiting += Number(c.active);
@@ -756,6 +767,62 @@ async function resealMailMailboxCredential(deps: ResealDeps, row: { org_id: stri
       SELECT ludy_mail.mailbox_credential_reseal(
         ${row.org_id}::uuid,
         ${row.mailbox_id}::uuid,
+        ${sealed.key_id},
+        ${createHash('sha256').update(envelope).digest('hex')},
+        ${next.keyId},
+        decode(${next.envelope.toString('base64')}, 'base64')
+      ) AS resealed
+    `.execute(deps.workerDb);
+    return stored[0]?.resealed === true;
+  } finally {
+    secret = null;
+    envelope.fill(0);
+  }
+}
+
+// Ludy Mail hosted custom-domain DKIM private keys (#13551, ADR-0071) still under an older key, via worker-only definers.
+async function resealMailHostedDkimKeys(deps: ResealDeps, db: Db, current: string, outcome: ResealOutcome): Promise<void> {
+  let after = null as { sealed: Date; id: string } | null;
+  for (let page = 0; page < RESEAL_PAGES; page += 1) {
+    const { rows } = await sql<{ org_id: string; hosted_domain_id: string; key_id: string; sealed_at: Date }>`
+      SELECT org_id, hosted_domain_id, key_id, sealed_at
+      FROM ludy_mail.hosted_dkim_key_reseal_due(${current}, ${RESEAL_LIMIT}::int, ${after?.sealed ?? null}::timestamptz, ${after?.id ?? null}::uuid)
+    `.execute(db);
+    for (const row of rows) {
+      const done = await resealMailHostedDkimKey(deps, row).catch((error: unknown) => {
+        console.error(`[credential-reseal] mail hosted dkim ${row.hosted_domain_id.slice(0, 8)}`, error instanceof Error ? error.name : typeof error);
+        return false;
+      });
+      if (done) outcome.resealed += 1;
+      else outcome.failed += 1;
+    }
+    const last = rows.at(-1);
+    if (!last || rows.length < RESEAL_LIMIT) break;
+    after = { sealed: last.sealed_at, id: last.hosted_domain_id };
+  }
+}
+
+async function resealMailHostedDkimKey(deps: ResealDeps, row: { org_id: string; hosted_domain_id: string }): Promise<boolean> {
+  const { rows } = await sql<{
+    hosted_domain_id: string;
+    key_id: string;
+    envelope: Buffer;
+  }>`
+    SELECT hosted_domain_id, key_id, envelope
+    FROM ludy_mail.hosted_dkim_key_reseal_get(${row.org_id}::uuid, ${row.hosted_domain_id}::uuid)
+  `.execute(deps.workerDb);
+  const sealed = rows[0];
+  if (!sealed) return false;
+  const binding = mailHostedDkimBinding(row.org_id, sealed.hosted_domain_id);
+  const envelope = Buffer.from(sealed.envelope);
+  let secret: string | null = null;
+  try {
+    secret = deps.broker.open({ keyId: sealed.key_id, envelope }, binding);
+    const next = deps.broker.seal(secret, binding);
+    const { rows: stored } = await sql<{ resealed: boolean }>`
+      SELECT ludy_mail.hosted_dkim_key_reseal(
+        ${row.org_id}::uuid,
+        ${row.hosted_domain_id}::uuid,
         ${sealed.key_id},
         ${createHash('sha256').update(envelope).digest('hex')},
         ${next.keyId},

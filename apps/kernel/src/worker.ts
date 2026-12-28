@@ -331,6 +331,7 @@ import { ADS_DUE_PAGE, adsDue, pruneAdsRuns, runAdsSync, type AdsSyncJob } from 
 import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } from './ads-autoboost.ts';
 import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
+import { runMailDomainChecks } from './mail-domain-check.ts';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
@@ -988,6 +989,7 @@ const ADS_MANAGE_SWEEP_CRON = '*/10 * * * *';
 const ADS_SYNC_RETRY_LIMIT = 3;
 // The sender domain checks (email plan 3.4, #540): a sweep every minute takes the domains that are due (at add time, on a person's request, daily).
 const EMAIL_DOMAIN_CHECK_CRON = '* * * * *';
+const MAIL_DOMAIN_CHECK_CRON = '* * * * *';
 // A booking's event handed to a calendar write-back job: it fails only when the org's connections cannot be listed (a
 // database error), which pg-boss retries a few times, then dead-letters. A failing provider call is left to the 15 minute sweep.
 const CALENDAR_WRITEBACK_RETRY_LIMIT = 3;
@@ -5068,6 +5070,19 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.schedule(QUEUES.emailDomainCheck, EMAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.emailDomainCheck);
+  }
+
+  // Ludy Mail hosted custom domains (Phase 2 Slice 5b, #13551): verifies MX/SPF/DKIM/DMARC records via resolver lookups only.
+  const mailRecordDns = emailDns && 'readMx' in emailDns ? emailDns : null;
+  if (ludyMail && mailRecordDns) {
+    await boss.work(QUEUES.mailDomainCheck, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      const done = await runMailDomainChecks({ runtime: deps.runtime, workerDb: deps.workerDb, dns: mailRecordDns });
+      if (done.checked > 0 || done.failed > 0) console.log(`[mail] ${done.checked} hosted domain(s) checked, ${done.failed} failed`);
+    });
+    await boss.schedule(QUEUES.mailDomainCheck, MAIL_DOMAIN_CHECK_CRON, {}, { tz: RETENTION_TZ, missed: 'once' });
+  } else {
+    await dropCron(QUEUES.mailDomainCheck);
   }
 
   // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
