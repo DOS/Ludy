@@ -818,4 +818,181 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     };
     expect(_typeCheck.provider).toBe('gmail');
   });
+
+  it('allows Bcc-only sending, remounts reply composer cleanly across threads, clears internal draft on prop mailbox switch, and replies to original recipients on outbound messages', async () => {
+    // 1. Bcc-only send with empty To succeeds.
+    const onSendBcc = vi.fn();
+    const { container: bccContainer } = await mountNode(
+      <MailComposer
+        initialDraft={{ ...SAMPLE_DRAFT, to: [], cc: [], bcc: [] }}
+        onSend={onSendBcc}
+      />,
+    );
+    await act(async () => {
+      clickNode(bccContainer.querySelector('button[data-testid="mail-composer-show-bcc-btn"]')!);
+    });
+    const bccInput = bccContainer.querySelector('[data-testid="mail-composer-bcc-input"]')!;
+    await act(async () => {
+      setInputValue(bccInput, 'khach@partner.example');
+    });
+    await act(async () => {
+      clickNode(bccContainer.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSendBcc).toHaveBeenCalledTimes(1);
+    const bccPayload = onSendBcc.mock.calls[0]?.[0] as MailComposerSendPayload;
+    expect(bccPayload.to).toEqual([]);
+    expect(bccPayload.bcc).toEqual(['khach@partner.example']);
+
+    // 2. Switching threads while replying resets MailComposer state cleanly (no stale recipients/subject).
+    await domHarness.teardownScopedDom();
+    const onSendThreadReply = vi.fn();
+    const threadBDetail: MailThreadDetailView = {
+      ...SAMPLE_THREADS[1]!,
+      messages: [
+        {
+          id: 'msg-b-1',
+          threadId: 'th-2',
+          mailboxId: 'mb-personal',
+          direction: 'inbound',
+          status: 'received',
+          from: { address: 'minh@company.test', name: 'Lê Minh' },
+          to: [{ address: 'an@company.test', name: 'Nguyễn An' }],
+          cc: [],
+          subject: 'Lịch họp triển khai tuần này',
+          sentAt: '2026-12-28T02:10:00.000Z',
+          bodyText: 'Thứ Năm 10:00 họp nhé.',
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+          hasRemoteImages: false,
+          attachments: [],
+        },
+      ],
+    };
+    const { container: readerContainer, rerender: rerenderReader } = await mountNode(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={{
+          ...SAMPLE_DRAFT,
+          draftId: null,
+          mode: 'reply',
+          replyToMessageId: 'msg-1',
+          to: ['khach@partner.example'],
+          subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+          bodyText: 'Nháp của hội thoại A',
+          draftVersion: 1,
+        }}
+        onSendEmail={onSendThreadReply}
+      />,
+    );
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+
+    await rerenderReader(
+      <MailThreadReader
+        thread={threadBDetail}
+        composerDraft={{
+          ...SAMPLE_DRAFT,
+          draftId: null,
+          mode: 'reply',
+          replyToMessageId: 'msg-b-1',
+          to: ['minh@company.test'],
+          subject: 'Re: Lịch họp triển khai tuần này',
+          bodyText: '',
+          draftVersion: 1,
+        }}
+        onSendEmail={onSendThreadReply}
+      />,
+    );
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).toBeNull();
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-minh@company.test"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(readerContainer.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSendThreadReply).toHaveBeenCalledTimes(1);
+    const replyPayload = onSendThreadReply.mock.calls[0]?.[0] as MailComposerSendPayload;
+    expect(replyPayload.to).toEqual(['minh@company.test']);
+    expect(replyPayload.replyToMessageId).toBe('msg-b-1');
+    expect(replyPayload.bodyText).toBe('');
+
+    // 3. Prop-driven selectedMailboxId switch immediately clears internalDraft even if target mailbox can send.
+    await domHarness.teardownScopedDom();
+    const editableMailboxes: MailAccountView[] = [
+      SAMPLE_MAILBOXES[0]!,
+      { ...SAMPLE_MAILBOXES[1]!, role: 'sender', status: 'active' },
+    ];
+    const { container: wsContainer, rerender: rerenderWs } = await mountNode(
+      <MailWorkspace
+        mailboxes={editableMailboxes}
+        selectedMailboxId="mb-personal"
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+      />,
+    );
+    await act(async () => {
+      clickNode(wsContainer.querySelector('button[data-testid="mail-compose-btn"]')!);
+    });
+    expect(wsContainer.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+
+    await rerenderWs(
+      <MailWorkspace
+        mailboxes={editableMailboxes}
+        selectedMailboxId="mb-sales"
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+      />,
+    );
+    expect(wsContainer.querySelector('[data-testid="mail-composer"]')).toBeNull();
+
+    // 4. Replying and replying-all to an outbound self-sent message targets original recipients, not self.
+    await domHarness.teardownScopedDom();
+    const onSendOutboundReply = vi.fn();
+    const outboundThreadDetail: MailThreadDetailView = {
+      ...SAMPLE_THREADS[0]!,
+      messages: [
+        {
+          id: 'msg-out-1',
+          threadId: 'th-1',
+          mailboxId: 'mb-personal',
+          direction: 'outbound',
+          status: 'sent',
+          from: { address: 'an@company.test', name: 'Nguyễn An' },
+          to: [{ address: 'khach@partner.example', name: 'Trần Bình' }],
+          cc: [
+            { address: 'ketoan@company.test', name: 'Kế toán' },
+            { address: 'an@company.test', name: 'Nguyễn An' },
+          ],
+          subject: 'Báo giá Q1 và hóa đơn điện tử',
+          sentAt: '2026-12-28T04:00:00.000Z',
+          bodyText: 'Mình gửi lại báo giá cập nhật.',
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+          hasRemoteImages: false,
+          attachments: [],
+        },
+      ],
+    };
+    const { container: outContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={outboundThreadDetail}
+        onSendEmail={onSendOutboundReply}
+      />,
+    );
+    await act(async () => {
+      clickNode(outContainer.querySelector('button[data-testid="mail-reader-reply-btn"]')!);
+    });
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(outContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-cc-an@company.test"]')).toBeNull();
+  });
 });

@@ -265,14 +265,16 @@ export function MailComposer({
     if (toRes.hasInvalid || ccRes.hasInvalid || bccRes.hasInvalid) {
       return;
     }
-    if (toRes.nextList.length + ccRes.nextList.length + bccRes.nextList.length > MAIL_MAX_RECIPIENTS) {
+    const resolvedTotalRecipients =
+      toRes.nextList.length + ccRes.nextList.length + bccRes.nextList.length;
+    if (resolvedTotalRecipients > MAIL_MAX_RECIPIENTS) {
       setFieldErrors((prev) => ({
         ...prev,
         to: `Tối đa ${MAIL_MAX_RECIPIENTS} người nhận cho mỗi thư.`,
       }));
       return;
     }
-    if (toRes.nextList.length === 0) {
+    if (resolvedTotalRecipients === 0) {
       setFieldErrors((prev) => ({
         ...prev,
         to: 'Vui lòng nhập ít nhất một địa chỉ người nhận hợp lệ.',

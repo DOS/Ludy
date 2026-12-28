@@ -135,7 +135,7 @@ export function MailThreadReader({
             </div>
           )}
           <MailComposer
-            key={`${composerDraft.draftId ?? 'new'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            key={`${composerDraft.draftId ?? 'new'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}
@@ -543,7 +543,7 @@ export function MailThreadReader({
 
         {composerDraft && onSendEmail && (
           <MailComposer
-            key={`${composerDraft.draftId ?? 'reply'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            key={`${thread.id}-${composerDraft.draftId ?? 'reply'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}

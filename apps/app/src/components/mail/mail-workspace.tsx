@@ -117,19 +117,54 @@ function buildReplyDraft(
   const ccSet = new Set<string>();
 
   if (mode !== 'forward') {
-    if (latestMessage?.from.address) {
-      toSet.add(latestMessage.from.address.toLowerCase());
-    } else if (threadSummary?.participants[0]?.address) {
-      toSet.add(threadSummary.participants[0].address.toLowerCase());
-    }
-    if (mode === 'reply_all' && latestMessage) {
+    const latestFrom = latestMessage?.from.address.trim().toLowerCase() ?? '';
+    const isSelfSent = Boolean(
+      latestMessage && (latestMessage.direction === 'outbound' || (selfEmail && latestFrom === selfEmail)),
+    );
+
+    if (latestMessage && isSelfSent) {
       for (const addr of latestMessage.to) {
-        const lower = addr.address.toLowerCase();
-        if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
+        const lower = addr.address.trim().toLowerCase();
+        if (lower && lower !== selfEmail) toSet.add(lower);
       }
-      for (const addr of latestMessage.cc) {
-        const lower = addr.address.toLowerCase();
-        if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
+      if (toSet.size === 0) {
+        const fallback =
+          threadSummary?.participants.find((p) => {
+            const lower = p.address.trim().toLowerCase();
+            return lower && lower !== selfEmail;
+          })?.address ??
+          latestMessage.to[0]?.address ??
+          latestFrom;
+        if (fallback) toSet.add(fallback.trim().toLowerCase());
+      }
+      if (mode === 'reply_all') {
+        for (const addr of latestMessage.cc) {
+          const lower = addr.address.trim().toLowerCase();
+          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
+        }
+      }
+    } else if (latestMessage) {
+      if (latestFrom) toSet.add(latestFrom);
+      if (mode === 'reply_all') {
+        for (const addr of latestMessage.to) {
+          const lower = addr.address.trim().toLowerCase();
+          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
+        }
+        for (const addr of latestMessage.cc) {
+          const lower = addr.address.trim().toLowerCase();
+          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
+        }
+      }
+    } else if (threadSummary?.participants.length) {
+      const nonSelf = threadSummary.participants
+        .map((p) => p.address.trim().toLowerCase())
+        .filter((addr) => addr && addr !== selfEmail);
+      const firstRecipient = nonSelf[0] ?? threadSummary.participants[0]?.address.trim().toLowerCase();
+      if (firstRecipient) toSet.add(firstRecipient);
+      if (mode === 'reply_all') {
+        for (const addr of nonSelf.slice(1)) {
+          if (!toSet.has(addr)) ccSet.add(addr);
+        }
       }
     }
   }
@@ -199,7 +234,11 @@ export function MailWorkspace({
   const [searchQuery, setSearchQuery] = useState('');
   const [quickFilter, setQuickFilter] = useState<MailQuickFilter>('all');
   const [selectedBulkIds, setSelectedBulkIds] = useState<string[]>([]);
-  const [internalDraft, setInternalDraft] = useState<MailComposerDraft | null>(null);
+  const [internalDraft, setInternalDraft] = useState<{
+    mailboxId: string | null;
+    threadId: string | null;
+    draft: MailComposerDraft;
+  } | null>(null);
   const [mobilePane, setMobilePane] = useState<MailMobilePane>(initialMobilePane);
   const [shortcutsEnabled, setShortcutsEnabled] = useState(true);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
@@ -213,7 +252,6 @@ export function MailWorkspace({
 
   const activeFolderId = selectedFolderId !== undefined ? selectedFolderId : internalFolderId;
   const activeThreadId = selectedThreadId !== undefined ? selectedThreadId : internalThreadId;
-  const activeDraft = composerDraft !== undefined ? composerDraft : internalDraft;
 
   const canSend = activeMailbox !== null && activeMailbox.role !== 'viewer';
   const defaultSignatureId = signatures[0]?.id ?? null;
@@ -264,6 +302,26 @@ export function MailWorkspace({
         mailboxThreads.find((t) => t.id === activeThreadId)
       : null) ?? null;
 
+  // Bind internal draft strictly to the mailbox (and thread for replies/forwards) that created it so
+  // prop-driven selectedMailboxId or thread changes immediately stop showing a stale draft on the same render.
+  const scopedInternalDraft =
+    internalDraft &&
+    internalDraft.mailboxId === effectiveMailboxId &&
+    (internalDraft.draft.mode === 'new' || internalDraft.threadId === (selectedThreadSummary?.id ?? null))
+      ? internalDraft.draft
+      : null;
+  const activeDraft = composerDraft !== undefined ? composerDraft : scopedInternalDraft;
+
+  const prevMailboxIdRef = useRef<string | null>(effectiveMailboxId);
+  useEffect(() => {
+    if (prevMailboxIdRef.current !== effectiveMailboxId) {
+      prevMailboxIdRef.current = effectiveMailboxId;
+      setInternalDraft(null);
+      setSelectedBulkIds([]);
+      setMobilePane((prev) => (prev === 'compose' ? 'list' : prev));
+    }
+  }, [effectiveMailboxId]);
+
   const resolvedThreadDetail = useMemo<MailThreadDetailView | null>(() => {
     if (!effectiveMailboxId || !activeThreadId) return null;
     if (
@@ -281,11 +339,13 @@ export function MailWorkspace({
   }, [activeThreadDetail, activeThreadId, effectiveMailboxId, selectedThreadSummary]);
 
   const setDraft = useCallback(
-    (next: MailComposerDraft | null) => {
-      if (composerDraft === undefined) setInternalDraft(next);
+    (next: MailComposerDraft | null, threadId: string | null = null) => {
+      if (composerDraft === undefined) {
+        setInternalDraft(next ? { mailboxId: effectiveMailboxId, threadId, draft: next } : null);
+      }
       onComposerDraftChange?.(next);
     },
-    [composerDraft, onComposerDraftChange],
+    [composerDraft, effectiveMailboxId, onComposerDraftChange],
   );
 
   const handleSelectMailbox = useCallback(
@@ -348,7 +408,7 @@ export function MailWorkspace({
 
   const handleStartCompose = useCallback(() => {
     if (!canSend) return;
-    setDraft(buildEmptyDraft('new', defaultSignatureId));
+    setDraft(buildEmptyDraft('new', defaultSignatureId), null);
     setMobilePane('compose');
     setAnnouncement('Đã mở khung soạn thư mới.');
   }, [canSend, defaultSignatureId, setDraft]);
@@ -364,6 +424,7 @@ export function MailWorkspace({
           activeMailbox?.emailAddress ?? null,
           defaultSignatureId,
         ),
+        selectedThreadSummary.id,
       );
       setMobilePane('reader');
       setAnnouncement('Đã mở khung trả lời email.');
@@ -381,16 +442,19 @@ export function MailWorkspace({
         activeMailbox?.emailAddress ?? null,
         defaultSignatureId,
       );
-      setDraft({
-        ...base,
-        draftId: proposal.id,
-        subject: proposal.subject || base.subject,
-        bodyText: proposal.bodyText,
-        draftVersion: proposal.draftVersion,
-        draftContentHash: proposal.draftContentHash,
-        visibility: proposal.visibility,
-        tainted: true,
-      });
+      setDraft(
+        {
+          ...base,
+          draftId: proposal.id,
+          subject: proposal.subject || base.subject,
+          bodyText: proposal.bodyText,
+          draftVersion: proposal.draftVersion,
+          draftContentHash: proposal.draftContentHash,
+          visibility: proposal.visibility,
+          tainted: true,
+        },
+        selectedThreadSummary.id,
+      );
       setMobilePane('reader');
       setAnnouncement('Đã mở bản nháp gợi ý AI để bạn kiểm tra trước khi gửi.');
     },
@@ -663,7 +727,7 @@ export function MailWorkspace({
         <aside
           aria-label="Bảng phím tắt bàn phím"
           data-testid="mail-shortcuts-help"
-          className="absolute right-4 bottom-4 z-20 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+          className="absolute right-4 bottom-4 z-20 w-80 max-w-[calc(100%-2rem)] rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-sm"
         >
           <div className="flex items-center justify-between gap-2 pb-2">
             <h2 className="text-sm font-semibold text-foreground">Phím tắt bàn phím</h2>
