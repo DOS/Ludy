@@ -23,6 +23,7 @@ import type {
   MailAccountView,
   MailAiActionItem,
   MailAiReplyDraftProposal,
+  MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
   MailComposerMode,
@@ -46,6 +47,12 @@ export interface MailWorkspaceProps {
   selectedThreadId?: string | null | undefined;
   activeThreadDetail?: MailThreadDetailView | null | undefined;
   aiEnabled?: boolean | undefined;
+  aiSummaryDetail?: MailAiSummaryDetail | null | undefined;
+  aiSummaryLoading?: boolean | undefined;
+  aiDraftLoading?: boolean | undefined;
+  aiSummarizeLabel?: string | undefined;
+  aiSummarizeRefreshLabel?: string | undefined;
+  aiDraftLabel?: string | undefined;
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
@@ -54,6 +61,9 @@ export interface MailWorkspaceProps {
   composerSaving?: boolean | undefined;
   initialMobilePane?: MailMobilePane | undefined;
   attachmentSlot?: ReactNode | undefined;
+  threadLinksSlot?: ReactNode | undefined;
+  sendingFinanceAttachmentId?: string | null | undefined;
+  onRequestAiSummary?: ((threadId: string) => void) | undefined;
   onSelectMailbox?: ((mailboxId: string) => void) | undefined;
   onSelectFolder?: ((folderId: string) => void) | undefined;
   onSelectThread?: ((threadId: string) => void) | undefined;
@@ -210,6 +220,12 @@ export function MailWorkspace({
   selectedThreadId,
   activeThreadDetail = null,
   aiEnabled = false,
+  aiSummaryDetail = null,
+  aiSummaryLoading = false,
+  aiDraftLoading = false,
+  aiSummarizeLabel,
+  aiSummarizeRefreshLabel,
+  aiDraftLabel,
   syncStatus,
   signatures = [],
   composerDraft,
@@ -218,6 +234,9 @@ export function MailWorkspace({
   composerSaving = false,
   initialMobilePane = 'list',
   attachmentSlot,
+  threadLinksSlot,
+  sendingFinanceAttachmentId = null,
+  onRequestAiSummary,
   onSelectMailbox,
   onSelectFolder,
   onSelectThread,
@@ -735,6 +754,12 @@ export function MailWorkspace({
         <MailThreadReader
           thread={activeDraft?.mode === 'new' ? null : resolvedThreadDetail}
           aiEnabled={aiEnabled}
+          aiSummaryDetail={aiSummaryDetail}
+          aiSummaryLoading={aiSummaryLoading}
+          aiDraftLoading={aiDraftLoading}
+          aiSummarizeLabel={aiSummarizeLabel}
+          aiSummarizeRefreshLabel={aiSummarizeRefreshLabel}
+          aiDraftLabel={aiDraftLabel}
           canSend={canSend}
           composerDraft={activeDraft}
           composerConflict={composerConflict}
@@ -742,12 +767,15 @@ export function MailWorkspace({
           composerSaving={composerSaving}
           signatures={signatures}
           attachmentSlot={attachmentSlot}
+          threadLinksSlot={threadLinksSlot}
+          sendingFinanceAttachmentId={sendingFinanceAttachmentId}
           onBack={() => {
             setMobilePane('list');
             setAnnouncement('Đã quay lại danh sách email.');
           }}
           onStartReply={handleStartReply}
           onOpenAiDraft={handleOpenAiDraft}
+          onRequestAiSummary={onRequestAiSummary}
           onToggleStar={canSend ? onToggleStar : undefined}
           onArchiveThread={
             canSend && onArchiveThreads

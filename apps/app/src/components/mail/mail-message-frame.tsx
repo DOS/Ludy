@@ -21,6 +21,7 @@ import type { MailAttachmentView, MailMessageView } from './types.ts';
 export interface MailMessageFrameProps {
   message: MailMessageView;
   allowRemoteImages?: boolean | undefined;
+  sendingFinanceAttachmentId?: string | null | undefined;
   onAllowRemoteImagesChange?: ((messageId: string, allow: boolean) => void) | undefined;
   onDownloadAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
   onPreviewAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
@@ -31,6 +32,7 @@ export interface MailMessageFrameProps {
 export function MailMessageFrame({
   message,
   allowRemoteImages,
+  sendingFinanceAttachmentId = null,
   onAllowRemoteImagesChange,
   onDownloadAttachment,
   onPreviewAttachment,
@@ -145,7 +147,7 @@ export function MailMessageFrame({
                       Đã gửi sang Tài chính
                     </Badge>
                   )}
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {onPreviewAttachment && (
                       <Button
                         type="button"
@@ -153,6 +155,7 @@ export function MailMessageFrame({
                         variant="ghost"
                         onClick={() => onPreviewAttachment(att)}
                         data-testid={`mail-attachment-preview-${att.id}`}
+                        className="max-md:min-h-11"
                       >
                         Xem
                       </Button>
@@ -164,19 +167,23 @@ export function MailMessageFrame({
                         variant="outline"
                         onClick={() => onDownloadAttachment(att)}
                         data-testid={`mail-attachment-download-${att.id}`}
+                        className="max-md:min-h-11"
                       >
                         Tải xuống
                       </Button>
                     )}
-                    {att.invoiceCandidate && !att.financeFileId && onSendAttachmentToFinance && (
+                    {!att.financeFileId && onSendAttachmentToFinance && (
                       <Button
                         type="button"
                         size="xs"
-                        variant="secondary"
+                        variant={att.invoiceCandidate ? 'secondary' : 'ghost'}
+                        loading={sendingFinanceAttachmentId === att.id}
+                        disabled={sendingFinanceAttachmentId === att.id}
                         onClick={() => onSendAttachmentToFinance(att)}
                         data-testid={`mail-attachment-finance-${att.id}`}
+                        className="max-md:min-h-11"
                       >
-                        Đưa vào Tài chính
+                        {att.invoiceCandidate ? 'Gửi hóa đơn sang Tài chính' : 'Gửi sang Tài chính'}
                       </Button>
                     )}
                   </div>

@@ -2,6 +2,7 @@
 // Pure mappers between @ludy/kernel-contract mail DTOs and Slice 3a MailWorkspace UI models (#13558).
 import type {
   MailAddress as ContractMailAddress,
+  MailAiDraftReplyResult,
   MailAttachmentView as ContractMailAttachmentView,
   MailCallerRole,
   MailFolderView as ContractMailFolderView,
@@ -15,6 +16,9 @@ import type {
   MailAccountStatus,
   MailAccountView,
   MailAddress,
+  MailAiActionItem,
+  MailAiCategory,
+  MailAiReplyDraftProposal,
   MailAttachmentView,
   MailComposerDraft,
   MailDraftConflict,
@@ -25,6 +29,20 @@ import type {
   MailThreadDetailView,
   MailThreadSummaryView,
 } from './types.ts';
+
+const VALID_AI_CATEGORIES: ReadonlySet<string> = new Set<MailAiCategory>([
+  'customer',
+  'supplier',
+  'invoice',
+  'internal',
+  'newsletter',
+  'other',
+]);
+
+function normalizeAiCategory(raw: string | null | undefined): MailAiCategory | null {
+  if (!raw) return null;
+  return VALID_AI_CATEGORIES.has(raw) ? (raw as MailAiCategory) : null;
+}
 
 export function mapCallerRoleToMemberRole(role: MailCallerRole): MailMemberRole {
   if (role === 'viewer') return 'viewer';
@@ -73,6 +91,16 @@ export function mapAddressToUi(entry: ContractMailAddress): MailAddress {
 }
 
 export function mapThreadSummaryToUi(thread: ContractMailThreadSummaryView): MailThreadSummaryView {
+  const aiActionItems: MailAiActionItem[] | undefined =
+    thread.aiActionItems && thread.aiActionItems.length > 0
+      ? thread.aiActionItems.map((item, idx) => ({
+          id: `${thread.id}-ai-action-${idx}`,
+          title: item.title,
+          dueHint: item.dueDate,
+          assigneeHint: item.ownerHint,
+        }))
+      : undefined;
+
   return {
     id: thread.id,
     mailboxId: thread.mailboxId,
@@ -87,6 +115,10 @@ export function mapThreadSummaryToUi(thread: ContractMailThreadSummaryView): Mai
     hasAttachments: thread.hasAttachments,
     hasInvoiceCandidate: thread.hasInvoiceCandidate,
     labels: thread.labels,
+    aiCategory: normalizeAiCategory(thread.aiCategory),
+    aiSummary: thread.aiSummary ?? null,
+    ...(aiActionItems ? { aiActionItems } : {}),
+    aiTainted: thread.aiTainted === true,
   };
 }
 
@@ -98,7 +130,7 @@ export function mapAttachmentToUi(att: ContractMailAttachmentView): MailAttachme
     sizeBytes: att.sizeBytes,
     isInline: att.isInline,
     invoiceCandidate: att.invoiceCandidate,
-    financeFileId: null,
+    financeFileId: att.financeFileId ?? null,
     downloadUrl: null,
   };
 }
@@ -137,9 +169,89 @@ export function mapThreadDetailToUi(
   detail: ContractMailThreadDetailView,
   previewUrls: Readonly<Record<string, string>>,
 ): MailThreadDetailView {
+  const latestAiDraft = [...detail.messages]
+    .reverse()
+    .find((msg) => msg.status === 'draft' && msg.tainted && Boolean(msg.draftContentHash));
+
+  const aiReplyDraft: MailAiReplyDraftProposal | null = latestAiDraft
+    ? {
+        id: latestAiDraft.id,
+        subject: latestAiDraft.subject,
+        bodyText: latestAiDraft.bodyText,
+        draftVersion: latestAiDraft.draftVersion,
+        draftContentHash: latestAiDraft.draftContentHash ?? '',
+        visibility: latestAiDraft.draftVisibility,
+        tainted: true,
+      }
+    : null;
+
   return {
     ...mapThreadSummaryToUi(detail.thread),
     messages: detail.messages.map((msg) => mapMessageToUi(msg, previewUrls)),
+    aiReplyDraft,
+  };
+}
+
+export function mapAiDraftResultToComposer(
+  result: MailAiDraftReplyResult,
+  mode: MailComposerDraft['mode'],
+  defaultSignatureId: string | null,
+  resetNonce: number,
+): MailComposerDraft {
+  const msg = result.draft.message;
+  return {
+    draftId: msg.id,
+    mode,
+    replyToMessageId: msg.inReplyTo,
+    to: msg.toAddresses.map((a) => a.email),
+    cc: msg.ccAddresses.map((a) => a.email),
+    bcc: msg.bccAddresses.map((a) => a.email),
+    subject: msg.subject,
+    bodyText: msg.bodyText,
+    attachments: msg.attachments
+      .filter((a) => !a.isInline)
+      .map((a) => ({
+        id: a.id,
+        filename: a.filename,
+        sizeBytes: a.sizeBytes,
+        contentType: a.contentType,
+        sha256: a.sha256,
+        storageKey: a.storageKey,
+      })),
+    signatureId: defaultSignatureId,
+    draftVersion: result.draft.draftVersion,
+    draftContentHash: result.draft.draftContentHash,
+    visibility: result.draftVisibility,
+    tainted: result.tainted,
+    cautionNote: result.cautionNote,
+    resetNonce,
+  };
+}
+
+interface MailCrossAppCapabilities {
+  canForwardToChat: boolean;
+  canCreateTask: boolean;
+  canLinkCrm: boolean;
+  canSendToFinance: boolean;
+}
+
+export function resolveMailCrossAppCapabilities(input: {
+  orgRole: string | null | undefined;
+  mailboxRole: MailCallerRole | null | undefined;
+  messengerEnabled: boolean;
+  projectsEnabled: boolean;
+  crmEnabled: boolean;
+  financeEnabled: boolean;
+}): MailCrossAppCapabilities {
+  const canWrite =
+    input.orgRole !== 'viewer' &&
+    Boolean(input.mailboxRole) &&
+    input.mailboxRole !== 'viewer';
+  return {
+    canForwardToChat: canWrite && input.messengerEnabled,
+    canCreateTask: canWrite && input.projectsEnabled,
+    canLinkCrm: canWrite && input.crmEnabled,
+    canSendToFinance: canWrite && input.financeEnabled,
   };
 }
 

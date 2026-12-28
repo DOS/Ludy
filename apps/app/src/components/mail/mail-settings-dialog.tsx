@@ -414,7 +414,7 @@ export function MailSettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         closeLabel={t('settingsClose')}
-        className="sm:max-w-2xl"
+        className={cn(tab === 'domains' ? 'sm:max-w-4xl' : 'sm:max-w-2xl')}
         data-testid="mail-settings-dialog"
       >
         <DialogHeader>

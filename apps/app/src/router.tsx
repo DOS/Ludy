@@ -159,7 +159,7 @@ function withOAuthResult(Page: RouteComponent, surface: OAuthSurface): RouteComp
 
 const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
-const MailPage = lazyPage(['core', 'email-ads'], () => import('./routes/mail.tsx'), 'MailPage');
+const MailPage = lazyPage(['core', 'email-ads', 'settings'], () => import('./routes/mail.tsx'), 'MailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'), 'AnalyticsPage');
 const AdsCampaignsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
