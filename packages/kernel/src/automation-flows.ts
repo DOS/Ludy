@@ -312,7 +312,7 @@ function mapFlowRow(
     triggerType: row.trigger_type as FlowTriggerType,
     triggerEvent: row.trigger_event,
     triggerConfig: redactForNonAdmin ? {} : asRecord(row.trigger_config),
-    conditions: asRecord(row.conditions),
+    conditions: redactForNonAdmin ? {} : asRecord(row.conditions),
     steps,
     requiredModules: [...row.required_modules],
     maxRisk: row.max_risk as FlowRisk,
@@ -731,12 +731,72 @@ const zFlowProposalRequestInput = z.strictObject({
   flowId: zId,
   flowRunId: zId,
   actingUserId: zId,
+  triggerActorUserId: zId.nullable().optional(),
   command: z.enum(FLOW_PROPOSAL_ACTIONS),
   title: z.string().trim().min(1).max(200).optional(),
   payload: z.record(z.string(), z.unknown()),
   legalEntityId: zId.nullable().optional(),
   tainted: z.boolean().default(false),
 });
+
+async function resolveRunLineageUserActors(
+  trx: Transaction<Database>,
+  orgId: string,
+  runId: string,
+  fallbackTriggerActorId?: string | null,
+): Promise<{ triggerActorIds: string[]; lineageFlowIds: string[]; lineageActingUserIds: string[] }> {
+  const { rows: runLineage } = await sql<{
+    flow_id: string;
+    acting_user_id: string;
+    trigger_event_id: string;
+    causation_root_event_id: string;
+  }>`
+    WITH RECURSIVE rchain (id, flow_id, acting_user_id, trigger_event_id, causation_root_event_id, causation_parent_run_id, depth) AS (
+      SELECT r.id, r.flow_id, r.acting_user_id, r.trigger_event_id, r.causation_root_event_id, r.causation_parent_run_id, 0
+      FROM ludy_kernel.automation_flow_run r
+      WHERE r.org_id = ${orgId}::uuid AND r.id = ${runId}::uuid
+      UNION ALL
+      SELECT p.id, p.flow_id, p.acting_user_id, p.trigger_event_id, p.causation_root_event_id, p.causation_parent_run_id, rc.depth + 1
+      FROM rchain rc
+      JOIN ludy_kernel.automation_flow_run p ON p.org_id = ${orgId}::uuid AND p.id = rc.causation_parent_run_id
+      WHERE rc.depth < 5
+    )
+    SELECT flow_id, acting_user_id, trigger_event_id, causation_root_event_id FROM rchain`.execute(trx);
+
+  const eventIds = new Set<string>();
+  const lineageFlowIds = new Set<string>();
+  const lineageActingUserIds = new Set<string>();
+  for (const rl of runLineage) {
+    lineageFlowIds.add(rl.flow_id);
+    lineageActingUserIds.add(rl.acting_user_id);
+    eventIds.add(rl.trigger_event_id);
+    eventIds.add(rl.causation_root_event_id);
+  }
+
+  const triggerActorIds = new Set<string>();
+  if (isUuid(fallbackTriggerActorId)) {
+    triggerActorIds.add(fallbackTriggerActorId);
+  }
+  if (eventIds.size > 0) {
+    const outboxActors = await trx
+      .selectFrom('ludy_kernel.outbox_event')
+      .select('actor_id')
+      .where('org_id', '=', orgId)
+      .where('id', 'in', [...eventIds])
+      .where('actor_type', '=', 'user')
+      .where('actor_id', 'is not', null)
+      .execute();
+    for (const row of outboxActors) {
+      if (row.actor_id) triggerActorIds.add(row.actor_id);
+    }
+  }
+
+  return {
+    triggerActorIds: [...triggerActorIds],
+    lineageFlowIds: [...lineageFlowIds],
+    lineageActingUserIds: [...lineageActingUserIds],
+  };
+}
 
 async function prepareFinanceVoucherProposal(
   ctx: CommandContext,
@@ -832,6 +892,35 @@ export const flowProposalRequest = defineCommand({
     }
     for (const authorId of flowAuthorRow.logic_author_ids ?? []) {
       proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: authorId });
+    }
+    const runLineage = await resolveRunLineageUserActors(
+      ctx.trx,
+      ctx.orgId,
+      input.flowRunId,
+      input.triggerActorUserId,
+    );
+    for (const actorId of runLineage.triggerActorIds) {
+      proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: actorId });
+    }
+    for (const actingId of runLineage.lineageActingUserIds) {
+      proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: actingId });
+    }
+    const parentFlowIds = runLineage.lineageFlowIds.filter((fid) => fid !== input.flowId);
+    if (parentFlowIds.length > 0) {
+      const parentFlows = await ctx.trx
+        .selectFrom('ludy_kernel.automation_flow')
+        .select(['created_by', 'updated_by', 'enabled_by', 'logic_author_ids'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', parentFlowIds)
+        .execute();
+      for (const pf of parentFlows) {
+        if (pf.created_by) proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: pf.created_by });
+        if (pf.updated_by) proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: pf.updated_by });
+        if (pf.enabled_by) proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: pf.enabled_by });
+        for (const aid of pf.logic_author_ids ?? []) {
+          proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: aid });
+        }
+      }
     }
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
@@ -1035,15 +1124,24 @@ async function hydrateTriggerSnapshot(
         .where('id', '=', envelopeId)
         .executeTakeFirst();
       if (!env) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const isConfidential =
-        env.source_kind === 'hr_contract' ||
-        env.source_kind === 'meeting_minutes' ||
-        env.retained_org_visible === false;
-      if (isConfidential) {
+      const isHrContract = env.source_kind === 'hr_contract';
+      const isPrivateRetained =
+        env.source_kind === 'meeting_minutes' || env.retained_org_visible === false;
+      const isConfidential = isHrContract || isPrivateRetained;
+      if (isHrContract) {
+        const canReadHr =
+          actorCtx.role === 'owner' ||
+          actorCtx.role === 'admin' ||
+          env.created_by === actorCtx.userId;
+        if (!canReadHr) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+      }
+      if (isPrivateRetained) {
         const readerIds = env.retained_reader_ids ?? [];
-        const canRead =
+        const canReadRetained =
           env.created_by === actorCtx.userId || readerIds.includes(actorCtx.userId);
-        if (!canRead) {
+        if (!canReadRetained) {
           return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
         }
       }
@@ -2555,6 +2653,15 @@ export const flowDispatch = defineCommand({
       steps: stepOutputs,
     };
 
+    const resolvedTriggerActors = await resolveRunLineageUserActors(
+      ctx.trx,
+      ctx.orgId,
+      runId,
+      input.triggerActorUserId,
+    );
+    const resolvedTriggerActorUserId =
+      resolvedTriggerActors.triggerActorIds[0] ?? input.triggerActorUserId ?? null;
+
     let nextStepIndex = startStepIndex;
     let stepsExecutedCount = 0;
     let hasWaitingApproval = proposalsEnqueued.length > 0;
@@ -2809,6 +2916,7 @@ export const flowDispatch = defineCommand({
               flowId: flow.id,
               flowRunId: runId,
               actingUserId,
+              ...(resolvedTriggerActorUserId ? { triggerActorUserId: resolvedTriggerActorUserId } : {}),
               command: step.actionType,
               ...(rawTitle ? { title: rawTitle.value } : {}),
               payload: resolved.payload,
@@ -3047,6 +3155,7 @@ export const flowDispatch = defineCommand({
               'kernel.flow.create_task',
               {
                 actingUserId,
+                ...(resolvedTriggerActorUserId ? { triggerActorUserId: resolvedTriggerActorUserId } : {}),
                 flowId: flow.id,
                 flowRunId: runId,
                 title: title.value,
@@ -3448,7 +3557,7 @@ export const flowGet = defineQuery({
 export const flowRunsList = defineQuery({
   name: 'kernel.flow.runs.list',
   input: zFlowRunsListInput,
-  access: ALL_ROLES,
+  access: ADMIN_ROLES,
   handler: async (ctx, input): Promise<FlowRunView[]> => {
     // Join automation_flow so le_scope on automation_flow governs run visibility too.
     let q = ctx.trx

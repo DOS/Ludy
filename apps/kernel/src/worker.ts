@@ -566,6 +566,7 @@ export interface OutboxRow {
   event_id: string;
   type: string;
   payload: Record<string, unknown>;
+  actor_id?: string | null;
 }
 
 const EXTRACT_EVENTS: readonly string[] = ['kernel.file.ingested', 'kernel.file.reextract_requested'];
@@ -6723,6 +6724,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       triggerEventId: row.event_id,
                       triggerEventType: row.type as FlowEventTriggerEvent,
                       rawPayload: row.payload,
+                      ...(row.actor_id ? { triggerActorUserId: row.actor_id } : {}),
                     } satisfies AutomationFlowRunJob,
                     {
                       singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),

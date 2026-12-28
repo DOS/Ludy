@@ -381,6 +381,7 @@ export const zFlowDispatchInput = z.strictObject({
   triggerEventId: zId,
   triggerEventType: z.enum(FLOW_TRIGGER_EVENTS),
   rawPayload: z.record(z.string(), z.unknown()).default({}),
+  triggerActorUserId: zId.nullable().optional(),
   idempotencyKey: z.string().min(1).max(160).optional(),
   resumeRunId: zId.optional(),
 });

@@ -532,6 +532,64 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     );
     expect(signAllowed.status).toBe('succeeded');
 
+    // 2b. hr_contract envelope created by adminUser: matches hr_contract_select RLS (owner/admin/created_by)
+    // so owner-enabled flow succeeds while still keeping step summaries confidentially redacted.
+    const hrEnvelopeId = randomUUID();
+    const hrFileId = randomUUID();
+    const hrSourceId = randomUUID();
+    const hrSha = randomUUID().replaceAll('-', '').repeat(2);
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, generation
+         ) VALUES ($1, $2, $3, $4, 'labor-contract.pdf', 'application/pdf', '100', 'sign_document', $5)`,
+        [orgId, hrFileId, hrSha, `org/${orgId}/${hrSha}`, `content:${hrSha}`],
+      );
+      await c.query(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, status, source_kind, source_id, source_revision, source_file_id,
+           source_storage_key, source_generation, source_sha256, created_by,
+           retained_org_visible, retained_reader_ids
+         ) VALUES (
+           $1, $2, 'Labor Contract', 'completed', 'hr_contract', $3, 'legacy', $4,
+           $5, $6, $7, $8, true, ARRAY[]::uuid[]
+         )`,
+        [
+          orgId,
+          hrEnvelopeId,
+          hrSourceId,
+          hrFileId,
+          `org/${orgId}/${hrSha}`,
+          `content:${hrSha}`,
+          hrSha,
+          adminUser,
+        ],
+      );
+    });
+
+    const hrContractAllowed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: signFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: hrEnvelopeId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(hrContractAllowed.status).toBe('succeeded');
+    await admin(async (c) => {
+      const hrStepRow = (
+        await c.query<{ input_summary: Record<string, unknown>; output_summary: Record<string, unknown> }>(
+          `SELECT input_summary, output_summary FROM ludy_kernel.automation_flow_step_run
+           WHERE org_id = $1 AND run_id = $2`,
+          [orgId, hrContractAllowed.runId],
+        )
+      ).rows[0]!;
+      expect(hrStepRow.input_summary).toEqual({ redacted: true });
+      expect(hrStepRow.output_summary).toEqual({ redacted: true });
+    });
+
     // 3. Private meeting recorded by otherUser (owner not in meeting_reader).
     const privateMeetingId = randomUUID();
     await admin(async (c) => {
@@ -612,19 +670,71 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       expect(stepRow.output_summary).toEqual({ redacted: true });
     });
 
-    // Non-admin member calling kernel.flow.runs.list receives redacted step summaries.
-    const memberRuns = await app.query<FlowRunView[]>(
+    // Non-admin member cannot inspect flow run history (blocks status/reasonCode side-channel oracle).
+    await expect(
+      app.query<FlowRunView[]>(
+        'kernel.flow.runs.list',
+        { flowId: meetingFlow.id },
+        { orgId, actor: asUser(otherUser) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Owner/admin can still read flow run history.
+    const ownerRuns = await app.query<FlowRunView[]>(
       'kernel.flow.runs.list',
       { flowId: meetingFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(ownerRuns.length).toBeGreaterThan(0);
+
+    // Non-admin reading flow definitions receives redacted conditions, triggerConfig, and step configs.
+    const conditionedFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Sensitive Condition Flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        triggerConfig: { tag: 'vip' },
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gte', value: '50000000' }],
+        },
+        steps: [
+          {
+            id: 'n1',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    const memberView = await app.query<FlowView>(
+      'kernel.flow.get',
+      { flowId: conditionedFlow.id },
       { orgId, actor: asUser(otherUser) },
     );
-    expect(memberRuns.length).toBeGreaterThan(0);
-    for (const run of memberRuns) {
-      for (const st of run.steps ?? []) {
-        expect(st.inputSummary).toEqual({});
-        expect(st.outputSummary).toEqual({});
-      }
-    }
+    expect(memberView.conditions).toEqual({});
+    expect(memberView.triggerConfig).toEqual({});
+    expect(memberView.steps[0]?.config).toEqual({});
+
+    const memberList = await app.query<FlowView[]>(
+      'kernel.flow.list',
+      {},
+      { orgId, actor: asUser(otherUser) },
+    );
+    const listed = memberList.find((f) => f.id === conditionedFlow.id);
+    expect(listed?.conditions).toEqual({});
+    expect(listed?.triggerConfig).toEqual({});
+    expect(listed?.steps[0]?.config).toEqual({});
+
+    const ownerView = await app.query<FlowView>(
+      'kernel.flow.get',
+      { flowId: conditionedFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(ownerView.conditions).toMatchObject({ combinator: 'and' });
   });
 
   it('executes all R0/R1 SystemActor adapters when authorized and fails closed on private channel or private project', async () => {

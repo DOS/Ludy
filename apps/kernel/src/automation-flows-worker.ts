@@ -13,6 +13,7 @@ export interface AutomationFlowRunJob {
   readonly triggerEventId: string;
   readonly triggerEventType: FlowEventTriggerEvent;
   readonly rawPayload: Record<string, unknown>;
+  readonly triggerActorUserId?: string | null;
   readonly idempotencyKey?: string;
 }
 
@@ -27,6 +28,7 @@ export async function runAutomationFlowJob(
       triggerEventId: job.triggerEventId,
       triggerEventType: job.triggerEventType,
       rawPayload: job.rawPayload,
+      ...(job.triggerActorUserId ? { triggerActorUserId: job.triggerActorUserId } : {}),
       ...(job.idempotencyKey ? { idempotencyKey: job.idempotencyKey } : {}),
     },
     { actor: ACTOR, orgId: job.orgId },

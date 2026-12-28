@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import { z } from 'zod';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
@@ -18,7 +19,7 @@ import {
   type FlowDispatchResult,
 } from '@ludy/kernel';
 import type { FlowView } from '@ludy/kernel-contract';
-import { Runtime } from '@ludy/kernel-runtime';
+import { Runtime, defineCommand, type AgentActor, type CommandDef } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { TEST_MANIFESTS } from './fixtures/manifests.ts';
@@ -33,7 +34,30 @@ import {
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../../supabase/migrations', import.meta.url));
 const SYSTEM_FLOW = { type: 'system' as const, component: 'kernel.flows' };
+const SYSTEM_AGENT = { type: 'system' as const, component: 'kernel.agent' };
+const AGENT_TEMPLATE = 'finance.chief_accountant';
 const suite = ADMIN ? describe : describe.skip;
+
+// Self-contained R0 preparer so an AI agent assigned a Ludy Flow task can request a real approval-gated proposal.
+const prepareFlowAgentReply = defineCommand({
+  name: 'flow_test.prepare_reply',
+  input: z.object({ conversationId: z.uuid(), lastSeenSeq: z.number().int().min(0) }),
+  risk: 'R0',
+  access: ['owner', 'admin', 'member'],
+  sideEffect: 'none',
+  agent: { roles: 'any' },
+  writes: [],
+  handler: async (_ctx, input) => ({
+    kind: 'kernel.conversation_reply',
+    command: 'kernel.conversation.reply_approved',
+    title: 'Flow agent reply',
+    payload: {
+      conversationId: input.conversationId.toLowerCase(),
+      body: 'Agent proposed customer reply',
+      lastSeenSeq: input.lastSeenSeq,
+    },
+  }),
+}) as CommandDef<unknown, unknown>;
 
 suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#13408)', () => {
   const dbName = `ludy_test_flows_risk_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -100,7 +124,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       const pool = createDbPool({ connectionString: url, max: 4 }, dbIds);
       pools.push(pool);
       return new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
-        commands: [...kernelCommands, ...crmCommands, ...financeCommands],
+        commands: [...kernelCommands, ...crmCommands, ...financeCommands, prepareFlowAgentReply],
         queries: [...kernelQueries({ inboundDomain: null }), ...crmQueries, ...financeQueries],
       });
     };
@@ -556,6 +580,286 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       'kernel.proposal.approve',
       { id: propId, revision: 1 },
       { orgId, actor: asMfa(fourthAdmin) },
+    );
+    expect(approved).toBeDefined();
+  });
+
+  it('includes the verified triggering user in flow proposal authors so a triggering admin cannot self-approve under P10', async () => {
+    const db = createDb(pools[0] as pg.Pool);
+    const triggerAdmin = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'trigger-admin@flows-risk.test',
+      name: 'Trigger Admin',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, triggerAdmin],
+      );
+    });
+
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Trigger Actor P10 Guard Flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        steps: [
+          {
+            id: 's_reply',
+            kind: 'action',
+            actionType: 'kernel.conversation.reply_approved',
+            config: { conversationId, body: 'Thank you for closing the deal' },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute('kernel.flow.enable', { flowId: flow.id }, { orgId, actor: asUser(owner) });
+
+    // Record a real user-attributed outbox_event caused by triggerAdmin (not the flow author).
+    const outboxEventId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.outbox_event (org_id, id, type, payload, actor_type, actor_id)
+         VALUES ($1, $2, 'crm.deal.won', $3::jsonb, 'user', $4)`,
+        [orgId, outboxEventId, JSON.stringify({ dealId }), triggerAdmin],
+      );
+    });
+
+    // 1. Dispatch with triggerActorUserId propagated from outbox_claim (worker relay path).
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: outboxEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+        triggerActorUserId: triggerAdmin,
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+    expect(dispatched.proposalsEnqueued).toHaveLength(1);
+    const propId = dispatched.proposalsEnqueued[0]!;
+
+    // Verify both the flow author (owner) and the triggering user (triggerAdmin) are in proposal.authors.
+    await admin(async (c) => {
+      const row = (
+        await c.query<{ authors: Array<{ type: string; id?: string }> }>(
+          'SELECT authors FROM ludy_kernel.proposal WHERE id = $1',
+          [propId],
+        )
+      ).rows[0]!;
+      const userAuthors = row.authors.filter((a) => a.type === 'user').map((a) => a.id);
+      expect(userAuthors).toContain(owner);
+      expect(userAuthors).toContain(triggerAdmin);
+    });
+
+    // Neither the flow author (owner) nor the triggering admin (triggerAdmin) may self-approve.
+    await expect(
+      app.execute('kernel.proposal.approve', { id: propId, revision: 1 }, { orgId, actor: asMfa(owner) }),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    await expect(
+      app.execute('kernel.proposal.approve', { id: propId, revision: 1 }, { orgId, actor: asMfa(triggerAdmin) }),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Independent secondAdmin approves cleanly.
+    const approved = await app.execute<Record<string, unknown>>(
+      'kernel.proposal.approve',
+      { id: propId, revision: 1 },
+      { orgId, actor: asMfa(secondAdmin) },
+    );
+    expect(approved).toBeDefined();
+
+    // 2. Even without triggerActorUserId in dispatch input, outbox_event.actor_id lookup still enforces P10.
+    const outboxEventId2 = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.outbox_event (org_id, id, type, payload, actor_type, actor_id)
+         VALUES ($1, $2, 'crm.deal.won', $3::jsonb, 'user', $4)`,
+        [orgId, outboxEventId2, JSON.stringify({ dealId }), triggerAdmin],
+      );
+    });
+    const dispatchedDbOnly = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: outboxEventId2,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(dispatchedDbOnly.status).toBe('waiting_approval');
+    const propId2 = dispatchedDbOnly.proposalsEnqueued[0]!;
+    await expect(
+      app.execute('kernel.proposal.approve', { id: propId2, revision: 1 }, { orgId, actor: asMfa(triggerAdmin) }),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+  });
+
+  it('preserves flow author and triggering user in agent proposal authors across flow-created AI tasks (P10 + P07)', async () => {
+    const db = createDb(pools[0] as pg.Pool);
+    const taskTriggerAdmin = await upsertIdentity(db, {
+      issuer: 'flows-risk-test',
+      subject: randomUUID(),
+      email: 'task-trigger-admin@flows-risk.test',
+      name: 'Task Trigger Admin',
+    });
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, taskTriggerAdmin],
+      );
+    });
+
+    const { agentId, positionId } = await app.execute<{ agentId: string; positionId: string }>(
+      'kernel.agent.template.install',
+      { templateKey: AGENT_TEMPLATE },
+      { actor: asMfa(owner), orgId },
+    );
+
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Flow To Agent Task P10 Guard',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        steps: [
+          {
+            id: 's_agent_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Agent follow-up for {{trigger.deal.title}}',
+              assigneePositionId: positionId,
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute('kernel.flow.enable', { flowId: flow.id }, { orgId, actor: asUser(owner) });
+
+    const outboxEventId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.outbox_event (org_id, id, type, payload, actor_type, actor_id)
+         VALUES ($1, $2, 'crm.deal.won', $3::jsonb, 'user', $4)`,
+        [orgId, outboxEventId, JSON.stringify({ dealId }), taskTriggerAdmin],
+      );
+    });
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: outboxEventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+        triggerActorUserId: taskTriggerAdmin,
+      },
+      { orgId, actor: SYSTEM_FLOW },
+    );
+    expect(dispatched.status).toBe('succeeded');
+
+    // Confirm task_before_insert stamped created_by_type = 'system' and created_by_id = NULL on the flow task.
+    const { taskId, lastSeenSeq } = await admin(async (c) => {
+      const taskRow = (
+        await c.query<{ id: string; created_by_type: string; created_by_id: string | null }>(
+          `SELECT id, created_by_type, created_by_id
+           FROM ludy_kernel.task
+           WHERE org_id = $1 AND source_ref ->> 'flowRunId' = $2
+           ORDER BY created_at DESC LIMIT 1`,
+          [orgId, dispatched.runId],
+        )
+      ).rows[0]!;
+      expect(taskRow.created_by_type).toBe('system');
+      expect(taskRow.created_by_id).toBeNull();
+      const convRow = (
+        await c.query<{ last_seq: number }>(
+          'SELECT last_seq FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2',
+          [orgId, conversationId],
+        )
+      ).rows[0]!;
+      return { taskId: taskRow.id, lastSeenSeq: convRow.last_seq };
+    });
+
+    // The assigned AI agent checks out the flow-created task and proposes a reply.
+    const started = await worker.execute<{ runId: string | null }>(
+      'kernel.agent.run.start',
+      { agentId },
+      { actor: SYSTEM_AGENT, orgId },
+    );
+    const agentActor: AgentActor = { type: 'agent', agentId, runId: started.runId as string };
+    const lease = await worker.execute<{ fence: string }>(
+      'kernel.task.checkout',
+      { id: taskId },
+      { actor: agentActor, orgId },
+    );
+    await worker.execute(
+      'kernel.task.propose',
+      {
+        id: taskId,
+        fence: lease.fence,
+        preparer: 'flow_test.prepare_reply',
+        input: { conversationId, lastSeenSeq },
+      },
+      { actor: agentActor, orgId },
+    );
+    const agentEvId = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.outbox_event
+           WHERE org_id = $1 AND type = 'kernel.agent.proposal_requested'
+           ORDER BY created_at DESC, id DESC LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0]!.id,
+    );
+    const createdProp = await worker.execute<{ proposalId: string | null; reason: string | null }>(
+      'kernel.agent.proposal.create',
+      { eventId: agentEvId },
+      { actor: SYSTEM_AGENT, orgId },
+    );
+    expect(createdProp.reason).toBeNull();
+    expect(createdProp.proposalId).toBeTruthy();
+    const agentPropId = createdProp.proposalId!;
+
+    // taskChain must recover both flow author (owner) and triggering user (taskTriggerAdmin) while keeping P07.
+    await admin(async (c) => {
+      const propRow = (
+        await c.query<{ authors: Array<{ type: string; id?: string }>; policy_flags: string[] }>(
+          'SELECT authors, policy_flags FROM ludy_kernel.proposal WHERE id = $1',
+          [agentPropId],
+        )
+      ).rows[0]!;
+      const userAuthors = propRow.authors.filter((a) => a.type === 'user').map((a) => a.id);
+      expect(userAuthors).toContain(owner);
+      expect(userAuthors).toContain(taskTriggerAdmin);
+      expect(propRow.policy_flags).toContain('P07');
+    });
+
+    // Neither flow author (owner) nor triggering admin (taskTriggerAdmin) may self-approve the agent's proposal.
+    await expect(
+      app.execute('kernel.proposal.approve', { id: agentPropId, revision: 1 }, { orgId, actor: asMfa(owner) }),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: agentPropId, revision: 1 },
+        { orgId, actor: asMfa(taskTriggerAdmin) },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Independent secondAdmin approves cleanly.
+    const approved = await app.execute<Record<string, unknown>>(
+      'kernel.proposal.approve',
+      { id: agentPropId, revision: 1 },
+      { orgId, actor: asMfa(secondAdmin) },
     );
     expect(approved).toBeDefined();
   });
