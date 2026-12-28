@@ -135,7 +135,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       partyId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'customer', 'Loop Customer', $2) RETURNING id`,
+           VALUES ($1, 'organization', 'Loop Customer', $2) RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]!.id;
@@ -198,7 +198,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
 
   it('captures emitted events across nested ctx.run() and blocks self-loops and depth > 3 chains', async () => {
     // Self-loop flow: triggers on crm.deal.stage_changed and calls crm.flow.move_deal + projects.flow.create_task.
-    const selfFlowRes = await app.execute<FlowView>(
+    const selfFlow = await app.execute<FlowView>(
       'kernel.flow.create',
       {
         name: 'Self Loop Guard Flow',
@@ -221,9 +221,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(selfFlowRes.status).toBe('ok');
-    if (selfFlowRes.status !== 'ok') throw new Error('expected ok');
-    const selfFlowId = selfFlowRes.value.id;
+    const selfFlowId = selfFlow.id;
     await app.execute('kernel.flow.enable', { flowId: selfFlowId }, { orgId, actor: asUser(owner) });
 
     const firstRun = await worker.execute<FlowDispatchResult>(
@@ -236,9 +234,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(firstRun.status).toBe('ok');
-    if (firstRun.status !== 'ok') throw new Error('expected ok');
-    expect(firstRun.value.status).toBe('succeeded');
+    expect(firstRun.status).toBe('succeeded');
 
     // Verify emitted events (including nested kernel.task.created from projects.flow.create_task -> kernel.flow.create_task)
     // were recorded in ludy_kernel.automation_flow_emitted_event!
@@ -248,7 +244,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
          FROM ludy_kernel.automation_flow_emitted_event e
          JOIN ludy_kernel.outbox_event o ON o.org_id = e.org_id AND o.id = e.event_id
          WHERE e.org_id = $1 AND e.run_id = $2`,
-        [orgId, firstRun.value.runId],
+        [orgId, firstRun.runId],
       );
       return r.rows;
     });
@@ -268,10 +264,8 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(selfLoopRun.status).toBe('ok');
-    if (selfLoopRun.status !== 'ok') throw new Error('expected ok');
-    expect(selfLoopRun.value.status).toBe('blocked');
-    expect(selfLoopRun.value.reasonCode).toBe('LOOP_SELF_BLOCKED');
+    expect(selfLoopRun.status).toBe('blocked');
+    expect(selfLoopRun.reasonCode).toBe('LOOP_SELF_BLOCKED');
 
     // Transitive chain depth > 3: seed depth 3 parent run + emitted event, dispatch a NEW flow -> depth 4 -> LOOP_DEPTH_EXCEEDED.
     const hop4Flow = await app.execute<FlowView>(
@@ -291,9 +285,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(hop4Flow.status).toBe('ok');
-    if (hop4Flow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: hop4Flow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: hop4Flow.id }, { orgId, actor: asUser(owner) });
 
     const depth3EventId = randomUUID();
     await admin(async (c) => {
@@ -305,14 +297,14 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
            idempotency_key, causation_root_event_id, causation_parent_run_id, recursion_depth,
            acting_user_id, status
          ) VALUES ($1, $2, $3, 1, $4, 'crm.deal.stage_changed', 'depth-3', $4, $5, 3, $6, 'succeeded')`,
-        [orgId, parentRunId, selfFlowId, randomUUID(), firstRun.value.runId, owner],
+        [orgId, parentRunId, selfFlowId, randomUUID(), firstRun.runId, owner],
       );
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_step_run (
            org_id, id, run_id, step_index, step_id, step_kind, action_type,
-           risk_tier, execution_mode, status
-         ) VALUES ($1, $2, $3, 0, 's', 'action', 'crm.flow.move_deal', 'R1', 'auto_executed', 'succeeded')`,
-        [orgId, parentStepId, parentRunId],
+           risk_tier, execution_mode, status, step_idempotency_key
+         ) VALUES ($1, $2, $3, 0, 's', 'action', 'crm.flow.move_deal', 'R1', 'auto_executed', 'succeeded', $4)`,
+        [orgId, parentStepId, parentRunId, `flow:${parentRunId}:step:0`],
       );
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_emitted_event (org_id, event_id, run_id, step_run_id)
@@ -324,17 +316,15 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
     const depthBlocked = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: hop4Flow.value.id,
+        flowId: hop4Flow.id,
         triggerEventId: depth3EventId,
         triggerEventType: 'crm.deal.stage_changed',
         rawPayload: { dealId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(depthBlocked.status).toBe('ok');
-    if (depthBlocked.status !== 'ok') throw new Error('expected ok');
-    expect(depthBlocked.value.status).toBe('blocked');
-    expect(depthBlocked.value.reasonCode).toBe('LOOP_DEPTH_EXCEEDED');
+    expect(depthBlocked.status).toBe('blocked');
+    expect(depthBlocked.reasonCode).toBe('LOOP_DEPTH_EXCEEDED');
   });
 
   it('resumes crash-interrupted runs from next_step_index without duplicating step 0 and deduplicates terminal deliveries', async () => {
@@ -361,9 +351,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(resumeFlow.status).toBe('ok');
-    if (resumeFlow.status !== 'ok') throw new Error('expected ok');
-    const flowId = resumeFlow.value.id;
+    const flowId = resumeFlow.id;
     await app.execute('kernel.flow.enable', { flowId }, { orgId, actor: asUser(owner) });
 
     const eventId = randomUUID();
@@ -381,9 +369,9 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_step_run (
            org_id, run_id, step_index, step_id, step_kind, action_type,
-           risk_tier, execution_mode, status, output_summary
-         ) VALUES ($1, $2, 0, 'step0', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded', '{"taskId":"pre-existing"}'::jsonb)`,
-        [orgId, crashedRunId],
+           risk_tier, execution_mode, status, step_idempotency_key, output_summary
+         ) VALUES ($1, $2, 0, 'step0', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded', $3, '{"taskId":"pre-existing"}'::jsonb)`,
+        [orgId, crashedRunId, `flow:${crashedRunId}:step:0`],
       );
     });
 
@@ -397,11 +385,9 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(resumed.status).toBe('ok');
-    if (resumed.status !== 'ok') throw new Error('expected ok');
-    expect(resumed.value.runId).toBe(crashedRunId);
-    expect(resumed.value.status).toBe('succeeded');
-    expect(resumed.value.deduplicated).toBe(false);
+    expect(resumed.runId).toBe(crashedRunId);
+    expect(resumed.status).toBe('succeeded');
+    expect(resumed.deduplicated).toBe(false);
 
     // Step 0 must NOT have been re-executed; ONLY Step 1 created a task.
     await admin(async (c) => {
@@ -434,10 +420,8 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(dup.status).toBe('ok');
-    if (dup.status !== 'ok') throw new Error('expected ok');
-    expect(dup.value.deduplicated).toBe(true);
-    expect(dup.value.status).toBe('succeeded');
+    expect(dup.deduplicated).toBe(true);
+    expect(dup.status).toBe('succeeded');
   });
 
   it('enforces concurrent active run rate cap and circuit breaker auto-pause at 10 consecutive failures', async () => {
@@ -458,9 +442,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(capFlow.status).toBe('ok');
-    if (capFlow.status !== 'ok') throw new Error('expected ok');
-    const flowId = capFlow.value.id;
+    const flowId = capFlow.id;
     await app.execute('kernel.flow.enable', { flowId }, { orgId, actor: asUser(owner) });
 
     // Seed MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG active runs with future leases.
@@ -492,10 +474,8 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(capped.status).toBe('ok');
-    if (capped.status !== 'ok') throw new Error('expected ok');
-    expect(capped.value.status).toBe('blocked');
-    expect(capped.value.reasonCode).toBe('RATE_LIMITED');
+    expect(capped.status).toBe('blocked');
+    expect(capped.reasonCode).toBe('RATE_LIMITED');
 
     // Clear active runs, then trigger 10 consecutive failures -> circuit breaker auto-pauses flow.
     await admin(async (c) => {
@@ -517,10 +497,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
         },
         { orgId, actor: SYSTEM_FLOW },
       );
-      expect(res.status).toBe('ok');
-      if (res.status === 'ok') {
-        expect(res.value.status).toBe('failed');
-      }
+      expect(res.status).toBe('failed');
     }
 
     await admin(async (c) => {
@@ -542,12 +519,11 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       return (await c.query<{ version: number }>('SELECT version FROM ludy_crm.deal WHERE id = $1', [dealId])).rows[0]!
         .version;
     });
-    const moveRes = await app.execute(
+    await app.execute(
       'crm.deal.move',
-      { id: dealId, stageId: stageWonId, version: dealVersion },
+      { dealId, stageId: stageWonId, version: dealVersion },
       { orgId, actor: asUser(owner) },
     );
-    expect(moveRes.status).toBe('ok');
 
     // 2. crm.quote.accept -> emits crm.quote.accepted.
     const quoteId = randomUUID();
@@ -573,12 +549,7 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       );
     });
 
-    const quoteAcceptRes = await app.execute(
-      'crm.quote.accept',
-      { quoteId, version: 1 },
-      { orgId, actor: asUser(owner) },
-    );
-    expect(quoteAcceptRes.status).toBe('ok');
+    await app.execute('crm.quote.accept', { quoteId, version: 1 }, { orgId, actor: asUser(owner) });
 
     // 3. hr.leave_request.approve_final -> emits hr.leave.approved.
     const empId = randomUUID();
@@ -595,18 +566,17 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
            kind, days, status, created_by
          ) VALUES (
            $1, $2, $3, $4, '2026-12', '2026-12-29', '2026-12-30',
-           'annual', '2', 'pending_final', $5
+           'annual_leave', '2', 'pending_final', $5
          )`,
         [orgId, leaveReqId, defaultEntityId, empId, staff],
       );
     });
 
-    const leaveApproveRes = await app.execute(
+    await app.execute(
       'hr.leave_request.approve_final',
       { requestId: leaveReqId },
       { orgId, actor: asUser(owner) },
     );
-    expect(leaveApproveRes.status).toBe('ok');
 
     // Assert all 4 real outbox events exist in ludy_kernel.outbox_event!
     await admin(async (c) => {

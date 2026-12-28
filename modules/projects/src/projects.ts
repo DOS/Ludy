@@ -1182,7 +1182,7 @@ export const flowProjectTaskCreate = defineCommand({
   access: 'system',
   target: projectTarget,
   handler: async (ctx, input): Promise<{ projectId: string; taskId: string }> => {
-    const actorCtx = await assertAutomationActor(
+    await assertAutomationActor(
       ctx,
       input.actingUserId,
       ['owner', 'admin', 'member'],
@@ -1190,12 +1190,7 @@ export const flowProjectTaskCreate = defineCommand({
     );
     const preview = await loadProject(ctx.trx, ctx.orgId, input.projectId, false);
     assertNotArchived(preview);
-    if (
-      preview.visibility === 'private' &&
-      actorCtx.role !== 'owner' &&
-      actorCtx.role !== 'admin' &&
-      preview.owner_user_id !== input.actingUserId
-    ) {
+    if (preview.visibility === 'private' && preview.owner_user_id !== input.actingUserId) {
       const pm = await ctx.trx
         .selectFrom('ludy_projects.project_member')
         .select('user_id')
@@ -1248,6 +1243,12 @@ export const flowProjectTaskCreate = defineCommand({
 
     const row = await loadProject(ctx.trx, ctx.orgId, input.projectId, true);
     assertNotArchived(row);
+    if (cycleId !== null) {
+      const lockedCycle = await loadCycle(ctx.trx, ctx.orgId, row.id, cycleId, false);
+      if (lockedCycle.status === 'completed') {
+        throw new DomainError('CYCLE_COMPLETED', 409, 'Chu kỳ đã hoàn thành nên không thể chỉnh sửa hoặc gán việc');
+      }
+    }
     const columns = await loadProjectColumns(ctx.trx, ctx.orgId, row.id, false);
     let columnId: string | null = null;
     if (input.columnId !== undefined) {

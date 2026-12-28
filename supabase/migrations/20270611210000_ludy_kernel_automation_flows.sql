@@ -71,7 +71,7 @@ CREATE POLICY le_scope ON ludy_kernel.automation_flow AS RESTRICTIVE FOR ALL TO 
   USING (legal_entity_id IS NULL OR '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
          OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]))
   WITH CHECK (legal_entity_id IS NULL OR '*' = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])
-              OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[])));
+              OR legal_entity_id::text = ANY ((SELECT ludy_kernel.ctx_le_scope())::text[]));
 
 CREATE TABLE IF NOT EXISTS ludy_kernel.automation_flow_run (
   org_id                  UUID        NOT NULL,
@@ -379,6 +379,101 @@ BEGIN
   END LOOP;
 END $$;
 GRANT EXECUTE ON FUNCTION ludy_kernel.automation_actor_context(uuid) TO ludy_tenant;
+
+-- System-context minimal field snapshot for hr.leave.approved triggers (#13408):
+-- ludy_hr.leave_request RLS requires ctx_actor_type() = 'user', so SystemActor flow dispatch reads ONLY non-PII
+-- routing fields (ids, kind, days, dates, entity) after verifying live actingUserId authorization and entity scope.
+-- migration-lint: cross-module #13408: read minimal non-PII leave routing metadata from ludy_hr for SystemActor flow triggers
+CREATE OR REPLACE FUNCTION ludy_kernel.automation_hr_leave_snapshot(p_leave_id uuid)
+RETURNS TABLE(
+  id uuid,
+  employee_id uuid,
+  employee_user_id uuid,
+  days numeric,
+  kind text,
+  department_id uuid,
+  legal_entity_id uuid,
+  start_on date,
+  end_on date
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'AUTOMATION_HR_SNAPSHOT_SYSTEM_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_leave_id IS NULL THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT lr.id, lr.employee_id, pe.user_id, lr.days, lr.kind, lr.department_id, lr.legal_entity_id, lr.start_on, lr.end_on
+    FROM ludy_hr.leave_request lr
+    LEFT JOIN ludy_hr.payroll_employee pe
+      ON pe.org_id = lr.org_id AND pe.id = lr.employee_id
+    WHERE lr.org_id = v_org AND lr.id = p_leave_id
+    LIMIT 1;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) TO ludy_tenant;
+
+-- System-context minimal field snapshot for hr.payslip.published triggers (#13408):
+-- ludy_hr.payroll_run RLS requires ctx_actor_type() = 'user', so SystemActor flow dispatch reads ONLY (id, month, legal_entity_id).
+-- migration-lint: cross-module #13408: read minimal non-PII payroll run metadata from ludy_hr for SystemActor flow triggers
+CREATE OR REPLACE FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(p_run_id uuid)
+RETURNS TABLE(
+  id uuid,
+  month text,
+  legal_entity_id uuid
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_org uuid := ludy_kernel.ctx_org_id();
+BEGIN
+  IF v_org IS NULL OR ludy_kernel.ctx_actor_type() IS DISTINCT FROM 'system' THEN
+    RAISE EXCEPTION 'AUTOMATION_HR_SNAPSHOT_SYSTEM_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_run_id IS NULL THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT pr.id, pr.month, pr.legal_entity_id
+    FROM ludy_hr.payroll_run pr
+    WHERE pr.org_id = v_org AND pr.id = p_run_id
+    LIMIT 1;
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) FROM PUBLIC;
+DO $$
+DECLARE
+  v_role name;
+BEGIN
+  FOR v_role IN
+    SELECT rolname FROM pg_catalog.pg_roles
+    WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) FROM %I', v_role);
+  END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) TO ludy_tenant;
 
 -- ============================================================================
 -- 4. Queue registration (Slice 1b registers automation-flow-run only; Slice 2 adds AI/schedule/retention queues)

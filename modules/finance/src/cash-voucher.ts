@@ -48,6 +48,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
+import { assertAutomationActor } from '@ludy/kernel';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
@@ -474,6 +475,24 @@ export const prepareVoucher = defineCommand({
   sideEffect: 'internal',
   access: REQUESTERS,
   handler: (ctx, input) => buildVoucherProposal(ctx, input, [], { plainVoucher: true }),
+});
+
+// SystemActor voucher preparer for Ludy Flows (#13408): runs the full buildVoucherProposal + voucherChecks
+// server-side (anomaly detection, duplicate bank checks, books validation) so flow-created voucher proposals
+// never bypass Finance checks or single-approval anomaly guards.
+export const flowPrepareVoucher = defineCommand({
+  name: 'finance.flow.prepare_voucher',
+  input: z.strictObject({
+    actingUserId: zId,
+    request: zCashVoucherRequest,
+  }),
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: async (ctx, input) => {
+    await assertAutomationActor(ctx, input.actingUserId, ['owner', 'admin'], input.request.legalEntityId ?? null);
+    return buildVoucherProposal(ctx, input.request, [], { plainVoucher: true });
+  },
 });
 
 // A stored voucher proposal checked again and posted: shared by finance.voucher.record, finance.payroll_payment.record, which names the pay run and what it pays on the voucher (`payroll`), and

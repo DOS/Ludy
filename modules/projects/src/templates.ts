@@ -461,6 +461,7 @@ export const projectCreateFromTemplate = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.templateId!)
         .where('is_template', '=', true)
+        .where('visibility', '=', 'org')
         .executeTakeFirst();
       if (!row) {
         throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');
@@ -658,6 +659,7 @@ export const flowProjectCreateFromTemplate = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.templateId!)
         .where('is_template', '=', true)
+        .where('visibility', '=', 'org')
         .executeTakeFirst();
       if (!row) {
         throw new DomainError('PROJECT_TEMPLATE_NOT_FOUND', 404, 'Không tìm thấy mẫu dự án này');

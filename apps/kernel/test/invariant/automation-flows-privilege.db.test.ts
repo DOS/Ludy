@@ -165,16 +165,11 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
           [orgId, uid, role],
         );
       }
-      await c.query(
-        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'finance.chief_accountant', $3, $4)`,
-        [orgId, scopedAdmin, entity1, owner],
-      );
 
       partyId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'customer', 'Priv Customer', $2) RETURNING id`,
+           VALUES ($1, 'organization', 'Priv Customer', $2) RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]!.id;
@@ -211,8 +206,9 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
 
       const connId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.channel_connection (org_id, kind, external_id, display_name, status, connected_by)
-           VALUES ($1, 'zalo_oa', 'oa-priv', 'OA Priv', 'active', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.channel_connection (
+             org_id, provider, external_account_id, display_name, status, connected_by
+           ) VALUES ($1, 'zalo_oa', 'oa-priv', 'OA Priv', 'active', $2) RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]!.id;
@@ -220,7 +216,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.conversation (
              org_id, channel_connection_id, kind, external_thread_id, party_id, last_seq
-           ) VALUES ($1, $2, 'zalo_oa', 'thread-priv', $3, 1) RETURNING id`,
+           ) VALUES ($1, $2, 'direct', 'thread-priv', $3, 1) RETURNING id`,
           [orgId, connId, partyId],
         )
       ).rows[0]!.id;
@@ -284,7 +280,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
         await c.query<{ id: string }>(
           `INSERT INTO ludy_hr.leave_request (
              org_id, legal_entity_id, employee_id, month, start_on, end_on, kind, days, status, created_by
-           ) VALUES ($1, $2, $3, '2026-12', '2026-12-29', '2026-12-30', 'annual', '2', 'approved', $4)
+           ) VALUES ($1, $2, $3, '2026-12', '2026-12-29', '2026-12-30', 'annual_leave', '2', 'approved', $4)
            RETURNING id`,
           [orgId, entity1, employeeId, owner],
         )
@@ -319,16 +315,9 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(adminUser) },
     );
-    expect(created.status).toBe('ok');
-    if (created.status !== 'ok') throw new Error('expected ok');
-    const flowId = created.value.id;
+    const flowId = created.id;
 
-    const enabled = await app.execute<FlowView>(
-      'kernel.flow.enable',
-      { flowId },
-      { orgId, actor: asUser(adminUser) },
-    );
-    expect(enabled.status).toBe('ok');
+    await app.execute<FlowView>('kernel.flow.enable', { flowId }, { orgId, actor: asUser(adminUser) });
 
     // Demote adminUser to member.
     await admin(async (c) => {
@@ -349,10 +338,8 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(dispatched.status).toBe('ok');
-    if (dispatched.status !== 'ok') throw new Error('expected ok');
-    expect(dispatched.value.status).toBe('blocked');
-    expect(dispatched.value.reasonCode).toBe('ACTOR_REVOKED');
+    expect(dispatched.status).toBe('blocked');
+    expect(dispatched.reasonCode).toBe('ACTOR_REVOKED');
 
     await admin(async (c) => {
       const flow = (
@@ -376,13 +363,13 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
   });
 
   it('refuses cross-entity records and confidential sign/meeting records the acting user cannot read', async () => {
-    // 1. Cross-entity voucher: scopedAdmin is restricted to entity1, voucher is in entity2.
+    // 1. Cross-entity voucher: flow is scoped to entity1, voucher belongs to entity2.
     const voucherEntity2Id = randomUUID();
     await admin(async (c) => {
       await c.query(
         `INSERT INTO ludy_finance.cash_voucher (
            org_id, id, voucher_type, number, voucher_date, cash_account, description, amount, legal_entity_id
-         ) VALUES ($1, $2, 'receipt', 9901, '2026-12-28', '1111', 'Branch 2 cash', '1000000', $3)`,
+         ) VALUES ($1, $2, 'cash_receipt', 9901, '2026-12-28', '1111', 'Branch 2 cash', '1000000', $3)`,
         [orgId, voucherEntity2Id, entity2],
       );
     });
@@ -405,25 +392,20 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(scopedAdmin) },
     );
-    expect(entityFlow.status).toBe('ok');
-    if (entityFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: entityFlow.value.id }, { orgId, actor: asUser(scopedAdmin) });
+    await app.execute('kernel.flow.enable', { flowId: entityFlow.id }, { orgId, actor: asUser(scopedAdmin) });
 
     const crossEntityDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: entityFlow.value.id,
+        flowId: entityFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'finance.voucher.recorded',
         rawPayload: { voucherId: voucherEntity2Id },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(crossEntityDispatch.status).toBe('ok');
-    if (crossEntityDispatch.status === 'ok') {
-      expect(crossEntityDispatch.value.status).toBe('blocked');
-      expect(crossEntityDispatch.value.reasonCode).toBe('RECORD_UNREADABLE');
-    }
+    expect(crossEntityDispatch.status).toBe('blocked');
+    expect(crossEntityDispatch.reasonCode).toBe('RECORD_UNREADABLE');
 
     // 2. Confidential eSign HR contract created by otherUser (owner not in retained_reader_ids).
     const secretEnvelopeId = randomUUID();
@@ -453,25 +435,20 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(signFlow.status).toBe('ok');
-    if (signFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: signFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: signFlow.id }, { orgId, actor: asUser(owner) });
 
     const signBlocked = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: signFlow.value.id,
+        flowId: signFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'sign.envelope.completed',
         rawPayload: { envelopeId: secretEnvelopeId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(signBlocked.status).toBe('ok');
-    if (signBlocked.status === 'ok') {
-      expect(signBlocked.value.status).toBe('blocked');
-      expect(signBlocked.value.reasonCode).toBe('RECORD_UNREADABLE');
-    }
+    expect(signBlocked.status).toBe('blocked');
+    expect(signBlocked.reasonCode).toBe('RECORD_UNREADABLE');
 
     // Grant owner explicit retained_reader_ids access -> succeeds with redacted step summary.
     await admin(async (c) => {
@@ -483,17 +460,14 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
     const signAllowed = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: signFlow.value.id,
+        flowId: signFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'sign.envelope.completed',
         rawPayload: { envelopeId: secretEnvelopeId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(signAllowed.status).toBe('ok');
-    if (signAllowed.status === 'ok') {
-      expect(signAllowed.value.status).toBe('succeeded');
-    }
+    expect(signAllowed.status).toBe('succeeded');
 
     // 3. Private meeting recorded by otherUser (owner not in meeting_reader).
     const privateMeetingId = randomUUID();
@@ -524,29 +498,24 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(meetingFlow.status).toBe('ok');
-    if (meetingFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: meetingFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: meetingFlow.id }, { orgId, actor: asUser(owner) });
 
     const meetingBlocked = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: meetingFlow.value.id,
+        flowId: meetingFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'meetings.minutes.published',
         rawPayload: { meetingId: privateMeetingId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(meetingBlocked.status).toBe('ok');
-    if (meetingBlocked.status === 'ok') {
-      expect(meetingBlocked.value.status).toBe('blocked');
-      expect(meetingBlocked.value.reasonCode).toBe('RECORD_UNREADABLE');
-    }
+    expect(meetingBlocked.status).toBe('blocked');
+    expect(meetingBlocked.reasonCode).toBe('RECORD_UNREADABLE');
   });
 
   it('executes all R0/R1 SystemActor adapters when authorized and fails closed on private channel or private project', async () => {
-    // Unauthorized Messenger channel post + unauthorized private project task must fail closed.
+    // Unauthorized Messenger channel post triggers pre-flight auto-pause (ACTOR_REVOKED / actor_permission_lost).
     const unauthChannelFlow = await app.execute<FlowView>(
       'kernel.flow.create',
       {
@@ -564,26 +533,33 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(unauthChannelFlow.status).toBe('ok');
-    if (unauthChannelFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: unauthChannelFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: unauthChannelFlow.id }, { orgId, actor: asUser(owner) });
 
     const chFail = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: unauthChannelFlow.value.id,
+        flowId: unauthChannelFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'crm.deal.won',
         rawPayload: { dealId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(chFail.status).toBe('ok');
-    if (chFail.status === 'ok') {
-      expect(chFail.value.status).toBe('failed');
-      expect(chFail.value.reasonCode).toBe('CHANNEL_ACCESS_DENIED');
-    }
+    expect(chFail.status).toBe('blocked');
+    expect(chFail.reasonCode).toBe('ACTOR_REVOKED');
 
+    await admin(async (c) => {
+      const f = (
+        await c.query<{ status: string; paused_reason: string | null }>(
+          'SELECT status, paused_reason FROM ludy_kernel.automation_flow WHERE id = $1',
+          [unauthChannelFlow.id],
+        )
+      ).rows[0]!;
+      expect(f.status).toBe('paused');
+      expect(f.paused_reason).toBe('actor_permission_lost');
+    });
+
+    // Unauthorized private project task must fail closed (even for an org owner not in project_member).
     const unauthProjectFlow = await app.execute<FlowView>(
       'kernel.flow.create',
       {
@@ -601,25 +577,20 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(unauthProjectFlow.status).toBe('ok');
-    if (unauthProjectFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: unauthProjectFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: unauthProjectFlow.id }, { orgId, actor: asUser(owner) });
 
     const projFail = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: unauthProjectFlow.value.id,
+        flowId: unauthProjectFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'crm.deal.won',
         rawPayload: { dealId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(projFail.status).toBe('ok');
-    if (projFail.status === 'ok') {
-      expect(projFail.value.status).toBe('failed');
-      expect(projFail.value.reasonCode).toBe('FORBIDDEN');
-    }
+    expect(projFail.status).toBe('failed');
+    expect(projFail.reasonCode).toBe('FORBIDDEN');
 
     // Now test ALL authorized R0/R1 adapters end-to-end as SystemActor (without triggering userOf(ctx.actor)).
     const allAdaptersFlow = await app.execute<FlowView>(
@@ -703,26 +674,22 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(allAdaptersFlow.status).toBe('ok');
-    if (allAdaptersFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: allAdaptersFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: allAdaptersFlow.id }, { orgId, actor: asUser(owner) });
 
     const allOk = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: allAdaptersFlow.value.id,
+        flowId: allAdaptersFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'crm.deal.stage_changed',
         rawPayload: { dealId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(allOk.status).toBe('ok');
-    if (allOk.status !== 'ok') throw new Error('expected ok');
-    expect(allOk.value.status).toBe('succeeded');
-    expect(allOk.value.stepsExecuted).toBe(8);
+    expect(allOk.status).toBe('succeeded');
+    expect(allOk.stepsExecuted).toBe(8);
 
-    // Also test kernel.calendar.leave_block_add via hr.leave.approved.
+    // Also test kernel.calendar.leave_block_add via hr.leave.approved (reads via SECURITY DEFINER HR snapshot helper).
     const leaveFlow = await app.execute<FlowView>(
       'kernel.flow.create',
       {
@@ -742,23 +709,19 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(leaveFlow.status).toBe('ok');
-    if (leaveFlow.status !== 'ok') throw new Error('expected ok');
-    await app.execute('kernel.flow.enable', { flowId: leaveFlow.value.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.enable', { flowId: leaveFlow.id }, { orgId, actor: asUser(owner) });
 
     const leaveOk = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
-        flowId: leaveFlow.value.id,
+        flowId: leaveFlow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'hr.leave.approved',
-        rawPayload: { leaveId: leaveRequestId },
+        rawPayload: { leaveRequestId },
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(leaveOk.status).toBe('ok');
-    if (leaveOk.status !== 'ok') throw new Error('expected ok');
-    expect(leaveOk.value.status).toBe('succeeded');
+    expect(leaveOk.status).toBe('succeeded');
 
     await admin(async (c) => {
       const calEvents = (

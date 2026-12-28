@@ -34,7 +34,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
   let app: Runtime;
   let worker: Runtime;
   let ownerA = '';
-  let scopedAdminA = '';
+  let scopedMemberA = '';
   let ownerB = '';
   let orgA = '';
   let orgB = '';
@@ -123,7 +123,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       });
 
     ownerA = await makeUser('owner-a');
-    scopedAdminA = await makeUser('scoped-admin-a');
+    scopedMemberA = await makeUser('scoped-member-a');
     ownerB = await makeUser('owner-b');
 
     ({ orgId: orgA } = await createOrg(app, asUser(ownerA), 'Flows RLS Org A'));
@@ -152,14 +152,14 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
 
       await c.query(
         `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
-         VALUES ($1, $2, 'admin')`,
-        [orgA, scopedAdminA],
+         VALUES ($1, $2, 'member')`,
+        [orgA, scopedMemberA],
       );
-      // Restrict scopedAdminA strictly to entityA1.
+      // Restrict scopedMemberA strictly to entityA1 so RESTRICTIVE le_scope hides entityA2.
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'finance.chief_accountant', $3, $4)`,
-        [orgA, scopedAdminA, entityA1, ownerA],
+         VALUES ($1, $2, 'finance.accountant', $3, $4)`,
+        [orgA, scopedMemberA, entityA1, ownerA],
       );
     });
   }, 300_000);
@@ -173,7 +173,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
     await root.end();
   });
 
-  it('enforces cross-org RLS and RESTRICTIVE le_scope on automation_flow and runs', async () => {
+  it('enforces cross-org RLS, RESTRICTIVE le_scope, and non-admin step config redaction', async () => {
     const baseStep = [
       {
         id: 'step_task',
@@ -194,9 +194,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       },
       { orgId: orgA, actor: asUser(ownerA) },
     );
-    expect(createdOrgWide.status).toBe('ok');
-    if (createdOrgWide.status !== 'ok') throw new Error('expected ok');
-    const orgWideFlowId = createdOrgWide.value.id;
+    const orgWideFlowId = createdOrgWide.id;
 
     const createdEntity1 = await app.execute<FlowView>(
       'kernel.flow.create',
@@ -209,9 +207,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       },
       { orgId: orgA, actor: asUser(ownerA) },
     );
-    expect(createdEntity1.status).toBe('ok');
-    if (createdEntity1.status !== 'ok') throw new Error('expected ok');
-    const entity1FlowId = createdEntity1.value.id;
+    const entity1FlowId = createdEntity1.id;
 
     const createdEntity2 = await app.execute<FlowView>(
       'kernel.flow.create',
@@ -224,22 +220,15 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       },
       { orgId: orgA, actor: asUser(ownerA) },
     );
-    expect(createdEntity2.status).toBe('ok');
-    if (createdEntity2.status !== 'ok') throw new Error('expected ok');
-    const entity2FlowId = createdEntity2.value.id;
+    const entity2FlowId = createdEntity2.id;
 
     // Org B cannot list, get, update, or enable any Org A flow.
     const listB = await app.query<FlowView[]>('kernel.flow.list', {}, { orgId: orgB, actor: asUser(ownerB) });
-    expect(listB.status).toBe('ok');
-    if (listB.status === 'ok') {
-      expect(listB.value).toHaveLength(0);
-    }
-    const getFromB = await app.query<FlowView>(
-      'kernel.flow.get',
-      { flowId: orgWideFlowId },
-      { orgId: orgB, actor: asUser(ownerB) },
-    );
-    expect(getFromB.status).toBe('refused');
+    expect(listB).toHaveLength(0);
+
+    await expect(
+      app.query<FlowView>('kernel.flow.get', { flowId: orgWideFlowId }, { orgId: orgB, actor: asUser(ownerB) }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
     const directReadB = await inUserContext(ownerB, orgB, async (c) => {
       const r = await c.query('SELECT id FROM ludy_kernel.automation_flow WHERE id = $1', [orgWideFlowId]);
@@ -247,69 +236,89 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
     });
     expect(directReadB).toEqual({ ok: true, value: 0 });
 
-    // Entity-scoped admin sees org-wide (NULL) and entityA1 flows, NEVER entityA2 flows.
+    // Entity-scoped member sees org-wide (NULL) and entityA1 flows via RESTRICTIVE le_scope, NEVER entityA2 flows.
+    const directReadScoped = await inUserContext(scopedMemberA, orgA, async (c) => {
+      const r = await c.query<{ id: string }>('SELECT id FROM ludy_kernel.automation_flow');
+      return r.rows.map((row) => row.id);
+    });
+    expect(directReadScoped.ok).toBe(true);
+    if (directReadScoped.ok) {
+      expect(directReadScoped.value).toContain(orgWideFlowId);
+      expect(directReadScoped.value).toContain(entity1FlowId);
+      expect(directReadScoped.value).not.toContain(entity2FlowId);
+    }
+
     const scopedList = await app.query<FlowView[]>(
       'kernel.flow.list',
       {},
-      { orgId: orgA, actor: asUser(scopedAdminA) },
+      { orgId: orgA, actor: asUser(scopedMemberA) },
     );
-    expect(scopedList.status).toBe('ok');
-    if (scopedList.status === 'ok') {
-      const ids = scopedList.value.map((f) => f.id);
-      expect(ids).toContain(orgWideFlowId);
-      expect(ids).toContain(entity1FlowId);
-      expect(ids).not.toContain(entity2FlowId);
-    }
+    const scopedIds = scopedList.map((f) => f.id);
+    expect(scopedIds).toContain(orgWideFlowId);
+    expect(scopedIds).toContain(entity1FlowId);
+    expect(scopedIds).not.toContain(entity2FlowId);
+    // Non-admin readers receive redacted step config and triggerConfig.
+    const scopedOrgWide = scopedList.find((f) => f.id === orgWideFlowId)!;
+    expect(scopedOrgWide.steps[0]?.config).toEqual({});
 
-    const scopedGetEntity2 = await app.query<FlowView>(
+    const ownerView = await app.query<FlowView>(
       'kernel.flow.get',
-      { flowId: entity2FlowId },
-      { orgId: orgA, actor: asUser(scopedAdminA) },
+      { flowId: orgWideFlowId },
+      { orgId: orgA, actor: asUser(ownerA) },
     );
-    expect(scopedGetEntity2.status).toBe('refused');
+    expect(ownerView.steps[0]?.config).toEqual({ title: 'Follow up deal' });
 
-    // Entity-scoped admin cannot create a flow targeting entityA2.
-    const scopedCreateEntity2 = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'Forbidden Entity 2 Flow',
-        triggerType: 'event',
-        triggerEvent: 'finance.voucher.recorded',
-        steps: baseStep,
-        legalEntityId: entityA2,
-      },
-      { orgId: orgA, actor: asUser(scopedAdminA) },
-    );
-    expect(scopedCreateEntity2.status).toBe('refused');
-    if (scopedCreateEntity2.status === 'refused') {
-      expect(scopedCreateEntity2.refusal.code).toBe('LEGAL_ENTITY_NOT_ALLOWED');
-    }
+    await expect(
+      app.query<FlowView>(
+        'kernel.flow.get',
+        { flowId: entity2FlowId },
+        { orgId: orgA, actor: asUser(scopedMemberA) },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    // automation_matching_flows returns ONLY enabled flows for that org and trigger_event.
-    const enableRes = await app.execute<FlowView>(
+    // Non-admin member cannot create flows.
+    await expect(
+      app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name: 'Forbidden Member Flow',
+          triggerType: 'event',
+          triggerEvent: 'finance.voucher.recorded',
+          steps: baseStep,
+          legalEntityId: entityA1,
+        },
+        { orgId: orgA, actor: asUser(scopedMemberA) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // automation_matching_flows returns ONLY enabled flows for that org and trigger_event (worker-only helper).
+    await app.execute<FlowView>(
       'kernel.flow.enable',
       { flowId: orgWideFlowId },
       { orgId: orgA, actor: asUser(ownerA) },
     );
-    expect(enableRes.status).toBe('ok');
 
-    const matches = await admin(async (c) => {
-      const r = await c.query<{ id: string }>(
-        'SELECT id FROM ludy_kernel.automation_matching_flows($1::uuid, $2::text)',
-        [orgA, 'crm.deal.won'],
-      );
-      return r.rows.map((row) => row.id);
-    });
-    expect(matches).toEqual([orgWideFlowId]);
+    const wc = createDbClient({ connectionString: workerUrl }, dbIds);
+    await wc.connect();
+    try {
+      const matches = (
+        await wc.query<{ flow_id: string }>(
+          'SELECT flow_id FROM ludy_kernel.automation_matching_flows($1::uuid, $2::text)',
+          [orgA, 'crm.deal.won'],
+        )
+      ).rows.map((row) => row.flow_id);
+      expect(matches).toEqual([orgWideFlowId]);
 
-    const otherOrgMatches = await admin(async (c) => {
-      const r = await c.query<{ id: string }>(
-        'SELECT id FROM ludy_kernel.automation_matching_flows($1::uuid, $2::text)',
-        [orgB, 'crm.deal.won'],
-      );
-      return r.rows.map((row) => row.id);
-    });
-    expect(otherOrgMatches).toEqual([]);
+      const otherOrgMatches = (
+        await wc.query<{ flow_id: string }>(
+          'SELECT flow_id FROM ludy_kernel.automation_matching_flows($1::uuid, $2::text)',
+          [orgB, 'crm.deal.won'],
+        )
+      ).rows.map((row) => row.flow_id);
+      expect(otherOrgMatches).toEqual([]);
+    } finally {
+      await wc.end();
+    }
   });
 
   it('prunes 90-day terminal runs without hitting proposal_status_guard and supports column-scoped ON DELETE SET NULL (source_flow_id)', async () => {
@@ -330,9 +339,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       },
       { orgId: orgB, actor: asUser(ownerB) },
     );
-    expect(created.status).toBe('ok');
-    if (created.status !== 'ok') throw new Error('expected ok');
-    const flowId = created.value.id;
+    const flowId = created.id;
 
     const oldRunId = randomUUID();
     const recentRunId = randomUUID();
@@ -374,9 +381,9 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_step_run (
            org_id, id, run_id, step_index, step_id, step_kind, action_type,
-           risk_tier, execution_mode, status, started_at, finished_at
-         ) VALUES ($1, $2, $3, 0, 's1', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded', $4, $4)`,
-        [orgB, stepOldId, oldRunId, oldTs],
+           risk_tier, execution_mode, status, step_idempotency_key, started_at, finished_at
+         ) VALUES ($1, $2, $3, 0, 's1', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded', $4, $5, $5)`,
+        [orgB, stepOldId, oldRunId, `flow:${oldRunId}:step:0`, oldTs],
       );
 
       await c.query(
@@ -450,12 +457,19 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
     const runId = randomUUID();
     const stepId = randomUUID();
     const emittedId = randomUUID();
+    const dayMs = 86_400_000;
 
     await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow (
-           org_id, id, name, status, trigger_type, trigger_event, steps, created_by, updated_by
-         ) VALUES ($1, $2, 'Purge Target Flow', 'draft', 'event', 'crm.deal.won', '[]'::jsonb, $3, $3)`,
+           org_id, id, name, status, trigger_type, trigger_event, steps, max_risk, created_by, updated_by
+         ) VALUES (
+           $1, $2, 'Purge Target Flow', 'draft', 'event', 'crm.deal.won',
+           '[{"id":"s1","kind":"action","actionType":"kernel.flow.create_task","config":{"title":"x"}}]'::jsonb,
+           'R1', $3, $3
+         )`,
         [orgA, flowId, ownerA],
       );
       await c.query(
@@ -468,9 +482,9 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_step_run (
            org_id, id, run_id, step_index, step_id, step_kind, action_type,
-           risk_tier, execution_mode, status
-         ) VALUES ($1, $2, $3, 0, 's1', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded')`,
-        [orgA, stepId, runId],
+           risk_tier, execution_mode, status, step_idempotency_key
+         ) VALUES ($1, $2, $3, 0, 's1', 'action', 'kernel.flow.create_task', 'R1', 'auto_executed', 'succeeded', $4)`,
+        [orgA, stepId, runId, `flow:${runId}:step:0`],
       );
       await c.query(
         `INSERT INTO ludy_kernel.automation_flow_emitted_event (org_id, event_id, run_id, step_run_id)
@@ -478,9 +492,44 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
         [orgA, emittedId, runId, stepId],
       );
 
-      // Run org_purge on orgA cleanly.
-      await c.query('SELECT ludy_kernel.org_purge($1::uuid)', [orgA]);
+      await c.query(`UPDATE ludy_kernel.tenant SET status = 'offboarding' WHERE org_id = $1`, [orgA]);
+      await c.query(
+        `INSERT INTO ludy_kernel.audit_event (org_id, occurred_at, actor_type, actor_id, command, command_id, outcome, input_sha256, detail)
+         VALUES ($1, $2, 'user', $3, 'kernel.org.offboard', $4, 'ok', $5, '{}'::jsonb),
+                ($1, $6, 'system', NULL, 'kernel.org.export.record', $7, 'ok', $5, '{"format":"crove.org-export.v2"}'::jsonb)`,
+        [
+          orgA,
+          new Date(Date.now() - 36 * dayMs),
+          ownerA,
+          randomUUID(),
+          '0'.repeat(64),
+          new Date(Date.now() - 31 * dayMs),
+          randomUUID(),
+        ],
+      );
+      await c.query('COMMIT');
+    });
 
+    // Run org_purge(30) as ludy_worker inside system context for orgA.
+    const wc = createDbClient({ connectionString: workerUrl }, dbIds);
+    await wc.connect();
+    try {
+      await wc.query('BEGIN');
+      await wc.query('SELECT ludy_kernel.enter_system_context($1::uuid)', [orgA]);
+      const purged = await wc.query<{ outcome: string; counts: { deleted: Record<string, number> } }>(
+        'SELECT outcome, counts FROM ludy_kernel.org_purge(30)',
+      );
+      expect(purged.rows[0]?.outcome).toBe('ok');
+      expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow']).toBeGreaterThanOrEqual(1);
+      expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_run']).toBeGreaterThanOrEqual(1);
+      expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_step_run']).toBeGreaterThanOrEqual(1);
+      expect(purged.rows[0]?.counts.deleted['ludy_kernel.automation_flow_emitted_event']).toBeGreaterThanOrEqual(1);
+      await wc.query('COMMIT');
+    } finally {
+      await wc.end();
+    }
+
+    await admin(async (c) => {
       for (const tbl of [
         'ludy_kernel.automation_flow',
         'ludy_kernel.automation_flow_run',
@@ -494,7 +543,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
 
       // Org B tenant row must remain completely intact.
       const orgBExists = (
-        await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.tenant WHERE id = $1', [orgB])
+        await c.query<{ n: number }>('SELECT count(*)::int AS n FROM ludy_kernel.tenant WHERE org_id = $1', [orgB])
       ).rows[0]!.n;
       expect(orgBExists).toBe(1);
     });

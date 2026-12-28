@@ -140,19 +140,10 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       partyId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'customer', 'Acme Co', $2) RETURNING id`,
+           VALUES ($1, 'organization', 'Acme Co', $2) RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]!.id;
-
-      const pipelineId = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'supplier', 'Dummy', $2) RETURNING id`,
-          [orgId, owner],
-        )
-      ).rows[0]!.id;
-      expect(pipelineId).toBeTruthy();
 
       const realPipeline = (
         await c.query<{ id: string }>(
@@ -179,8 +170,9 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
 
       const channelConnId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.channel_connection (org_id, kind, external_id, display_name, status, connected_by)
-           VALUES ($1, 'zalo_oa', 'oa-1', 'Main OA', 'active', $2) RETURNING id`,
+          `INSERT INTO ludy_kernel.channel_connection (
+             org_id, provider, external_account_id, display_name, status, connected_by
+           ) VALUES ($1, 'zalo_oa', 'oa-1', 'Main OA', 'active', $2) RETURNING id`,
           [orgId, owner],
         )
       ).rows[0]!.id;
@@ -188,8 +180,12 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       conversationId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_kernel.conversation (
-             org_id, channel_connection_id, kind, external_thread_id, party_id, last_seq
-           ) VALUES ($1, $2, 'zalo_oa', 'thread-1', $3, 1) RETURNING id`,
+             org_id, channel_connection_id, kind, external_thread_id, party_id, last_seq,
+             last_inbound_at, reply_window_until
+           ) VALUES (
+             $1, $2, 'direct', 'thread-1', $3, 1,
+             pg_catalog.now(), pg_catalog.now() + interval '24 hours'
+           ) RETURNING id`,
           [orgId, channelConnId, partyId],
         )
       ).rows[0]!.id;
@@ -206,7 +202,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
   });
 
   it('never auto-executes R2/R3 actions, enforces SINGLE_APPROVAL_COMMANDS, and stamps AI-off taint', async () => {
-    const createRes = await app.execute<FlowView>(
+    const created = await app.execute<FlowView>(
       'kernel.flow.create',
       {
         name: 'AI Draft + Reply Proposal + Tainted Task',
@@ -243,11 +239,12 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
             config: {
               title: 'Draft receipt voucher',
               payload: {
-                type: 'receipt',
-                voucherDate: '2026-12-28',
+                type: 'cash_receipt',
+                date: '2026-12-28',
                 cashAccount: '1111',
+                partyId,
                 description: 'Deposit for deal {{trigger.deal.id}}',
-                amount: '50000000',
+                lines: [{ account: '131', amount: '50000000' }],
               },
             },
           },
@@ -263,49 +260,38 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       },
       { orgId, actor: asUser(owner) },
     );
-    expect(createRes.status).toBe('ok');
-    if (createRes.status !== 'ok') throw new Error('expected ok');
-    const flowId = createRes.value.id;
-    expect(createRes.value.maxRisk).toBe('R3');
+    const flowId = created.id;
+    expect(created.maxRisk).toBe('R3');
 
-    const enableRes = await app.execute<FlowView>(
-      'kernel.flow.enable',
-      { flowId },
-      { orgId, actor: asUser(owner) },
-    );
-    expect(enableRes.status).toBe('ok');
+    await app.execute<FlowView>('kernel.flow.enable', { flowId }, { orgId, actor: asUser(owner) });
 
     // Direct user call to system-only commands must be refused with FORBIDDEN.
-    const directDispatch = await app.execute(
-      'kernel.flow.dispatch',
-      {
-        flowId,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'crm.deal.won',
-        rawPayload: { dealId },
-      },
-      { orgId, actor: asUser(owner) },
-    );
-    expect(directDispatch.status).toBe('refused');
-    if (directDispatch.status === 'refused') {
-      expect(directDispatch.refusal.code).toBe('FORBIDDEN');
-    }
+    await expect(
+      app.execute(
+        'kernel.flow.dispatch',
+        {
+          flowId,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'crm.deal.won',
+          rawPayload: { dealId },
+        },
+        { orgId, actor: asUser(owner) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const directProposalReq = await app.execute(
-      'kernel.proposal.request_from_flow',
-      {
-        flowId,
-        flowRunId: randomUUID(),
-        actingUserId: owner,
-        command: 'kernel.conversation.reply_approved',
-        payload: { conversationId, body: 'Bypass attempt' },
-      },
-      { orgId, actor: asUser(owner) },
-    );
-    expect(directProposalReq.status).toBe('refused');
-    if (directProposalReq.status === 'refused') {
-      expect(directProposalReq.refusal.code).toBe('FORBIDDEN');
-    }
+    await expect(
+      app.execute(
+        'kernel.proposal.request_from_flow',
+        {
+          flowId,
+          flowRunId: randomUUID(),
+          actingUserId: owner,
+          command: 'kernel.conversation.reply_approved',
+          payload: { conversationId, body: 'Bypass attempt' },
+        },
+        { orgId, actor: asUser(owner) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     // Dispatch as system actor.
     const dispatchRes = await worker.execute<FlowDispatchResult>(
@@ -318,12 +304,10 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       },
       { orgId, actor: SYSTEM_FLOW },
     );
-    expect(dispatchRes.status).toBe('ok');
-    if (dispatchRes.status !== 'ok') throw new Error('expected ok');
 
-    expect(dispatchRes.value.status).toBe('waiting_approval');
-    expect(dispatchRes.value.proposalsEnqueued).toHaveLength(2);
-    const [replyProposalId, voucherProposalId] = dispatchRes.value.proposalsEnqueued;
+    expect(dispatchRes.status).toBe('waiting_approval');
+    expect(dispatchRes.proposalsEnqueued).toHaveLength(2);
+    const [replyProposalId, voucherProposalId] = dispatchRes.proposalsEnqueued;
     expect(replyProposalId).toBeTruthy();
     expect(voucherProposalId).toBeTruthy();
 
@@ -371,7 +355,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
         expect(p.tainted).toBe(true);
         expect(p.legal_entity_id).toBe(defaultEntityId);
         expect(p.source_flow_id).toBe(flowId);
-        expect(p.source_flow_run_id).toBe(dispatchRes.value.runId);
+        expect(p.source_flow_run_id).toBe(dispatchRes.runId);
         expect(p.authors).toEqual([{ type: 'system', component: 'kernel.flows' }]);
       }
 
@@ -399,7 +383,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
            FROM ludy_kernel.automation_flow_step_run
            WHERE org_id = $1 AND run_id = $2
            ORDER BY step_index ASC`,
-          [orgId, dispatchRes.value.runId],
+          [orgId, dispatchRes.runId],
         )
       ).rows;
       expect(steps).toEqual([
@@ -435,29 +419,30 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
     });
 
     // SINGLE_APPROVAL_COMMANDS invariant: approve_many MUST refuse flow-created kernel.conversation.reply_approved!
-    const bulkApprove = await app.execute(
+    const bulkApprove = await app.execute<{
+      results: Array<{ id: string; outcome: string; code?: string; rule?: string | null }>;
+    }>(
       'kernel.proposal.approve_many',
-      { proposalIds: [replyProposalId] },
+      { items: [{ id: replyProposalId!, revision: 1 }] },
       { orgId, actor: asMfa(secondAdmin) },
     );
-    expect(bulkApprove.status).toBe('refused');
-    if (bulkApprove.status === 'refused') {
-      expect(bulkApprove.refusal.code).toBe('BULK_NOT_ALLOWED');
-    }
+    expect(bulkApprove.results).toEqual([
+      { id: replyProposalId, outcome: 'refused', code: 'BULK_NOT_ALLOWED', rule: null },
+    ]);
 
     // Single human approval with AAL2 MFA executes the flow-created proposal cleanly.
-    const singleApprove = await app.execute(
+    const singleApprove = await app.execute<Record<string, unknown>>(
       'kernel.proposal.approve',
-      { proposalId: replyProposalId, revision: 1 },
+      { id: replyProposalId!, revision: 1 },
       { orgId, actor: asMfa(secondAdmin) },
     );
-    expect(singleApprove.status).toBe('ok');
+    expect(singleApprove).toBeDefined();
   });
 
   it('evaluates conditions with exact Decimal money arithmetic and blocks prototype pollution in templates', () => {
     const allowlist = {
-      'deal.amount': 'money' as const,
-      'deal.title': 'string' as const,
+      'deal.amount': { kind: 'decimal' as const },
+      'deal.title': { kind: 'string' as const },
     };
 
     // Exact decimal money comparison (0.1 + 0.2 style precision edge case).
@@ -467,7 +452,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
           combinator: 'and',
           rules: [{ kind: 'rule', field: 'deal.amount', op: 'gt', value: '10000000.00' }],
         },
-        { 'deal.amount': '10000000.01' },
+        new Map<string, unknown>([['deal.amount', '10000000.01']]),
         allowlist,
       ),
     ).toBe(true);
@@ -478,7 +463,19 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
           combinator: 'and',
           rules: [{ kind: 'rule', field: 'deal.amount', op: 'gt', value: '10000000.01' }],
         },
-        { 'deal.amount': '10000000.01' },
+        new Map<string, unknown>([['deal.amount', '10000000.01']]),
+        allowlist,
+      ),
+    ).toBe(false);
+
+    // JS number operands fail closed on decimal money fields (string decimals only).
+    expect(
+      evaluateFlowConditions(
+        {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'deal.amount', op: 'gt', value: 10000000 }],
+        },
+        new Map<string, unknown>([['deal.amount', '10000000.01']]),
         allowlist,
       ),
     ).toBe(false);
@@ -490,7 +487,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
           combinator: 'and',
           rules: [{ kind: 'rule', field: 'deal.secretField', op: 'is_set' }],
         },
-        { 'deal.secretField': 'leak' },
+        new Map<string, unknown>([['deal.secretField', 'leak']]),
         allowlist,
       ),
     ).toBe(false);
@@ -499,13 +496,21 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
     const rendered = interpolateFlowTemplate(
       'A={{trigger.__proto__.polluted}} B={{trigger.constructor.name}} C={{trigger.deal.title}} D={{steps.ai.body}}',
       {
-        trigger: { 'deal.title': '{{steps.ai.secret}}' },
-        steps: { ai: { body: 'Draft', secret: 'LEAKED' } },
+        trigger: new Map<string, unknown>([['deal.title', '{{steps.ai.secret}}']]),
+        steps: new Map<string, Map<string, unknown>>([
+          [
+            'ai',
+            new Map<string, unknown>([
+              ['body', 'Draft'],
+              ['secret', 'LEAKED'],
+            ]),
+          ],
+        ]),
       },
       new Set(['ai']),
       500,
     );
-    expect(rendered.value).toBe('A= B= C={{steps.ai.secret}} D=Draft');
-    expect(rendered.tainted).toBe(true);
+    expect(rendered.text).toBe('A= B= C={{steps.ai.secret}} D=Draft');
+    expect(rendered.usedTainted).toBe(true);
   });
 });

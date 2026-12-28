@@ -6682,18 +6682,22 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           }
           const rows = plan.rest;
           const priorities = finance ? await extractPriorities(trx, rows) : new Map<OutboxRow, number>();
-          // Ludy Flows (#13408): look up enabled matching flows per trigger event inside the relay transaction before dispatching jobs.
+          // Ludy Flows (#13408): look up enabled matching flows per unique (org_id, trigger_event) pair per relay batch.
           const matchingFlowsByEvent = new Map<string, string[]>();
+          const flowLookupCache = new Map<string, string[]>();
           for (const row of rows) {
             if (!FLOW_EVENT_TRIGGER_SET.has(row.type)) continue;
-            const { rows: matchedFlows } = await sql<{ flow_id: string }>`
-              SELECT flow_id
-              FROM ludy_kernel.automation_matching_flows(${row.org_id}::uuid, ${row.type}::text)`.execute(trx);
-            if (matchedFlows.length > 0) {
-              matchingFlowsByEvent.set(
-                row.event_id,
-                matchedFlows.map((m) => m.flow_id),
-              );
+            const cacheKey = `${row.org_id}:${row.type}`;
+            let flowIds = flowLookupCache.get(cacheKey);
+            if (flowIds === undefined) {
+              const { rows: matchedFlows } = await sql<{ flow_id: string }>`
+                SELECT flow_id
+                FROM ludy_kernel.automation_matching_flows(${row.org_id}::uuid, ${row.type}::text)`.execute(trx);
+              flowIds = matchedFlows.map((m) => m.flow_id);
+              flowLookupCache.set(cacheKey, flowIds);
+            }
+            if (flowIds.length > 0) {
+              matchingFlowsByEvent.set(row.event_id, flowIds);
             }
           }
           // A failed send rolls back the claim and the batch is relayed again. Each row's step gets `boss` on the claim's

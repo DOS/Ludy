@@ -40,13 +40,6 @@ function parseDecimalSafe(value: unknown): Decimal | null {
       return null;
     }
   }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    try {
-      return new Decimal(String(value));
-    } catch {
-      return null;
-    }
-  }
   return null;
 }
 
@@ -215,6 +208,15 @@ export function validateConditionFields(
         }
         if ((item.op === 'contains' || item.op === 'not_contains' || item.op === 'starts_with') && spec.kind !== 'string') {
           return `String operator '${item.op}' is not valid for field '${item.field}'`;
+        }
+        if (spec.kind === 'decimal' && item.op !== 'is_set' && item.op !== 'is_empty') {
+          if (item.op === 'in' || item.op === 'not_in') {
+            if (!Array.isArray(item.value) || item.value.some((v) => parseDecimalSafe(v) === null)) {
+              return `Decimal list condition on '${item.field}' must contain valid decimal strings`;
+            }
+          } else if (parseDecimalSafe(item.value) === null) {
+            return `Decimal condition on '${item.field}' must use a valid decimal string`;
+          }
         }
       } else {
         const err = checkGroup(item, depth + 1);

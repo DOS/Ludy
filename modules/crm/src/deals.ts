@@ -744,7 +744,8 @@ export const dealMove = defineCommand({
           });
         }
       }
-    } else if (stage.id !== before.stage_id && stage.kind !== 'won') {
+    }
+    if (stage.id !== before.stage_id) {
       const canEmitStageChanged =
         ctx.actor.type === 'system' ||
         (ctx.actor.type === 'user' &&
@@ -873,6 +874,9 @@ export const flowMoveDeal = defineCommand({
         });
       }
     }
+    if (before.stage_kind === 'won' && stage.kind !== 'won') {
+      await revokeReferralRewardOnDealReopenInTrx(ctx, { dealId: input.dealId, userId: input.actingUserId });
+    }
     if (!sameClosedKind && stage.kind === 'won') {
       await ctx.emit('crm.deal.won', {
         deal_id: input.dealId,
@@ -881,7 +885,29 @@ export const flowMoveDeal = defineCommand({
         currency: before.currency,
         won_at: ctx.now.toISOString(),
       });
-    } else if (!sameStage && stage.kind !== 'won') {
+      if (before.amount !== null && money(before.amount).gt(0)) {
+        const linkedOrder = await ctx.trx
+          .selectFrom('ludy_crm.sales_order')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('deal_id', '=', input.dealId)
+          .where('status', '=', 'confirmed')
+          .limit(1)
+          .executeTakeFirst();
+        if (!linkedOrder) {
+          await evaluateAndIssueReferralRewardInTrx(ctx, {
+            sourceKind: 'deal',
+            dealId: input.dealId,
+            partyId: before.party_id,
+            amount: money(before.amount).toFixed(),
+            currency: before.currency,
+            referredByPartyId: before.referred_by_party_id,
+            userId: input.actingUserId,
+          });
+        }
+      }
+    }
+    if (!sameStage) {
       await ctx.emit('crm.deal.stage_changed', {
         dealId: input.dealId,
         partyId: before.party_id,
