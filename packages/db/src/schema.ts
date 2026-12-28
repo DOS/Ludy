@@ -6419,7 +6419,7 @@ export type MailFolderTable = Refine<
     kind: MailFolderKind;
   }
 >;
-export type MailMessageTable = Refine<
+export type LudyMailMessageTable = Refine<
   G.MailMessageTable,
   {
     direction: MailMessageDirection;
@@ -6441,7 +6441,7 @@ type Refined = Tables<{
   'ludy_mail.folder': MailFolderTable;
   'ludy_mail.mailbox_account': MailMailboxAccountTable;
   'ludy_mail.mailbox_member': MailMailboxMemberTable;
-  'ludy_mail.message': MailMessageTable;
+  'ludy_mail.message': LudyMailMessageTable;
   'ludy_mail.thread_link': MailThreadLinkTable;
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;

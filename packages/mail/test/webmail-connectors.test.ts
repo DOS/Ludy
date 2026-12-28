@@ -111,10 +111,25 @@ describe('@ludy/mail webmail connectors', () => {
     ).rejects.toMatchObject({ code: 'MAILBOX_SCOPE_MISSING', status: 422 });
   });
 
-  it('paginates Microsoft Graph folders, traverses childFolders, and blocks off-host @odata.nextLink', async () => {
+  it('paginates Microsoft Graph folders using well-known endpoints (no wellKnownName $select), traverses childFolders, and blocks off-host @odata.nextLink', async () => {
     const calls: string[] = [];
+    const wellKnownIds: Record<string, string> = {
+      inbox: 'inbox-1',
+      sentitems: 'sent-1',
+      drafts: 'drafts-1',
+      junkemail: 'spam-1',
+      deleteditems: 'trash-1',
+    };
     const mockRequest = async (url: string) => {
       calls.push(url);
+      expect(url).not.toContain('wellKnownName');
+      const wkMatch = /\/me\/mailFolders\/([a-z]+)\?\$select=id$/.exec(url);
+      if (wkMatch) {
+        const id = wellKnownIds[wkMatch[1]!];
+        return id
+          ? { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id }), 'utf8') }
+          : { status: 404, headers: {}, body: Buffer.from('{}', 'utf8') };
+      }
       if (url.includes('/childFolders')) {
         return {
           status: 200,
@@ -133,7 +148,7 @@ describe('@ludy/mail webmail connectors', () => {
           headers: {},
           body: Buffer.from(
             JSON.stringify({
-              value: [{ id: 'sent-1', displayName: 'Sent Items', wellKnownName: 'sentitems', childFolderCount: 0 }],
+              value: [{ id: 'sent-1', displayName: 'Thư đã gửi', childFolderCount: 0 }],
             }),
             'utf8',
           ),
@@ -144,7 +159,7 @@ describe('@ludy/mail webmail connectors', () => {
         headers: {},
         body: Buffer.from(
           JSON.stringify({
-            value: [{ id: 'inbox-1', displayName: 'Inbox', wellKnownName: 'inbox', childFolderCount: 1 }],
+            value: [{ id: 'inbox-1', displayName: 'Hộp thư đến', childFolderCount: 1 }],
             '@odata.nextLink': 'https://graph.microsoft.com/v1.0/me/mailFolders?$skip=1',
           }),
           'utf8',
@@ -154,23 +169,28 @@ describe('@ludy/mail webmail connectors', () => {
     const outlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: mockRequest as never });
     const folders = await outlook.listFolders('access-tok');
     expect(folders.map((f) => [f.providerFolderId, f.name, f.kind])).toEqual([
-      ['inbox-1', 'Inbox', 'inbox'],
-      ['sent-1', 'Sent Items', 'sent'],
-      ['child-1', 'Inbox/VIP', 'custom'],
+      ['inbox-1', 'Hộp thư đến', 'inbox'],
+      ['sent-1', 'Thư đã gửi', 'sent'],
+      ['child-1', 'Hộp thư đến/VIP', 'custom'],
     ]);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(9);
 
-    const evilRequest = async () => ({
-      status: 200,
-      headers: {},
-      body: Buffer.from(
-        JSON.stringify({
-          value: [],
-          '@odata.nextLink': 'https://evil.example/steal-token',
-        }),
-        'utf8',
-      ),
-    });
+    const evilRequest = async (url: string) => {
+      if (url.endsWith('?$select=id')) {
+        return { status: 404, headers: {}, body: Buffer.from('{}', 'utf8') };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: Buffer.from(
+          JSON.stringify({
+            value: [],
+            '@odata.nextLink': 'https://evil.example/steal-token',
+          }),
+          'utf8',
+        ),
+      };
+    };
     const evilOutlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: evilRequest as never });
     await expect(evilOutlook.listFolders('access-tok')).rejects.toMatchObject({ code: 'MAILBOX_HOST_BLOCKED' });
   });

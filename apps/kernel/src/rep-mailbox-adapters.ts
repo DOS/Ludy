@@ -13,7 +13,6 @@ import { z } from 'zod';
 import type { RepMailboxProvider } from '@ludy/kernel-contract';
 import { DomainError, guardedRequest, type CredentialBinding, type EgressOptions } from '@ludy/kernel-runtime';
 import {
-  OAUTH_MAILBOX_ALLOWED_HOSTS,
   assertAllowedOAuthMailboxUrl,
   extractBareEmail,
   extractEmailList,
@@ -42,8 +41,6 @@ export const OUTLOOK_OAUTH_SCOPES = [
   'Mail.ReadWrite',
   'Mail.Send',
 ] as const;
-
-export const REP_MAILBOX_ALLOWED_HOSTS: Readonly<Record<RepMailboxProvider, ReadonlySet<string>>> = OAUTH_MAILBOX_ALLOWED_HOSTS;
 
 const TENANT_SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
 

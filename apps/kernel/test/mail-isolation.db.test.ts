@@ -259,7 +259,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     const privateBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect',
-      { provider: 'sandbox', emailAddress: 'member-a@company.vn', displayName: 'Member A Inbox' },
+      { provider: 'sandbox', emailAddress: 'member-a@example.com', displayName: 'Member A Inbox' },
       { actor: asUser(memberA.id), orgId },
     );
     expect(privateBox.scope).toBe('private');
@@ -314,14 +314,14 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await expect(
       api.execute(
         'mail.mailbox.connect_shared',
-        { provider: 'sandbox', emailAddress: 'support@company.vn', displayName: 'Support' },
+        { provider: 'sandbox', emailAddress: 'support@example.com', displayName: 'Support' },
         { actor: asUser(sender.id), orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
 
     const sharedBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect_shared',
-      { provider: 'sandbox', emailAddress: 'support@company.vn', displayName: 'Support' },
+      { provider: 'sandbox', emailAddress: 'support@example.com', displayName: 'Support' },
       { actor: asUser(owner.id), orgId },
     );
     expect(sharedBox.scope).toBe('shared');
@@ -352,7 +352,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     // Trigger rejects attaching a mailbox_member row to a private mailbox even at SQL level.
     const privateBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect',
-      { provider: 'sandbox', emailAddress: 'sender-priv@company.vn', displayName: 'Sender Private' },
+      { provider: 'sandbox', emailAddress: 'sender-priv@example.com', displayName: 'Sender Private' },
       { actor: asUser(sender.id), orgId },
     );
     await expect(
@@ -448,7 +448,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     const sharedA = await api.execute<MailMailboxView>(
       'mail.mailbox.connect_shared',
-      { provider: 'sandbox', emailAddress: 'sales@orga.vn', displayName: 'Sales A' },
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales A' },
       { actor: asUser(ownerA.id), orgId: orgA },
     );
     const htmlKey = mailKey(orgA, sha256Hex(Buffer.from('<p>hello</p>')));
@@ -510,12 +510,12 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     const sharedBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect_shared',
-      { provider: 'sandbox', emailAddress: 'billing@offboard.vn', displayName: 'Billing Shared' },
+      { provider: 'sandbox', emailAddress: 'billing@example.com', displayName: 'Billing Shared' },
       { actor: asUser(owner.id), orgId },
     );
     const privateBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect',
-      { provider: 'sandbox', emailAddress: 'secret-personal@offboard.vn', displayName: 'Personal Box' },
+      { provider: 'sandbox', emailAddress: 'secret-personal@example.com', displayName: 'Personal Box' },
       { actor: asUser(member.id), orgId },
     );
 
@@ -526,10 +526,30 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await blobStore.put(htmlKey, htmlBytes);
     await blobStore.put(attKey, attBytes);
 
-    await seedThreadAndMessage(orgId, sharedBox.id, {
+    const sharedSeed = await seedThreadAndMessage(orgId, sharedBox.id, {
       subject: 'Invoice #100',
       sanitizedHtmlKey: htmlKey,
       attachmentStorageKey: attKey,
+    });
+    // Also add an author_only draft inside the shared thread and taint the thread metadata to verify mixed-thread export sanitization.
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_mail.message (
+           org_id, mailbox_id, thread_id, folder_id, direction, status,
+           draft_author_user_id, draft_visibility, from_address, to_addresses, subject, body_text
+         )
+         VALUES ($1, $2, $3, $4, 'outbound', 'draft', $5, 'author_only',
+                 'owner@example.com', '[{"address":"secret-recipient@example.com"}]'::jsonb,
+                 'Mixed private draft secret', 'Confidential draft body')`,
+        [orgId, sharedBox.id, sharedSeed.threadId, sharedSeed.folderId, owner.id],
+      );
+      await c.query(
+        `UPDATE ludy_mail.thread
+            SET snippet = 'Mixed private draft secret',
+                ai_summary = 'Mixed private draft secret summary'
+          WHERE org_id = $1 AND id = $2`,
+        [orgId, sharedSeed.threadId],
+      );
     });
     const privateDraftAttKey = mailKey(orgId, sha256Hex(Buffer.from('author-only-draft-pdf')));
     await seedThreadAndMessage(orgId, sharedBox.id, {
@@ -570,20 +590,23 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     }
 
     expect(exported['mail.shared_mailbox']).toHaveLength(1);
-    expect(exported['mail.shared_mailbox']![0]).toMatchObject({ id: sharedBox.id, scope: 'shared', email_address: 'billing@offboard.vn' });
+    expect(exported['mail.shared_mailbox']![0]).toMatchObject({ id: sharedBox.id, scope: 'shared', email_address: 'billing@example.com' });
     expect(exported['mail.shared_member']).toHaveLength(1);
     expect(exported['mail.shared_folder']!.length).toBeGreaterThanOrEqual(1);
-    expect(exported['mail.shared_thread']).toHaveLength(2);
-    expect(exported['mail.shared_thread_folder']).toHaveLength(2);
+    expect(exported['mail.shared_thread']).toHaveLength(1);
+    expect(exported['mail.shared_thread']![0]).toMatchObject({ id: sharedSeed.threadId, subject: 'Invoice #100', message_count: 1, ai_summary: null });
+    expect(exported['mail.shared_thread_folder']).toHaveLength(1);
     expect(exported['mail.shared_message']).toHaveLength(1);
     expect(exported['mail.shared_message']![0]).toMatchObject({ subject: 'Invoice #100' });
     expect(exported['mail.shared_attachment']).toHaveLength(1);
     expect(exported['mail.shared_attachment']![0]).toMatchObject({ storage_key: attKey });
-    expect(exported['mail.shared_thread_link']).toHaveLength(2);
+    expect(exported['mail.shared_thread_link']).toHaveLength(1);
     expect(exported['mail.private_count']).toEqual([{ org_id: orgId, owner_user_id: member.id, private_mailbox_count: 1 }]);
-    expect(JSON.stringify(exported)).not.toContain('secret-personal@offboard.vn');
+    expect(JSON.stringify(exported)).not.toContain('secret-personal@example.com');
     expect(JSON.stringify(exported)).not.toContain('Private medical receipt');
     expect(JSON.stringify(exported)).not.toContain('Unshared author draft');
+    expect(JSON.stringify(exported)).not.toContain('Mixed private draft secret');
+    expect(JSON.stringify(exported)).not.toContain('secret-recipient@example.com');
     expect(JSON.stringify(exported)).not.toContain(privateDraftAttKey);
 
     // Move org to offboarding with backdated offboard/export audits and execute real kernel.org.purge.

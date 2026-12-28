@@ -30,6 +30,15 @@ export const LUDY_MAIL_OUTLOOK_SCOPES = [
 
 const TENANT_SEGMENT_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
+const OUTLOOK_WELL_KNOWN_FOLDERS = [
+  'inbox',
+  'sentitems',
+  'drafts',
+  'archive',
+  'junkemail',
+  'deleteditems',
+] as const;
+
 function classifyOutlookFolder(wellKnownName: string | undefined, displayName: string): { kind: WebmailFolderKind; sortOrder: number } {
   const key = (wellKnownName ?? displayName).trim().toLowerCase();
   switch (key) {
@@ -231,14 +240,43 @@ export class LudyMailOutlookConnector {
     return { revoked: true };
   }
 
+  private async resolveWellKnownFolderIds(accessToken: string): Promise<Map<string, string>> {
+    const wellKnownById = new Map<string, string>();
+    const results = await Promise.all(
+      OUTLOOK_WELL_KNOWN_FOLDERS.map(async (wellKnownName) => {
+        const res = await providerOAuthJsonRequest<{ id?: string }>(
+          'outlook',
+          `https://graph.microsoft.com/v1.0/me/mailFolders/${wellKnownName}?$select=id`,
+          {
+            method: 'GET',
+            headers: { authorization: `Bearer ${accessToken}` },
+          },
+          this.requestFn,
+          this.egressOverrides,
+          'Ludy-Mail/1',
+        );
+        return { wellKnownName, res };
+      }),
+    );
+    for (const { wellKnownName, res } of results) {
+      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+      if (res.status === 404) continue;
+      if (res.status >= 200 && res.status < 300 && res.data?.id) {
+        wellKnownById.set(res.data.id, wellKnownName);
+      }
+    }
+    return wellKnownById;
+  }
+
   async listFolders(accessToken: string): Promise<WebmailFolderSummary[]> {
     const MAX_GRAPH_PAGES = 20;
     const MAX_FOLDERS = 500;
+    const wellKnownById = await this.resolveWellKnownFolderIds(accessToken);
     const folders: WebmailFolderSummary[] = [];
     const seenIds = new Set<string>();
     const queue: Array<{ url: string; prefix: string }> = [
       {
-        url: 'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$select=id,displayName,wellKnownName,childFolderCount',
+        url: 'https://graph.microsoft.com/v1.0/me/mailFolders?$top=100&$select=id,displayName,childFolderCount',
         prefix: '',
       },
     ];
@@ -253,7 +291,7 @@ export class LudyMailOutlookConnector {
       }
       pagesFetched += 1;
       const res = await providerOAuthJsonRequest<{
-        value?: Array<{ id?: string; displayName?: string; wellKnownName?: string; childFolderCount?: number }>;
+        value?: Array<{ id?: string; displayName?: string; childFolderCount?: number }>;
         '@odata.nextLink'?: string;
       }>(
         'outlook',
@@ -278,7 +316,7 @@ export class LudyMailOutlookConnector {
         const fullName = next.prefix ? `${next.prefix}/${item.displayName}` : item.displayName;
         const cls = next.prefix
           ? { kind: 'custom' as const, sortOrder: 100 }
-          : classifyOutlookFolder(item.wellKnownName, item.displayName);
+          : classifyOutlookFolder(wellKnownById.get(item.id), item.displayName);
         folders.push({
           providerFolderId: item.id.slice(0, 256),
           name: fullName.slice(0, 200),
@@ -287,7 +325,7 @@ export class LudyMailOutlookConnector {
         });
         if ((item.childFolderCount ?? 0) > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
           queue.push({
-            url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,wellKnownName,childFolderCount`,
+            url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
             prefix: fullName,
           });
         }

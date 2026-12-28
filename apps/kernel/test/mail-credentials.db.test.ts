@@ -161,7 +161,7 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
       {
         mailboxId,
         provider: 'gmail',
-        emailAddress: 'member@gmail.com',
+        emailAddress: 'member@example.com',
         displayName: 'Member Gmail',
         credential: {
           keyId: sealed.keyId,
