@@ -104,6 +104,7 @@ const makeParams = (over: Partial<CaptureParams> = {}): CaptureParams => ({
 function setupStreaming(opts: {
   sendLiveChunk?: Client['sendLiveChunk'];
   assembleLive?: NonNullable<Client['assembleLive']>;
+  extensionMeetingStatus?: Client['extensionMeetingStatus'];
   tabVideoTracks?: Array<{ stop(): void }>;
 } = {}) {
   const mem = memoryStore();
@@ -124,6 +125,18 @@ function setupStreaming(opts: {
         pieces: 2,
         missing: [],
         lengthSeconds: 20,
+      };
+    }),
+    extensionMeetingStatus: vi.fn(async (meetingId: string) => {
+      if (opts.extensionMeetingStatus) return opts.extensionMeetingStatus(meetingId);
+      return {
+        meetingId,
+        status: 'ready',
+        keepVideo: false,
+        liveNotes: false,
+        hasAudio: false,
+        hasVideo: false,
+        lengthSeconds: null,
       };
     }),
     uploadMedia: vi.fn(async () => {
@@ -263,6 +276,44 @@ describe('default-on streaming & fast auto-finalize (#13450)', () => {
     expect(client.assembleLive).toHaveBeenCalledWith(expect.objectContaining({ expectedLengthSeconds: 60 }));
     expect(client.uploadMedia).toHaveBeenCalledTimes(1);
     expect(calls).toEqual(['live 0', 'live 1', 'assemble manual', 'full upload']);
+  });
+
+  it('confirms server completion and removes local backup when assembleLive times out after commit and fallback upload hits MEDIA_JOINED_IN_USE', async () => {
+    let clockMs = 1_000_000;
+    let statusCalls = 0;
+    const { client, deps, mem } = setupStreaming({
+      assembleLive: () => Promise.reject(new LudyError('TIMEOUT', 0, 'request timed out')),
+      extensionMeetingStatus: async (meetingId) => {
+        statusCalls += 1;
+        // First status check fails transiently, forcing fallback uploadMedia -> server responds 409 MEDIA_JOINED_IN_USE;
+        // second status check confirms the server holds the complete 60s audio.
+        if (statusCalls === 1) throw new LudyError('NETWORK', 0, 'transient drop');
+        return {
+          meetingId,
+          status: 'ready',
+          keepVideo: false,
+          liveNotes: false,
+          hasAudio: true,
+          hasVideo: false,
+          lengthSeconds: 60,
+        };
+      },
+    });
+    client.uploadMedia.mockRejectedValue(new LudyError('MEDIA_JOINED_IN_USE', 409, 'joined recording already used'));
+    deps.now = () => clockMs;
+    const started = await startCapture(makeParams({ liveNotes: false, keepVideo: false }), deps);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const [main, live] = FakeRecorder.instances as [FakeRecorder, FakeRecorder];
+    clockMs += 60_000;
+    main.piece('full-60s-backup');
+    live.piece('chunk-0');
+
+    const stopped = await started.running.stop();
+    expect(stopped).toMatchObject({ uploaded: true, meetingId: VALID_MEETING_ID });
+    expect(client.extensionMeetingStatus).toHaveBeenCalledTimes(2);
+    expect(client.uploadMedia).toHaveBeenCalledTimes(1);
+    expect(mem.metas.size).toBe(0);
   });
 
   it('keeps local recording in IndexedDB when both assembleLive and fallback uploadMedia fail', async () => {

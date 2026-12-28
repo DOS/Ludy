@@ -3292,9 +3292,10 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
       const outcome = await runMeetingsTranscribe(transcribeDeps, job.data);
       // Bounded delayed retry ONLY when start_daily refused with VY_RUN_BUSY before audio_used_at was stamped or any audio was sent (#13450).
+      // Capped backoff spans the 4-hour member_vy run expiry window (60s..900s, up to 20 attempts).
       if (outcome === 'busy' && job.data.autoStart === true) {
         const nextAttempt = (job.data.busyRetryAttempt ?? 0) + 1;
-        if (nextAttempt <= 3) {
+        if (nextAttempt <= 20) {
           const retryJob: MeetingsTranscribeJob = {
             orgId: job.data.orgId,
             meetingId: job.data.meetingId,
@@ -3303,10 +3304,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
           };
           await boss.send(QUEUES.meetingsTranscribe, retryJob, {
             singletonKey: jobKey(job.data.orgId, QUEUES.meetingsTranscribe, `auto:${job.data.meetingId}:busy:${nextAttempt}`),
-            startAfter: 60 * nextAttempt,
+            startAfter: Math.min(900, 60 * nextAttempt),
             retryLimit: 0,
             expireInSeconds: 4 * 3600,
           });
+        } else {
+          console.log(`[meetings-transcribe] org ${job.data.orgId.slice(0, 8)} auto-transcribe dropped VY_RUN_BUSY`);
         }
       }
     });

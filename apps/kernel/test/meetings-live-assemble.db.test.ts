@@ -477,6 +477,15 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       )
     )[0];
     expect(row?.recording_stop_reason).toBe('tab_closed');
+    // Extension status must reflect the measured audio_segment duration so lost-response recovery can verify completeness.
+    const extStatusRes = await app.request('/api/rpc/meetings/extensionStatus', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${extBearer}`, 'x-ludy-org': slug, 'content-type': 'application/json' },
+      body: JSON.stringify({ json: { meetingId: extMeetingId } }),
+    });
+    expect(extStatusRes.status).toBe(200);
+    const extStatusJson = (await extStatusRes.json()) as { json?: { hasAudio?: boolean; lengthSeconds?: number | null } };
+    expect(extStatusJson.json).toMatchObject({ hasAudio: true, lengthSeconds: 32 });
     expect(await audioRows(extMeetingId)).toBe(1);
     expect(await chunkCount(extMeetingId)).toBe(0);
     // Outbox carries zero-PII meetings.media.recorded event for verified complete audio.

@@ -1457,13 +1457,27 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
 
 // The recorder's own Vy summarizing this meeting: ask, wait for the one answer, then copy it into the draft with a click of their own. Shown to the recorder only, and
 // only when this system lets Vy summarize (the status says so); nothing is shared from here.
+const AUTO_TRANSCRIBE_POLL_MS = 120_000;
 const POST_TRANSCRIPT_SUMMARY_POLL_MS = 60_000;
 
 function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDraft: boolean }) {
   const t = useTranslations('meetings.results');
-  const transcriptStatus = useQuery(orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }));
+  const autoTranscriptPollUntil = useRef<number>(Date.now() + AUTO_TRANSCRIBE_POLL_MS);
+  const postTranscriptPollUntil = useRef<number>(Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS);
+  useEffect(() => {
+    autoTranscriptPollUntil.current = Date.now() + AUTO_TRANSCRIBE_POLL_MS;
+    postTranscriptPollUntil.current = Date.now() + POST_TRANSCRIPT_SUMMARY_POLL_MS;
+  }, [meetingId]);
+  const transcriptStatus = useQuery({
+    ...orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }),
+    refetchInterval: (q) => {
+      const data = q.state.data;
+      if (data?.state === 'running') return 5000;
+      if (data?.enabled && data.state === 'none' && !hasModelDraft && Date.now() < autoTranscriptPollUntil.current) return 5000;
+      return false;
+    },
+  });
   const transcriptRunning = transcriptStatus.data?.state === 'running';
-  const postTranscriptPollUntil = useRef<number>(0);
   const prevTranscriptState = useRef(transcriptStatus.data?.state);
   useEffect(() => {
     const prev = prevTranscriptState.current;
