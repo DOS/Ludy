@@ -138,12 +138,36 @@ function formatMonthLabel(month: string): string {
   return `${month.slice(5, 7)}/${month.slice(0, 4)}`;
 }
 
+const SERVER_FINDING_CODE_ALIASES: Readonly<Record<string, string>> = {
+  vat_rate_split_estimate: 'rate_split_warnings',
+  input_vat_133_mismatch: 'vat_133_input_mismatch',
+  output_vat_3331_mismatch: 'vat_3331_output_mismatch',
+  bank_112_balance_mismatch: 'bank_balance_mismatch',
+  negative_cash_111_days: 'negative_cash_days',
+  bank_statement_balance_break: 'bank_balance_breaks',
+  open_staff_advances_141: 'open_staff_advances',
+  manual_bank_112_vouchers: 'manual_bank_vouchers',
+  payroll_334_debit_overpayment: 'payroll_334_debit_balance',
+  payroll_338_debit_overpayment: 'payroll_338_debit_balance',
+  stock_156_ledger_mismatch: 'stock_156_inventory_mismatch',
+};
+
 function ComplianceFindingLabel({ finding }: { finding: TaxRiskFindingContract }) {
+  const t = useTranslations('vnComplianceFlux');
   const tCodes = useTranslations('financeMonthEndHub.crossAudit.findingCodes');
-  if (KNOWN_FINDING_CODES.has(finding.code)) {
+  if (finding.code === 'payroll_334_unpaid_balance') {
+    return <>{t('findingCodes.payroll_334_unpaid_balance', { count: String(finding.count) })}</>;
+  }
+  if (finding.code === 'payroll_338_outstanding_payable') {
+    return (
+      <>{t('findingCodes.payroll_338_outstanding_payable', { count: String(finding.count) })}</>
+    );
+  }
+  const mappedCode = SERVER_FINDING_CODE_ALIASES[finding.code] ?? finding.code;
+  if (KNOWN_FINDING_CODES.has(mappedCode)) {
     return (
       <>
-        {tCodes(finding.code as Exclude<Parameters<typeof tCodes>[0], 'generic'>, {
+        {tCodes(mappedCode as Exclude<Parameters<typeof tCodes>[0], 'generic'>, {
           count: String(finding.count),
         })}
       </>
@@ -677,7 +701,10 @@ export function VnComplianceFluxPanel({
           toast(t('unusual.reviewedToast'), 'success');
           document.getElementById(unusualHeadingId)?.focus();
         }
-        await queryClient.invalidateQueries({ queryKey: orpc.financeUnusualEntries.get.key() });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: orpc.financeUnusualEntries.get.key() }),
+          queryClient.invalidateQueries({ queryKey: orpc.financeMonthEnd.crossAudit.key() }),
+        ]);
       },
       onError: (err, vars) => {
         if (mutationScopeRef.current === activeScopeRef.current) {
@@ -785,7 +812,13 @@ export function VnComplianceFluxPanel({
           <StatCard
             label={t('metrics.riskScore')}
             value={audit ? `${audit.score}/100` : '--'}
-            hint={audit ? t(`riskBand.${audit.riskBand}`) : t('loadingHint')}
+            hint={
+              audit
+                ? t(`riskBand.${audit.riskBand}`)
+                : crossAuditQuery.isError || orgFailed
+                  ? t('errorHint')
+                  : t('loadingHint')
+            }
             className="min-h-[96px]"
             data-testid="vn-compliance-metric-score"
           />
@@ -797,7 +830,9 @@ export function VnComplianceFluxPanel({
             hint={
               audit
                 ? t('metrics.highCountHint', { count: String(severityCounts.high) })
-                : t('loadingHint')
+                : crossAuditQuery.isError || orgFailed
+                  ? t('errorHint')
+                  : t('loadingHint')
             }
             deltaTone={severityCounts.high > 0 ? 'negative' : 'neutral'}
             className="min-h-[96px]"
@@ -810,7 +845,9 @@ export function VnComplianceFluxPanel({
           hint={
             variance
               ? t('metrics.fluxAgainstHint', { month: formatMonthLabel(variance.previousMonth) })
-              : t('loadingHint')
+              : varianceQuery.isError || orgFailed
+                ? t('errorHint')
+                : t('loadingHint')
           }
           className="min-h-[96px]"
           data-testid="vn-compliance-metric-flux"
@@ -821,7 +858,11 @@ export function VnComplianceFluxPanel({
           hint={
             unusual
               ? t('metrics.reviewedHint', { count: String(unusual.reviewed) })
-              : t('loadingHint')
+              : unusualQuery.isError && isMonthNotEndedError(unusualQuery.error)
+                ? t('unusual.monthOpenTitle')
+                : unusualQuery.isError || orgFailed
+                  ? t('errorHint')
+                  : t('loadingHint')
           }
           deltaTone={(unusual?.hits.length ?? 0) + (unusual?.moreHits ?? 0) > 0 ? 'neutral' : 'positive'}
           className="min-h-[96px]"

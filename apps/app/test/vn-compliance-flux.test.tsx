@@ -105,7 +105,7 @@ const SAMPLE_AUDIT: TaxRiskAuditOut = {
     },
     {
       pair: 'bank_cash_arap',
-      code: 'open_staff_advances',
+      code: 'open_staff_advances_141',
       severity: 'low',
       hardBlocker: false,
       count: 3,
@@ -370,6 +370,8 @@ describe('VnComplianceFluxPanel SSR rendering (#13541)', () => {
     expect(html).toContain('data-testid="vn-compliance-filter-high"');
     expect(html).toContain('data-testid="vn-compliance-finding-cash_voucher_above_threshold"');
     expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('Tạm ứng nhân viên (TK 141) chưa hoàn (3)');
+    expect(html).not.toContain('Finding open_staff_advances_141');
     expect(html).toContain('15.000.000');
     expect(html).toContain('data-testid="vn-flux-desktop-table"');
     expect(html).toContain('data-testid="vn-flux-mobile-cards"');
@@ -425,7 +427,7 @@ describe('VnComplianceFluxPanel SSR rendering (#13541)', () => {
       locale: 'en',
       audit: { ...SAMPLE_AUDIT, score: 0, riskBand: 'low_risk', counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 }, findings: [] },
       variance: { ...SAMPLE_VARIANCE, empty: true, lines: [] },
-      unusual: { ...SAMPLE_UNUSUAL, empty: true, hits: [], reviewed: 0 },
+      unusual: { ...SAMPLE_UNUSUAL, empty: false, hits: [], reviewed: 0 },
     });
     expect(emptyHtml).toContain('No compliance alerts');
     expect(emptyHtml).toContain('No material account flux');

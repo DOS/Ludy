@@ -2308,6 +2308,11 @@ export const vi = {
     monthLabel: 'Kỳ kế toán',
     monthSelectAria: 'Chọn tháng kiểm tra tuân thủ và biến động',
     loadingHint: 'Đang tải số liệu',
+    errorHint: 'Chưa thể tải số liệu',
+    findingCodes: {
+      payroll_334_unpaid_balance: 'Số dư lương phải trả chưa thanh toán trên TK 334 ({count})',
+      payroll_338_outstanding_payable: 'Số dư BHXH/các khoản phải nộp còn treo trên TK 338 ({count})',
+    },
     metrics: {
       riskScore: 'Điểm rủi ro thuế',
       complianceAlerts: 'Cảnh báo tuân thủ',

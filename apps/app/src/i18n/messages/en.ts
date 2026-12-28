@@ -2278,6 +2278,11 @@ export const en = {
     monthLabel: 'Period',
     monthSelectAria: 'Choose compliance and flux period month',
     loadingHint: 'Loading figures',
+    errorHint: 'Not available',
+    findingCodes: {
+      payroll_334_unpaid_balance: 'Unpaid payroll balance on account 334 ({count})',
+      payroll_338_outstanding_payable: 'Outstanding social insurance payable on account 338 ({count})',
+    },
     metrics: {
       riskScore: 'Tax risk score',
       complianceAlerts: 'Compliance alerts',
