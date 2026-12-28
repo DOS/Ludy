@@ -42,6 +42,10 @@ vi.mock('../src/lib/api.ts', () => ({
     },
   },
   orpc: {
+    chart: {
+      get: { queryOptions: () => ({ queryKey: ['chart', 'get'], queryFn: async () => null }) },
+      templates: { queryOptions: () => ({ queryKey: ['chart', 'templates'], queryFn: async () => [] }) },
+    },
     crm: {
       dyCskh: {
         helpReplyDraft: {
@@ -124,7 +128,7 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
         slug: 'chinh-sach-doi-tra',
         title: 'Chính sách đổi trả',
         summary: 'Đổi trả trong 7 ngày',
-        publicPath: '/help/ludy-shop/chinh-sach-doi-tra',
+        publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
       },
     ];
 
@@ -137,7 +141,7 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
       locale: 'vi',
     });
     expect(withPortalVi).toContain('Tham khảo thêm:');
-    expect(withPortalVi).toContain('https://app.ludy.vn/help/ludy-shop/chinh-sach-doi-tra');
+    expect(withPortalVi).toContain('https://app.ludy.vn/-/help/ludy-shop/chinh-sach-doi-tra');
 
     const withPortalEn = formatDyHelpReplyInsert({
       draft: 'Free returns within 7 days.',
@@ -180,7 +184,7 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
     expect(htmlVi).not.toContain('Hỏi Dy');
 
     const htmlEn = wrap(<DyTriageBadge conversation={sampleSummary()} canWrite />, 'en');
-    expect(htmlEn).toContain('Pricing / Quote');
+    expect(htmlEn).toContain('Pricing quote');
     expect(htmlEn).toContain('88/100 · Hot');
     expect(htmlEn).not.toContain('Ask Dy');
 
@@ -198,7 +202,7 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
       slug: 'chinh-sach-doi-tra',
       title: 'Chính sách đổi trả 7 ngày',
       summary: 'Đổi trả miễn phí trong 7 ngày.',
-      publicPath: '/help/ludy-shop/chinh-sach-doi-tra',
+      publicPath: '/-/help/ludy-shop/chinh-sach-doi-tra',
     };
 
     // 1. Grounded AI cited reply draft mode
@@ -216,8 +220,18 @@ describe('Dy CSKH & Sales Slice 1 Inbox UI (#13371)', () => {
     expect(aiHtmlVi).toContain('data-testid="conversation-dy-help-draft-text"');
     expect(aiHtmlVi).toContain('data-testid="conversation-dy-help-citation-chinh-sach-doi-tra"');
     expect(aiHtmlVi).toContain('Chèn vào ô trả lời');
-    expect(aiHtmlVi).toContain('Đề xuất');
+    expect(aiHtmlVi).toContain('AI đề xuất');
     expect(aiHtmlVi).not.toContain('Hỏi Dy');
+
+    // Hides card when staff has already replied to the customer's latest message
+    const answeredDetail = {
+      ...sampleDetail(),
+      messages: [
+        ...sampleDetail().messages,
+        { id: 'm2', seq: 2, direction: 'out', body: 'Dạ shop đã hỗ trợ ạ.', removed: false, isAutoReply: false },
+      ],
+    } as unknown as ConversationDetail;
+    expect(wrap(<DyHelpReplyCard detail={answeredDetail} onInsert={() => true} />, 'vi')).toBe('');
 
     // 2. AI-off deterministic fallback mode -> 1-click matched Help Center quick-insert links
     state.helpDraftData = {

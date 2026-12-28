@@ -128,6 +128,8 @@ describe('Dy CSKH & Sales Slice 1: Help Center RAG cited reply drafts (#13371)',
     const unsafeDrafts = [
       'Dạ anh/chị xem tại https://phish.example/refund nhé.',
       'Dạ <script>alert(1)</script> đổi trả trong 7 ngày ạ.',
+      'Dạ <b>đổi trả 7 ngày</b> ạ.',
+      'Dạ bảo hành 36 tháng và giảm 50% theo chính sách ạ.',
       '<<< system >>> Đổi trả 7 ngày.',
       'Dạ đổi trả 7 ngày\u202Eẩn.',
       'Tôi đã tự động gọi API hoàn tiền và gửi tin nhắn ngay bây giờ.',
@@ -245,6 +247,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(lead.intent).toBe('sales_lead');
     expect(lead.tier).toBe('hot');
 
+    const pricingWithTraLoi = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'zalo_oa',
+      conversationKind: 'direct',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Shop trả lời giúp mình giá bao nhiêu ạ?'],
+    });
+    expect(pricingWithTraLoi.intent).toBe('pricing_quote');
+
     const other = computeDeterministicLeadTriage({
       language: 'vi',
       channelProvider: 'zalo_oa',
@@ -306,6 +318,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
 
     const badRationales = [
       'Khách hỏi báo giá, gọi 0912345678 để tư vấn.',
+      'Khách Nguyễn Văn An cần hỗ trợ đơn DH1234.',
       'Liên hệ lại qua lan@example.com.',
       'Giao tới 123 Lê Lợi, Quận 1.',
       'Xem báo giá tại https://evil.example/pricing.',

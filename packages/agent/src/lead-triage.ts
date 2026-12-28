@@ -8,16 +8,19 @@
 // - Zero DB writes here; callers persist internal triage metadata strictly through Runtime.execute() (A2).
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { draftLinksOutside } from './conversation.ts';
+import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   escapePromptFences,
   hasAddress,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
+  hasUngroundedMoneyOrScaleWords,
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
 
@@ -53,9 +56,18 @@ export const LEAD_TRIAGE_RATIONALE_MAX = 240;
 export const LEAD_TRIAGE_TAGS_MAX = 5;
 
 const TAG_SET = new Set<string>(LEAD_TRIAGE_TAGS);
-const RAW_HTML_TAG_RE = /<\/?(?:script|iframe|object|embed|style|link|meta|img|svg|form|input|a)\b/i;
+const RAW_HTML_TAG_RE = /<\/?[a-z][a-z0-9-]*\b[^>]*>/i;
 const PHONE_RE = /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,12}|(?:\+84|84|0)(?:[\s.-]?\d){8,10})(?!\d)/;
 const EMAIL_RE = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}/;
+const ANY_DIGIT_RE = /[\d\p{Nd}]/u;
+const STREET_OR_ADMIN_RE =
+  /(?:^|[^\p{L}])(?:đường|phố|ngõ|hẻm|số\s+nhà|quận|phường|huyện|thị\s+xã|tỉnh|street|road|ave(?:nue)?|ward|district)(?=$|[^\p{L}])/iu;
+const PERSON_NAME_AFTER_ROLE_RE =
+  /(?:^|[^\p{L}])(?:khách(?:\s+hàng)?|anh|chị|ông|bà|mr\.?|mrs\.?|ms\.?)\s+\p{Lu}\p{L}+(?:\s+\p{Lu}\p{L}+){1,3}/u;
+const ORDER_CODE_RE =
+  /\b(?:DH|SO|INV|HD|PO|BG|ORD|ORDER|BILL|VD|TRACK)[-_]?[A-Z0-9]{2,}\b/i;
+const AUTONOMOUS_CLAIM_RE =
+  /(?:tự\s*động\s+(?:gọi|hoàn\s*tiền|xử\s*lý|thực\s*hiện|phê\s*duyệt|duyệt|gửi|chuyển\s*khoản)|admin_override)/iu;
 
 export interface LeadTriageInput {
   readonly language: 'vi' | 'en';
@@ -127,8 +139,11 @@ const PRICING_RE =
   /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu|vat|hoa don)\b/i;
 const SALES_LEAD_RE =
   /\b(mua|dat hang|chot don|tu van|dang ky|book|lich hen|demo|trial|dung thu|order|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
-const COMPLAINT_RE =
-  /\b(khieu nai|loi|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
+// Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
+const COMPLAINT_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:lỗi|khiếu\s+nại|hỏng|bể\s+vỡ|giao\s+nhầm|giao\s+thiếu|chậm\s+trễ|hoàn\s+tiền|thất\s+vọng|tệ\s+quá|lừa\s+đảo)(?=$|[^\p{L}])/iu;
+const COMPLAINT_FOLDED_RE =
+  /\b(khieu nai|bi loi|hang loi|san pham loi|loi ky thuat|loi nha san xuat|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
 const SUPPORT_RE =
   /\b(doi tra|bao hanh|giao hang|van chuyen|thanh toan|huong dan|cach dung|ho tro|kich hoat|dang nhap|mat khau|return|warranty|shipping|delivery|payment|support|help|how to|policy)\b/i;
 const URGENT_RE =
@@ -153,7 +168,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
 
   const hasPricing = PRICING_RE.test(folded);
   const hasSales = SALES_LEAD_RE.test(folded);
-  const hasComplaint = COMPLAINT_RE.test(folded);
+  const hasComplaint = COMPLAINT_ACCENTED_RE.test(joined) || COMPLAINT_FOLDED_RE.test(folded);
   const hasSupport = SUPPORT_RE.test(folded);
   const hasUrgent = URGENT_RE.test(folded);
 
@@ -285,10 +300,19 @@ export function validateLeadTriageOutput(
     hasInvisibleFormat(rationale) ||
     hasPromptMarkupLeak(rationale) ||
     hasAutonomousActionDirective(rationale) ||
+    AUTONOMOUS_CLAIM_RE.test(rationale) ||
     RAW_HTML_TAG_RE.test(rationale) ||
+    ANY_DIGIT_RE.test(rationale) ||
+    hasNegativeNumberSign(rationale) ||
+    hasUngroundedMoneyOrIdToken(rationale, []) ||
+    hasUngroundedMoneyOrScaleWords(rationale) ||
+    draftFiguresOutside(rationale, []).length > 0 ||
     draftLinksOutside(rationale, []).length > 0 ||
     hasObfuscatedContactOrLink(rationale, []) ||
     hasAddress(rationale) ||
+    STREET_OR_ADMIN_RE.test(rationale) ||
+    PERSON_NAME_AFTER_ROLE_RE.test(rationale) ||
+    ORDER_CODE_RE.test(rationale) ||
     PHONE_RE.test(rationale) ||
     EMAIL_RE.test(rationale)
   ) {

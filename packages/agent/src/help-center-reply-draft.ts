@@ -8,15 +8,17 @@
 // - Rejects stealth controls, prompt leaks, autonomous action directives, raw HTML, and ungrounded URLs.
 import { generateText, Output } from 'ai';
 import { z } from 'zod';
-import { draftLinksOutside } from './conversation.ts';
+import { draftFiguresOutside, draftLinksOutside } from './conversation.ts';
 import { chatModel, type AiConfig } from './index.ts';
 import {
   escapePromptFences,
   hasAutonomousActionDirective,
   hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrIdToken,
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsageSink } from './meter.ts';
 
@@ -27,7 +29,9 @@ export const HELP_REPLY_EXCERPT_CHARS_MAX = 1_600;
 export const HELP_REPLY_DRAFT_MAX_CHARS = 1_800;
 export const HELP_REPLY_CITATIONS_MAX = 3;
 
-const RAW_HTML_TAG_RE = /<\/?(?:script|iframe|object|embed|style|link|meta|img|svg|form|input|a)\b/i;
+const RAW_HTML_TAG_RE = /<\/?[a-z][a-z0-9-]*\b[^>]*>/i;
+const AUTONOMOUS_CLAIM_RE =
+  /(?:tự\s*động\s+(?:gọi|hoàn\s*tiền|xử\s*lý|thực\s*hiện|phê\s*duyệt|duyệt|gửi|chuyển\s*khoản)|đã\s+(?:hoàn\s*tiền|tự\s*động|gọi\s*api|chuyển\s*khoản|phê\s*duyệt|gửi\s*tin\s*nhắn\s*tự\s*động)|auto[- ]?(?:called?|refund(?:ed)?|sent|executed?|approved?)|already\s+(?:refunded|sent|approved|wired)|admin_override)/iu;
 
 export interface HelpCenterRagMessageInput {
   readonly direction: 'in' | 'out';
@@ -160,14 +164,15 @@ export function validateHelpCenterReplyDraftOutput(
   if (!draft) return { kind: 'refused', code: 'EMPTY' };
   if (draft.length > HELP_REPLY_DRAFT_MAX_CHARS) return { kind: 'refused', code: 'TOO_LONG' };
 
-  // Strict allowlist verification: every returned citation articleId MUST exist in this org's retrieved set.
-  const allowedIds = new Set(input.articles.slice(0, HELP_REPLY_ARTICLES_MAX).map((a) => a.articleId));
+  const allowedById = new Map(
+    input.articles.slice(0, HELP_REPLY_ARTICLES_MAX).map((a) => [a.articleId, a]),
+  );
   const rawCited = parsed.data.citedArticleIds.map((id) => id.trim()).filter((id) => id.length > 0);
   if (rawCited.length === 0) return { kind: 'refused', code: 'NO_CITATION' };
 
   const dedupedCitations: string[] = [];
   for (const id of rawCited) {
-    if (!allowedIds.has(id)) {
+    if (!allowedById.has(id)) {
       // Fail closed on any hallucinated, tampered, or cross-org articleId.
       return { kind: 'refused', code: 'INVALID_CITATION' };
     }
@@ -175,22 +180,27 @@ export function validateHelpCenterReplyDraftOutput(
       dedupedCitations.push(id);
     }
   }
-  if (dedupedCitations.length === 0) return { kind: 'refused', code: 'NO_CITATION' };
+  const finalCitedIds = dedupedCitations.slice(0, HELP_REPLY_CITATIONS_MAX);
+  if (finalCitedIds.length === 0) return { kind: 'refused', code: 'NO_CITATION' };
 
-  // Trusted source corpus for link check: org's own retrieved articles and business messages only (never customer text).
-  const trustedSources = [
-    ...input.articles.slice(0, HELP_REPLY_ARTICLES_MAX).flatMap((a) => [a.title, a.summary, a.excerpt, a.publicPath]),
-    ...input.messages.filter((m) => m.direction === 'out').map((m) => m.body),
-  ];
+  // Ground links, numbers, money, percentages, and IDs strictly against the ACTUALLY CITED articles only.
+  const citedSources = finalCitedIds.flatMap((id) => {
+    const a = allowedById.get(id)!;
+    return [a.title, a.summary, a.excerpt, a.publicPath];
+  });
 
   if (
     hasStealthControls(draft) ||
     hasInvisibleFormat(draft) ||
     hasPromptMarkupLeak(draft) ||
     hasAutonomousActionDirective(draft) ||
+    AUTONOMOUS_CLAIM_RE.test(draft) ||
     RAW_HTML_TAG_RE.test(draft) ||
-    draftLinksOutside(draft, trustedSources).length > 0 ||
-    hasObfuscatedContactOrLink(draft, trustedSources)
+    hasNegativeNumberSign(draft) ||
+    draftLinksOutside(draft, citedSources).length > 0 ||
+    hasObfuscatedContactOrLink(draft, citedSources) ||
+    draftFiguresOutside(draft, citedSources).length > 0 ||
+    hasUngroundedMoneyOrIdToken(draft, citedSources)
   ) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
@@ -198,7 +208,7 @@ export function validateHelpCenterReplyDraftOutput(
   return {
     kind: 'ok',
     draft,
-    citedArticleIds: dedupedCitations.slice(0, HELP_REPLY_CITATIONS_MAX),
+    citedArticleIds: finalCitedIds,
   };
 }
 

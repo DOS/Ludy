@@ -2629,11 +2629,13 @@ export function ConversationThread({
                       <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} data-testid="conversation-status">
                         {t(`status.${c.status}`)}
                       </Badge>
-                      <DyTriageBadge
-                        conversation={c}
-                        canWrite={canWriteThread}
-                        paused={paused || hideThreadContent}
-                      />
+                      {installedModules()?.includes('crm') && (
+                        <DyTriageBadge
+                          conversation={c}
+                          canWrite={canWriteThread}
+                          paused={paused || hideThreadContent || aiState === 'pending'}
+                        />
+                      )}
                       {c.marketplaceOrderNo && (
                         <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
                           {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
@@ -3733,20 +3735,22 @@ export function ReplyBox({
               }}
             />
           )}
-          <DyHelpReplyCard
-            detail={detail}
-            paused={paused}
-            onInsert={(suggested) => {
-              const next = appendQuoteMessage(textNow.current, suggested, replyMax);
-              setInsertTooLong(!next.fits);
-              if (!next.fits) return false;
-              timerRef.current?.markActivity(Date.now());
-              setText(next.text);
-              setFrom({});
-              replyInputRef.current?.focus();
-              return true;
-            }}
-          />
+          {installedModules()?.includes('crm') && (
+            <DyHelpReplyCard
+              detail={detail}
+              paused={paused}
+              onInsert={(suggested) => {
+                const next = appendQuoteMessage(textNow.current, suggested, replyMax);
+                setInsertTooLong(!next.fits);
+                if (!next.fits) return false;
+                timerRef.current?.markActivity(Date.now());
+                setText(next.text);
+                setFrom({});
+                replyInputRef.current?.focus();
+                return true;
+              }}
+            />
+          )}
         </>
       )}
       {activeMode === 'reply' && !detail.reply.allowed ? (

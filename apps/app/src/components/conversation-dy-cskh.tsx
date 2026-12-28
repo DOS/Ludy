@@ -101,7 +101,7 @@ export function DyTriageBadge({
 }) {
   const t = useTranslations('conversations.dyCskh');
   const uiLocale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
-  const crmInstalled = installedModules().includes('crm');
+  const crmInstalled = Boolean(installedModules()?.includes('crm'));
   const orgSlug = activeOrg();
   const dyClient = (client as { crm?: { dyCskh?: typeof client.crm.dyCskh } }).crm?.dyCskh;
   const hasApi = Boolean(dyClient?.triageConversation && dyClient?.triageGet);
@@ -251,11 +251,17 @@ export function DyHelpReplyCard({
   const uiLocale: 'vi' | 'en' = useLocale() === 'en' ? 'en' : 'vi';
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
-  const crmInstalled = installedModules().includes('crm');
+  const crmInstalled = Boolean(installedModules()?.includes('crm'));
   const latestInboundSeq = detail.messages.reduce(
     (max, msg) => (msg.direction === 'in' && !msg.removed && msg.seq > max ? msg.seq : max),
     0,
   );
+  const latestHumanOutboundSeq = detail.messages.reduce(
+    (max, msg) =>
+      msg.direction === 'out' && !msg.removed && !msg.isAutoReply && msg.seq > max ? msg.seq : max,
+    0,
+  );
+  const hasPendingCustomerMessage = latestInboundSeq > latestHumanOutboundSeq;
   const currentKey = `${detail.conversation.id}:${latestInboundSeq}`;
 
   const dyHelpDraft = (orpc as { crm?: { dyCskh?: typeof orpc.crm.dyCskh } }).crm?.dyCskh?.helpReplyDraft;
@@ -280,7 +286,7 @@ export function DyHelpReplyCard({
       typeof dyHelpDraft?.queryOptions === 'function' &&
       !paused &&
       detail.reply.allowed &&
-      latestInboundSeq > 0 &&
+      hasPendingCustomerMessage &&
       dismissedKey !== currentKey,
     staleTime: 60_000,
     retry: false,
@@ -290,6 +296,7 @@ export function DyHelpReplyCard({
   const data = isDyHelpReplyDraftResult(ragQuery.data) ? ragQuery.data : null;
   if (
     !crmInstalled ||
+    !hasPendingCustomerMessage ||
     dismissedKey === currentKey ||
     !data ||
     (data.draft === null && data.matchedArticles.length === 0)
@@ -358,7 +365,7 @@ export function DyHelpReplyCard({
         {hasAiDraft && data.draft && (
           <>
             <p
-              className="whitespace-pre-wrap break-words text-sm text-foreground"
+              className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words text-sm text-foreground"
               data-testid="conversation-dy-help-draft-text"
             >
               {data.draft}
@@ -372,7 +379,10 @@ export function DyHelpReplyCard({
                     href={publicHelpArticleUrl(origin, data.orgSlug, citation.slug)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={cn(
+                      'inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-xs font-medium text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      TOUCH_BUTTON,
+                    )}
                     data-testid={`conversation-dy-help-citation-${citation.slug}`}
                   >
                     <NavIcon name="helpCenter" className="size-3 shrink-0" />

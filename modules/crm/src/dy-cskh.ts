@@ -67,6 +67,7 @@ export interface DyHelpRagSource {
   readonly language: 'vi' | 'en';
   readonly wordsAllowed: boolean;
   readonly aiStopped: boolean;
+  readonly hasPendingCustomerMessage: boolean;
   readonly messages: ReadonlyArray<{ direction: 'in' | 'out'; body: string }>;
   readonly matchedArticles: readonly DyHelpRagCandidateArticle[];
 }
@@ -234,7 +235,7 @@ export async function retrieveOrgPublishedHelpArticles(
     fts_rank: number;
   }>`
     WITH q_norm AS (
-      SELECT pg_catalog.to_tsquery('simple', ${orTsQuery}) AS tsq
+      SELECT pg_catalog.to_tsquery('pg_catalog.simple'::pg_catalog.regconfig, ${orTsQuery}) AS tsq
     )
     SELECT
       a.id,
@@ -251,8 +252,8 @@ export async function retrieveOrgPublishedHelpArticles(
     WHERE a.org_id = ${ctx.orgId}::uuid
       AND a.status = 'published'
       AND (a.collection_id IS NULL OR col.archived_at IS NULL)
+      AND a.search @@ q.tsq
     ORDER BY
-      CASE WHEN a.search @@ q.tsq THEN 0 ELSE 1 END ASC,
       fts_rank DESC,
       a.position ASC,
       a.updated_at DESC,
@@ -310,7 +311,7 @@ export const dyCskhHelpRagSource = defineQuery({
 
     const conv = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
-      .select(['id', 'sender_unverified'])
+      .select(['id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.conversationId)
       .executeTakeFirst();
@@ -330,10 +331,12 @@ export const dyCskhHelpRagSource = defineQuery({
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirst(),
       readAiGates(ctx),
-      sql<{ direction: string; body: string }>`
+      sql<{ seq: number; direction: string; body: string; is_auto_reply: boolean }>`
         SELECT
+          m.seq,
           m.direction,
-          pg_catalog.left(m.body, 600) AS body
+          pg_catalog.left(m.body, 600) AS body,
+          m.is_auto_reply
         FROM ludy_kernel.conversation_message m
         WHERE m.org_id = ${ctx.orgId}::uuid
           AND m.conversation_id = ${conv.id}::uuid
@@ -350,16 +353,30 @@ export const dyCskhHelpRagSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
-    const messages = msgRows.rows
-      .reverse()
-      .filter((r): r is { direction: 'in' | 'out'; body: string } => r.direction === 'in' || r.direction === 'out');
-    const customerTexts = messages.filter((m) => m.direction === 'in').map((m) => m.body);
-    const matchedArticles = await retrieveOrgPublishedHelpArticles(
-      ctx,
-      customerTexts,
-      tenant.slug,
-      DY_CSKH_RAG_ARTICLES_MAX,
+    const newestFirst = msgRows.rows.filter(
+      (r): r is { seq: number; direction: 'in' | 'out'; body: string; is_auto_reply: boolean } =>
+        r.direction === 'in' || r.direction === 'out',
     );
+    const latestInboundSeq = newestFirst.find((m) => m.direction === 'in')?.seq ?? 0;
+    const latestHumanOutboundSeq =
+      newestFirst.find((m) => m.direction === 'out' && !m.is_auto_reply)?.seq ?? 0;
+    const hasPendingCustomerMessage = latestInboundSeq > latestHumanOutboundSeq;
+
+    // Prioritize newest customer messages for RAG search tokens while preserving chronological order for the prompt.
+    const newestCustomerTexts = newestFirst
+      .filter((m) => m.direction === 'in')
+      .map((m) => m.body);
+    const messages = [...newestFirst]
+      .reverse()
+      .map(({ direction, body }) => ({ direction, body }));
+    const matchedArticles = hasPendingCustomerMessage
+      ? await retrieveOrgPublishedHelpArticles(
+          ctx,
+          newestCustomerTexts,
+          tenant.slug,
+          DY_CSKH_RAG_ARTICLES_MAX,
+        )
+      : [];
 
     const language: 'vi' | 'en' = input.locale ?? (tenant.localization_pack === 'global' ? 'en' : 'vi');
 
@@ -371,6 +388,7 @@ export const dyCskhHelpRagSource = defineQuery({
       language,
       wordsAllowed: gates.wordsAllowed,
       aiStopped: gates.aiStopped,
+      hasPendingCustomerMessage,
       messages,
       matchedArticles,
     };
@@ -405,12 +423,31 @@ export const dyCskhTriageSource = defineQuery({
        AND cc.id = c.channel_connection_id
       WHERE c.org_id = ${ctx.orgId}::uuid
         AND c.id = ${input.conversationId}::uuid
+        AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, true)
       LIMIT 1
     `.execute(ctx.trx);
 
     const conv = convRows.rows[0];
     if (!conv) {
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    }
+
+    const existingTriage = parseStoredTriage(conv.dy_triage);
+    // Short-circuit on cache hit to avoid unnecessary message/Help Center queries.
+    if (!input.force && existingTriage !== null && existingTriage.lastSeq === conv.last_seq) {
+      return {
+        conversationId: conv.id,
+        language: input.locale ?? 'vi',
+        wordsAllowed: true,
+        aiStopped: false,
+        lastSeq: conv.last_seq,
+        channelProvider: conv.provider ?? 'unknown',
+        conversationKind: conv.kind,
+        hasLinkedParty: conv.party_id !== null,
+        hasMatchedHelpArticle: existingTriage.tags.includes('help-center-match'),
+        existingTriage,
+        inboundMessages: [],
+      };
     }
 
     const [tenant, gates, msgRows] = await Promise.all([
@@ -434,10 +471,11 @@ export const dyCskhTriageSource = defineQuery({
       `.execute(ctx.trx),
     ]);
 
-    const inboundMessages = msgRows.rows.reverse().map((r) => r.body);
+    const newestInbound = msgRows.rows.map((r) => r.body);
+    const inboundMessages = [...newestInbound].reverse();
     const matchedArticles =
-      inboundMessages.length > 0
-        ? await retrieveOrgPublishedHelpArticles(ctx, inboundMessages, tenant.slug, 1)
+      newestInbound.length > 0
+        ? await retrieveOrgPublishedHelpArticles(ctx, newestInbound, tenant.slug, 1)
         : [];
 
     return {
@@ -450,7 +488,7 @@ export const dyCskhTriageSource = defineQuery({
       conversationKind: conv.kind,
       hasLinkedParty: conv.party_id !== null,
       hasMatchedHelpArticle: matchedArticles.length > 0,
-      existingTriage: parseStoredTriage(conv.dy_triage),
+      existingTriage,
       inboundMessages,
     };
   },
@@ -489,31 +527,52 @@ export const dyCskhTriageSave = defineCommand({
   handler: async (ctx, input): Promise<DyConversationTriage> => {
     requireStaffOrSystem(ctx);
 
-    const updated = await ctx.trx
-      .updateTable('ludy_kernel.conversation')
-      .set({
-        dy_triage: JSON.stringify(input.triage),
-      })
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.conversationId)
-      .returning('id')
-      .executeTakeFirst();
+    const expectedTier = input.triage.score >= 70 ? 'hot' : input.triage.score >= 40 ? 'warm' : 'cold';
+    const normalizedTriage: DyConversationTriage = {
+      ...input.triage,
+      tier: expectedTier,
+    };
 
-    if (!updated) {
-      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+    // Guard against stale concurrent triage writes overwriting a newer conversation lastSeq.
+    const updatedRows = await sql<{ id: string }>`
+      UPDATE ludy_kernel.conversation
+      SET dy_triage = ${JSON.stringify(normalizedTriage)}::jsonb
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.conversationId}::uuid
+        AND last_seq <= ${normalizedTriage.lastSeq}
+        AND (
+          dy_triage IS NULL
+          OR COALESCE((dy_triage->>'lastSeq')::integer, 0) <= ${normalizedTriage.lastSeq}
+        )
+      RETURNING id
+    `.execute(ctx.trx);
+
+    if (updatedRows.rows.length === 0) {
+      const existing = await ctx.trx
+        .selectFrom('ludy_kernel.conversation')
+        .select(['id', 'dy_triage'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.conversationId)
+        .executeTakeFirst();
+      if (!existing) {
+        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
+      }
+      const newer = parseStoredTriage(existing.dy_triage);
+      if (newer) return newer;
+      return normalizedTriage;
     }
 
     ctx.audit({
       conversationId: input.conversationId,
-      intent: input.triage.intent,
-      score: input.triage.score,
-      tier: input.triage.tier,
-      source: input.triage.source,
-      lastSeq: input.triage.lastSeq,
-      tagCount: input.triage.tags.length,
+      intent: normalizedTriage.intent,
+      score: normalizedTriage.score,
+      tier: normalizedTriage.tier,
+      source: normalizedTriage.source,
+      lastSeq: normalizedTriage.lastSeq,
+      tagCount: normalizedTriage.tags.length,
     });
 
-    return input.triage;
+    return normalizedTriage;
   },
 });
 

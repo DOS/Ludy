@@ -148,18 +148,21 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
       [orgId, identityId, `ext-${label}-${randomUUID().slice(0, 6)}`, `Customer ${label}`],
     );
 
-    async function createConversation(inboundBodies: string[]) {
+    async function createConversation(
+      inboundBodies: string[],
+      kind: 'direct' | 'comment_thread' = 'direct',
+    ) {
       const conversationId = randomUUID();
       await queryAdmin(
         `INSERT INTO ludy_kernel.conversation (org_id, id, kind, channel_connection_id, external_thread_id, identity_id, status, last_seq, last_message_at, last_inbound_at)
-         VALUES ($1, $2, 'direct', $3, $4, $5, 'new', $6, now(), now())`,
-        [orgId, conversationId, connectionId, `thread-${conversationId}`, identityId, inboundBodies.length],
+         VALUES ($1, $2, $7, $3, $4, $5, 'new', $6, now(), now())`,
+        [orgId, conversationId, connectionId, `thread-${conversationId}`, identityId, inboundBodies.length, kind],
       );
       for (let i = 0; i < inboundBodies.length; i += 1) {
         await queryAdmin(
           `INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, author_identity_id, body, sender_verified, tainted, send_state, hidden_at)
-           VALUES ($1, $2, $3, $4, 'direct', $5, 'in', now(), now(), 'contact', NULL, $6, $7, true, true, NULL, NULL)`,
-          [orgId, randomUUID(), conversationId, connectionId, i + 1, identityId, inboundBodies[i]],
+           VALUES ($1, $2, $3, $4, $8, $5, 'in', now(), now(), 'contact', NULL, $6, $7, true, true, NULL, NULL)`,
+          [orgId, randomUUID(), conversationId, connectionId, i + 1, identityId, inboundBodies[i], kind],
         );
       }
       return conversationId;
@@ -292,7 +295,7 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
 
     // Org B conversation #1 asks ONLY about Org A's distinctive secret keyword -> MUST return 0 articles!
     const orgBConvAlphaProbe = await orgB.createConversation([
-      'Cho hỏi chính sách AlphaToken999 hoạt động thế nào?',
+      'Cho hỏi AlphaToken999 hoạt động thế nào?',
     ]);
     const alphaProbeSource = await rt.query<DyHelpRagSource>(
       'crm.dy_cskh.help_rag_source',
@@ -469,8 +472,13 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
     const convId = await orgA.createConversation([
       'Chào shop, bên mình cần báo giá gấp 30 bộ hôm nay, muốn đặt hàng luôn nhé!',
     ]);
+    const commentConvId = await orgA.createConversation(
+      ['Shop ơi báo giá giúp mình gói này nhé!'],
+      'comment_thread',
+    );
 
-    // Viewer cannot run triage_source or triage_save (403), but CAN read triage_get (initially null).
+    // Viewer cannot run triage_source or triage_save (403), cannot read a direct thread without direct.read (404),
+    // and CAN read a comment_thread via triage_get (initially null).
     expect(
       (await refusal(rt.query('crm.dy_cskh.triage_source', { conversationId: convId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId }))).status,
     ).toBe(403);
@@ -496,6 +504,9 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
       )).status,
     ).toBe(403);
     expect(
+      (await refusal(rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId }))).status,
+    ).toBe(404);
+    expect(
       (await refusal(rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: orgA.ownerMcp, orgId: orgA.orgId }))).status,
     ).toBe(403);
     expect(
@@ -505,8 +516,10 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
       (await refusal(rt.query('crm.dy_cskh.triage_source', { conversationId: convId }, { actor: asUser(orgA.member), orgId: orgA.orgId }))).status,
     ).toBe(404);
 
-    const beforeGet = await rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId });
-    expect(zDyConversationTriageGetResult.parse(beforeGet)).toEqual({ triage: null });
+    const beforeGetAdmin = await rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: asUser(orgA.admin), orgId: orgA.orgId });
+    expect(zDyConversationTriageGetResult.parse(beforeGetAdmin)).toEqual({ triage: null });
+    const beforeGetViewer = await rt.query('crm.dy_cskh.triage_get', { conversationId: commentConvId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId });
+    expect(zDyConversationTriageGetResult.parse(beforeGetViewer)).toEqual({ triage: null });
 
     // 1. AI-off deterministic triage persists via Runtime.execute().
     const detRes = await triageConversationForInbox(
@@ -576,22 +589,59 @@ suite('Dy AI CSKH & Sales Slice 1: cross-tenant RAG isolation, cited drafts & sa
     expect(aiRes.triage.score).toBe(92);
     expect(recorded).toEqual(['crm.lead_triage']);
 
-    // Viewer can read the persisted triage via triage_get.
-    const afterGet = await rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId });
-    expect(zDyConversationTriageGetResult.parse(afterGet).triage?.score).toBe(92);
+    // Admin reads persisted direct-thread triage; viewer reads persisted comment-thread triage.
+    const afterGetAdmin = await rt.query('crm.dy_cskh.triage_get', { conversationId: convId }, { actor: asUser(orgA.admin), orgId: orgA.orgId });
+    expect(zDyConversationTriageGetResult.parse(afterGetAdmin).triage?.score).toBe(92);
 
-    // Owner Decision A2 invariants: manual conversation.intent untouched, audit event logged, ZERO outbound messages.
+    await triageConversationForInbox(
+      rt,
+      dyCskhAi(null, new DraftBudget(), new DraftBudget()),
+      orgA.orgId,
+      asUser(orgA.admin),
+      { conversationId: commentConvId, locale: 'vi' },
+    );
+    const afterGetViewer = await rt.query('crm.dy_cskh.triage_get', { conversationId: commentConvId }, { actor: asUser(orgA.viewer), orgId: orgA.orgId });
+    expect(zDyConversationTriageGetResult.parse(afterGetViewer).triage?.intent).toBe('pricing_quote');
+
+    // Owner Decision A2 invariants: manual conversation.intent untouched, audit events logged accurately, ZERO outbound messages.
     const convRows = await queryAdmin<{ intent: string | null; intent_set_by: string | null }>(
       'SELECT intent, intent_set_by FROM ludy_kernel.conversation WHERE org_id = $1 AND id = $2',
       [orgA.orgId, convId],
     );
     expect(convRows[0]).toEqual({ intent: null, intent_set_by: null });
 
-    const auditRows = await queryAdmin<{ command: string }>(
-      "SELECT command FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.triage_save'",
+    const okAuditRows = await queryAdmin<{ command: string }>(
+      "SELECT command FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.triage_save' AND outcome = 'ok'",
       [orgA.orgId],
     );
-    expect(auditRows.length).toBe(2);
+    expect(okAuditRows.length).toBe(3);
+
+    const deniedAuditRows = await queryAdmin<{ command: string }>(
+      "SELECT command FROM ludy_kernel.audit_event WHERE org_id = $1 AND command = 'crm.dy_cskh.triage_save' AND outcome = 'denied'",
+      [orgA.orgId],
+    );
+    expect(deniedAuditRows.length).toBe(1);
+
+    // Stale-seq guard: attempting to save lastSeq=0 cannot overwrite lastSeq=1.
+    const staleSaved = await rt.execute<{ score: number; lastSeq: number }>(
+      'crm.dy_cskh.triage_save',
+      {
+        conversationId: convId,
+        triage: {
+          intent: 'other',
+          score: 10,
+          tier: 'cold',
+          rationale: 'Phân loại cũ.',
+          tags: ['general-inquiry'],
+          source: 'deterministic',
+          lastSeq: 0,
+          triagedAt: new Date().toISOString(),
+        },
+      },
+      { actor: asUser(orgA.admin), orgId: orgA.orgId },
+    );
+    expect(staleSaved.score).toBe(92);
+    expect(staleSaved.lastSeq).toBe(1);
 
     const outboundCount = await queryAdmin<{ count: string }>(
       "SELECT count(*)::text AS count FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND direction = 'out'",

@@ -81,7 +81,9 @@ export async function draftHelpCenterReplyForConversation(
     matchedArticles,
   });
 
-  const hasCustomerText = source.messages.some((m) => m.direction === 'in' && m.body.trim().length > 0);
+  const hasCustomerText =
+    source.hasPendingCustomerMessage &&
+    source.messages.some((m) => m.direction === 'in' && m.body.trim().length > 0);
   if (!hasCustomerText) return fallback('no_text');
   if (source.matchedArticles.length === 0) return fallback('no_articles');
 
