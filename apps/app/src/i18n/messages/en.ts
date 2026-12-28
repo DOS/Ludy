@@ -41471,6 +41471,7 @@ export const en = {
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
       finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
+      finance_cfo_flash_report: 'Five-line CFO flash report advisory note from {finance}',
       finance_vy_ly_dispatch: '{gm} dispatches draft-only action proposals (close pack, AR reminders, AP payout drafts) to {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',
@@ -60088,6 +60089,9 @@ export const en = {
       INVALID_SUB_ACCOUNT_CODE: "A sub-account code starts with its parent's code, then adds digits or a dot and a tag.",
       NOT_STOCK_ACCOUNT: 'MISA codes are set only for stock accounts: 152, 153, 156 or a sub-account of one.',
       MISA_CODE_CONFLICT: "Someone else just saved this account's MISA codes. Reload the page and try again.",
+      MISA_CATALOG_SLOT_MISMATCH: 'The uploaded file does not match the selected MISA catalog slot. Choose the matching catalog and try again.',
+      MISA_CATALOG_TOO_LARGE: 'This MISA catalog exceeds the maximum allowed rows or size limit (8 MB). Split the file and try again.',
+      MISA_CATALOG_TRUNCATED_REPLACE: 'A truncated file cannot replace an entire MISA catalog. Split the file or use merge mode.',
       PARENT_INACTIVE: 'The parent account is no longer in use.',
       PARENT_NOT_FOUND: 'Parent account not found.',
       PARENT_TAGGED: 'A tagged account (such as 1121.VCB) has no sub-accounts.',
@@ -63023,6 +63027,12 @@ export const en = {
         get: 'Read a locked-month WORM archive manifest',
         source: 'Read the data for a locked-month WORM archive manifest',
       },
+      closing_dossier: {
+        source: 'Read the data for a locked-month Vietnamese closing PDF dossier',
+      },
+      cfo_flash: {
+        draft: 'Draft a 5-line Vietnamese CFO flash report from ledger data',
+      },
       bank: {
         import: 'Import a bank statement',
         ingest: 'Store the lines of a bank feed',
@@ -63517,6 +63527,12 @@ export const en = {
       },
       misa_goods_codes: {
         list: 'List MISA item codes',
+      },
+      misa_master_catalog: {
+        list: 'List synced MISA master catalogs',
+        get: 'Read one synced MISA master catalog slot',
+        sync: 'Sync a MISA master catalog slot',
+        clear: 'Clear one synced MISA master catalog slot',
       },
       missing_invoices: {
         remind: 'Send the missing invoice reminder',
