@@ -338,6 +338,7 @@ export function normalizeTriggerEvent(
       };
     }
     case 'finance.payment_collection.received': {
+      const eventId = readUuid(rawPayload, 'eventId', 'event_id');
       const intentId = readUuid(rawPayload, 'intentId', 'intent_id');
       const proposalId = readUuid(rawPayload, 'proposalId', 'proposal_id');
       const referenceId = readUuid(rawPayload, 'referenceId', 'reference_id');
@@ -346,8 +347,8 @@ export function normalizeTriggerEvent(
       const amount = readStr(rawPayload, 'amount');
       return {
         eventType,
-        recordId: intentId,
-        ids: { intentId, proposalId, referenceId },
+        recordId: eventId ?? intentId,
+        ids: { eventId, intentId, proposalId, referenceId },
         scalars: { provider, currency, amount },
       };
     }

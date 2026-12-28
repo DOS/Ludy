@@ -6,6 +6,7 @@
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
+import { Decimal, money } from '@ludy/l10n-vn';
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   EINVOICE_ISSUE_KIND,
@@ -965,25 +966,40 @@ async function hydrateTriggerSnapshot(
     }
 
     case 'finance.payment_collection.received': {
-      const intentId = ref.ids.intentId ?? ref.recordId;
-      if (!intentId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const intent = await trx
-        .selectFrom('ludy_finance.payment_collection_intent')
-        .select(['id', 'amount', 'currency', 'provider', 'legal_entity_id'])
-        .where('org_id', '=', orgId)
-        .where('id', '=', intentId)
-        .executeTakeFirst();
-      if (!intent) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      if (!entityAllowed(intent.legal_entity_id, flowLegalEntityId, actorCtx)) {
+      const eventId = ref.ids.eventId;
+      const webhookEvent = eventId
+        ? await trx
+            .selectFrom('ludy_finance.payment_collection_webhook_event')
+            .select(['id', 'amount', 'currency', 'provider', 'intent_id', 'legal_entity_id', 'proposal_id'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', eventId)
+            .executeTakeFirst()
+        : undefined;
+      const intentId = ref.ids.intentId ?? webhookEvent?.intent_id ?? (!eventId ? ref.recordId : null);
+      const intent = intentId
+        ? await trx
+            .selectFrom('ludy_finance.payment_collection_intent')
+            .select(['id', 'amount', 'currency', 'provider', 'legal_entity_id'])
+            .where('org_id', '=', orgId)
+            .where('id', '=', intentId)
+            .executeTakeFirst()
+        : undefined;
+      if (!webhookEvent && !intent) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const entityId = webhookEvent?.legal_entity_id ?? intent?.legal_entity_id ?? null;
+      if (!entityAllowed(entityId, flowLegalEntityId, actorCtx)) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
-      values['collection.intentId'] = intent.id;
-      values['collection.amount'] = intent.amount;
-      values['collection.currency'] = intent.currency;
-      values['collection.provider'] = intent.provider;
-      values['collection.legalEntityId'] = intent.legal_entity_id;
-      values['collection.hasExistingProposal'] = ref.ids.proposalId !== null && ref.ids.proposalId !== undefined;
-      return { ok: true, values, recordEntityId: intent.legal_entity_id, confidential: false };
+      if (intent?.id ?? webhookEvent?.intent_id) {
+        values['collection.intentId'] = intent?.id ?? webhookEvent!.intent_id!;
+      }
+      values['collection.amount'] = webhookEvent?.amount ?? intent!.amount;
+      values['collection.currency'] = webhookEvent?.currency ?? intent!.currency;
+      values['collection.provider'] = webhookEvent?.provider ?? intent!.provider;
+      values['collection.legalEntityId'] = entityId;
+      values['collection.hasExistingProposal'] =
+        (webhookEvent?.proposal_id !== null && webhookEvent?.proposal_id !== undefined) ||
+        (ref.ids.proposalId !== null && ref.ids.proposalId !== undefined);
+      return { ok: true, values, recordEntityId: entityId, confidential: false };
     }
 
     case 'finance.voucher.recorded': {
@@ -1094,7 +1110,7 @@ async function hydrateTriggerSnapshot(
       if (!projectId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const project = await trx
         .selectFrom('ludy_projects.project')
-        .select(['id', 'cost_alert_tier', 'budget_currency'])
+        .select(['id', 'cost_alert_tier', 'budget_currency', 'budget_amount', 'default_hourly_cost_rate'])
         .where('org_id', '=', orgId)
         .where('id', '=', projectId)
         .executeTakeFirst();
@@ -1104,6 +1120,58 @@ async function hydrateTriggerSnapshot(
       values['budget.currency'] = project.budget_currency;
       if (ref.scalars.usedPercent !== null && ref.scalars.usedPercent !== undefined) {
         values['budget.usedPercent'] = ref.scalars.usedPercent;
+      } else if (project.budget_amount !== null) {
+        const budgetDec = money(project.budget_amount);
+        if (budgetDec.greaterThan(0)) {
+          const [{ rows: timeRows }, { rows: expenseRows }, { rows: materialRows }] = await Promise.all([
+            sql<{ labor_cost_amount: string }>`
+              SELECT COALESCE(
+                pg_catalog.sum(
+                  pg_catalog.round(
+                    (te.duration_minutes::numeric * COALESCE(te.cost_rate, p.default_hourly_cost_rate, 0)) / 60,
+                    4
+                  )
+                ),
+                0
+              )::text AS labor_cost_amount
+              FROM ludy_projects.time_entry te
+              JOIN ludy_projects.project p
+                ON p.org_id = te.org_id
+               AND p.id = te.project_id
+              WHERE te.org_id = ${orgId}::uuid
+                AND te.project_id = ${project.id}::uuid
+                AND te.ended_at IS NOT NULL
+                AND te.duration_minutes IS NOT NULL
+                AND te.duration_minutes > 0`.execute(trx),
+            sql<{ expense_total_amount: string }>`
+              SELECT COALESCE(pg_catalog.sum(pe.amount), 0)::text AS expense_total_amount
+              FROM ludy_projects.project_expense pe
+              WHERE pe.org_id = ${orgId}::uuid
+                AND pe.project_id = ${project.id}::uuid
+                AND pe.currency = ${project.budget_currency}`.execute(trx),
+            sql<{ material_cost_amount: string }>`
+              SELECT COALESCE(
+                pg_catalog.sum(
+                  pg_catalog.round(GREATEST(0::numeric, pmi.quantity - pmi.returned_quantity) * pmi.unit_cost, 4)
+                ),
+                0
+              )::text AS material_cost_amount
+              FROM ludy_projects.project_material_issue pmi
+              WHERE pmi.org_id = ${orgId}::uuid
+                AND pmi.project_id = ${project.id}::uuid
+                AND pmi.currency = ${project.budget_currency}
+                AND pmi.status <> 'voided'`.execute(trx),
+          ]);
+          const totalCostDec = money(timeRows[0]?.labor_cost_amount ?? '0')
+            .plus(money(expenseRows[0]?.expense_total_amount ?? '0'))
+            .plus(money(materialRows[0]?.material_cost_amount ?? '0'))
+            .toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+          values['budget.usedPercent'] = totalCostDec
+            .mul(100)
+            .div(budgetDec)
+            .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+            .toNumber();
+        }
       }
       return { ok: true, values, recordEntityId: null, confidential: false };
     }
@@ -1242,11 +1310,24 @@ async function hydrateTriggerSnapshot(
             .where('id', '=', conv.party_id)
             .executeTakeFirst()
         : undefined;
+      let isFirstMessage = conv.last_seq <= 1;
+      if (ref.ids.messageId) {
+        const msg = await trx
+          .selectFrom('ludy_kernel.conversation_message')
+          .select(['seq'])
+          .where('org_id', '=', orgId)
+          .where('conversation_id', '=', conv.id)
+          .where('id', '=', ref.ids.messageId)
+          .executeTakeFirst();
+        if (msg) {
+          isFirstMessage = msg.seq <= 1;
+        }
+      }
       values['conversation.id'] = conv.id;
       values['conversation.kind'] = conv.kind;
       values['conversation.provider'] = channel?.provider ?? ref.scalars.provider ?? null;
       values['conversation.isUnassigned'] = conv.assignee_user_id === null;
-      values['conversation.isFirstMessage'] = conv.last_seq <= 1;
+      values['conversation.isFirstMessage'] = isFirstMessage;
       if (party) {
         values['party.id'] = party.id;
         values['party.kind'] = party.kind;
@@ -2165,14 +2246,13 @@ export const flowDispatch = defineCommand({
         FLOW_TRIGGER_SPECS[input.triggerEventType].fields,
       );
       if (!matched) {
-        if (flow.consecutive_fails > 0) {
-          await ctx.trx
-            .updateTable('ludy_kernel.automation_flow')
-            .set({ consecutive_fails: 0, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', flow.id)
-            .execute();
-        }
+        await ctx.trx
+          .updateTable('ludy_kernel.automation_flow')
+          .set({ consecutive_fails: 0, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', flow.id)
+          .where('consecutive_fails', '>', 0)
+          .execute();
         return finalizeRun('skipped', 'CONDITIONS_NOT_MET', 0);
       }
     }
@@ -2402,6 +2482,25 @@ export const flowDispatch = defineCommand({
         continue;
       }
 
+      const runStepSafe = async <T>(
+        invoke: () => Promise<
+          | { status: 'ok'; value: T }
+          | { status: 'refused'; refusal: { code: string } }
+        >,
+      ): Promise<
+        | { status: 'ok'; value: T }
+        | { status: 'refused'; refusal: { code: string } }
+      > => {
+        try {
+          return await invoke();
+        } catch (err) {
+          if (err instanceof DomainError) {
+            return { status: 'refused', refusal: { code: err.code } };
+          }
+          throw err;
+        }
+      };
+
       // Branch 2: Proposal-only tier (ALL R2/R3, non-internal side effects, or any command with an approval policy).
       const runtimeCmdInfo = ctx.command(step.actionType);
       const mustPropose =
@@ -2421,19 +2520,21 @@ export const flowDispatch = defineCommand({
           ? step.config.legalEntityId
           : (flow.legal_entity_id ?? hydrated.recordEntityId);
 
-        const attempt = await ctx.tryRun<{ proposalId: string; kind: string }>(
-          'kernel.proposal.request_from_flow',
-          {
-            flowId: flow.id,
-            flowRunId: runId,
-            actingUserId,
-            command: step.actionType,
-            ...(rawTitle ? { title: rawTitle.value } : {}),
-            payload: resolved.payload,
-            legalEntityId: entityFromConfig,
-            tainted: stepTainted,
-          },
-          { recover: (err) => err instanceof DomainError },
+        const attempt = await runStepSafe(() =>
+          ctx.tryRun<{ proposalId: string; kind: string }>(
+            'kernel.proposal.request_from_flow',
+            {
+              flowId: flow.id,
+              flowRunId: runId,
+              actingUserId,
+              command: step.actionType,
+              ...(rawTitle ? { title: rawTitle.value } : {}),
+              payload: resolved.payload,
+              legalEntityId: entityFromConfig,
+              tainted: stepTainted,
+            },
+            { recover: (err) => err instanceof DomainError },
+          ),
         );
 
         if (attempt.status === 'ok') {
@@ -2523,26 +2624,28 @@ export const flowDispatch = defineCommand({
             (builtinKey?.tainted ?? false) ||
             (name?.tainted ?? false) ||
             (desc?.tainted ?? false);
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'projects.flow.create_project_from_template',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              ...(hasValidTemplateId ? { templateId: templateId!.value } : {}),
-              ...(hasValidBuiltinKey ? { builtinKey: builtinKey!.value } : {}),
-              ...(name && name.value.trim().length > 0 ? { name: name.value } : {}),
-              ...(desc ? { description: desc.value } : {}),
-              ...(isUuid(step.config.ownerUserId) ? { ownerUserId: step.config.ownerUserId } : {}),
-              ...(typeof step.config.startDate === 'string' ? { startDate: step.config.startDate } : {}),
-              ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
-              ...(step.config.language === 'vi' || step.config.language === 'en'
-                ? { language: step.config.language }
-                : {}),
-              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-              tainted,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'projects.flow.create_project_from_template',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                ...(hasValidTemplateId ? { templateId: templateId!.value } : {}),
+                ...(hasValidBuiltinKey ? { builtinKey: builtinKey!.value } : {}),
+                ...(name && name.value.trim().length > 0 ? { name: name.value } : {}),
+                ...(desc ? { description: desc.value } : {}),
+                ...(isUuid(step.config.ownerUserId) ? { ownerUserId: step.config.ownerUserId } : {}),
+                ...(typeof step.config.startDate === 'string' ? { startDate: step.config.startDate } : {}),
+                ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
+                ...(step.config.language === 'vi' || step.config.language === 'en'
+                  ? { language: step.config.language }
+                  : {}),
+                legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+                tainted,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2562,26 +2665,39 @@ export const flowDispatch = defineCommand({
             autoResult = { ok: false, errorCode: 'VALIDATION' };
             break;
           }
+          const validPriorities = new Set(['none', 'low', 'medium', 'high', 'urgent']);
+          const validIssueTypes = new Set(['task', 'bug', 'feature', 'improvement']);
+          if (
+            (step.config.priority !== undefined &&
+              (typeof step.config.priority !== 'string' || !validPriorities.has(step.config.priority))) ||
+            (step.config.issueType !== undefined &&
+              (typeof step.config.issueType !== 'string' || !validIssueTypes.has(step.config.issueType)))
+          ) {
+            autoResult = { ok: false, errorCode: 'VALIDATION' };
+            break;
+          }
           const tainted = projectId.tainted || title.tainted || (desc?.tainted ?? false);
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'projects.flow.create_task',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              projectId: projectId.value,
-              title: title.value,
-              ...(desc ? { description: desc.value } : {}),
-              ...(typeof step.config.priority === 'string' ? { priority: step.config.priority } : {}),
-              ...(typeof step.config.issueType === 'string' ? { issueType: step.config.issueType } : {}),
-              ...(isUuid(step.config.assigneePositionId)
-                ? { assigneePositionId: step.config.assigneePositionId }
-                : {}),
-              ...(isUuid(step.config.cycleId) ? { cycleId: step.config.cycleId } : {}),
-              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-              tainted,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'projects.flow.create_task',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                projectId: projectId.value,
+                title: title.value,
+                ...(desc ? { description: desc.value } : {}),
+                ...(typeof step.config.priority === 'string' ? { priority: step.config.priority } : {}),
+                ...(typeof step.config.issueType === 'string' ? { issueType: step.config.issueType } : {}),
+                ...(isUuid(step.config.assigneePositionId)
+                  ? { assigneePositionId: step.config.assigneePositionId }
+                  : {}),
+                ...(isUuid(step.config.cycleId) ? { cycleId: step.config.cycleId } : {}),
+                legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+                tainted,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2600,29 +2716,39 @@ export const flowDispatch = defineCommand({
             autoResult = { ok: false, errorCode: 'VALIDATION' };
             break;
           }
+          const validStatuses = new Set(['todo', 'in_progress', 'waiting', 'in_review', 'done']);
+          if (
+            step.config.status !== undefined &&
+            (typeof step.config.status !== 'string' || !validStatuses.has(step.config.status))
+          ) {
+            autoResult = { ok: false, errorCode: 'VALIDATION' };
+            break;
+          }
           const tainted = title.tainted || (desc?.tainted ?? false);
           const sourceRefObj =
             step.config.sourceRef && typeof step.config.sourceRef === 'object' && !Array.isArray(step.config.sourceRef)
               ? (step.config.sourceRef as Record<string, unknown>)
               : null;
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'kernel.flow.create_task',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              title: title.value,
-              ...(desc ? { description: desc.value } : {}),
-              ...(isUuid(step.config.assigneePositionId)
-                ? { assigneePositionId: step.config.assigneePositionId }
-                : {}),
-              ...(typeof step.config.due === 'string' ? { due: step.config.due } : {}),
-              ...(typeof step.config.status === 'string' ? { status: step.config.status } : {}),
-              ...(sourceRefObj ? { sourceRef: sourceRefObj } : {}),
-              legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-              tainted,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'kernel.flow.create_task',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                title: title.value,
+                ...(desc ? { description: desc.value } : {}),
+                ...(isUuid(step.config.assigneePositionId)
+                  ? { assigneePositionId: step.config.assigneePositionId }
+                  : {}),
+                ...(typeof step.config.due === 'string' ? { due: step.config.due } : {}),
+                ...(typeof step.config.status === 'string' ? { status: step.config.status } : {}),
+                ...(sourceRefObj ? { sourceRef: sourceRefObj } : {}),
+                legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
+                tainted,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2644,17 +2770,19 @@ export const flowDispatch = defineCommand({
             break;
           }
           const tainted = dealId.tainted || stageId.tainted;
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'crm.flow.move_deal',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              dealId: dealId.value,
-              stageId: stageId.value,
-              ...(typeof step.config.lostReason === 'string' ? { lostReason: step.config.lostReason } : {}),
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'crm.flow.move_deal',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                dealId: dealId.value,
+                stageId: stageId.value,
+                ...(typeof step.config.lostReason === 'string' ? { lostReason: step.config.lostReason } : {}),
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2679,16 +2807,18 @@ export const flowDispatch = defineCommand({
             break;
           }
           const tainted = conversationId.tainted;
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'kernel.flow.assign_conversation',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              conversationId: conversationId.value,
-              assigneeUserId: assigneeUserId || null,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'kernel.flow.assign_conversation',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                conversationId: conversationId.value,
+                assigneeUserId: assigneeUserId || null,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2710,17 +2840,19 @@ export const flowDispatch = defineCommand({
             break;
           }
           const tainted = conversationId.tainted || body.tainted;
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'kernel.flow.add_conversation_note',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              conversationId: conversationId.value,
-              body: body.value,
-              tainted,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'kernel.flow.add_conversation_note',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                conversationId: conversationId.value,
+                body: body.value,
+                tainted,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2778,20 +2910,22 @@ export const flowDispatch = defineCommand({
             autoResult = { ok: false, errorCode: 'VALIDATION' };
             break;
           }
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'kernel.calendar.leave_block_add',
-            {
-              actingUserId,
-              flowId: flow.id,
-              flowRunId: runId,
-              userId: employeeUserId,
-              startsAt,
-              endsAt,
-              title: title.value,
-              ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
-              allDay: typeof step.config.allDay === 'boolean' ? step.config.allDay : true,
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<Record<string, unknown>>(
+              'kernel.calendar.leave_block_add',
+              {
+                actingUserId,
+                flowId: flow.id,
+                flowRunId: runId,
+                userId: employeeUserId,
+                startsAt,
+                endsAt,
+                title: title.value,
+                ...(typeof step.config.timeZone === 'string' ? { timeZone: step.config.timeZone } : {}),
+                allDay: typeof step.config.allDay === 'boolean' ? step.config.allDay : true,
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
@@ -2820,23 +2954,25 @@ export const flowDispatch = defineCommand({
             autoResult = { ok: false, errorCode: 'CHANNEL_ACCESS_DENIED' };
             break;
           }
-          const res = await ctx.tryRun<Record<string, unknown>>(
-            'messenger.message.system_post',
-            {
-              channelId: channelId.value,
-              body: body.value,
-              clientIdempotencyKey: stepIdempotencyKey,
-              ...(typeof step.config.objectType === 'string' ? { objectType: step.config.objectType } : {}),
-              ...(isUuid(step.config.objectId) ? { objectId: step.config.objectId } : {}),
-            },
-            recoverDomain,
+          const res = await runStepSafe(() =>
+            ctx.tryRun<{ message: { id: string }; deduplicated: boolean }>(
+              'messenger.message.system_post',
+              {
+                channelId: channelId.value,
+                body: body.value,
+                clientIdempotencyKey: stepIdempotencyKey,
+                ...(typeof step.config.objectType === 'string' ? { objectType: step.config.objectType } : {}),
+                ...(isUuid(step.config.objectId) ? { objectId: step.config.objectId } : {}),
+              },
+              recoverDomain,
+            ),
           );
           autoResult =
             res.status === 'ok'
               ? {
                   ok: true,
                   output: {
-                    messageId: res.value.id ?? res.value.messageId ?? null,
+                    messageId: res.value.message.id,
                     channelId: channelId.value,
                   },
                   tainted,
@@ -2917,13 +3053,14 @@ export const flowDispatch = defineCommand({
     }
 
     if (hasFailure) {
-      const nextFails = flow.consecutive_fails + 1;
-      await ctx.trx
+      const bumped = await ctx.trx
         .updateTable('ludy_kernel.automation_flow')
-        .set({ consecutive_fails: nextFails, updated_at: ctx.now })
+        .set({ consecutive_fails: sql<number>`consecutive_fails + 1`, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', flow.id)
-        .execute();
+        .returning('consecutive_fails')
+        .executeTakeFirst();
+      const nextFails = bumped?.consecutive_fails ?? flow.consecutive_fails + 1;
       if (nextFails >= FLOW_LIMITS.CIRCUIT_BREAKER_CONSECUTIVE_FAILS) {
         await autoPauseAndAlert(ctx, flow.id, runId, 'consecutive_failures');
       }
@@ -2931,14 +3068,13 @@ export const flowDispatch = defineCommand({
       return finalizeRun(status, lastErrorCode ?? 'STEP_FAILED', nextStepIndex);
     }
 
-    if (flow.consecutive_fails > 0) {
-      await ctx.trx
-        .updateTable('ludy_kernel.automation_flow')
-        .set({ consecutive_fails: 0, updated_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', flow.id)
-        .execute();
-    }
+    await ctx.trx
+      .updateTable('ludy_kernel.automation_flow')
+      .set({ consecutive_fails: 0, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', flow.id)
+      .where('consecutive_fails', '>', 0)
+      .execute();
 
     if (hasWaitingApproval) {
       return finalizeRun('waiting_approval', null, nextStepIndex);

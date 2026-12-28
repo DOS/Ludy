@@ -1070,7 +1070,9 @@ describe('@ludy/mod-projects (#2591)', () => {
         command.name === 'projects.punch_handover.apply_proposal' ||
         command.name === 'projects.equipment_advisor.apply_proposal' ||
         command.name === 'projects.warranty.request_retention_release' ||
-        command.name === 'projects.warranty.spawn_maintenance_task'
+        command.name === 'projects.warranty.spawn_maintenance_task' ||
+        command.name === 'projects.flow.create_project_from_template' ||
+        command.name === 'projects.flow.create_task'
       ) {
         expect(command.writes).toBeUndefined();
       } else {

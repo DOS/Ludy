@@ -177,21 +177,21 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       const pipelineId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
-           VALUES ($1, 'Main', true, 0) RETURNING id`,
+           VALUES ($1, 'Main', true, 1) RETURNING id`,
           [orgId],
         )
       ).rows[0]!.id;
       stageOpenId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
-           VALUES ($1, $2, 'Qualified', 'open', 0) RETURNING id`,
+           VALUES ($1, $2, 'Qualified', 'open', 1) RETURNING id`,
           [orgId, pipelineId],
         )
       ).rows[0]!.id;
       stageWonId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
-           VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+           VALUES ($1, $2, 'Won', 'won', 2) RETURNING id`,
           [orgId, pipelineId],
         )
       ).rows[0]!.id;
@@ -476,7 +476,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
         `INSERT INTO ludy_meetings.meeting (
            org_id, id, recorder_user_id, visibility, title, consent_method,
            consent_confirmed_by, audio_retention_date
-         ) VALUES ($1, $2, $3, 'attendees', 'Board Private', 'verbal', $3, '2027-01-31')`,
+         ) VALUES ($1, $2, $3, 'attendees', 'Board Private', 'told_at_start', $3, '2027-01-31')`,
         [orgId, privateMeetingId, otherUser],
       );
     });

@@ -143,28 +143,28 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
       const pipelineId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
-           VALUES ($1, 'Main', true, 0) RETURNING id`,
+           VALUES ($1, 'Main', true, 1) RETURNING id`,
           [orgId],
         )
       ).rows[0]!.id;
       stage1Id = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
-           VALUES ($1, $2, 'Lead', 'open', 0) RETURNING id`,
+           VALUES ($1, $2, 'Lead', 'open', 1) RETURNING id`,
           [orgId, pipelineId],
         )
       ).rows[0]!.id;
       stage2Id = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
-           VALUES ($1, $2, 'Proposal', 'open', 1) RETURNING id`,
+           VALUES ($1, $2, 'Proposal', 'open', 2) RETURNING id`,
           [orgId, pipelineId],
         )
       ).rows[0]!.id;
       stageWonId = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
-           VALUES ($1, $2, 'Won', 'won', 2) RETURNING id`,
+           VALUES ($1, $2, 'Won', 'won', 3) RETURNING id`,
           [orgId, pipelineId],
         )
       ).rows[0]!.id;

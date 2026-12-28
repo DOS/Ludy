@@ -158,7 +158,7 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       // Restrict scopedMemberA strictly to entityA1 so RESTRICTIVE le_scope hides entityA2.
       await c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
-         VALUES ($1, $2, 'finance.accountant', $3, $4)`,
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
         [orgA, scopedMemberA, entityA1, ownerA],
       );
     });

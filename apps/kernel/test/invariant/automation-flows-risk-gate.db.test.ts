@@ -148,7 +148,7 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       const realPipeline = (
         await c.query<{ id: string }>(
           `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
-           VALUES ($1, 'Sales', true, 0) RETURNING id`,
+           VALUES ($1, 'Sales', true, 1) RETURNING id`,
           [orgId],
         )
       ).rows[0]!.id;
