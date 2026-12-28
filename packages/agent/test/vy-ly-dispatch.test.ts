@@ -7,13 +7,11 @@
 // - Respects the 4-level finance kill switch (skips LLM call).
 import { describe, expect, it, vi } from 'vitest';
 import {
-  LY_OPS_TOOL_NAMES,
-  VY_LY_DISPATCH_COMMAND,
-  VY_LY_READINESS_QUERY,
-} from '@ludy/kernel-contract';
-import {
   AI_FEATURES,
   AiBudgetExhaustedError,
+  VY_LY_AGENT_DISPATCH_COMMAND,
+  VY_LY_AGENT_READINESS_QUERY,
+  VY_LY_AGENT_READ_TOOL_NAMES,
   buildVyLyDispatchPlanPrompt,
   deterministicVyLyDispatchPlanFallback,
   orchestrateVyToLyDispatch,
@@ -39,7 +37,7 @@ const ACTIVE_READINESS = {
   killSwitched: false,
   actionHintVi: 'ok',
   actionHintEn: 'ok',
-  readTools: [...LY_OPS_TOOL_NAMES],
+  readTools: [...VY_LY_AGENT_READ_TOOL_NAMES],
 };
 
 function makeRuntimePort(
@@ -165,7 +163,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     const execute = vi.fn();
     const runtime = makeRuntimePort(
       async (name: string) => {
-        if (name === VY_LY_READINESS_QUERY) {
+        if (name === VY_LY_AGENT_READINESS_QUERY) {
           return {
             ...ACTIVE_READINESS,
             readiness: 'unhired',
@@ -239,7 +237,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(generator).not.toHaveBeenCalled();
     expect(executeReadTool).toHaveBeenCalledWith('ly_month_close', { month: '2026-09' });
     expect(execute).toHaveBeenCalledWith(
-      VY_LY_DISPATCH_COMMAND,
+      VY_LY_AGENT_DISPATCH_COMMAND,
       expect.objectContaining({
         kind: 'month_end_close_pack',
         month: '2026-09',
