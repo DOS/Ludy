@@ -267,6 +267,17 @@ describe('TeamsMeetingPlatform creation methods (#13369)', () => {
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
       }
+      if (method === 'GET' && url.pathname === '/v1.0/me/onlineMeetings/MSo5M2Qx') {
+        return new Response(
+          JSON.stringify({
+            id: 'MSo5M2Qx',
+            startDateTime: '2027-06-15T09:00:00.000Z',
+            endDateTime: '2027-06-15T10:00:00.000Z',
+            joinWebUrl: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (method === 'PATCH' && url.pathname === '/v1.0/me/onlineMeetings/MSo5M2Qx') {
         return new Response(
           JSON.stringify({
@@ -314,12 +325,22 @@ describe('TeamsMeetingPlatform creation methods (#13369)', () => {
       call: meetingPlatformCallOf('https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0'),
     });
 
-    const updated = await adapter.updateMeeting(CRED, { externalMeetingId: 'MSo5M2Qx', topic: 'Teams Renamed' });
+    const updated = await adapter.updateMeeting(CRED, {
+      externalMeetingId: 'MSo5M2Qx',
+      topic: 'Teams Renamed',
+      durationMinutes: 90,
+    });
     expect(updated.externalMeetingId).toBe('MSo5M2Qx');
+    const patchReq = requests.find((r) => r.method === 'PATCH' && r.path === '/v1.0/me/onlineMeetings/MSo5M2Qx');
+    expect(JSON.parse(patchReq?.body ?? '{}')).toMatchObject({
+      subject: 'Teams Renamed',
+      endDateTime: '2027-06-15T10:30:00.000Z',
+    });
 
     await expect(adapter.cancelMeeting(CRED, 'MSo5M2Qx')).resolves.toEqual({ cancelled: true });
     expect(requests.slice(2).map((r) => ({ method: r.method, path: r.path }))).toEqual([
       { method: 'POST', path: '/v1.0/me/onlineMeetings' },
+      { method: 'GET', path: '/v1.0/me/onlineMeetings/MSo5M2Qx' },
       { method: 'PATCH', path: '/v1.0/me/onlineMeetings/MSo5M2Qx' },
       { method: 'DELETE', path: '/v1.0/me/onlineMeetings/MSo5M2Qx' },
     ]);

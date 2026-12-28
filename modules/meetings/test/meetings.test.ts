@@ -239,6 +239,9 @@ describe('meetings commands and queries construction', () => {
       'meetings.sample.dismiss',
       'meetings.transcript_extract.request',
       'meetings.transcript_extract.complete',
+      'meetings.hub.schedule',
+      'meetings.hub.start_instant',
+      'meetings.hub.join_by_link',
     ]);
 
     expect(meetingMediaRecord.name).toBe('meetings.media.record');

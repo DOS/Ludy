@@ -659,6 +659,7 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
   // Updates an existing Teams online meeting via PATCH /v1.0/me/onlineMeetings/{id}.
   async updateMeeting(credential: MeetingPlatformCredential, input: MeetingPlatformUpdateInput, signal?: AbortSignal): Promise<MeetingPlatformCreated> {
     if (!GRAPH_ID.test(input.externalMeetingId)) throw new MeetingPlatformError('recording_gone');
+    const path = `/me/onlineMeetings/${encodeURIComponent(input.externalMeetingId)}`;
     const payload: Record<string, unknown> = {};
     if (input.topic !== undefined) payload.subject = titleOf(input.topic.trim() || 'Ludy meeting');
     if (input.startsAt !== undefined) {
@@ -668,8 +669,17 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
         const durationMin = Math.min(1440, Math.max(5, Math.round(input.durationMinutes ?? 60)));
         payload.endDateTime = new Date(startMs + durationMin * 60_000).toISOString();
       }
+    } else if (input.durationMinutes !== undefined) {
+      // Duration-only update: read existing startDateTime from Microsoft Graph so endDateTime is computed accurately.
+      const existing = await this.json(`${GRAPH}${path}`, credential, signal);
+      const existingStartMs = Date.parse(text(existing.startDateTime));
+      if (!Number.isFinite(existingStartMs)) {
+        throw new MeetingPlatformError('platform_refused', 'Microsoft Graph onlineMeeting has no valid startDateTime');
+      }
+      const durationMin = Math.min(1440, Math.max(5, Math.round(input.durationMinutes)));
+      payload.endDateTime = new Date(existingStartMs + durationMin * 60_000).toISOString();
     }
-    const { status, json } = await this.mutateGraph('PATCH', `/me/onlineMeetings/${encodeURIComponent(input.externalMeetingId)}`, credential, payload, signal);
+    const { status, json } = await this.mutateGraph('PATCH', path, credential, payload, signal);
     if (status < 200 || status >= 300) throw statusError(status, innerCodeOf(json));
     return this.parseOnlineMeeting(json);
   }

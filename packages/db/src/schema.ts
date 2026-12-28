@@ -4578,6 +4578,9 @@ export type MeetingRecordingStopReason = (typeof MEETING_RECORDING_STOP_REASONS)
 // wrote, whose sections are the meeting's own copy (minutes_template_sections).
 export const MEETING_SUMMARY_TEMPLATES = ['general', 'briefing', 'customer', 'supplier', 'one_on_one', 'custom'] as const;
 export type MeetingSummaryTemplate = (typeof MEETING_SUMMARY_TEMPLATES)[number];
+// Video meeting provider stored on a Meetings Hub row (#13369).
+export const MEETING_HUB_PROVIDERS = ['google_meet', 'zoom', 'microsoft_teams', 'sandbox', 'manual'] as const;
+export type MeetingHubProviderColumn = (typeof MEETING_HUB_PROVIDERS)[number];
 
 export type MeetingsMeetingTable = Refine<
   G.MeetingsMeetingTable,
@@ -4588,6 +4591,7 @@ export type MeetingsMeetingTable = Refine<
     consent_method: MeetingConsentMethod;
     summary_template: Generated<MeetingSummaryTemplate>;
     recording_stop_reason: ColumnType<MeetingRecordingStopReason | null, MeetingRecordingStopReason | null | undefined, MeetingRecordingStopReason | null>;
+    meeting_provider: ColumnType<MeetingHubProviderColumn | null, MeetingHubProviderColumn | null | undefined, MeetingHubProviderColumn | null>;
   }
 >;
 

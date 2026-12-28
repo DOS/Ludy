@@ -819,6 +819,7 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
     // link's attempt cap and backoff while its Meet is pending): the error is named in the log, never quoted, the event is recorded as
     // written below, and the booking learns its outcome from the delayed crm-booking-meet job within minutes. The settle is the crm module's
     // command: with crm off there is no booking to tell.
+    let conferenceStillPending = false;
     if (a.kind === 'upsert' && a.conference && 'ok' in result) {
       if (b.runtime.installed('crm')) {
         try {
@@ -829,16 +830,25 @@ async function writeBackBatch(b: WriteBackBatch): Promise<CalendarSyncOutcome | 
       }
       // Also settle join_url on ludy_kernel.calendar_event for both manual Meetings Hub events (#13369) and bookings.
       try {
-        await b.runtime.execute('kernel.calendar.event.settle_join_url', { calendarEventId: a.eventId, url: result.meetUrl ?? null }, b.options);
+        const settled = await b.runtime.execute<{ settled: boolean; updated: boolean; pending?: boolean }>(
+          'kernel.calendar.event.settle_join_url',
+          { calendarEventId: a.eventId, url: result.meetUrl ?? null, ...(result.meetPending ? { pending: true } : {}) },
+          b.options,
+        );
+        if (settled.pending === true) conferenceStillPending = true;
       } catch (error: unknown) {
         console.error('[calendar-sync] settling calendar_event join_url failed', error instanceof Error ? error.name : typeof error);
       }
     }
-    const written = 'ok' in result || 'gone' in result;
+    const written = ('ok' in result || 'gone' in result) && !conferenceStillPending;
     if (!written) b.onIncomplete?.();
     // gone: the member deleted the event by hand (an upsert) or it was not there (a delete): either way it stays gone
     // until its booking changes.
-    await record(a, written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error', 'failed' in result ? result.failed : 'failed');
+    await record(
+      a,
+      written ? (a.kind === 'delete' || 'gone' in result ? 'removed' : 'written') : 'error',
+      conferenceStillPending ? 'conference_pending' : 'failed' in result ? result.failed : 'failed',
+    );
   }
   return null;
 }

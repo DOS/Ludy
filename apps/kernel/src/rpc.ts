@@ -3379,8 +3379,9 @@ export function createRpcHandler(
       };
     }
     if (!(await runtime.appOn(orgId, 'meetings', { fresh: true }))) {
-      throw new DomainError('APP_DISABLED', 403, 'Ứng dụng Cuộc họp đang tắt trong tổ chức này');
+      throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Cuộc họp đang tắt trong tổ chức này');
     }
+    const requestedProvider: 'google_meet' | 'zoom' | 'microsoft_teams' | 'sandbox' = params.provider;
     const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
     if (role === 'viewer') {
       throw new DomainError('FORBIDDEN', 403, 'Thành viên chỉ xem không thể tạo phòng họp mới');
@@ -3396,7 +3397,7 @@ export function createRpcHandler(
       durationMinutes: Number.isFinite(derivedDuration) ? derivedDuration : 60,
       timeZone: params.timeZone,
     };
-    if (params.provider === 'sandbox') {
+    if (requestedProvider === 'sandbox') {
       const sandboxAdapter = channels?.meetingPlatforms?.sandbox;
       if (sandboxAdapter && hasMeetingCreation(sandboxAdapter)) {
         const created =
@@ -3405,7 +3406,7 @@ export function createRpcHandler(
             : await sandboxAdapter.scheduleMeeting({ accessToken: 'sandbox' }, createInput);
         const safeUrl = safeProviderJoinUrl('sandbox', created.joinUrl);
         if (!safeUrl) {
-          throw new DomainError('MEETING_PROVIDER_INVALID_URL', 502, 'Liên kết phòng họp sandbox không hợp lệ');
+          throw new DomainError('MEETING_PROVIDER_INVALID_URL', 503, 'Liên kết phòng họp sandbox không hợp lệ');
         }
         return {
           provider: 'sandbox',
@@ -3430,12 +3431,12 @@ export function createRpcHandler(
     );
     const normalizedConnId = params.connectionId?.trim().toLowerCase();
     const matching = normalizedConnId
-      ? connections.find((c) => c.id.toLowerCase() === normalizedConnId && c.provider === params.provider)
-      : (connections.find((c) => c.provider === params.provider && c.status === 'active' && c.canCreateMeetings === true) ??
-        connections.find((c) => c.provider === params.provider && c.status === 'active'));
+      ? connections.find((c) => c.id.toLowerCase() === normalizedConnId && c.provider === requestedProvider)
+      : (connections.find((c) => c.provider === requestedProvider && c.status === 'active' && c.canCreateMeetings === true) ??
+        connections.find((c) => c.provider === requestedProvider && c.status === 'active'));
 
     const hasGoogleCalendarConferenceWriter = async (): Promise<boolean> => {
-      if (mode !== 'scheduled' || params.provider !== 'google_meet' || !(params.syncExternal || params.requestCalendarConference)) {
+      if (mode !== 'scheduled' || requestedProvider !== 'google_meet' || !(params.syncExternal || params.requestCalendarConference)) {
         return false;
       }
       const calConns = await runtime.query<Array<{ provider: string; status: string; writeBack?: boolean; canWriteBack?: boolean }>>(
@@ -3452,12 +3453,12 @@ export function createRpcHandler(
         const created = await creator.create({
           orgId,
           connectionId: matching.id,
-          provider: params.provider,
+          provider: requestedProvider,
           mode,
           input: createInput,
         });
         return {
-          provider: params.provider,
+          provider: requestedProvider,
           joinUrl: created.joinUrl,
           externalMeetingId: created.externalMeetingId,
           requestCalendarConference: false,
@@ -3465,7 +3466,7 @@ export function createRpcHandler(
             await creator.cancel({
               orgId,
               connectionId: matching.id,
-              provider: params.provider,
+              provider: requestedProvider,
               externalMeetingId: created.externalMeetingId,
             });
           },

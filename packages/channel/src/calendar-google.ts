@@ -52,7 +52,7 @@ export type CalendarBusyResult = { busy: BusyInterval[] } | { refused: string } 
 // `transient` marks a failure that says nothing about the event (the network, a server error, a rate or quota limit):
 // `limited` marks rate/quota throttling, which stops the batch without counting against the link's attempts; non-limited
 // transient failures (5xx, timeout, network) record an attempt with per-link backoff and stop the batch after two in a row.
-export type CalendarWriteResult = { ok: true; meetUrl?: string | null } | { gone: true } | { refused: string } | { scope: true } | { failed: string; transient?: true; limited?: true };
+export type CalendarWriteResult = { ok: true; meetUrl?: string | null; meetPending?: true } | { gone: true } | { refused: string } | { scope: true } | { failed: string; transient?: true; limited?: true };
 export interface CalendarEventWrite {
   // The provider event id, chosen by the kernel and the same on every try, so a retry cannot make a second event.
   externalId: string;
@@ -518,7 +518,7 @@ export class GoogleCalendarAdapter implements CalendarAdapter {
           break;
         }
       }
-      return { ok: true, meetUrl: seen.url };
+      return { ok: true, meetUrl: seen.url, ...(seen.pending ? { meetPending: true as const } : {}) };
     };
     try {
       return await result(await this.call('POST', `${base}${query}`, s.accessToken, { id: event.externalId, ...insertBody }));

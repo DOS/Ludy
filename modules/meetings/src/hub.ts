@@ -145,7 +145,8 @@ export const meetingsHubSchedule = defineCommand({
     const userId = userOf(ctx.actor);
     const resolvedJoinUrl = input.joinUrl ?? null;
     assertProviderMatchesJoinUrl(input.provider, resolvedJoinUrl);
-    const conferencePending = Boolean(input.requestCalendarConference && resolvedJoinUrl === null);
+    const hasJoinLink = (input.joinUrl?.length ?? 0) > 0;
+    const conferencePending = Boolean(input.requestCalendarConference && !hasJoinLink);
     const syncExternal = Boolean(input.syncExternal || conferencePending);
 
     const calendarEvent = await ctx.run<CalendarEventView>('kernel.calendar.event.add', {
@@ -192,11 +193,11 @@ export const meetingsHubSchedule = defineCommand({
 
     const joinService = resolvedJoinUrl ? joinServiceFromUrl(resolvedJoinUrl) : null;
     const fallbackMode: MeetingHubScheduleResult['fallbackMode'] =
-      input.provider !== 'manual' && resolvedJoinUrl !== null
+      input.provider !== 'manual' && hasJoinLink
         ? 'provider'
         : conferencePending
           ? 'calendar_conference'
-          : resolvedJoinUrl !== null
+          : hasJoinLink
             ? 'manual_link'
             : 'ludy_card';
 

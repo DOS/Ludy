@@ -2115,12 +2115,13 @@ export const calendarEventSettleJoinUrl = defineCommand({
   input: z.strictObject({
     calendarEventId: zId,
     url: zMeetingHubHttpsUrl,
+    pending: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
   access: 'system',
   target: (input) => ({ type: 'kernel.calendar_event', id: input.calendarEventId }),
-  handler: async (ctx, input): Promise<{ settled: boolean; updated: boolean }> => {
+  handler: async (ctx, input): Promise<{ settled: boolean; updated: boolean; pending: boolean }> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới cập nhật liên kết cuộc họp từ lịch ngoài');
     }
@@ -2132,14 +2133,17 @@ export const calendarEventSettleJoinUrl = defineCommand({
       .forUpdate()
       .executeTakeFirst();
     if (!event || event.status !== 'active' || (event.kind !== 'manual' && event.kind !== 'booking')) {
-      return { settled: false, updated: false };
+      return { settled: false, updated: false, pending: false };
     }
-    const nextJoinUrl = event.join_url ?? input.url;
+    // Overwrite any stale join_url whenever the calendar provider returns a fresh conference URL.
+    const nextJoinUrl = input.url ?? event.join_url;
     const joinUrlChanged = nextJoinUrl !== event.join_url;
-    // Booking conference flag is owned by crm.booking.meeting_settle; manual events clear it here.
-    const clearConference = event.kind === 'manual' && event.conference;
+    // Keep manual conference pending while Google is still creating the room (retried with bounded backoff).
+    const keepPending = event.kind === 'manual' && event.conference && input.url === null && input.pending === true;
+    // Booking conference flag is owned by crm.booking.meeting_settle; manual events clear it once settled or refused.
+    const clearConference = event.kind === 'manual' && event.conference && !keepPending;
     if (!joinUrlChanged && !clearConference) {
-      return { settled: true, updated: false };
+      return { settled: !keepPending, updated: false, pending: keepPending };
     }
     await ctx.trx
       .updateTable('ludy_kernel.calendar_event')
@@ -2157,7 +2161,7 @@ export const calendarEventSettleJoinUrl = defineCommand({
       joinUrlSettled: joinUrlChanged && nextJoinUrl !== null,
       conferenceCleared: clearConference,
     });
-    return { settled: true, updated: true };
+    return { settled: !keepPending, updated: true, pending: keepPending };
   },
 });
 

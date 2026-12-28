@@ -231,13 +231,40 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(beforePlan.actions).toHaveLength(1);
     expect(beforePlan.actions[0]?.conference).toBe(true);
 
+    let writeCalls = 0;
     const fakeCalendarAdapter: Pick<CalendarAdapter, 'provider' | 'writeEvent' | 'removeEvent'> = {
       provider: 'google',
-      writeEvent: async () => ({ ok: true as const, meetUrl: 'https://meet.google.com/hub-sync-xyz' }),
+      writeEvent: async () => {
+        writeCalls += 1;
+        // First pass: Google still creating the conference (meetPending: true) -> keep conference=true for retry.
+        if (writeCalls === 1) {
+          return { ok: true as const, meetUrl: null, meetPending: true as const };
+        }
+        return { ok: true as const, meetUrl: 'https://meet.google.com/hub-sync-xyz' };
+      },
       removeEvent: async () => ({ ok: true as const }),
     };
-    const wb = await runCalendarWriteBack(
+    const wbPending = await runCalendarWriteBack(
       { runtime: worker, broker: vault, adapters: { google_calendar: fakeCalendarAdapter as CalendarAdapter } },
+      { orgId: o.orgId },
+    );
+    expect(wbPending.ran).toBe(1);
+    const pendingRow = await admin((c) =>
+      c.query<{ join_url: string | null; conference: boolean }>(
+        'SELECT join_url, conference FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2',
+        [o.orgId, scheduled.calendarEvent.id],
+      ),
+    );
+    expect(pendingRow.rows[0]).toEqual({ join_url: null, conference: true });
+
+    // Second pass after 20-minute backoff: Google returns the Meet URL -> join_url is settled and conference is cleared.
+    const wb = await runCalendarWriteBack(
+      {
+        runtime: worker,
+        broker: vault,
+        adapters: { google_calendar: fakeCalendarAdapter as CalendarAdapter },
+        now: () => new Date(Date.now() + 30 * 60_000),
+      },
       { orgId: o.orgId },
     );
     expect(wb.ran).toBe(1);
@@ -250,6 +277,21 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
       ),
     );
     expect(settled.rows[0]).toEqual({ join_url: 'https://meet.google.com/hub-sync-xyz', conference: false });
+
+    // Settling a fresh URL overwrites a stale join_url instead of keeping the old link.
+    const overwritten = await worker.execute<{ settled: boolean; updated: boolean }>(
+      'kernel.calendar.event.settle_join_url',
+      { calendarEventId: scheduled.calendarEvent.id, url: 'https://meet.google.com/hub-sync-v2' },
+      { actor: SYSTEM, orgId: o.orgId },
+    );
+    expect(overwritten).toMatchObject({ settled: true, updated: true });
+    const afterOverwrite = await admin((c) =>
+      c.query<{ join_url: string | null }>(
+        'SELECT join_url FROM ludy_kernel.calendar_event WHERE org_id = $1 AND id = $2',
+        [o.orgId, scheduled.calendarEvent.id],
+      ),
+    );
+    expect(afterOverwrite.rows[0]?.join_url).toBe('https://meet.google.com/hub-sync-v2');
 
     // Write-back plan is now empty (idempotent)
     const afterPlan = await worker.query<{ actions: WriteBackAction[] }>(

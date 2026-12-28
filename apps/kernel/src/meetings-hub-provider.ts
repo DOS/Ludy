@@ -83,7 +83,7 @@ function validateCreated(provider: MeetingPlatformProvider, created: MeetingPlat
   if (safeUrl === null) {
     throw new DomainError(
       'MEETING_PROVIDER_INVALID_URL',
-      502,
+      503,
       'Nền tảng họp trả về liên kết tham gia không hợp lệ',
     );
   }
