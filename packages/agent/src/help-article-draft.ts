@@ -31,6 +31,9 @@ export const HELP_ARTICLE_DRAFT_TITLE_MAX = 160;
 export const HELP_ARTICLE_DRAFT_SUMMARY_MAX = 400;
 export const HELP_ARTICLE_DRAFT_BODY_MAX = 8000;
 
+// The stored message body limit: a hard bound on the masking work.
+const SCRUB_INPUT_CHARS_MAX = 20_000;
+
 const PHONE_RE = /(?<!\d)(?:\+?\d(?:[\s.-]?\d){7,14})(?!\d)/g;
 const PHONE_TEST_RE =
   /(?<!\d)(?:\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,12}|(?:\+84|84|0)(?:[\s.-]?\d){8,10}|\d{3,4}[\s.-]\d{3}[\s.-]\d{3,4})(?!\d)/;
@@ -141,16 +144,15 @@ const INVISIBLE_BEFORE_MARK_RE = new RegExp(`(?<!${INVISIBLE})${INVISIBLE}+(?=\\
 // known literal past the masker (#13424). Invisible characters stay in the haystack as word
 // boundaries (removing them first would glue a name to its neighbours); the needle pattern skips them.
 const composePiiText = (value: string): string =>
-  cleanSingleLine(
-    value
-      .replace(INVISIBLE_BEFORE_MARK_RE, '')
-      .normalize('NFC')
-      // The blank fillers count as letters; a zero-width space is a boundary.
-      .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
-      // U+FEFF also matches \s: next to a letter it must not become a space inside a name. Between
-      // digits it stays one, so the phone patterns still see a separator.
-      .replace(/(?<=\p{L})\uFEFF|\uFEFF(?=\p{L})/gu, '\u200B'),
-  );
+  value
+    .replace(INVISIBLE_BEFORE_MARK_RE, '')
+    .normalize('NFC')
+    // The blank fillers count as letters; a zero-width space is a boundary.
+    .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
+    // U+FEFF also matches \s. It is left in place: the needles skip it inside a name, and the generic
+    // detectors still read it as a space.
+    .replace(/[^\S\uFEFF]+/g, ' ')
+    .trim();
 const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
 
 function normalizeKnownPii(knownPii?: HelpArticleDraftKnownPii): HelpArticleDraftKnownPii | undefined {
@@ -203,7 +205,7 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
     for (const d of new Set([digits, localDigits])) {
       if (d.length < 7) continue;
       const flexible = d.split('').map(escapeRegExp).join(PHONE_GAP);
-      out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'g'), '[SDT]');
+      out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'gu'), '[SDT]');
     }
   }
   return out;
@@ -215,8 +217,8 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  // Masked over a wider window and cut afterwards, so the limit does not split a known literal.
-  let out = composePiiText(raw).slice(0, 2 * HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  // Masked in full and cut afterwards, so the limit does not split a known literal.
+  let out = composePiiText(raw).slice(0, SCRUB_INPUT_CHARS_MAX);
   const known = normalizeKnownPii(knownPii);
   if (known) {
     out = replaceKnownLiterals(out, known.emails, '[EMAIL]');

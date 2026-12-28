@@ -116,6 +116,9 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     const knownPii = { names: ['Nguyễn Văn An'], phones: ['+84 912 345 678'] };
     expect(scrubHelpFaqConversationText('gọi 0912\u200b345678', knownPii)).toBe('gọi [SDT]');
     expect(scrubHelpFaqConversationText(`${'x '.repeat(395)}Nguyễn Văn An`, knownPii)).not.toContain('Ngu');
+    const long = `https://shop.example/${'a'.repeat(900)} ${'x '.repeat(340)}Nguyễn Văn An`;
+    expect(scrubHelpFaqConversationText(long, knownPii)).not.toContain('Ngu');
+    expect(scrubHelpFaqConversationText('anh\ufeffTuấn, mã đơn\ufeff12345')).not.toMatch(/Tuấn|12345/);
     const built = buildHelpArticleDraftPrompt({
       knownPii,
       messages: [{ direction: 'in', body: 'Gửi Nguyễn\u200b Van An nhé' }],
