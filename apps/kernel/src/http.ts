@@ -13890,7 +13890,10 @@ export function createHttpApp(deps: HttpDeps) {
       const meetingId = c.req.param('id') ?? '';
       const meeting = await meetingFacts(user, orgId, meetingId);
       if (!meeting.isRecorder) throw new DomainError('FORBIDDEN', 403, 'Only the meeting recorder may send live notes audio');
-      if (!meeting.liveNotes) throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      // Extension audio-only captures stream chunks by default for fast finalize even when live notes are unchecked (#13450).
+      if (!meeting.liveNotes && !(user.extension && !meeting.keepVideo)) {
+        throw new DomainError('LIVE_NOTES_NOT_ENABLED', 409, 'Live notes were not turned on for this meeting');
+      }
       return await takeLivePiece(c, {
         actor: actorOf(user),
         orgId,

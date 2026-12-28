@@ -14,6 +14,7 @@
 // with TRANSCRIBE_OFF. A kill switch or a spent budget refuses with the kernel's AI_BUDGET_EXHAUSTED, as for every use of Vy. The audit rows and the
 // event carry ids and counts, never text.
 import { sql } from 'kysely';
+import { z } from 'zod';
 import {
   zTranscribeCancel,
   zTranscribeRunRef,
@@ -234,19 +235,24 @@ export interface PostCallMeetingOwner {
   recorderUserId: string;
 }
 
+const zPostCallOwnerInput = zTranscribeRunRef.extend({
+  requireUnused: z.boolean().optional(),
+});
+
 // Worker-only authoritative lookup of the meeting's recorder (#13450): resolves recorder_user_id
 // directly from ludy_meetings.meeting via scalar-only SECURITY DEFINER meeting_post_call_owner (never trusting event payloads).
 export const postCallOwner = defineQuery({
   name: 'meetings.post_call.owner',
-  input: zTranscribeRunRef,
+  input: zPostCallOwnerInput,
   access: 'system',
   handler: async (ctx, input): Promise<PostCallMeetingOwner | null> => {
     if (ctx.actor.type !== 'system') {
       throw new DomainError('FORBIDDEN', 403, 'Only a system actor may resolve post-call meeting ownership');
     }
+    const requireUnused = input.requireUnused ?? true;
     const { rows } = await sql<{ recorder_user_id: string }>`
       SELECT recorder_user_id
-      FROM ludy_meetings.meeting_post_call_owner(${ctx.orgId}::uuid, ${input.meetingId}::uuid)
+      FROM ludy_meetings.meeting_post_call_owner(${ctx.orgId}::uuid, ${input.meetingId}::uuid, ${requireUnused}::boolean)
     `.execute(ctx.trx);
     const row = rows[0];
     if (!row) return null;

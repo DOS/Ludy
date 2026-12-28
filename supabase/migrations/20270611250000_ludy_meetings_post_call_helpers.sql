@@ -7,7 +7,7 @@
 -- Idempotent; applied migrations stay untouched.
 SET LOCAL lock_timeout = '2s';
 
-CREATE OR REPLACE FUNCTION ludy_meetings.meeting_post_call_owner(p_org_id uuid, p_meeting_id uuid)
+CREATE OR REPLACE FUNCTION ludy_meetings.meeting_post_call_owner(p_org_id uuid, p_meeting_id uuid, p_require_unused boolean DEFAULT true)
 RETURNS TABLE (recorder_user_id uuid)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -30,7 +30,7 @@ BEGIN
    AND tm.role IN ('owner', 'admin', 'member')
   WHERE m.org_id = p_org_id
     AND m.id = p_meeting_id
-    AND m.audio_used_at IS NULL
+    AND (NOT p_require_unused OR m.audio_used_at IS NULL)
     AND m.audio_retention_date > v_today
     AND (m.text_retention_date IS NULL OR m.text_retention_date > v_today)
     AND EXISTS (
@@ -41,13 +41,16 @@ BEGIN
       SELECT 1 FROM ludy_meetings.media_key k
       WHERE k.org_id = m.org_id AND k.meeting_id = m.id AND k.kind = 'audio'
     )
-    AND NOT EXISTS (
-      SELECT 1 FROM ludy_meetings.transcript_segment ts
-      WHERE ts.org_id = m.org_id AND ts.meeting_id = m.id
+    AND (
+      NOT p_require_unused
+      OR NOT EXISTS (
+        SELECT 1 FROM ludy_meetings.transcript_segment ts
+        WHERE ts.org_id = m.org_id AND ts.meeting_id = m.id
+      )
     )
   LIMIT 1;
 END $$;
-REVOKE ALL ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid, boolean) FROM PUBLIC;
 DO $$
 DECLARE
   v_role name;
@@ -56,10 +59,10 @@ BEGIN
     SELECT rolname FROM pg_catalog.pg_roles
     WHERE (rolname LIKE 'ludy\_%' ESCAPE '\' OR rolname LIKE 'crove\_%' ESCAPE '\') AND rolname <> current_user
   LOOP
-    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid) FROM %I', v_role);
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid, boolean) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid) TO ludy_worker;
+GRANT EXECUTE ON FUNCTION ludy_meetings.meeting_post_call_owner(uuid, uuid, boolean) TO ludy_worker;
 
 CREATE OR REPLACE FUNCTION ludy_meetings.meeting_post_call_mark_used(p_org_id uuid, p_meeting_id uuid)
 RETURNS boolean

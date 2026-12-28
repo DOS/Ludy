@@ -84,7 +84,11 @@ export async function assembleFacts(
     .executeTakeFirst();
   if (!meeting) throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   // An extension token reaches only the meetings its own token created: any other is answered as not found (#13450).
-  if (ctx.actor.type === 'user' && ctx.actor.extension && meeting.extension_token_id !== ctx.actor.extension.tokenId) {
+  if (
+    ctx.actor.type === 'user' &&
+    ctx.actor.extension &&
+    (meeting.extension_token_id === null || normalizeUuid(meeting.extension_token_id) !== normalizeUuid(ctx.actor.extension.tokenId))
+  ) {
     throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting not found');
   }
   if (opts.recorderOnly === true && normalizeUuid(meeting.recorder_user_id) !== normalizeUuid(userOf(ctx.actor))) {
@@ -252,6 +256,10 @@ export const liveAssemblePlan = defineQuery({
       });
     }
     missing.sort((a, b) => a - b);
+    // Extension fast-finalize (#13450) refuses any gapped piece sequence before assembling so the client falls back to uploading the complete local recording.
+    if (input.finalize === true && missing.length > 0) {
+      throw new DomainError('LIVE_ASSEMBLE_INCOMPLETE', 409, 'Some live pieces are missing; upload the full recording instead');
+    }
     return { meetingId: input.meetingId, pieces, missing, leftOut, lastSeq: facts.pieces.at(-1)?.seq ?? 0 };
   },
 });
@@ -284,6 +292,11 @@ export const liveAssembleRecord = defineCommand({
     ) {
       throw new DomainError('LIVE_PIECES_CHANGED', 409, 'The live pieces changed while they were joined; try again');
     }
+    // The numbers no piece holds and the ones the route left out (their key or file is gone): the recording has a gap at each.
+    const missing = [...new Set([...facts.missing, ...uniqueLeftOut])].sort((a, b) => a - b);
+    if (input.finalize === true && missing.length > 0) {
+      throw new DomainError('LIVE_ASSEMBLE_INCOMPLETE', 409, 'Some live pieces are missing; upload the full recording instead');
+    }
     const normalizedSha256 = input.sha256.toLowerCase();
     if (input.storageKey !== fileKey(ctx.orgId, normalizedSha256)) throw new DomainError('INVALID_STORAGE_KEY', 400, 'Storage key must match org and sha256');
     const { fileId, liveChunksDiscarded } = await recordSealedMedia(ctx, {
@@ -303,8 +316,6 @@ export const liveAssembleRecord = defineCommand({
         .where('recording_stop_reason', 'is', null)
         .execute();
     }
-    // The numbers no piece holds and the ones the route left out (their key or file is gone): the recording has a gap at each.
-    const missing = [...new Set([...facts.missing, ...uniqueLeftOut])].sort((a, b) => a - b);
     // Ids and numbers only: no key, no storage address, no audio. The numbers of the pieces that were missing say where the recording has a gap.
     ctx.audit({
       meetingId: input.meetingId,

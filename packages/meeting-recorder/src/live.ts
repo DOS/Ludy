@@ -423,6 +423,11 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   };
   let abandoned = false;
   let stoppedSeen = false;
+  let recorderError = false;
+  let unexpectedStop = false;
+  let stopTimedOut = false;
+  let haltStarted = false;
+  let cleanStop = false;
   let resolveStopped: () => void = () => undefined;
   let stoppedEvent: Promise<void> = Promise.resolve();
   try {
@@ -440,9 +445,13 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
         // never into the recorder
       }
     });
+    live.addEventListener('error', () => {
+      recorderError = true;
+    });
     stoppedEvent = new Promise<void>((resolve) => {
       resolveStopped = resolve;
       live.addEventListener('stop', () => {
+        if (!haltStarted && !abandoned) unexpectedStop = true;
         stoppedSeen = true;
         resolve();
       });
@@ -450,6 +459,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
     live.start(normalizeTimesliceMs(options.timesliceMs));
   } catch {
     abandoned = true;
+    recorderError = true;
     stoppedSeen = true;
     resolveStopped();
     void sender.finish({ timeoutMs: 0 }).catch(() => undefined);
@@ -464,6 +474,7 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
   const stopGraceMs = normalizeStopGraceMs(options.stopGraceMs);
   const halt = (): Promise<void> => {
     halted ??= (async () => {
+      haltStarted = true;
       try {
         if (abandoned) return;
         if (live.state !== 'inactive') {
@@ -476,9 +487,16 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
             await Promise.race([stoppedEvent, grace]);
             clearTimeout(timer);
           }
+          if (!stoppedSeen) stopTimedOut = true;
+        } else if (!stoppedSeen) {
+          // Recorder already died/went inactive before halt() without delivering its stop event.
+          unexpectedStop = true;
         }
       } catch {
         // a recorder that will not stop is left; the final upload goes on
+        recorderError = true;
+      } finally {
+        cleanStop = !abandoned && !recorderError && !unexpectedStop && !stopTimedOut && stoppedSeen;
       }
     })();
     return halted;
@@ -522,7 +540,10 @@ export function startLiveCapture(options: LiveCaptureOptions): LiveCapture | nul
       }
     },
     status: () => sender.status(),
-    deliveryStatus: () => sender.deliveryStatus(),
+    deliveryStatus: () => {
+      const ds = sender.deliveryStatus();
+      return { ...ds, allDelivered: ds.allDelivered && cleanStop };
+    },
   };
 }
 

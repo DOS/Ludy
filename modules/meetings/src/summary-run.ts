@@ -117,7 +117,7 @@ export const summaryStatus = defineQuery({
     const meeting = await openMeeting(ctx.trx, ctx.orgId, input.meetingId, now);
     const reason = !summaryEnabled ? ('off' as const) : meeting.recorder_user_id.toLowerCase() !== userId.toLowerCase() ? ('not_recorder' as const) : null;
     if (reason !== null) {
-      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: false, reason, state: 'none', runId: null, errorCode: null });
+      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: false, reason, state: 'none', runId: null, errorCode: null, copied: false });
     }
     // Expose only run state and ids from the kernel (never reading private result body rows here).
     const latest = await ctx.query<{ runId: string; state: 'running' | 'ready' | 'failed'; errorCode: string | null; expiresAt?: unknown } | null>('kernel.member_vy.run.latest', {
@@ -126,14 +126,24 @@ export const summaryStatus = defineQuery({
       subjectId: input.meetingId,
     });
     if (latest.status !== 'ok' || latest.value === null) {
-      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null });
+      return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null, copied: false });
     }
+    let copied = false;
     if (latest.value.state === 'ready') {
       const expiresMs = typeof latest.value.expiresAt === 'string' ? Date.parse(latest.value.expiresAt) : Number.NaN;
       const nowMs = now.getTime();
       if (!Number.isFinite(expiresMs) || !Number.isFinite(nowMs) || expiresMs <= nowMs) {
-        return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null });
+        return zSummaryStatus.parse({ meetingId: input.meetingId, enabled: true, reason: null, state: 'none', runId: null, errorCode: null, copied: false });
       }
+      const alreadyCopied = await ctx.trx
+        .selectFrom('ludy_meetings.meeting_result')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('meeting_id', '=', input.meetingId)
+        .where('source_run_id', '=', latest.value.runId)
+        .limit(1)
+        .executeTakeFirst();
+      copied = alreadyCopied !== undefined;
     }
     return zSummaryStatus.parse({
       meetingId: input.meetingId,
@@ -142,6 +152,7 @@ export const summaryStatus = defineQuery({
       state: latest.value.state,
       runId: latest.value.runId,
       errorCode: latest.value.errorCode,
+      copied,
     });
   },
 });

@@ -128,6 +128,7 @@ const EMPTY_ACTION_ITEMS: readonly ActionItemView[] = [];
 const refreshMeeting = (meetingId: string): Promise<void> => {
   const input = { meetingId };
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input }) });
   return queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input }) });
 };
 // Sharing and reviewing reach the chapters too, which are read on their own.
@@ -1458,10 +1459,21 @@ export function SpeakerSuggestions({ meetingId, runId }: { meetingId: string; ru
 // only when this system lets Vy summarize (the status says so); nothing is shared from here.
 function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDraft: boolean }) {
   const t = useTranslations('meetings.results');
+  const transcriptStatus = useQuery(orpc.meetings.transcript.status.queryOptions({ input: { meetingId } }));
+  const transcriptRunning = transcriptStatus.data?.state === 'running';
   const status = useQuery({
     ...orpc.meetings.results.summaryStatus.queryOptions({ input: { meetingId } }),
-    refetchInterval: (q) => (q.state.data?.state === 'running' ? 3000 : false),
+    refetchInterval: (q) => (q.state.data?.state === 'running' || (q.state.data?.state === 'none' && transcriptRunning) ? 3000 : false),
   });
+  const prevTranscriptState = useRef(transcriptStatus.data?.state);
+  useEffect(() => {
+    const prev = prevTranscriptState.current;
+    const next = transcriptStatus.data?.state;
+    prevTranscriptState.current = next;
+    if (prev === 'running' && next !== 'running') {
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    }
+  }, [meetingId, transcriptStatus.data?.state]);
   // The run whose speaker suggestions are shown: kept after the copy below resets the answer, so the recorder can still accept a name once the draft is theirs.
   const [suggestRun, setSuggestRun] = useState<string | null>(null);
   const lock = useRequestLock();
@@ -1472,7 +1484,10 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       copy.reset();
       return orpc.meetings.results.summarize.call({ meetingId });
     },
-    onSuccess: (r) => setSuggestRun(r.state === 'ready' ? r.runId : null),
+    onSuccess: (r) => {
+      setSuggestRun(r.state === 'ready' ? r.runId : null);
+      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
+    },
     onSettled: lock.release,
   });
   const copy = useMutation({
@@ -1481,7 +1496,6 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       setSuggestRun(runId);
       ask.reset();
       void refreshMeeting(meetingId);
-      void queryClient.invalidateQueries({ queryKey: orpc.meetings.results.summaryStatus.key({ input: { meetingId } }) });
     },
   });
   if (!status.data?.enabled) return null;
@@ -1493,6 +1507,7 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
         : undefined;
   const isRunning = ask.isPending || status.data.state === 'running';
   const answer = ask.data ?? (isRunning ? undefined : statusAnswer);
+  const alreadyCopied = copy.isSuccess || (ask.data === undefined && status.data.copied === true);
   const refusal = ask.error ?? copy.error;
   return (
     <div className="space-y-2 rounded-lg border p-3" data-testid="vy-summary">
@@ -1501,22 +1516,27 @@ function VySummary({ meetingId, hasModelDraft }: { meetingId: string; hasModelDr
       {/* One live region that is always in the page, so the changes are announced (a region added together with its text often is not): the run's progress, the draft that is ready, the copy that was made. */}
       <div role="status" aria-live="polite" className="space-y-2 empty:mb-0" data-testid="vy-live">
         {isRunning && <p>{t('vy.running')}</p>}
-        {answer?.state === 'ready' && !copy.isSuccess && <p data-testid="vy-ready">{t('vy.ready')}</p>}
+        {answer?.state === 'ready' && !alreadyCopied && <p data-testid="vy-ready">{t('vy.ready')}</p>}
         {copy.isSuccess && <p>{t('vy.copied')}</p>}
       </div>
       {/* Only once the summary is copied: a name accepted before it changes the speaker labels the run was made from, and the copy of a run whose text changed is refused (#5922). */}
       {suggestRun !== null && copy.isSuccess && <SpeakerSuggestions meetingId={meetingId} runId={suggestRun} />}
-      {answer?.state === 'ready' && !copy.isSuccess && (
+      {answer?.state === 'ready' && !alreadyCopied && (
         <div className="space-y-2">
           {hasModelDraft && <p className="text-xs text-muted-foreground">{t('vy.copyReplaces')}</p>}
-          <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate(answer.runId)}>
-            {t('vy.copy')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" loading={copy.isPending} onClick={() => copy.mutate(answer.runId)}>
+              {t('vy.copy')}
+            </Button>
+            <Button size="sm" variant="outline" loading={ask.isPending} onClick={() => { if (lock.take()) ask.mutate(); }} data-testid="vy-summary-ask">
+              {t('vy.restart')}
+            </Button>
+          </div>
         </div>
       )}
       {answer?.state === 'failed' && <ErrorText>{`${t('vy.failed')} ${codeText(t, answer.errorCode) ?? t('vy.codes.default')}`}</ErrorText>}
       {refusal && <ErrorText>{errorMessage(refusal)}</ErrorText>}
-      {!isRunning && answer?.state !== 'ready' && (
+      {!isRunning && (answer?.state !== 'ready' || alreadyCopied) && (
         <Button size="sm" variant={answer ? 'outline' : 'default'} loading={ask.isPending} onClick={() => { if (lock.take()) ask.mutate(); }} data-testid="vy-summary-ask">
           {answer ? t('vy.restart') : t('vy.start')}
         </Button>

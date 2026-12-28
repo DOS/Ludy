@@ -672,6 +672,7 @@ describe('capture-run pause/resume serialization, live hook isolation, and fireL
       stopAndFinish: async () => undefined,
       abandon: () => undefined,
       status: () => ({ sent: 0, dropped: 0, stopped: true }),
+      deliveryStatus: () => ({ sent: 0, dropped: 0, stopped: true, pushed: 0, hasPieceZero: false, allDelivered: false, lastSeq: -1 }),
     };
 
     vi.doMock('@ludy/meeting-recorder', async (importOriginal) => {

@@ -537,14 +537,14 @@ describe('deliveryStatus (#13450)', () => {
     await latePush.finish();
     latePush.push(blob('after-stop'), 1000);
     expect(latePush.deliveryStatus()).toMatchObject({
-      pushed: 2,
+      pushed: 1,
       sent: 1,
       hasPieceZero: true,
       allDelivered: false,
     });
   });
 
-  it('exposes deliveryStatus through startLiveCapture', async () => {
+  it('exposes deliveryStatus through startLiveCapture and marks allDelivered=false on recorder error or unexpected stop', async () => {
     const recorder = fakeRecorder();
     const live = startLiveCapture({
       enabled: true,
@@ -562,5 +562,30 @@ describe('deliveryStatus (#13450)', () => {
       allDelivered: true,
       lastSeq: 1,
     });
+
+    const errored = fakeRecorder();
+    const liveErr = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => errored,
+      send: () => Promise.resolve(),
+      now: () => 0,
+    })!;
+    errored.emit('dataavailable', { data: new Blob(['first']) });
+    errored.emit('error', new Error('codec crash'));
+    await liveErr.stopAndFinish();
+    expect(liveErr.deliveryStatus().allDelivered).toBe(false);
+
+    const earlyStop = fakeRecorder();
+    const liveEarly = startLiveCapture({
+      enabled: true,
+      makeRecorder: () => earlyStop,
+      send: () => Promise.resolve(),
+      now: () => 0,
+    })!;
+    earlyStop.emit('dataavailable', { data: new Blob(['first']) });
+    earlyStop.state = 'inactive';
+    earlyStop.emit('stop', {});
+    await liveEarly.stopAndFinish();
+    expect(liveEarly.deliveryStatus().allDelivered).toBe(false);
   });
 });

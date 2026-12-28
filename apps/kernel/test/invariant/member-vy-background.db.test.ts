@@ -40,6 +40,7 @@ import {
 } from "@ludy/kernel";
 import { Runtime } from "@ludy/kernel-runtime";
 import { financeCommands, financeQueries } from "@ludy/mod-finance";
+import { meetingsCommands, meetingsQueries } from "@ludy/mod-meetings";
 import { TEST_MANIFESTS } from "./fixtures/manifests.ts";
 import { contextToken } from "./fixtures/context-token.ts";
 import { aiRunFeature, type AiRunFeature } from "./fixtures/ai-run-feature.ts";
@@ -6398,8 +6399,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       const workerPool = createDbPool({ connectionString: workerUrl, max: 2 }, dbIds);
       pools.push(appPool, workerPool);
       const register = {
-        commands: [...kernelCommands, ...financeCommands],
-        queries: [...kernelQueries({ inboundDomain: "in.test" }), ...financeQueries],
+        commands: [...kernelCommands, ...financeCommands, ...meetingsCommands],
+        queries: [...kernelQueries({ inboundDomain: "in.test" }), ...financeQueries, ...meetingsQueries],
       };
       const appRt = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register(register);
       const workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(register);
@@ -6416,8 +6417,8 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
 
       await clearFeatureRuns(["meetings.transcribe", "meetings.summary", "meetings.brief_daily"]);
 
-      // 1. User actor can start dual-mode meetings.transcribe / meetings.summary (allow_user_start = true),
-      //    but stays blocked on system-only meetings.brief_daily (allow_user_start = false).
+      // 1. User actor can start dual-mode meetings.transcribe / meetings.summary (allow_user_start = true)
+      //    both via direct SQL and via kernel.member_vy.run.start, but stays blocked on system-only meetings.brief_daily.
       for (const feat of ["meetings.transcribe", "meetings.summary"] as const) {
         const userRunId = randomUUID();
         const inserted = await outcome(
@@ -6430,6 +6431,12 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
           ),
         );
         expect(inserted.ok, `user can insert dual-mode ${feat}`).toBe(true);
+        const cmdStarted = await appRt.execute<{ runId: string; resultId: string }>(
+          "kernel.member_vy.run.start",
+          { feature: feat, subjectType: "meeting", subjectId: randomUUID() },
+          { actor: asUser(users.vyUser), orgId },
+        );
+        expect(cmdStarted.runId, `user can start dual-mode ${feat} via kernel.member_vy.run.start`).toBeTruthy();
       }
       const userBriefBlocked = await outcome(
         inContext(appUrl, userEnter(users.vyUser), (c) =>
@@ -6441,6 +6448,14 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         ),
       );
       expect(userBriefBlocked, "user stays blocked on system-only meetings.brief_daily").toMatchObject({ ok: false, code: "42501" });
+      await expect(
+        appRt.execute(
+          "kernel.member_vy.run.start",
+          { feature: "meetings.brief_daily", subjectType: "member", subjectId: users.vyUser },
+          { actor: asUser(users.vyUser), orgId },
+        ),
+        "user cannot start system-only meetings.brief_daily via kernel.member_vy.run.start",
+      ).rejects.toMatchObject({ code: "VALIDATION", status: 422 });
       await clearFeatureRuns(["meetings.transcribe", "meetings.summary"]);
 
       // 2. System start_daily requires subjectId for meetings.transcribe and meetings.summary, and sets subject_type = 'meeting'.
@@ -6507,13 +6522,23 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
       });
 
       // 4. Member's own member_vy context CAN store full private JSON body for dual-mode features (counts_only = false).
-      await inContext(workerUrl, memberEnter(startedSummary.agentId, startedSummary.runId), async (c) => {
-        const stored = await c.query(
-          `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
-          [orgId, startedSummary.resultId, JSON.stringify({ summary: "Tom tat rieng tu", decisions: [], actionItems: [] })],
-        );
-        expect(stored.rowCount, "member_vy context stores full private JSON body for meetings.summary").toBe(1);
-      });
+      await inContext(
+        workerUrl,
+        memberEnter(startedSummary.agentId, startedSummary.runId),
+        async (c) => {
+          const stored = await c.query(
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = $3 WHERE org_id = $1 AND id = $2`,
+            [orgId, startedSummary.resultId, JSON.stringify({ summary: "Tom tat rieng tu", decisions: [], actionItems: [] })],
+          );
+          expect(stored.rowCount, "member_vy context stores full private JSON body for meetings.summary").toBe(1);
+        },
+        true,
+      );
+      await workerRt.execute(
+        "kernel.member_vy.run.finish",
+        { runId: startedSummary.runId, errorCode: null },
+        { actor: SYSTEM, orgId },
+      );
 
       // 5. Redaction path: kernel.member_vy.subject_results.drop cancels in-flight system-started transcribe
       //    and drops both ready and running private results for that meeting.

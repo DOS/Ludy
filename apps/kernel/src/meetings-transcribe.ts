@@ -133,7 +133,12 @@ export function failureCode(error: unknown): MemberVyRunErrorCode {
 }
 
 function summaryFailureCode(code: string): MemberVyRunErrorCode {
-  return (MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code) ? (code as MemberVyRunErrorCode) : 'SUMMARY_FAILED';
+  if ((MEMBER_VY_RUN_ERROR_CODES as readonly string[]).includes(code)) return code as MemberVyRunErrorCode;
+  if (code === 'KILL_SWITCH_ON') return 'AI_STOPPED';
+  if (code === 'BUDGET_EXHAUSTED') return 'AI_BUDGET_EXHAUSTED';
+  if (code === 'SUMMARY_TIMEOUT') return 'TRANSCRIBE_TIMEOUT';
+  if (code === 'SUMMARY_TOO_LONG') return 'TRANSCRIPT_TOO_LONG';
+  return 'TRANSCRIBE_FAILED';
 }
 
 // One chunk of the recording, fetched and decrypted. The audio door is opened again for every chunk: it re-checks the whole gate (the meeting still exists, its key is
@@ -202,6 +207,16 @@ async function chainPostCallSummary(
           code: templateMeta.summaryTemplate,
           sections: templateSections(templateMeta.summaryTemplate),
         };
+  // Re-verify the meeting still exists, is active, and belongs to the same recorder before opening a summary run
+  // so a concurrent delete/redaction between transcribe finish and summary start never spends budget or orphans a row.
+  const preCheck = await deps.runtime.query<PostCallMeetingOwner | null>(
+    'meetings.post_call.owner',
+    { meetingId, requireUnused: false },
+    { actor: SYSTEM, orgId },
+  );
+  if (!preCheck || preCheck.recorderUserId.toLowerCase() !== owner.recorderUserId.toLowerCase()) {
+    return;
+  }
   let started: { runId: string; resultId: string; agentId: string };
   try {
     started = await deps.runtime.execute<{ runId: string; resultId: string; agentId: string }>(
@@ -233,28 +248,42 @@ async function chainPostCallSummary(
   });
   let summaryCode: MemberVyRunErrorCode | null = null;
   try {
-    const written = await writer.writePostCallSummary({
-      orgId,
-      memberUserId: owner.recorderUserId,
-      agentId: started.agentId,
-      memberRunId: started.runId,
-      meter: summaryMeter,
-      segments,
-      language,
-      template,
-      glossary,
-    });
-    if ('body' in written) {
-      const stored = await summaryVy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', {
-        runId: started.runId,
-        outcome: { status: 'ready', body: written.body },
-      });
-      if (!stored.stored) summaryCode = 'AI_STOPPED';
-    } else {
-      summaryCode = summaryFailureCode(written.errorCode);
+    // Re-check once more AFTER start_daily created the summary run row: if the meeting was deleted in the narrow race
+    // right before start_daily committed (so the DELETE trigger did not see this run), cancel immediately without calling AI.
+    const postStartOwner = await deps.runtime.query<PostCallMeetingOwner | null>(
+      'meetings.post_call.owner',
+      { meetingId, requireUnused: false },
+      { actor: SYSTEM, orgId },
+    );
+    if (!postStartOwner || postStartOwner.recorderUserId.toLowerCase() !== owner.recorderUserId.toLowerCase()) {
+      summaryCode = 'RUN_CANCELLED';
       await summaryVy
         .execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: summaryCode } })
         .catch(() => undefined);
+    } else {
+      const written = await writer.writePostCallSummary({
+        orgId,
+        memberUserId: owner.recorderUserId,
+        agentId: started.agentId,
+        memberRunId: started.runId,
+        meter: summaryMeter,
+        segments,
+        language,
+        template,
+        glossary,
+      });
+      if ('body' in written) {
+        const stored = await summaryVy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', {
+          runId: started.runId,
+          outcome: { status: 'ready', body: written.body },
+        });
+        if (!stored.stored) summaryCode = 'AI_STOPPED';
+      } else {
+        summaryCode = summaryFailureCode(written.errorCode);
+        await summaryVy
+          .execute('kernel.member_vy.result.store', { runId: started.runId, outcome: { status: 'failed', errorCode: summaryCode } })
+          .catch(() => undefined);
+      }
     }
   } catch (error: unknown) {
     summaryCode = summaryFailureCode(failureCode(error));
@@ -310,9 +339,6 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
       );
       return 'failed';
     }
-    await deps.runtime
-      .execute('meetings.post_call.mark_used', { meetingId: job.meetingId }, { actor: SYSTEM, orgId: job.orgId })
-      .catch(() => undefined);
   } else {
     runId = job.runId;
     agentId = job.agentId;
@@ -329,6 +355,17 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
     minutesTemplateHash: null,
   };
   try {
+    if (job.autoStart === true) {
+      // Stamp audio_used_at BEFORE reading or sending any audio so a late full-blob upload cannot swap the joined recording mid-transcription.
+      const marked = await deps.runtime.execute<{ meetingId: string; marked: boolean }>(
+        'meetings.post_call.mark_used',
+        { meetingId: job.meetingId },
+        { actor: SYSTEM, orgId: job.orgId },
+      );
+      if (marked?.marked !== true) {
+        throw new DomainError('MEETING_NOT_FOUND', 404, 'Meeting audio could not be locked for transcription');
+      }
+    }
     const audio = await vy.execute<RunAudio>('kernel.member_vy.meeting_audio.open', { meetingId: job.meetingId });
     transcribedLanguage = audio.language === 'en' ? 'en' : 'vi';
     transcribedTerms = audio.terms ?? [];
@@ -365,11 +402,11 @@ export async function runMeetingsTranscribe(deps: MeetingsTranscribeDeps, job: M
     if (segments.length === 0) throw new DomainError('TRANSCRIPT_EMPTY', 422, 'The recording holds no speech');
     if (body.length > TRANSCRIPT_RESULT_MAX) throw new DomainError('TRANSCRIPT_TOO_LONG', 422, 'The transcript is longer than a result holds');
     // What is stored is exactly what the recorder's copy accepts: a result that would fail the copy fails the run here, with a fixed code.
-    decodeTranscriptResult(body);
+    const validatedSegments = decodeTranscriptResult(body);
     const stored = await vy.execute<{ stored: boolean; status: 'ready' | 'failed' }>('kernel.member_vy.result.store', { runId, outcome: { status: 'ready', body } });
     // A kill switch or a spent budget that appeared since the last admit makes the store keep a failed result, not the text: the run is failed too.
     if (!stored.stored) code = 'AI_STOPPED';
-    else if (job.autoStart === true) transcribedSegments = segments;
+    else if (job.autoStart === true) transcribedSegments = validatedSegments;
   } catch (error: unknown) {
     code = failureCode(error);
     // Best effort: when the context itself is refused (the member left, a switch is on) there is nothing to write and the finish below fails the result.

@@ -1432,6 +1432,7 @@ export const zSummaryStatus = z.strictObject({
   state: z.enum(['none', 'running', 'ready', 'failed']).optional(),
   runId: zId.nullable().optional(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable().optional(),
+  copied: z.boolean().optional(),
 });
 export type SummaryStatus = z.infer<typeof zSummaryStatus>;
 export const zSummarized = z.strictObject({ meetingId: zId, runId: zId, state: z.enum(SUMMARY_STATES), errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/).nullable() });

@@ -16,10 +16,12 @@ import { runMeetingsTranscribe, type MeetingsSummaryWriter, type MeetingsTranscr
 
 function setupAutoHarness(opts: {
   owner?: { meetingId: string; recorderUserId: string } | null;
+  summaryOwner?: { meetingId: string; recorderUserId: string } | null;
+  markUsed?: boolean;
   startDailyError?: DomainError;
   summaryStartError?: DomainError;
   summaryWriter?: MeetingsSummaryWriter | null;
-  summaryTemplate?: 'general' | 'sales_call' | 'custom';
+  summaryTemplate?: 'general' | 'customer' | 'custom';
   minutesTemplateSections?: Array<{ title: string; key: string; hint: string }> | null;
   minutesTemplateHash?: string | null;
   transcribeOk?: boolean;
@@ -48,8 +50,15 @@ function setupAutoHarness(opts: {
     query: vi.fn(async (name: string, input: unknown, ctx: { actor: { type: string } }) => {
       calls.push({ kind: 'query', name, input, actorType: ctx.actor.type });
       if (name === 'meetings.post_call.owner') {
+        const inp = input as { requireUnused?: boolean };
+        if (inp.requireUnused === false && opts.summaryOwner !== undefined) {
+          return opts.summaryOwner;
+        }
         if (opts.owner !== undefined) return opts.owner;
         return { meetingId, recorderUserId };
+      }
+      if (name === 'kernel.member_vy.run.check') {
+        return { ok: true };
       }
       throw new Error(`Unexpected query ${name}`);
     }),
@@ -67,7 +76,7 @@ function setupAutoHarness(opts: {
         }
       }
       if (name === 'meetings.post_call.mark_used') {
-        return { meetingId, marked: true };
+        return { meetingId, marked: opts.markUsed ?? true };
       }
       if (name === 'kernel.member_vy.meeting_audio.open') {
         return {
@@ -93,10 +102,10 @@ function setupAutoHarness(opts: {
           ],
         };
       }
-      if (name === 'kernel.member_vy.meter.admit') {
-        return { reservationId: randomUUID(), remaining: '10.000000' };
+      if (name === 'kernel.ai.budget.reserve') {
+        return { allowed: true, reservationId: randomUUID() };
       }
-      if (name === 'kernel.member_vy.meter.record') {
+      if (name === 'kernel.ai.usage.record' || name === 'kernel.ai.step.record' || name === 'kernel.ai.budget.release') {
         return { recorded: true };
       }
       if (name === 'kernel.member_vy.result.store') {
@@ -144,7 +153,7 @@ function setupAutoHarness(opts: {
         ? new Response('upstream error', { status: 502 })
         : new Response(
             JSON.stringify({
-              segments: [{ start: 0, end: 12, text: 'Xin chao ca nhom.' }],
+              segments: [{ start: 0, end: 12, text: '  Xin chao ca nhom.  ' }],
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           ),
@@ -161,7 +170,7 @@ function setupAutoHarness(opts: {
       measureBytes: vi.fn(async () => 15),
     },
     provider: {
-      baseUrl: 'https://ai.example.test/v1',
+      baseURL: 'https://ai.example.test/v1',
       apiKey: 'test-key',
       model: 'whisper-1',
     },
@@ -189,8 +198,8 @@ afterEach(() => {
 });
 
 describe('runMeetingsTranscribe autoStart (#13450)', () => {
-  it('resolves recorder authoritatively, transcribes privately, and chains private meetings.summary', async () => {
-    const h = setupAutoHarness({ summaryTemplate: 'sales_call' });
+  it('resolves recorder authoritatively, transcribes privately, trims segments, and chains private meetings.summary', async () => {
+    const h = setupAutoHarness({ summaryTemplate: 'customer' });
     const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
 
     expect(outcome).toBe('succeeded');
@@ -213,7 +222,7 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
       actorType: 'system',
     });
 
-    // Summary chains strictly under the recorder's member_vy run and writes only member_vy_result.
+    // Summary chains strictly under the recorder's member_vy run with trimmed segments and writes only member_vy_result.
     const summaryStart = h.calls.find(
       (c) => c.name === 'kernel.member_vy.run.start_daily' && (c.input as { feature: string }).feature === 'meetings.summary',
     );
@@ -229,7 +238,8 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
         memberRunId: h.summaryRunId,
         language: 'vi',
         glossary: ['Ludy'],
-        template: expect.objectContaining({ code: 'sales_call' }),
+        segments: [expect.objectContaining({ text: 'Xin chao ca nhom.' })],
+        template: expect.objectContaining({ code: 'customer' }),
       }),
     );
     expect(h.storedBodies.map((b) => b.runId)).toEqual([h.transcribeRunId, h.summaryRunId]);
@@ -259,7 +269,39 @@ describe('runMeetingsTranscribe autoStart (#13450)', () => {
     },
   );
 
-  it('keeps transcription succeeded even when auto-summary is skipped due to budget exhaustion or missing writer', async () => {
+  it('aborts transcription without calling provider if meetings.post_call.mark_used returns marked=false', async () => {
+    const h = setupAutoHarness({ markUsed: false });
+    const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+    expect(outcome).toBe('failed');
+    expect(h.calls.some((c) => c.name === 'kernel.member_vy.meeting_audio.open')).toBe(false);
+    expect(h.finishedRuns).toEqual([{ runId: h.transcribeRunId, errorCode: 'MEETING_NOT_FOUND' }]);
+  });
+
+  it('skips auto-summary cleanly when summaryWriter is null (MEETINGS_SUMMARY=off) or meeting disappeared before summary', async () => {
+    const hOff = setupAutoHarness({ summaryWriter: null });
+    expect(await runMeetingsTranscribe(hOff.deps, { orgId: hOff.orgId, meetingId: hOff.meetingId, autoStart: true })).toBe('succeeded');
+    expect(hOff.calls.some((c) => c.name === 'kernel.member_vy.run.start_daily' && (c.input as { feature: string }).feature === 'meetings.summary')).toBe(false);
+
+    const hDeleted = setupAutoHarness({ summaryOwner: null });
+    expect(await runMeetingsTranscribe(hDeleted.deps, { orgId: hDeleted.orgId, meetingId: hDeleted.meetingId, autoStart: true })).toBe('succeeded');
+    expect(hDeleted.summaryWriter?.writePostCallSummary).not.toHaveBeenCalled();
+  });
+
+  it('maps summary writer timeout/errors to valid MemberVyRunErrorCode when closing the run', async () => {
+    const h = setupAutoHarness({
+      summaryWriter: {
+        writePostCallSummary: vi.fn(async () => ({ errorCode: 'SUMMARY_TIMEOUT' })),
+      },
+    });
+    const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
+    expect(outcome).toBe('succeeded');
+    expect(h.finishedRuns).toEqual([
+      { runId: h.transcribeRunId, errorCode: null },
+      { runId: h.summaryRunId, errorCode: 'TRANSCRIBE_TIMEOUT' },
+    ]);
+  });
+
+  it('keeps transcription succeeded even when auto-summary is skipped due to budget exhaustion', async () => {
     const h = setupAutoHarness({ summaryStartError: new DomainError('AI_BUDGET_EXHAUSTED', 429, 'budget') });
     const outcome = await runMeetingsTranscribe(h.deps, { orgId: h.orgId, meetingId: h.meetingId, autoStart: true });
     expect(outcome).toBe('succeeded');

@@ -464,7 +464,7 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
     sandbox.seconds = 32;
     const finalized = await click('recorder', extMeetingId, extBearer, { finalize: true, stopReason: 'tab_closed' });
     expect(finalized.status).toBe(200);
-    expect(finalized.body).toMatchObject({ meetingId: extMeetingId, pieces: 2, missing: [], lengthSeconds: 32, assembled: true });
+    expect(finalized.body).toMatchObject({ meetingId: extMeetingId, fileId: expect.any(String), pieces: 2, missing: [], lengthSeconds: 32 });
     // Wrapped piece keys must NEVER leave the server handler.
     const serialized = JSON.stringify(finalized.body);
     expect(serialized).not.toMatch(/wrappedKey|wrapped_key|keyId|key_id/i);
@@ -484,7 +484,7 @@ suite('meetings live pieces assembled on PostgreSQL (#3126)', () => {
       [orgId, extMeetingId],
     );
     expect(recordedEvents).toHaveLength(1);
-    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', source: 'live_assemble' });
+    expect(recordedEvents[0]?.payload).toEqual({ meetingId: extMeetingId, kind: 'audio', joinedFromPieces: true });
   });
 
   it('reports a piece whose key is gone as missing, joins the rest, and says so in the answer and the audit', async () => {

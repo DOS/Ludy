@@ -2900,7 +2900,7 @@ export interface MeetingsSummaryWriteInput {
   meter: AiMeter;
   segments: ReadonlyArray<{ startSeconds: number; endSeconds: number; speakerLabel: string; text: string }>;
   language: 'vi' | 'en';
-  template: { code: MeetingSummaryTemplate; sections: readonly { key: string; heading: string; hint: string }[]; hash?: string | null };
+  template: { code: MeetingSummaryTemplate; sections: readonly { key: string; title: string; hint: string }[]; hash?: string | null };
   glossary: readonly string[];
 }
 

@@ -870,7 +870,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
           keepVideo: effectiveKind === 'video',
           consentMethod,
           consentNoticeVersion: RECORDING_NOTICE.version,
-          liveNotes: shouldStreamAudio(),
+          liveNotes: Boolean(liveNotes),
           ...(summaryTemplate ? { summaryTemplate } : {}),
           ...(language ? { language } : {}),
           ...(visibility ? { visibility } : {}),
@@ -1484,7 +1484,7 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
             // Once devices have stopped, stop() must never throw and strand offscreen `current` on bookkeeping errors (#4725).
             await activeWriter.touch(clock.elapsedMs(safeNow())).catch(() => undefined);
             // Drain streamed pieces first, then fast-finalize on the server when every piece (including piece 0) landed cleanly.
-            // Any drop, timeout, video recording, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
+            // Any drop, recorder error, timeout, video recording, incomplete server response, or assemble error falls back to uploading the complete locally buffered IndexedDB copy.
             const uploaded = await uploadAfterLive(
               live,
               async () => {
@@ -1493,14 +1493,32 @@ export async function startCapture(params: CaptureParams, deps: CaptureDeps = br
                   const delivery = live.deliveryStatus();
                   if (delivery.allDelivered && delivery.hasPieceZero && delivery.sent > 0) {
                     try {
-                      await assembleLiveFn.call(client, {
+                      const assembled = await assembleLiveFn.call(client, {
                         meetingId,
                         finalize: true,
                         ...stopReasonOf(meta),
                       });
-                      await store.remove(meta.id).catch(() => undefined);
-                      return { ok: true as const };
-                    } catch {
+                      const recordedSeconds = Math.floor(Math.max(0, meta.durationMs) / 1000);
+                      const lengthMatches =
+                        recordedSeconds < 30 || assembled.lengthSeconds >= Math.floor(recordedSeconds * 0.5);
+                      if (assembled.missing.length === 0 && assembled.pieces >= delivery.sent && lengthMatches) {
+                        await store.remove(meta.id).catch(() => undefined);
+                        return { ok: true as const };
+                      }
+                    } catch (assembleErr: unknown) {
+                      // If an earlier retry of our own fast-finalize committed on server before its response dropped,
+                      // verify via extensionMeetingStatus so we do not loop into MEDIA_JOINED_IN_USE.
+                      if (
+                        assembleErr instanceof LudyError &&
+                        assembleErr.code === 'MEDIA_ALREADY_RECORDED' &&
+                        typeof client.extensionMeetingStatus === 'function'
+                      ) {
+                        const serverStatus = await client.extensionMeetingStatus(meetingId).catch(() => null);
+                        if (serverStatus && serverStatus.state === 'found' && serverStatus.hasAudio) {
+                          await store.remove(meta.id).catch(() => undefined);
+                          return { ok: true as const };
+                        }
+                      }
                       // Fall through to full locally buffered upload so zero audio is lost.
                     }
                   }

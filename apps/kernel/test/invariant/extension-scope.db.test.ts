@@ -399,7 +399,7 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
     // Fast auto-finalize (#13450): HTTP route allowlist admits POST /api/meetings/:id/live-assemble (meetings write)
     // and never exposes /api/rpc/* or malformed/wrong-method paths; runtime enforces strict extension_token_id ownership.
     const validId = randomUUID();
-    expect(matchExtensionRoute('POST', `/api/meetings/${validId}/live-assemble`)).toEqual({ scope: 'meetings', write: true });
+    expect(matchExtensionRoute('POST', `/api/meetings/${validId}/live-assemble`)).toMatchObject({ scope: 'meetings', write: true });
     expect(matchExtensionRoute('GET', `/api/meetings/${validId}/live-assemble`)).toBeNull();
     expect(matchExtensionRoute('POST', '/api/meetings/not-a-uuid/live-assemble')).toBeNull();
     expect(matchExtensionRoute('POST', `/api/meetings/${validId}/live-assemble/extra`)).toBeNull();

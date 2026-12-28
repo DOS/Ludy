@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { parseStoredSections, tableWrite, zId, type MeetingSummaryTemplate, type TemplateSection } from '@ludy/kernel-contract';
+import { parseStoredSections, tableWrite, zId, zMeetingSummaryTemplate, type MeetingSummaryTemplate, type TemplateSection } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireNoteVyLock } from './advisory-lock.ts';
 import {
@@ -344,7 +344,7 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
         throw new DomainError('VALIDATION', 422, 'Loại đối tượng không khớp với tính năng Vy');
       }
       const feature = MEMBER_VY_FEATURES[input.feature];
-      if (isSystemStartableFeature(feature)) {
+      if (!isUserStartableFeature(feature)) {
         throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
       }
       if (isNoteSubject) {
@@ -520,6 +520,10 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       if (!isSystemStartableFeature(feature)) {
         throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chỉ bắt đầu khi thành viên bấm');
       }
+      const isMeetingSubject = MEETING_SUBJECT_SYSTEM_FEATURES.has(input.feature);
+      if (isMeetingSubject && input.subjectId === undefined) {
+        throw new DomainError('VALIDATION', 422, 'subjectId is required for meeting system runs');
+      }
       const catalog = await ctx.trx
         .selectFrom('ludy_kernel.member_vy_system_feature')
         .select(['feature', 'module'])
@@ -602,10 +606,6 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
     }
     const runId = randomUUID();
     const resultId = randomUUID();
-    const isMeetingSubject = MEETING_SUBJECT_SYSTEM_FEATURES.has(input.feature);
-    if (isMeetingSubject && input.subjectId === undefined) {
-      throw new DomainError('VALIDATION', 422, 'subjectId is required for meeting system runs');
-    }
     const subjectType = isMeetingSubject ? 'meeting' : input.feature;
     const subjectId = input.subjectId ?? randomUUID();
     const runClock = (
@@ -1406,11 +1406,13 @@ export const memberVyMeetingAudioOpen = defineCommand({
       meetingMeta && meetingMeta.minutes_template_sections !== null
         ? parseStoredSections(meetingMeta.minutes_template_sections)
         : null;
+    const parsedTemplate = zMeetingSummaryTemplate.safeParse(meetingMeta?.summary_template);
+    const summaryTemplate: MeetingSummaryTemplate = parsedTemplate.success ? parsedTemplate.data : 'general';
     ctx.audit({ runId: ctx.memberVy.runId, subjectId: input.meetingId, count: rows.length });
     return {
       language: first.is_english ? 'en' : 'vi',
       terms,
-      summaryTemplate: (meetingMeta?.summary_template ?? 'general') as MeetingSummaryTemplate,
+      summaryTemplate,
       minutesTemplateSections,
       minutesTemplateHash: meetingMeta?.minutes_template_hash ?? null,
       keyId: first.key_id,
