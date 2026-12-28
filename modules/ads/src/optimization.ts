@@ -21,6 +21,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import type { MemberRole } from '@ludy/db';
 import {
+  ADS_ATTRIBUTION_CAMPAIGNS_MAX,
   ADS_OPTIMIZATION_ROAS_RANGE_ISSUE,
   DEFAULT_ADS_OPTIMIZATION_GUARDRAILS,
   adProviderCampaignRules,
@@ -235,9 +236,9 @@ async function computeMaxDailyBudgetAllowedForLaunch(
   const zero = new Decimal(0);
   let maxAllowed: Decimal | null = null;
 
-  const updateMax = (candidate: Decimal) => {
+  const tightenMax = (current: Decimal | null, candidate: Decimal): Decimal => {
     const floored = Decimal.max(zero, candidate).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
-    maxAllowed = maxAllowed === null ? floored : Decimal.min(maxAllowed, floored);
+    return current === null ? floored : Decimal.min(current, floored);
   };
 
   const planDays: string[] = [];
@@ -254,14 +255,14 @@ async function computeMaxDailyBudgetAllowedForLaunch(
         const committed = counted
           .filter((o) => o.startOn <= day && day <= o.endOn)
           .reduce((sum, o) => sum.plus(o.dailyBudget), zero);
-        updateMax(limit.minus(committed));
+        maxAllowed = tightenMax(maxAllowed, limit.minus(committed));
       }
     } else {
       const monthsOf = new Map(counted.map((o) => [o, daysByMonth(o.startOn, o.endOn)] as const));
       for (const [month, days] of planMonths) {
         if (days <= 0) continue;
         const committed = committedInMonth(counted, month, monthsOf);
-        updateMax(Decimal.max(zero, limit.minus(committed)).div(days));
+        maxAllowed = tightenMax(maxAllowed, Decimal.max(zero, limit.minus(committed)).div(days));
       }
     }
   }
@@ -841,6 +842,7 @@ export const adsOptimizationSource = defineQuery({
           adAccountId: account.id,
           from: windowFrom,
           to: windowTo,
+          limit: ADS_ATTRIBUTION_CAMPAIGNS_MAX,
         });
         for (const c of attrReport.campaigns) {
           if (c.wonDeals > 0 && new Decimal(c.wonAmount).gt(0)) {
@@ -1797,7 +1799,7 @@ export const adsOptimizationSubmitProposal = defineCommand({
       command: commandName,
     });
     await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Uy gửi đề xuất tối ưu quảng cáo');
-    await ctx.emit('kernel.proposal.created', { proposalId: inserted.id, kind: proposalKind });
+    await ctx.emit('ads.optimization.proposal.created', { proposalId: inserted.id, kind: proposalKind });
 
     return zAdsOptimizationSubmitProposalResult.parse({
       proposalKey: proposal.proposalKey,

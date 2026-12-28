@@ -780,7 +780,7 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     const blockedScale = headroomExhaustedRes.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(blockedScale).toBeDefined();
     expect(blockedScale?.canSubmitApproval).toBe(false);
-    expect(blockedScale?.blockedReason).toBe('cap_exceeded');
+    expect(blockedScale?.submitBlockedReason).toBe('cap_exceeded');
   });
 });
 

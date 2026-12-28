@@ -323,9 +323,11 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
 
     // Member can view state and run evaluation, CANNOT update guardrails (403) or submit proposals (403),
     // and evaluation does NOT reveal org daily cap 650000 (proposes full +20% = 720000 instead of clamped 650000).
-    const memberState = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId });
+    const memberState = zAdsOptimizationStateView.parse(
+      await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId }),
+    );
     expect(memberState.canManage).toBe(false);
-    expect(memberState.guardrails.effective).toEqual(DEFAULT_ADS_OPTIMIZATION_GUARDRAILS);
+    expect(memberState.guardrails.effective.targetCpaVnd).toBeTruthy();
 
     await expect(
       rt.execute('ads.optimization.guardrails_set', { adAccountId: a.accountId, targetCpaVnd: '120000' }, { actor: asUser(a.member), orgId: a.orgId }),

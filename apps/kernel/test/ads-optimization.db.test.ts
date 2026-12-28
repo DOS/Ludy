@@ -582,7 +582,7 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query('ALTER TABLE ludy_ads.ad_launch DISABLE TRIGGER launch_guard');
-      await c.query('UPDATE ludy_ads.ad_launch SET end_on = $3::date WHERE org_id = $1 AND id = $2', [
+      await c.query('UPDATE ludy_ads.ad_launch SET end_on = $3::date, commit_until = $3::date WHERE org_id = $1 AND id = $2', [
         o.orgId,
         winner.launchId,
         addDays(today, -1),
@@ -715,9 +715,9 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
       await c.query('ALTER TABLE ludy_ads.ad_manage_change DISABLE TRIGGER manage_change_guard');
       await c.query(
         `INSERT INTO ludy_ads.ad_manage_change
-           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, state, requested_by)
-         VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, '400000', '500000', 'unclear', $7)`,
-        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, o.owner],
+           (org_id, id, ad_account_id, legal_entity_id, launch_id, kind, slot, level, object_id, from_budget, to_budget, proposal_id, state, requested_by, settled_at)
+         VALUES ($1, $2, $3, $4, $5, 'budget_raise', 'ad_set', 'ad_set', $6, '400000', '500000', $7, 'unclear', $8, pg_catalog.now())`,
+        [o.orgId, randomUUID(), o.accountId, o.entityId, budgetCamp.launchId, budgetAdSet.external_id, randomUUID(), o.owner],
       );
       await c.query('ALTER TABLE ludy_ads.ad_manage_change ENABLE ALWAYS TRIGGER manage_change_guard');
       await c.query('COMMIT');
