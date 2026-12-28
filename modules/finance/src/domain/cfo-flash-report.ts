@@ -4,8 +4,11 @@
 // - Missing sources explicitly render "Chưa có dữ liệu" (never fabricates zero).
 // - Draft-only: always requires human approval before sending (autoSent: false).
 import { createHash } from 'node:crypto';
+import { isInternationalRegime, type AccountingRegime } from '@ludy/kernel-contract';
 import { money } from '@ludy/l10n-vn';
+import { accountFor } from './account-map.ts';
 import { canonical } from './money.ts';
+import { b02LinesFor } from './tt99-reports.ts';
 
 export const CFO_FLASH_MISSING_DATA_TEXT = 'Chưa có dữ liệu';
 
@@ -20,9 +23,91 @@ export const CFO_FLASH_SOURCES = [
 ] as const;
 export type CfoFlashSourceKey = (typeof CFO_FLASH_SOURCES)[number];
 
+export interface CfoFlashAccountPrefixes {
+  readonly revenue: readonly string[];
+  readonly deductions: readonly string[];
+  readonly otherIncome: readonly string[];
+  readonly expenses: readonly string[];
+  readonly cash: readonly string[];
+  readonly receivables: readonly string[];
+  readonly payables: readonly string[];
+}
+
+function dedupePrefixes(raw: readonly string[]): string[] {
+  const sorted = [...new Set(raw)].sort((a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+  const out: string[] = [];
+  for (const prefix of sorted) {
+    if (!out.some((existing) => prefix.startsWith(existing))) {
+      out.push(prefix);
+    }
+  }
+  return out;
+}
+
+// Resolves pre-tax profit and balance-sheet prefixes from the entity's accounting regime.
+// For VN regimes, expenses are derived from B02 report definitions up to pre-tax profit (codes 11/23/25/26/32
+// on TT99, 11/22/24/32 on TT133), explicitly excluding intermediate WIP accounts (621/622/623/627) and CIT (821).
+export function cfoFlashAccountPrefixes(regime: AccountingRegime): CfoFlashAccountPrefixes {
+  if (isInternationalRegime(regime)) {
+    return {
+      revenue: [accountFor(regime, 'operating_revenue')],
+      deductions: [accountFor(regime, 'sales_deductions')],
+      otherIncome: [
+        accountFor(regime, 'other_income'),
+        accountFor(regime, 'finance_income'),
+        accountFor(regime, 'fx_gain'),
+      ],
+      expenses: [
+        accountFor(regime, 'cost_of_goods_sold'),
+        accountFor(regime, 'selling_expense'),
+        accountFor(regime, 'admin_expense'),
+        accountFor(regime, 'operating_expense'),
+        accountFor(regime, 'finance_expense'),
+        accountFor(regime, 'fx_loss'),
+        accountFor(regime, 'other_expense'),
+      ],
+      cash: [
+        accountFor(regime, 'cash_on_hand'),
+        accountFor(regime, 'bank_account'),
+        accountFor(regime, 'cash_in_transit'),
+      ],
+      receivables: [accountFor(regime, 'accounts_receivable')],
+      payables: [accountFor(regime, 'accounts_payable')],
+    };
+  }
+
+  const b02 = b02LinesFor(regime);
+  const expensePrefixes = dedupePrefixes(
+    b02
+      .filter((line) => line.code !== '51' && line.code !== '52')
+      .flatMap((line) => line.rules ?? [])
+      .filter((rule) => rule.take === 'netDebit')
+      .flatMap((rule) => rule.prefixes),
+  );
+  const cash =
+    regime === 'tt99'
+      ? [
+          accountFor(regime, 'cash_on_hand'),
+          accountFor(regime, 'bank_account'),
+          accountFor(regime, 'cash_in_transit'),
+        ]
+      : [accountFor(regime, 'cash_on_hand'), accountFor(regime, 'bank_account')];
+
+  return {
+    revenue: [accountFor(regime, 'operating_revenue'), '512'],
+    deductions: ['521'],
+    otherIncome: [accountFor(regime, 'finance_income'), accountFor(regime, 'other_income')],
+    expenses: expensePrefixes,
+    cash,
+    receivables: [accountFor(regime, 'accounts_receivable')],
+    payables: [accountFor(regime, 'accounts_payable')],
+  };
+}
+
 export interface CfoFlashReportInput {
   readonly period: string;
   readonly legalEntityId: string;
+  readonly currency?: string;
   readonly revenue: string | null;
   readonly estimatedProfit: string | null;
   readonly cashBalance: string | null;
@@ -39,6 +124,7 @@ export type CfoFlashFiveLines = readonly [string, string, string, string, string
 export interface CfoFlashReportDraft {
   readonly period: string;
   readonly legalEntityId: string;
+  readonly currency: string;
   readonly status: 'draft';
   readonly requiresHumanApproval: true;
   readonly autoSent: false;
@@ -58,15 +144,20 @@ export interface CfoFlashReportDraft {
   readonly payloadSha256: string;
 }
 
-// Formats a canonical decimal string with Vietnamese dot thousands separators without JS floats.
-export function formatVndDeterministic(raw: string): string {
+// Formats a canonical decimal string with Vietnamese dot thousands separators and explicit currency code without JS floats.
+export function formatMoneyDeterministic(raw: string, currency = 'VND'): string {
+  const code = currency.trim().toUpperCase() || 'VND';
   const value = canonical(money(raw));
   const negative = value.startsWith('-');
   const unsigned = negative ? value.slice(1) : value;
   const [intPart = '0', fracPart] = unsigned.split('.');
   const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   const signed = negative ? `-${grouped}` : grouped;
-  return fracPart ? `${signed},${fracPart} VND` : `${signed} VND`;
+  return fracPart ? `${signed},${fracPart} ${code}` : `${signed} ${code}`;
+}
+
+export function formatVndDeterministic(raw: string): string {
+  return formatMoneyDeterministic(raw, 'VND');
 }
 
 function normMoneyOrNull(raw: string | null | undefined): string | null {
@@ -88,6 +179,8 @@ function riskBandVi(band: 'low_risk' | 'needs_review' | 'high_risk'): string {
 }
 
 export function buildCfoFlashReport(input: CfoFlashReportInput): CfoFlashReportDraft {
+  const currency = (input.currency ?? 'VND').trim().toUpperCase() || 'VND';
+  const formatAmount = (raw: string) => formatMoneyDeterministic(raw, currency);
   const missingSources: CfoFlashSourceKey[] = [];
 
   const revenue = normMoneyOrNull(input.revenue);
@@ -110,22 +203,22 @@ export function buildCfoFlashReport(input: CfoFlashReportInput): CfoFlashReportD
       ? canonical(money(receivables).minus(money(payables)))
       : null;
 
-  const line1 = `1. Doanh thu kỳ ${input.period}: ${revenue !== null ? formatVndDeterministic(revenue) : CFO_FLASH_MISSING_DATA_TEXT}.`;
-  const line2 = `2. Lợi nhuận ước tính: ${estimatedProfit !== null ? formatVndDeterministic(estimatedProfit) : CFO_FLASH_MISSING_DATA_TEXT}.`;
-  const line3 = `3. Tiền mặt & ngân hàng: ${cashBalance !== null ? formatVndDeterministic(cashBalance) : CFO_FLASH_MISSING_DATA_TEXT}.`;
+  const line1 = `1. Doanh thu kỳ ${input.period}: ${revenue !== null ? formatAmount(revenue) : CFO_FLASH_MISSING_DATA_TEXT}.`;
+  const line2 = `2. Lợi nhuận ước tính: ${estimatedProfit !== null ? formatAmount(estimatedProfit) : CFO_FLASH_MISSING_DATA_TEXT}.`;
+  const line3 = `3. Tiền mặt & ngân hàng: ${cashBalance !== null ? formatAmount(cashBalance) : CFO_FLASH_MISSING_DATA_TEXT}.`;
 
   let debtText: string;
   if (receivables === null && payables === null) {
     debtText = CFO_FLASH_MISSING_DATA_TEXT;
   } else {
-    const arText = receivables !== null ? formatVndDeterministic(receivables) : CFO_FLASH_MISSING_DATA_TEXT;
-    const apText = payables !== null ? formatVndDeterministic(payables) : CFO_FLASH_MISSING_DATA_TEXT;
-    const netPart = netWorkingDebt !== null ? ` (ròng ${formatVndDeterministic(netWorkingDebt)})` : '';
+    const arText = receivables !== null ? formatAmount(receivables) : CFO_FLASH_MISSING_DATA_TEXT;
+    const apText = payables !== null ? formatAmount(payables) : CFO_FLASH_MISSING_DATA_TEXT;
+    const netPart = netWorkingDebt !== null ? ` (ròng ${formatAmount(netWorkingDebt)})` : '';
     debtText = `Phải thu ${arText} / Phải trả ${apText}${netPart}`;
   }
   const line4 = `4. Công nợ: ${debtText}.`;
 
-  const taxText = taxPayable !== null ? formatVndDeterministic(taxPayable) : CFO_FLASH_MISSING_DATA_TEXT;
+  const taxText = taxPayable !== null ? formatAmount(taxPayable) : CFO_FLASH_MISSING_DATA_TEXT;
   const auditText =
     input.crossAuditRiskBand !== null
       ? `${riskBandVi(input.crossAuditRiskBand)}${input.hardBlockers !== null && input.hardBlockers > 0 ? ` (${input.hardBlockers} cảnh báo chặn)` : ''}`
@@ -151,6 +244,7 @@ export function buildCfoFlashReport(input: CfoFlashReportInput): CfoFlashReportD
       JSON.stringify({
         period: input.period,
         legalEntityId: input.legalEntityId.toLowerCase(),
+        currency,
         lines,
         missingSources,
         normalizedAmounts,
@@ -161,6 +255,7 @@ export function buildCfoFlashReport(input: CfoFlashReportInput): CfoFlashReportD
   return {
     period: input.period,
     legalEntityId: input.legalEntityId,
+    currency,
     status: 'draft',
     requiresHumanApproval: true,
     autoSent: false,

@@ -345,6 +345,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'aiMeter',
       'audit',
       'agents',
+      'agentProfile',
       'orgMcpGrants',
       'integrationsHub',
       'sessions',

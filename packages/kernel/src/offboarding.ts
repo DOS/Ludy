@@ -68,6 +68,7 @@ export const EXPORT_TABLES = {
   // The org chart and its work (ADR-0029). Runs and wake-ups are machinery and stay out; the budgets and kill switches the org's people set are exported further down (#3367).
   'kernel.position': { from: 'ludy_kernel.position', omit: [] },
   'kernel.agent': { from: 'ludy_kernel.agent', omit: [] },
+  'kernel.agent_playbook': { from: 'ludy_kernel.agent_playbook', omit: [] },
   'kernel.task': { from: 'ludy_kernel.task', omit: [] },
   'kernel.task_comment': { from: 'ludy_kernel.task_comment', omit: [] },
   // Structured Vy timeline steps for exported tasks, proposals, and non-private routine runs (#13278, #13418); external_mcp_action rows and private_read routine runs stay out.

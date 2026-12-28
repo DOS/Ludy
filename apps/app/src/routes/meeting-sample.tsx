@@ -134,7 +134,7 @@ export function MeetingSamplePage() {
   if (activeSlug === null) {
     return (
       <div className="space-y-4">
-        <PageHeader title={sample.title} subtitle={sample.heldAtLabel} />
+        <PageHeader title={sample.title} inlineSubtitle={sample.heldAtLabel} />
         <ErrorText>{tCommon('notFound')}</ErrorText>
         <div className="flex flex-wrap items-center gap-2">
           <Link
@@ -152,7 +152,7 @@ export function MeetingSamplePage() {
   if (statusQuery.isPending && !statusQuery.error) {
     return (
       <div className="space-y-4">
-        <PageHeader title={sample.title} subtitle={sample.heldAtLabel} />
+        <PageHeader title={sample.title} inlineSubtitle={sample.heldAtLabel} />
         <ListSkeleton />
       </div>
     );
@@ -161,7 +161,7 @@ export function MeetingSamplePage() {
   if (statusQuery.error) {
     return (
       <div className="space-y-4">
-        <PageHeader title={sample.title} subtitle={sample.heldAtLabel} />
+        <PageHeader title={sample.title} inlineSubtitle={sample.heldAtLabel} />
         <ErrorText>{errorMessage(statusQuery.error)}</ErrorText>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -212,7 +212,7 @@ export function MeetingSamplePage() {
     <div className="space-y-4">
       <PageHeader
         title={sample.title}
-        subtitle={`${sample.heldAtLabel} · ${t('sample.metaDuration', { duration: sample.durationLabel })}`}
+        inlineSubtitle={`${sample.heldAtLabel} · ${t('sample.metaDuration', { duration: sample.durationLabel })}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="secondary" data-testid="sample-meeting-badge">

@@ -314,8 +314,7 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0 #13260): ludy_kernel.calendar_event_attendee graduated to active RLS checks.
-  // #13432 (AI Coworker Profile Step 0, Refs #13379): per-org per-coworker Playbook / SOP instructions (PRIMARY KEY (org_id, id), UNIQUE (org_id, coworker_key), apply_tenant_rls, user/system SELECT, owner/admin or system writes). Lands in PENDING_TABLES before its Slice 1b migration; graduate out of PENDING_TABLES in Slice 1b.
-  'ludy_kernel.agent_playbook',
+  // #13441 (AI Coworker Employee Profile Slice 1b, graduated from Step 0 #13432): ludy_kernel.agent_playbook graduated to active RLS checks.
   // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): declarative automation flows, run/step audit traces, and emitted-event lineage. Land in PENDING_TABLES before their Slice 1b migration.
   'ludy_kernel.automation_flow',
   'ludy_kernel.automation_flow_emitted_event',
@@ -1163,6 +1162,7 @@ const NO_UPDATE = new Set<string>([
 // so org-chart agents (in addition to member_vy in MEMBER_VY_READS) read zero rows once their migrations land (#6290 / #6338, ADR-0064). Sorted, one table per line.
 const USER_OR_SYSTEM_ONLY_READ_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.agent_playbook',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1262,6 +1262,7 @@ const USER_OWNED_WRITE_TABLES = new Set<string>([
 // Subset of USER_OR_SYSTEM_ONLY_READ_TABLES whose rows are org-scoped (no project_id) and writable only by org owner/admin (or system, #9476).
 const ORG_ADMIN_WRITE_TABLES = new Set<string>([
   'ludy_crm.enrichment_connector',
+  'ludy_kernel.agent_playbook',
   'ludy_kernel.conversation_faq_hit',
   'ludy_kernel.conversation_faq_rule',
   'ludy_kernel.conversation_faq_suggestion',
@@ -1276,6 +1277,7 @@ const ORG_ADMIN_WRITE_TABLES = new Set<string>([
 // Minimum ludy_app privileges each USER_OR_SYSTEM_ONLY_READ_TABLES entry must carry once created, so missing grants never skip write assertions.
 const USER_OR_SYSTEM_ONLY_REQUIRED_APP_OPS = new Map<string, readonly Op[]>([
   ['ludy_crm.enrichment_connector', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
+  ['ludy_kernel.agent_playbook', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_hit', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_rule', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
   ['ludy_kernel.conversation_faq_suggestion', ['SELECT', 'INSERT', 'UPDATE', 'DELETE']],
@@ -17661,8 +17663,17 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           ).toBe(1);
 
           const factory = factoryFor(table);
-          const orgBuilt = factory.make(orgs.A);
-          const probeBuilt = factory.make(orgs.A);
+          const orgBuiltRaw = factory.make(orgs.A);
+          const probeBuiltRaw = factory.make(orgs.A);
+          // ludy_kernel.agent_playbook enforces UNIQUE (org_id, coworker_key) and beforeAll already seeded 'gm' in orgs.A.
+          const orgBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...orgBuiltRaw, row: { ...orgBuiltRaw.row, coworker_key: 'finance' } }
+              : orgBuiltRaw;
+          const probeBuilt =
+            table === 'ludy_kernel.agent_playbook'
+              ? { ...probeBuiltRaw, row: { ...probeBuiltRaw.row, coworker_key: 'sales' } }
+              : probeBuiltRaw;
           const orgSetup = orgBuilt.setup ?? [];
           const probeSetup = probeBuilt.setup ?? [];
           const orgRowId = String(orgBuilt.row.id);
@@ -17771,6 +17782,9 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
                 : {}),
               ...(table === 'ludy_projects.project_drawing_revisions' && 'revision_code' in baseRow
                 ? { revision_code: `REV-${String(++freshSeqNo).padStart(3, '0')}` }
+                : {}),
+              ...(table === 'ludy_kernel.agent_playbook' && 'coworker_key' in baseRow
+                ? { coworker_key: (['sales', 'marketing', 'analytics', 'system'] as const)[++freshSeqNo % 4] }
                 : {}),
               ...(table === 'ludy_projects.project_rfi_submittal' && 'code' in baseRow
                 ? { code: `RFI-${String('seq_no' in baseRow ? freshSeqNo : ++freshSeqNo).padStart(3, '0')}` }

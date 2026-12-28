@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for O(n) MISA .xlsx <row r="0"> normalizer and 5-catalog sandboxed parser (#13401).
 import { describe, expect, it } from 'vitest';
-import { readMisaCatalogBytes, MisaCatalogError } from '../src/misa-catalog.ts';
+import { EXTRACT_LIMITS } from '@ludy/extract-contract';
+import { readMisaCatalog, readMisaCatalogBytes, MisaCatalogError } from '../src/misa-catalog.ts';
 import { XLSX_LIMITS, XlsxError, normalizeXlsxWorksheetXml, readFirstSheet } from '../src/xlsx.ts';
 import { buildXlsx } from './xlsx-fixture.ts';
 
@@ -117,5 +118,71 @@ describe('readFirstSheet MISA malformed repair and security guards', () => {
     expect(resGl.rows[0]?.creditAccount).toBe('331');
     expect(resGl.rows[0]?.amount).toBe('15000000');
     expect(resGl.rows[1]?.amount).toBe('15000');
+  });
+
+  it('expands scientific-notation numeric GL cells via decimal.js without losing precision', () => {
+    const sciSheet =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+      '<row r="1">' +
+      '<c r="A1" t="inlineStr"><is><t>Ngày hạch toán</t></is></c>' +
+      '<c r="B1" t="inlineStr"><is><t>Số chứng từ</t></is></c>' +
+      '<c r="C1" t="inlineStr"><is><t>TK Nợ</t></is></c>' +
+      '<c r="D1" t="inlineStr"><is><t>TK Có</t></is></c>' +
+      '<c r="E1" t="inlineStr"><is><t>Số tiền</t></is></c>' +
+      '</row>' +
+      '<row r="2">' +
+      '<c r="A2" t="inlineStr"><is><t>2026-11-15</t></is></c>' +
+      '<c r="B2" t="inlineStr"><is><t>PKT-SCI-1</t></is></c>' +
+      '<c r="C2" t="inlineStr"><is><t>6422</t></is></c>' +
+      '<c r="D2" t="inlineStr"><is><t>1121</t></is></c>' +
+      '<c r="E2"><v>1.5E+7</v></c>' +
+      '</row>' +
+      '<row r="3">' +
+      '<c r="A3" t="inlineStr"><is><t>2026-11-16</t></is></c>' +
+      '<c r="B3" t="inlineStr"><is><t>PKT-SCI-2</t></is></c>' +
+      '<c r="C3" t="inlineStr"><is><t>6422</t></is></c>' +
+      '<c r="D3" t="inlineStr"><is><t>1121</t></is></c>' +
+      '<c r="E3"><v>2.5e-2</v></c>' +
+      '</row>' +
+      '<row r="4">' +
+      '<c r="A4" t="inlineStr"><is><t>2026-11-17</t></is></c>' +
+      '<c r="B4" t="inlineStr"><is><t>PKT-SCI-BAD</t></is></c>' +
+      '<c r="C4" t="inlineStr"><is><t>6422</t></is></c>' +
+      '<c r="D4" t="inlineStr"><is><t>1121</t></is></c>' +
+      '<c r="E4"><v>1E+99</v></c>' +
+      '</row>' +
+      '</sheetData></worksheet>';
+    const workbook = buildXlsx([['placeholder']], { override: { 'xl/worksheets/sheet1.xml': sciSheet } });
+    const parsed = readMisaCatalogBytes(workbook, 'general_ledger');
+    expect(parsed.rows.map((r) => ({ code: r.code, amount: r.amount }))).toEqual([
+      { code: 'PKT-SCI-1', amount: '15000000' },
+      { code: 'PKT-SCI-2', amount: '0.025' },
+    ]);
+    expect(parsed.skippedCount).toBe(1);
+  });
+
+  it('ignores "Đơn vị tính: đồng" metadata note rows above real table headers', () => {
+    const glWithUnitNote = buildXlsx([
+      ['SỔ NHẬT KÝ CHUNG'],
+      ['Đơn vị tính: đồng'],
+      ['Ngày hạch toán', 'Số chứng từ', 'Diễn giải', 'TK Nợ', 'TK Có', 'Số tiền'],
+      ['2026-11-15', 'PKT01', 'Chi thuê văn phòng', '6422', '331', '1000000'],
+    ]);
+    const res = readMisaCatalogBytes(glWithUnitNote, 'general_ledger');
+    expect(res.detectedSlot).toBe('general_ledger');
+    expect(res.rows).toHaveLength(1);
+    expect(res.rows[0]?.amount).toBe('1000000');
+  });
+
+  it('rejects base64 envelopes exceeding the MISA catalog limit constant cleanly', () => {
+    const oversizedBytes = Buffer.alloc(EXTRACT_LIMITS.maxMisaCatalogBytes + 1, 0x41);
+    const envelope = Buffer.from(
+      JSON.stringify({
+        expectedSlot: 'partners',
+        xlsxBase64: oversizedBytes.toString('base64'),
+      }),
+      'utf8',
+    );
+    expect(() => readMisaCatalog(new Uint8Array(envelope))).toThrow(/vượt quá giới hạn 10 MB/);
   });
 });

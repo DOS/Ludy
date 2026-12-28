@@ -1,6 +1,7 @@
 // oRPC implementation of @ludy/kernel-contract. Handlers only call the runtime (execute/query).
 import {
   parseAccountingPartnerDirectory,
+  type AgentProfile,
   type AccountingPartnerDirectory,
   type DocumentRequestMatchCandidatesResult,
   type FinanceBooksHealthResult,
@@ -17627,6 +17628,19 @@ export function createRpcHandler(
       installTemplate: os.chart.installTemplate.handler(({ context, input }) => keyed(context, 'kernel.agent.template.install', input)),
     },
     agents: {
+      profile: os.agents.profile.handler(({ context, input }) =>
+        inOrg(context, async (orgId, actor) => {
+          const profile = await runtime.query<AgentProfile>('kernel.agent.profile.get', input, { actor, orgId });
+          return {
+            ...profile,
+            aiOn: aiEnabled,
+            meter: { ...profile.meter, aiOn: aiEnabled },
+          };
+        }),
+      ),
+      upsertPlaybook: os.agents.upsertPlaybook.handler(({ context, input }) =>
+        keyed(context, 'kernel.agent.playbook.upsert', input),
+      ),
       update: os.agents.update.handler(({ context, input }) => keyed(context, 'kernel.agent.update', input)),
       budgets: os.agents.budgets.handler(({ context }) =>
         inOrg(context, async (orgId, actor) => (await runtime.query<{ budgets: z.infer<typeof zAgentBudget>[] }>('kernel.agent.budgets.list', {}, { actor, orgId })).budgets),

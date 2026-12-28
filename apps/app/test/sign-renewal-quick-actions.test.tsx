@@ -55,6 +55,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
     <a {...props}>{children}</a>
   ),
+  useRouter: () => undefined,
 }));
 
 vi.mock('../src/lib/ai-availability.ts', () => ({

@@ -433,6 +433,8 @@ export interface MisaColumn<Row> {
   header: string;
   /** MISA's length limit from the template's cell note; longer text is cut so the row is not refused. */
   maxLength?: number;
+  /** When true for a row, a synced MISA catalog match may replace a fallback default cell value. */
+  allowCatalogOverride?: (row: Row) => boolean;
   cell: (row: Row) => MisaValue;
 }
 
@@ -532,7 +534,8 @@ export const MISA_SME_PURCHASE_GOODS: MisaTemplate<GoodsPurchaseRow> = {
     { header: 'Diễn giải', maxLength: 255, cell: (r) => text(r.voucher.description) },
     { header: 'NV mua hàng', cell: blank }, // MISA catalog code
     // The org's MISA catalog codes (Settings), at most 25 characters by the database, so never cut.
-    { header: 'Mã hàng (*)', cell: (r) => text(r.goods.itemCode) },
+    // Fallback defaults (NVL/CCDC/HH, where from === null) may be overridden by a matching synced catalog item.
+    { header: 'Mã hàng (*)', allowCatalogOverride: (r) => r.goods.from === null, cell: (r) => text(r.goods.itemCode) },
     { header: 'Tên hàng', maxLength: 255, cell: (r) => text(r.line.description) },
     { header: 'Kho', cell: (r) => text(r.goods.warehouseCode) },
     { header: 'Hàng hóa giữ hộ/bán hộ', cell: blank }, // blank: the firm's own goods
@@ -853,11 +856,12 @@ export function applyMisaCatalogToTemplate<Row>(
           ...col,
           cell: (row: Row) => {
             const existing = col.cell(row);
-            if (existing.kind !== 'blank') return existing;
+            const allowOverride = existing.kind !== 'blank' && col.allowCatalogOverride?.(row) === true;
+            if (existing.kind !== 'blank' && !allowOverride) return existing;
             const mapped = resolveCatalogItemCode(
               catalog,
               resolvers.itemDescription?.(row),
-              resolvers.itemCodeHint?.(row),
+              allowOverride ? undefined : resolvers.itemCodeHint?.(row),
             );
             return mapped ? { kind: 'text', value: mapped } : existing;
           },

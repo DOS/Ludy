@@ -13,6 +13,7 @@ export const kernelManifest = defineModule({
     ludy_kernel: {
       activity: columns(['org_id', 'id', 'record_type', 'record_id', 'kind', 'actor_id', 'occurred_at', 'agent_id', 'legal_entity_id', 'actor_origin'], { summary: 'pii' }),
       agent: columns(['org_id', 'id', 'template_key', 'display_name', 'runtime', 'model_alias', 'status', 'max_risk', 'daily_run_cap', 'created_by', 'created_at', 'updated_at', 'kind', 'member_user_id']),
+      agent_playbook: columns(['org_id', 'id', 'coworker_key', 'version', 'updated_by', 'created_at', 'updated_at'], { title: 'pii', instructions: 'pii' }),
       agent_template: columns(['key', 'module', 'title', 'role_key', 'max_risk', 'job_description', 'subscribes', 'daily_run_cap']),
       agent_wakeup: columns(['org_id', 'id', 'agent_id', 'status', 'reasons', 'request_count', 'tainted', 'request_depth', 'run_id', 'created_at', 'updated_at']),
       ai_budget_reservation: columns(['org_id', 'id', 'module', 'agent_id', 'actor_user_id', 'feature', 'amount', 'expires_at', 'created_at']),
@@ -266,6 +267,7 @@ export const kernelManifest = defineModule({
   // kernel numbers, and the records other code names by type; apps/kernel/test/manifest.db.test.ts checks them.
   entities: [
     { type: 'kernel.agent', table: 'agent', legalEntityScoped: false, audit: 'command' },
+    { type: 'kernel.agent_playbook', table: 'agent_playbook', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.ai_run', table: 'ai_run', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.api_key', table: 'api_key', legalEntityScoped: false, audit: 'command' },
     { type: 'kernel.calendar_connection', table: 'calendar_connection', legalEntityScoped: false, audit: 'command' },

@@ -68,4 +68,61 @@ describe('renderClosingDossierPdfData', () => {
     expect(text).toContain('BN-202611-0091');
     expect(text).toContain('Hóa đơn điều chỉnh');
   });
+
+  it('distinguishes missing explanations from no findings when audit issues or hard blockers exist', async () => {
+    const withBlocker = await renderClosingDossierPdfData({
+      ...SAMPLE_INPUT,
+      crossAudit: { ...SAMPLE_INPUT.crossAudit, hardBlockers: 2, highCount: 1 },
+      findings: [],
+    });
+    const blockerText = (await extractPdfPagesText(new Uint8Array(Buffer.from(withBlocker.pdfBase64, 'base64')))).pages
+      .map((p) => p.text)
+      .join('\n');
+    expect(blockerText).toContain('Chưa có giải trình hợp lệ');
+    expect(blockerText).toContain('cảnh báo chặn');
+    expect(blockerText).not.toContain('Không có phát hiện nào cần giải trình');
+
+    const withWarning = await renderClosingDossierPdfData({
+      ...SAMPLE_INPUT,
+      crossAudit: { ...SAMPLE_INPUT.crossAudit, hardBlockers: 0, highCount: 1, mediumCount: 0, lowCount: 0 },
+      findings: [],
+    });
+    const warningText = (await extractPdfPagesText(new Uint8Array(Buffer.from(withWarning.pdfBase64, 'base64')))).pages
+      .map((p) => p.text)
+      .join('\n');
+    expect(warningText).toContain('Chưa có giải trình hợp lệ');
+
+    const clean = await renderClosingDossierPdfData({
+      ...SAMPLE_INPUT,
+      crossAudit: { ...SAMPLE_INPUT.crossAudit, hardBlockers: 0, highCount: 0, mediumCount: 0, lowCount: 0 },
+      findings: [],
+    });
+    const cleanText = (await extractPdfPagesText(new Uint8Array(Buffer.from(clean.pdfBase64, 'base64')))).pages
+      .map((p) => p.text)
+      .join('\n');
+    expect(cleanText).toContain('Không có phát hiện nào cần giải trình trong kỳ này.');
+  });
+
+  it('renders full 2000-character explanations without truncation', async () => {
+    const tailMarker = 'KET_LUAN_CUOI_2000_KY_TU';
+    const explanation = `${'Giải trình chi tiết chứng từ hợp lệ. '.repeat(53)}${tailMarker}`.slice(0, 2000);
+    const fullText = `${explanation.slice(0, 2000 - tailMarker.length)}${tailMarker}`;
+    expect(fullText.length).toBe(2000);
+    const rendered = await renderClosingDossierPdfData({
+      ...SAMPLE_INPUT,
+      findings: [
+        {
+          findingKey: 'vat-diff-full',
+          findingCode: 'VAT_TIMING',
+          disposition: 'explained',
+          explanation: fullText,
+          version: 1,
+        },
+      ],
+    });
+    const extracted = (await extractPdfPagesText(new Uint8Array(Buffer.from(rendered.pdfBase64, 'base64')))).pages
+      .map((p) => p.text)
+      .join('\n');
+    expect(extracted).toContain(tailMarker);
+  });
 });

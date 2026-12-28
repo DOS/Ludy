@@ -72,7 +72,7 @@ export function SettingsFrame({
   const ctx: SettingsContext = { org: org.data, me: me.data, canManage, isOwner: org.data.role === 'owner', modules: installedModules() };
   return (
     <PageCanvas>
-      <PageHeader title={pageTitle} subtitle={org.data.name} {...(actions ? { actions: actions(ctx) } : {})} />
+      <PageHeader title={pageTitle} inlineSubtitle={org.data.name} {...(actions ? { actions: actions(ctx) } : {})} />
       {/* Sibling cards keyed by the org carry a key of their own: with one key shared, React loses a card when a slot before it renders nothing, and the old one stays in the page next to its new copy. */}
       <div className="grid w-full min-w-0 max-w-4xl grid-cols-1 gap-6 *:min-w-0">{children(ctx)}</div>
     </PageCanvas>

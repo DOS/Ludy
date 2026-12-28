@@ -615,6 +615,17 @@ export async function orchestrateVyToLyDispatch(
   if (!zCloseMonthStr.safeParse(input.defaultMonth).success) {
     throw new Error('INVALID_DEFAULT_MONTH');
   }
+  if (input.explicitRequest) {
+    if (input.explicitRequest.idempotencyKey !== input.idempotencyKey) {
+      throw new Error('IDEMPOTENCY_KEY_MISMATCH');
+    }
+    if (
+      input.legalEntityId &&
+      input.explicitRequest.legalEntityId?.toLowerCase() !== input.legalEntityId.toLowerCase()
+    ) {
+      throw new Error('LEGAL_ENTITY_MISMATCH');
+    }
+  }
 
   const language = input.language ?? 'vi';
   let readiness: VyLyAgentReadinessResult;
@@ -649,41 +660,47 @@ export async function orchestrateVyToLyDispatch(
 
   const killSwitched = readiness.killSwitched === true;
 
-  // Retry-safe lookup before calling the AI planner: if this actor + idempotencyKey already completed a dispatch
-  // (e.g. response lost in transit), return the stored result directly so a budget/model change on retry cannot flip
-  // taintedAiInput and trigger Runtime.execute() IDEMPOTENCY_MISMATCH.
-  try {
-    const existing = await deps.runtime.query<VyLyAgentDispatchResult | null>(
-      VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
-      {
-        idempotencyKey: input.idempotencyKey,
-        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
-      },
-    );
-    if (
-      existing &&
-      typeof existing === 'object' &&
-      'idempotencyKey' in existing &&
-      (!input.explicitRequest || existing.kind === input.explicitRequest.kind)
-    ) {
-      return {
-        status: 'reused',
-        dispatched: true,
-        ai: 'off',
-        killSwitched,
-        rationale:
-          language === 'en'
-            ? 'Returned previously completed dispatch result for this idempotency key.'
-            : 'Trả lại kết quả điều phối đã hoàn tất trước đó cho khóa chống lặp này.',
-        tainted: existing.tainted,
-        readResults: [],
-        result: { ...existing, status: 'reused' },
-      };
-    }
-  } catch (err: unknown) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (code !== 'QUERY_NOT_FOUND' && code !== 'UNKNOWN_QUERY' && code !== 'FORBIDDEN') {
-      throw err;
+  // Retry-safe lookup before calling the AI planner for natural-language requests: if this actor + idempotencyKey
+  // already completed a dispatch (e.g. response lost in transit), return the stored result directly so a
+  // budget/model change on retry cannot flip taintedAiInput and trigger Runtime.execute() IDEMPOTENCY_MISMATCH.
+  // Explicit requests never invoke the AI planner, so bypass the shortcut and let Runtime.execute() enforce exact
+  // canonical payload equality (replaying identical retries and rejecting any field mismatch with IDEMPOTENCY_MISMATCH).
+  if (!input.explicitRequest) {
+    try {
+      const existing = await deps.runtime.query<VyLyAgentDispatchResult | null>(
+        VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
+        {
+          idempotencyKey: input.idempotencyKey,
+          ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        },
+      );
+      if (
+        existing &&
+        typeof existing === 'object' &&
+        'idempotencyKey' in existing &&
+        existing.idempotencyKey === input.idempotencyKey &&
+        (!input.legalEntityId ||
+          existing.legalEntityId.toLowerCase() === input.legalEntityId.toLowerCase())
+      ) {
+        return {
+          status: 'reused',
+          dispatched: true,
+          ai: 'off',
+          killSwitched,
+          rationale:
+            language === 'en'
+              ? 'Returned previously completed dispatch result for this idempotency key.'
+              : 'Trả lại kết quả điều phối đã hoàn tất trước đó cho khóa chống lặp này.',
+          tainted: existing.tainted,
+          readResults: [],
+          result: { ...existing, status: 'reused' },
+        };
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== 'QUERY_NOT_FOUND' && code !== 'UNKNOWN_QUERY' && code !== 'FORBIDDEN') {
+        throw err;
+      }
     }
   }
 

@@ -13,7 +13,7 @@
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
 //   (never revives any Ly chat endpoint; Vy remains the sole conversational interface per DESIGN.md 1.1).
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { createPiiShield, type PiiShield } from '@ludy/agent';
@@ -21,6 +21,7 @@ import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
   CLOSE_AUTOPILOT_PACK_VERSION,
+  VY_LY_DISPATCH_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_LY_NOTE_MAX_CHARS,
@@ -52,6 +53,7 @@ import {
   type UserActor,
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { orgLocale } from './book-currency.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
@@ -538,30 +540,119 @@ async function handleArReminderDraftsDispatch(
     }
   } else {
     const AR_INVOICES_LIMIT = 2000;
-    const arSeen = { documents: 0 };
-    const everyone = await loadCustomers(ctx, legalEntityId, effectiveDate, undefined, {
-      accountPrefix,
-      entriesTo: effectiveDate,
-      customers: Math.min(200, Math.max(input.maxCustomers * 4, 50)),
-      documents: AR_INVOICES_LIMIT,
-      seen: arSeen,
-    });
-    if (arSeen.documents > AR_INVOICES_LIMIT) {
+    const AR_AUTO_SELECT_TOTAL_INVOICES_LIMIT = 4000;
+    const AR_AUTO_SELECT_MAX_PAGES = 10;
+    const pageSize = Math.min(200, Math.max(input.maxCustomers * 4, 50));
+
+    type UnpausedCustomerRow = { party_id: string; balance: string };
+    type EligibleEntry = {
+      customer: Awaited<ReturnType<typeof loadCustomers>>[number];
+      stageInvoices: ReturnType<typeof invoicesForStage>;
+      maxOverdue: number;
+    };
+
+    const collected: EligibleEntry[] = [];
+    let cursorBalance: string | null = null;
+    let cursorPartyId: string | null = null;
+    let totalInvoiceRowsSeen = 0;
+    let scanTruncated = false;
+
+    for (let page = 0; page < AR_AUTO_SELECT_MAX_PAGES; page++) {
+      // Exclude paused customers (including duplicate-merged parties) in SQL BEFORE applying the batch LIMIT,
+      // and paginate by NUMERIC balance descending + party_id ascending using decimal-string keyset cursors.
+      const pageResult: { rows: UnpausedCustomerRow[] } = await sql<UnpausedCustomerRow>`
+        WITH paused_kept AS (
+          SELECT DISTINCT coalesce(p.duplicate_of, p.id) AS party_id
+          FROM ludy_finance.customer_collection AS c
+          INNER JOIN ludy_kernel.party AS p
+            ON p.org_id = c.org_id AND p.id = c.party_id
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.paused_until >= ${effectiveDate}::date
+        ),
+        kept AS (
+          SELECT coalesce(x.duplicate_of, x.id) AS party_id,
+                 sum(l.debit - l.credit) AS balance
+          FROM ludy_finance.journal_line AS l
+          INNER JOIN ludy_kernel.party AS x
+            ON x.org_id = l.org_id AND x.id = l.party_id
+          INNER JOIN ludy_finance.journal_entry AS je
+            ON je.org_id = l.org_id AND je.id = l.entry_id
+          WHERE l.org_id = ${ctx.orgId}::uuid
+            AND l.legal_entity_id = ${legalEntityId}::uuid
+            AND je.entry_date <= ${effectiveDate}::date
+            AND ${prefixConditionSql(sql.ref('l.account_code'), accountPrefix)}
+          GROUP BY coalesce(x.duplicate_of, x.id)
+          HAVING sum(l.debit - l.credit) > 0
+        )
+        SELECT kept.party_id, kept.balance::text AS balance
+        FROM kept
+        WHERE NOT EXISTS (
+          SELECT 1 FROM paused_kept pk WHERE pk.party_id = kept.party_id
+        )
+        ${
+          cursorBalance !== null && cursorPartyId !== null
+            ? sql`AND (kept.balance < ${cursorBalance}::numeric OR (kept.balance = ${cursorBalance}::numeric AND kept.party_id > ${cursorPartyId}::uuid))`
+            : sql``
+        }
+        ORDER BY kept.balance DESC, kept.party_id ASC
+        LIMIT ${pageSize}
+      `.execute(ctx.trx);
+      const pageRows = pageResult.rows;
+
+      if (pageRows.length === 0) break;
+
+      const pageIds = pageRows.map((r) => r.party_id);
+      const arSeen = { documents: 0 };
+      const batch = await loadCustomers(ctx, legalEntityId, effectiveDate, pageIds, {
+        accountPrefix,
+        entriesTo: effectiveDate,
+        documents: AR_INVOICES_LIMIT,
+        seen: arSeen,
+      });
+      if (arSeen.documents > AR_INVOICES_LIMIT) {
+        throw new DomainError(
+          'AR_INVOICE_LIMIT_EXCEEDED',
+          422,
+          'Tổng số hóa đơn vượt giới hạn 2.000 hóa đơn; vui lòng chọn danh sách khách hàng cụ thể trước khi tạo nháp nhắc nợ',
+        );
+      }
+      totalInvoiceRowsSeen += arSeen.documents;
+      if (totalInvoiceRowsSeen > AR_AUTO_SELECT_TOTAL_INVOICES_LIMIT) {
+        throw new DomainError(
+          'AR_INVOICE_LIMIT_EXCEEDED',
+          422,
+          'Tổng số hóa đơn cần quét vượt giới hạn an toàn; vui lòng chọn danh sách khách hàng cụ thể trước khi tạo nháp nhắc nợ',
+        );
+      }
+
+      for (const customer of batch) {
+        if (customer.paused || customer.stage !== input.stage) continue;
+        const stageInvoices = invoicesForStage(customer.receivable, input.stage, orgSetting.preDueDays);
+        if (stageInvoices.length === 0) continue;
+        const maxOverdue = Math.max(...stageInvoices.map((i) => i.daysOverdue));
+        collected.push({ customer, stageInvoices, maxOverdue });
+      }
+
+      if (collected.length >= input.maxCustomers) break;
+      if (pageRows.length < pageSize) break;
+      if (page === AR_AUTO_SELECT_MAX_PAGES - 1) {
+        scanTruncated = true;
+        break;
+      }
+      const last: UnpausedCustomerRow = pageRows[pageRows.length - 1]!;
+      cursorBalance = last.balance;
+      cursorPartyId = last.party_id;
+    }
+
+    if (collected.length === 0 && scanTruncated) {
       throw new DomainError(
         'AR_INVOICE_LIMIT_EXCEEDED',
         422,
-        'Tổng số hóa đơn vượt giới hạn 2.000 hóa đơn; vui lòng chọn danh sách khách hàng cụ thể trước khi tạo nháp nhắc nợ',
+        'Danh sách khách hàng còn công nợ vượt giới hạn tự chọn; vui lòng chỉ định khách hàng cụ thể trước khi tạo nháp nhắc nợ',
       );
     }
-    const eligible = everyone
-      .filter((c) => !c.paused && c.stage === input.stage)
-      .map((customer) => {
-        const stageInvoices = invoicesForStage(customer.receivable, input.stage, orgSetting.preDueDays);
-        const maxOverdue =
-          stageInvoices.length > 0 ? Math.max(...stageInvoices.map((i) => i.daysOverdue)) : -1;
-        return { customer, stageInvoices, maxOverdue };
-      })
-      .filter((entry) => entry.stageInvoices.length > 0)
+
+    const eligible = collected
       .sort(
         (a, b) =>
           b.maxOverdue - a.maxOverdue || a.customer.partyId.localeCompare(b.customer.partyId),
@@ -1331,6 +1422,7 @@ export const vyLyDispatchLookupQuery = defineQuery({
   input: z.strictObject({
     idempotencyKey: zVyLyDispatchKey,
     legalEntityId: zId.optional(),
+    expectedRequest: zVyLyDispatchInput.optional(),
   }),
   access: PREPARERS,
   handler: async (ctx, input): Promise<VyLyDispatchResult | null> => {
@@ -1338,23 +1430,51 @@ export const vyLyDispatchLookupQuery = defineQuery({
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng đăng nhập mới tra cứu được trạng thái điều phối');
     }
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    if (input.expectedRequest) {
+      if (input.expectedRequest.idempotencyKey !== input.idempotencyKey) {
+        return null;
+      }
+      const expectedEntityId = await resolveLegalEntity(ctx, input.expectedRequest.legalEntityId);
+      if (expectedEntityId.toLowerCase() !== legalEntityId.toLowerCase()) {
+        return null;
+      }
+    }
     const actorKey = `user:${ctx.actor.userId}`;
     const row = await ctx.trx
       .selectFrom('ludy_kernel.idempotency_key')
-      .select(['response'])
+      .select(['response', 'request_sha256'])
       .where('org_id', '=', ctx.orgId)
       .where('actor_key', '=', actorKey)
       .where('key', '=', input.idempotencyKey)
-      .where('command', '=', 'finance.vy_ly.dispatch')
+      .where('command', '=', VY_LY_DISPATCH_COMMAND)
       .executeTakeFirst();
     const stored = row?.response as { value?: unknown } | null | undefined;
-    if (!stored || typeof stored !== 'object' || !('value' in stored)) {
+    if (!row || !stored || typeof stored !== 'object' || !('value' in stored)) {
       return null;
     }
     const parsed = zVyLyDispatchResult.safeParse(stored.value);
     if (!parsed.success) return null;
     if (parsed.data.legalEntityId.toLowerCase() !== legalEntityId.toLowerCase()) {
       return null;
+    }
+    if (input.expectedRequest) {
+      if (parsed.data.kind !== input.expectedRequest.kind) {
+        return null;
+      }
+      if (!row.request_sha256 || !row.request_sha256.startsWith('k1:')) {
+        return null;
+      }
+      const canonical = canonicalJson(input.expectedRequest);
+      const { rows: hashRows } = await sql<{ h: string }>`
+        SELECT ludy_kernel.command_input_hash(${actorKey}, ${VY_LY_DISPATCH_COMMAND}, ${canonical}) AS h
+      `.execute(ctx.trx);
+      const expectedHash = hashRows[0]?.h;
+      if (!expectedHash) return null;
+      const storedBuf = Buffer.from(row.request_sha256, 'utf8');
+      const expectedBuf = Buffer.from(expectedHash, 'utf8');
+      if (storedBuf.length !== expectedBuf.length || !timingSafeEqual(storedBuf, expectedBuf)) {
+        return null;
+      }
     }
     return parsed.data;
   },

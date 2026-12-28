@@ -553,7 +553,7 @@ export function SignBulkBatchDetailPage() {
     <PageCanvas>
       <PageHeader
         title={batch ? t('batchDetailTitle', { title: batch.title }) : t('pageTitle')}
-        subtitle={
+        inlineSubtitle={
           detail && batch
             ? `${t('batchSummaryTemplate', { template: detail.templateTitle })} · ${t('batchSummaryChannel', {
                 channel: batch.deliveryMode === 'email' ? t('deliveryModeEmail') : t('deliveryModeLink'),

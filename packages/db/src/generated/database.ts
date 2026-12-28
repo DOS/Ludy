@@ -373,6 +373,7 @@ export interface LudyHrSchema {
 export interface LudyKernelSchema {
   'ludy_kernel.activity': KernelActivityTable;
   'ludy_kernel.agent': KernelAgentTable;
+  'ludy_kernel.agent_playbook': KernelAgentPlaybookTable;
   'ludy_kernel.agent_template': KernelAgentTemplateTable;
   'ludy_kernel.agent_wakeup': KernelAgentWakeupTable;
   'ludy_kernel.ai_budget_reservation': KernelAiBudgetReservationTable;
@@ -7697,6 +7698,19 @@ export interface KernelActivityTable {
   agent_id: ColumnType<string | null, string | null, NotGranted>;
   legal_entity_id: ColumnType<string | null, string | null, NotGranted>;
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
+}
+
+/** ludy_kernel.agent_playbook */
+export interface KernelAgentPlaybookTable {
+  org_id: string;
+  id: Generated<string>;
+  coworker_key: string;
+  title: string;
+  instructions: string;
+  version: Generated<number>;
+  updated_by: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.agent */
