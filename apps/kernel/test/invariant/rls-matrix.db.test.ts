@@ -262,8 +262,6 @@ const PENDING_TABLES = new Set<string>([
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #13357 (Wave 30-2, Step 0): optional per-project/contract/department target budget and minimum gross-margin% thresholds per legal entity. Lands before its migration.
   'ludy_finance.cost_object_target',
-  // #13401 (Wave 32-3, Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity. Lands before its migration.
-  'ludy_finance.misa_master_catalog',
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
   // 'ludy_finance.document_request_item',
@@ -284,6 +282,8 @@ const PENDING_TABLES = new Set<string>([
   // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
   // #13375 (Wave 31-2, step 0): self-learning expense categorization & costObject rules table (pending human approval by default). Lands before its migration.
   'ludy_finance.expense_categorization_rule',
+  // #13401 (Wave 32-3, Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity. Lands before its migration.
+  'ludy_finance.misa_master_catalog',
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
