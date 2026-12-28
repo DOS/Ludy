@@ -448,4 +448,220 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       expect(batch.candidates.some((c) => c.rawPayload.partyId === reminded.partyId)).toBe(false);
     }
   });
+
+  it('normalizes 8-decimal quote prices, renders engage previews for finance flow proposals, and preserves webhook paid_at on Template #8 fallback', async () => {
+    const quoteId = randomUUID();
+    const channelId = randomUUID();
+    const intentId = randomUUID();
+    const webhookEventId = randomUUID();
+    let dealId = '';
+
+    await admin(async (c) => {
+      const pipelineId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+           VALUES ($1, 'Sales Slice2', false, 99) RETURNING id`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      const wonStageId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+           VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+          [orgId, pipelineId],
+        )
+      ).rows[0]!.id;
+      dealId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+           VALUES ($1, $2, 'Non-discounted Quote Deal', '100000', 'VND', $3, 'z0', $4) RETURNING id`,
+          [orgId, partyId, wonStageId, owner],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         )
+         VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-NODISC-01',
+                 pg_catalog.now(), 'link', $6, '100000', '10000', '110000', 'VND')`,
+        [orgId, quoteId, dealId, partyId, owner, defaultEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote_line (
+           org_id, quote_id, line_no, kind, description, unit, quantity, unit_price,
+           discount_percent, vat_rate, amount, vat_amount, optional, selected
+         )
+         VALUES ($1, $2, 1, 'item', 'Dich vu tu van chuan', 'Goi', '1', '100000.00000000',
+                 '0', '10', '100000', '10000', false, true)`,
+        [orgId, quoteId],
+      );
+      await c.query(
+        `INSERT INTO ludy_messenger.channel (org_id, id, kind, name, is_default, created_by)
+         VALUES ($1, $2, 'public', 'finance-alerts-paid-at', false, $3)`,
+        [orgId, channelId, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_messenger.channel_member (org_id, channel_id, user_id, role, added_by)
+         VALUES ($1, $2, $3, 'owner', $3)`,
+        [orgId, channelId, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_intent (
+           org_id, id, provider, reference_kind, reference_id, party_id, amount, currency, status, paid_at, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sandbox', 'invoice', $3, $4, '2500000', 'VND', 'paid', '2025-11-15T05:00:00Z', $5
+         )`,
+        [orgId, intentId, randomUUID(), partyId, defaultEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.payment_collection_webhook_event (
+           org_id, id, provider, external_tx_id, intent_id, amount, currency, paid_at,
+           signature_sha512, raw_payload, processing_status, proposal_id, legal_entity_id
+         ) VALUES (
+           $1, $2, 'sandbox', 'tx-historical-paid-at', $3, '2500000', 'VND', '2025-11-15T05:00:00Z',
+           $4, '{}'::jsonb, 'received', NULL, $5
+         )`,
+        [orgId, webhookEventId, intentId, 'c'.repeat(128), defaultEntityId],
+      );
+    });
+
+    // 1. Non-discounted quote with numeric(24,8) unit_price prepares finance.einvoice_draft_create cleanly and renders in kernel.inbox.get.
+    const quoteFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Non-discounted quote e-invoice draft flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.quote.accepted',
+        steps: [
+          {
+            id: 'propose_einvoice',
+            kind: 'action',
+            actionType: 'finance.einvoice_draft.create_approved',
+            config: {
+              quoteId: '{{trigger.quote.id}}',
+              partyId: '{{trigger.party.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: quoteFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    const quoteRun = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: quoteFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.quote.accepted',
+        rawPayload: { quoteId, dealId, partyId },
+      },
+    );
+    expect(quoteRun.status).toBe('succeeded');
+    expect(quoteRun.proposalsEnqueued).toHaveLength(1);
+    const einvoiceInbox = await app.query<{
+      kind: string;
+      engage: { command: string; about: Array<{ label: string; value: string }>; fields: Array<{ key: string; value: string }> } | null;
+    }>('kernel.inbox.get', { id: quoteRun.proposalsEnqueued[0]! }, { orgId, actor: asUser(secondAdmin) });
+    expect(einvoiceInbox.kind).toBe('finance.einvoice_draft_create');
+    expect(einvoiceInbox.engage).not.toBeNull();
+    expect(einvoiceInbox.engage!.command).toBe('finance.einvoice_draft.create_approved');
+    expect(einvoiceInbox.engage!.about.some((a) => a.label === 'party')).toBe(true);
+
+    // 2. finance.payment_reminder.send_approved also returns a non-null engage preview in kernel.inbox.get.
+    const reminderFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Direct payment reminder proposal preview',
+        triggerType: 'event',
+        triggerEvent: 'crm.quote.accepted',
+        steps: [
+          {
+            id: 'propose_reminder',
+            kind: 'action',
+            actionType: 'finance.payment_reminder.send_approved',
+            config: {
+              title: 'Nhac no khach hang',
+              payload: {
+                partyId,
+                legalEntityId: defaultEntityId,
+                level: 1,
+                lang: 'vi',
+                invoiceKey: 'd'.repeat(64),
+                subject: 'Nhac thanh toan hoa don qua han',
+                greeting: 'Kinh gui Quy khach,',
+                lead: 'Vui long kiem tra cac hoa don da den han.',
+                closing: 'Tran trong cam on.',
+                payToId: null,
+                stage: 'overdue',
+                channel: 'email',
+              },
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: reminderFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    const reminderRun = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: reminderFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.quote.accepted',
+        rawPayload: { quoteId, dealId, partyId },
+      },
+    );
+    expect(reminderRun.status).toBe('succeeded');
+    expect(reminderRun.proposalsEnqueued).toHaveLength(1);
+    const reminderInbox = await app.query<{
+      kind: string;
+      engage: { command: string; about: Array<{ label: string; value: string }> } | null;
+    }>('kernel.inbox.get', { id: reminderRun.proposalsEnqueued[0]! }, { orgId, actor: asUser(secondAdmin) });
+    expect(reminderInbox.kind).toBe('finance.payment_reminder_send');
+    expect(reminderInbox.engage).not.toBeNull();
+    expect(reminderInbox.engage!.command).toBe('finance.payment_reminder.send_approved');
+    expect(reminderInbox.engage!.about.some((a) => a.label === 'party')).toBe(true);
+
+    // 3. Template #8 fallback receipt voucher preserves historical paid_at date from payment_collection_webhook_event.
+    const tpl8 = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'payment_received_alert_voucher',
+        enable: true,
+        overrides: { channelId },
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    const tpl8Run = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: tpl8.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.payment_collection.received',
+        rawPayload: { eventId: webhookEventId, intentId },
+      },
+    );
+    expect(tpl8Run.status).toBe('succeeded');
+    expect(tpl8Run.proposalsEnqueued).toHaveLength(1);
+    const voucherRow = await admin(async (c) => {
+      const res = await c.query<{ payload: { date?: string } }>(
+        `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+        [orgId, tpl8Run.proposalsEnqueued[0]!],
+      );
+      return res.rows[0];
+    });
+    expect(voucherRow?.payload.date).toBe('2025-11-15');
+  });
 });

@@ -893,7 +893,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
               money(l.discount_percent).gt(0);
             const unitPrice =
               !hasLineDiscount && l.unit_price && money(l.unit_price).gt(0)
-                ? l.unit_price
+                ? money(l.unit_price).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed()
                 : money(l.amount).div(money(qty)).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed();
             const vatRate =
               l.vat_rate && l.vat_rate.trim().length > 0 ? l.vat_rate.trim() : '0';
@@ -1062,7 +1062,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
           description: rawDesc,
           unit: 'Gói',
           quantity: '1',
-          unitPrice: amountStr!,
+          unitPrice: money(amountStr!).toDecimalPlaces(6, Decimal.ROUND_HALF_UP).toFixed(),
           vatRate: rawVat,
         },
       ],
@@ -1385,15 +1385,44 @@ async function prepareFinanceVoucherProposal(
       }
       if (amountDec) {
         let resolvedPartyId = isUuid(input.payload.partyId) ? input.payload.partyId : null;
-        if (!resolvedPartyId && isUuid(input.payload.intentId)) {
+        let resolvedPaidAt: Date | string | null = null;
+        if (isUuid(input.payload.eventId)) {
+          const eventRow = await ctx.trx
+            .selectFrom('ludy_finance.payment_collection_webhook_event')
+            .select(['paid_at', 'intent_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', input.payload.eventId)
+            .executeTakeFirst();
+          if (eventRow?.paid_at) {
+            resolvedPaidAt = eventRow.paid_at;
+          }
+          if (!resolvedPartyId && eventRow?.intent_id) {
+            const intentRow = await ctx.trx
+              .selectFrom('ludy_finance.payment_collection_intent')
+              .select(['party_id', 'paid_at'])
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', eventRow.intent_id)
+              .executeTakeFirst();
+            if (intentRow?.party_id) {
+              resolvedPartyId = intentRow.party_id;
+            }
+            if (!resolvedPaidAt && intentRow?.paid_at) {
+              resolvedPaidAt = intentRow.paid_at;
+            }
+          }
+        }
+        if ((!resolvedPartyId || !resolvedPaidAt) && isUuid(input.payload.intentId)) {
           const intentRow = await ctx.trx
             .selectFrom('ludy_finance.payment_collection_intent')
-            .select(['party_id'])
+            .select(['party_id', 'paid_at'])
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', input.payload.intentId)
             .executeTakeFirst();
-          if (intentRow?.party_id) {
+          if (!resolvedPartyId && intentRow?.party_id) {
             resolvedPartyId = intentRow.party_id;
+          }
+          if (!resolvedPaidAt && intentRow?.paid_at) {
+            resolvedPaidAt = intentRow.paid_at;
           }
         }
         const rawType = typeof input.payload.type === 'string' ? input.payload.type : 'bank_credit';
@@ -1409,10 +1438,14 @@ async function prepareFinanceVoucherProposal(
             : typeof input.payload.memo === 'string' && input.payload.memo.trim().length > 0
               ? input.payload.memo.trim()
               : (input.title?.trim() || 'Thu tiền tự động');
+        const resolvedPaidDate =
+          resolvedPaidAt !== null
+            ? vietnamDateIso(resolvedPaidAt instanceof Date ? resolvedPaidAt : new Date(resolvedPaidAt))
+            : null;
         const dateStr =
-          typeof input.payload.date === 'string' && input.payload.date.trim().length > 0
+          typeof input.payload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.payload.date.trim())
             ? input.payload.date.trim()
-            : vietnamDateIso(ctx.now);
+            : (resolvedPaidDate ?? vietnamDateIso(ctx.now));
         const synthesized = {
           type: rawType,
           date: dateStr,
@@ -1840,7 +1873,16 @@ async function hydrateTriggerSnapshot(
       const webhookEvent = eventId
         ? await trx
             .selectFrom('ludy_finance.payment_collection_webhook_event')
-            .select(['id', 'amount', 'currency', 'provider', 'intent_id', 'legal_entity_id', 'proposal_id'])
+            .select([
+              'id',
+              'amount',
+              'currency',
+              'provider',
+              'intent_id',
+              'legal_entity_id',
+              'proposal_id',
+              'paid_at',
+            ])
             .where('org_id', '=', orgId)
             .where('id', '=', eventId)
             .executeTakeFirst()
@@ -1849,7 +1891,7 @@ async function hydrateTriggerSnapshot(
       const intent = intentId
         ? await trx
             .selectFrom('ludy_finance.payment_collection_intent')
-            .select(['id', 'amount', 'currency', 'provider', 'legal_entity_id'])
+            .select(['id', 'amount', 'currency', 'provider', 'legal_entity_id', 'paid_at'])
             .where('org_id', '=', orgId)
             .where('id', '=', intentId)
             .executeTakeFirst()
@@ -1859,8 +1901,18 @@ async function hydrateTriggerSnapshot(
       if (!entityAllowed(entityId, flowLegalEntityId, actorCtx)) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
+      if (webhookEvent?.id) {
+        values['collection.eventId'] = webhookEvent.id;
+      }
       if (intent?.id ?? webhookEvent?.intent_id) {
         values['collection.intentId'] = intent?.id ?? webhookEvent!.intent_id!;
+      }
+      const paidAtRaw = webhookEvent?.paid_at ?? intent?.paid_at ?? null;
+      if (paidAtRaw !== null) {
+        const paidAtDate = paidAtRaw instanceof Date ? paidAtRaw : new Date(paidAtRaw);
+        if (!Number.isNaN(paidAtDate.getTime())) {
+          values['collection.paidDate'] = vietnamDateIso(paidAtDate);
+        }
       }
       values['collection.amount'] = webhookEvent?.amount ?? intent!.amount;
       values['collection.currency'] = webhookEvent?.currency ?? intent!.currency;

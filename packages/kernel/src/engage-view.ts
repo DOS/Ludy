@@ -161,6 +161,10 @@ export async function engageAboutOf(
       return changeAbout(trx, orgId, p);
     case 'ads.conversion.destination_action_approved':
       return conversionDestinationAbout(trx, orgId, p);
+    case 'finance.einvoice_draft.create_approved':
+      return financeEInvoiceDraftAbout(trx, orgId, p);
+    case 'finance.payment_reminder.send_approved':
+      return financePaymentReminderAbout(trx, orgId, p);
     default:
       return [];
   }
@@ -1931,5 +1935,54 @@ async function conversionDestinationAbout(
       push(out, 'conversionFailures', String(row.consecutive_failures));
     }
   }
+  return out;
+}
+
+async function financeEInvoiceDraftAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const buyer =
+    typeof p.buyer === 'object' && p.buyer !== null && !Array.isArray(p.buyer)
+      ? (p.buyer as Record<string, unknown>)
+      : null;
+  const partyId = idOf(buyer?.partyId);
+  const out: About = [];
+  if (partyId) {
+    const row = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['name', 'email'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (row) {
+      push(out, 'party', row.name);
+      push(out, 'partyEmail', row.email);
+      return out;
+    }
+  }
+  if (typeof buyer?.name === 'string') push(out, 'party', buyer.name);
+  if (typeof buyer?.email === 'string') push(out, 'partyEmail', buyer.email);
+  return out;
+}
+
+async function financePaymentReminderAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const partyId = idOf(p.partyId);
+  if (!partyId) return [];
+  const row = await trx
+    .selectFrom('ludy_kernel.party')
+    .select(['name', 'email'])
+    .where('org_id', '=', orgId)
+    .where('id', '=', partyId)
+    .executeTakeFirst();
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'party', row.name);
+  push(out, 'partyEmail', row.email);
   return out;
 }

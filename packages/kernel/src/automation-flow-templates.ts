@@ -436,7 +436,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           payload: {
             type: 'bank_credit',
             cashAccount: '1121',
+            eventId: '{{trigger.collection.eventId}}',
             intentId: '{{trigger.collection.intentId}}',
+            date: '{{trigger.collection.paidDate}}',
             amount: '{{trigger.collection.amount}}',
             legalEntityId: '{{trigger.collection.legalEntityId}}',
             description:

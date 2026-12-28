@@ -2,7 +2,7 @@
 // a proposal. The server decides every approval; these only shape the requests and the keys.
 
 import { z } from 'zod';
-import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, zId, type ConfidenceTier } from '@ludy/kernel-contract';
+import { ADS_PROPOSAL_KIND_PREFIX, ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EINVOICE_ISSUE_KIND, EXPENSE_CLAIM_KIND, FINANCE_EINVOICE_DRAFT_CREATE_KIND, FINANCE_PAYMENT_REMINDER_SEND_KIND, PROPOSAL_APPROVE_PERMISSION, isEngageCardKind, isEngageProposalKind, zId, type ConfidenceTier } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
 // A request to open the way to spend on an ad platform (ADR-0043 point 1, #2294): the org switch, an account's flag, a cap set
@@ -65,6 +65,12 @@ export type BulkExclusion = 'own_page' | 'checks' | 'duplicate' | 'reversal' | '
 // The most cost tags a row spells out (#13204). A proposal with more is approved on its own page, where every line shows its tag, so a
 // bulk approval never covers a tag the row did not show.
 export const ROW_COST_OBJECTS_MAX = 3;
+// Flow finance proposals rendered via EngageProposalCard that remain batch-eligible (not in SINGLE_APPROVAL_COMMANDS, #13534).
+const BATCH_ELIGIBLE_CARD_KINDS = new Set<string>([
+  FINANCE_EINVOICE_DRAFT_CREATE_KIND,
+  FINANCE_PAYMENT_REMINDER_SEND_KIND,
+]);
+
 export function bulkExclusion(
   item: { failedChecks: number; kind: string; duplicateOf: string | null; unclassifiedLines?: number; anomalyChecks?: number | undefined; costObjects?: readonly unknown[] | undefined },
   reversalKind: string,
@@ -72,7 +78,7 @@ export function bulkExclusion(
   if (
     isAdsProposalKind(item.kind) ||
     isEInvoiceIssueKind(item.kind) ||
-    isEngageKind(item.kind) ||
+    (isEngageKind(item.kind) && !BATCH_ELIGIBLE_CARD_KINDS.has(item.kind)) ||
     item.kind === ADVANCE_REQUEST_KIND ||
     item.kind === ADVANCE_REFUND_KIND ||
     item.kind === EXPENSE_CLAIM_KIND
