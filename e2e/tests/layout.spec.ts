@@ -155,16 +155,18 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       quickCreateX: Math.round(document.querySelector('[data-testid="shell-quick-capture-btn"]')?.getBoundingClientRect().x ?? -1),
     }));
   const beforeDialog = await measureShellGeometry();
+  await page.getByTestId('messenger-new-chat-btn').click();
   await page.getByTestId('messenger-create-channel-btn').click();
   await expect(page.getByTestId('messenger-create-channel-dialog')).toBeVisible();
   const duringDialog = await measureShellGeometry();
   expect(Math.abs(duringDialog.rootWidth - beforeDialog.rootWidth)).toBeLessThanOrEqual(0.5);
   expect(duringDialog.quickCreateX).toBe(beforeDialog.quickCreateX);
 
-  // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, accent-insensitive search.
+  // Modern channel naming: natural names ("BD", "Kế toán"), case-insensitive duplicate rejection, DingTalk Chat filter & unified Cmd+K search (#13119, #13395).
   await page.getByTestId('messenger-create-channel-name').fill('BD');
   await page.getByTestId('messenger-create-channel-submit').click();
   await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
+  await page.getByTestId('messenger-new-chat-btn').click();
   await page.getByTestId('messenger-create-channel-btn').click();
   await page.getByTestId('messenger-create-channel-name').fill('bd');
   await page.getByTestId('messenger-create-channel-submit').click();
@@ -172,9 +174,22 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
   await page.getByTestId('messenger-create-channel-name').fill('Kế toán');
   await page.getByTestId('messenger-create-channel-submit').click();
   await expect(page.getByTestId('messenger-create-channel-dialog')).toBeHidden();
-  await page.getByTestId('messenger-channel-search').fill('ke toan');
+  await expect(page.getByTestId('messenger-channel-search')).toHaveCount(0);
+  await page.getByTestId('messenger-chat-filter-trigger').click();
+  await page.getByTestId('messenger-filter-option-group').click();
   await expect(page.getByTestId('messenger-channel-sidebar')).toContainText('Kế toán');
-  await page.getByTestId('messenger-channel-search').fill('');
+  await page.getByTestId('messenger-chat-filter-trigger').click();
+  await page.getByTestId('messenger-filter-option-all').click();
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByRole('combobox').fill('ke toan');
+  await expect(page.getByRole('listbox')).toContainText('#Kế toán');
+  await page.keyboard.press('Escape');
+
+  // AppRail uses right-edge drag-resize handle instead of bottom collapse toggle (#13395).
+  const railResizeHandle = appRail.getByTestId('app-rail-resize-handle');
+  await expect(railResizeHandle).toBeVisible();
+  await expect(railResizeHandle).toHaveAttribute('role', 'separator');
+  await expect(appRail.getByRole('button', { name: /Mở rộng thanh ứng dụng|Thu gọn thanh ứng dụng/ })).toHaveCount(0);
 
   // Secondary/admin channel actions live inside the clean `...` overflow menu rather than cluttering the toolbar.
   await expect(page.getByTestId('messenger-channel-webhooks-trigger')).toHaveCount(0);

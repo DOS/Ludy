@@ -22962,6 +22962,7 @@ export function createRpcHandler(
       mentionCandidates: os.messenger.mentionCandidates.handler(messengerQuery('messenger.mention.candidates')),
       messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
       messageGet: os.messenger.messageGet.handler(messengerQuery('messenger.message.get')),
+      messageSearch: os.messenger.messageSearch.handler(messengerQuery('messenger.message.search')),
       messageSend: os.messenger.messageSend.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

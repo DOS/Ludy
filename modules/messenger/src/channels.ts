@@ -86,6 +86,7 @@ function toChannelView(
   row: ChannelRow,
   membership: { role: MessengerChannelMemberRole } | undefined,
   unreadCount: number,
+  unreadMentionCount = 0,
 ): MessengerChannelView {
   return {
     id: row.id,
@@ -105,6 +106,7 @@ function toChannelView(
     isMember: membership !== undefined,
     memberRole: membership ? membership.role : null,
     unreadCount,
+    unreadMentionCount,
   };
 }
 
@@ -185,6 +187,9 @@ export const messengerChannelList = defineQuery({
         .select([
           'm.channel_id',
           sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('unread_count'),
+          sql<number>`LEAST(count(*) FILTER (WHERE m.mentions @> pg_catalog.jsonb_build_array(${userId}::text)), ${UNREAD_COUNT_CAP})::int`.as(
+            'unread_mention_count',
+          ),
         ])
         .where('m.org_id', '=', ctx.orgId)
         .where('m.channel_id', 'in', channelIds)
@@ -205,12 +210,19 @@ export const messengerChannelList = defineQuery({
       memberByChannel.set(m.channel_id, { role: m.role });
     }
     const unreadByChannel = new Map<string, number>();
+    const unreadMentionByChannel = new Map<string, number>();
     for (const u of unreadRows) {
       unreadByChannel.set(u.channel_id, u.unread_count);
+      unreadMentionByChannel.set(u.channel_id, u.unread_mention_count);
     }
 
     return rows.map((row) =>
-      toChannelView(row, memberByChannel.get(row.id), unreadByChannel.get(row.id) ?? 0),
+      toChannelView(
+        row,
+        memberByChannel.get(row.id),
+        unreadByChannel.get(row.id) ?? 0,
+        unreadMentionByChannel.get(row.id) ?? 0,
+      ),
     );
   },
 });
@@ -255,7 +267,12 @@ export const messengerChannelGet = defineQuery({
 
     let unreadQ = ctx.trx
       .selectFrom('ludy_messenger.message')
-      .select(sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('n'))
+      .select([
+        sql<number>`LEAST(count(*), ${UNREAD_COUNT_CAP})::int`.as('n'),
+        sql<number>`LEAST(count(*) FILTER (WHERE mentions @> pg_catalog.jsonb_build_array(${userId}::text)), ${UNREAD_COUNT_CAP})::int`.as(
+          'mentions_n',
+        ),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('channel_id', '=', row.id)
       .where('deleted_at', 'is', null)
@@ -269,6 +286,7 @@ export const messengerChannelGet = defineQuery({
       row,
       membership ? { role: membership.role } : undefined,
       unread?.n ?? 0,
+      unread?.mentions_n ?? 0,
     );
   },
 });
