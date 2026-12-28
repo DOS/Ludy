@@ -115,6 +115,7 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
   let activeUploadPromise: Promise<void> | null = null;
   let draining = false;
   let recheckRequested = false;
+  let recheckReason: PendingUploadTriggerReason = 'timer';
   let drainPromise: Promise<void> | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -128,8 +129,10 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
 
   const buildSnapshot = (): PendingUploadQueueSnapshot => {
     const serializedItems: Record<string, PendingUploadItemStatus> = {};
-    for (const [id, entry] of items.entries()) {
-      if (UNSAFE_RECORD_KEYS.has(id)) continue;
+    let serializedCount = 0;
+    const appendEntry = (id: string, entry: TrackedItemState): void => {
+      if (serializedCount >= MAX_TRACKED_ITEMS) return;
+      if (UNSAFE_RECORD_KEYS.has(id) || Object.hasOwn(serializedItems, id)) return;
       Object.defineProperty(serializedItems, id, {
         value: {
           id: entry.id,
@@ -143,6 +146,19 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
         configurable: true,
         writable: true,
       });
+      serializedCount += 1;
+    };
+    if (activeId !== null) {
+      const activeEntry = items.get(activeId);
+      if (activeEntry) appendEntry(activeId, activeEntry);
+    }
+    for (const [id, entry] of items.entries()) {
+      if (serializedCount >= MAX_TRACKED_ITEMS) break;
+      if (entry.phase !== 'queued') appendEntry(id, entry);
+    }
+    for (const [id, entry] of items.entries()) {
+      if (serializedCount >= MAX_TRACKED_ITEMS) break;
+      appendEntry(id, entry);
     }
     return {
       orgId: currentScope?.orgId ?? null,
@@ -164,15 +180,6 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
       }
     } catch {
       // Session status persistence is best effort and must never block uploads.
-    }
-  };
-
-  const trimTrackedItems = (): void => {
-    if (items.size <= MAX_TRACKED_ITEMS) return;
-    for (const key of items.keys()) {
-      if (items.size <= MAX_TRACKED_ITEMS) break;
-      if (key === activeId) continue;
-      items.delete(key);
     }
   };
 
@@ -220,20 +227,35 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
     items.clear();
     cancelledIds.clear();
     recheckRequested = false;
+    recheckReason = 'timer';
   };
 
   const loadEligibleRecordings = async (
     scope: ActivePendingUploadScope,
     store: ChunkStore,
-  ): Promise<RecordingMeta[]> => {
-    const rows = await store.list(scope.orgId).catch(() => [] as RecordingMeta[]);
+  ): Promise<RecordingMeta[] | null> => {
+    let rows: RecordingMeta[];
+    try {
+      rows = await store.list(scope.orgId);
+    } catch {
+      return null;
+    }
     if (rows.length === 0) return [];
     const meetingIds = rows.map((row) => row.meetingId);
-    const [activeMeetingId, scopesMap, confirmedRows] = await Promise.all([
-      deps.readActiveRecordingMeetingId().catch(() => null),
-      deps.readPendingScopes(meetingIds).catch(() => ({} as Record<string, RecordingScope | null>)),
-      store.list(scope.orgId).catch(() => [] as RecordingMeta[]),
-    ]);
+    let activeMeetingId: string | null;
+    let scopesMap: Record<string, RecordingScope | null>;
+    let confirmedRows: RecordingMeta[];
+    try {
+      // Fail closed if reading active recording state, scope bindings, or IndexedDB fails so we never
+      // mistake a storage read error for "no active recording" and upload an in-progress capture.
+      [activeMeetingId, scopesMap, confirmedRows] = await Promise.all([
+        deps.readActiveRecordingMeetingId(),
+        deps.readPendingScopes(meetingIds),
+        store.list(scope.orgId),
+      ]);
+    } catch {
+      return null;
+    }
     const confirmedById = new Set(confirmedRows.map((row) => row.id));
     const eligible: RecordingMeta[] = [];
     for (const row of rows) {
@@ -262,13 +284,13 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
       currentScope = scope;
     }
     const eligibleIds = new Set(eligible.map((row) => row.id));
-    for (const id of [...items.keys()]) {
+    for (const id of items.keys()) {
       if (!eligibleIds.has(id) && !inFlightIds.has(id)) {
         items.delete(id);
       }
     }
     // Prune cancelled IDs once the recording is no longer present in IndexedDB.
-    for (const id of [...cancelledIds]) {
+    for (const id of cancelledIds) {
       if (!eligibleIds.has(id)) {
         cancelledIds.delete(id);
       }
@@ -300,7 +322,6 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
         existing.nextRetryAt = undefined;
       }
     }
-    trimTrackedItems();
   };
 
   const pickNextRunnable = (eligible: readonly RecordingMeta[], currentNow: number): RecordingMeta | null => {
@@ -318,7 +339,7 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
 
   const runDrain = async (initialReason: PendingUploadTriggerReason, initialGen: number): Promise<void> => {
     let reason: PendingUploadTriggerReason = initialReason;
-    let cachedUploadMode: { scopeKey: string; uploads: 'presigned' | 'direct' } | null = null;
+    const uploadModeCache: { entry: { scopeKey: string; uploads: 'presigned' | 'direct' } | null } = { entry: null };
     try {
       while (initialGen === generation) {
         recheckRequested = false;
@@ -345,7 +366,7 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
         }
 
         const eligible = await loadEligibleRecordings(scope, store);
-        if (initialGen !== generation) return;
+        if (initialGen !== generation || eligible === null) return;
         syncEligibleIntoTrackedState(scope, eligible, reason);
         await persistSnapshot();
 
@@ -395,12 +416,13 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
           try {
             const key = scopeFingerprint(scope);
             let uploads: 'presigned' | 'direct';
-            if (cachedUploadMode && cachedUploadMode.scopeKey === key) {
-              uploads = cachedUploadMode.uploads;
+            const cached = uploadModeCache.entry;
+            if (cached !== null && cached.scopeKey === key) {
+              uploads = cached.uploads;
             } else {
               uploads = await deps.resolveUploadMode(scope, controller.signal).catch(() => 'direct' as const);
               if (!controller.signal.aborted && initialGen === generation) {
-                cachedUploadMode = { scopeKey: key, uploads };
+                uploadModeCache.entry = { scopeKey: key, uploads };
               }
             }
             if (controller.signal.aborted || initialGen !== generation || cancelledIds.has(nextRow.id)) {
@@ -525,9 +547,11 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
       }
     } finally {
       draining = false;
-      if (initialGen === generation && recheckRequested) {
+      if (recheckRequested) {
+        const nextReason = recheckReason;
         recheckRequested = false;
-        void startDrain('timer');
+        recheckReason = 'timer';
+        void startDrain(nextReason);
       }
     }
   };
@@ -535,6 +559,7 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
   const startDrain = (reason: PendingUploadTriggerReason): Promise<void> => {
     if (draining) {
       recheckRequested = true;
+      recheckReason = reason;
       if (reason === 'online') {
         for (const entry of items.values()) {
           if (entry.phase === 'retrying' || entry.stopKind === 'transient_exhausted') {
@@ -565,7 +590,7 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
     const scope = await deps.resolveActiveScope({ resolveMissingTokenId: false }).catch(() => null);
     if (!scope || myGen !== generation) return;
     const eligible = await loadEligibleRecordings(scope, store);
-    if (myGen !== generation) return;
+    if (myGen !== generation || eligible === null) return;
     syncEligibleIntoTrackedState(scope, eligible, reason);
     await persistSnapshot();
   };
@@ -631,10 +656,14 @@ export function createPendingUploadQueue(deps: PendingUploadQueueDeps): PendingU
   };
 
   const resetForScopeChange = async (): Promise<void> => {
-    const waitTask = activeUploadPromise;
+    const waitUpload = activeUploadPromise;
+    const waitDrain = drainPromise;
     resetInternalState();
-    if (waitTask) {
-      await waitTask.catch(() => undefined);
+    if (waitUpload) {
+      await waitUpload.catch(() => undefined);
+    }
+    if (waitDrain) {
+      await waitDrain.catch(() => undefined);
     }
     await persistSnapshot();
   };

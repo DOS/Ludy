@@ -149,18 +149,22 @@ describe('upload error classification and api.ts uploadMedia transient retries (
     expect(isAuthUploadError(revocable.proxy)).toBe(false);
   });
 
-  it('retries transient 502/network errors on presigned grant and finalize without re-uploading S3', async () => {
+  it('retries transient 502/network errors on presigned grant and requests a fresh grant on transient finalize errors', async () => {
     vi.useFakeTimers();
     let grantCalls = 0;
+    let issuedGrants = 0;
     let stageCalls = 0;
     let finalizeCalls = 0;
+    const claimedUploadIds = new Set<string>();
+    const finalizedUploadIds: string[] = [];
 
-    const client = createClient('https://api.ludy.vn', 'crx_tok', async (url) => {
+    const client = createClient('https://api.ludy.vn', 'crx_tok', async (url, init) => {
       if (url.endsWith('/api/files/uploads')) {
         grantCalls += 1;
         if (grantCalls === 1) throw new TypeError('network blip');
         if (grantCalls === 2) return new Response(null, { status: 502 });
-        return Response.json({ uploadId: 'u-1', url: 'https://bucket.example/stage', fields: { key: 'k' } });
+        issuedGrants += 1;
+        return Response.json({ uploadId: `u-${issuedGrants}`, url: 'https://bucket.example/stage', fields: { key: `k-${issuedGrants}` } });
       }
       if (url === 'https://bucket.example/stage') {
         stageCalls += 1;
@@ -168,6 +172,14 @@ describe('upload error classification and api.ts uploadMedia transient retries (
       }
       if (url.endsWith(`/api/meetings/${MEETING_ID_1}/media`)) {
         finalizeCalls += 1;
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { uploadId?: string };
+        const uploadId = parsed.uploadId ?? '';
+        // Simulate server kernel.file.upload.claim rejecting any reused uploadId with 409 UPLOAD_USED.
+        if (claimedUploadIds.has(uploadId)) {
+          return new Response(JSON.stringify({ code: 'UPLOAD_USED', message: 'Upload grant already used' }), { status: 409 });
+        }
+        claimedUploadIds.add(uploadId);
+        finalizedUploadIds.push(uploadId);
         if (finalizeCalls === 1) return new Response(null, { status: 504 });
         if (finalizeCalls === 2) throw new TypeError('connection reset');
         return Response.json({ fileId: FILE_ID_OK });
@@ -186,9 +198,10 @@ describe('upload error classification and api.ts uploadMedia transient retries (
 
     await vi.runAllTimersAsync();
     expect(await pending).toEqual({ fileId: FILE_ID_OK });
-    expect(grantCalls).toBe(3);
-    expect(stageCalls).toBe(1);
+    expect(grantCalls).toBe(5);
+    expect(stageCalls).toBe(3);
     expect(finalizeCalls).toBe(3);
+    expect(finalizedUploadIds).toEqual(['u-1', 'u-2', 'u-3']);
   });
 
   it('retries transient 500/network errors on direct upload and never retries non-retryable 4xx', async () => {
@@ -566,7 +579,9 @@ describe('createPendingUploadQueue automatic retry, scope isolation, mutex, and 
       getStore: () => store,
       getSessionArea: () => ({
         get: async () => ({ ...sessionStore }),
-        set: async (items) => Object.assign(sessionStore, items),
+        set: async (items) => {
+          Object.assign(sessionStore, items);
+        },
         remove: async (k) => {
           delete sessionStore[k];
         },
@@ -592,12 +607,16 @@ describe('createPendingUploadQueue automatic retry, scope isolation, mutex, and 
     });
 
     // Fire concurrent triggers (startup + popup_open + online): mutex must prevent duplicates and enforce sequential drain.
-    const [snap1, snap2, snap3] = await Promise.all([
+    await Promise.all([
       queue.trigger('startup'),
       queue.trigger('popup_open'),
       queue.trigger('online'),
     ]);
-    expect(snap1.orgId === 'org-1' || snap2.orgId === 'org-1' || snap3.orgId === 'org-1').toBe(true);
+    await vi.waitFor(() => {
+      const snap = queue.getSnapshot();
+      expect(snap.orgId).toBe('org-1');
+      expect(snap.activeId).toBe('rec-1');
+    });
 
     firstGate.resolve();
     await queue.waitForIdle();
@@ -815,6 +834,125 @@ describe('createPendingUploadQueue automatic retry, scope isolation, mutex, and 
     await queue.trigger('popup_open');
     await queue.waitForIdle();
     expect(uploadCalls).toBe(1);
+  });
+
+  it('fails closed when reading active recording state throws so live captures are never uploaded', async () => {
+    const rec = makeMeta({ id: 'rec-live', meetingId: MEETING_ID_1 });
+    const { store, metas } = makeMemoryStore([{ meta: rec, chunks: [new Blob(['audio'])] }]);
+    const scope = makeScope();
+    const scopeMap: Record<string, RecordingScope> = {
+      [MEETING_ID_1]: { orgId: 'org-1', address: 'https://api.ludy.vn', tokenId: 'tok-1' },
+    };
+    const uploadRecording = vi.fn(async () => ({ ok: true as const }));
+
+    const queue = createPendingUploadQueue({
+      getStore: () => store,
+      getSessionArea: () => null,
+      resolveActiveScope: async () => scope,
+      isScopeStillActive: async () => true,
+      readActiveRecordingMeetingId: async () => {
+        throw new Error('storage read failed');
+      },
+      readPendingScopes: async () => scopeMap,
+      scopeMatchesActive: (s, a) => s.orgId === a.orgId && s.address === a.apiAddress && s.tokenId === a.tokenId,
+      resolveUploadMode: async () => 'direct',
+      uploadRecording,
+    });
+
+    await queue.trigger('startup');
+    await queue.waitForIdle();
+    expect(uploadRecording).not.toHaveBeenCalled();
+    expect(metas.has('rec-live')).toBe(true);
+  });
+
+  it('preserves terminal failure state beyond 64 pending items while capping exported snapshot to 64 items', async () => {
+    const entries: Array<{ meta: RecordingMeta; chunks: Blob[] }> = [];
+    const scopeMap: Record<string, RecordingScope> = {};
+    for (let i = 0; i < 66; i += 1) {
+      const hex = i.toString(16).padStart(4, '0');
+      const meetingId = `13393000-0000-4000-8000-00000000${hex}`;
+      entries.push({
+        meta: makeMeta({ id: `rec-${i}`, meetingId, startedAt: 1_000 + i }),
+        chunks: [new Blob(['a'])],
+      });
+      scopeMap[meetingId] = { orgId: 'org-1', address: 'https://api.ludy.vn', tokenId: 'tok-1' };
+    }
+    const { store } = makeMemoryStore(entries);
+    const scope = makeScope();
+    let uploadCalls = 0;
+
+    const queue = createPendingUploadQueue({
+      getStore: () => store,
+      getSessionArea: () => null,
+      resolveActiveScope: async () => scope,
+      isScopeStillActive: async () => true,
+      readActiveRecordingMeetingId: async () => null,
+      readPendingScopes: async () => scopeMap,
+      scopeMatchesActive: (s, a) => s.orgId === a.orgId && s.address === a.apiAddress && s.tokenId === a.tokenId,
+      resolveUploadMode: async () => 'direct',
+      uploadRecording: async () => {
+        uploadCalls += 1;
+        return { ok: false, message: 'Too large', retryable: false, authError: false, status: 413 };
+      },
+    });
+
+    await queue.trigger('startup');
+    await queue.waitForIdle();
+    // Each of the 66 permanently failing items is tried exactly once (no eviction loop),
+    // while the serialized snapshot stays capped at 64 items.
+    expect(uploadCalls).toBe(66);
+    expect(Object.keys(queue.getSnapshot().items).length).toBe(64);
+  });
+
+  it('drains the new org after resetForScopeChange even if the old drain was still resolving scope', async () => {
+    const recOrg2 = makeMeta({ id: 'rec-org2', scope: 'org-2', meetingId: MEETING_ID_2 });
+    const { store, metas } = makeMemoryStore([{ meta: recOrg2, chunks: [new Blob(['b2'])] }]);
+    const scope1 = makeScope({ orgId: 'org-1', token: 'crx_tok_1', tokenId: 'tok-1' });
+    const scope2 = makeScope({ orgId: 'org-2', token: 'crx_tok_2', tokenId: 'tok-2' });
+    const scopeMap: Record<string, RecordingScope> = {
+      [MEETING_ID_2]: { orgId: 'org-2', address: 'https://api.ludy.vn', tokenId: 'tok-2' },
+    };
+
+    const firstScopeDeferred = createDeferred<ActivePendingUploadScope | null>();
+    let activeScope: ActivePendingUploadScope = scope1;
+    let firstResolveCall = true;
+    const uploadedIds: string[] = [];
+
+    const queue = createPendingUploadQueue({
+      getStore: () => store,
+      getSessionArea: () => null,
+      resolveActiveScope: async () => {
+        if (firstResolveCall) {
+          firstResolveCall = false;
+          return firstScopeDeferred.promise;
+        }
+        return activeScope;
+      },
+      isScopeStillActive: async (s) => s.orgId === activeScope.orgId && s.tokenId === activeScope.tokenId,
+      readActiveRecordingMeetingId: async () => null,
+      readPendingScopes: async () => scopeMap,
+      scopeMatchesActive: (s, a) => s.orgId === a.orgId && s.address === a.apiAddress && s.tokenId === a.tokenId,
+      resolveUploadMode: async () => 'direct',
+      uploadRecording: async (s, _sc, _uploads, meta) => {
+        uploadedIds.push(meta.id);
+        await s.remove(meta.id);
+        return { ok: true };
+      },
+    });
+
+    // Start drain for org-1, stalled inside resolveActiveScope (before activeUploadPromise exists).
+    void queue.trigger('startup');
+
+    // Switch to org-2 and reset while old drain is still awaiting firstScopeDeferred.
+    activeScope = scope2;
+    const resetPromise = queue.resetForScopeChange();
+    firstScopeDeferred.resolve(scope1);
+    await resetPromise;
+
+    await queue.trigger('startup');
+    await queue.waitForIdle();
+    expect(uploadedIds).toEqual(['rec-org2']);
+    expect(metas.has('rec-org2')).toBe(false);
   });
 });
 

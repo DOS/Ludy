@@ -566,7 +566,7 @@ const pendingUploadQueue = createPendingUploadQueue({
     );
   },
   readActiveRecordingMeetingId: async () => {
-    const bag = await chrome.storage.local.get(RECORDING_KEY).catch(() => undefined);
+    const bag = await chrome.storage.local.get(RECORDING_KEY);
     const rec = readStoredRecording(readStorageProp(bag, RECORDING_KEY));
     return rec?.meetingId ?? null;
   },
@@ -574,7 +574,7 @@ const pendingUploadQueue = createPendingUploadQueue({
     const out: Record<string, RecordingScope | null> = Object.create(null) as Record<string, RecordingScope | null>;
     if (meetingIds.length === 0) return out;
     const keys = meetingIds.map((id) => pendingScopeKey(id));
-    const bag = await chrome.storage.local.get(keys).catch(() => undefined);
+    const bag = await chrome.storage.local.get(keys);
     for (const id of meetingIds) {
       out[id] = readPendingScope(readStorageProp(bag, pendingScopeKey(id)));
     }
