@@ -60051,6 +60051,7 @@ export const vi = {
       EINVOICE_TAX_CODE_NEEDED: 'Hãy nhập mã số thuế cho pháp nhân này trước khi kết nối nhà cung cấp hóa đơn điện tử.',
       EINVOICE_TAX_CODE_MISMATCH: 'Mã số thuế người bán phải là mã số thuế của pháp nhân đã chọn.',
       EINVOICE_CONNECTION_EXISTS: 'Pháp nhân này đã có một kết nối với nhà cung cấp đó cho mã số thuế này.',
+      EINVOICE_LIFECYCLE_QUERY_TRUNCATED: 'Quá nhiều bản ghi lịch sử hóa đơn để kiểm tra đầy đủ trạng thái hủy/thay thế; hãy thu hẹp phạm vi chứng từ xuất.',
       EINVOICE_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối hóa đơn điện tử này.',
       EINVOICE_CONNECTION_LIVE: 'Hãy ngắt kết nối với nhà cung cấp trước khi xóa dòng này.',
       EINVOICE_PROVIDER_UNKNOWN: 'Kết nối này không phải của một nhà cung cấp hóa đơn điện tử.',
