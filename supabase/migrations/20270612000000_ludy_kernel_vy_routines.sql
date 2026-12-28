@@ -2019,7 +2019,7 @@ SELECT ludy_jobs.create_queue('vy-routine-sweep', '{"policy":"standard","deadLet
 -- ============================================================================
 -- 10. Restate ludy_kernel.org_purge(integer) adding Vy Routines tables
 -- ============================================================================
--- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270611180000_ludy_crm_help_center_web_inquiry.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
+-- migration-lint: cross-module #13418 org_purge restates the full cross-module table list from 20270611250000_ludy_finance_cost_object_targets.sql verbatim, adding ludy_kernel.vy_routine_run_proposal, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine in child-to-parent order ahead of ludy_kernel.vy_activity_step
 CREATE OR REPLACE FUNCTION ludy_kernel.org_purge(p_min_days integer)
  RETURNS TABLE(outcome text, counts jsonb, blob_keys text[])
  LANGUAGE plpgsql
@@ -2499,6 +2499,9 @@ BEGIN
   DELETE FROM ludy_finance.expense_budget WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.expense_budget', v_n);
+  DELETE FROM ludy_finance.cost_object_target WHERE org_id = v_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  v_deleted := v_deleted || pg_catalog.jsonb_build_object('ludy_finance.cost_object_target', v_n);
 
   DELETE FROM ludy_ads.ad_manage_change WHERE org_id = v_org;
   GET DIAGNOSTICS v_n = ROW_COUNT;

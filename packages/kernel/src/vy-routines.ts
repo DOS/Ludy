@@ -1978,6 +1978,8 @@ interface EntityFilter {
   wholeOrg: boolean;
   allowedEntityIds: readonly string[];
   targetLegalEntityId: string | null;
+  /** Non-null when executing under system actor for a non-owner/admin member to mirror private_project_scope. */
+  privateProjectUserId?: string | null;
 }
 
 async function executeRoutineDomainReadSql(
@@ -1990,6 +1992,7 @@ async function executeRoutineDomainReadSql(
   const targetLe = entityFilter.targetLegalEntityId;
   const restrictedIds = !entityFilter.wholeOrg ? [...entityFilter.allowedEntityIds] : null;
   const offList = [...offApps];
+  const privateProjectUserId = entityFilter.privateProjectUserId ?? null;
 
   const proposalEntitySql = targetLe
     ? sql`AND p.legal_entity_id = ${targetLe}::uuid`
@@ -2002,6 +2005,26 @@ async function executeRoutineDomainReadSql(
     : restrictedIds
       ? sql`AND t.legal_entity_id = ANY(${restrictedIds}::uuid[])`
       : sql``;
+
+  const taskPrivateProjectSql = privateProjectUserId
+    ? sql`AND NOT EXISTS (
+        SELECT 1
+        FROM ludy_projects.project_task pt
+        JOIN ludy_projects.project p
+          ON p.org_id = pt.org_id AND p.id = pt.project_id
+        WHERE pt.org_id = t.org_id
+          AND pt.task_id = t.id
+          AND p.visibility <> 'org'
+          AND p.owner_user_id IS DISTINCT FROM ${privateProjectUserId}::uuid
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_projects.project_member pm
+            WHERE pm.org_id = p.org_id
+              AND pm.project_id = p.id
+              AND pm.user_id = ${privateProjectUserId}::uuid
+          )
+      )`
+    : sql``;
 
   const activityEntitySql = targetLe
     ? sql`AND a.legal_entity_id = ${targetLe}::uuid`
@@ -2050,13 +2073,15 @@ async function executeRoutineDomainReadSql(
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
               AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
-              ${taskEntitySql}) AS open_tasks,
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS open_tasks,
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
               AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
-              ${taskEntitySql}) AS overdue_tasks`.execute(trx);
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks`.execute(trx);
       const pendingProposals = Number(rows[0]?.pending_proposals ?? 0);
       const openTasks = Number(rows[0]?.open_tasks ?? 0);
       const overdueTasks = Number(rows[0]?.overdue_tasks ?? 0);
@@ -2078,8 +2103,9 @@ async function executeRoutineDomainReadSql(
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
               AND t.status = 'done'
-              AND t.updated_at >= pg_catalog.now() - interval '7 days'
-              ${taskEntitySql}) AS week_tasks_done`.execute(trx);
+              AND t.done_at >= pg_catalog.now() - interval '7 days'
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS week_tasks_done`.execute(trx);
       const weekActivities = Number(rows[0]?.week_activities ?? 0);
       const weekTasksDone = Number(rows[0]?.week_tasks_done ?? 0);
       return {
@@ -2155,13 +2181,15 @@ async function executeRoutineDomainReadSql(
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
               AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
-              ${taskEntitySql}) AS open_tasks,
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS open_tasks,
           (SELECT count(*)::text FROM ludy_kernel.task t
             WHERE t.org_id = ${orgId}::uuid
               AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
-              ${taskEntitySql}) AS overdue_tasks`.execute(trx);
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks`.execute(trx);
       const openTasks = Number(rows[0]?.open_tasks ?? 0);
       const overdueTasks = Number(rows[0]?.overdue_tasks ?? 0);
       return {
@@ -2179,7 +2207,8 @@ async function executeRoutineDomainReadSql(
               AND t.status IN ('todo', 'in_progress', 'waiting', 'in_review')
               AND t.due IS NOT NULL
               AND t.due < pg_catalog.now()
-              ${taskEntitySql}) AS overdue_tasks,
+              ${taskEntitySql}
+              ${taskPrivateProjectSql}) AS overdue_tasks,
           (SELECT count(*)::text FROM ludy_kernel.proposal p
             WHERE p.org_id = ${orgId}::uuid
               AND p.status = 'pending'
@@ -2255,6 +2284,7 @@ export const vyRoutineDomainReadSystem = defineQuery({
     }
     const ownerScope = await resolveMemberEntityScope(ctx, input.ownerUserId);
     const offApps = new Set(await offAppsOf(ctx.trx, ctx.orgId));
+    const bypassesPrivateProjects = ownerScope.role === 'owner' || ownerScope.role === 'admin';
     return executeRoutineDomainReadSql(
       ctx.trx,
       ctx.orgId,
@@ -2263,6 +2293,7 @@ export const vyRoutineDomainReadSystem = defineQuery({
         wholeOrg: ownerScope.wholeOrg,
         allowedEntityIds: [...ownerScope.entityIds],
         targetLegalEntityId: targetLe,
+        privateProjectUserId: bypassesPrivateProjects ? null : input.ownerUserId,
       },
       offApps,
     );
