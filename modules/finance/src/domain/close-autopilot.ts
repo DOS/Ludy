@@ -13,7 +13,7 @@ import {
   type CloseAutopilotSummary,
   type FinanceCloseAutopilotPreviewResult,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { accountFor, isInternationalRegime } from './account-map.ts';
 import { canonical } from './money.ts';
 
@@ -103,6 +103,37 @@ export function isPositiveDecimal(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Computes the bank reconciliation step amount per bank account: within each account, takes
+ * max(|openLineTotal|, |mismatchDifference|) so an unbooked line causing its own mismatch is not
+ * double-counted, then sums across distinct accounts so independent open lines and mismatches on
+ * different accounts are never dropped.
+ */
+export function bankReconciliationTotalByAccount(
+  openByAccount: ReadonlyArray<{ bankAccount: string; total: string | null | undefined }>,
+  checks: ReadonlyArray<{ bankAccount: string; matched: boolean; difference: string | null | undefined }>,
+): string {
+  const openMap = new Map<string, DecimalValue>();
+  for (const row of openByAccount) {
+    const amt = new Decimal(normalizeCloseDecimal(row.total)).abs();
+    openMap.set(row.bankAccount, (openMap.get(row.bankAccount) ?? new Decimal(0)).plus(amt));
+  }
+  const diffMap = new Map<string, DecimalValue>();
+  for (const check of checks) {
+    if (check.matched) continue;
+    const diff = new Decimal(normalizeCloseDecimal(check.difference)).abs();
+    diffMap.set(check.bankAccount, (diffMap.get(check.bankAccount) ?? new Decimal(0)).plus(diff));
+  }
+  const accounts = new Set<string>([...openMap.keys(), ...diffMap.keys()]);
+  let total = money('0');
+  for (const account of accounts) {
+    const open = openMap.get(account) ?? new Decimal(0);
+    const diff = diffMap.get(account) ?? new Decimal(0);
+    total = total.plus(money(Decimal.max(open, diff)));
+  }
+  return total.isZero() ? '0' : canonical(total);
 }
 
 export function paginateCloseAutopilotSteps(

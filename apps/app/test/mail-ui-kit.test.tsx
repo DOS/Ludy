@@ -1,0 +1,998 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Component and utility tests for Ludy Mail Slice 3a UI kit (3-pane workspace, sandboxed HTML reader,
+// remote-image opt-in, composer validation & 409 DRAFT_CONFLICT, keyboard navigation, mobile drill-down,
+// cross-mailbox tenancy isolation, and AI-off / AI-proposal invariants).
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { act, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  MAIL_ACCOUNT_STATUS_LABELS,
+  MAIL_AI_CATEGORY_LABELS,
+  MAIL_FOLDER_LABELS,
+  MAIL_MAX_RECIPIENTS,
+  MAIL_SANDBOX_POLICY,
+  MAIL_SHORTCUTS,
+  MailComposer,
+  MailFolderRail,
+  MailMessageFrame,
+  MailThreadList,
+  MailThreadReader,
+  MailWorkspace,
+  formatAttachmentSize,
+  formatMailAddress,
+  formatMailTimestamp,
+  formatParticipantLabel,
+  isEditableKeyboardTarget,
+  isSafePreviewUrl,
+  isValidEmailAddress,
+  normalizeEmailAddress,
+  parseEmailInputList,
+  resolvePreviewUrl,
+  sanitizeAttachmentFilename,
+  type MailAccountStatus,
+  type MailAccountView,
+  type MailAddress,
+  type MailAiActionItem,
+  type MailAiCategory,
+  type MailAiReplyDraftProposal,
+  type MailAttachmentView,
+  type MailComposerAttachment,
+  type MailComposerDraft,
+  type MailComposerMode,
+  type MailComposerProps,
+  type MailComposerSendPayload,
+  type MailDraftConflict,
+  type MailDraftVisibility,
+  type MailFolderKind,
+  type MailFolderRailProps,
+  type MailFolderView,
+  type MailMemberRole,
+  type MailMessageFrameProps,
+  type MailMessageStatus,
+  type MailMessageView,
+  type MailMobilePane,
+  type MailProvider,
+  type MailQuickFilter,
+  type MailScope,
+  type MailSignatureOption,
+  type MailSyncStatus,
+  type MailThreadDetailView,
+  type MailThreadListProps,
+  type MailThreadReaderProps,
+  type MailThreadSummaryView,
+  type MailWorkspaceProps,
+} from '../src/components/mail/index.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
+
+// Install scoped DOM with oninput/onchange before importing react-dom/client so React 19 tracks controlled inputs.
+const bootstrapDom = createScopedDomHarness();
+bootstrapDom.installScopedDom();
+(globalThis.document as unknown as Record<string, unknown>).oninput = null;
+(globalThis.document as unknown as Record<string, unknown>).onchange = null;
+const { createRoot } = await import('react-dom/client');
+await bootstrapDom.teardownScopedDom();
+
+const valueSetter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')!.set!;
+
+function setInputValue(node: FakeDomNode, nextValue: string): void {
+  if (node.tagName === 'INPUT' && node.type === '') node.type = 'text';
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+}
+
+function setSelectValue(node: FakeDomNode, nextValue: string): void {
+  valueSetter.call(node, nextValue);
+  node.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+}
+
+function clickNode(node: FakeDomNode): void {
+  node.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+}
+
+function pressKey(node: FakeDomNode, key: string, extra: Record<string, unknown> = {}): void {
+  node.dispatchEvent({ type: 'keydown', key, bubbles: true, cancelable: true, ...extra });
+}
+
+const MAIL_COMPONENTS_DIR = fileURLToPath(new URL('../src/components/mail', import.meta.url));
+
+const SAMPLE_MAILBOXES: MailAccountView[] = [
+  {
+    id: 'mb-personal',
+    emailAddress: 'an@company.test',
+    displayName: 'Nguyễn An',
+    provider: 'gmail',
+    scope: 'private',
+    status: 'active',
+    role: 'manager',
+    unreadCount: 3,
+    lastSyncedAt: '2026-12-28T03:00:00.000Z',
+    signatureMarkdown: 'Trân trọng,\nNguyễn An',
+  },
+  {
+    id: 'mb-sales',
+    emailAddress: 'sales@company.test',
+    displayName: 'Phòng Kinh doanh',
+    provider: 'outlook',
+    scope: 'shared',
+    status: 'needs_reauth',
+    role: 'viewer',
+    unreadCount: 1,
+  },
+];
+
+const SAMPLE_FOLDERS: MailFolderView[] = [
+  { id: 'f-inbox', mailboxId: 'mb-personal', kind: 'inbox', name: 'Hộp thư đến', unreadCount: 3, sortOrder: 1 },
+  { id: 'f-drafts', mailboxId: 'mb-personal', kind: 'drafts', name: 'Nháp', unreadCount: 1, sortOrder: 2 },
+  { id: 'f-sent', mailboxId: 'mb-personal', kind: 'sent', name: 'Đã gửi', unreadCount: 0, sortOrder: 3 },
+  { id: 'f-sales-inbox', mailboxId: 'mb-sales', kind: 'inbox', name: 'Hộp thư đến', unreadCount: 1, sortOrder: 1 },
+];
+
+const SAMPLE_ATTACHMENTS: MailAttachmentView[] = [
+  {
+    id: 'att-1',
+    filename: '../../hd-001\u202e.xml',
+    contentType: 'application/xml',
+    sizeBytes: 24576,
+    invoiceCandidate: true,
+    financeFileId: null,
+  },
+  {
+    id: 'att-2',
+    filename: 'hop-dong-2026.pdf',
+    contentType: 'application/pdf',
+    sizeBytes: 2_621_440,
+    invoiceCandidate: false,
+    financeFileId: 'fin-file-1',
+  },
+];
+
+const SAMPLE_MESSAGE_HTML: MailMessageView = {
+  id: 'msg-1',
+  threadId: 'th-1',
+  mailboxId: 'mb-personal',
+  direction: 'inbound',
+  status: 'received',
+  from: { address: 'khach@partner.example', name: 'Trần Bình' },
+  to: [{ address: 'an@company.test', name: 'Nguyễn An' }],
+  cc: [{ address: 'ketoan@company.test', name: 'Kế toán' }],
+  subject: 'Báo giá Q1 và hóa đơn điện tử',
+  sentAt: '2026-12-28T03:15:00.000Z',
+  bodyText: 'Chào anh An, em gửi hóa đơn XML đính kèm.',
+  htmlPreviewUrl: '/api/mail/message-preview?ticket=abc123',
+  htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=abc123&allowRemoteImages=1',
+  hasRemoteImages: true,
+  attachments: SAMPLE_ATTACHMENTS,
+};
+
+const SAMPLE_THREADS: MailThreadSummaryView[] = [
+  {
+    id: 'th-1',
+    mailboxId: 'mb-personal',
+    subject: 'Báo giá Q1 và hóa đơn điện tử',
+    snippet: 'Chào anh An, em gửi hóa đơn XML đính kèm để kiểm tra.',
+    participants: [{ address: 'khach@partner.example', name: 'Trần Bình' }],
+    lastMessageAt: '2026-12-28T03:15:00.000Z',
+    messageCount: 2,
+    unreadCount: 1,
+    isFlagged: false,
+    isImportant: true,
+    hasAttachments: true,
+    hasInvoiceCandidate: true,
+    labels: ['Khách VIP'],
+    aiCategory: 'invoice',
+    aiSummary: 'Khách hàng gửi hóa đơn điện tử Q1 cần đối chiếu công nợ.',
+    aiActionItems: [{ id: 'act-1', title: 'Đưa hóa đơn vào Tài chính', dueHint: 'Hôm nay' }],
+    aiTainted: true,
+  },
+  {
+    id: 'th-2',
+    mailboxId: 'mb-personal',
+    subject: 'Lịch họp triển khai tuần này',
+    snippet: 'Thứ Năm 10:00 họp trực tuyến chốt tiến độ.',
+    participants: [{ address: 'minh@company.test', name: 'Lê Minh' }],
+    lastMessageAt: '2026-12-28T02:10:00.000Z',
+    messageCount: 1,
+    unreadCount: 0,
+    isFlagged: true,
+    isImportant: false,
+    hasAttachments: false,
+    hasInvoiceCandidate: false,
+    labels: [],
+    aiCategory: 'internal',
+  },
+  {
+    id: 'th-sales-1',
+    mailboxId: 'mb-sales',
+    subject: 'Yêu cầu báo giá gói doanh nghiệp',
+    snippet: 'Khách hàng hỏi báo giá cho 25 nhân sự.',
+    participants: [{ address: 'buyer@example.org', name: 'Phạm Lan' }],
+    lastMessageAt: '2026-12-28T01:05:00.000Z',
+    messageCount: 1,
+    unreadCount: 1,
+    isFlagged: false,
+    isImportant: false,
+    hasAttachments: false,
+    hasInvoiceCandidate: false,
+    labels: [],
+  },
+];
+
+const SAMPLE_THREAD_DETAIL: MailThreadDetailView = {
+  ...SAMPLE_THREADS[0]!,
+  messages: [
+    {
+      ...SAMPLE_MESSAGE_HTML,
+      id: 'msg-0',
+      bodyText: 'Nhờ anh gửi thông tin xuất hóa đơn giúp em.',
+      htmlPreviewUrl: null,
+      htmlPreviewWithImagesUrl: null,
+      hasRemoteImages: false,
+      attachments: [],
+      sentAt: '2026-12-27T08:00:00.000Z',
+    },
+    SAMPLE_MESSAGE_HTML,
+  ],
+  aiReplyDraft: {
+    id: 'draft-ai-1',
+    subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+    bodyText: 'Cảm ơn Bình, bên mình đã nhận được hóa đơn và đang kiểm tra.',
+    draftVersion: 1,
+    draftContentHash: 'sha256:draft-ai-1',
+    visibility: 'author_only',
+    tainted: true,
+  },
+};
+
+const SAMPLE_SIGNATURES: MailSignatureOption[] = [
+  { id: 'sig-1', label: 'Chữ ký chuẩn', markdown: 'Trân trọng,\nNguyễn An\nCông ty ABC' },
+  { id: 'sig-2', label: 'Chữ ký ngắn', markdown: 'Cảm ơn,\nAn' },
+];
+
+const SAMPLE_DRAFT: MailComposerDraft = {
+  draftId: 'draft-1',
+  mode: 'new',
+  replyToMessageId: null,
+  to: ['khach@partner.example'],
+  cc: [],
+  bcc: [],
+  subject: 'Xác nhận báo giá',
+  bodyText: 'Chào anh/chị,',
+  attachments: [
+    {
+      id: 'c-att-1',
+      filename: 'bao-gia.pdf',
+      sizeBytes: 51200,
+      contentType: 'application/pdf',
+    },
+  ],
+  signatureId: 'sig-1',
+  draftVersion: 2,
+  draftContentHash: 'sha256:v2',
+  visibility: 'author_only',
+  tainted: false,
+};
+
+describe('Ludy Mail Slice 3a utilities and static security invariants', () => {
+  it('validates email addresses in linear time and rejects header injection including angle-bracket smuggling', () => {
+    expect(isValidEmailAddress('an@company.test')).toBe(true);
+    expect(isValidEmailAddress('Nguyễn An <AN@Company.Test>')).toBe(true);
+    expect(normalizeEmailAddress('Nguyễn An <AN@Company.Test>')).toBe('an@company.test');
+    expect(isValidEmailAddress('not-an-email')).toBe(false);
+    expect(isValidEmailAddress('bad\r\nBcc:evil@evil.invalid')).toBe(false);
+    expect(isValidEmailAddress('Evil\r\nBcc: victim@example.com <attacker@evil.invalid>')).toBe(false);
+    expect(isValidEmailAddress('foo <a@example.com> trailing')).toBe(false);
+    expect(isValidEmailAddress('a..b@company.test')).toBe(false);
+
+    const parsed = parseEmailInputList(
+      'an@company.test, bad-email; "Bình" <binh@partner.example>, an@company.test',
+    );
+    expect(parsed.valid).toEqual(['an@company.test', 'binh@partner.example']);
+    expect(parsed.invalid).toEqual(['bad-email']);
+  });
+
+  it('sanitizes attachment filenames, formats metadata, and enforces safe preview URLs', () => {
+    expect(sanitizeAttachmentFilename('../../hd-001\u202e.xml')).toBe('hd-001.xml');
+    expect(sanitizeAttachmentFilename('///...')).toBe('tep-dinh-kem');
+    expect(formatAttachmentSize(0)).toBe('0 B');
+    expect(formatAttachmentSize(24576)).toBe('24 KB');
+    expect(formatAttachmentSize(2_621_440)).toBe('2.5 MB');
+    expect(formatMailAddress({ address: 'an@company.test', name: 'Nguyễn An' })).toBe('Nguyễn An <an@company.test>');
+    expect(
+      formatParticipantLabel([
+        { address: 'a@example.com' },
+        { address: 'c@example.net' },
+        { address: 'e@example.org' },
+      ]),
+    ).toBe('a@example.com, c@example.net +1');
+    expect(formatMailTimestamp('2026-12-28T03:15:00.000Z')).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+
+    expect(isSafePreviewUrl('/api/mail/message-preview?ticket=1')).toBe(true);
+    expect(isSafePreviewUrl('https://app.example.com/api/mail/message-preview?ticket=1')).toBe(true);
+    expect(isSafePreviewUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafePreviewUrl('data:text/html,<script>alert(1)</script>')).toBe(false);
+    expect(isSafePreviewUrl('//evil.invalid/payload')).toBe(false);
+    expect(isSafePreviewUrl('/\n/evil.invalid/payload')).toBe(false);
+    expect(isSafePreviewUrl('/\t/evil.invalid/payload')).toBe(false);
+
+    expect(resolvePreviewUrl(SAMPLE_MESSAGE_HTML, false)).toBe('/api/mail/message-preview?ticket=abc123');
+    expect(resolvePreviewUrl(SAMPLE_MESSAGE_HTML, true)).toBe(
+      '/api/mail/message-preview?ticket=abc123&allowRemoteImages=1',
+    );
+    expect(
+      resolvePreviewUrl(
+        { htmlPreviewUrl: '/api/mail/message-preview?ticket=abc#section', htmlPreviewWithImagesUrl: null },
+        true,
+      ),
+    ).toBe('/api/mail/message-preview?ticket=abc&allowRemoteImages=1#section');
+    expect(
+      resolvePreviewUrl(
+        { htmlPreviewUrl: 'javascript:alert(1)', htmlPreviewWithImagesUrl: 'data:text/html,x' },
+        true,
+      ),
+    ).toBeNull();
+  });
+
+  it('detects editable keyboard targets and exposes domain lookup maps', () => {
+    expect(isEditableKeyboardTarget({ tagName: 'INPUT' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({ tagName: 'TEXTAREA' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({ tagName: 'SELECT' } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
+    expect(isEditableKeyboardTarget({ tagName: 'DIV', isContentEditable: false } as unknown as EventTarget)).toBe(false);
+
+    expect(MAIL_SANDBOX_POLICY).toBe('allow-popups allow-popups-to-escape-sandbox');
+    expect(MAIL_MAX_RECIPIENTS).toBe(100);
+    expect(MAIL_FOLDER_LABELS.inbox).toBe('Hộp thư đến');
+    expect(MAIL_AI_CATEGORY_LABELS.invoice).toBe('Hóa đơn');
+    expect(MAIL_ACCOUNT_STATUS_LABELS.needs_reauth).toBe('Cần kết nối lại');
+    expect(MAIL_SHORTCUTS.map((s) => s.key)).toEqual(expect.arrayContaining(['j', 'k', 'r', 'c', 'Escape']));
+  });
+
+  it('has zero raw HTML injection sinks and zero coworker chatbot triggers across apps/app/src/components/mail', () => {
+    const files = readdirSync(MAIL_COMPONENTS_DIR).filter((name) => /\.tsx?$/.test(name));
+    expect(files.length).toBeGreaterThanOrEqual(7);
+    for (const file of files) {
+      const source = readFileSync(join(MAIL_COMPONENTS_DIR, file), 'utf8');
+      expect(source).toContain('// SPDX-License-Identifier: AGPL-3.0-only');
+      expect(source).not.toMatch(/dangerouslySetInnerHTML/);
+      expect(source).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)\b/i);
+      expect(source).not.toMatch(/[\u2014\u2013]/);
+    }
+  });
+});
+
+describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
+  const domHarness = createScopedDomHarness();
+
+  afterEach(async () => {
+    await domHarness.teardownScopedDom();
+  });
+
+  async function mountNode(node: ReactNode): Promise<{ container: FakeDomNode; rerender: (next: ReactNode) => Promise<void> }> {
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(node);
+      await Promise.resolve();
+    });
+    return {
+      container,
+      rerender: async (next: ReactNode) => {
+        await act(async () => {
+          root.render(next);
+          await Promise.resolve();
+        });
+      },
+    };
+  }
+
+  it('renders sandboxed iframe with exact sandbox/referrerPolicy and blocks remote images until explicit opt-in', async () => {
+    const onAllowRemoteImagesChange = vi.fn();
+    const onDownloadAttachment = vi.fn();
+    const onSendAttachmentToFinance = vi.fn();
+
+    const frameProps: MailMessageFrameProps = {
+      message: SAMPLE_MESSAGE_HTML,
+      onAllowRemoteImagesChange,
+      onDownloadAttachment,
+      onSendAttachmentToFinance,
+    };
+    const { container } = await mountNode(<MailMessageFrame {...frameProps} />);
+
+    const iframe = container.querySelector('iframe[data-testid="mail-message-iframe"]');
+    expect(iframe).not.toBeNull();
+    expect(iframe!.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+    expect(iframe!.getAttribute('referrerpolicy') ?? iframe!.getAttribute('referrerPolicy')).toBe('no-referrer');
+    expect(iframe!.getAttribute('src')).toBe('/api/mail/message-preview?ticket=abc123');
+
+    // Remote images blocked by default with explicit opt-in banner.
+    const banner = container.querySelector('[data-testid="mail-remote-images-banner"]');
+    expect(banner).not.toBeNull();
+    expect(banner!.textContent).toContain('Ảnh ngoài đang được chặn để bảo vệ quyền riêng tư');
+
+    // Sanitized attachment filename rendered (no ../ or bidi override).
+    expect(container.textContent).toContain('hd-001.xml');
+    expect(container.textContent).not.toContain('../');
+
+    // Opt in to remote images.
+    const showImagesBtn = container.querySelector('button[data-testid="mail-show-remote-images-btn"]')!;
+    await act(async () => {
+      clickNode(showImagesBtn);
+    });
+    expect(onAllowRemoteImagesChange).toHaveBeenCalledWith('msg-1', true);
+    expect(iframe!.getAttribute('src')).toBe('/api/mail/message-preview?ticket=abc123&allowRemoteImages=1');
+    expect(container.querySelector('[data-testid="mail-remote-images-banner"]')).toBeNull();
+
+    // Attachment callbacks work.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-attachment-download-att-1"]')!);
+      clickNode(container.querySelector('button[data-testid="mail-attachment-finance-att-1"]')!);
+    });
+    expect(onDownloadAttachment).toHaveBeenCalledWith(SAMPLE_ATTACHMENTS[0]);
+    expect(onSendAttachmentToFinance).toHaveBeenCalledWith(SAMPLE_ATTACHMENTS[0]);
+  });
+
+  it('falls back safely to plain text when htmlPreviewUrl is absent or unsafe', async () => {
+    const { container } = await mountNode(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-unsafe',
+          htmlPreviewUrl: 'javascript:alert(1)',
+          htmlPreviewWithImagesUrl: null,
+          hasRemoteImages: false,
+          bodyText: 'Nội dung thuần văn bản an toàn.',
+        }}
+      />,
+    );
+    expect(container.querySelector('iframe')).toBeNull();
+    const plain = container.querySelector('[data-testid="mail-message-plaintext"]');
+    expect(plain).not.toBeNull();
+    expect(plain!.textContent).toContain('Nội dung thuần văn bản an toàn.');
+  });
+
+  it('validates MailComposer recipient chips, signature selector, dynamic attachments, and 409 DRAFT_CONFLICT banner', async () => {
+    const onSend = vi.fn();
+    const onReloadDraft = vi.fn();
+    const onOverwriteDraft = vi.fn();
+
+    const baseDraft: MailComposerDraft = { ...SAMPLE_DRAFT, to: [] };
+    const composerProps: MailComposerProps = {
+      initialDraft: baseDraft,
+      signatures: SAMPLE_SIGNATURES,
+      aiEnabled: false,
+      onSend,
+    };
+    const { container, rerender } = await mountNode(<MailComposer {...composerProps} />);
+
+    // Clicking Send with no recipient refuses to send and shows validation error.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mail-composer-to-error"]')?.textContent).toContain('ít nhất một');
+
+    // Entering invalid email shows inline validation error (separate act blocks so React flushes value before Enter).
+    const toInput = container.querySelector('[data-testid="mail-composer-to-input"]')!;
+    await act(async () => {
+      setInputValue(toInput, 'invalid-address');
+    });
+    await act(async () => {
+      pressKey(toInput, 'Enter');
+    });
+    expect(container.querySelector('[data-testid="mail-composer-to-error"]')?.textContent).toContain('không hợp lệ');
+
+    // Entering valid email adds recipient chip and allows Send.
+    await act(async () => {
+      setInputValue(toInput, 'khach@partner.example');
+    });
+    await act(async () => {
+      pressKey(toInput, 'Enter');
+    });
+    expect(container.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+
+    // Change signature and verify preview updates.
+    const sigSelect = container.querySelector('select[data-testid="mail-composer-signature-select"]')!;
+    await act(async () => {
+      setSelectValue(sigSelect, 'sig-2');
+    });
+    expect(container.querySelector('[data-testid="mail-composer-signature-preview"]')?.textContent).toContain('Cảm ơn,');
+
+    // Parent appends a new attachment after mount -> appears cleanly while removed attachment stays removed.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-composer-attachment-remove-c-att-1"]')!);
+    });
+    expect(container.querySelector('[data-testid="mail-composer-attachment-c-att-1"]')).toBeNull();
+
+    await rerender(
+      <MailComposer
+        {...composerProps}
+        initialDraft={{
+          ...baseDraft,
+          attachments: [
+            ...baseDraft.attachments,
+            { id: 'c-att-2', filename: 'phu-luc.pdf', sizeBytes: 12000, contentType: 'application/pdf' },
+          ],
+        }}
+      />,
+    );
+    expect(container.querySelector('[data-testid="mail-composer-attachment-c-att-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-composer-attachment-c-att-2"]')).not.toBeNull();
+
+    // Explicit human Send dispatches expected version/hash payload.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    const sentPayload = onSend.mock.calls[0]?.[0] as MailComposerSendPayload;
+    expect(sentPayload.to).toEqual(['khach@partner.example']);
+    expect(sentPayload.expectedDraftVersion).toBe(2);
+    expect(sentPayload.expectedContentHash).toBe('sha256:v2');
+    expect(sentPayload.signatureId).toBe('sig-2');
+    expect(sentPayload.attachments.map((a) => a.id)).toEqual(['c-att-2']);
+
+    // Verify 409 DRAFT_CONFLICT banner disables Send and exposes Reload/Overwrite actions.
+    // Also verifies tainted warning stays visible even when aiEnabled is false.
+    await domHarness.teardownScopedDom();
+    const conflict: MailDraftConflict = {
+      code: 'DRAFT_CONFLICT',
+      latestVersion: 3,
+      updatedByName: 'Lê Minh',
+    };
+    const { container: conflictContainer } = await mountNode(
+      <MailComposer
+        initialDraft={{ ...SAMPLE_DRAFT, tainted: true }}
+        conflict={conflict}
+        aiEnabled={false}
+        onSend={onSend}
+        onReloadDraft={onReloadDraft}
+        onOverwriteDraft={onOverwriteDraft}
+      />,
+    );
+    expect(conflictContainer.querySelector('[data-testid="mail-composer-ai-banner"]')).not.toBeNull();
+    const conflictBanner = conflictContainer.querySelector('[data-testid="mail-draft-conflict-banner"]');
+    expect(conflictBanner).not.toBeNull();
+    expect(conflictBanner!.textContent).toContain('409 DRAFT_CONFLICT');
+    const sendBtn = conflictContainer.querySelector('button[data-testid="mail-composer-send-btn"]')!;
+    expect(sendBtn.disabled).toBe(true);
+
+    await act(async () => {
+      clickNode(conflictContainer.querySelector('button[data-testid="mail-conflict-reload-btn"]')!);
+      clickNode(conflictContainer.querySelector('button[data-testid="mail-conflict-overwrite-btn"]')!);
+    });
+    expect(onReloadDraft).toHaveBeenCalledTimes(1);
+    expect(onOverwriteDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports keyboard navigation (j/k/r/c/Escape), suppresses shortcuts in inputs, and announces via aria-live', async () => {
+    const onSelectThread = vi.fn();
+    const workspaceProps: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      aiEnabled: false,
+      signatures: SAMPLE_SIGNATURES,
+      onSelectThread,
+    };
+    const { container } = await mountNode(<MailWorkspace {...workspaceProps} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    const liveRegion = container.querySelector('[data-testid="mail-live-region"]')!;
+    expect(liveRegion.getAttribute('aria-live')).toBe('polite');
+
+    // Press j -> selects second thread (th-2) and announces via aria-live.
+    await act(async () => {
+      pressKey(workspace, 'j');
+    });
+    expect(onSelectThread).toHaveBeenCalledWith('th-2');
+    expect(liveRegion.textContent).toContain('Lịch họp triển khai tuần này');
+
+    // Press k -> returns to first thread (th-1).
+    await act(async () => {
+      pressKey(workspace, 'k');
+    });
+    expect(onSelectThread).toHaveBeenLastCalledWith('th-1');
+
+    // Typing j/r/c inside search input does NOT hijack typing or open composer.
+    const searchInput = container.querySelector('[data-testid="mail-search-input"]')!;
+    await act(async () => {
+      pressKey(searchInput, 'c');
+      pressKey(searchInput, 'r');
+    });
+    expect(container.querySelector('[data-testid="mail-composer"]')).toBeNull();
+
+    // Press r outside editable target -> opens inline reply composer.
+    await act(async () => {
+      pressKey(workspace, 'r');
+    });
+    expect(container.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+
+    // Press Escape -> closes composer.
+    await act(async () => {
+      pressKey(workspace, 'Escape');
+    });
+    expect(container.querySelector('[data-testid="mail-composer"]')).toBeNull();
+
+    // Press c outside editable target -> opens new compose view.
+    await act(async () => {
+      pressKey(workspace, 'c');
+    });
+    expect(container.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+  });
+
+  it('enforces cross-mailbox tenancy isolation and read-only viewer role when switching mailboxes', async () => {
+    const { container } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+        onArchiveThreads={vi.fn()}
+        onTrashThreads={vi.fn()}
+        onToggleStar={vi.fn()}
+      />,
+    );
+
+    // Initially on personal mailbox: sales thread is not visible, personal thread detail is visible.
+    expect(container.querySelector('[data-testid="mail-thread-item-th-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-thread-item-th-sales-1"]')).toBeNull();
+
+    // Open composer in personal mailbox, then switch to shared viewer mailbox.
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-compose-btn"]')!);
+    });
+    expect(container.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+
+    await act(async () => {
+      clickNode(container.querySelector('button[data-testid="mail-mailbox-item-mb-sales"]')!);
+    });
+
+    // Private threads and open draft are cleared; sales thread is shown; viewer role disables compose/archive/trash.
+    expect(container.querySelector('[data-testid="mail-composer"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-thread-item-th-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-thread-item-th-sales-1"]')).not.toBeNull();
+    expect(container.querySelector('button[data-testid="mail-compose-btn"]')!.disabled).toBe(true);
+    expect(container.querySelector('[data-testid="mail-reader-readonly-badge"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-reader-archive-btn"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mail-reader-trash-btn"]')).toBeNull();
+  });
+
+  it('works 100% with AI off, shows tainted proposals only when AI is on, and drills down on mobile', async () => {
+    // AI-off mode: zero AI summary card, zero AI category badges, zero AI draft banner.
+    const { container: aiOffContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+        aiEnabled={false}
+        initialMobilePane="list"
+      />,
+    );
+    expect(aiOffContainer.querySelector('[data-testid="mail-ai-summary-card"]')).toBeNull();
+    expect(aiOffContainer.querySelector('[data-testid="mail-ai-draft-banner"]')).toBeNull();
+    expect(aiOffContainer.querySelector('[data-testid="mail-thread-ai-category-th-1"]')).toBeNull();
+    // Deterministic invoice badge still renders with AI off.
+    expect(aiOffContainer.querySelector('[data-testid="mail-thread-invoice-badge-th-1"]')).not.toBeNull();
+
+    // Mobile drill-down: list -> folders -> select folder -> list -> select thread -> reader -> back -> list.
+    const workspace = aiOffContainer.querySelector('[data-testid="mail-workspace"]')!;
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+
+    await act(async () => {
+      clickNode(aiOffContainer.querySelector('button[data-testid="mail-mobile-folders-btn"]')!);
+    });
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('folders');
+
+    await act(async () => {
+      clickNode(aiOffContainer.querySelector('button[data-testid="mail-folder-item-inbox-f-inbox"]')!);
+    });
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+
+    await act(async () => {
+      clickNode(aiOffContainer.querySelector('button[data-testid="mail-thread-select-th-1"]')!);
+    });
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('reader');
+
+    await act(async () => {
+      clickNode(aiOffContainer.querySelector('button[data-testid="mail-reader-back-btn"]')!);
+    });
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+
+    // AI-on mode: renders AI summary, triage badge, and opens tainted draft for human review (never auto-sends).
+    await domHarness.teardownScopedDom();
+    const onSendEmail = vi.fn();
+    const { container: aiOnContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+        aiEnabled
+        onSendEmail={onSendEmail}
+      />,
+    );
+    expect(aiOnContainer.querySelector('[data-testid="mail-ai-summary-card"]')).not.toBeNull();
+    expect(aiOnContainer.querySelector('[data-testid="mail-thread-ai-category-th-1"]')).not.toBeNull();
+    expect(aiOnContainer.querySelector('[data-testid="mail-ai-draft-banner"]')).not.toBeNull();
+    expect(onSendEmail).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clickNode(aiOnContainer.querySelector('button[data-testid="mail-open-ai-draft-btn"]')!);
+    });
+    expect(aiOnContainer.querySelector('[data-testid="mail-composer-ai-banner"]')).not.toBeNull();
+    expect(onSendEmail).not.toHaveBeenCalled();
+  });
+
+  it('renders subcomponents cleanly via SSR with WCAG-valid ARIA roles, 44px mobile touch classes, and null-safe empty reader', () => {
+    const railProps: MailFolderRailProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      selectedMailboxId: 'mb-personal',
+      folders: SAMPLE_FOLDERS.slice(0, 3),
+      selectedFolderId: 'f-inbox',
+      onSelectMailbox: () => undefined,
+      onSelectFolder: () => undefined,
+      onCompose: () => undefined,
+    };
+    const plainListProps: MailThreadListProps = {
+      folderTitle: 'Hộp thư đến',
+      threads: SAMPLE_THREADS.slice(0, 2),
+      selectedThreadId: 'th-1',
+      searchQuery: '',
+      quickFilter: 'all',
+      onSearchChange: () => undefined,
+      onQuickFilterChange: () => undefined,
+      onSelectThread: () => undefined,
+    };
+    const gridListProps: MailThreadListProps = {
+      ...plainListProps,
+      onToggleBulkSelect: () => undefined,
+      onToggleStar: () => undefined,
+    };
+    const readerProps: MailThreadReaderProps = {
+      thread: SAMPLE_THREAD_DETAIL,
+      canSend: false,
+    };
+
+    const railHtml = renderToStaticMarkup(<MailFolderRail {...railProps} />);
+    const plainListHtml = renderToStaticMarkup(<MailThreadList {...plainListProps} />);
+    const gridListHtml = renderToStaticMarkup(<MailThreadList {...gridListProps} />);
+    const readerHtml = renderToStaticMarkup(<MailThreadReader {...readerProps} />);
+    // Null thread with composerDraft but no onSendEmail renders Empty safely without throwing.
+    const emptyReaderHtml = renderToStaticMarkup(
+      <MailThreadReader thread={null} composerDraft={SAMPLE_DRAFT} />,
+    );
+
+    expect(railHtml).toContain('<nav');
+    expect(railHtml).toContain('max-md:min-h-11');
+    expect(plainListHtml).toContain('role="listbox"');
+    expect(plainListHtml).toContain('role="option"');
+    expect(gridListHtml).toContain('role="grid"');
+    expect(gridListHtml).toContain('role="row"');
+    expect(gridListHtml).toContain('role="gridcell"');
+    expect(readerHtml).toContain('<main');
+    expect(readerHtml).toContain('Chỉ xem');
+    expect(readerHtml).toContain('sandbox="allow-popups allow-popups-to-escape-sandbox"');
+    expect(emptyReaderHtml).toContain('mail-reader-empty');
+
+    // Type-level reachability check so every exported contract type is verified by TypeScript & knip.
+    const _typeCheck: {
+      provider: MailProvider;
+      scope: MailScope;
+      accountStatus: MailAccountStatus;
+      folderKind: MailFolderKind;
+      memberRole: MailMemberRole;
+      messageStatus: MailMessageStatus;
+      draftVisibility: MailDraftVisibility;
+      aiCategory: MailAiCategory;
+      quickFilter: MailQuickFilter;
+      composerMode: MailComposerMode;
+      mobilePane: MailMobilePane;
+      address: MailAddress;
+      actionItem: MailAiActionItem;
+      aiProposal: MailAiReplyDraftProposal;
+      composerAttachment: MailComposerAttachment;
+      syncStatus: MailSyncStatus;
+    } = {
+      provider: 'gmail',
+      scope: 'private',
+      accountStatus: 'active',
+      folderKind: 'inbox',
+      memberRole: 'manager',
+      messageStatus: 'received',
+      draftVisibility: 'author_only',
+      aiCategory: 'invoice',
+      quickFilter: 'all',
+      composerMode: 'reply',
+      mobilePane: 'list',
+      address: { address: 'an@company.test' },
+      actionItem: { id: 'a1', title: 'Xác nhận' },
+      aiProposal: SAMPLE_THREAD_DETAIL.aiReplyDraft!,
+      composerAttachment: SAMPLE_DRAFT.attachments[0]!,
+      syncStatus: { state: 'synced', message: 'Đã đồng bộ' },
+    };
+    expect(_typeCheck.provider).toBe('gmail');
+  });
+
+  it('allows Bcc-only sending, remounts reply composer cleanly across threads, clears internal draft on prop mailbox switch, and replies to original recipients on outbound messages', async () => {
+    // 1. Bcc-only send with empty To succeeds.
+    const onSendBcc = vi.fn();
+    const { container: bccContainer } = await mountNode(
+      <MailComposer
+        initialDraft={{ ...SAMPLE_DRAFT, to: [], cc: [], bcc: [] }}
+        onSend={onSendBcc}
+      />,
+    );
+    await act(async () => {
+      clickNode(bccContainer.querySelector('button[data-testid="mail-composer-show-bcc-btn"]')!);
+    });
+    const bccInput = bccContainer.querySelector('[data-testid="mail-composer-bcc-input"]')!;
+    await act(async () => {
+      setInputValue(bccInput, 'khach@partner.example');
+    });
+    await act(async () => {
+      clickNode(bccContainer.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSendBcc).toHaveBeenCalledTimes(1);
+    const bccPayload = onSendBcc.mock.calls[0]?.[0] as MailComposerSendPayload;
+    expect(bccPayload.to).toEqual([]);
+    expect(bccPayload.bcc).toEqual(['khach@partner.example']);
+
+    // 2. Switching threads while replying resets MailComposer state cleanly (no stale recipients/subject).
+    await domHarness.teardownScopedDom();
+    const onSendThreadReply = vi.fn();
+    const threadBDetail: MailThreadDetailView = {
+      ...SAMPLE_THREADS[1]!,
+      messages: [
+        {
+          id: 'msg-b-1',
+          threadId: 'th-2',
+          mailboxId: 'mb-personal',
+          direction: 'inbound',
+          status: 'received',
+          from: { address: 'minh@company.test', name: 'Lê Minh' },
+          to: [{ address: 'an@company.test', name: 'Nguyễn An' }],
+          cc: [],
+          subject: 'Lịch họp triển khai tuần này',
+          sentAt: '2026-12-28T02:10:00.000Z',
+          bodyText: 'Thứ Năm 10:00 họp nhé.',
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+          hasRemoteImages: false,
+          attachments: [],
+        },
+      ],
+    };
+    const { container: readerContainer, rerender: rerenderReader } = await mountNode(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={{
+          ...SAMPLE_DRAFT,
+          draftId: null,
+          mode: 'reply',
+          replyToMessageId: 'msg-1',
+          to: ['khach@partner.example'],
+          subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+          bodyText: 'Nháp của hội thoại A',
+          draftVersion: 1,
+        }}
+        onSendEmail={onSendThreadReply}
+      />,
+    );
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+
+    await rerenderReader(
+      <MailThreadReader
+        thread={threadBDetail}
+        composerDraft={{
+          ...SAMPLE_DRAFT,
+          draftId: null,
+          mode: 'reply',
+          replyToMessageId: 'msg-b-1',
+          to: ['minh@company.test'],
+          subject: 'Re: Lịch họp triển khai tuần này',
+          bodyText: '',
+          draftVersion: 1,
+        }}
+        onSendEmail={onSendThreadReply}
+      />,
+    );
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).toBeNull();
+    expect(readerContainer.querySelector('[data-testid="mail-chip-to-minh@company.test"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(readerContainer.querySelector('button[data-testid="mail-composer-send-btn"]')!);
+    });
+    expect(onSendThreadReply).toHaveBeenCalledTimes(1);
+    const replyPayload = onSendThreadReply.mock.calls[0]?.[0] as MailComposerSendPayload;
+    expect(replyPayload.to).toEqual(['minh@company.test']);
+    expect(replyPayload.replyToMessageId).toBe('msg-b-1');
+    expect(replyPayload.bodyText).toBe('');
+
+    // 3. Prop-driven selectedMailboxId switch immediately clears internalDraft even if target mailbox can send.
+    await domHarness.teardownScopedDom();
+    const editableMailboxes: MailAccountView[] = [
+      SAMPLE_MAILBOXES[0]!,
+      { ...SAMPLE_MAILBOXES[1]!, role: 'sender', status: 'active' },
+    ];
+    const { container: wsContainer, rerender: rerenderWs } = await mountNode(
+      <MailWorkspace
+        mailboxes={editableMailboxes}
+        selectedMailboxId="mb-personal"
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+      />,
+    );
+    await act(async () => {
+      clickNode(wsContainer.querySelector('button[data-testid="mail-compose-btn"]')!);
+    });
+    expect(wsContainer.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+
+    await rerenderWs(
+      <MailWorkspace
+        mailboxes={editableMailboxes}
+        selectedMailboxId="mb-sales"
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={SAMPLE_THREAD_DETAIL}
+      />,
+    );
+    expect(wsContainer.querySelector('[data-testid="mail-composer"]')).toBeNull();
+
+    // 4. Replying and replying-all to an outbound self-sent message targets original recipients, not self.
+    await domHarness.teardownScopedDom();
+    const onSendOutboundReply = vi.fn();
+    const outboundThreadDetail: MailThreadDetailView = {
+      ...SAMPLE_THREADS[0]!,
+      messages: [
+        {
+          id: 'msg-out-1',
+          threadId: 'th-1',
+          mailboxId: 'mb-personal',
+          direction: 'outbound',
+          status: 'sent',
+          from: { address: 'an@company.test', name: 'Nguyễn An' },
+          to: [{ address: 'khach@partner.example', name: 'Trần Bình' }],
+          cc: [
+            { address: 'ketoan@company.test', name: 'Kế toán' },
+            { address: 'an@company.test', name: 'Nguyễn An' },
+          ],
+          subject: 'Báo giá Q1 và hóa đơn điện tử',
+          sentAt: '2026-12-28T04:00:00.000Z',
+          bodyText: 'Mình gửi lại báo giá cập nhật.',
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+          hasRemoteImages: false,
+          attachments: [],
+        },
+      ],
+    };
+    const { container: outContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={outboundThreadDetail}
+        onSendEmail={onSendOutboundReply}
+      />,
+    );
+    await act(async () => {
+      clickNode(outContainer.querySelector('button[data-testid="mail-reader-reply-btn"]')!);
+    });
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
+
+    await act(async () => {
+      clickNode(outContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+    expect(outContainer.querySelector('[data-testid="mail-chip-cc-an@company.test"]')).toBeNull();
+  });
+});
