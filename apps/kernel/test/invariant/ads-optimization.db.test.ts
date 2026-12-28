@@ -646,6 +646,82 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
     expect(msgMultiKeyEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
 
+    // Messenger objective MUST also win when account result_kind is 'purchase' (40 messages, 0 purchases -> NOT pause_bleeder!)
+    // and when account result_kind is 'clicks' (NOT tracking_unset!).
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign messenger under purchase/clicks account',
+      day: addDays(today, -1),
+      spend: '500000',
+      impressions: 6000,
+      clicks: 120,
+      reach: 4500,
+      results: { purchase: '0', message: '40' },
+    });
+    for (const acctKind of ['purchase', 'clicks'] as const) {
+      await rows(`UPDATE ludy_ads.ad_account SET result_kind = $3 WHERE org_id = $1 AND id = $2`, [o.orgId, o.accountId, acctKind]);
+      const msgOverrideEval = await runAdsOptimizationEvaluation(
+        { runtime: rt },
+        { actor: asUser(o.owner), orgId: o.orgId },
+        { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+      );
+      const metric = msgOverrideEval.campaigns.find((c) => c.launchId === msgLaunch.launchId);
+      expect(metric?.metrics.results).toBe('40');
+      expect(metric?.metrics.cpa).toBe('12500');
+      expect(metric?.status).not.toBe('tracking_unset');
+      expect(msgOverrideEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'pause_bleeder')).toBeUndefined();
+      expect(msgOverrideEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'scale_winner')).toBeDefined();
+    }
+    await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [o.orgId, o.accountId]);
+
+    // Messenger launch without link_url (allowed on Meta/sandbox) must still be submittable for rotate_creative with send_message CTA
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft DISABLE TRIGGER campaign_draft_guard');
+      await c.query(
+        `UPDATE ludy_ads.ad_campaign_draft SET link_url = NULL WHERE org_id = $1 AND id = (SELECT draft_id FROM ludy_ads.ad_launch WHERE org_id = $1 AND id = $2)`,
+        [o.orgId, msgLaunch.launchId],
+      );
+      await c.query('ALTER TABLE ludy_ads.ad_campaign_draft ENABLE ALWAYS TRIGGER campaign_draft_guard');
+      await c.query('COMMIT');
+    });
+    await rows('DELETE FROM ludy_ads.ad_spend_day WHERE org_id = $1 AND ad_account_id = $2', [o.orgId, o.accountId]);
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign messenger no link fatigued',
+      day: addDays(today, -10),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 100,
+      reach: 2800,
+      results: { message: '15' },
+    });
+    await seedSpendDay(o, {
+      externalObjectId: msgLaunch.campaignExtId,
+      objectName: 'Campaign messenger no link fatigued',
+      day: addDays(today, -1),
+      spend: '150000',
+      impressions: 4000,
+      clicks: 40,
+      reach: 1000,
+      results: { message: '10' },
+    });
+    const msgNoLinkEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const msgRotateProp = msgNoLinkEval.proposals.find((p) => p.launchId === msgLaunch.launchId && p.actionKind === 'rotate_creative');
+    expect(msgRotateProp?.canSubmitApproval).toBe(true);
+    const msgRotateSub = await rt.execute<AdsOptimizationSubmitProposalResult>(
+      'ads.optimization.submit_proposal',
+      { adAccountId: o.accountId, proposalKey: msgRotateProp!.proposalKey },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(msgRotateSub.status).toBe('pending');
+    expect(msgRotateSub.draftId).toBeTruthy();
+
     // result_kind = NULL on a traffic launch with results: {} MUST stay tracking_unset (never inherit sibling
     // campaign's purchase key or a Google provider fallback that would falsely pause healthy traffic campaigns).
     const trafficLaunch = await seedLiveLaunch(o, 'trafficonly', '200000', 'traffic');

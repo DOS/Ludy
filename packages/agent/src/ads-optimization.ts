@@ -1235,6 +1235,15 @@ export function verifyAdsOptimizationOutput(
       if (allowed.actionKind !== 'rotate_creative') {
         return { kind: 'refused', code: 'INVALID' };
       }
+      // Customer-facing ad copy (`headline` and `primaryText`) may ONLY cite figures already
+      // present in customer-facing source copy (campaign name or existing draft variants), NEVER
+      // internal metrics/guardrails like target CPA, spend, budgets, or CTR drop percentages.
+      const customerCopyTrusted: string[] = [allowed.campaignName];
+      if (allowed.creativeRefreshVariants) {
+        for (const baseVariant of allowed.creativeRefreshVariants) {
+          customerCopyTrusted.push(baseVariant.headline, baseVariant.primaryText);
+        }
+      }
       for (const v of item.creativeRefreshVariants) {
         if ((platform === 'google_ads' || platform === 'x_ads') && v.callToAction !== 'no_button') {
           return { kind: 'refused', code: 'INVALID' };
@@ -1253,8 +1262,10 @@ export function verifyAdsOptimizationOutput(
         if (lintAutopilotCopyPolicy(`${v.headline}\n${v.primaryText}`).includes('policy_prohibited_claim')) {
           return { kind: 'refused', code: 'POLICY' };
         }
-        const copyErr = checkTextSafety(`${v.headline}\n${v.primaryText}\n${v.hook}`, proposalTrusted);
-        if (copyErr) return { kind: 'refused', code: copyErr };
+        const publicCopyErr = checkTextSafety(`${v.headline}\n${v.primaryText}`, customerCopyTrusted);
+        if (publicCopyErr) return { kind: 'refused', code: publicCopyErr };
+        const hookErr = checkTextSafety(v.hook, proposalTrusted);
+        if (hookErr) return { kind: 'refused', code: hookErr };
       }
     }
   }

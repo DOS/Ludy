@@ -217,8 +217,9 @@ function findPrecedenceConversionKey(rows: ReadonlyArray<{ results: unknown }>):
 }
 
 // Resolves the conversion result key for a campaign strictly without cross-campaign or provider guessing:
-// 1. Explicit account `result_kind` (only if it is a valid conversion key; rejects `clicks`/`engagements`).
-// 2. Known `messenger` launch objective -> `message`.
+// 1. Known `messenger` launch objective -> `message` (takes precedence over account-level `result_kind`
+//    such as `purchase` or `clicks`, because Messenger campaigns optimize for conversations).
+// 2. Explicit account `result_kind` (only if it is a valid conversion key; rejects `clicks`/`engagements`).
 // 3. Highest-precedence conversion key actually present in this campaign's own synced rows.
 // Returns `null` (`tracking_unset`) otherwise so traffic/engagement campaigns without conversion setup
 // are never mislabelled as zero-result bleeders.
@@ -227,11 +228,11 @@ function resolveCampaignResultKind(params: {
   launchObjective: string | null;
   campaignRows: ReadonlyArray<{ results: unknown }>;
 }): string | null {
+  if (params.launchObjective === 'messenger') return 'message';
   if (params.preferredResultKind) {
     const normalized = params.preferredResultKind.trim().toLowerCase();
     return CONVERSION_RESULT_KEY_SET.has(normalized) ? params.preferredResultKind : null;
   }
-  if (params.launchObjective === 'messenger') return 'message';
   return findPrecedenceConversionKey(params.campaignRows);
 }
 
@@ -666,6 +667,8 @@ export const adsOptimizationSource = defineQuery({
       }
     >();
 
+    const accountRules = adProviderCampaignRules(account.provider);
+
     for (const launch of liveLaunches) {
       const objs = objectsByLaunch.get(launch.id) ?? [];
       const changes = changesByLaunch.get(launch.id) ?? [];
@@ -704,7 +707,8 @@ export const adsOptimizationSource = defineQuery({
             callToAction: firstVariant.callToAction,
           };
         }
-        canRotateCreative = Boolean(plan.linkUrl && isSafeAdsHttpsUrl(plan.linkUrl));
+        const allowNullLink = draftRow.objective === 'messenger' && !accountRules.requiresLinkUrlAlways;
+        canRotateCreative = plan.linkUrl ? isSafeAdsHttpsUrl(plan.linkUrl) : allowNullLink;
       }
       launchByExternalId.set(campaignObj.externalId, {
         launchId: launch.id,
@@ -1354,12 +1358,16 @@ export const adsOptimizationSubmitProposal = defineCommand({
         throw new DomainError('ADS_OPTIMIZATION_NO_VARIANTS', 422, 'Không có mẫu nội dung làm mới để tạo bản nháp');
       }
       const dailyBudget = liveHeldBudget ?? proposal.currentDailyBudget ?? sourcePlan?.dailyBudget ?? (cur === 'VND' ? '100000' : '10.00');
-      const rawLink = sourcePlan?.linkUrl ?? null;
-      const linkUrl = rawLink && isSafeAdsHttpsUrl(rawLink) ? rawLink : null;
-      if (!linkUrl) {
+      const objective = sourcePlan?.objective ?? rules.defaultObjective;
+      const rawLink = sourcePlan?.linkUrl?.trim() ? sourcePlan.linkUrl.trim() : null;
+      if (rawLink && !isSafeAdsHttpsUrl(rawLink)) {
+        throw new DomainError('ADS_OPTIMIZATION_MISSING_URL', 422, 'Đường dẫn đích của chiến dịch không phải URL HTTPS hợp lệ');
+      }
+      const allowNullLink = objective === 'messenger' && !rules.requiresLinkUrlAlways;
+      const linkUrl: string | null = rawLink;
+      if (!linkUrl && !allowNullLink) {
         throw new DomainError('ADS_OPTIMIZATION_MISSING_URL', 422, 'Chiến dịch này chưa có đường dẫn đích HTTPS hợp lệ để gửi duyệt làm mới sáng tạo');
       }
-      const objective = sourcePlan?.objective ?? rules.defaultObjective;
 
       const targetKey = proposal.launchId ?? proposal.externalObjectId;
       const refreshTag = refreshDraftTagFor(targetKey);

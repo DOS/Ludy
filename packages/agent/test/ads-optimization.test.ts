@@ -890,6 +890,30 @@ describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
       ),
     ).toEqual({ kind: 'refused', code: 'POLICY' });
 
+    // Internal metrics/guardrails (target CPA, spend, CTR drop) MUST NOT leak into customer-facing
+    // `headline` or `primaryText` as fabricated prices or discounts (e.g. "Chi 80000d", "Giam 30%").
+    for (const badVariant of [
+      { headline: 'Chi 80000d hom nay', primaryText: 'Ca phe rang moc giao tan noi.', callToAction: 'learn_more' as const, hook: 'CTR giam 60.00%' },
+      { headline: 'Ca phe sang ngon', primaryText: 'Giam 30% cho khach dat som.', callToAction: 'learn_more' as const, hook: 'Tan suat 4.00x' },
+      { headline: 'Uu dai dac biet', primaryText: 'Chi 150000VND tron goi.', callToAction: 'learn_more' as const, hook: 'Lam moi sang tao' },
+    ]) {
+      expect(
+        verifyAdsOptimizationOutput(
+          {
+            uySummary: 'Tong chi 500000VND trong 7 ngay.',
+            proposals: [
+              {
+                proposalKey: rotate.proposalKey,
+                rationale: 'CTR giam 60.00% can lam moi noi dung.',
+                creativeRefreshVariants: [badVariant],
+              },
+            ],
+          },
+          input,
+        ),
+      ).toEqual({ kind: 'refused', code: 'FIGURES' });
+    }
+
     // X Ads length check reserves 25 chars for link (headline + primaryText + 25 <= 280)
     const xInput = { ...input, provider: 'x_ads' };
     expect(
