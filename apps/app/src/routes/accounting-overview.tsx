@@ -45,6 +45,7 @@ import { ExecutiveKpiStrip } from '../components/finance/executive-kpi-strip.tsx
 import { PartnerRequestsPanel } from '../components/finance/partner-requests-panel.tsx';
 import { WorkingCapitalWorkbench } from '../components/finance/working-capital-workbench.tsx';
 import { LyAutopilotControlCenter } from '../components/finance/ly-autopilot-control-center.tsx';
+import { MisaCatalogSyncPanel } from '../components/finance/misa-catalog-sync-panel.tsx';
 import { FxRevaluationCard } from '../components/fx-revaluation-card.tsx';
 import { ExpenseVarianceCard } from './expense-variance-card.tsx';
 import { UnusualEntriesCard } from './unusual-entries-card.tsx';
@@ -636,8 +637,15 @@ export function AccountingOverviewPage() {
             </TabsContent>
             <TabsContent value="books" className="pt-2 accounting-entry-reveal">
               {data.empty ? (
-                <div className="mt-6">
+                <div className="mt-6 space-y-6">
                   <FirstSteps slug={slug} />
+                  {!isGlobalOrg && (
+                    <MisaCatalogSyncPanel
+                      legalEntityId={entity.legalEntityId}
+                      role={org.data?.role}
+                      ready={entity.ready}
+                    />
+                  )}
                 </div>
               ) : (
                 <>
@@ -656,6 +664,14 @@ export function AccountingOverviewPage() {
                   {chosenKind !== 'household' && <StaffAdvancesCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />}
                   {/* The cash count worksheet (#8158): a company starts the voucher for a gap; a household gets the record and no voucher. */}
                   <CashCountCard slug={slug} legalEntityId={entity.legalEntityId} ready={entity.ready} />
+                  {/* MISA 5-catalog master sync & Smart Pro / EasyBooks quick export presets (#13538). */}
+                  {!isGlobalOrg && (
+                    <MisaCatalogSyncPanel
+                      legalEntityId={entity.legalEntityId}
+                      role={org.data?.role}
+                      ready={entity.ready}
+                    />
+                  )}
                 </>
               )}
             </TabsContent>
