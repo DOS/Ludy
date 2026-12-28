@@ -258,13 +258,19 @@ const OTHER_SENDS: Readonly<Record<string, OtherSendWhy>> = {
   [otherSendKey('ads-conversion-sweep handler', 'ads-conversion-deliver')]: { command: 'ads.conversion.destination_save' },
   // Wave K4 Uy Autopilot hourly per-org sweep (#13209, graduated from Step 0 #13223): fans out one stately per-org job from the hourly ads sweep for orgs with active R3-approved autopilot policies; deterministic stop-loss and lower-first rebalance rules run 100% with AI off, optional Uy note is metered via provider:ai, and every ad-platform mutation goes through ad_manage_change guardrails.
   [otherSendKey('enqueueAdsAutopilotOrgs', 'ads-autopilot')]: { command: 'ads.autopilot.policy_activate' },
+  // Ludy Flows AI step handoff (#13365, Slice 1a Step 0 #13386): automation-flow-run (egress: 'none') delegates optional zero-tool structured AI steps (ai.classify, ai.extract, ai.summarize, ai.draft) to automation-flow-ai (['provider:ai']) for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs are always marked tainted and R2/R3 actions never auto-execute without human approval.
+  [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: {
+    reason: 'Ludy Flows AI step handoff (#13365, #13386): automation-flow-run delegates zero-tool structured AI steps to automation-flow-ai only for owner/admin-enabled flows under 4-level kill switches and the AI budget meter with deterministic AI-off fallback; outputs stay tainted and R2/R3 actions always enqueue pending human-approval proposals',
+  },
 };
 
 // Reviewed send sites that may be listed before the site exists, so the two steps of an invariant change can land apart (the PENDING_DEPS pattern): each names the issue that adds
 // the site. While the site is absent from the code the entry is not required to be found and its command is not required to exist; once the site is found it is reviewed like
 // any other. Remove the entry here once the site is on the base branch.
 // Graduated [otherSendKey('crm-dy-bundle-eval handler', QUEUES.mcpWake)] into OTHER_SENDS in #9313 Step 1, email-hook-sweep -> email-hook-deliver in #10370 Step 1, messenger-hook-sweep -> messenger-hook-deliver in #11757 Step 1, startWorker -> kernel-conversation-faq-mine in #12306 Step 1, startWorker -> kernel-conversation-comment-mine in #12845 Step 1 (Step 0 #12857), ads-conversion-sweep handler -> ads-conversion-deliver in #13108 Step 1 (Step 0 #13117), and enqueueAdsAutopilotOrgs -> ads-autopilot in #13209 Step 1 (Step 0 #13223).
-const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {};
+const OTHER_SENDS_PENDING: Readonly<Record<string, string>> = {
+  [otherSendKey('automation-flow-run handler', 'automation-flow-ai')]: '#13365',
+};
 
 // Events that feed a queue with egress and that no command emits: a definer writes them for a request without one.
 const NO_COMMAND: Readonly<Record<string, string>> = {
@@ -344,6 +350,11 @@ describe('job egress (#1653)', () => {
     expect(queueEgress('kernel-mail-send')).toEqual(['provider:mail']);
     expect(queueEgress(QUEUES.signPdfSeal)).toBe('none');
     expect(queueEgress(QUEUES.signPdfSealCsc)).toEqual(['tenant_url']);
+    // Ludy Flows queues (#13365, Slice 1a Step 0 #13386): pin expected egress from base once Slice 1b/2 declares them in jobs-schema.ts.
+    if (ALL_QUEUES.includes('automation-flow-run')) expect(queueEgress('automation-flow-run')).toBe('none');
+    if (ALL_QUEUES.includes('automation-flow-ai')) expect(queueEgress('automation-flow-ai')).toEqual(['provider:ai']);
+    if (ALL_QUEUES.includes('automation-flow-schedule')) expect(queueEgress('automation-flow-schedule')).toBe('none');
+    if (ALL_QUEUES.includes('automation-flow-retention')) expect(queueEgress('automation-flow-retention')).toBe('none');
   });
 
   it('works only declared queues, works every declared queue, and sends and schedules only declared ones', () => {

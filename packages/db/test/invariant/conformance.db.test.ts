@@ -56,6 +56,7 @@ const PK_EXCEPTIONS: Record<string, { pk: string; reason: string }> = {
   'ludy_finance.purchase_tax_rate': { pk: 'org_id,document_id,row_no', reason: 'A VAT rate row of a purchase document, keyed by its document and row number.' },
   'ludy_finance.vendor_account_rule': { pk: 'org_id,party_id', reason: 'One posting rule per vendor: the party is the key.' },
   'ludy_kernel.auth_session_org': { pk: 'org_id,user_id,session_id', reason: 'Which org a login session acts in: a pairing of session, user and org.' },
+  'ludy_kernel.automation_flow_emitted_event': { pk: 'org_id,event_id', reason: 'Ludy Flows outbox-event causation lineage (#13365, Slice 1a Step 0 #13386): keyed by (org_id, event_id) for O(1) parent-run lookup without touching outbox_event.' },
   'ludy_kernel.credential': { pk: 'org_id,connection_id', reason: 'The sealed secret of one channel connection (ADR-0025): the connection is the key.' },
   'ludy_kernel.idempotency_key': { pk: 'org_id,actor_key,key', reason: 'A command idempotency key is unique per org and actor; it has no id of its own.' },
   'ludy_kernel.inbound_drop': { pk: 'org_id,address_id', reason: 'The drop counter of one inbound address (#37): the address is the key.' },
@@ -92,7 +93,9 @@ const EVENT_TRIGGER_EXCEPTIONS: Record<string, { shape: string; reason: string }
 // Exceptions whose object an open PR adds, fixes, or renames. CI runs main's copy of this file on that PR, so both
 // the old and new keys stay listed until that PR merges and this set is emptied again. One key per line, sorted, with
 // a trailing comma.
-const PENDING_EXCEPTIONS = new Set<string>([]);
+const PENDING_EXCEPTIONS = new Set<string>([
+  'ludy_kernel.automation_flow_emitted_event',
+]);
 
 type Rule = 'pk' | 'fk-shape' | 'fk-index' | 'timestamp' | 'money' | 'cross-module' | 'trigger' | 'event-trigger';
 interface Violation {

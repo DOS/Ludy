@@ -307,6 +307,11 @@ const PENDING_TABLES = new Set<string>([
   // #10368 (Unified org API keys, graduated from Step 0 #10378): ludy_kernel.api_key graduated to active MACHINERY RLS checks.
   // #12738 (Slice 1B, graduated from Step 0 #12987): ludy_kernel.ai_overage_event graduated to active RLS checks.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0 #13260): ludy_kernel.calendar_event_attendee graduated to active RLS checks.
+  // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): declarative automation flows, run/step audit traces, and emitted-event lineage. Land in PENDING_TABLES before their Slice 1b migration.
+  'ludy_kernel.automation_flow',
+  'ludy_kernel.automation_flow_emitted_event',
+  'ludy_kernel.automation_flow_run',
+  'ludy_kernel.automation_flow_step_run',
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
@@ -1015,11 +1020,13 @@ const AUTHOR_ONLY = new Map<string, string>([
   ['ludy_sign.member_signature', 'false'],
 ]);
 // Tables whose nullable legal_entity_id scopes a row to an entity, NULL being an org-level row every member reads
-// (#1716). The value makes a row of org A's default entity: the table's trigger gives it the entity of the record it
-// names (the fixture's journal entry), so it is seeded as the database owner, and the scoped member's insert names
-// the entity itself. Sorted, one table per line.
-const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture) => Values>([
+// (#1716). The value makes a row of org A's default entity (either via a table trigger from the record it names, such as
+// the fixture's journal entry, or directly from defaultEntity), so it is seeded as the database owner, and the scoped
+// member's insert names the entity itself. Sorted, one table per line.
+const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture, defaultEntity: string) => Values>([
   ['ludy_kernel.activity', (o) => ({ org_id: o.id, record_type: 'finance.journal_entry', record_id: o.entry, kind: 'rls.matrix', summary: 'RLS matrix entity row' })],
+  // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): optional legal_entity_id scopes a flow to one entity; NULL is org-wide.
+  ['ludy_kernel.automation_flow', (o, defaultEntity) => ({ ...automationFlowRow(o), legal_entity_id: defaultEntity })],
   // A task about a record of one entity takes the record's entity (#1762).
   [
     'ludy_kernel.task',
@@ -1030,6 +1037,7 @@ const NULLABLE_ENTITY_SCOPED = new Map<string, (o: OrgFixture) => Values>([
 // column exists the table is left out of the nullable list check and its le_scope case does not run; once it exists,
 // every case runs as for any other entry. Remove an entry once its column is on main. Sorted, one table per line.
 const NULLABLE_ENTITY_SCOPE_PENDING = new Set<string>([
+  'ludy_kernel.automation_flow',
 ]);
 // Tables with a nullable legal_entity_id that is not such a scope, and why. Sorted, one table per line.
 const NULLABLE_ENTITY_UNSCOPED = new Map<string, string>([
@@ -1464,6 +1472,54 @@ const agentRow = (o: { id: string; owner: string }) => ({
   template_key: 'finance.chief_accountant',
   display_name: 'RLS matrix agent',
   created_by: o.owner,
+});
+// Declarative automation flow and run lineage helpers (#13386, Step 0 for #13365).
+const automationFlowRow = (o: { id: string; owner: string }) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  name: 'RLS matrix flow',
+  status: 'draft',
+  trigger_type: 'event',
+  trigger_event: 'crm.deal.won',
+  trigger_config: '{}',
+  conditions: '{"combinator":"and","rules":[]}',
+  steps: '[{"id":"s1","kind":"action","actionType":"kernel.notification.dispatch","config":{}}]',
+  required_modules: '{crm}',
+  max_risk: 'R1',
+  created_by: o.owner,
+  updated_by: o.owner,
+});
+const automationFlowRunRow = (o: { id: string; owner: string }, flowId: string) => {
+  const eventId = randomUUID();
+  return {
+    org_id: o.id,
+    id: randomUUID(),
+    flow_id: flowId,
+    flow_version: 1,
+    trigger_event_id: eventId,
+    trigger_event_type: 'crm.deal.won',
+    idempotency_key: `rls-matrix:${randomUUID()}`,
+    causation_root_event_id: eventId,
+    recursion_depth: 0,
+    acting_user_id: o.owner,
+    next_step_index: 0,
+    status: 'queued',
+  };
+};
+const automationFlowStepRunRow = (o: { id: string }, runId: string) => ({
+  org_id: o.id,
+  id: randomUUID(),
+  run_id: runId,
+  step_index: 0,
+  step_id: 's1',
+  step_kind: 'action',
+  action_type: 'kernel.notification.dispatch',
+  risk_tier: 'R1',
+  execution_mode: 'auto_executed',
+  status: 'succeeded',
+  step_idempotency_key: `flow:${runId}:step:0`,
+  input_summary: '{}',
+  output_summary: '{}',
 });
 // A member's connected outside calendar (#2123, part of #1374). One per (org, member, provider, account), so every row
 // gets its own account; the rows belong to the owner, the user every member-context actor enters as.
@@ -9736,6 +9792,45 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
     }),
   },
   'ludy_kernel.auth_session_org': { make: (o) => ({ row: { org_id: o.id, user_id: o.owner, session_id: randomUUID() } }) },
+  // #13386 (Ludy Flows Slice 1a, Step 0 for #13365): declarative automation flows, run/step traces, and emitted-event lineage.
+  'ludy_kernel.automation_flow': { make: (o) => ({ row: automationFlowRow(o) }) },
+  'ludy_kernel.automation_flow_emitted_event': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      const run = automationFlowRunRow(o, flow.id);
+      const stepRun = automationFlowStepRunRow(o, run.id);
+      return {
+        setup: [
+          { table: 'ludy_kernel.automation_flow', values: flow },
+          { table: 'ludy_kernel.automation_flow_run', values: run },
+          { table: 'ludy_kernel.automation_flow_step_run', values: stepRun },
+        ],
+        row: { org_id: o.id, event_id: randomUUID(), run_id: run.id, step_run_id: stepRun.id },
+      };
+    },
+  },
+  'ludy_kernel.automation_flow_run': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      return {
+        setup: [{ table: 'ludy_kernel.automation_flow', values: flow }],
+        row: automationFlowRunRow(o, flow.id),
+      };
+    },
+  },
+  'ludy_kernel.automation_flow_step_run': {
+    make: (o) => {
+      const flow = automationFlowRow(o);
+      const run = automationFlowRunRow(o, flow.id);
+      return {
+        setup: [
+          { table: 'ludy_kernel.automation_flow', values: flow },
+          { table: 'ludy_kernel.automation_flow_run', values: run },
+        ],
+        row: automationFlowStepRunRow(o, run.id),
+      };
+    },
+  },
   // #1313: a member's weekly working hours, one row per weekday window.
   'ludy_kernel.availability_rule': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), user_id: o.owner, weekday: 1, start_minute: 540, end_minute: 1020, time_zone: 'Asia/Ho_Chi_Minh', created_by: o.owner } }),
@@ -17833,7 +17928,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           // A row of org A's default entity, written as the database owner: the table's trigger names its entity.
           const { rows: defaults } = await admin.query<{ id: string }>('SELECT id::text AS id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [orgs.A.id]);
           const defaultEntity = defaults[0]?.id;
-          const seeded = insertSql({ table, values: entityRow(orgs.A) });
+          const seeded = insertSql({ table, values: entityRow(orgs.A, defaultEntity ?? '') });
           const { rows: written } = await admin.query<{ entity: string | null }>(`${seeded.text} RETURNING legal_entity_id::text AS entity`, seeded.values);
           expect(written, `${table}: the entity row gets its record's entity`).toEqual([{ entity: defaultEntity }]);
           const { rows: orgLevel } = await admin.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table} WHERE org_id = $1 AND legal_entity_id IS NULL`, [orgs.A.id]);
@@ -17851,7 +17946,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
           expect(shared.rows, `${where}: org-level rows`).toEqual([{ n: orgLevel[0]?.n }]);
           if (can(table, 'ludy_app', 'INSERT')) {
             // Inserts: a row that names another entity is refused by RLS; an org-level row (the table's factory) is not.
-            const named = insertSql({ table, values: { ...entityRow(orgs.A), legal_entity_id: defaultEntity ?? '' } });
+            const named = insertSql({ table, values: { ...entityRow(orgs.A, defaultEntity ?? ''), legal_entity_id: defaultEntity ?? '' } });
             expect(await probe(scoped, (c) => c.query(named.text, named.values)), `${where} (insert): a row of another entity must be refused with 42501`).toMatchObject({
               ok: false,
               code: '42501',
@@ -17869,7 +17964,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
             const deleted = await probe(scoped, (c) => c.query(`DELETE FROM ${table} WHERE org_id = $1 AND ${others}`, [orgs.A.id]));
             expect(expectRows(deleted, `${where} (delete)`).rowCount, `${where}: rows of another entity deleted`).toBe(0);
           }
-          await expectScopedVyOutside(table, others, { ...entityRow(orgs.A), legal_entity_id: defaultEntity ?? '' });
+          await expectScopedVyOutside(table, others, { ...entityRow(orgs.A, defaultEntity ?? ''), legal_entity_id: defaultEntity ?? '' });
         });
       }
     });
