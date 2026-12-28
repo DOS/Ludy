@@ -135,7 +135,7 @@
 
 @media (min-width: 768px) {
   .accounting-sticky-filter {
-    top: 3rem; /* desktop global top bar height */
+    top: 0; /* inside desktop inset workspace inner scroller (#13348) */
   }
 }
 

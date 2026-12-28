@@ -229,5 +229,50 @@ describe('Navigation & Shell v2 Slice 1 (#13300)', () => {
     expect(pinButton).toContain('md:group-hover/nav-item:opacity-100');
     expect(pinButton).toContain('md:group-focus-within/nav-item:opacity-100');
     expect(pinButton).toContain('pointer-coarse:opacity-100');
+    expect(pinButton).toContain('md:bg-background/95');
+    // Secondary sidebar items use smooth rounded-xl pills inside the inset workspace sheet (#13348).
+    expect(html).toContain('rounded-xl');
+  });
+
+  it('implements DingTalk-style seamless L-frame chrome and rounded top-left inset workspace sheet (#13348)', () => {
+    const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.app-shell-workspace-sheet\s*\{\s*--shell-topbar-h:\s*calc\(2\.5rem \+ 1px\);/);
+
+    const topBarSrc = readFileSync(new URL('../src/components/global-top-bar.tsx', import.meta.url), 'utf8');
+    const topBarHeaderTag = topBarSrc.match(/<header[\s\S]*?data-testid="global-top-bar"[\s\S]*?>/)?.[0] ?? '';
+    expect(topBarHeaderTag).toContain('bg-sidebar');
+    expect(topBarHeaderTag).not.toContain('border-b');
+
+    const appRailSrc = readFileSync(new URL('../src/components/app-rail.tsx', import.meta.url), 'utf8');
+    expect(appRailSrc).toContain(
+      "isDrawer\n          ? 'flex w-14 shrink-0 flex-col items-center overflow-y-auto border-r border-sidebar-border bg-muted/55 py-1 pr-1.5 dark:bg-background/95'",
+    );
+    expect(appRailSrc).toContain(
+      "'hidden flex-col bg-sidebar transition-[width] duration-300 ease-out z-40 motion-reduce:transition-none md:sticky md:top-10 md:flex md:h-[calc(100dvh-var(--shell-topbar-h))] md:shrink-0'",
+    );
+
+    const orgLayoutSrc = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
+    expect(orgLayoutSrc).toContain('md:h-dvh md:min-h-0 md:overflow-hidden md:bg-sidebar');
+    expect(orgLayoutSrc).toContain('data-testid="desktop-workspace-sheet"');
+    expect(orgLayoutSrc).toContain('app-shell-workspace-sheet flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background');
+    expect(orgLayoutSrc).toContain('data-app-shell-scroller=""');
+    expect(orgLayoutSrc).toContain('md:overflow-y-auto');
+
+    const scrollRoomSrc = readFileSync(new URL('../src/lib/scroll-room.ts', import.meta.url), 'utf8');
+    expect(scrollRoomSrc).toContain("APP_SHELL_SCROLLER_SELECTOR = '[data-app-shell-scroller]'");
+
+    const inboxScreenSrc = readFileSync(new URL('../src/components/conversation-inbox-screen.tsx', import.meta.url), 'utf8');
+    expect(inboxScreenSrc).toContain('APP_SHELL_SCROLLER_SELECTOR');
+
+    const messengerSidebarSrc = readFileSync(new URL('../src/components/messenger/channel-sidebar.tsx', import.meta.url), 'utf8');
+    expect(messengerSidebarSrc).toContain('border-r border-border/60 bg-background');
+    expect(messengerSidebarSrc).toContain('rounded-xl');
+
+    const calendarSidebarSrc = readFileSync(new URL('../src/components/calendar/calendar-sidebar.tsx', import.meta.url), 'utf8');
+    expect(calendarSidebarSrc).toContain('rounded-xl');
+
+    const vySidebarSrc = readFileSync(new URL('../src/components/vy/vy-left-sidebar.tsx', import.meta.url), 'utf8');
+    expect(vySidebarSrc).toContain('lg:border-r lg:border-border/60 lg:bg-background');
+    expect(vySidebarSrc).toContain('rounded-xl');
   });
 });

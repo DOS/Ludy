@@ -5156,6 +5156,9 @@ export function SignTemplatesPage() {
           pendingCreatedIdRef.current = templateId;
           pendingDetailFocusIdRef.current = templateId;
           setSelectedId(templateId);
+          if (typeof document !== 'undefined') {
+            document.querySelector<HTMLElement>('[data-app-shell-scroller]')?.scrollTo({ top: 0 });
+          }
           if (typeof window !== 'undefined') window.scrollTo({ top: 0 });
           // Already shown: focus now, the effect only runs when the shown template changes.
           if (shownDetailId === templateId) {

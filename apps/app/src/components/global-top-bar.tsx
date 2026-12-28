@@ -104,7 +104,7 @@ export function GlobalTopBar({
     <header
       ref={headerRef}
       data-testid="global-top-bar"
-      className="hidden h-10 shrink-0 items-center justify-between gap-3 border-b bg-sidebar px-3 md:flex print:hidden"
+      className="hidden h-10 shrink-0 items-center justify-between gap-3 bg-sidebar px-3 md:flex print:hidden"
     >
       {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
       <div className="flex shrink-0 items-center gap-1">

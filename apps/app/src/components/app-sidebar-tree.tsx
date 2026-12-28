@@ -172,7 +172,7 @@ export function AppSidebarTree({
           aria-controls={isExpanded && children ? resolvedListId : undefined}
           aria-label={toggleLabel}
           data-testid={toggleTestId}
-          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none md:size-6 md:min-h-0 md:min-w-0"
+          className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:size-6 md:min-h-0 md:min-w-0"
         >
           <NavIcon
             name="chevronRight"

@@ -3874,7 +3874,7 @@ export function MyWorkPage() {
     <div
       role="rowgroup"
       data-testid="my-work-table-header"
-      className="max-md:sr-only md:sticky md:top-10 md:z-10 md:border-b md:border-border md:bg-background/95 md:backdrop-blur-xs"
+      className="max-md:sr-only md:sticky md:top-0 md:z-10 md:border-b md:border-border md:bg-background/95 md:backdrop-blur-xs"
     >
       <div
         role="row"

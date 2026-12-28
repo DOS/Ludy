@@ -686,12 +686,15 @@ describe('SH-8: Slim 40px Global Top Bar and unified 224px single-column sidebar
     // Analytics desktop subsidebar is suppressed (rail-only full width).
     expect(shell('/acme/analytics', 'vi', undefined, undefined, { mode: 'sidebar' })).toBe('');
 
-    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301).
+    // Desktop sidebar width in org-layout uses unified 224px (w-56 via DESKTOP_SUB_SIDEBAR_WIDTH_CLASS) beside 76px AppRail (300px total), collapsing cleanly to w-0, inside the DingTalk-style rounded top-left inset workspace sheet, and mounts RouteTabStrip above Outlet (#11740, #12674, #13301, #13348).
     const orgLayout = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
+    expect(orgLayout).toContain('md:bg-sidebar');
+    expect(orgLayout).toContain('data-testid="desktop-workspace-sheet"');
+    expect(orgLayout).toContain('md:rounded-tl-2xl md:border-t md:border-l md:border-border/70 md:bg-background');
     expect(orgLayout).toContain('overflow-hidden');
     expect(orgLayout).toContain('w-0 border-r-0');
     expect(orgLayout).toContain('DESKTOP_SUB_SIDEBAR_WIDTH_CLASS');
-    expect(orgLayout).toContain('border-r border-sidebar-border');
+    expect(orgLayout).toContain('border-r border-border/60');
     expect(orgLayout).toContain('<RouteTabStrip');
   });
 });

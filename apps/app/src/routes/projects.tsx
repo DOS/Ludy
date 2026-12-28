@@ -3742,7 +3742,7 @@ export function ProjectDetailView({
       <header
         data-testid="project-detail-header"
         data-nav-mode={projectNavMode}
-        className="z-20 flex flex-col border-b border-border bg-background/95 backdrop-blur-sm md:sticky md:top-10"
+        className="z-20 flex flex-col border-b border-border bg-background/95 backdrop-blur-sm md:sticky md:top-0"
       >
         <div className="flex min-h-11.5 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1 md:flex-nowrap md:px-4">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">

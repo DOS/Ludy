@@ -875,7 +875,7 @@ function MeetingSyncedMediaColumn({
       tabIndex={-1}
       className={cn(
         'meetings-detail-side-pane min-w-0 space-y-6 focus:outline-none',
-        isTwoColumnDesktop && 'lg:sticky lg:top-16 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:pr-1',
+        isTwoColumnDesktop && 'lg:sticky lg:top-4 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:pr-1',
       )}
       data-has-mini-player={hasMiniPlayerVisible ? 'true' : undefined}
       hidden={!showMediaAndTranscript}
