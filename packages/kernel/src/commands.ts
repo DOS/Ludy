@@ -1808,8 +1808,7 @@ export const rejectRunBatch = defineCommand({
       items: results.map((r) =>
         r.outcome === 'rejected'
           ? { id: r.id, outcome: r.outcome }
-          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule },
-      ),
+          : { id: r.id, outcome: r.outcome, code: r.code, rule: r.rule }),
     });
     return { runId: input.runId, results };
   },
