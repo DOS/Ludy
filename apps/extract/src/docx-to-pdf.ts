@@ -2025,7 +2025,16 @@ async function wrapParagraphLayout(
                 if (wordExceedsMax) {
                   brokenWordThroughIdx = wordEndIdx;
                 } else {
-                  splitIdx = latinSplitIdx;
+                  let extendedSplitIdx = latinSplitIdx;
+                  while (
+                    extendedSplitIdx > 0 &&
+                    !lineTokens[extendedSplitIdx - 1]!.token.whitespace &&
+                    !lineTokens[extendedSplitIdx - 1]!.token.isTag &&
+                    isOnlyNoLineEndPunctuation(lineTokens[extendedSplitIdx - 1]!.token.text)
+                  ) {
+                    extendedSplitIdx -= 1;
+                  }
+                  splitIdx = extendedSplitIdx;
                 }
               }
             }

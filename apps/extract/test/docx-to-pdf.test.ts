@@ -1436,6 +1436,61 @@ describe('docx_to_pdf CJK fonts, wrapping, run styling, and unsupported glyph wa
     }
   });
 
+  it('carries separately styled full-width opening brackets along with a wrapped Latin word (#13437)', async () => {
+    const drawn: Array<{ text: string; y: number }> = [];
+    const origDrawText = PdfFontContext.prototype.drawText;
+    const drawSpy = vi.spyOn(PdfFontContext.prototype, 'drawText').mockImplementation(async function (
+      this: PdfFontContext,
+      page,
+      raw,
+      options,
+    ) {
+      drawn.push({ text: raw, y: options.y });
+      return origDrawText.call(this, page, raw, options);
+    });
+
+    try {
+      // First column = 1680 twips = 84pt; inner width = 84 - 12 = 72pt.
+      // "MM《ABC" (~52.5pt) fits line 1, "MM《ABCDEF》" (~86pt) overflows, "《ABCDEF》" (~67pt) fits line 2.
+      const docx = buildDocx({
+        'word/document.xml': [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">',
+          '<w:body>',
+          '<w:tbl>',
+          '<w:tblGrid><w:gridCol w:w="1680"/><w:gridCol w:w="7985"/></w:tblGrid>',
+          '<w:tr><w:tc>',
+          '<w:p>',
+          '<w:r><w:t>MM</w:t></w:r>',
+          '<w:r><w:rPr><w:b/></w:rPr><w:t>《</w:t></w:r>',
+          '<w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>ABC</w:t></w:r>',
+          '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>DEF》</w:t></w:r>',
+          '</w:p>',
+          '</w:tc><w:tc><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:tc></w:tr>',
+          '</w:tbl>',
+          '</w:body></w:document>',
+        ].join(''),
+      });
+
+      const res = await convertDocxToPdf(docx);
+      expect(res.warnings).toEqual([]);
+
+      const byY = new Map<number, string>();
+      for (const item of drawn) {
+        const yKey = Math.round(item.y * 10);
+        byY.set(yKey, (byY.get(yKey) ?? '') + item.text);
+      }
+      const lines = Array.from(byY.entries())
+        .sort((a, b) => b[0] - a[0])
+        .map((entry) => entry[1].trim())
+        .filter((line) => line.length > 0 && line !== 'OK');
+
+      expect(lines).toEqual(['MM', '《ABCDEF》']);
+    } finally {
+      drawSpy.mockRestore();
+    }
+  });
+
   it('loads the Korean subset for enclosed Hangul symbols regardless of preceding Hangul text (#13437)', async () => {
     for (const sample of ['㈜한국', '한국㈜', '㈜']) {
       const embedSpy = vi.spyOn(PDFDocument.prototype, 'embedFont');
