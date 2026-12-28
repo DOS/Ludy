@@ -16,7 +16,7 @@ import {
   upsertIdentity,
   type FlowDispatchResult,
 } from '@ludy/kernel';
-import type { FlowView } from '@ludy/kernel-contract';
+import type { FlowTemplateView, FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -572,6 +572,7 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
     expect(einvoiceInbox.engage).not.toBeNull();
     expect(einvoiceInbox.engage!.command).toBe('finance.einvoice_draft.create_approved');
     expect(einvoiceInbox.engage!.about.some((a) => a.label === 'party')).toBe(true);
+    expect(einvoiceInbox.engage!.fields.some((f) => f.key === 'currency' && f.value === 'VND')).toBe(true);
 
     // 2. finance.payment_reminder.send_approved also returns a non-null engage preview in kernel.inbox.get.
     const reminderFlow = await app.execute<FlowView>(
@@ -663,5 +664,54 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
       return res.rows[0];
     });
     expect(voucherRow?.payload.date).toBe('2025-11-15');
+  });
+
+  it('lists and 1-click installs all 12 curated starter templates', async () => {
+    let channelId = '';
+    let projectId = '';
+    await admin(async (c) => {
+      channelId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_messenger.channel (org_id, kind, name, is_default, created_by)
+           VALUES ($1, 'public', 'Templates General', false, $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_messenger.channel_member (org_id, channel_id, user_id, role, added_by)
+         VALUES ($1, $2, $3, 'owner', $3)`,
+        [orgId, channelId, owner],
+      );
+      projectId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_projects.project (org_id, name, owner_user_id, created_by)
+           VALUES ($1, 'Templates Onboarding', $2, $2) RETURNING id`,
+          [orgId, owner],
+        )
+      ).rows[0]!.id;
+    });
+
+    const templates = await app.query<FlowTemplateView[]>(
+      'kernel.flow.templates.list',
+      {},
+      { orgId, actor: asUser(owner) },
+    );
+    expect(templates).toHaveLength(12);
+    const keys = new Set(templates.map((t) => t.templateKey));
+    expect(keys.size).toBe(12);
+
+    for (const tpl of templates) {
+      const installed = await app.execute<FlowView>(
+        'kernel.flow.install_template',
+        {
+          templateKey: tpl.templateKey,
+          enable: false,
+          overrides: { channelId, projectId },
+        },
+        { orgId, actor: asUser(owner) },
+      );
+      expect(installed.status).toBe('draft');
+      expect(installed.templateKey).toBe(tpl.templateKey);
+    }
   });
 });

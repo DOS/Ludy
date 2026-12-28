@@ -134,6 +134,8 @@ export async function runAutomationFlowAiJob(
 
   if (preflight.confidentialBlocked) {
     outcome = degrade('CONFIDENTIAL_AI_BLOCKED');
+  } else if (preflight.entitlementBlocked) {
+    outcome = degrade('COWORKER_NOT_ENTITLED');
   } else if (preflight.killSwitchBlocked) {
     outcome = degrade('AI_KILL_SWITCH');
   } else if (!deps.flowAiRunner) {

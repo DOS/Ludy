@@ -61,7 +61,7 @@ import {
   type RuleOverrideStats,
 } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
-import { engageAboutOf, engageViewOf } from './engage-view.ts';
+import { engageAboutOf, engageExtraFieldsOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
@@ -952,7 +952,16 @@ export const inboxGet = defineQuery({
             .limit(20)
             .execute()
         : [];
-    const engage = (ctx.role === 'owner' || ctx.role === 'admin') && isEngageCardKind(row.kind) ? engageViewOf(row.kind, row.command, row.payload, await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload, ctx.query, row.status)) : null;
+    const engage =
+      (ctx.role === 'owner' || ctx.role === 'admin') && isEngageCardKind(row.kind)
+        ? engageViewOf(
+            row.kind,
+            row.command,
+            row.payload,
+            await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload, ctx.query, row.status),
+            await engageExtraFieldsOf(ctx.trx, ctx.orgId, row.command, row.payload),
+          )
+        : null;
     const journalVoucher = parseJournalVoucher(row.kind, row.command, row.payload);
     // Supplier bank account metadata is strictly owner/admin only (matching engage), never exposed to member or viewer roles.
     const parsedSupplierPayment = ctx.role === 'owner' || ctx.role === 'admin' ? parseSupplierPayment(row.kind, row.payload) : null;

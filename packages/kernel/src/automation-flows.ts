@@ -93,6 +93,7 @@ import {
   normalizeTriggerEvent,
   type NormalizedTriggerRef,
 } from './automation-flow-triggers.ts';
+import { PAID_COWORKER_KEYS } from './coworker-chat.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
 import { offAppsOf } from './org-apps.ts';
 
@@ -925,8 +926,16 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
           quoteLines = mappedLines;
           if (!amountStr) amountStr = quote.subtotal || quote.total;
         } else if (!amountStr) {
-          // Fall back to pre-tax subtotal with 0% VAT rather than double-taxing quote.total.
-          amountStr = quote.subtotal && money(quote.subtotal).gt(0) ? quote.subtotal : quote.total;
+          const explicitVat = typeof raw.vatRate === 'string' && raw.vatRate.trim().length > 0;
+          // Without mapped item lines, default vatRate for quotes is '0', so preserve quote.total
+          // unless an explicit vatRate was supplied (in which case use pre-tax quote.subtotal).
+          amountStr = explicitVat
+            ? quote.subtotal && money(quote.subtotal).gt(0)
+              ? quote.subtotal
+              : quote.total
+            : quote.total && money(quote.total).gt(0)
+              ? quote.total
+              : quote.subtotal;
         }
       }
     }
@@ -1446,6 +1455,8 @@ async function prepareFinanceVoucherProposal(
           typeof input.payload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.payload.date.trim())
             ? input.payload.date.trim()
             : (resolvedPaidDate ?? vietnamDateIso(ctx.now));
+        const isCollectionFallback =
+          isUuid(input.payload.eventId) || isUuid(input.payload.intentId);
         const synthesized = {
           type: rawType,
           date: dateStr,
@@ -1454,7 +1465,7 @@ async function prepareFinanceVoucherProposal(
           description: rawDesc.slice(0, 300),
           lines: [
             {
-              account: resolvedPartyId ? '131' : '511',
+              account: resolvedPartyId ? '131' : isCollectionFallback ? '3388' : '511',
               amount: amountDec.toFixed(),
             },
           ],
@@ -2082,16 +2093,13 @@ async function hydrateTriggerSnapshot(
         .executeTakeFirst();
       values['invoice.id'] = record.id;
       values['invoice.overdueDays'] = overdueDays;
-      const hasLiveAmountDue =
-        typeof ref.scalars.amountDue === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(ref.scalars.amountDue);
-      values['invoice.amountDue'] = hasLiveAmountDue ? (ref.scalars.amountDue as string) : record.total;
-      const liveCurrency =
-        hasLiveAmountDue &&
-        typeof ref.scalars.currency === 'string' &&
-        /^[A-Z]{3}$/.test(ref.scalars.currency.trim().toUpperCase())
-          ? ref.scalars.currency.trim().toUpperCase()
-          : record.currency;
-      values['invoice.currency'] = liveCurrency;
+      const hasValidLiveAmountDue =
+        typeof ref.scalars.amountDue === 'string' &&
+        /^\d{1,12}(\.\d{1,6})?$/.test(ref.scalars.amountDue) &&
+        money(ref.scalars.amountDue).greaterThan(0) &&
+        money(ref.scalars.amountDue).lessThanOrEqualTo(money(record.total));
+      values['invoice.amountDue'] = hasValidLiveAmountDue ? (ref.scalars.amountDue as string) : record.total;
+      values['invoice.currency'] = record.currency;
       values['invoice.legalEntityId'] = record.legalEntityId;
       values['party.id'] = record.partyId;
       values['party.hasZaloConsent'] = Boolean(zaloContact);
@@ -3999,10 +4007,21 @@ export const flowDispatch = defineCommand({
           proposalPayload.lastSeenSeq === undefined
         ) {
           let capturedSeq: number | null = null;
-          for (const outMap of stepOutputs.values()) {
-            const candidate = outMap.get('sourceMessageSeq');
+          const rawBody = typeof rawProposalPayload.body === 'string' ? rawProposalPayload.body : '';
+          for (const match of rawBody.matchAll(/\{\{\s*steps\.([a-zA-Z0-9_-]+)\./g)) {
+            const refStepId = match[1];
+            if (!refStepId) continue;
+            const candidate = stepOutputs.get(refStepId)?.get('sourceMessageSeq');
             if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) {
               capturedSeq = candidate;
+            }
+          }
+          if (capturedSeq === null) {
+            for (const outMap of stepOutputs.values()) {
+              const candidate = outMap.get('sourceMessageSeq');
+              if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0) {
+                capturedSeq = candidate;
+              }
             }
           }
           if (capturedSeq === null) {
@@ -5055,7 +5074,11 @@ async function resolveCanonicalAgentTargets(
   trx: Transaction<Database>,
   orgId: string,
   coworkerKey: CoworkerKey,
-): Promise<{ readonly targets: string[]; readonly primaryAgentId: string | null }> {
+): Promise<{
+  readonly targets: string[];
+  readonly primaryAgentId: string | null;
+  readonly entitlementBlocked: boolean;
+}> {
   const modules = COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel'];
   const { rows: agentRows } = await sql<{ id: string }>`
     SELECT DISTINCT a.id::text AS id
@@ -5081,10 +5104,11 @@ async function resolveCanonicalAgentTargets(
     targets.add(id);
   }
 
+  let entitlementBlocked = false;
   if (coworkerKey !== 'analytics') {
     const entitlements = await trx
       .selectFrom('ludy_kernel.org_coworker_entitlement')
-      .select(['id', 'external_agent_id'])
+      .select(['id', 'external_agent_id', 'status', 'billing_entitled', 'billing_disabled'])
       .where('org_id', '=', orgId)
       .where('coworker_key', '=', coworkerKey)
       .execute();
@@ -5094,9 +5118,18 @@ async function resolveCanonicalAgentTargets(
         targets.add(ent.external_agent_id.toLowerCase());
       }
     }
+    if ((PAID_COWORKER_KEYS as ReadonlySet<string>).has(coworkerKey)) {
+      entitlementBlocked = !entitlements.some(
+        (ent) => ent.status === 'active' && ent.billing_entitled === true && ent.billing_disabled !== true,
+      );
+    } else if (coworkerKey === 'gm' || coworkerKey === 'system') {
+      entitlementBlocked = entitlements.some(
+        (ent) => ent.status !== 'active' || ent.billing_disabled === true,
+      );
+    }
   }
 
-  return { targets: [...targets], primaryAgentId };
+  return { targets: [...targets], primaryAgentId, entitlementBlocked };
 }
 
 async function checkFourLevelKillSwitch(
@@ -5203,6 +5236,7 @@ export type FlowAiPreflightResult =
       readonly onAiUnavailable: FlowAiUnavailableMode;
       readonly killSwitchBlocked: boolean;
       readonly killSwitchLevel: 'global' | 'org' | 'module' | 'agent' | null;
+      readonly entitlementBlocked: boolean;
       readonly confidentialBlocked: boolean;
       readonly fallbackTainted: boolean;
       readonly effectiveModule: string;
@@ -5401,11 +5435,11 @@ export const flowAiPreflight = defineCommand({
     const triggerModule = FLOW_TRIGGER_SPECS[triggerEvent].module;
     const coworkerKey = resolveStepCoworkerKey(step.config, triggerModule);
     const coworkerModules = COWORKER_MODULES_MAP[coworkerKey] ?? ['kernel'];
-    const { targets: agentTargets, primaryAgentId } = await resolveCanonicalAgentTargets(
-      ctx.trx,
-      ctx.orgId,
-      coworkerKey,
-    );
+    const {
+      targets: agentTargets,
+      primaryAgentId,
+      entitlementBlocked,
+    } = await resolveCanonicalAgentTargets(ctx.trx, ctx.orgId, coworkerKey);
     const killSwitch = await checkFourLevelKillSwitch(
       ctx.trx,
       ctx.orgId,
@@ -5570,6 +5604,7 @@ export const flowAiPreflight = defineCommand({
       onAiUnavailable: step.onAiUnavailable ?? 'use_deterministic_fallback',
       killSwitchBlocked: killSwitch.blocked,
       killSwitchLevel: killSwitch.level,
+      entitlementBlocked,
       confidentialBlocked: hydrated.confidential,
       fallbackTainted,
       effectiveModule: triggerModule,
@@ -5786,14 +5821,32 @@ export const flowScheduleCandidates = defineCommand({
     }
 
     let offApps: readonly string[] | null = null;
+    let moduleDisabled = false;
     for (const mod of flow.required_modules) {
       if (mod === 'kernel') continue;
       if (ctx.appEnabled) {
-        if (!(await ctx.appEnabled(mod))) return { candidates: [] };
+        if (!(await ctx.appEnabled(mod))) {
+          moduleDisabled = true;
+          break;
+        }
       } else {
         if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
-        if (!ctx.installed(mod) || offApps.includes(mod)) return { candidates: [] };
+        if (!ctx.installed(mod) || offApps.includes(mod)) {
+          moduleDisabled = true;
+          break;
+        }
       }
+    }
+    if (moduleDisabled) {
+      // Advance last_swept_at so flows belonging to orgs with disabled apps rotate to the back
+      // of the bounded cross-org sweep queue instead of starving active orgs.
+      await ctx.trx
+        .updateTable('ludy_kernel.automation_flow')
+        .set({ last_swept_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', flow.id)
+        .execute();
+      return { candidates: [] };
     }
 
     // Bound candidates to remaining free concurrent active-run slots for the org so runs parked

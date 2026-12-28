@@ -5,7 +5,8 @@
 //   - 4-level kill switches (global, org, module, canonical agent UUID) + AI-off fallback + budget exhaustion stop_run
 //   - 4-site approval policy parity (finance.einvoice_draft.create_approved & finance.payment_reminder.send_approved)
 //     and batch-eligibility via kernel.proposal.approve_many while preserving SINGLE_APPROVAL_COMMANDS
-//   - 12 curated starter templates + 1-click installer + Template #8 duplicate-proposal prevention
+//   - Template #8 duplicate finance receipt proposal prevention
+//   - Paid coworker entitlement enforcement (COWORKER_NOT_ENTITLED fallback)
 //   - Bounded scheduled sweeps (crm.deal.stale) & 90-day retention pruning without breaking proposal provenance
 // Self-contained: imports only workspace packages, ./fixtures/** helpers, and the kernel files under test.
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,7 +31,7 @@ import {
   type BulkApproveResult,
   type FlowDispatchResult,
 } from '@ludy/kernel';
-import type { FlowTemplateView, FlowView } from '@ludy/kernel-contract';
+import type { FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -287,6 +288,14 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
           [orgId, owner],
         )
       ).rows[0]!.id;
+
+      // Hire & billing-entitle 'sales' so AI metering & kill-switch tests exercise the live AI path.
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (
+           org_id, coworker_key, status, billing_entitled, billing_disabled, updated_by
+         ) VALUES ($1, 'sales', 'active', true, false, $2)`,
+        [orgId, owner],
+      );
     });
   }, 300_000);
 
@@ -827,35 +836,18 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
     });
   });
 
-  it('lists and 1-click installs all 12 curated starter templates and prevents duplicate proposals on Template #8', async () => {
-    const templates = await app.query<FlowTemplateView[]>(
-      'kernel.flow.templates.list',
-      {},
+  it('prevents duplicate finance receipt proposals on Template #8 (payment_received_alert_voucher)', async () => {
+    const tpl8 = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      {
+        templateKey: 'payment_received_alert_voucher',
+        enable: true,
+        overrides: { channelId, projectId },
+      },
       { orgId, actor: asUser(owner) },
     );
-    expect(templates).toHaveLength(12);
-    const keys = new Set(templates.map((t) => t.templateKey));
-    expect(keys.size).toBe(12);
-
-    const installedByKey = new Map<string, FlowView>();
-    for (const tpl of templates) {
-      const wantEnabled = tpl.templateKey === 'payment_received_alert_voucher';
-      const installed = await app.execute<FlowView>(
-        'kernel.flow.install_template',
-        {
-          templateKey: tpl.templateKey,
-          enable: wantEnabled,
-          overrides: { channelId, projectId },
-        },
-        { orgId, actor: asUser(owner) },
-      );
-      expect(installed.status).toBe(wantEnabled ? 'enabled' : 'draft');
-      expect(installed.templateKey).toBe(tpl.templateKey);
-      installedByKey.set(tpl.templateKey, installed);
-    }
-
-    // Template #8 (payment_received_alert_voucher) is enabled on 1-click install; verify duplicate-proposal prevention.
-    const tpl8 = installedByKey.get('payment_received_alert_voucher')!;
+    expect(tpl8.status).toBe('enabled');
+    expect(tpl8.templateKey).toBe('payment_received_alert_voucher');
 
     let existingEventId = '';
     let freshEventId = '';
@@ -1370,5 +1362,72 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       ).rows[0];
       expect(hrTask?.title).toBe('Ho so bao mat da ky xong, vui long luu tru HR');
     });
+  });
+
+  it('blocks unhired or unentitled paid coworkers from invoking AI and falls back deterministically', async () => {
+    const unhiredFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Unhired Finance Coworker AI Guard',
+        triggerType: 'event',
+        triggerEvent: 'crm.deal.won',
+        steps: [
+          {
+            id: 'ai_fin',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: {
+              coworkerKey: 'finance',
+              language: 'vi',
+              fallbackText: 'Deterministic finance fallback',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: unhiredFlow.id }, { orgId, actor: asUser(owner) });
+
+    const eventId = randomUUID();
+    const parked = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId,
+        flowId: unhiredFlow.id,
+        triggerEventId: eventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    expect(parked.status).toBe('waiting_ai');
+
+    let calls = 0;
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: worker,
+        flowAiRunner: {
+          executeStep: async () => {
+            calls += 1;
+            throw new Error('LLM must not be invoked when paid coworker is not hired/entitled');
+          },
+        },
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId,
+        flowId: unhiredFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: eventId,
+        triggerEventType: 'crm.deal.won',
+        rawPayload: { dealId },
+      },
+    );
+    expect(calls).toBe(0);
+    expect(aiRes.resume).toBe(true);
+    expect(aiRes.executionMode).toBe('ai_fallback');
+    expect(aiRes.reasonCode).toBe('COWORKER_NOT_ENTITLED');
   });
 });
