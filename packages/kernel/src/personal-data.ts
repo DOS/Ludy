@@ -608,6 +608,87 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Dy proposed follow-up task title from a synced sales email; redacted on PDPL erasure (#13111)',
   },
+  // Ludy Mail (#13414, #13487, ADR-0071): connected mailbox metadata and synced/draft message & thread content.
+  'ludy_mail.mailbox_account.email_address': {
+    kind: 'email',
+    handling: 'keep_record',
+    reason: 'Connected Ludy Mail mailbox address (#13487): private mailboxes are hidden from other members by RLS and removed via mail.mailbox.disconnect, member removal, or org offboarding',
+  },
+  'ludy_mail.mailbox_account.display_name': {
+    kind: 'name',
+    handling: 'keep_record',
+    reason: 'Connected Ludy Mail mailbox display name (#13487): removed via mail.mailbox.disconnect, member removal, or org offboarding',
+  },
+  'ludy_mail.mailbox_account.signature_markdown': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Connected Ludy Mail mailbox signature text (#13487): owned by the mailbox and cleared when the mailbox is disconnected or purged',
+  },
+  'ludy_mail.message.from_address': {
+    kind: 'email',
+    handling: 'erase',
+    reason: 'Sender email address on a Ludy Mail message; redacted on PDPL erasure for accessible shared and own rows (#13487)',
+  },
+  'ludy_mail.message.from_name': {
+    kind: 'name',
+    handling: 'erase',
+    reason: 'Sender display name on a Ludy Mail message; cleared on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message.to_addresses': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'To recipient address list JSONB on a Ludy Mail message; matching mentions are redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message.cc_addresses': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Cc recipient address list JSONB on a Ludy Mail message; matching mentions are redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message.bcc_addresses': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Bcc recipient address list JSONB on a Ludy Mail message; matching mentions are redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message.subject': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Subject line on a Ludy Mail message; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message.body_text': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Plain-text body on a Ludy Mail message; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.thread.subject': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Subject line on a Ludy Mail thread; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.thread.snippet': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Preview snippet on a Ludy Mail thread; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.thread.participants': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Participant address list JSONB on a Ludy Mail thread; matching mentions are redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.thread.ai_summary': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'AI summary on a Ludy Mail thread; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.thread.ai_action_items': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'AI action items JSONB on a Ludy Mail thread; redacted on PDPL erasure (#13487)',
+  },
+  'ludy_mail.message_attachment.filename': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Attachment filename on a Ludy Mail message; redacted on PDPL erasure (#13487)',
+  },
   // Org Uy ad-draft style optional brand-voice tagline (#2474): user-typed short tagline (<= 120 chars) that may hold a person's name, phone, or email.
   'ludy_ads.ad_style_profile.brand_tagline': {
     kind: 'free_text',
@@ -3715,7 +3796,7 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
 // handles a user's own account, and no tenant code reads them (control-plane-reads.test.ts).
 export const PERSONAL_DATA_NAME_PATTERN =
   '(^|_)(email|emails|phone|phones|address|addresses|tax_code|recipient|recipients|person_name|reviewer_name|display_name|from_address|to_address|national_id|id_number|birth_date|full_name)($|_)';
-export const PERSONAL_DATA_SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_email', 'ludy_notes', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign'] as const;
+export const PERSONAL_DATA_SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_email', 'ludy_mail', 'ludy_notes', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign'] as const;
 
 // The finder (#923): an owner or admin looks up one person by email address, phone number, or tax code or national ID
 // (digits), across the columns above that hold such a value, and gets every matching row as JSON (the search column
@@ -6985,6 +7066,17 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_crm.rep_mailbox_proposal.proposed_task_title',
   'ludy_ads.ad_style_profile.brand_tagline',
   'ludy_email.subscription.operator_note',
+  'ludy_mail.message.to_addresses',
+  'ludy_mail.message.cc_addresses',
+  'ludy_mail.message.bcc_addresses',
+  'ludy_mail.message.subject',
+  'ludy_mail.message.body_text',
+  'ludy_mail.thread.subject',
+  'ludy_mail.thread.snippet',
+  'ludy_mail.thread.participants',
+  'ludy_mail.thread.ai_summary',
+  'ludy_mail.thread.ai_action_items',
+  'ludy_mail.message_attachment.filename',
 ]);
 // The meeting text columns the redaction of ludy_meetings.personal_erase would change, left as they are for a short number (#3064).
 const SHORT_NUMBER_MEETING_COLUMNS = new Set([
@@ -14280,6 +14372,167 @@ export const personalDataErase = defineCommand({
         add('ludy_crm.rep_mailbox_message.body_text', Number(counts.body_count));
         add('ludy_crm.rep_mailbox_proposal.summary', Number(counts.proposal_summary_count));
         add('ludy_crm.rep_mailbox_proposal.proposed_task_title', Number(counts.proposal_title_count));
+      }
+    }
+
+    // Ludy Mail (#13487, ADR-0071): redact accessible shared and own-mailbox rows under RLS
+    // (other users' private mailboxes remain strictly hidden per ADR-0071).
+    // Clears sanitized_html_key whenever a message is redacted so /api/mail/message-preview never serves stale PII,
+    // and invalidates draft_version/draft_content_hash + reverts queued->draft so erased content cannot send without fresh approval.
+    {
+      const fromMatch = columnMatch('email', probe, sql.ref('m.from_address'));
+      if (fromMatch) {
+        const { rows: redactedFrom } = await sql<{ id: string }>`
+          UPDATE ludy_mail.message m
+             SET from_address = 'redacted@erased.invalid',
+                 from_name = NULL,
+                 sanitized_html_key = NULL,
+                 pii_erased_at = ${ctx.now},
+                 draft_version = CASE WHEN m.status IN ('draft', 'queued') THEN m.draft_version + 1 ELSE m.draft_version END,
+                 draft_content_hash = CASE WHEN m.status IN ('draft', 'queued') THEN NULL ELSE m.draft_content_hash END,
+                 status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                 external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
+                 updated_at = ${ctx.now}
+           WHERE m.org_id = ${ctx.orgId}::uuid
+             AND ${fromMatch}
+           RETURNING m.id`.execute(ctx.trx);
+        add('ludy_mail.message.from_address', redactedFrom.length);
+        add('ludy_mail.message.from_name', redactedFrom.length);
+      }
+      if (!shortNumber) {
+        const redactAddrArray = (col: RawBuilder<unknown>) => sql`
+          COALESCE(
+            (
+              SELECT pg_catalog.jsonb_agg(
+                CASE
+                  WHEN pg_catalog.jsonb_typeof(elem) = 'object' THEN
+                    pg_catalog.jsonb_build_object(
+                      'email', CASE WHEN ${freeTextMatch(probe, sql`COALESCE(elem ->> 'email', '')`)} THEN 'redacted@erased.invalid' ELSE elem ->> 'email' END,
+                      'name', CASE WHEN elem ? 'name' AND ${freeTextMatch(probe, sql`COALESCE(elem ->> 'name', '')`)} THEN ${REDACTED_MARK} ELSE elem ->> 'name' END
+                    )
+                  WHEN pg_catalog.jsonb_typeof(elem) = 'string' AND ${freeTextMatch(probe, sql`(elem #>> '{}')`)}
+                    THEN pg_catalog.to_jsonb(${REDACTED_MARK}::text)
+                  ELSE elem
+                END
+              )
+              FROM pg_catalog.jsonb_array_elements(${col}) AS elem
+            ),
+            '[]'::jsonb
+          )`;
+        const msgFromNamePred = sql`m.from_name IS NOT NULL AND ${freeTextMatch(probe, sql.ref('m.from_name'))}`;
+        const msgToPred = freeTextMatch(probe, sql.ref('m.to_addresses'));
+        const msgCcPred = freeTextMatch(probe, sql.ref('m.cc_addresses'));
+        const msgBccPred = freeTextMatch(probe, sql.ref('m.bcc_addresses'));
+        const msgSubjPred = freeTextMatch(probe, sql.ref('m.subject'));
+        const msgBodyPred = freeTextMatch(probe, sql.ref('m.body_text'));
+        const { rows: msgRedacted } = await sql<{
+          from_name_hit: boolean;
+          to_hit: boolean;
+          cc_hit: boolean;
+          bcc_hit: boolean;
+          subj_hit: boolean;
+          body_hit: boolean;
+        }>`
+          WITH matched AS (
+            SELECT m.org_id, m.id,
+                   (${msgFromNamePred}) AS from_name_hit,
+                   (${msgToPred}) AS to_hit,
+                   (${msgCcPred}) AS cc_hit,
+                   (${msgBccPred}) AS bcc_hit,
+                   (${msgSubjPred}) AS subj_hit,
+                   (${msgBodyPred}) AS body_hit
+              FROM ludy_mail.message m
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND (${msgFromNamePred} OR ${msgToPred} OR ${msgCcPred} OR ${msgBccPred} OR ${msgSubjPred} OR ${msgBodyPred})
+             FOR UPDATE
+          )
+          UPDATE ludy_mail.message m
+             SET from_name = CASE WHEN matched.from_name_hit THEN NULL ELSE m.from_name END,
+                 to_addresses = CASE WHEN matched.to_hit THEN ${redactAddrArray(sql.ref('m.to_addresses'))} ELSE m.to_addresses END,
+                 cc_addresses = CASE WHEN matched.cc_hit THEN ${redactAddrArray(sql.ref('m.cc_addresses'))} ELSE m.cc_addresses END,
+                 bcc_addresses = CASE WHEN matched.bcc_hit THEN ${redactAddrArray(sql.ref('m.bcc_addresses'))} ELSE m.bcc_addresses END,
+                 subject = CASE WHEN matched.subj_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.subject'), REDACTED_MARK)}, 1000) ELSE m.subject END,
+                 body_text = CASE WHEN matched.body_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.body_text'), REDACTED_MARK)}, 200000) ELSE m.body_text END,
+                 sanitized_html_key = NULL,
+                 pii_erased_at = ${ctx.now},
+                 draft_version = CASE WHEN m.status IN ('draft', 'queued') THEN m.draft_version + 1 ELSE m.draft_version END,
+                 draft_content_hash = CASE WHEN m.status IN ('draft', 'queued') THEN NULL ELSE m.draft_content_hash END,
+                 status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                 external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
+                 updated_at = ${ctx.now}
+            FROM matched
+           WHERE m.org_id = matched.org_id
+             AND m.id = matched.id
+          RETURNING matched.from_name_hit, matched.to_hit, matched.cc_hit, matched.bcc_hit, matched.subj_hit, matched.body_hit`.execute(ctx.trx);
+        add('ludy_mail.message.from_name', msgRedacted.filter((r) => r.from_name_hit).length);
+        add('ludy_mail.message.to_addresses', msgRedacted.filter((r) => r.to_hit).length);
+        add('ludy_mail.message.cc_addresses', msgRedacted.filter((r) => r.cc_hit).length);
+        add('ludy_mail.message.bcc_addresses', msgRedacted.filter((r) => r.bcc_hit).length);
+        add('ludy_mail.message.subject', msgRedacted.filter((r) => r.subj_hit).length);
+        add('ludy_mail.message.body_text', msgRedacted.filter((r) => r.body_hit).length);
+
+        const thrSubjPred = freeTextMatch(probe, sql.ref('t.subject'));
+        const thrSnipPred = freeTextMatch(probe, sql.ref('t.snippet'));
+        const thrPartPred = freeTextMatch(probe, sql.ref('t.participants'));
+        const thrAiSumPred = freeTextMatch(probe, sql.ref('t.ai_summary'));
+        const thrAiActPred = freeTextMatch(probe, sql.ref('t.ai_action_items'));
+        const { rows: thrRedacted } = await sql<{
+          subj_hit: boolean;
+          snip_hit: boolean;
+          part_hit: boolean;
+          sum_hit: boolean;
+          act_hit: boolean;
+        }>`
+          WITH matched AS (
+            SELECT t.org_id, t.id,
+                   (${thrSubjPred}) AS subj_hit,
+                   (${thrSnipPred}) AS snip_hit,
+                   (${thrPartPred}) AS part_hit,
+                   (t.ai_summary IS NOT NULL AND ${thrAiSumPred}) AS sum_hit,
+                   (t.ai_action_items IS NOT NULL AND ${thrAiActPred}) AS act_hit
+              FROM ludy_mail.thread t
+             WHERE t.org_id = ${ctx.orgId}::uuid
+               AND (${thrSubjPred} OR ${thrSnipPred} OR ${thrPartPred} OR (t.ai_summary IS NOT NULL AND ${thrAiSumPred}) OR (t.ai_action_items IS NOT NULL AND ${thrAiActPred}))
+             FOR UPDATE
+          )
+          UPDATE ludy_mail.thread t
+             SET subject = CASE WHEN matched.subj_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.subject'), REDACTED_MARK)}, 1000) ELSE t.subject END,
+                 snippet = CASE WHEN matched.snip_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.snippet'), REDACTED_MARK)}, 600) ELSE t.snippet END,
+                 participants = CASE WHEN matched.part_hit THEN ${redactAddrArray(sql.ref('t.participants'))} ELSE t.participants END,
+                 ai_summary = CASE WHEN matched.sum_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('t.ai_summary'), REDACTED_MARK)}, 2000) ELSE t.ai_summary END,
+                 ai_action_items = CASE WHEN matched.act_hit THEN '[]'::jsonb ELSE t.ai_action_items END,
+                 updated_at = ${ctx.now}
+            FROM matched
+           WHERE t.org_id = matched.org_id
+             AND t.id = matched.id
+          RETURNING matched.subj_hit, matched.snip_hit, matched.part_hit, matched.sum_hit, matched.act_hit`.execute(ctx.trx);
+        add('ludy_mail.thread.subject', thrRedacted.filter((r) => r.subj_hit).length);
+        add('ludy_mail.thread.snippet', thrRedacted.filter((r) => r.snip_hit).length);
+        add('ludy_mail.thread.participants', thrRedacted.filter((r) => r.part_hit).length);
+        add('ludy_mail.thread.ai_summary', thrRedacted.filter((r) => r.sum_hit).length);
+        add('ludy_mail.thread.ai_action_items', thrRedacted.filter((r) => r.act_hit).length);
+
+        const attFilePred = freeTextMatch(probe, sql.ref('a.filename'));
+        const { rows: attRedacted } = await sql<{ id: string; message_id: string }>`
+          UPDATE ludy_mail.message_attachment a
+             SET filename = COALESCE(NULLIF(pg_catalog.left(${freeTextRedact(probe, sql.ref('a.filename'), REDACTED_MARK)}, 512), ''), ${REDACTED_MARK})
+           WHERE a.org_id = ${ctx.orgId}::uuid
+             AND ${attFilePred}
+           RETURNING a.id, a.message_id`.execute(ctx.trx);
+        add('ludy_mail.message_attachment.filename', attRedacted.length);
+        if (attRedacted.length > 0) {
+          const affectedMsgIds = [...new Set(attRedacted.map((r) => r.message_id))];
+          await sql`
+            UPDATE ludy_mail.message m
+               SET draft_version = m.draft_version + 1,
+                   draft_content_hash = NULL,
+                   status = CASE WHEN m.status = 'queued' THEN 'draft' ELSE m.status END,
+                   external_call_key = CASE WHEN m.status = 'queued' THEN NULL ELSE m.external_call_key END,
+                   updated_at = ${ctx.now}
+             WHERE m.org_id = ${ctx.orgId}::uuid
+               AND m.id = ANY(${affectedMsgIds}::uuid[])
+               AND m.status IN ('draft', 'queued')`.execute(ctx.trx);
+        }
       }
     }
 

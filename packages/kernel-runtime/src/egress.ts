@@ -617,15 +617,23 @@ async function resolveTlsTarget(
   return answers[0] as { address: string; family: number };
 }
 
-function connectPinnedTcp(target: { address: string; family: number }, port: number, deadline: number): Promise<net.Socket> {
+function connectPinnedTcp(
+  target: { address: string; family: number },
+  port: number,
+  deadline: number,
+): Promise<{ socket: net.Socket; releaseErrorGuard: () => void }> {
   const ms = remaining(deadline);
-  return new Promise<net.Socket>((resolve, reject) => {
+  return new Promise<{ socket: net.Socket; releaseErrorGuard: () => void }>((resolve, reject) => {
     let settled = false;
     const socket = net.connect({
       host: target.address,
       port,
       family: target.family === 6 ? 6 : 4,
     });
+    const keepAliveErrorListener = () => {};
+    const releaseErrorGuard = () => {
+      socket.removeListener('error', keepAliveErrorListener);
+    };
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
@@ -635,7 +643,12 @@ function connectPinnedTcp(target: { address: string; family: number }, port: num
       socket.removeListener('close', onClose);
       fn();
     };
-    const onConnect = () => finish(() => resolve(socket));
+    const onConnect = () => {
+      // Attach before removing onError so an async TCP RST between connect and readSmtpReply / upgradeToTls
+      // never triggers an uncaught EventEmitter 'error' throw.
+      socket.on('error', keepAliveErrorListener);
+      finish(() => resolve({ socket, releaseErrorGuard }));
+    };
     const onError = () => {
       socket.destroy();
       finish(() => reject(new EgressError('network', 'the connection failed')));
@@ -835,14 +848,17 @@ export async function guardedTlsConnect(options: GuardedTlsOptions): Promise<tls
   }
   const deadline = Date.now() + options.timeoutMs;
   const target = await resolveTlsTarget(host, options, deadline);
-  const tcpSocket = await connectPinnedTcp(target, options.port, deadline);
+  const { socket: tcpSocket, releaseErrorGuard } = await connectPinnedTcp(target, options.port, deadline);
   try {
     if (options.mode === 'starttls') {
       await negotiateStartTls(tcpSocket, options.ehloHost ?? 'ludy.local', deadline);
     }
-    return await upgradeToTls(tcpSocket, host, options, deadline);
+    const tlsSocket = await upgradeToTls(tcpSocket, host, options, deadline);
+    releaseErrorGuard();
+    return tlsSocket;
   } catch (error) {
     tcpSocket.destroy();
+    releaseErrorGuard();
     throw error;
   }
 }

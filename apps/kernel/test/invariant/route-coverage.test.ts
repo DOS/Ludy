@@ -364,14 +364,14 @@ const PUBLIC: Record<string, string> = {
     'external Social REST API v1 post create/schedule/publish (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:draft (draft) or social:publish (schedule/immediate) scope, org_app_on + entitlement opaque 404, required idempotency key, allowed_channel_set_ids scoping, strict 403 refusal on fourEyes/clientApproval/multi-approval channels, coverFileId validation, and audit logging',
   '/api/v1/social/posts/:id':
     'external Social REST API v1 post status lookup (#13453, graduated from Step 0 #13462): Bearer org API key hashed via SHA-256, enforces social:read scope, optional allowed_channel_set_ids scoping, org_app_on + entitlement opaque 404, and per-IP + per-key rate limits',
+  '/api/mail/message-preview':
+    'Ludy Mail Slice 2b (#13487, graduated from Step 0 #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default and https: data: only with explicit allowRemoteImages opt-in, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks active session standing and mail.message.preview_source RLS on every GET',
 };
 
 // Public routes an open PR adds. CI runs the base branch's copy of this suite on a PR, so a new public route is listed
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
-  '/api/mail/message-preview':
-    'Ludy Mail Step 0 (#13355, #13404, ADR-0071): ticket-authenticated sandboxed HTML email preview route served strictly for iframe embedding (no allow-scripts, no allow-same-origin, default-src none, form-action none, img-src data: by default, nosniff, private no-store, no-referrer); ticket minted behind authenticate() for authorized mailbox members with mail app on, re-checks session standing on every GET; promoted to PUBLIC in Slice 2',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
