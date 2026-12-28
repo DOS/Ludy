@@ -26,6 +26,8 @@ export const QUEUES = {
   agentProposal: 'kernel-agent-proposal',
   // Created by the portal invoice list migration (20261020060000).
   portalList: 'finance-portal-list',
+  // Created by the MISA catalog async sync migration (20270612230000, #13538).
+  misaCatalogSync: 'finance-misa-catalog-sync',
   // Created by the mail events migration (20261021100000).
   mailEvent: 'kernel-mail-event',
   // Created by the Social link preview migration (20261021150000).
@@ -314,6 +316,7 @@ const QUEUE_EGRESS: { readonly [Q in QueueName]: JobEgress } = {
   [QUEUES.agentSweep]: 'none',
   [QUEUES.agentProposal]: 'none',
   [QUEUES.portalList]: 'none',
+  [QUEUES.misaCatalogSync]: 'none',
   [QUEUES.mailEvent]: 'none',
   [QUEUES.socialLinkPreview]: ['tenant_url'],
   [QUEUES.socialChannelOption]: CHANNELS,

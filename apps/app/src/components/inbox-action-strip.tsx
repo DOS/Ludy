@@ -150,10 +150,11 @@ function OpenBankLines({ slug }: { slug: string }) {
   );
 }
 
-type FailedWork = 'extract' | 'portalList' | 'yearArchive' | 'mail' | 'socialPublish' | 'social' | 'notify' | 'booking' | 'agent' | 'other';
+type FailedWork = 'extract' | 'portalList' | 'misaCatalog' | 'yearArchive' | 'mail' | 'socialPublish' | 'social' | 'notify' | 'booking' | 'agent' | 'other';
 function failedWork(queue: string): FailedWork {
   if (queue === 'finance-file-extract') return 'extract';
   if (queue === 'finance-portal-list') return 'portalList';
+  if (queue === 'finance-misa-catalog-sync') return 'misaCatalog';
   if (queue === 'finance-year-archive') return 'yearArchive';
   if (queue.startsWith('kernel-mail-')) return 'mail';
   if (queue.startsWith('social-publish-')) return 'socialPublish';

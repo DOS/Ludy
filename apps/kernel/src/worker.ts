@@ -202,6 +202,7 @@ import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmen
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
+import { runMisaCatalogSyncJob, type MisaCatalogSyncJob } from './finance-misa-catalog.ts';
 import { MEETINGS_TRANSCRIPT_EXTRACT_RETRY_LIMIT, runMeetingsTranscriptExtractJob, type MeetingsTranscriptExtractJob } from './meeting-transcript-extract-worker.ts';
 import {
   SIGN_DOCX_RETRY_LIMIT,
@@ -573,6 +574,7 @@ interface PortalListJob {
   listId: string;
 }
 const PORTAL_LIST_RETRY_LIMIT = 3;
+const MISA_CATALOG_SYNC_RETRY_LIMIT = 3;
 
 export interface OutboxRow {
   seq: string;
@@ -2278,6 +2280,42 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       console.error(`[portal-list] list ${listId} attempt ${job.retryCount + 1}`, error);
       if (job.retryCount < PORTAL_LIST_RETRY_LIMIT) throw error;
       await recordPortalListFailure(deps.runtime, orgId, listId, 'Không đọc được danh sách sau nhiều lần thử; hãy nhập lại tệp');
+    }
+  });
+
+  // Async MISA 5-catalog .xlsx sync (#13538): runs on worker where EXTRACT_URL is configured; dead-letter marks failed.
+  if (finance) await boss.work<MisaCatalogSyncJob>(QUEUES.misaCatalogSync, { batchSize: 1, pollingIntervalSeconds: EXTRACT_POLL_SECONDS }, async ([job]) => {
+    if (!job) return;
+    try {
+      const done = await runMisaCatalogSyncJob({
+        runtime: deps.runtime,
+        store: deps.store,
+        extract: deps.extract,
+        job: job.data,
+        retryCount: job.retryCount,
+        retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
+      });
+      if (done.outcome !== 'skipped') {
+        console.log(`[misa-catalog] slot ${job.data.catalogSlot} org ${job.data.orgId.slice(0, 8)}: ${done.outcome}`);
+      }
+    } catch (error) {
+      if (moduleOffOf(error) !== null) throw error;
+      console.error(`[misa-catalog] slot ${job.data.catalogSlot} attempt ${job.retryCount + 1}`, error);
+      if (job.retryCount < MISA_CATALOG_SYNC_RETRY_LIMIT) throw error;
+      await deps.runtime.execute(
+        'finance.misa_master_catalog.record_sync',
+        {
+          legalEntityId: job.data.legalEntityId,
+          catalogSlot: job.data.catalogSlot,
+          fileId: job.data.fileId,
+          ...(job.data.requestedAt ? { requestedAt: job.data.requestedAt } : {}),
+          outcome: 'failed',
+          errorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
+          errorMessage: 'Đồng bộ danh mục MISA thất bại sau nhiều lần thử; vui lòng tải lên lại tệp.',
+        },
+        { actor: { type: 'system', component: 'finance.misa_catalog' }, orgId: job.data.orgId },
+      );
+      throw error;
     }
   });
 
@@ -6924,9 +6962,34 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 (row.type === 'kernel.file.ingested' ||
                   row.type === 'kernel.file.reextract_requested' ||
                   row.type === 'finance.portal_list.import_requested' ||
+                  row.type === 'finance.misa_master_catalog.sync_requested' ||
                   row.type === 'finance.archive_requested')
               ) {
                 return null;
+              }
+              if (row.type === 'finance.misa_master_catalog.sync_requested') {
+                const legalEntityId = String(row.payload.legalEntityId);
+                const catalogSlot = String(row.payload.catalogSlot) as MisaCatalogSyncJob['catalogSlot'];
+                const fileId = String(row.payload.fileId);
+                const requestedAt =
+                  typeof row.payload.requestedAt === 'string' ? row.payload.requestedAt : undefined;
+                const keySuffix = requestedAt ? `${legalEntityId}:${catalogSlot}:${fileId}:${requestedAt}` : `${legalEntityId}:${catalogSlot}:${fileId}`;
+                return boss.send(
+                  QUEUES.misaCatalogSync,
+                  {
+                    orgId: row.org_id,
+                    legalEntityId,
+                    catalogSlot,
+                    fileId,
+                    ...(requestedAt ? { requestedAt } : {}),
+                  } satisfies MisaCatalogSyncJob,
+                  {
+                    singletonKey: jobKey(row.org_id, QUEUES.misaCatalogSync, keySuffix),
+                    retryLimit: MISA_CATALOG_SYNC_RETRY_LIMIT,
+                    retryDelay: 20,
+                    retryBackoff: true,
+                  },
+                );
               }
               if (row.type === 'finance.portal_list.import_requested') {
                 const listId = String(row.payload.listId);
