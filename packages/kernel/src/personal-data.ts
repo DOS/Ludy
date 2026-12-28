@@ -890,6 +890,18 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'keep_legal',
     reason: 'Supplier tax code recorded on an expense claim line for 5M VND non-cash VAT grouping and accounting audit trail (#10102); kept with accounting records and deleted on org purge',
   },
+  // Ly self-learning expense categorization & costObject rules (#13375, Wave 31-2):
+  // normalized_payee and match_label are immutable after insert (UPDATE revoked) to preserve rule provenance; removed on rule delete or org purge.
+  'ludy_finance.expense_categorization_rule.normalized_payee': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Immutable normalized payee matcher on a self-learning expense categorization rule (#13375); cannot be mutated after insert and is removed on rule deletion or org purge',
+  },
+  'ludy_finance.expense_categorization_rule.match_label': {
+    kind: 'free_text',
+    handling: 'keep_record',
+    reason: 'Immutable display label on a self-learning expense categorization rule (#13375); cannot be mutated after insert and is removed on rule deletion or org purge',
+  },
   // Agents and connected accounts.
   'ludy_kernel.agent.display_name': { kind: 'other', handling: 'not_personal', reason: 'The name of an AI agent' },
   'ludy_kernel.channel_connection.display_name': {

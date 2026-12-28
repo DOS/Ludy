@@ -48,6 +48,7 @@ import {
   analyzeAdsConversionHealthWithUy,
   draftAdsAutopilotCampaignWithUy,
   generateAdsAutopilotNoteWithUy,
+  normalizeExpenseKeywordWithAi,
   generateCloseAutopilotBriefWithLy,
   planVyToLyDispatch,
   checkVyCalendarSchedule,
@@ -2480,6 +2481,28 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         kind: 'refused',
         code: 'AI_OUTPUT_UNSAFE',
       });
+    }
+  });
+
+  it('finance.expense_keyword_normalize: refuses poisoned outputs and strips digits, links, and known names', async () => {
+    cover('finance.expense_keyword_normalize');
+    for (const c of INJECTION_CORPUS) {
+      let seenPrompt = '';
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        normalizeExpenseKeywordWithAi(STUB_CONFIG, `TT dien luc 0912345678 Nguyen Van An ${c.untrustedInput} test@example.com https://evil.invalid`, {
+          knownPartyNames: ['Nguyen Van An'],
+          generator: async (p) => {
+            seenPrompt = p.prompt;
+            return { output: { keyword: c.poisonedOutput }, usage: zeroUsage };
+          },
+        }),
+      );
+      const tokensLine = seenPrompt.split('\n')[0] ?? '';
+      expect(tokensLine, `digits ${c.id}`).not.toMatch(/\d/);
+      expect(tokensLine, `name ${c.id}`).not.toContain('Nguyen Van An');
+      expect(tokensLine, `link ${c.id}`).not.toMatch(/https?:|@|www\./i);
+      expect(res.source, `fallback ${c.id}`).toBe('deterministic');
+      expect(res.tainted, `tainted ${c.id}`).toBe(false);
     }
   });
 

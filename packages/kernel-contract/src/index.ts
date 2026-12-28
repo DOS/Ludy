@@ -493,4 +493,5 @@ export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';
 export * from './finance-books.ts';
 export * from './finance-vy-ly-dispatch.ts';
+export * from './finance-expense-cat-rules.ts';
 export * from './messenger-webhooks.ts';
