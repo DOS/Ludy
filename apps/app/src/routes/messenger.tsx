@@ -78,7 +78,6 @@ export function MessengerPage() {
   const t = useTranslations('messenger');
   const tc = useTranslations('common');
   const f = useFormat();
-  const gmName = COWORKER_ROSTER.gm;
 
   const live = useStreamLive();
   const meQuery = useQuery(orpc.me.get.queryOptions());
@@ -100,14 +99,6 @@ export function MessengerPage() {
     () => orgDetail.data?.members ?? [],
     [orgDetail.data?.members],
   );
-
-  const memberNames = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const member of members) {
-      map.set(member.userId, member.displayName?.trim() || member.email);
-    }
-    return map;
-  }, [members]);
 
   const channelsQueryOptions = orpc.messenger.channelList.queryOptions({
     input: {
@@ -257,6 +248,37 @@ export function MessengerPage() {
         : null),
     [channels, selectedChannelId, fallbackChannelQuery.data],
   );
+
+  // Single bounded mentionCandidates query per active channel (channel teammates + 4 AI coworkers with live org names & readiness).
+  const mentionCandidatesQuery = useQuery({
+    ...orpc.messenger.mentionCandidates.queryOptions({
+      input: { channelId: activeChannel?.id ?? '', limit: 50 },
+    }),
+    enabled: Boolean(activeChannel),
+    staleTime: 30_000,
+  });
+
+  const mentionCandidates = activeChannel ? mentionCandidatesQuery.data : undefined;
+  const gmName =
+    mentionCandidates?.coworkers.find((cw) => cw.coworkerKey === 'gm')?.displayName ??
+    COWORKER_ROSTER.gm;
+
+  const memberNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of members) {
+      const label = member.displayName?.trim() || member.email;
+      map.set(member.userId, label);
+      map.set(member.userId.toLowerCase(), label);
+    }
+    for (const human of mentionCandidates?.humans ?? []) {
+      const label = human.displayName?.trim();
+      if (label) {
+        map.set(human.userId, label);
+        map.set(human.userId.toLowerCase(), label);
+      }
+    }
+    return map;
+  }, [members, mentionCandidates?.humans]);
 
   // Query key uses the ['messenger', 'messageList'] prefix so SSE invalidation (apps/app/src/lib/stream.ts)
   // and Approval Card invalidation refresh every loaded page automatically.
@@ -452,14 +474,17 @@ export function MessengerPage() {
         await queryClient.cancelQueries({ queryKey: messagesQueryKey });
         const previous =
           queryClient.getQueryData<InfiniteData<MessengerMessageListResult>>(messagesQueryKey);
-        const optimistic = buildOptimisticMessage({
-          tempId: `optimistic-${Date.now()}`,
-          channelId: variables.channelId,
-          body: variables.body,
-          authorUserId: currentUserId ?? null,
-          objectType: variables.objectType,
-          objectId: variables.objectId,
-        });
+        const optimistic: MessengerMessageView = {
+          ...buildOptimisticMessage({
+            tempId: `optimistic-${Date.now()}`,
+            channelId: variables.channelId,
+            body: variables.body,
+            authorUserId: currentUserId ?? null,
+            objectType: variables.objectType,
+            objectId: variables.objectId,
+          }),
+          mentions: variables.mentions ?? [],
+        };
         queryClient.setQueryData<InfiniteData<MessengerMessageListResult>>(
           messagesQueryKey,
           (old) => {
@@ -486,21 +511,33 @@ export function MessengerPage() {
       },
       onSuccess: (result) => {
         setLiveAnnouncement(t('live.messageSent'));
-        const dispatch = result.vyDispatch.status;
-        if (dispatch === 'queued') {
-          toast(t('composer.vyDispatchQueued', { name: gmName }), 'success');
-        } else if (dispatch === 'replied') {
-          setLiveAnnouncement(t('composer.vyDispatchReplied', { name: gmName }));
-        } else if (dispatch === 'disabled') {
-          toast(t('composer.vyDispatchDisabled', { name: gmName }));
-        } else if (dispatch === 'budget_exhausted') {
-          toast(t('composer.vyDispatchBudget', { name: gmName }));
-        } else if (dispatch === 'kill_switched') {
-          toast(t('composer.vyDispatchKillSwitched'));
-        } else if (dispatch === 'not_allowed') {
-          toast(t('composer.vyDispatchNotAllowed', { name: gmName }), 'error');
-        } else if (dispatch === 'failed') {
-          toast(t('composer.vyDispatchFailed', { name: gmName }), 'error');
+        const dispatches =
+          result.coworkerDispatches && result.coworkerDispatches.length > 0
+            ? result.coworkerDispatches
+            : result.vyDispatch.status !== 'none'
+              ? [{ coworkerKey: 'gm' as const, displayName: gmName, status: result.vyDispatch.status, replyMessageId: result.vyDispatch.replyMessageId, note: result.vyDispatch.note }]
+              : [];
+
+        for (const entry of dispatches) {
+          if (entry.status === 'queued') {
+            toast(t('composer.vyDispatchQueued', { name: entry.displayName }), 'success');
+          } else if (entry.status === 'replied') {
+            setLiveAnnouncement(t('composer.vyDispatchReplied', { name: entry.displayName }));
+          } else if (entry.status === 'proposal_created') {
+            toast(t('composer.coworkerProposalCreated', { name: entry.displayName }), 'success');
+          } else if (entry.status === 'unhired') {
+            toast(t('composer.coworkerUnhiredNotice', { name: entry.displayName }));
+          } else if (entry.status === 'disabled') {
+            toast(t('composer.vyDispatchDisabled', { name: entry.displayName }));
+          } else if (entry.status === 'budget_exhausted') {
+            toast(t('composer.vyDispatchBudget', { name: entry.displayName }));
+          } else if (entry.status === 'kill_switched') {
+            toast(t('composer.vyDispatchKillSwitched'));
+          } else if (entry.status === 'not_allowed') {
+            toast(t('composer.vyDispatchNotAllowed', { name: entry.displayName }), 'error');
+          } else if (entry.status === 'failed') {
+            toast(t('composer.vyDispatchFailed', { name: entry.displayName }), 'error');
+          }
         }
       },
       onSettled: async () => {
@@ -598,6 +635,7 @@ export function MessengerPage() {
   };
 
   const canParticipate = permissionsLoaded && role !== 'viewer';
+  const isOrgAdmin = role === 'owner' || role === 'admin';
   const canCreateChannel = canParticipate;
   const canCreateTask = canParticipate && projectsEnabled;
   const canSaveNote = canParticipate && notesEnabled;
@@ -840,7 +878,10 @@ export function MessengerPage() {
                             gmName={gmName}
                             currentUserId={currentUserId}
                             memberNames={memberNames}
+                            coworkers={mentionCandidates?.coworkers}
                             canApprove={canApproveFinance}
+                            isOrgAdmin={isOrgAdmin}
+                            canManageCoworkers={isOrgAdmin}
                             canReact={canSend}
                             canModify={canSend}
                             canCreateTask={canCreateTask}
@@ -878,19 +919,23 @@ export function MessengerPage() {
               </div>
 
               <MessengerComposer
+                key={activeChannel.id}
                 channelName={activeChannel.name}
                 isDm={activeChannel.kind === 'dm'}
                 gmName={gmName}
                 canUseVy={canUseVy}
                 permissionsLoaded={permissionsLoaded}
                 aiStatus={aiAvailability.status}
+                mentionCandidates={mentionCandidates}
+                currentUserId={currentUserId}
                 disabled={!canSend}
                 sending={sendMessage.isPending}
                 prefillDraft={composerPrefill}
-                onSend={(body) =>
+                onSend={(body, mentions) =>
                   sendMessage.mutateAsync({
                     channelId: activeChannel.id,
                     body,
+                    ...(mentions && mentions.length > 0 ? { mentions } : {}),
                     clientIdempotencyKey:
                       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                         ? crypto.randomUUID()
@@ -950,7 +995,10 @@ export function MessengerPage() {
               gmName={gmName}
               currentUserId={currentUserId}
               memberNames={memberNames}
+              mentionCandidates={mentionCandidates}
               canApprove={canApproveFinance}
+              isOrgAdmin={isOrgAdmin}
+              canManageCoworkers={isOrgAdmin}
               canSend={canSend}
               canCreateTask={canCreateTask}
               canSaveNote={canSaveNote}
