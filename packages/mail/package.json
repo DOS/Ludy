@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
-    "nodemailer": "catalog:"
+    "@ludy/kernel-runtime": "workspace:*",
+    "nodemailer": "catalog:",
+    "zod": "catalog:"
   }
 }

@@ -18,6 +18,7 @@ import {
   type HrContractLifecycleRemindersResult,
   type HrContractType,
   type HrSmeAddendumTemplatesResult,
+  type HrSummaryMetaResult,
 } from '@ludy/kernel-contract';
 import {
   analyzeContractRenewalHistory,
@@ -56,7 +57,7 @@ interface ContractLifecycleQueueBundle {
 function buildContractReminderMeta(
   item: HrContractLifecycleQueueItem,
   dateVn: string,
-): Record<string, string | number | null> {
+): HrSummaryMetaResult {
   const title =
     item.milestone === 'fixed_term_expired'
       ? `Ludy HR: Hop dong lao dong da qua han (${item.employeeCode})`
@@ -69,7 +70,7 @@ function buildContractReminderMeta(
       : item.milestone === 'fixed_term_expiring'
         ? 'expiring'
         : 'draft';
-  const checked = validateHrChatSummaryMeta({
+  return validateHrChatSummaryMeta({
     event: 'contract_lifecycle_reminder',
     kind: item.milestone,
     date: dateVn,
@@ -77,10 +78,6 @@ function buildContractReminderMeta(
     count: 1,
     status,
   });
-  if (!checked.ok) {
-    throw new DomainError(checked.code, 422, checked.message);
-  }
-  return checked.value;
 }
 
 async function loadContractLifecycleQueue(
@@ -524,6 +521,8 @@ export const contractRemindersSend = defineCommand({
 
     const planned: PlannedDelivery[] = [];
     const skippedItems: HrContractLifecycleReminderDispatchItem[] = [];
+    let skippedNoChannelCount = 0;
+    let skippedRefusedCount = 0;
 
     for (const entry of bundle.allEvaluated) {
       const { item, managerChannelId } = entry;
@@ -531,6 +530,7 @@ export const contractRemindersSend = defineCommand({
       const recipientUserId = managerChannelId !== null ? item.managerUserId : null;
 
       if (!targetChannelId) {
+        skippedNoChannelCount += 1;
         skippedItems.push({
           employeeId: item.employeeId,
           milestone: item.milestone,
@@ -550,7 +550,21 @@ export const contractRemindersSend = defineCommand({
       }
 
       const dedupeKey = `contract_rem:${item.employeeId}:${item.milestone}:${bundle.dateVn}`;
-      const summaryMeta = buildContractReminderMeta(item, bundle.dateVn);
+      const summaryMetaResult = buildContractReminderMeta(item, bundle.dateVn);
+      if (!summaryMetaResult.ok) {
+        // Fail closed per item: skip and record the refusal without aborting the rest of the org batch.
+        skippedRefusedCount += 1;
+        skippedItems.push({
+          employeeId: item.employeeId,
+          milestone: item.milestone,
+          queuedChannels: 0,
+          deduplicated: false,
+          skippedNoChannel: false,
+          skippedRefused: true,
+          skipCode: summaryMetaResult.code,
+        });
+        continue;
+      }
 
       planned.push({
         employeeId: item.employeeId,
@@ -559,7 +573,7 @@ export const contractRemindersSend = defineCommand({
         recipientUserId,
         dedupeKey,
         deepLinkPath,
-        summaryMetaJson: JSON.stringify(summaryMeta),
+        summaryMetaJson: JSON.stringify(summaryMetaResult.value),
       });
     }
 
@@ -651,7 +665,8 @@ export const contractRemindersSend = defineCommand({
       employeesCount: bundle.allEvaluated.length,
       queuedCount,
       deduplicatedCount,
-      skippedNoChannelCount: skippedItems.length,
+      skippedNoChannelCount,
+      skippedRefusedCount,
       deferredCount: deferredItems.length,
     });
 
@@ -661,7 +676,8 @@ export const contractRemindersSend = defineCommand({
       employeesCount: bundle.allEvaluated.length,
       queuedCount,
       deduplicatedCount,
-      skippedNoChannelCount: skippedItems.length,
+      skippedNoChannelCount,
+      skippedRefusedCount,
       deferredCount: deferredItems.length,
       items,
     };

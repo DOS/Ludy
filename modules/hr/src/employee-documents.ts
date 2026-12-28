@@ -64,6 +64,17 @@ const documentNotFound = () =>
 const documentFileNotFound = () =>
   new DomainError('HR_DOCUMENT_FILE_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm trong kho lưu trữ của tổ chức');
 
+const rethrowDocumentFileHistoryLimit = (error: unknown): void => {
+  const pg = error as { code?: string; message?: string };
+  if (pg.code === '23514' && pg.message?.includes('HR_DOCUMENT_FILE_HISTORY_LIMIT')) {
+    throw new DomainError(
+      'HR_DOCUMENT_FILE_HISTORY_LIMIT',
+      409,
+      'Tài liệu này đã đạt giới hạn 500 lần thay tệp đính kèm; hãy thu hồi và tạo tài liệu mới',
+    );
+  }
+};
+
 export interface HrEmployeeDocumentChecklistAiSource {
   todayVn: string;
   totalEmployees: number;
@@ -515,24 +526,29 @@ export const employeeDocumentUpsert = defineCommand({
       const reviewedBy = nextStatus === 'valid' ? (existing.reviewed_by ?? actorUserId) : existing.reviewed_by;
       const reviewedAt = nextStatus === 'valid' ? (existing.reviewed_at ?? ctx.now) : existing.reviewed_at;
 
-      await ctx.trx
-        .updateTable('ludy_hr.employee_document')
-        .set({
-          document_kind: input.documentKind,
-          title: nextTitle,
-          file_id: nextFileId,
-          issuer: nextIssuer,
-          issued_on: nextIssuedOn,
-          expires_on: nextExpiresOn,
-          status: nextStatus,
-          notes: nextNotes,
-          reviewed_by: reviewedBy,
-          reviewed_at: reviewedAt,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .executeTakeFirst();
+      try {
+        await ctx.trx
+          .updateTable('ludy_hr.employee_document')
+          .set({
+            document_kind: input.documentKind,
+            title: nextTitle,
+            file_id: nextFileId,
+            issuer: nextIssuer,
+            issued_on: nextIssuedOn,
+            expires_on: nextExpiresOn,
+            status: nextStatus,
+            notes: nextNotes,
+            reviewed_by: reviewedBy,
+            reviewed_at: reviewedAt,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .executeTakeFirst();
+      } catch (error) {
+        rethrowDocumentFileHistoryLimit(error);
+        throw error;
+      }
 
       const hasFile = nextFileId !== null;
       ctx.audit({
@@ -1085,25 +1101,31 @@ export const selfEmployeeDocumentSubmit = defineCommand({
 
       const nextFileId = input.fileId === undefined ? existing.file_id : input.fileId;
 
-      const updated = await ctx.trx
-        .updateTable('ludy_hr.employee_document')
-        .set({
-          document_kind: input.documentKind,
-          title: cleanTitle,
-          file_id: nextFileId,
-          issuer: cleanIssuer,
-          issued_on: issuedOn,
-          expires_on: expiresOn,
-          notes: cleanNotes,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', existing.id)
-        .where('employee_id', '=', selfEmp.id)
-        .where('status', '=', 'pending_review')
-        .where('erased_at', 'is', null)
-        .returning('id')
-        .executeTakeFirst();
+      let updated: { id: string } | undefined;
+      try {
+        updated = await ctx.trx
+          .updateTable('ludy_hr.employee_document')
+          .set({
+            document_kind: input.documentKind,
+            title: cleanTitle,
+            file_id: nextFileId,
+            issuer: cleanIssuer,
+            issued_on: issuedOn,
+            expires_on: expiresOn,
+            notes: cleanNotes,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .where('employee_id', '=', selfEmp.id)
+          .where('status', '=', 'pending_review')
+          .where('erased_at', 'is', null)
+          .returning('id')
+          .executeTakeFirst();
+      } catch (error) {
+        rethrowDocumentFileHistoryLimit(error);
+        throw error;
+      }
       if (!updated) {
         throw new DomainError(
           'HR_DOCUMENT_SELF_UPDATE_FORBIDDEN',

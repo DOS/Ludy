@@ -76,6 +76,9 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'hr.chat.reseal',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
+      'mail.mailbox.disconnect',
+      'mail.mailbox.finish_disconnect',
+      'mail.mailbox.revoke_for_member',
       'meetings.chat.reseal',
       'meetings.live.stop',
       'meetings.media.discard',
@@ -101,12 +104,9 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), email.hook.record (#10370), messenger.hook.record (#11757), and crm.rep_mailbox.{disconnect,finish_disconnect} (#13111, Step 0b #13158) graduated.
-    // Ludy Mail Step 0 (#13355, #13404, ADR-0071): mailbox disconnect/revocation keeping commands and in-flight send-outcome recording (mail.message.record_send) run while Mail is off.
+    // Ludy Mail Slice 1 (#13414, graduated from Step 0 #13404): mail.mailbox.{disconnect,finish_disconnect,revoke_for_member} graduated above; mail.message.record_send remains pending for Slice 2.
     const pending = new Set([
       'hr.minutes_copy.delete',
-      'mail.mailbox.disconnect',
-      'mail.mailbox.finish_disconnect',
-      'mail.mailbox.revoke_for_member',
       'mail.message.record_send',
       'meetings.minutes.detach_hr',
     ]);
@@ -114,11 +114,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   });
 
   it('are exactly these queries', () => {
-    // Ludy Mail Step 0 (#13355, #13404, ADR-0071): worker revocation context query runs while Mail is off (mirroring crm.rep_mailbox.worker_context).
-    const pending = new Set([
-      'mail.mailbox.worker_context',
-    ]);
-    expect(named(queries).filter((name) => !pending.has(name))).toEqual(
+    // Ludy Mail Slice 1 (#13414, graduated from Step 0 #13404): mail.mailbox.worker_context graduated into the active list below.
+    expect(named(queries)).toEqual(
       [
         'ads.account.live',
         'ads.launch.live',
@@ -127,6 +124,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
         'crm.rep_mailbox.worker_context',
         'finance.marketplace_retention.key',
         'hr.chat.target',
+        'mail.mailbox.worker_context',
         'meetings.chat.target',
         'meetings.media.orphan_keys',
         'social.chat_alert.target',

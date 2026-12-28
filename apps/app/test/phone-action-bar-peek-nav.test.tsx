@@ -290,7 +290,7 @@ describe('PhoneActionBar & PeekSheet primitives', () => {
     expect(html).toContain('sm:hidden');
     expect(html).toContain('fixed inset-x-0 bottom-0 z-20');
     expect(html).toContain('pb-[calc(0.75rem+env(safe-area-inset-bottom))]');
-    expect(html).toContain('border-t border-border bg-sidebar');
+    expect(html).toContain('border-t border-border bg-background');
     expect(html).toContain('[&amp;_button]:max-md:min-h-11');
     expect(html).not.toContain('shadow-');
   });
