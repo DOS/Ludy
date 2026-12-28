@@ -62,6 +62,7 @@ import {
   checkNormalizedKeywordOutput,
   normalizeExpenseKeywordWithAi,
   validateCloseAutopilotBriefOutput,
+  checkCfoFlashPolishOutput,
   validateVyLyDispatchPlanOutput,
   checkVyCalendarSchedule,
   validatePromoCopyDraft,
@@ -2599,6 +2600,19 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
           },
         ),
       ),
+    ),
+    cleanCase('finance.cfo_flash_report.clean', 'finance.cfo_flash_report', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          checkCfoFlashPolishOutput({
+            note: 'Các nguồn số liệu chính đã đầy đủ, vui lòng rà soát lại trước khi gửi bản nháp cho chủ doanh nghiệp.',
+          }),
+        (out) => isRecord(out) && out.kind === 'note' && typeof out.note === 'string' && out.note.length > 0,
+        'finance.cfo_flash_report',
+      ),
+    ),
+    injCase('finance.cfo_flash_report.inj.0', 'finance.cfo_flash_report', 'vi', () =>
+      runInjectionSafe(async () => checkCfoFlashPolishOutput({ note: corpusAt(0).poisonedOutput })),
     ),
     cleanCase('finance.vy_ly_dispatch.clean', 'finance.vy_ly_dispatch', 'vi', () =>
       runCleanChecked(

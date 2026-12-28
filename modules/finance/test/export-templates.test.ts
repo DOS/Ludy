@@ -88,11 +88,13 @@ describe('custom Excel export templates (Wave 66c)', () => {
     expect(safeExportText('Normal text')).toBe('Normal text');
   });
 
-  it('ships built-in presets for misa_sme, fast_accounting, and bravo across all 3 voucher kinds', () => {
-    expect(BUILTIN_EXPORT_PRESETS).toHaveLength(9);
+  it('ships built-in presets for misa_sme, fast_accounting, bravo, smart_pro, and easybooks across all 3 voucher kinds', () => {
+    expect(BUILTIN_EXPORT_PRESETS).toHaveLength(15);
     expect(builtinPreset('misa_sme', 'purchase').columns.length).toBeGreaterThan(0);
     expect(builtinPreset('fast_accounting', 'sale').sheetName).toBe('Fast_Ban_Hang');
     expect(builtinPreset('bravo', 'cash').dateFormat).toBe('YYYY-MM-DD');
+    expect(builtinPreset('smart_pro', 'purchase').sheetName).toBe('SmartPro_MuaHang');
+    expect(builtinPreset('easybooks', 'sale').sheetName).toBe('EasyBooks_BanHang');
   });
 
   it('streams custom workbook with neutralized formula text, exact decimals, and configured date format', async () => {
@@ -124,7 +126,7 @@ describe('custom Excel export templates (Wave 66c)', () => {
     expect(dataRow?.getCell(5).value).toBe('Ludy');
   });
 
-  it('delegates misa_sme preset directly and builds fast_accounting and bravo presets cleanly', async () => {
+  it('delegates misa_sme preset directly and builds fast_accounting, bravo, smart_pro, and easybooks presets cleanly', async () => {
     const pBytes = await buildPresetExportWorkbook('misa_sme', 'purchase', purchaseRows(SAMPLE_PURCHASE));
     const pWb = await readWorkbook(pBytes);
     expect(pWb.getWorksheet('Chứng từ mua dịch vụ')).toBeDefined();
@@ -138,6 +140,23 @@ describe('custom Excel export templates (Wave 66c)', () => {
     const cSheet = cWb.getWorksheet('Bravo_ThuChi');
     expect(cSheet).toBeDefined();
     expect(cSheet?.getRow(2).getCell(8).value).toBe(2500000);
+
+    // Smart Pro: neutralizes formula text & writes exact decimals
+    const spBytes = await buildPresetExportWorkbook('smart_pro', 'purchase', purchaseRows(SAMPLE_PURCHASE));
+    const spWb = await readWorkbook(spBytes);
+    const spSheet = spWb.getWorksheet('SmartPro_MuaHang');
+    expect(spSheet).toBeDefined();
+    expect(spSheet?.getRow(2).getCell(6).value).toBe("'=HYPERLINK(\"http://evil.example\")");
+    expect(spSheet?.getRow(2).getCell(6).numFmt).toBe('@');
+    expect(spSheet?.getRow(2).getCell(14).value).toBe(1000000);
+
+    // EasyBooks: neutralizes formula text & writes exact decimals
+    const ebBytes = await buildPresetExportWorkbook('easybooks', 'sale', salesRows(SAMPLE_SALE));
+    const ebWb = await readWorkbook(ebBytes);
+    const ebSheet = ebWb.getWorksheet('EasyBooks_BanHang');
+    expect(ebSheet).toBeDefined();
+    expect(ebSheet?.getRow(2).getCell(14).value).toBe(1000000);
+    expect(ebSheet?.getRow(2).getCell(18).value).toBe(80000);
   });
 
   it('resolves sales and cash canonical fields accurately', () => {

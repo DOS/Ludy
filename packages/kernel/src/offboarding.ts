@@ -163,6 +163,8 @@ export const EXPORT_TABLES = {
   'finance.org_account': { from: 'ludy_finance.org_account', omit: [] },
   // The MISA item and warehouse codes per stock account (#1398), which the goods purchase export writes.
   'finance.misa_goods_code': { from: 'ludy_finance.misa_goods_code', omit: [] },
+  // 1-row-per-slot MISA 5-catalog master store per legal entity (#13401).
+  'finance.misa_master_catalog': { from: 'ludy_finance.misa_master_catalog', omit: [] },
   // Cash and bank vouchers (#327): their journal entries name them.
   'finance.cash_voucher': { from: 'ludy_finance.cash_voucher', omit: [] },
   // General journal vouchers (#888): their journal entries name them.

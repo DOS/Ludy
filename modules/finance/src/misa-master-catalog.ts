@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// 1-row-per-slot MISA 5-catalog master sync commands & queries (#13401).
+// Stores each of the 5 catalogs (partners, items, units, accounts, general_ledger) independently in
+// ludy_finance.misa_master_catalog keyed by (org_id, legal_entity_id, catalog_slot).
+// - finance.misa_master_catalog.list (ALL roles): summary + entries for all slots of a legal entity.
+// - finance.misa_master_catalog.get (ALL roles): read one catalog slot (or null when empty).
+// - finance.misa_master_catalog.sync (owner/admin, R1 internal, user-only): atomic per-slot merge or replace
+//   via Runtime.execute() with pg_advisory_xact_lock; refuses mismatched slot uploads and never wipes siblings.
+// - finance.misa_master_catalog.clear (owner/admin, R1 internal, user-only): clears exactly one slot.
+// Audit detail is strictly metadata-only (zero PII, zero entry contents).
+import { sql } from 'kysely';
+import { z } from 'zod';
+import type { MemberRole } from '@ludy/db';
+import { zId } from '@ludy/kernel-contract';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
+import {
+  EMPTY_MISA_CATALOG_STORE,
+  MISA_CATALOG_SLOTS,
+  MISA_CATALOG_SYNC_MODES,
+  MisaCatalogSlotMismatchError,
+  applyMisaCatalogSync,
+  buildMisaCatalogCodeIndex,
+  type MisaCatalogCodeIndex,
+  type MisaCatalogEntry,
+  type MisaCatalogSlot,
+  type MisaCatalogStore,
+  type MisaCatalogSyncMode,
+} from './domain/misa-catalog.ts';
+import { resolveLegalEntity } from './legal-entity.ts';
+
+const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
+const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
+const MAX_ENTRIES_PER_SLOT = 20_000;
+const MAX_SLOT_JSON_BYTES = 8 * 1024 * 1024;
+const DECIMAL_STRING_RE = /^-?\d+(?:\.\d+)?$/;
+
+export const zMisaCatalogSlot = z.enum(MISA_CATALOG_SLOTS);
+export const zMisaCatalogSyncMode = z.enum(MISA_CATALOG_SYNC_MODES);
+
+const zNullableShort = (max: number) => z.string().max(max).nullable().default(null);
+
+export const zMisaCatalogEntryInput = z.object({
+  entryKey: z.string().max(300).optional(),
+  code: z.string().trim().min(1).max(120),
+  name: zNullableShort(500),
+  taxCode: zNullableShort(40),
+  address: zNullableShort(500),
+  unit: zNullableShort(100),
+  warehouseCode: zNullableShort(60),
+  stockAccount: zNullableShort(40),
+  parentCode: zNullableShort(40),
+  entryDate: zNullableShort(20),
+  voucherNo: zNullableShort(80),
+  debitAccount: zNullableShort(40),
+  creditAccount: zNullableShort(40),
+  amount: z
+    .string()
+    .max(40)
+    .refine((v) => v.trim() === '' || DECIMAL_STRING_RE.test(v.trim()), {
+      message: 'Số tiền phải là chuỗi số thập phân hợp lệ',
+    })
+    .nullable()
+    .default(null),
+});
+
+const zStoredEntry = z.object({
+  entryKey: z.string(),
+  code: z.string(),
+  name: z.string().nullable(),
+  taxCode: z.string().nullable(),
+  address: z.string().nullable(),
+  unit: z.string().nullable(),
+  warehouseCode: z.string().nullable(),
+  stockAccount: z.string().nullable(),
+  parentCode: z.string().nullable(),
+  entryDate: z.string().nullable(),
+  voucherNo: z.string().nullable(),
+  debitAccount: z.string().nullable(),
+  creditAccount: z.string().nullable(),
+  amount: z.string().nullable(),
+});
+
+function parseStoredEntries(raw: unknown): MisaCatalogEntry[] {
+  const parsed = z.array(zStoredEntry).safeParse(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  return parsed.success ? parsed.data : [];
+}
+
+export interface MisaMasterCatalogSlotView {
+  readonly legalEntityId: string;
+  readonly catalogSlot: MisaCatalogSlot;
+  readonly entryCount: number;
+  readonly syncMode: MisaCatalogSyncMode;
+  readonly sourceSha256: string | null;
+  readonly entries: ReadonlyArray<MisaCatalogEntry>;
+  readonly updatedAt: string;
+}
+
+export interface MisaMasterCatalogSyncResult {
+  readonly legalEntityId: string;
+  readonly catalogSlot: MisaCatalogSlot;
+  readonly syncMode: MisaCatalogSyncMode;
+  readonly addedCount: number;
+  readonly updatedCount: number;
+  readonly unchangedCount: number;
+  readonly replacedCount: number;
+  readonly totalCount: number;
+  readonly sourceSha256: string | null;
+  readonly updatedAt: string;
+}
+
+function toSlotView(row: {
+  legal_entity_id: string;
+  catalog_slot: MisaCatalogSlot;
+  catalog_entries: unknown;
+  entry_count: number;
+  sync_mode: MisaCatalogSyncMode;
+  source_sha256: string | null;
+  updated_at: Date;
+}): MisaMasterCatalogSlotView {
+  return {
+    legalEntityId: row.legal_entity_id,
+    catalogSlot: row.catalog_slot,
+    entryCount: row.entry_count,
+    syncMode: row.sync_mode,
+    sourceSha256: row.source_sha256,
+    entries: parseStoredEntries(row.catalog_entries),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+/** Loads the fast lookup code index for a legal entity's stored 5-catalog master data (for Excel export auto-mapping). */
+export async function loadMisaCatalogCodeIndex(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  legalEntityId: string,
+): Promise<MisaCatalogCodeIndex> {
+  const rows = await ctx.trx
+    .selectFrom('ludy_finance.misa_master_catalog')
+    .select(['catalog_slot', 'catalog_entries'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('catalog_slot', 'in', ['partners', 'items', 'units', 'accounts'])
+    .execute();
+
+  const store: Record<MisaCatalogSlot, MisaCatalogEntry[]> = {
+    partners: [],
+    items: [],
+    units: [],
+    accounts: [],
+    general_ledger: [],
+  };
+  for (const row of rows) {
+    store[row.catalog_slot] = parseStoredEntries(row.catalog_entries);
+  }
+  return buildMisaCatalogCodeIndex(store as MisaCatalogStore);
+}
+
+export const misaMasterCatalogList = defineQuery({
+  name: 'finance.misa_master_catalog.list',
+  input: z.object({
+    legalEntityId: zId.optional(),
+    slots: z.array(zMisaCatalogSlot).min(1).max(5).optional(),
+  }),
+  access: ALL,
+  handler: async (ctx, input): Promise<MisaMasterCatalogSlotView[]> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    let query = ctx.trx
+      .selectFrom('ludy_finance.misa_master_catalog')
+      .select(['legal_entity_id', 'catalog_slot', 'catalog_entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId);
+    if (input.slots && input.slots.length > 0) {
+      query = query.where('catalog_slot', 'in', input.slots);
+    }
+    const rows = await query.orderBy('catalog_slot', 'asc').execute();
+    return rows.map(toSlotView);
+  },
+});
+
+export const misaMasterCatalogGet = defineQuery({
+  name: 'finance.misa_master_catalog.get',
+  input: z.object({ catalogSlot: zMisaCatalogSlot, legalEntityId: zId.optional() }),
+  access: ALL,
+  handler: async (ctx, input): Promise<MisaMasterCatalogSlotView | null> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const row = await ctx.trx
+      .selectFrom('ludy_finance.misa_master_catalog')
+      .select(['legal_entity_id', 'catalog_slot', 'catalog_entries', 'entry_count', 'sync_mode', 'source_sha256', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('catalog_slot', '=', input.catalogSlot)
+      .executeTakeFirst();
+    return row ? toSlotView(row) : null;
+  },
+});
+
+export const misaMasterCatalogSync = defineCommand({
+  name: 'finance.misa_master_catalog.sync',
+  input: z.object({
+    legalEntityId: zId.optional(),
+    expectedSlot: zMisaCatalogSlot,
+    detectedSlot: zMisaCatalogSlot,
+    mode: zMisaCatalogSyncMode,
+    truncated: z.boolean().optional(),
+    sourceSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
+    entries: z.array(zMisaCatalogEntryInput).max(MAX_ENTRIES_PER_SLOT),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<MisaMasterCatalogSyncResult> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới đồng bộ được danh mục MISA');
+    }
+    if (input.mode === 'replace' && input.truncated === true) {
+      throw new DomainError(
+        'MISA_CATALOG_TRUNCATED_REPLACE',
+        422,
+        'Không thể thay thế toàn bộ danh mục bằng tệp bị cắt bớt dữ liệu; hãy chia nhỏ hoặc dùng chế độ gộp (merge)',
+      );
+    }
+    if (input.expectedSlot !== input.detectedSlot) {
+      throw new DomainError(
+        'MISA_CATALOG_SLOT_MISMATCH',
+        422,
+        `Tệp tải lên không khớp danh mục: đang chọn "${input.expectedSlot}" nhưng tệp thuộc "${input.detectedSlot}"`,
+        { expectedSlot: input.expectedSlot, detectedSlot: input.detectedSlot },
+      );
+    }
+
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const lockKey = `finance.misa_master_catalog:${ctx.orgId}:${legalEntityId}:${input.expectedSlot}`;
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${lockKey}, 0))`.execute(ctx.trx);
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.misa_master_catalog')
+      .select(['id', 'catalog_entries'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('catalog_slot', '=', input.expectedSlot)
+      .forUpdate()
+      .executeTakeFirst();
+
+    const currentStore: MisaCatalogStore = {
+      ...EMPTY_MISA_CATALOG_STORE,
+      [input.expectedSlot]: existing ? parseStoredEntries(existing.catalog_entries) : [],
+    };
+
+    let syncResult;
+    try {
+      syncResult = applyMisaCatalogSync(currentStore, {
+        expectedSlot: input.expectedSlot,
+        detectedSlot: input.detectedSlot,
+        mode: input.mode,
+        entries: input.entries,
+      });
+    } catch (error) {
+      if (error instanceof MisaCatalogSlotMismatchError) {
+        throw new DomainError(error.code, 422, error.message, {
+          expectedSlot: error.expectedSlot,
+          detectedSlot: error.detectedSlot,
+        });
+      }
+      throw error;
+    }
+
+    const nextEntries = syncResult.store[input.expectedSlot];
+    if (nextEntries.length > MAX_ENTRIES_PER_SLOT) {
+      throw new DomainError('MISA_CATALOG_TOO_LARGE', 422, `Danh mục ${input.expectedSlot} vượt quá giới hạn ${MAX_ENTRIES_PER_SLOT} dòng`);
+    }
+
+    const sourceSha256 = input.sourceSha256 ?? null;
+    const serialized = JSON.stringify(nextEntries);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_SLOT_JSON_BYTES) {
+      throw new DomainError('MISA_CATALOG_TOO_LARGE', 422, `Danh mục ${input.expectedSlot} vượt quá giới hạn dung lượng 8 MB`);
+    }
+    let updatedAt: Date;
+
+    if (existing) {
+      const updated = await ctx.trx
+        .updateTable('ludy_finance.misa_master_catalog')
+        .set({
+          catalog_entries: serialized,
+          entry_count: syncResult.totalCount,
+          sync_mode: input.mode,
+          source_sha256: sourceSha256,
+          updated_by: ctx.actor.userId,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', existing.id)
+        .returning('updated_at')
+        .executeTakeFirstOrThrow();
+      updatedAt = new Date(updated.updated_at);
+    } else {
+      const inserted = await ctx.trx
+        .insertInto('ludy_finance.misa_master_catalog')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: legalEntityId,
+          catalog_slot: input.expectedSlot,
+          catalog_entries: serialized,
+          entry_count: syncResult.totalCount,
+          sync_mode: input.mode,
+          source_sha256: sourceSha256,
+          updated_by: ctx.actor.userId,
+        })
+        .returning('updated_at')
+        .executeTakeFirstOrThrow();
+      updatedAt = new Date(inserted.updated_at);
+    }
+
+    // Metadata-only audit detail (zero PII, zero entry rows).
+    ctx.audit({
+      legal_entity_id: legalEntityId,
+      catalog_slot: input.expectedSlot,
+      sync_mode: input.mode,
+      source_sha256: sourceSha256,
+      added_count: syncResult.addedCount,
+      updated_count: syncResult.updatedCount,
+      unchanged_count: syncResult.unchangedCount,
+      replaced_count: syncResult.replacedCount,
+      total_count: syncResult.totalCount,
+    });
+
+    return {
+      legalEntityId,
+      catalogSlot: input.expectedSlot,
+      syncMode: input.mode,
+      addedCount: syncResult.addedCount,
+      updatedCount: syncResult.updatedCount,
+      unchangedCount: syncResult.unchangedCount,
+      replacedCount: syncResult.replacedCount,
+      totalCount: syncResult.totalCount,
+      sourceSha256,
+      updatedAt: updatedAt.toISOString(),
+    };
+  },
+});
+
+export const misaMasterCatalogClear = defineCommand({
+  name: 'finance.misa_master_catalog.clear',
+  input: z.object({
+    legalEntityId: zId.optional(),
+    catalogSlot: zMisaCatalogSlot,
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<{ cleared: boolean; catalogSlot: MisaCatalogSlot }> => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới xóa được danh mục MISA');
+    }
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const removed = await ctx.trx
+      .deleteFrom('ludy_finance.misa_master_catalog')
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', legalEntityId)
+      .where('catalog_slot', '=', input.catalogSlot)
+      .returning(['id', 'entry_count'])
+      .executeTakeFirst();
+
+    ctx.audit({
+      legal_entity_id: legalEntityId,
+      catalog_slot: input.catalogSlot,
+      cleared: removed !== undefined,
+      removed_count: removed?.entry_count ?? 0,
+    });
+
+    return { cleared: removed !== undefined, catalogSlot: input.catalogSlot };
+  },
+});
+
+export const misaMasterCatalogCommands = [misaMasterCatalogSync, misaMasterCatalogClear] as const;
+export const misaMasterCatalogQueries = [misaMasterCatalogList, misaMasterCatalogGet] as const;
