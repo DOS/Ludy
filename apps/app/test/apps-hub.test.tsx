@@ -186,7 +186,7 @@ function seedQueries(opts: {
   state.qc.clear();
   state.qc.setQueryData(['me', 'get'], {
     userId: 'u1',
-    email: 'owner@acme.vn',
+    email: 'owner@example.com',
     orgs: [{ orgId: 'org-1', slug: activeSlug, name: 'Acme' }],
   });
   state.qc.setQueryData(['org', 'get'], {

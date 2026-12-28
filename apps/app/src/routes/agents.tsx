@@ -1219,12 +1219,12 @@ function CoworkerTeam({
   useModulesVersion();
   const modules = installedModules();
   const budgets = useQuery({ ...orpc.agents.budgets.queryOptions(), enabled: budgetsEnabled });
-  const me = useQuery({ ...orpc.me.get.queryOptions(), enabled: canConfigure && Boolean(slug) });
+  const me = useQuery({ ...orpc.me.get.queryOptions(), enabled: Boolean(slug) });
   const orgId = slug ? (me.data?.orgs.find((o) => o.slug === slug)?.orgId ?? '') : '';
   const entitlementsQuery = useQuery({
     queryKey: ['coworker-chat', 'coworkers', orgId],
     queryFn: ({ signal }) => listCoworkers({ orgId, orgSlug: slug ?? '', signal }),
-    enabled: canConfigure && orgId !== '',
+    enabled: orgId !== '',
     retry: false,
   });
   const entitlementsByKey = useMemo(() => {
@@ -1304,15 +1304,17 @@ function CoworkerTeam({
                             <Badge variant="destructive">{t('coworkerStoppedBadge')}</Badge>
                           ) : c.stopState === 'partial' ? (
                             <Badge variant="warning">{t('coworkerPartialStopBadge')}</Badge>
-                          ) : liveEntitlement === 'off' ? (
-                            <Badge variant="outline">{t('coworkerStatusOff')}</Badge>
-                          ) : liveEntitlement === 'suspended' ? (
-                            <Badge variant="warning">{t('coworkerStatusPaused')}</Badge>
-                          ) : liveEntitlement === 'preparing' ? (
-                            <Badge variant="warning">{t('entitlements.status.preparing')}</Badge>
-                          ) : (
-                            <Badge variant="success">{t('coworkerStatusActive')}</Badge>
-                          )}
+                          ) : entitlementsQuery.data !== undefined ? (
+                            liveEntitlement === 'off' ? (
+                              <Badge variant="outline">{t('coworkerStatusOff')}</Badge>
+                            ) : liveEntitlement === 'suspended' ? (
+                              <Badge variant="warning">{t('coworkerStatusPaused')}</Badge>
+                            ) : liveEntitlement === 'preparing' ? (
+                              <Badge variant="warning">{t('entitlements.status.preparing')}</Badge>
+                            ) : (
+                              <Badge variant="success">{t('coworkerStatusActive')}</Badge>
+                            )
+                          ) : null}
                         </div>
                         <p className="mt-0.5 text-xs font-medium text-subtle-foreground">
                           {t(`coworkerRole.${coworkerRoleKey(c.key, c.coveredModules)}`)}
@@ -1328,7 +1330,7 @@ function CoworkerTeam({
                   {scopeBadges.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {scopeBadges.map((label) => (
-                        <Badge key={label} variant="outline" className="text-[11px] font-normal">
+                        <Badge key={label} variant="outline" className="text-xs font-normal">
                           {label}
                         </Badge>
                       ))}
@@ -1381,7 +1383,7 @@ function CoworkerTeam({
                         data-testid={`coworker-open-${c.key}`}
                         className={`${buttonVariants({ variant: c.key === 'gm' ? 'default' : 'outline', size: 'sm' })} min-h-11 md:min-h-8`}
                       >
-                        {c.key === 'gm' ? t('coworkerOpenVy') : t('coworkerOpenWorkspace')}
+                        {c.key === 'gm' ? t('coworkerOpenGm', { name: c.name }) : t('coworkerOpenWorkspace')}
                       </Link>
                     ) : (
                       <span />

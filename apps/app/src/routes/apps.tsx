@@ -380,7 +380,6 @@ export function AppsPage() {
                 type="button"
                 data-testid="apps-hub-quick-pin-calendar"
                 aria-pressed={calendarPinned}
-                aria-label={calendarPinned ? tNav('workplace.calendarUnpinAria') : tNav('workplace.calendarPinAria')}
                 onClick={() => togglePin('/$slug/calendar')}
                 className={cn(
                   'inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8',
@@ -666,7 +665,7 @@ export function AppsPage() {
                                         <span className="min-w-0 truncate text-foreground">{modLabel}</span>
                                         <div className="flex shrink-0 items-center gap-2">
                                           {modStatus !== 'on' && (
-                                            <Badge variant="outline" className="text-[11px]">
+                                            <Badge variant="outline" className="text-xs">
                                               {tOrgApps(`status.${modStatus}`)}
                                             </Badge>
                                           )}
@@ -783,11 +782,6 @@ export function AppsPage() {
                                 size="sm"
                                 data-testid={`apps-hub-pin-${entry.appId}`}
                                 aria-pressed={isPinned}
-                                aria-label={
-                                  isPinned
-                                    ? tNav('workplace.unpinAppAria', { name: entry.label })
-                                    : tNav('workplace.pinAppAria', { name: entry.label })
-                                }
                                 onClick={() => handleTogglePin(entry.appId)}
                                 className={cn(
                                   'min-h-11 md:min-h-8',
@@ -796,6 +790,7 @@ export function AppsPage() {
                               >
                                 <ProjectIcon name={isPinned ? 'pin' : 'pinOff'} className="size-3.5" />
                                 <span>{isPinned ? t('unpinApp') : t('pinApp')}</span>
+                                <span className="sr-only"> ({entry.label})</span>
                               </Button>
                             )}
                           </div>
