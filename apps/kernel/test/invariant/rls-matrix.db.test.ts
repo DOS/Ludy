@@ -262,6 +262,8 @@ const PENDING_TABLES = new Set<string>([
   // #9174 -> Step 1: ludy_finance.ad_invoice_posting graduated to active RLS checks.
   // #13357 (Wave 30-2, Step 0): optional per-project/contract/department target budget and minimum gross-margin% thresholds per legal entity. Lands before its migration.
   'ludy_finance.cost_object_target',
+  // #13401 (Wave 32-3, Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity. Lands before its migration.
+  'ludy_finance.misa_master_catalog',
   // #9414 / #9415 (Wave 4B Step 0): Document requests and items.
   // 'ludy_finance.document_request',
   // 'ludy_finance.document_request_item',
@@ -7216,6 +7218,29 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
   // 156 or a sub-account of one), one row per (org, account). Owners and admins set and clear them.
   'ludy_finance.misa_goods_code': {
     make: (o) => ({ row: { org_id: o.id, id: randomUUID(), account_code: `156.${tag().toUpperCase()}`, item_code: 'RLS', warehouse_code: 'KHO' } }),
+  },
+  // #13401 (Wave 32-3, Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity.
+  // UNIQUE (org_id, legal_entity_id, catalog_slot), so each row seeds a dedicated legal entity. Lands in PENDING_TABLES before its migration.
+  'ludy_finance.misa_master_catalog': {
+    update: { set: 'sync_mode = sync_mode' },
+    make: (o) => {
+      const entity = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.legal_entity', values: { org_id: o.id, id: entity, name: `RLS matrix MISA catalog entity ${tag()}`, kind: 'branch', created_by: o.owner } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          legal_entity_id: entity,
+          catalog_slot: 'partners',
+          entries: '[]',
+          entry_count: 0,
+          sync_mode: 'merge',
+          updated_by: o.owner,
+        },
+      };
+    },
   },
   // #6898: an open invoice behind an opening balance line of a customer: a row on line 1 of the org's opening entry (a 131 debit line of the org's party), built once per org (see openingEntries). Tenant roles read,
   // insert and delete, and update four columns (a column grant); only owners and admins (and the system context) write, by RESTRICTIVE policies on the actor, so a member context finds no row to update or delete.
