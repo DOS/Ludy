@@ -463,6 +463,13 @@ export const mailMailboxDisconnect = defineCommand({
     if (!row) {
       throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
     }
+    if (row.hosted_domain_id) {
+      throw new DomainError(
+        'HOSTED_MAILBOX_REQUIRED',
+        409,
+        'Hộp thư công ty được cấp phát không thể ngắt kết nối chung; hãy tạm khóa hoặc bàn giao qua quản trị tên miền hộp thư công ty',
+      );
+    }
 
     if (row.scope === 'private') {
       if (row.owner_user_id !== userId) {
