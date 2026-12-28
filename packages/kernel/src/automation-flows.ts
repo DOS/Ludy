@@ -766,7 +766,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     const raw = input.payload;
     const rawEntity = isUuid(raw.legalEntityId) ? raw.legalEntityId : null;
     assertRecordEntityMatchesFlowScope(rawEntity, input.legalEntityId);
-    const legalEntityId = await resolveProposalLegalEntity(
+    let legalEntityId = await resolveProposalLegalEntity(
       ctx,
       rawEntity ?? input.legalEntityId,
       actorCtx,
@@ -929,16 +929,55 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
         }
       }
     }
-    if (!amountStr && isUuid(raw.envelopeId)) {
-      const deposit = await ctx.trx
-        .selectFrom('ludy_sign.envelope_deposit')
-        .select(['amount', 'currency'])
-        .where('org_id', '=', ctx.orgId)
-        .where('envelope_id', '=', raw.envelopeId)
-        .executeTakeFirst();
-      if (deposit?.amount) {
-        amountStr = deposit.amount;
-        if (deposit.currency) sourceCurrency = deposit.currency.toUpperCase();
+    if (isUuid(raw.envelopeId)) {
+      if (!amountStr) {
+        const deposit = await ctx.trx
+          .selectFrom('ludy_sign.envelope_deposit')
+          .select(['amount', 'currency'])
+          .where('org_id', '=', ctx.orgId)
+          .where('envelope_id', '=', raw.envelopeId)
+          .executeTakeFirst();
+        if (deposit?.amount) {
+          amountStr = deposit.amount;
+          if (deposit.currency) sourceCurrency = deposit.currency.toUpperCase();
+        }
+      }
+      if (!partyId || (rawEntity === null && input.legalEntityId === null)) {
+        const env = await ctx.trx
+          .selectFrom('ludy_sign.envelope')
+          .select(['source_kind', 'source_id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', raw.envelopeId)
+          .executeTakeFirst();
+        if (env?.source_kind === 'crm_quote' && isUuid(env.source_id)) {
+          const srcQuote = await ctx.trx
+            .selectFrom('ludy_crm.quote')
+            .select(['party_id', 'issuer_entity_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', env.source_id)
+            .executeTakeFirst();
+          if (srcQuote) {
+            assertRecordEntityMatchesFlowScope(srcQuote.issuer_entity_id, input.legalEntityId);
+            if (!partyId) partyId = srcQuote.party_id;
+            if (rawEntity === null && input.legalEntityId === null && srcQuote.issuer_entity_id) {
+              legalEntityId = await resolveProposalLegalEntity(ctx, srcQuote.issuer_entity_id, actorCtx);
+            }
+          }
+        } else if (env?.source_kind === 'crm_order' && isUuid(env.source_id)) {
+          const srcOrder = await ctx.trx
+            .selectFrom('ludy_crm.sales_order')
+            .select(['party_id', 'issuer_entity_id'])
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', env.source_id)
+            .executeTakeFirst();
+          if (srcOrder) {
+            assertRecordEntityMatchesFlowScope(srcOrder.issuer_entity_id, input.legalEntityId);
+            if (!partyId) partyId = srcOrder.party_id;
+            if (rawEntity === null && input.legalEntityId === null && srcOrder.issuer_entity_id) {
+              legalEntityId = await resolveProposalLegalEntity(ctx, srcOrder.issuer_entity_id, actorCtx);
+            }
+          }
+        }
       }
     }
 
@@ -1039,75 +1078,6 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     };
   },
 
-  'finance.payment_reminder.send_approved': async (ctx, input, actorCtx) => {
-    const raw = input.payload;
-    const rawEntity = isUuid(raw.legalEntityId) ? raw.legalEntityId : null;
-    assertRecordEntityMatchesFlowScope(rawEntity, input.legalEntityId);
-    const legalEntityId = await resolveProposalLegalEntity(
-      ctx,
-      rawEntity ?? input.legalEntityId,
-      actorCtx,
-    );
-
-    const directParsed = zPaymentReminderSend.safeParse(raw);
-    if (directParsed.success) {
-      const party = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', directParsed.data.partyId)
-        .executeTakeFirst();
-      if (!party) {
-        throw new DomainError('NOT_FOUND', 404, 'Target customer party not found');
-      }
-      return {
-        kind: 'finance.payment_reminder_send',
-        title: input.title ?? 'Flow: Send overdue payment reminder',
-        payload: { ...directParsed.data, legalEntityId },
-        legalEntityId,
-      };
-    }
-
-    if (!isUuid(raw.partyId)) {
-      throw new DomainError('VALIDATION', 422, 'Payment reminder proposal requires partyId');
-    }
-    if (!ctx.command('finance.flow.prepare_payment_reminder')) {
-      throw new DomainError('MODULE_OFF', 403, 'Finance module is not installed');
-    }
-    const prepared = await ctx.run<Record<string, unknown> & { legalEntityId: string }>(
-      'finance.flow.prepare_payment_reminder',
-      {
-        partyId: raw.partyId,
-        legalEntityId,
-        ...(raw.stage === 'overdue' || raw.stage === 'due' || raw.stage === 'pre_due_3d'
-          ? { stage: raw.stage }
-          : {}),
-        channel: 'email',
-        ...(typeof raw.subject === 'string' && raw.subject.trim().length > 0
-          ? { subject: raw.subject.slice(0, PAYMENT_REMINDER_SUBJECT_MAX) }
-          : {}),
-        ...(typeof raw.greeting === 'string' && raw.greeting.trim().length > 0
-          ? { greeting: raw.greeting.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
-          : {}),
-        ...(typeof raw.lead === 'string' && raw.lead.trim().length > 0
-          ? { lead: raw.lead.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
-          : {}),
-        ...(typeof raw.closing === 'string' && raw.closing.trim().length > 0
-          ? { closing: raw.closing.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
-          : {}),
-        ...(raw.payToId === null || isUuid(raw.payToId) ? { payToId: raw.payToId } : {}),
-        aiLead: input.tainted,
-        aiClosing: input.tainted,
-      },
-    );
-    return {
-      kind: 'finance.payment_reminder_send',
-      title: input.title ?? 'Flow: Send overdue payment reminder',
-      payload: prepared,
-      legalEntityId: prepared.legalEntityId,
-    };
-  },
-
   'finance.einvoice.issue': async (ctx, input, actorCtx) => {
     const parsed = zEInvoiceIssuePayload.safeParse(input.payload);
     if (!parsed.success) {
@@ -1131,91 +1101,186 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       legalEntityId,
     };
   },
+};
 
-  'ads.campaign.launch': async (ctx, input, actorCtx) => {
-    const parsed = zAdsCampaignLaunchPayload.safeParse(input.payload);
-    if (!parsed.success) {
-      // Template #12 passes { postId, variantId } (or a flow may pass { draftId }): never invent
-      // ad spend automatically; locate an existing human-authored draft and delegate to
-      // ads.campaign.flow_prepare_launch so caps, planHash, revision, and origin are validated identically.
-      const draftIdFromPayload = isUuid(input.payload.draftId) ? input.payload.draftId : null;
-      const postIdFromPayload = isUuid(input.payload.postId) ? input.payload.postId : null;
-      if (!draftIdFromPayload && !postIdFromPayload) {
-        throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
-      }
-      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
-        throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may prepare an ad campaign launch');
-      }
-      const linkedDraft = draftIdFromPayload
-        ? await ctx.trx
-            .selectFrom('ludy_ads.ad_campaign_draft as d')
-            .innerJoin('ludy_ads.ad_account as a', (join) =>
-              join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
-            )
-            .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
-            .where('d.org_id', '=', ctx.orgId)
-            .where('d.id', '=', draftIdFromPayload)
-            .where('d.status', '=', 'draft')
-            .executeTakeFirst()
-        : await ctx.trx
-            .selectFrom('ludy_ads.ad_campaign_draft as d')
-            .innerJoin('ludy_ads.ad_account as a', (join) =>
-              join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
-            )
-            .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
-            .where('d.org_id', '=', ctx.orgId)
-            .where('d.source_post_id', '=', postIdFromPayload!)
-            .where('d.status', '=', 'draft')
-            .orderBy('d.created_at', 'desc')
-            .executeTakeFirst();
-      if (!linkedDraft) {
-        throw new DomainError(
-          'AD_DRAFT_REQUIRED',
-          422,
-          'Create an ad campaign draft for this post before launching a boost proposal',
-        );
-      }
-      // Enforce flow entity scope and acting-user entity access against the LIVE ad_account legal_entity_id
-      // (matching prepareLaunchOf / ads.campaign.launch approval checks) before preparing the launch payload.
-      assertRecordEntityMatchesFlowScope(linkedDraft.account_legal_entity_id, input.legalEntityId);
-      await resolveProposalLegalEntity(ctx, linkedDraft.account_legal_entity_id, actorCtx);
-      const prepared = await ctx.run<{
-        kind: string;
-        title: string;
-        payload: Record<string, unknown>;
-        legalEntityId: string;
-      }>('ads.campaign.flow_prepare_launch', { draftId: linkedDraft.id });
-      assertRecordEntityMatchesFlowScope(prepared.legalEntityId, input.legalEntityId);
-      const legalEntityId = await resolveProposalLegalEntity(ctx, prepared.legalEntityId, actorCtx);
-      return {
-        kind: ADS_CAMPAIGN_LAUNCH_KIND,
-        title: input.title ?? prepared.title,
-        payload: prepared.payload,
-        legalEntityId,
-      };
-    }
-    const draft = await ctx.trx
-      .selectFrom('ludy_ads.ad_campaign_draft as d')
-      .innerJoin('ludy_ads.ad_account as a', (join) =>
-        join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
-      )
-      .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
-      .where('d.org_id', '=', ctx.orgId)
-      .where('d.id', '=', parsed.data.draftId)
+async function prepareFlowPaymentReminderProposal(
+  ctx: CommandContext,
+  input: {
+    flowId: string;
+    flowRunId: string;
+    actingUserId: string;
+    command: FlowProposalAction;
+    title?: string | undefined;
+    payload: Record<string, unknown>;
+    legalEntityId?: string | null | undefined;
+    tainted: boolean;
+  },
+  actorCtx: AutomationActorContext,
+): Promise<FlowPreparedProposal> {
+  const raw = input.payload;
+  const rawEntity = isUuid(raw.legalEntityId) ? raw.legalEntityId : null;
+  assertRecordEntityMatchesFlowScope(rawEntity, input.legalEntityId);
+  const legalEntityId = await resolveProposalLegalEntity(
+    ctx,
+    rawEntity ?? input.legalEntityId,
+    actorCtx,
+  );
+
+  const directParsed = zPaymentReminderSend.safeParse(raw);
+  if (directParsed.success) {
+    const party = await ctx.trx
+      .selectFrom('ludy_kernel.party')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', directParsed.data.partyId)
       .executeTakeFirst();
-    if (!draft) {
-      throw new DomainError('NOT_FOUND', 404, 'Target ad campaign draft not found');
+    if (!party) {
+      throw new DomainError('NOT_FOUND', 404, 'Target customer party not found');
     }
-    assertRecordEntityMatchesFlowScope(draft.account_legal_entity_id, input.legalEntityId);
-    const legalEntityId = await resolveProposalLegalEntity(ctx, draft.account_legal_entity_id, actorCtx);
     return {
-      kind: ADS_CAMPAIGN_LAUNCH_KIND,
-      title: input.title ?? `Flow: Launch ad campaign ${draft.name}`,
-      payload: parsed.data as Record<string, unknown>,
+      kind: 'finance.payment_reminder_send',
+      title: input.title ?? 'Flow: Send overdue payment reminder',
+      payload: { ...directParsed.data, legalEntityId },
       legalEntityId,
     };
+  }
+
+  if (!isUuid(raw.partyId)) {
+    throw new DomainError('VALIDATION', 422, 'Payment reminder proposal requires partyId');
+  }
+  if (!ctx.command('finance.flow.prepare_payment_reminder')) {
+    throw new DomainError('MODULE_OFF', 403, 'Finance module is not installed');
+  }
+  const prepared = await ctx.run<Record<string, unknown> & { legalEntityId: string }>(
+    'finance.flow.prepare_payment_reminder',
+    {
+      partyId: raw.partyId,
+      legalEntityId,
+      ...(raw.stage === 'overdue' || raw.stage === 'due' || raw.stage === 'pre_due_3d'
+        ? { stage: raw.stage }
+        : {}),
+      channel: 'email',
+      ...(typeof raw.subject === 'string' && raw.subject.trim().length > 0
+        ? { subject: raw.subject.slice(0, PAYMENT_REMINDER_SUBJECT_MAX) }
+        : {}),
+      ...(typeof raw.greeting === 'string' && raw.greeting.trim().length > 0
+        ? { greeting: raw.greeting.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
+        : {}),
+      ...(typeof raw.lead === 'string' && raw.lead.trim().length > 0
+        ? { lead: raw.lead.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
+        : {}),
+      ...(typeof raw.closing === 'string' && raw.closing.trim().length > 0
+        ? { closing: raw.closing.slice(0, PAYMENT_REMINDER_TEXT_MAX) }
+        : {}),
+      ...(raw.payToId === null || isUuid(raw.payToId) ? { payToId: raw.payToId } : {}),
+      aiLead: input.tainted,
+      aiClosing: input.tainted,
+    },
+  );
+  return {
+    kind: 'finance.payment_reminder_send',
+    title: input.title ?? 'Flow: Send overdue payment reminder',
+    payload: prepared,
+    legalEntityId: prepared.legalEntityId,
+  };
+}
+
+async function prepareFlowAdsCampaignLaunchProposal(
+  ctx: CommandContext,
+  input: {
+    flowId: string;
+    flowRunId: string;
+    actingUserId: string;
+    command: FlowProposalAction;
+    title?: string | undefined;
+    payload: Record<string, unknown>;
+    legalEntityId?: string | null | undefined;
+    tainted: boolean;
   },
-};
+  actorCtx: AutomationActorContext,
+): Promise<FlowPreparedProposal> {
+  const parsed = zAdsCampaignLaunchPayload.safeParse(input.payload);
+  if (!parsed.success) {
+    // Template #12 passes { postId, variantId } (or a flow may pass { draftId }): never invent
+    // ad spend automatically; locate an existing human-authored draft and delegate to
+    // ads.campaign.flow_prepare_launch so caps, planHash, revision, and origin are validated identically.
+    const draftIdFromPayload = isUuid(input.payload.draftId) ? input.payload.draftId : null;
+    const postIdFromPayload = isUuid(input.payload.postId) ? input.payload.postId : null;
+    if (!draftIdFromPayload && !postIdFromPayload) {
+      throw new DomainError('VALIDATION', 422, 'Invalid ads campaign launch proposal payload');
+    }
+    if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+      throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may prepare an ad campaign launch');
+    }
+    const linkedDraft = draftIdFromPayload
+      ? await ctx.trx
+          .selectFrom('ludy_ads.ad_campaign_draft as d')
+          .innerJoin('ludy_ads.ad_account as a', (join) =>
+            join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+          )
+          .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+          .where('d.org_id', '=', ctx.orgId)
+          .where('d.id', '=', draftIdFromPayload)
+          .where('d.status', '=', 'draft')
+          .executeTakeFirst()
+      : await ctx.trx
+          .selectFrom('ludy_ads.ad_campaign_draft as d')
+          .innerJoin('ludy_ads.ad_account as a', (join) =>
+            join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+          )
+          .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+          .where('d.org_id', '=', ctx.orgId)
+          .where('d.source_post_id', '=', postIdFromPayload!)
+          .where('d.status', '=', 'draft')
+          .orderBy('d.created_at', 'desc')
+          .executeTakeFirst();
+    if (!linkedDraft) {
+      throw new DomainError(
+        'AD_DRAFT_REQUIRED',
+        422,
+        'Create an ad campaign draft for this post before launching a boost proposal',
+      );
+    }
+    // Enforce flow entity scope and acting-user entity access against the LIVE ad_account legal_entity_id
+    // (matching prepareLaunchOf / ads.campaign.launch approval checks) before preparing the launch payload.
+    assertRecordEntityMatchesFlowScope(linkedDraft.account_legal_entity_id, input.legalEntityId);
+    await resolveProposalLegalEntity(ctx, linkedDraft.account_legal_entity_id, actorCtx);
+    const prepared = await ctx.run<{
+      kind: string;
+      title: string;
+      payload: Record<string, unknown>;
+      legalEntityId: string;
+    }>('ads.campaign.flow_prepare_launch', { draftId: linkedDraft.id });
+    assertRecordEntityMatchesFlowScope(prepared.legalEntityId, input.legalEntityId);
+    const legalEntityId = await resolveProposalLegalEntity(ctx, prepared.legalEntityId, actorCtx);
+    return {
+      kind: ADS_CAMPAIGN_LAUNCH_KIND,
+      title: input.title ?? prepared.title,
+      payload: prepared.payload,
+      legalEntityId,
+    };
+  }
+  const draft = await ctx.trx
+    .selectFrom('ludy_ads.ad_campaign_draft as d')
+    .innerJoin('ludy_ads.ad_account as a', (join) =>
+      join.onRef('a.org_id', '=', 'd.org_id').onRef('a.id', '=', 'd.ad_account_id'),
+    )
+    .select(['d.id', 'a.legal_entity_id as account_legal_entity_id', 'd.name'])
+    .where('d.org_id', '=', ctx.orgId)
+    .where('d.id', '=', parsed.data.draftId)
+    .executeTakeFirst();
+  if (!draft) {
+    throw new DomainError('NOT_FOUND', 404, 'Target ad campaign draft not found');
+  }
+  assertRecordEntityMatchesFlowScope(draft.account_legal_entity_id, input.legalEntityId);
+  const legalEntityId = await resolveProposalLegalEntity(ctx, draft.account_legal_entity_id, actorCtx);
+  return {
+    kind: ADS_CAMPAIGN_LAUNCH_KIND,
+    title: input.title ?? `Flow: Launch ad campaign ${draft.name}`,
+    payload: parsed.data as Record<string, unknown>,
+    legalEntityId,
+  };
+}
 
 const zFlowProposalRequestInput = z.strictObject({
   flowId: zId,
@@ -1424,6 +1489,10 @@ export const flowProposalRequest = defineCommand({
     let prepared: FlowPreparedProposal;
     if (input.command === 'finance.voucher.record') {
       prepared = await prepareFinanceVoucherProposal(ctx, input, actorCtx);
+    } else if (input.command === 'finance.payment_reminder.send_approved') {
+      prepared = await prepareFlowPaymentReminderProposal(ctx, input, actorCtx);
+    } else if (input.command === 'ads.campaign.launch') {
+      prepared = await prepareFlowAdsCampaignLaunchProposal(ctx, input, actorCtx);
     } else {
       const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
       if (!preparer) {
@@ -4545,6 +4614,7 @@ export const flowRunsList = defineQuery({
         'r.started_at',
         'r.updated_at',
         'r.finished_at',
+        'f.legal_entity_id',
       ])
       .where('r.org_id', '=', ctx.orgId);
     if (input.flowId) q = q.where('r.flow_id', '=', input.flowId);
@@ -4555,6 +4625,15 @@ export const flowRunsList = defineQuery({
       .execute();
 
     if (runs.length === 0) return [];
+    const { rows: scopeRows } = await sql<{ scope: string[] | null }>`
+      SELECT ludy_kernel.ctx_le_scope() AS scope
+    `.execute(ctx.trx);
+    const scopeList = scopeRows[0]?.scope ?? [];
+    const entityRestrictedReader = !scopeList.includes('*');
+    const orgWideRunIds = new Set<string>();
+    for (const r of runs) {
+      if (r.legal_entity_id === null) orgWideRunIds.add(r.id);
+    }
     const runIds = runs.map((r) => r.id);
     const stepRows = await ctx.trx
       .selectFrom('ludy_kernel.automation_flow_step_run')
@@ -4563,11 +4642,12 @@ export const flowRunsList = defineQuery({
       .where('run_id', 'in', runIds)
       .orderBy('step_index', 'asc')
       .execute();
-    const redactSummaries = ctx.role !== 'owner' && ctx.role !== 'admin';
+    const baseRedact = ctx.role !== 'owner' && ctx.role !== 'admin';
     const byRun = new Map<string, FlowStepRunView[]>();
     for (const s of stepRows) {
+      const redactForRun = baseRedact || (entityRestrictedReader && orgWideRunIds.has(s.run_id));
       const list = byRun.get(s.run_id) ?? [];
-      list.push(mapStepRunRow(s, redactSummaries));
+      list.push(mapStepRunRow(s, redactForRun));
       byRun.set(s.run_id, list);
     }
 
@@ -5032,6 +5112,7 @@ export type FlowAiPreflightResult =
       readonly killSwitchLevel: 'global' | 'org' | 'module' | 'agent' | null;
       readonly confidentialBlocked: boolean;
       readonly fallbackTainted: boolean;
+      readonly effectiveModule: string;
       readonly resolvedAgentId: string | null;
       readonly request: FlowAiPreflightRequestPayload;
     };
@@ -5390,6 +5471,7 @@ export const flowAiPreflight = defineCommand({
       killSwitchLevel: killSwitch.level,
       confidentialBlocked: hydrated.confidential,
       fallbackTainted,
+      effectiveModule: triggerModule,
       resolvedAgentId: primaryAgentId,
       request,
     };
@@ -5772,11 +5854,17 @@ export const flowScheduleCandidates = defineCommand({
               AND r.idempotency_key = ${keyPrefix} || e.id::text || ':' || e.episode_key || ':' || e.bucket
           )
           AND NOT EXISTS (
-            SELECT 1 FROM ludy_kernel.proposal p
+            SELECT 1
+            FROM ludy_kernel.proposal p
+            LEFT JOIN ludy_kernel.automation_flow_run pr
+              ON pr.org_id = p.org_id AND pr.id = p.source_flow_run_id
             WHERE p.org_id = ${ctx.orgId}::uuid
               AND p.source_flow_id = ${flow.id}::uuid
               AND p.status = 'pending'
-              AND p.payload ->> 'dealId' = e.id::text
+              AND (
+                p.payload ->> 'dealId' = e.id::text
+                OR pr.idempotency_key LIKE ${keyPrefix} || e.id::text || ':%'
+              )
           )
           ORDER BY e.updated_at ASC, e.id ASC
           LIMIT ${effectiveLimit}`.execute(ctx.trx);
@@ -6010,11 +6098,17 @@ export const flowInstallTemplate = defineCommand({
     let wonStageId: string | null = overrides.stageId ?? null;
     if (!wonStageId) {
       const stage = await ctx.trx
-        .selectFrom('ludy_crm.pipeline_stage')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('kind', '=', 'won')
-        .orderBy('position', 'asc')
+        .selectFrom('ludy_crm.pipeline_stage as s')
+        .innerJoin('ludy_crm.pipeline as p', (join) =>
+          join.onRef('p.org_id', '=', 's.org_id').onRef('p.id', '=', 's.pipeline_id'),
+        )
+        .select('s.id')
+        .where('s.org_id', '=', ctx.orgId)
+        .where('p.archived_at', 'is', null)
+        .where('s.kind', '=', 'won')
+        .orderBy('p.is_default', 'desc')
+        .orderBy('p.position', 'asc')
+        .orderBy('s.position', 'asc')
         .limit(1)
         .executeTakeFirst();
       wonStageId = stage?.id ?? null;

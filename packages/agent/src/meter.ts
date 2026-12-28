@@ -725,6 +725,9 @@ export interface AiScope {
   // the kernel's (the member's own Vy), never a value of the call.
   memberRunId?: string | undefined;
   meter: AiMeter;
+  // Optional module override so cross-module orchestrators such as Ludy Flows charge AI spend
+  // against the triggering domain module's budget rather than 'kernel' (#13534).
+  moduleOverride?: string | undefined;
   // Optional observer invoked after meter.step() settles, receiving the persisted ludy_kernel.ai_step.id (or null if skipped/failed)
   // so orchestration tables such as automation_flow_step_run can link directly to the metered AI step (#13534).
   onStepRecorded?: ((stepId: string | null, info: { feature: AiFeature; outcome: AiStepOutcome; usage: AiUsage }) => void) | undefined;
@@ -937,7 +940,11 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   const scope = scopes.getStore();
   if (!scope) throw new AiMeterMissingError(feature);
   const { meter } = scope;
-  const info: AiCall = { feature, module: AI_FEATURES[feature], orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
+  const effectiveModule =
+    typeof scope.moduleOverride === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(scope.moduleOverride)
+      ? scope.moduleOverride
+      : AI_FEATURES[feature];
+  const info: AiCall = { feature, module: effectiveModule, orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
   if (expected) info.expected = expected;
   const promptHash = safeHash(hashes?.promptHash);
   const toolsetHash = safeHash(hashes?.toolsetHash);

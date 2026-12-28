@@ -58759,6 +58759,9 @@ export const en = {
       ACCEPT_ENVELOPE_PDF_MISMATCH: 'The signed PDF does not match this sent quote; send a new signing request from the current quote.',
       QUOTE_INCOMPLETE: 'The quote lacks its seller or buyer details.',
       QUOTE_TOTALS_MISMATCH: 'The quote’s totals do not match its lines; open the quote again.',
+      QUOTE_TOTAL_MISMATCH: 'The synthesized e-invoice lines do not match the quote subtotal; draft the e-invoice manually.',
+      QUOTE_PROMO_DISCOUNT_MANUAL: 'Quotes with promo discounts must be drafted manually as an e-invoice to preserve the tax and discount breakdown.',
+      AD_DRAFT_REQUIRED: 'Create an ad campaign draft for this post before proposing a boost launch.',
       ORDER_DATE_INVALID: 'The day the customer agreed is not valid, or is in the future.',
       ORDER_NOT_FOUND: 'This order was not found.',
       ORDER_CANCELLED: 'This order is cancelled, so no invoice is made from it.',
@@ -62796,6 +62799,7 @@ export const en = {
         draft_save: 'Save a campaign draft',
         draft_source: 'Read what the AI coworker needs to draft a campaign',
         drafts: 'List the campaign drafts of an ad account',
+        flow_prepare_launch: 'Prepare an ad campaign launch proposal from an automation flow',
         launch: 'Run a drafted campaign (an approved request)',
         prepare_launch: 'Ask for approval to run a drafted campaign',
         requests: 'List the requests for campaign drafts',
@@ -63713,6 +63717,8 @@ export const en = {
     },
     finance: {
       flow: {
+        overdue_candidates: 'Find overdue customer invoices eligible for an automation flow sweep',
+        prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
@@ -64155,6 +64161,7 @@ export const en = {
       payment_reminder: {
         draft: 'Draft a payment reminder for a customer',
         send: 'Send a payment reminder to a customer',
+        send_approved: 'Send a payment reminder to a customer (approved proposal)',
         vietqr: 'Generate a VietQR payment payload for an open sales invoice',
         zalo_settle: 'Record the Zalo OA delivery outcome for a payment reminder',
         zalo_target: 'Look up the customer Zalo OA recipient for a payment reminder',
@@ -64246,6 +64253,7 @@ export const en = {
       },
       einvoice_draft: {
         check: 'Check a sales invoice draft',
+        create_approved: 'Create a sales invoice draft (approved proposal)',
         delete: 'Delete a sales invoice draft',
         get: 'View a sales invoice draft',
         list: 'View the sales invoice drafts',
@@ -66512,6 +66520,7 @@ export const en = {
       },
       flow: {
         add_conversation_note: 'Add an internal conversation note from an automation flow',
+        ai_preflight: 'Validate kill switches and hydrate inputs before running a flow AI step (system)',
         archive: 'Archive an automation flow',
         assign_conversation: 'Assign a conversation from an automation flow',
         create: 'Create an automation flow',
@@ -66520,10 +66529,16 @@ export const en = {
         dry_run: 'Dry-run an automation flow without writing data',
         enable: 'Enable an automation flow',
         get: 'Read an automation flow',
+        install_template: 'Install a curated automation flow starter template',
         list: 'List automation flows',
         pause: 'Pause an automation flow',
+        record_ai_step: 'Record the metered outcome of a flow AI step (system)',
         runs: {
           list: 'List automation flow execution runs',
+        },
+        schedule_candidates: 'Evaluate scheduled automation flow candidates (system)',
+        templates: {
+          list: 'List curated automation flow starter templates',
         },
         update: 'Update an automation flow',
       },

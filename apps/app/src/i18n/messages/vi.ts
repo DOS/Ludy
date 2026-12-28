@@ -58792,6 +58792,9 @@ export const vi = {
       ACCEPT_ENVELOPE_PDF_MISMATCH: 'Tài liệu trong hồ sơ ký điện tử không khớp với bản báo giá đã gửi; hãy tạo hồ sơ ký mới từ bản báo giá hiện tại',
       QUOTE_INCOMPLETE: 'Báo giá chưa đủ thông tin người bán và người mua',
       QUOTE_TOTALS_MISMATCH: 'Tổng tiền của báo giá không khớp các dòng; hãy mở lại báo giá',
+      QUOTE_TOTAL_MISMATCH: 'Các dòng hóa đơn nháp tổng hợp không khớp tổng trước thuế của báo giá; vui lòng lập nháp hóa đơn thủ công',
+      QUOTE_PROMO_DISCOUNT_MANUAL: 'Báo giá có mã giảm giá cần lập nháp hóa đơn thủ công để giữ đúng chiết khấu và thuế GTGT',
+      AD_DRAFT_REQUIRED: 'Cần tạo bản nháp chiến dịch quảng cáo cho bài viết này trước khi đề xuất chạy quảng cáo',
       ORDER_DATE_INVALID: 'Ngày khách đồng ý không hợp lệ hoặc nằm trong tương lai',
       ORDER_NOT_FOUND: 'Không tìm thấy đơn hàng này',
       ORDER_CANCELLED: 'Đơn hàng đã hủy nên không lập hóa đơn được',
@@ -62829,6 +62832,7 @@ export const vi = {
         draft_save: 'Lưu một bản nháp chiến dịch',
         draft_source: 'Đọc thông tin đồng nghiệp AI cần để soạn nháp chiến dịch',
         drafts: 'Xem các bản nháp chiến dịch của một tài khoản quảng cáo',
+        flow_prepare_launch: 'Chuẩn bị đề xuất chạy chiến dịch quảng cáo từ quy trình tự động',
         launch: 'Chạy chiến dịch đã soạn (đề nghị đã duyệt)',
         prepare_launch: 'Đề nghị duyệt để chạy chiến dịch đã soạn',
         requests: 'Xem các yêu cầu soạn nháp chiến dịch',
@@ -63746,6 +63750,8 @@ export const vi = {
     },
     finance: {
       flow: {
+        overdue_candidates: 'Tìm hóa đơn quá hạn đủ điều kiện quét cho quy trình tự động',
+        prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
@@ -64188,6 +64194,7 @@ export const vi = {
       payment_reminder: {
         draft: 'Soạn thư nhắc thu nợ của một khách hàng',
         send: 'Gửi thư nhắc thu nợ cho khách hàng',
+        send_approved: 'Gửi thư nhắc thu nợ cho khách hàng (đề xuất đã duyệt)',
         vietqr: 'Tạo mã VietQR thanh toán cho một hóa đơn bán hàng',
         zalo_settle: 'Cập nhật kết quả gửi nhắc thu nợ qua Zalo OA',
         zalo_target: 'Tra cứu tài khoản Zalo OA nhận nhắc thu nợ của khách hàng',
@@ -64279,6 +64286,7 @@ export const vi = {
       },
       einvoice_draft: {
         check: 'Kiểm tra bản nháp hóa đơn bán ra',
+        create_approved: 'Tạo bản nháp hóa đơn bán ra (đề xuất đã duyệt)',
         delete: 'Xóa bản nháp hóa đơn bán ra',
         get: 'Xem bản nháp hóa đơn bán ra',
         list: 'Xem các bản nháp hóa đơn bán ra',
@@ -66067,6 +66075,7 @@ export const vi = {
       },
       flow: {
         add_conversation_note: 'Thêm ghi chú nội bộ vào hội thoại từ quy trình tự động',
+        ai_preflight: 'Kiểm tra công tắc an toàn và chuẩn bị dữ liệu trước bước AI của quy trình tự động (hệ thống)',
         archive: 'Lưu trữ quy trình tự động',
         assign_conversation: 'Giao hội thoại cho thành viên từ quy trình tự động',
         create: 'Tạo quy trình tự động mới',
@@ -66075,10 +66084,16 @@ export const vi = {
         dry_run: 'Chạy thử quy trình tự động (chỉ đọc, không thay đổi dữ liệu)',
         enable: 'Bật quy trình tự động',
         get: 'Xem chi tiết quy trình tự động',
+        install_template: 'Cài đặt mẫu quy trình tự động có sẵn',
         list: 'Xem danh sách quy trình tự động',
         pause: 'Tạm dừng quy trình tự động',
+        record_ai_step: 'Ghi nhận kết quả bước AI có đo mức dùng của quy trình tự động (hệ thống)',
         runs: {
           list: 'Xem lịch sử lượt chạy quy trình tự động',
+        },
+        schedule_candidates: 'Đánh giá ứng viên chạy theo lịch cho quy trình tự động (hệ thống)',
+        templates: {
+          list: 'Xem danh sách mẫu quy trình tự động có sẵn',
         },
         update: 'Cập nhật quy trình tự động',
       },

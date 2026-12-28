@@ -11,10 +11,14 @@ import {
   escapePromptFences,
   hasAutonomousActionDirective,
   hasAutonomousExecutionDirective,
+  hasInvisibleFormat,
+  hasNegativeNumberSign,
   hasObfuscatedContactOrLink,
   hasPromptMarkupLeak,
   hasStealthControls,
+  hasUngroundedMoneyOrScaleWords,
   plainLine,
+  readsLikeInstruction,
   stripStealthControls,
 } from './injection-guards.ts';
 import { EMPTY_TOOLSET_HASH, hashPrompt, metered } from './meter.ts';
@@ -35,6 +39,8 @@ const INSTRUCTION_MAX = 400;
 
 const URL_RE = /\b(?:https?:\/\/|www\.)\S+/i;
 const HTML_TAG_RE = /<\/?[a-z!][^>]*>/i;
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const ADMIN_OVERRIDE_RE = /(?<![\p{L}\p{N}_])admin_override(?![\p{L}\p{N}_])/iu;
 const DIGIT_TOKEN_RE = /\d+(?:[.,]\d+)*/g;
 const UNICODE_DIGIT_RE = /\p{Nd}/u;
 const DONE_CLAIM_RE =
@@ -253,13 +259,19 @@ function usageFromNoObjectError(err: unknown): { tokensIn: number; tokensOut: nu
 }
 
 function hasUnsafeText(raw: string): boolean {
-  if (hasStealthControls(raw)) return true;
+  if (hasStealthControls(raw) || hasInvisibleFormat(raw)) return true;
   const cleaned = stripStealthControls(raw);
   return (
     hasPromptMarkupLeak(cleaned) ||
     hasAutonomousActionDirective(cleaned) ||
     hasAutonomousExecutionDirective(cleaned) ||
+    readsLikeInstruction(cleaned) ||
     hasObfuscatedContactOrLink(cleaned) ||
+    hasNegativeNumberSign(cleaned) ||
+    hasUngroundedMoneyOrScaleWords(cleaned) ||
+    hasNonAsciiDigit(cleaned) ||
+    UUID_RE.test(cleaned) ||
+    ADMIN_OVERRIDE_RE.test(cleaned) ||
     URL_RE.test(cleaned) ||
     HTML_TAG_RE.test(cleaned)
   );
@@ -545,7 +557,7 @@ export function validateFlowExtractOutput(
   let extractedCount = 0;
   for (const entry of raw.entries) {
     if (!allowedKeys.has(entry.key) || entry.value === null) continue;
-    if (hasStealthControls(entry.value) || hasPromptMarkupLeak(entry.value)) continue;
+    if (hasUnsafeText(entry.value) || DONE_CLAIM_RE.test(entry.value)) continue;
     const candidate = plainLine(entry.value, EXTRACT_VALUE_MAX);
     if (candidate.length === 0) continue;
     const candidateNorm = candidate.normalize('NFC').toLowerCase();

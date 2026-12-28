@@ -1637,9 +1637,16 @@ export const flowOverdueCandidates = defineCommand({
       if (results.length >= input.limit) break;
       const accountPrefix = await receivableAccountPrefix(ctx, entity, today);
       const entityLower = entity.toLowerCase();
-      const entityExcludePartyIds = input.excludePairs
-        .filter((p) => p.legalEntityId.toLowerCase() === entityLower)
-        .map((p) => p.partyId);
+      const entityExcludePartyIds: string[] = [];
+      for (const pairKey of input.excludePartyEntityKeys) {
+        const sep = pairKey.indexOf(':');
+        if (sep <= 0) continue;
+        const pid = pairKey.slice(0, sep);
+        const ent = pairKey.slice(sep + 1);
+        if (ent.toLowerCase() === entityLower && zId.safeParse(pid).success) {
+          entityExcludePartyIds.push(pid);
+        }
+      }
       const pageSize = 200;
       const maxPages = 5;
       for (let page = 0; page < maxPages && results.length < input.limit; page += 1) {

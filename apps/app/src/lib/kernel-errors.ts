@@ -4366,6 +4366,10 @@ export const KERNEL_ERROR_CODES = [
   'ITEM_BUNDLE_NOT_FOUND',
   'ITEM_BUNDLE_PRICE_NOT_EXACT',
   'PUBLIC_URL_UNCONFIGURED',
+  // Ludy Flows Slice 2 (#13534).
+  'AD_DRAFT_REQUIRED',
+  'QUOTE_PROMO_DISCOUNT_MANUAL',
+  'QUOTE_TOTAL_MISMATCH',
 ] as const;
 
 export type KernelErrorCode = (typeof KERNEL_ERROR_CODES)[number];

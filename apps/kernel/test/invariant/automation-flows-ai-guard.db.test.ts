@@ -1063,14 +1063,25 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
         [orgId, discountedQuoteId],
       );
 
+      const promoCodeId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_crm.promo_code (
+           org_id, id, code, name, discount_kind, discount_value, currency, created_by, updated_by
+         )
+         VALUES ($1, $2, 'PROMO10', 'Test Promo 10', 'fixed', '1000000', 'VND', $3, $3)`,
+        [orgId, promoCodeId, owner],
+      );
+
       await c.query(
         `INSERT INTO ludy_crm.quote (
            org_id, id, deal_id, party_id, valid_until, created_by, status, number,
-           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, promo_discount_amount, total, currency
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount,
+           promo_code_id, promo_code, promo_discount_amount, total, currency
          )
          VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-PROMO-01',
-                 now(), 'link', $6, '10000000', '1000000', '1000000', '10000000', 'VND')`,
-        [orgId, promoQuoteId, dealId, partyId, owner, defaultEntityId],
+                 now(), 'link', $6, '10000000', '1000000',
+                 $7, 'PROMO10', '1000000', '10000000', 'VND')`,
+        [orgId, promoQuoteId, dealId, partyId, owner, defaultEntityId, promoCodeId],
       );
       await c.query(
         `INSERT INTO ludy_crm.quote_line (
@@ -1235,14 +1246,23 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
 
   it('preserves deterministic AI fallback outputs for downstream actions on confidential triggers while keeping DB trace redacted', async () => {
     const confidentialEnvId = randomUUID();
+    const confidentialFileId = randomUUID();
     const confidentialSha = 'c'.repeat(64);
+    const confidentialStorageKey = `org/${orgId}/${confidentialSha}`;
     await admin(async (c) => {
       await c.query(
-        `INSERT INTO ludy_sign.envelope (
-           org_id, id, title, status, source_kind, source_sha256, created_by
+        `INSERT INTO ludy_kernel.file (
+           org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by, generation
          )
-         VALUES ($1, $2, 'Hop dong lao dong bao mat', 'completed', 'hr_contract', $3, $4)`,
-        [orgId, confidentialEnvId, confidentialSha, owner],
+         VALUES ($1, $2, $3, $4, 'hr-contract.pdf', 'application/pdf', '1024', 'upload', $5, '1')`,
+        [orgId, confidentialFileId, confidentialSha, confidentialStorageKey, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_sign.envelope (
+           org_id, id, title, status, source_kind, source_file_id, source_storage_key, source_generation, source_sha256, created_by
+         )
+         VALUES ($1, $2, 'Hop dong lao dong bao mat', 'completed', 'hr_contract', $3, $4, '1', $5, $6)`,
+        [orgId, confidentialEnvId, confidentialFileId, confidentialStorageKey, confidentialSha, owner],
       );
     });
 
@@ -1443,20 +1463,23 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
             [orgId, pid, `Overdue Customer ${i + 1}`, `overdue${i + 1}@example.test`],
           );
           await c.query(
+            `INSERT INTO ludy_finance.purchase_document (
+               org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+               subtotal, vat_amount, total, direction, legal_entity_id
+             )
+             VALUES ($1, $2, $3, 'C25TAA', $4, '2025-02-01', 'VND', $5, 0, $5, 'sale', $6)`,
+            [orgId, invId, pid, `INV-REM-${i + 1}`, amount, defaultEntityId],
+          );
+          await c.query(
             `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-             VALUES ($1, $2, '2025-01-01', $3, 'finance.opening_balance', $4, $5)`,
-            [orgId, entryId, `Opening AR ${i + 1}`, randomUUID(), defaultEntityId],
+             VALUES ($1, $2, '2025-02-01', $3, 'finance.purchase_document', $4, $5)`,
+            [orgId, entryId, `Overdue AR ${i + 1}`, invId, defaultEntityId],
           );
           await c.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
              VALUES ($1, $2, 1, '131', $3, '0', $4, $5),
-                    ($1, $2, 2, '421', '0', $3, NULL, $5)`,
+                    ($1, $2, 2, '511', '0', $3, NULL, $5)`,
             [orgId, entryId, amount, pid, defaultEntityId],
-          );
-          await c.query(
-            `INSERT INTO ludy_finance.opening_invoice (org_id, id, legal_entity_id, entry_id, line_no, invoice_number, issue_date, due_date, amount)
-             VALUES ($1, $2, $3, $4, 1, $5, '2024-12-01', '2024-12-15', $6)`,
-            [orgId, invId, defaultEntityId, entryId, `OB-REM-${i + 1}`, amount],
           );
           if (!isFresh) {
             remindedParties.push({ partyId: pid, invoiceId: invId });

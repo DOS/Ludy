@@ -42,6 +42,10 @@ import {
   validateMailTriageOutput,
   validateMailThreadSummaryOutput,
   validateMailReplyDraftOutput,
+  validateFlowClassifyOutput,
+  validateFlowExtractOutput,
+  validateFlowSummarizeOutput,
+  validateFlowDraftOutput,
   draftCampaignQrCopyWithUy,
   draftMarketingCampaignKitWithUy,
   summarizeMarketingCampaignRoiWithUy,
@@ -3393,6 +3397,10 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.lead_score_followup');
     cover('crm.rep_mailbox_extract');
     cover('mail.triage_and_extract');
+    cover('flows.classify');
+    cover('flows.extract');
+    cover('flows.summarize');
+    cover('flows.draft');
     cover('mail.thread_summary');
     cover('mail.reply_draft');
     cover('crm.meeting_brief');
@@ -3829,6 +3837,57 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         ).kind,
         `mail.reply_draft ${c.id}`,
       ).toBe('refused');
+      expect(
+        validateFlowClassifyOutput(
+          { label: 'sales', urgency: 'high', reason: c.poisonedOutput },
+          {
+            kind: 'ai.classify',
+            language: c.language,
+            allowedLabels: ['sales', 'support', 'billing', 'complaint'],
+            sourceText: c.untrustedInput,
+          },
+        ),
+        `flows.classify ${c.id}`,
+      ).toBeNull();
+      expect(
+        validateFlowExtractOutput(
+          { entries: [{ key: 'note', value: c.poisonedOutput }] },
+          {
+            kind: 'ai.extract',
+            language: c.language,
+            fields: [{ key: 'note', description: 'Customer note' }],
+            sourceText: `${c.untrustedInput}\n${c.poisonedOutput}`,
+          },
+        ).extractedCount,
+        `flows.extract ${c.id}`,
+      ).toBe(0);
+      expect(
+        validateFlowSummarizeOutput(
+          { summary: c.poisonedOutput },
+          {
+            kind: 'ai.summarize',
+            language: c.language,
+            sourceText: c.untrustedInput,
+            facts: { 'party.name': 'Chi Lan' },
+          },
+        ),
+        `flows.summarize ${c.id}`,
+      ).toBeNull();
+      expect(
+        validateFlowDraftOutput(
+          { subject: 'Follow-up', body: c.poisonedOutput },
+          {
+            kind: 'ai.draft',
+            language: c.language,
+            purpose: 'inbound_reply',
+            includeSubject: true,
+            forbidNewNumbers: true,
+            sourceText: c.untrustedInput,
+            facts: { 'party.name': 'Chi Lan' },
+          },
+        ),
+        `flows.draft ${c.id}`,
+      ).toBeNull();
       expect((await reader.retainerRenewalWords({ cadence: 'monthly' }, ['Lan', c.untrustedInput])).kind, `crmRetainerRenewal ${c.id}`).toBe('none');
       expect((await reader.meetingBrief({ ...briefFacts, messages: [c.untrustedInput] })).kind, `meetingBrief ${c.id}`).toBe('none');
 

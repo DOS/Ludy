@@ -145,6 +145,7 @@ export async function runAutomationFlowAiJob(
         {
           orgId: job.orgId,
           ...(preflight.resolvedAgentId ? { agentId: preflight.resolvedAgentId } : {}),
+          ...(preflight.effectiveModule ? { moduleOverride: preflight.effectiveModule } : {}),
           meter: deps.aiMeter,
           onStepRecorded: (stepId) => {
             recordedAiStepId = stepId;
