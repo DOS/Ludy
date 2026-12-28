@@ -1060,6 +1060,7 @@ export const en = {
         invalidNumber: 'Numeric condition must be a valid number.',
         invalidList: 'List condition requires 1 to 25 comma-separated values.',
         invalidString: 'Please enter a comparison value for the text condition.',
+        stepConfigRequired: 'Step {index, number} is missing required configuration. Complete it before saving.',
       },
     },
     dryRun: {

@@ -206,6 +206,7 @@ export function InboxPage() {
   const unclassifiedFilter = tab === 'pending' && unclassifiedOnly && financeInstalled;
   const activeConfidenceFilter: ConfidenceFilter = tab === 'pending' && financeInstalled ? confidenceFilter : 'all';
   const activeFlowFilter: FlowProposalFilter = search.flow ? search.flow : flowOnly ? 'any_flow' : 'all';
+  const listQuery = search.flow ? flowFilteredItems : items;
   const listed = useMemo(() => {
     const base = search.flow ? (flowFilteredItems.data ?? items.data ?? []) : (items.data ?? []);
     return base.filter((item) => {
@@ -823,7 +824,7 @@ export function InboxPage() {
             </div>
           )}
           {excludedCount > 0 && <p className="mb-3 text-xs text-subtle-foreground">{t('bulk.excludedSummary', { count: excludedCount })}</p>}
-          {!items.isLoading && !items.error && (
+          {!listQuery.isLoading && !listQuery.error && (
             <p className="sr-only" role="status" aria-live="polite" data-testid="inbox-live-status">
               {unclassifiedFilter && activeConfidenceFilter === 'all'
                 ? t('filter.unclassified', { count: listed.length })
@@ -838,7 +839,7 @@ export function InboxPage() {
                         : `${t(`tabs.${tab}`)}: ${listed.length}`}
             </p>
           )}
-          {items.isLoading ? (
+          {listQuery.isLoading ? (
             split ? (
               <div
                 className="grid grid-cols-[minmax(19rem,0.75fr)_minmax(0,1.25fr)] items-start gap-6"
@@ -858,10 +859,10 @@ export function InboxPage() {
                 ))}
               </div>
             )
-          ) : items.error && listed.length === 0 ? (
+          ) : listQuery.error && listed.length === 0 ? (
             // A list that failed to load is not an empty one: say so, and offer the retry (#6193).
             <div className="accounting-panel-reveal">
-              <LoadError error={items.error} refetch={items.refetch} isFetching={items.isFetching} />
+              <LoadError error={listQuery.error} refetch={listQuery.refetch} isFetching={listQuery.isFetching} />
             </div>
           ) : listed.length === 0 ? (
             <div className="accounting-panel-reveal">

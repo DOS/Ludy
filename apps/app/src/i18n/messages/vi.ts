@@ -1090,6 +1090,7 @@ export const vi = {
         invalidNumber: 'Điều kiện số phải là giá trị số hợp lệ.',
         invalidList: 'Danh sách so sánh cần từ 1 đến 25 giá trị, ngăn cách bởi dấu phẩy.',
         invalidString: 'Vui lòng nhập giá trị so sánh cho điều kiện văn bản.',
+        stepConfigRequired: 'Bước {index, number} chưa đủ thông tin bắt buộc. Vui lòng điền đầy đủ trước khi lưu.',
       },
     },
     dryRun: {

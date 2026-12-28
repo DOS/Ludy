@@ -154,6 +154,7 @@ vi.mock('../src/components/two-factor.tsx', () => ({
 }));
 
 const { AiFlowsPage } = await import('../src/routes/ai-flows.tsx');
+const { normalizeStepsForSubmit, validateStepConfig } = await import('../src/components/flows/flow-builder-sheet.tsx');
 const { FlowTemplatesGallery } = await import('../src/components/flows/flow-templates.tsx');
 const { FlowDryRunPanel } = await import('../src/components/flows/flow-dry-run-panel.tsx');
 const { FlowRunsDrawer } = await import('../src/components/flows/flow-runs-drawer.tsx');
@@ -544,6 +545,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     state.qc.setQueryData(['org', 'get'], { role: 'owner', permissions: [], inboundAddress: null });
     state.qc.setQueryData(['files', 'recent'], []);
     state.qc.setQueryData(['inbox', 'list', { status: 'pending' }], SAMPLE_INBOX_ITEMS);
+    state.qc.setQueryData(['inbox', 'list', { status: 'pending', sourceFlowId: FLOW_A_ID }], SAMPLE_INBOX_ITEMS);
 
     const inboxHtml = renderNode(<InboxPage />, 'vi');
     expect(inboxHtml).toContain('data-testid="filter-flow-originated"');
@@ -645,6 +647,22 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       expect(cfg.payload, action).toBeDefined();
       expect((cfg.payload as Record<string, unknown>).title, action).toBeUndefined();
     }
+
+    // Step validation blocks blank required fields and normalizes proposal titles cleanly on submit.
+    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: '' } })).toBe(false);
+    expect(validateStepConfig({ id: 's1', kind: 'action', actionType: 'kernel.flow.create_task', config: { title: 'Follow up' } })).toBe(true);
+    expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: '' } } })).toBe(false);
+    expect(validateStepConfig({ id: 's2', kind: 'action', actionType: 'kernel.conversation.reply_approved', config: { payload: { conversationId: '{{trigger.conversation.id}}', body: 'Hello' } } })).toBe(true);
+    const normalized = normalizeStepsForSubmit([
+      {
+        id: 's2',
+        kind: 'action',
+        actionType: 'crm.quote.send_approved',
+        config: { title: '   ', legalEntityId: FLOW_A_ID, payload: { quoteId: '{{trigger.quote.id}}', via: 'link' } },
+      },
+    ]);
+    expect(normalized[0]?.config.title).toBeUndefined();
+    expect(normalized[0]?.config.legalEntityId).toBe(FLOW_A_ID);
 
     // Unsupported dry-run triggers show honest unsupported-preview copy rather than misleading zero-records error.
     expect(DRY_RUN_SUPPORTED_TRIGGERS.has('crm.deal.won')).toBe(true);

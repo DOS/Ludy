@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Linear Visual Step Builder Sheet (Trigger -> Safe Conditions DSL -> Ordered Steps 1..8) with inline Dry-Run preview (#13542, Refs #13365).
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   FLOW_AI_ACTIONS,
@@ -191,7 +191,7 @@ function parseConditionDrafts(
       if (!Number.isFinite(parsed)) return { ok: false, errorKey: 'invalidNumber' };
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: parsed });
     } else if (kind === 'boolean') {
-      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed === 'true' });
+      rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed !== 'false' });
     } else {
       if (trimmed.length === 0) return { ok: false, errorKey: 'invalidString' };
       rules.push({ kind: 'rule', field: draft.field, op: draft.op, value: trimmed });
@@ -224,12 +224,93 @@ function buildProposalConfig(
   nextTitle?: string,
 ): Record<string, unknown> {
   const payload = { ...readProposalPayload(current), ...payloadPatch };
-  const rawTitle = nextTitle !== undefined ? nextTitle : typeof current.title === 'string' ? current.title : '';
-  const trimmedTitle = rawTitle.trim();
+  const rawTitle = nextTitle !== undefined ? nextTitle : typeof current.title === 'string' ? current.title : undefined;
+  const legalEntityId = typeof current.legalEntityId === 'string' ? current.legalEntityId : undefined;
   return {
-    ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+    ...(rawTitle !== undefined ? { title: rawTitle } : {}),
+    ...(legalEntityId !== undefined ? { legalEntityId } : {}),
     payload,
   };
+}
+
+const UUID_OR_TOKEN_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{\{[^}]+\}\})$/i;
+const UUID_ONLY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function nonEmptyStr(val: unknown): boolean {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+function uuidOrTokenStr(val: unknown): boolean {
+  return typeof val === 'string' && UUID_OR_TOKEN_RE.test(val.trim());
+}
+
+function uuidOnlyStr(val: unknown): boolean {
+  return typeof val === 'string' && UUID_ONLY_RE.test(val.trim());
+}
+
+export function validateStepConfig(step: FlowStep): boolean {
+  const cfg = step.config;
+  switch (step.actionType) {
+    case 'kernel.flow.create_task':
+      return nonEmptyStr(cfg.title);
+    case 'projects.flow.create_task':
+      return uuidOrTokenStr(cfg.projectId) && nonEmptyStr(cfg.title);
+    case 'projects.flow.create_project_from_template':
+      return uuidOrTokenStr(cfg.templateId) || nonEmptyStr(cfg.builtinKey);
+    case 'crm.flow.move_deal':
+      return uuidOrTokenStr(cfg.stageId);
+    case 'kernel.flow.assign_conversation':
+      return (
+        (cfg.assigneeUserId === undefined ||
+          cfg.assigneeUserId === null ||
+          cfg.assigneeUserId === '' ||
+          uuidOrTokenStr(cfg.assigneeUserId)) &&
+        (cfg.conversationId === undefined || uuidOrTokenStr(cfg.conversationId))
+      );
+    case 'kernel.flow.add_conversation_note':
+      return nonEmptyStr(cfg.body);
+    case 'kernel.calendar.leave_block_add':
+      return nonEmptyStr(cfg.title);
+    case 'messenger.message.system_post':
+      return uuidOrTokenStr(cfg.channelId) && nonEmptyStr(cfg.body);
+    case 'kernel.conversation.reply_approved': {
+      const p = readProposalPayload(cfg);
+      return uuidOrTokenStr(p.conversationId) && nonEmptyStr(p.body);
+    }
+    case 'crm.quote.send_approved': {
+      const p = readProposalPayload(cfg);
+      return uuidOrTokenStr(p.quoteId ?? p.id);
+    }
+    case 'crm.booking.zns_remind_approved': {
+      const p = readProposalPayload(cfg);
+      return uuidOrTokenStr(p.bookingId);
+    }
+    case 'crm.order.zns_notify_approved': {
+      const p = readProposalPayload(cfg);
+      return uuidOrTokenStr(p.orderId);
+    }
+    case 'email.campaign.schedule_approved': {
+      const p = readProposalPayload(cfg);
+      return uuidOnlyStr(p.campaignId ?? p.id);
+    }
+    default:
+      return true;
+  }
+}
+
+export function normalizeStepsForSubmit(steps: readonly FlowStep[]): FlowStep[] {
+  return steps.map((step) => {
+    const meta = FLOW_ACTION_CATALOG[step.actionType];
+    if (meta?.mode !== 'proposal') return step;
+    const cfg = { ...step.config };
+    if (typeof cfg.title === 'string') {
+      const trimmed = cfg.title.trim();
+      if (trimmed.length > 0) cfg.title = trimmed;
+      else delete cfg.title;
+    }
+    return { ...step, config: cfg };
+  });
 }
 
 function StepConfigFields({
@@ -704,9 +785,18 @@ export function FlowBuilderSheet({
   const [dryRunLoading, setDryRunLoading] = useState(false);
   const [dryRunError, setDryRunError] = useState<unknown>(null);
   const [dryRunResult, setDryRunResult] = useState<FlowDryRunResult | null>(null);
+  const dryRunSeqRef = useRef(0);
+
+  function invalidateDryRun() {
+    dryRunSeqRef.current += 1;
+    setDryRunLoading(false);
+    setDryRunError(null);
+    setDryRunResult(null);
+  }
 
   useEffect(() => {
     if (!open) return;
+    dryRunSeqRef.current += 1;
     setName(initial.name);
     setDescription(initial.description);
     setTriggerType(initial.triggerType);
@@ -717,6 +807,7 @@ export function FlowBuilderSheet({
     setSteps(initial.steps);
     setLegalEntityId(initial.legalEntityId ?? '');
     setValidationError(null);
+    setDryRunLoading(false);
     setDryRunError(null);
     setDryRunResult(null);
   }, [open, initial]);
@@ -732,14 +823,14 @@ export function FlowBuilderSheet({
     setTriggerEvent(nextEvent);
     setConditionDrafts([]);
     setNestedGroups([]);
-    setDryRunResult(null);
+    invalidateDryRun();
   }
 
   function handleTriggerEventChange(nextEvent: FlowTriggerEvent) {
     setTriggerEvent(nextEvent);
     setConditionDrafts([]);
     setNestedGroups([]);
-    setDryRunResult(null);
+    invalidateDryRun();
   }
 
   const nestedLeafCount = nestedGroups.reduce((sum, g) => sum + g.rules.length, 0);
@@ -757,6 +848,7 @@ export function FlowBuilderSheet({
         valueText: firstField.kind === 'boolean' ? 'true' : '',
       },
     ]);
+    invalidateDryRun();
   }
 
   function updateConditionRow(index: number, patch: Partial<ConditionDraft>) {
@@ -764,21 +856,29 @@ export function FlowBuilderSheet({
       prev.map((row, idx) => {
         if (idx !== index) return row;
         const next = { ...row, ...patch };
-        if (patch.field && patch.field !== row.field) {
-          const fieldSpec = triggerMeta.fields.find((f) => f.key === patch.field);
-          if (fieldSpec) {
-            const ops = getAllowedOpsForFieldKind(fieldSpec.kind);
-            if (!ops.includes(next.op)) next.op = ops[0] ?? 'eq';
-            next.valueText = fieldSpec.kind === 'boolean' ? 'true' : '';
-          }
+        const fieldSpec = triggerMeta.fields.find((f) => f.key === next.field);
+        if (patch.field && patch.field !== row.field && fieldSpec) {
+          const ops = getAllowedOpsForFieldKind(fieldSpec.kind);
+          if (!ops.includes(next.op)) next.op = ops[0] ?? 'eq';
+          next.valueText = fieldSpec.kind === 'boolean' ? 'true' : '';
+        } else if (
+          fieldSpec?.kind === 'boolean' &&
+          next.op !== 'is_set' &&
+          next.op !== 'is_empty' &&
+          next.valueText !== 'true' &&
+          next.valueText !== 'false'
+        ) {
+          next.valueText = 'true';
         }
         return next;
       }),
     );
+    invalidateDryRun();
   }
 
   function removeConditionRow(index: number) {
     setConditionDrafts((prev) => prev.filter((_, idx) => idx !== index));
+    invalidateDryRun();
   }
 
   function addStep() {
@@ -839,6 +939,7 @@ export function FlowBuilderSheet({
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;
     }
+    const seq = ++dryRunSeqRef.current;
     setDryRunLoading(true);
     setDryRunError(null);
     try {
@@ -849,11 +950,13 @@ export function FlowBuilderSheet({
         ...(legalEntityId ? { legalEntityId } : {}),
         limit: 10,
       });
+      if (dryRunSeqRef.current !== seq) return;
       setDryRunResult(res);
     } catch (err) {
+      if (dryRunSeqRef.current !== seq) return;
       setDryRunError(err);
     } finally {
-      setDryRunLoading(false);
+      if (dryRunSeqRef.current === seq) setDryRunLoading(false);
     }
   }
 
@@ -873,29 +976,57 @@ export function FlowBuilderSheet({
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;
     }
+    const normalizedSteps = normalizeStepsForSubmit(steps);
+    for (let i = 0; i < normalizedSteps.length; i += 1) {
+      const step = normalizedSteps[i]!;
+      if (!validateStepConfig(step)) {
+        setValidationError(t('builder.errors.stepConfigRequired', { index: i + 1 }));
+        return;
+      }
+    }
 
     const trimmedDesc = description.trim();
+    const nextDesc = trimmedDesc.length > 0 ? trimmedDesc : null;
+    const nextEntity = legalEntityId || null;
+
     if (initial.mode === 'edit' && initial.flowId) {
-      onSaveUpdate({
-        flowId: initial.flowId,
-        name: trimmedName,
-        description: trimmedDesc.length > 0 ? trimmedDesc : null,
-        triggerType,
-        triggerEvent,
-        conditions: parsedConds.conditions,
-        steps,
-        legalEntityId: legalEntityId || null,
-      });
+      const initialConds: FlowConditions = {
+        combinator: initial.conditions.combinator,
+        rules: [
+          ...initial.conditions.rules,
+          ...initial.conditions.nestedGroups.map((g) => ({
+            kind: 'group' as const,
+            combinator: g.combinator,
+            rules: [...g.rules],
+          })),
+        ],
+      };
+      const initialDesc = initial.description.trim().length > 0 ? initial.description.trim() : null;
+      const patch: FlowUpdateInput = { flowId: initial.flowId };
+      if (trimmedName !== initial.name.trim()) patch.name = trimmedName;
+      if (nextDesc !== initialDesc) patch.description = nextDesc;
+      if (triggerType !== initial.triggerType) patch.triggerType = triggerType;
+      if (triggerEvent !== initial.triggerEvent) patch.triggerEvent = triggerEvent;
+      if (JSON.stringify(parsedConds.conditions) !== JSON.stringify(initialConds)) {
+        patch.conditions = parsedConds.conditions;
+      }
+      if (JSON.stringify(normalizedSteps) !== JSON.stringify(initial.steps)) {
+        patch.steps = normalizedSteps;
+      }
+      if (nextEntity !== (initial.legalEntityId ?? null)) {
+        patch.legalEntityId = nextEntity;
+      }
+      onSaveUpdate(patch);
     } else {
       onSaveCreate({
         name: trimmedName,
-        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
+        ...(nextDesc !== null ? { description: nextDesc } : {}),
         ...(initial.templateKey ? { templateKey: initial.templateKey } : {}),
         triggerType,
         triggerEvent,
         conditions: parsedConds.conditions,
-        steps,
-        ...(legalEntityId ? { legalEntityId } : {}),
+        steps: normalizedSteps,
+        ...(nextEntity !== null ? { legalEntityId: nextEntity } : {}),
       });
     }
   }
@@ -945,7 +1076,10 @@ export function FlowBuilderSheet({
                     {...ctrl}
                     className="w-full"
                     value={legalEntityId}
-                    onChange={(e) => setLegalEntityId(e.target.value)}
+                    onChange={(e) => {
+                      setLegalEntityId(e.target.value);
+                      invalidateDryRun();
+                    }}
                   >
                     <NativeSelectOption value="">{t('builder.allEntities')}</NativeSelectOption>
                     {entities.map((entity) => (
@@ -1043,7 +1177,10 @@ export function FlowBuilderSheet({
                     id="flow-combinator"
                     size="sm"
                     value={combinator}
-                    onChange={(e) => setCombinator(e.target.value === 'or' ? 'or' : 'and')}
+                    onChange={(e) => {
+                      setCombinator(e.target.value === 'or' ? 'or' : 'and');
+                      invalidateDryRun();
+                    }}
                   >
                     <NativeSelectOption value="and">{t('builder.combinatorAnd')}</NativeSelectOption>
                     <NativeSelectOption value="or">{t('builder.combinatorOr')}</NativeSelectOption>
