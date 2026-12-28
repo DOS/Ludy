@@ -4283,6 +4283,7 @@ export const vi = {
         hr_shift_published: 'Lịch ca làm việc đã phát hành',
         hr_payslip_published: 'Phiếu lương mới đã sẵn sàng',
         hr_certificate_renewal_due: 'Chứng chỉ hoặc khóa đào tạo sắp đến hạn',
+        messenger_mention: 'Được nhắc tên trong Tin nhắn',
       },
       fields: {
         title: 'Tiêu đề',
@@ -4371,6 +4372,7 @@ export const vi = {
         hrShifts: 'Mở lịch ca làm việc',
         hrPayslips: 'Mở phiếu lương',
         hrCertificates: 'Mở chứng chỉ và đào tạo',
+        messenger: 'Mở Tin nhắn',
         openItem: 'Mở',
       },
     },
@@ -4441,10 +4443,12 @@ export const vi = {
       hr_shift_published: 'Lịch phân ca làm việc của tôi đã được phát hành',
       hr_payslip_published: 'Phiếu lương mới của tôi đã sẵn sàng để xem',
       hr_certificate_renewal_due: 'Nhắc chứng chỉ hoặc khóa đào tạo sắp hết hạn hoặc đã quá hạn',
+      messenger_mention: 'Khi có người @nhắc tôi trong Tin nhắn',
     },
     text: {
       conversation_new: 'Có hội thoại mới cần bạn trả lời. Mở Hộp thư để xem.',
       conversation_note_mention: 'Một đồng nghiệp đã nhắc tên bạn trong ghi chú nội bộ. Mở Hộp thư để xem.',
+      messenger_mention: 'Có đồng nghiệp vừa @nhắc bạn trong một cuộc trò chuyện Tin nhắn. Mở Tin nhắn để xem và phản hồi.',
       approval_waiting: 'Đề xuất chờ bạn duyệt: {title}',
       file_unreadable: 'Không đọc được tệp {filename}',
       original_differs: 'Hóa đơn gốc đính kèm {title} có số liệu khác hóa đơn đã ghi sổ. Hãy kiểm tra; sổ cái không bị thay đổi.',
@@ -61046,6 +61050,9 @@ export const vi = {
       read: {
         mark: 'Đánh dấu đã đọc kênh Tin nhắn',
       },
+      mention: {
+        candidates: 'Xem danh sách thành viên và đồng nghiệp AI có thể @nhắc trong kênh Tin nhắn',
+      },
       incoming_webhook: {
         list: 'Xem danh sách Incoming Webhook của kênh Tin nhắn',
         create: 'Tạo Incoming Webhook cho kênh Tin nhắn',
@@ -64854,6 +64861,10 @@ export const vi = {
         },
         kill_switch: {
           check: 'Kiểm tra công tắc khẩn cấp cho đồng nghiệp AI',
+        },
+        messenger_action_approved: 'Ghi nhận phê duyệt đề xuất thao tác của đồng nghiệp AI từ Tin nhắn',
+        messenger_proposal: {
+          create: 'Tạo đề xuất chờ duyệt cho thao tác của đồng nghiệp AI từ Tin nhắn',
         },
         provision: {
           record: 'Ghi nhận cổng AI đã tạo hoặc gỡ agent Gm của tổ chức (đợt quét cấp phát)',

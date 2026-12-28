@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AiBudgetExhaustedError } from '@ludy/agent';
 import type { MessengerCoworkerKey, MessengerCoworkerReadiness } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
+import type { CoworkerCustomNames } from '@ludy/mod-messenger';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
   dispatchMessengerCoworkerMention,
@@ -27,6 +28,7 @@ function makeRuntime(opts?: {
   readiness?: MessengerCoworkerReadiness;
   displayName?: string;
   coworkerKey?: MessengerCoworkerKey;
+  customNames?: CoworkerCustomNames;
 }): Runtime {
   return {
     query: vi.fn(async (name: string) => {
@@ -38,6 +40,7 @@ function makeRuntime(opts?: {
           ...(opts?.readiness ? { readiness: opts.readiness } : {}),
           ...(opts?.displayName ? { displayName: opts.displayName } : {}),
           ...(opts?.coworkerKey ? { coworkerKey: opts.coworkerKey } : {}),
+          ...(opts?.customNames ? { customNames: opts.customNames } : {}),
         };
       }
       return { stopped: opts?.stopped ?? false };
@@ -385,5 +388,42 @@ describe('dispatchMessengerCoworkerMention (#13387)', () => {
     expect(res.replyMessageId).toBeNull();
     expect(runtime.execute).not.toHaveBeenCalled();
     expect(responder).not.toHaveBeenCalled();
+  });
+
+  it('isolates custom coworker names in multi-coworker messages so another coworker R2/R3 segment does not leak', async () => {
+    const customNames: CoworkerCustomNames = {
+      finance: 'Minh Anh',
+      sales: 'Bảo',
+    };
+    const runtime = makeRuntime({
+      readiness: 'active',
+      displayName: 'Minh Anh',
+      coworkerKey: 'finance',
+      customNames,
+    });
+    const responder: MessengerVyResponder = vi.fn(async (prompt) => {
+      expect(prompt.user).toContain('kiểm tra dòng tiền');
+      expect(prompt.user).not.toContain('gửi báo giá');
+      return { text: 'Dòng tiền ổn định.' };
+    });
+
+    const res = await dispatchMessengerCoworkerMention({
+      runtime,
+      orgId: ORG_ID,
+      actor: ACTOR,
+      channelId: CHANNEL_ID,
+      parentMessageId: null,
+      triggerMessageId: MESSAGE_ID,
+      body: '@Minh Anh kiểm tra dòng tiền; @Bảo gửi báo giá cho khách',
+      coworkerKey: 'finance',
+      displayName: 'Minh Anh',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 6, perOrgPerMinute: 30 }),
+    });
+
+    expect(res.status).toBe('replied');
+    expect(res.proposalId).toBeNull();
+    expect(responder).toHaveBeenCalledTimes(1);
   });
 });

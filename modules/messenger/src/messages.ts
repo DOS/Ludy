@@ -107,7 +107,7 @@ function normalizeSearchToken(value: string): string {
 }
 
 async function loadMessengerCoworkers(
-  ctx: Pick<QueryContext | CommandContext, 'orgId' | 'trx'>,
+  ctx: Pick<QueryContext | CommandContext, 'orgId' | 'trx' | 'installed' | 'appEnabled'>,
 ): Promise<Record<MessengerCoworkerKey, ResolvedCoworkerState>> {
   const [agentRowsResult, entitlementRows, tenantRow] = await Promise.all([
     sql<{ id: string; module: string; name: string }>`
@@ -486,6 +486,7 @@ export interface MessengerVyReplyStatusView {
   coworkerKey?: MessengerCoworkerKey;
   displayName?: string;
   readiness?: MessengerCoworkerReadiness;
+  customNames?: CoworkerCustomNames;
 }
 
 export const messengerMessageVyReplyStatus = defineQuery({
@@ -499,6 +500,10 @@ export const messengerMessageVyReplyStatus = defineQuery({
     const coworkerKey: MessengerCoworkerKey = input.coworkerKey ?? 'gm';
     const coworkers = await loadMessengerCoworkers(ctx);
     const info = coworkers[coworkerKey];
+    const customNames: CoworkerCustomNames = {};
+    for (const key of MESSENGER_COWORKER_KEYS) {
+      customNames[key] = coworkers[key].displayName;
+    }
 
     const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
     const allowed = vyCheck.rows[0]?.allowed === true;
@@ -509,6 +514,7 @@ export const messengerMessageVyReplyStatus = defineQuery({
         coworkerKey,
         displayName: info.displayName,
         readiness: info.readiness,
+        customNames,
       };
     }
 
@@ -543,6 +549,7 @@ export const messengerMessageVyReplyStatus = defineQuery({
       coworkerKey,
       displayName: info.displayName,
       readiness: info.readiness,
+      customNames,
     };
   },
 });

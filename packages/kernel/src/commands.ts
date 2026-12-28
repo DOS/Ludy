@@ -12,7 +12,6 @@ import {
   UPLOAD_PURPOSES,
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
-  tableWrite,
   zApprovedCall,
   zBulkApproveItems,
   zExchangeRate,
@@ -89,7 +88,6 @@ import {
 } from './invites.ts';
 import { buildMailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
-import { kernelManifest } from './manifest.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
@@ -825,18 +823,7 @@ export const approveMessengerCoworkerAction = defineCommand({
     }
     ctx.audit({
       approved_command: 'kernel.coworker.messenger_action_approved',
-      coworker_key: input.payload.coworkerKey,
-      channel_id: input.payload.channelId,
-      trigger_message_id: input.payload.triggerMessageId,
-      risk: input.payload.risk,
-      category: input.payload.category,
     });
-    await ctx.activity(
-      'messenger.message',
-      input.payload.triggerMessageId,
-      'coworker.action.approved',
-      'Người duyệt đã xác nhận đề xuất thao tác từ Tin nhắn',
-    );
     return {
       approved: true,
       coworkerKey: input.payload.coworkerKey,
@@ -862,19 +849,6 @@ export const createMessengerCoworkerProposal = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MEMBERS,
-  writes: [
-    tableWrite(kernelManifest.tables, 'ludy_kernel', 'proposal', [
-      'org_id',
-      'kind',
-      'command',
-      'title',
-      'payload',
-      'eligible_approvers',
-      'authors',
-      'tainted',
-      'legal_entity_id',
-    ]),
-  ],
   handler: async (ctx, input) => {
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất từ Tin nhắn');

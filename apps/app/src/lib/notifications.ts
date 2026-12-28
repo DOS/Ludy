@@ -44,6 +44,8 @@ export const NOTIFICATION_KINDS = {
     'hr.payslip_published',
     'hr.certificate_renewal_due',
   ],
+  // Unified @mention backend for Ludy Messenger (#13387): content-free teammate @mention notice (zero message body/PII).
+  messenger: ['messenger.mention'],
 } as const;
 export type KnownNotificationKind = (typeof NOTIFICATION_KINDS)[keyof typeof NOTIFICATION_KINDS][number];
 
@@ -211,7 +213,8 @@ export type NotificationTarget =
   | { to: 'hrTimesheet'; timesheetPeriodId?: string }
   | { to: 'hrShifts' }
   | { to: 'hrPayslips'; runId?: string }
-  | { to: 'hrCertificates' };
+  | { to: 'hrCertificates' }
+  | { to: 'messenger'; channelId?: string | undefined; threadId?: string | undefined };
 
 // What an item opens: the proposal waiting for approval, the Inbox (where a file that failed to read is listed), the
 // bank account with lines to look at, Settings > Connections (a connection that needs a person), the tax-portal check, the ledger, where the period is locked, or My work, where
@@ -354,6 +357,15 @@ export function notificationTarget(item: {
       return item.subjectId ? { to: 'hrPayslips', runId: item.subjectId } : { to: 'hrPayslips' };
     case 'hr.certificate_renewal_due':
       return { to: 'hrCertificates' };
+    case 'messenger.mention': {
+      const channelId = item.detail.channelId || undefined;
+      const threadId = item.detail.parentMessageId || undefined;
+      return {
+        to: 'messenger',
+        ...(channelId ? { channelId } : {}),
+        ...(threadId ? { threadId } : {}),
+      };
+    }
     default:
       return null;
   }
@@ -441,7 +453,15 @@ const AI_KERNEL_KINDS = new Set(['kernel.ai_budget', 'kernel.mcp_engage_reads', 
 /** Map a notification kind to its primary Ludy App (or 'kernel' for org-wide core notices). */
 export function notificationApp(kind: string): NotificationAppFilter {
   if (kind.startsWith('finance.') || FINANCE_KERNEL_KINDS.has(kind)) return 'finance';
-  if (kind.startsWith('notes.') || kind.startsWith('projects.') || kind.startsWith('meetings.') || TEAMWORK_KERNEL_KINDS.has(kind)) return 'teamwork';
+  if (
+    kind.startsWith('notes.') ||
+    kind.startsWith('projects.') ||
+    kind.startsWith('meetings.') ||
+    kind.startsWith('messenger.') ||
+    TEAMWORK_KERNEL_KINDS.has(kind)
+  ) {
+    return 'teamwork';
+  }
   if (kind.startsWith('crm.') || CRM_KERNEL_KINDS.has(kind)) return 'crm';
   if (kind.startsWith('social.') || kind.startsWith('ads.') || kind.startsWith('email.') || MARKETING_KERNEL_KINDS.has(kind)) return 'marketing';
   if (kind.startsWith('hr.')) return 'hr';

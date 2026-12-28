@@ -23,6 +23,7 @@ import {
   detectR2R3ActionIntent,
   extractCoworkerSegment,
   type CoworkerActionIntent,
+  type CoworkerCustomNames,
 } from '@ludy/mod-messenger';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
@@ -136,6 +137,7 @@ interface ReplyStatusQueryResult {
   coworkerKey?: MessengerCoworkerKey;
   displayName?: string;
   readiness?: MessengerCoworkerReadiness;
+  customNames?: CoworkerCustomNames;
 }
 
 export async function dispatchMessengerCoworkerMention(
@@ -161,6 +163,7 @@ export async function dispatchMessengerCoworkerMention(
 
   // Enforce per-member vy.use permission, replay dedupe, module/org kill switches, and live coworker readiness.
   let readiness: MessengerCoworkerReadiness = 'active';
+  let customNames: CoworkerCustomNames = { [coworkerKey]: displayName };
   try {
     const status = await opts.runtime.query<ReplyStatusQueryResult>(
       'messenger.message.vy_reply_status',
@@ -173,6 +176,11 @@ export async function dispatchMessengerCoworkerMention(
     );
     if (status.displayName && status.displayName.trim().length > 0) {
       displayName = status.displayName.trim();
+    }
+    if (status.customNames) {
+      customNames = { ...status.customNames, [coworkerKey]: displayName };
+    } else {
+      customNames = { [coworkerKey]: displayName };
     }
     if (status.readiness) {
       readiness = status.readiness;
@@ -318,8 +326,8 @@ export async function dispatchMessengerCoworkerMention(
   }
 
   // Extract the prompt segment scoped specifically to this coworker (preserving inline/fenced code and isolating
-  // multi-coworker messages such as "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá").
-  const prompt = extractCoworkerSegment(opts.body, coworkerKey, { [coworkerKey]: displayName });
+  // multi-coworker messages such as "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá" including org-customized names).
+  const prompt = extractCoworkerSegment(opts.body, coworkerKey, customNames);
 
   // Deterministic R2/R3 guardrail: money, ad spend, or external outbound actions NEVER execute directly.
   // Always enqueue a tainted ludy_kernel.proposal and post a thread reply referencing the proposal card (0 AI tokens).

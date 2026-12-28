@@ -91,6 +91,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.conversation_new');
       case 'kernel.conversation_note_mention':
         return t('text.conversation_note_mention');
+      case 'messenger.mention':
+        return t('text.messenger_mention');
       case 'kernel.task_assigned':
         return t('text.task_assigned', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
       case 'kernel.task_rerouted':
@@ -451,6 +453,8 @@ export function useNotificationTitle() {
         return titles('hr_payslip_published');
       case 'hr.certificate_renewal_due':
         return titles('hr_certificate_renewal_due');
+      case 'messenger.mention':
+        return titles('messenger_mention');
       default:
         return t('text.other');
     }
@@ -719,6 +723,22 @@ export function NotificationTargetLink({
         <HrCertificatesTargetLink slug={slug} shared={shared}>
           {children}
         </HrCertificatesTargetLink>
+      );
+    case 'messenger':
+      return (
+        <Link
+          to="/$slug/messenger"
+          params={{ slug }}
+          search={
+            {
+              ...(target.channelId ? { channel: target.channelId } : {}),
+              ...(target.threadId ? { thread: target.threadId } : {}),
+            } as never
+          }
+          {...shared}
+        >
+          {children}
+        </Link>
       );
   }
 }
