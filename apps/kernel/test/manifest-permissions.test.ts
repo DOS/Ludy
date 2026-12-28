@@ -40,6 +40,7 @@ describe('module manifests declare their permissions (#1630)', () => {
     // The gates on main: kernel.proposal.approve and its bulk form, finance.period.unlock, finance.vat.return_mark, and
     // the ledger policy.
     expect(uses.map((u) => `${u.by}: ${u.permission}`).sort()).toEqual([
+      'command finance.close.autopilot_prepare: finance.vat.file',
       'command finance.payroll_posting.regime: finance.proposal.approve',
       'command finance.period.unlock: finance.period.unlock',
       'command finance.tax_filing_receipt.record: finance.vat.file',

@@ -53,6 +53,7 @@ export * from './payment-collection.ts';
 export * from './payment-reminder.ts';
 export * from './period-review.ts';
 export * from './finance-month-close.ts';
+export * from './finance-close-autopilot.ts';
 export * from './finance-month-end.ts';
 export * from './finance-cit-evidence.ts';
 export * from './finance-tax-audit-dossier.ts';

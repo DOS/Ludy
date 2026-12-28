@@ -41295,6 +41295,7 @@ export const en = {
       finance_overview_explain: 'One sentence explaining the Accounting overview',
       finance_month_close_explain: 'A short note ordering the open items of the month close',
       finance_month_end_summary: 'One-page month-end executive brief and top 3 priority actions from Ly',
+      finance_close_autopilot_brief: 'Auto-close autopilot readiness summary and top steps from {finance}',
       finance_tax_calendar_brief: 'Unified tax calendar priority brief and top 3 urgent deadlines from {finance}',
       finance_recurring_sales_brief: 'Upcoming recurring sales invoice billing and unissued draft brief from {finance}',
       finance_document_request_assist: 'Document request upload review and minor variance explanation from {finance}',
@@ -59592,6 +59593,8 @@ export const en = {
       PERIOD_NOT_LOCKED: 'This month is not locked.',
       LATER_PERIOD_LOCKED: 'Only the last locked month can be unlocked. Unlock the later months first.',
       PERIOD_NOT_ENDED: 'This month has not ended yet, so it cannot be locked.',
+      PERIOD_CLOSED: 'This fiscal year is already closed; reverse the closing entry before preparing close drafts for this month.',
+      UNSUPPORTED_PACK_VERSION: 'The requested close autopilot pack version is not supported.',
       ARCHIVE_YEAR_OPEN: 'This period is not locked yet. Lock every month of the fiscal year (and the final VAT quarter if filing quarterly), then build the archive.',
       ARCHIVE_PERIOD_OPEN: 'This month is not locked yet. Lock the month before building its WORM archive manifest.',
       ARCHIVE_YEAR_UNSUPPORTED: 'This year falls outside the supported archive range because its span overlaps an earlier or later period.',
@@ -62569,6 +62572,10 @@ export const en = {
       },
       today: 'Read what needs you in accounting today',
       month_close: 'Read what is still open for the month close',
+      close: {
+        autopilot_preview: 'Preview auto-close readiness and pending draft proposals for a month',
+        autopilot_prepare: 'Prepare unposted month-end draft proposals for human approval',
+      },
       tax_risk_audit: {
         period: 'Read the 6-pair cross-audit and tax risk score of a month',
       },
