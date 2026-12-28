@@ -57274,6 +57274,11 @@ export const vi = {
       EXTERNAL_MCP_TOOL_NOT_FOUND: 'Không tìm thấy công cụ MCP bên ngoài',
       EXTERNAL_MCP_TOOL_NOT_READ_ONLY: 'Chỉ công cụ MCP chỉ đọc mới có thể chạy trực tiếp không cần duyệt',
       EXTERNAL_MCP_UPSTREAM_ERROR: 'Máy chủ MCP bên ngoài trả về lỗi',
+      ACTION_NOT_ALLOWED: 'Hành động này không được phép trong quy trình tự động',
+      ACTOR_REVOKED: 'Người bật quy trình tự động không còn đủ quyền thực hiện',
+      FLOW_ARCHIVED: 'Quy trình tự động này đã được lưu trữ và không thể chỉnh sửa hoặc bật lại',
+      FLOW_LIMIT_REACHED: 'Tổ chức đã đạt giới hạn số quy trình tự động đang bật',
+      UNKNOWN_CONDITION_FIELD: 'Trường điều kiện không hợp lệ cho sự kiện kích hoạt của quy trình này',
       MEETING_HOOKS_OFF: 'Chủ sở hữu tổ chức chưa cho phép thành viên gửi biên bản tới địa chỉ riêng',
       MEETING_HOOK_NOT_FOUND: 'Bạn chưa có địa chỉ nhận biên bản, hoặc địa chỉ này đang tắt',
       MEETING_HOOK_TOO_SOON: 'Gửi thử được một lần mỗi phút và tối đa mười lần mỗi giờ, hãy thử lại sau',
@@ -61710,6 +61715,9 @@ export const vi = {
       },
     },
     crm: {
+      flow: {
+        move_deal: 'Chuyển giai đoạn deal bán hàng từ quy trình tự động',
+      },
       attribution: {
         record: 'Ghi nhận điểm chạm nguồn khách hàng và tham số UTM',
         record_from_conversation: 'Ghi nhận điểm chạm nguồn khách hàng từ hội thoại đã gắn liên hệ',
@@ -62457,6 +62465,9 @@ export const vi = {
       },
     },
     finance: {
+      flow: {
+        prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
+      },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       partner: {
         audit: {
@@ -64635,6 +64646,7 @@ export const vi = {
       calendar: {
         busy_add: 'Thêm giờ bận vừa đọc trực tiếp từ lịch ngoài',
         busy_replace: 'Cập nhật giờ bận từ lịch ngoài',
+        leave_block_add: 'Thêm khối lịch nghỉ phép từ quy trình tự động',
         connections_of: 'Xem lịch ngoài đã kết nối của các thành viên',
         connect: 'Kết nối lịch ngoài',
         connection_state: 'Xem trạng thái lịch ngoài đã kết nối',
@@ -64726,6 +64738,23 @@ export const vi = {
       extraction: {
         record: 'Ghi kết quả đọc tệp',
         statement_state: 'Ghi sao kê ngân hàng đã được nhập hoặc bỏ qua',
+      },
+      flow: {
+        add_conversation_note: 'Thêm ghi chú nội bộ vào hội thoại từ quy trình tự động',
+        archive: 'Lưu trữ quy trình tự động',
+        assign_conversation: 'Giao hội thoại cho thành viên từ quy trình tự động',
+        create: 'Tạo quy trình tự động mới',
+        create_task: 'Tạo công việc mới từ quy trình tự động',
+        dispatch: 'Chạy quy trình tự động theo sự kiện hoặc lịch trình (hệ thống)',
+        dry_run: 'Chạy thử quy trình tự động (chỉ đọc, không thay đổi dữ liệu)',
+        enable: 'Bật quy trình tự động',
+        get: 'Xem chi tiết quy trình tự động',
+        list: 'Xem danh sách quy trình tự động',
+        pause: 'Tạm dừng quy trình tự động',
+        runs: {
+          list: 'Xem lịch sử lượt chạy quy trình tự động',
+        },
+        update: 'Cập nhật quy trình tự động',
       },
       conversation: {
         assign: 'Giao hội thoại cho một thành viên',
@@ -65199,6 +65228,7 @@ export const vi = {
         reject: 'Từ chối đề xuất',
         remind: 'Nhắc duyệt đề xuất',
         request: 'Yêu cầu lập đề xuất',
+        request_from_flow: 'Xếp hàng đề xuất cần duyệt từ quy trình tự động (hệ thống)',
         request_system: 'Hệ thống lập đề xuất',
         resubmit: 'Gửi lại đề xuất',
         timeline: 'Xem diễn biến của đề xuất',
@@ -66059,6 +66089,10 @@ export const vi = {
       },
     },
     projects: {
+      flow: {
+        create_project_from_template: 'Tạo dự án từ mẫu theo quy trình tự động',
+        create_task: 'Tạo công việc dự án từ quy trình tự động',
+      },
       attachment: {
         set_portal_curated: 'Bật hoặc tắt chia sẻ tệp bàn giao lên Cổng khách hàng',
       },

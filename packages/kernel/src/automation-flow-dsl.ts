@@ -11,7 +11,9 @@ import {
   type FlowConditions,
 } from '@ludy/kernel-contract';
 
-const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function isBlockedKey(key: string): boolean {
+  return key === '__proto__' || key === 'prototype' || Object.hasOwn(Object.prototype, key);
+}
 
 export type FlowFieldKind = 'decimal' | 'number' | 'string' | 'boolean';
 
@@ -30,7 +32,7 @@ function normalizeString(value: string): string {
   return value.normalize('NFC').toLowerCase();
 }
 
-function parseDecimalSafe(value: unknown): Decimal | null {
+function parseDecimalSafe(value: unknown): InstanceType<typeof Decimal> | null {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return null;
@@ -259,7 +261,7 @@ export interface InterpolateResult {
 
 // Single-pass token interpolation over Map-backed values.
 // Supports {{trigger.<field>}} and {{steps.<step_id>.<field>}}.
-// Blocks __proto__, constructor, prototype, and nested braces. Never re-parses substituted text.
+// Blocks prototype keys and nested braces. Never re-parses substituted text.
 export function interpolateFlowTemplate(
   template: string,
   context: FlowSnapshotContext,
@@ -289,7 +291,7 @@ export function interpolateFlowTemplate(
       continue;
     }
     const parts = rawToken.split('.');
-    if (parts.some((p) => p.length === 0 || BLOCKED_KEYS.has(p))) {
+    if (parts.some((p) => p.length === 0 || isBlockedKey(p))) {
       continue;
     }
 

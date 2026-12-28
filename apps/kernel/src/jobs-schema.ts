@@ -254,7 +254,7 @@ export const QUEUES = {
   // Projects Client Portal opt-in BYO Zalo ZNS delivery (#11180, Wave 36B Slice 1): CHANNELS egress, retryLimit: 0.
   projectsPortalZnsDeliver: 'projects-portal-zns-deliver',
   // Ludy Flows deterministic event-driven flow dispatch (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
-  automationFlowRun: 'automation-flow-run',
+  automationFlowRun: 'kernel-automation-flow-run',
   // Created by the dead letter migration (20261103150000): every other queue's dead letters (#1720, dead-letter.ts).
   deadLetter: 'kernel-job.dlq',
 } as const;

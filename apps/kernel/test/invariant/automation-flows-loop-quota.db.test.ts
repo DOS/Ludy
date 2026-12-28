@@ -134,9 +134,9 @@ suite('Ludy Flows loop detection, lease resume, rate caps, circuit breaker, and 
 
       partyId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'organization', 'Loop Customer', $2) RETURNING id`,
-          [orgId, owner],
+          `INSERT INTO ludy_kernel.party (org_id, kind, name)
+           VALUES ($1, 'organization', 'Loop Customer') RETURNING id`,
+          [orgId],
         )
       ).rows[0]!.id;
 

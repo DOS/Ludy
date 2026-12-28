@@ -139,9 +139,9 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
 
       partyId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'organization', 'Acme Co', $2) RETURNING id`,
-          [orgId, owner],
+          `INSERT INTO ludy_kernel.party (org_id, kind, name)
+           VALUES ($1, 'organization', 'Acme Co') RETURNING id`,
+          [orgId],
         )
       ).rows[0]!.id;
 
@@ -331,7 +331,8 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       expect(vouchers).toBe(0);
 
       // Verify both proposals are pending, linked to flow & run, have NOT NULL legal_entity_id,
-      // tainted = true (propagated from AI fallback), and authors = system kernel.flows.
+      // tainted = true (propagated from AI fallback), and preserve both system + human flow author
+      // so four-eyes (P10) blocks self-approval when another eligible approver exists.
       const props = (
         await c.query<{
           id: string;
@@ -356,7 +357,10 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
         expect(p.legal_entity_id).toBe(defaultEntityId);
         expect(p.source_flow_id).toBe(flowId);
         expect(p.source_flow_run_id).toBe(dispatchRes.runId);
-        expect(p.authors).toEqual([{ type: 'system', component: 'kernel.flows' }]);
+        expect(p.authors).toEqual([
+          { type: 'system', component: 'kernel.flows' },
+          { type: 'user', id: owner },
+        ]);
       }
 
       // Verify auto-created task received tainted = true from AI fallback template.
@@ -430,7 +434,17 @@ suite('Ludy Flows risk gate, proposal bridge, and AI-off taint invariants (#1340
       { id: replyProposalId, outcome: 'refused', code: 'BULK_NOT_ALLOWED', rule: null },
     ]);
 
-    // Single human approval with AAL2 MFA executes the flow-created proposal cleanly.
+    // Four-eyes (P10): the owner who authored/enabled the flow cannot self-approve its R2/R3 proposal
+    // while another eligible approver (secondAdmin) exists in the organization.
+    await expect(
+      app.execute(
+        'kernel.proposal.approve',
+        { id: replyProposalId!, revision: 1 },
+        { orgId, actor: asMfa(owner) },
+      ),
+    ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Single human approval with AAL2 MFA by a second eligible approver executes cleanly.
     const singleApprove = await app.execute<Record<string, unknown>>(
       'kernel.proposal.approve',
       { id: replyProposalId!, revision: 1 },

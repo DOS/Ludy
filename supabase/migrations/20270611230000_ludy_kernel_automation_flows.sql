@@ -7,7 +7,7 @@
 --   - ludy_kernel.proposal: source_flow_id (column-scoped ON DELETE SET NULL) and source_flow_run_id (indexed provenance UUID, no FK)
 --   - Worker-only SECURITY DEFINER helpers: automation_matching_flows, automation_flow_run_prune
 --   - System-context SECURITY DEFINER helper: automation_actor_context (reads user_account.disabled_at without exposing control-plane tables)
---   - pg-boss queue: automation-flow-run
+--   - pg-boss queue: kernel-automation-flow-run
 --   - Restated ludy_kernel.org_purge(integer) verbatim from 20270611180000_ludy_crm_help_center_web_inquiry.sql with all 4 automation_flow* tables.
 SET LOCAL lock_timeout = '2s';
 
@@ -378,7 +378,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_actor_context(uuid) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.automation_actor_context(uuid) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_actor_context(uuid) TO ludy_worker;
 
 -- System-context minimal field snapshot for hr.leave.approved triggers (#13408):
 -- ludy_hr.leave_request RLS requires ctx_actor_type() = 'user', so SystemActor flow dispatch reads ONLY non-PII
@@ -430,7 +430,7 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_leave_snapshot(uuid) TO ludy_worker;
 
 -- System-context minimal field snapshot for hr.payslip.published triggers (#13408):
 -- ludy_hr.payroll_run RLS requires ctx_actor_type() = 'user', so SystemActor flow dispatch reads ONLY (id, month, legal_entity_id).
@@ -473,13 +473,46 @@ BEGIN
     EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) FROM %I', v_role);
   END LOOP;
 END $$;
-GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_kernel.automation_hr_payroll_run_snapshot(uuid) TO ludy_worker;
 
 -- ============================================================================
--- 4. Queue registration (Slice 1b registers automation-flow-run only; Slice 2 adds AI/schedule/retention queues)
+-- 4. Queue registration (Slice 1b registers kernel-automation-flow-run only; Slice 2 adds AI/schedule/retention queues)
 -- ============================================================================
 -- migration-lint: cross-module #13408: Ludy Flows registers deterministic execution queue in ludy_jobs
-SELECT ludy_jobs.create_queue('automation-flow-run', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
+SELECT ludy_jobs.create_queue('kernel-automation-flow-run', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
+
+-- ============================================================================
+-- 4b. Restate ludy_kernel.activity b_legal_entity trigger adding kernel.automation_flow
+-- ============================================================================
+-- migration-lint: cross-module #13408: restates the full activity_legal_entity_fill trigger list from 20261105000000_crove_kernel_task_stranded.sql adding kernel.automation_flow so entity-scoped flow activity rows inherit ludy_kernel.automation_flow.legal_entity_id
+DO $$
+DECLARE
+  v_specs text[][] := ARRAY[
+    ARRAY['finance.bank_account', 'ludy_finance.bank_line', 'import_id', 'legal_entity_id'],
+    ARRAY['finance.cash_voucher', 'ludy_finance.cash_voucher', 'id', 'legal_entity_id'],
+    ARRAY['finance.fixed_asset', 'ludy_finance.fixed_asset', 'id', 'legal_entity_id'],
+    ARRAY['finance.journal_entry', 'ludy_finance.journal_entry', 'id', 'legal_entity_id'],
+    ARRAY['finance.journal_voucher', 'ludy_finance.journal_voucher', 'id', 'legal_entity_id'],
+    ARRAY['finance.portal_invoice_list', 'ludy_finance.portal_invoice_list', 'id', 'legal_entity_id'],
+    ARRAY['finance.purchase_document', 'ludy_finance.purchase_document', 'id', 'legal_entity_id'],
+    ARRAY['kernel.automation_flow', 'ludy_kernel.automation_flow', 'id', 'legal_entity_id'],
+    ARRAY['kernel.legal_entity', 'ludy_kernel.legal_entity', 'id', 'id'],
+    ARRAY['kernel.proposal', 'ludy_kernel.proposal', 'id', 'legal_entity_id'],
+    ARRAY['kernel.task', 'ludy_kernel.task', 'id', 'legal_entity_id']
+  ];
+  v_spec text[];
+  v_args text := '';
+BEGIN
+  FOREACH v_spec SLICE 1 IN ARRAY v_specs LOOP
+    v_args := v_args || CASE WHEN v_args = '' THEN '' ELSE ', ' END
+      || pg_catalog.format('%L, %L, %L, %L', v_spec[1], v_spec[2], v_spec[3], v_spec[4]);
+  END LOOP;
+  DROP TRIGGER IF EXISTS b_legal_entity ON ludy_kernel.activity;
+  EXECUTE pg_catalog.format(
+    'CREATE TRIGGER b_legal_entity BEFORE INSERT ON ludy_kernel.activity '
+    'FOR EACH ROW EXECUTE FUNCTION ludy_kernel.activity_legal_entity_fill(%s)', v_args);
+END $$;
+ALTER TABLE ludy_kernel.activity ENABLE ALWAYS TRIGGER b_legal_entity;
 
 -- ============================================================================
 -- 5. Restate ludy_kernel.org_purge(integer) adding Ludy Flows tables

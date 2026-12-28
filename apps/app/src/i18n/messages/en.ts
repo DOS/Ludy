@@ -57241,6 +57241,11 @@ export const en = {
       EXTERNAL_MCP_TOOL_NOT_FOUND: 'External MCP tool not found.',
       EXTERNAL_MCP_TOOL_NOT_READ_ONLY: 'Only read-only external MCP tools can be called directly without approval.',
       EXTERNAL_MCP_UPSTREAM_ERROR: 'The external MCP server returned an error.',
+      ACTION_NOT_ALLOWED: 'This action is not allowed in an automation flow.',
+      ACTOR_REVOKED: 'The user who enabled this automation flow no longer has permission to run it.',
+      FLOW_ARCHIVED: 'This automation flow is archived and cannot be edited or enabled.',
+      FLOW_LIMIT_REACHED: 'This organization has reached its limit of enabled automation flows.',
+      UNKNOWN_CONDITION_FIELD: 'This condition field is not allowed for the selected trigger.',
       MEETING_HOOKS_OFF: 'The owner of this organization has not allowed members to send minutes to their own address.',
       MEETING_HOOK_NOT_FOUND: 'You have no address for minutes yet, or it is turned off.',
       MEETING_HOOK_TOO_SOON: 'A test can be sent once a minute, and ten times an hour. Try again later.',
@@ -61677,6 +61682,9 @@ export const en = {
       },
     },
     crm: {
+      flow: {
+        move_deal: 'Move a sales deal stage from an automation flow',
+      },
       attribution: {
         record: 'Record a customer attribution touch and UTM parameters',
         record_from_conversation: 'Record a customer attribution touch from a linked conversation',
@@ -62424,6 +62432,9 @@ export const en = {
       },
     },
     finance: {
+      flow: {
+        prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
+      },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       partner: {
         audit: {
@@ -64602,6 +64613,7 @@ export const en = {
       calendar: {
         busy_add: 'Add busy times just read live from an outside calendar',
         busy_replace: 'Update busy times from an outside calendar',
+        leave_block_add: 'Add a leave calendar block from an automation flow',
         connections_of: 'List the outside calendars connected by members',
         connect: 'Connect an outside calendar',
         connection_state: 'Read the state of a connected outside calendar',
@@ -65166,9 +65178,27 @@ export const en = {
         reject: 'Reject a proposal',
         remind: 'Remind about a proposal',
         request: 'Request a proposal',
+        request_from_flow: 'Queue an approval proposal from an automation flow (system)',
         request_system: 'File a proposal as the system',
         resubmit: 'Resubmit a proposal',
         timeline: "Read a proposal's timeline",
+      },
+      flow: {
+        add_conversation_note: 'Add an internal conversation note from an automation flow',
+        archive: 'Archive an automation flow',
+        assign_conversation: 'Assign a conversation from an automation flow',
+        create: 'Create an automation flow',
+        create_task: 'Create a task from an automation flow',
+        dispatch: 'Dispatch an automation flow for a trigger event or schedule (system)',
+        dry_run: 'Dry-run an automation flow without writing data',
+        enable: 'Enable an automation flow',
+        get: 'Read an automation flow',
+        list: 'List automation flows',
+        pause: 'Pause an automation flow',
+        runs: {
+          list: 'List automation flow execution runs',
+        },
+        update: 'Update an automation flow',
       },
       proposal_policy: {
         get: 'Read the approval policy',
@@ -66026,6 +66056,10 @@ export const en = {
       },
     },
     projects: {
+      flow: {
+        create_project_from_template: 'Create a project from a template via an automation flow',
+        create_task: 'Create a project task via an automation flow',
+      },
       attachment: {
         set_portal_curated: 'Toggle sharing a task attachment as a curated deliverable on the Client Portal',
       },

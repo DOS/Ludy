@@ -54,7 +54,7 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { actorRef, eligibleApprovers, hasApprovalPolicy } from './approval.ts';
+import { actorRef, addAuthor, eligibleApprovers, hasApprovalPolicy } from './approval.ts';
 import {
   actorHasEntityAccess,
   assertAutomationActor,
@@ -593,38 +593,6 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     };
   },
 
-  'finance.voucher.record': async (ctx, input, actorCtx) => {
-    const payloadEntity = isUuid(input.payload.legalEntityId) ? input.payload.legalEntityId : null;
-    const legalEntityId = await resolveProposalLegalEntity(
-      ctx,
-      payloadEntity ?? input.legalEntityId,
-      actorCtx,
-    );
-    const candidate = { ...input.payload, legalEntityId };
-    const parsed = zCashVoucherRequest.safeParse(candidate);
-    if (!parsed.success) {
-      throw new DomainError('VALIDATION', 422, 'Invalid finance voucher proposal payload');
-    }
-    if (!ctx.command('finance.flow.prepare_voucher')) {
-      throw new DomainError('MODULE_OFF', 403, 'Finance module is not installed');
-    }
-    const prepared = await ctx.run<{
-      kind: string;
-      command: string;
-      title: string;
-      payload: Record<string, unknown>;
-    }>('finance.flow.prepare_voucher', {
-      actingUserId: input.actingUserId,
-      request: parsed.data,
-    });
-    return {
-      kind: prepared.kind,
-      title: input.title ?? prepared.title,
-      payload: prepared.payload,
-      legalEntityId,
-    };
-  },
-
   'finance.einvoice.issue': async (ctx, input, actorCtx) => {
     const parsed = zEInvoiceIssuePayload.safeParse(input.payload);
     if (!parsed.success) {
@@ -683,6 +651,42 @@ const zFlowProposalRequestInput = z.strictObject({
   tainted: z.boolean().default(false),
 });
 
+async function prepareFinanceVoucherProposal(
+  ctx: CommandContext,
+  input: z.infer<typeof zFlowProposalRequestInput>,
+  actorCtx: AutomationActorContext,
+): Promise<FlowPreparedProposal> {
+  const payloadEntity = isUuid(input.payload.legalEntityId) ? input.payload.legalEntityId : null;
+  const legalEntityId = await resolveProposalLegalEntity(
+    ctx,
+    payloadEntity ?? input.legalEntityId,
+    actorCtx,
+  );
+  const candidate = { ...input.payload, legalEntityId };
+  const parsed = zCashVoucherRequest.safeParse(candidate);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Invalid finance voucher proposal payload');
+  }
+  if (!ctx.command('finance.flow.prepare_voucher')) {
+    throw new DomainError('MODULE_OFF', 403, 'Finance module is not installed');
+  }
+  const prepared = await ctx.run<{
+    kind: string;
+    command: string;
+    title: string;
+    payload: Record<string, unknown>;
+  }>('finance.flow.prepare_voucher', {
+    actingUserId: input.actingUserId,
+    request: parsed.data,
+  });
+  return {
+    kind: prepared.kind,
+    title: input.title ?? prepared.title,
+    payload: prepared.payload,
+    legalEntityId,
+  };
+}
+
 export const flowProposalRequest = defineCommand({
   name: 'kernel.proposal.request_from_flow',
   input: zFlowProposalRequestInput,
@@ -700,6 +704,15 @@ export const flowProposalRequest = defineCommand({
       ADMIN_ROLES,
       input.legalEntityId ?? null,
     );
+    const flowAuthorRow = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow')
+      .select(['updated_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.flowId)
+      .executeTakeFirst();
+    if (!flowAuthorRow) {
+      throw new DomainError('NOT_FOUND', 404, 'Source flow not found');
+    }
     if (!PROPOSAL_ACTION_SET.has(input.command) || !hasApprovalPolicy(input.command)) {
       throw new DomainError(
         'ACTION_NOT_ALLOWED',
@@ -707,16 +720,25 @@ export const flowProposalRequest = defineCommand({
         `Proposal command '${input.command}' has no active approval policy`,
       );
     }
-    const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
-    if (!preparer) {
-      throw new DomainError(
-        'ACTION_NOT_ALLOWED',
-        422,
-        `Proposal preparer for '${input.command}' is not available`,
-      );
+    let prepared: FlowPreparedProposal;
+    if (input.command === 'finance.voucher.record') {
+      prepared = await prepareFinanceVoucherProposal(ctx, input, actorCtx);
+    } else {
+      const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
+      if (!preparer) {
+        throw new DomainError(
+          'ACTION_NOT_ALLOWED',
+          422,
+          `Proposal preparer for '${input.command}' is not available`,
+        );
+      }
+      prepared = await preparer(ctx, input, actorCtx);
     }
-    const prepared = await preparer(ctx, input, actorCtx);
     const eligible = await eligibleApprovers(ctx.trx, ctx.orgId, input.command);
+    let proposalAuthors = addAuthor([actorRef(ctx.actor)], { type: 'user', id: input.actingUserId });
+    if (flowAuthorRow.updated_by) {
+      proposalAuthors = addAuthor(proposalAuthors, { type: 'user', id: flowAuthorRow.updated_by });
+    }
     const proposal = await ctx.trx
       .insertInto('ludy_kernel.proposal')
       .values({
@@ -726,7 +748,7 @@ export const flowProposalRequest = defineCommand({
         title: prepared.title,
         payload: JSON.stringify(prepared.payload),
         eligible_approvers: eligible,
-        authors: JSON.stringify([actorRef(ctx.actor)]),
+        authors: JSON.stringify(proposalAuthors),
         legal_entity_id: prepared.legalEntityId,
         tainted: input.tainted,
         source_flow_id: input.flowId,
@@ -934,7 +956,7 @@ async function hydrateTriggerSnapshot(
       values['envelope.id'] = env.id;
       values['envelope.sourceKind'] = env.source_kind;
       values['envelope.confidential'] = isConfidential;
-      values['envelope.hasDeal'] = env.source_kind === 'crm_quote' || env.source_kind === 'crm_deal';
+      values['envelope.hasDeal'] = env.source_kind === 'crm_quote' || env.source_kind === 'crm_order';
       values['envelope.hasDeposit'] = false;
       if (ref.scalars.daysUntilExpiry !== null && ref.scalars.daysUntilExpiry !== undefined) {
         values['envelope.daysUntilExpiry'] = ref.scalars.daysUntilExpiry;
@@ -1096,7 +1118,7 @@ async function hydrateTriggerSnapshot(
         .where('id', '=', meetingId)
         .executeTakeFirst();
       if (!meeting) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const isPrivate = meeting.visibility === 'private';
+      const isPrivate = meeting.visibility !== 'org';
       if (isPrivate && meeting.recorder_user_id !== actorCtx.userId) {
         const reader = await trx
           .selectFrom('ludy_meetings.meeting_reader')
@@ -1297,7 +1319,7 @@ function resolveStepPayloadTemplates(
     if (v && typeof v === 'object') {
       const out: Record<string, unknown> = {};
       for (const [k, child] of Object.entries(v as Record<string, unknown>)) {
-        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (k === '__proto__' || k === 'prototype' || Object.hasOwn(Object.prototype, k)) continue;
         out[k] = resolveVal(child);
       }
       return out;
@@ -1383,7 +1405,7 @@ export const flowCreate = defineCommand({
       max_risk: inserted.max_risk,
       required_modules: inserted.required_modules,
     });
-    await ctx.activity('kernel.automation_flow', inserted.id, 'flow.created', `Created flow ${inserted.name}`);
+    await ctx.activity('kernel.automation_flow', inserted.id, 'flow.created', 'Created automation flow');
     return mapFlowRow(inserted);
   },
 });
@@ -1488,7 +1510,7 @@ export const flowUpdate = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ flow_id: updated.id, version: nextVersion, max_risk: updated.max_risk });
-    await ctx.activity('kernel.automation_flow', updated.id, 'flow.updated', `Updated flow ${updated.name}`);
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.updated', 'Updated automation flow');
     return mapFlowRow(updated);
   },
 });
@@ -1561,7 +1583,6 @@ export const flowEnable = defineCommand({
         enabled_at: ctx.now,
         paused_reason: null,
         consecutive_fails: 0,
-        updated_by: ctx.actor.userId,
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -1570,7 +1591,7 @@ export const flowEnable = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ flow_id: updated.id, enabled_by: ctx.actor.userId });
-    await ctx.activity('kernel.automation_flow', updated.id, 'flow.enabled', `Enabled flow ${updated.name}`);
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.enabled', 'Enabled automation flow');
     return mapFlowRow(updated);
   },
 });
@@ -1613,8 +1634,8 @@ export const flowPause = defineCommand({
       .returningAll()
       .executeTakeFirstOrThrow();
 
-    ctx.audit({ flow_id: updated.id, paused_reason: reason });
-    await ctx.activity('kernel.automation_flow', updated.id, 'flow.paused', `Paused flow ${updated.name}`);
+    ctx.audit({ flow_id: updated.id });
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.paused', 'Paused automation flow');
     return mapFlowRow(updated);
   },
 });
@@ -1654,7 +1675,7 @@ export const flowArchive = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ flow_id: updated.id });
-    await ctx.activity('kernel.automation_flow', updated.id, 'flow.archived', `Archived flow ${updated.name}`);
+    await ctx.activity('kernel.automation_flow', updated.id, 'flow.archived', 'Archived automation flow');
     return mapFlowRow(updated);
   },
 });

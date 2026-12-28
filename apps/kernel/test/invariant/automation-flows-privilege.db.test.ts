@@ -149,9 +149,9 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       ).rows[0]!.id;
       entity2 = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default)
-           VALUES ($1, 'Branch 2', false) RETURNING id`,
-          [orgId],
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default, created_by)
+           VALUES ($1, 'Branch 2', false, $2) RETURNING id`,
+          [orgId, owner],
         )
       ).rows[0]!.id;
 
@@ -168,9 +168,9 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
 
       partyId = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.party (org_id, kind, name, created_by)
-           VALUES ($1, 'organization', 'Priv Customer', $2) RETURNING id`,
-          [orgId, owner],
+          `INSERT INTO ludy_kernel.party (org_id, kind, name)
+           VALUES ($1, 'organization', 'Priv Customer') RETURNING id`,
+          [orgId],
         )
       ).rows[0]!.id;
 
@@ -476,7 +476,7 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
         `INSERT INTO ludy_meetings.meeting (
            org_id, id, recorder_user_id, visibility, title, consent_method,
            consent_confirmed_by, audio_retention_date
-         ) VALUES ($1, $2, $3, 'private', 'Board Private', 'verbal', $3, '2027-01-31')`,
+         ) VALUES ($1, $2, $3, 'attendees', 'Board Private', 'verbal', $3, '2027-01-31')`,
         [orgId, privateMeetingId, otherUser],
       );
     });

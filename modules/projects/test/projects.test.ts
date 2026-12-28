@@ -402,7 +402,7 @@ describe('@ludy/mod-projects (#2591)', () => {
     expect(projectsManifest.nav).toEqual(MODULE_SCREENS.projects.nav);
   });
 
-  it('exports all 270 commands and 172 queries with consistent module prefix', () => {
+  it('exports all 272 commands and 172 queries with consistent module prefix', () => {
     expect(projectsCommands.map((c) => c.name).sort()).toEqual([
       'projects.attachment.set_portal_curated',
       'projects.automation.dispatch',
@@ -505,6 +505,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.expense.reset_rejected_proposal',
       'projects.expense.unmark_billed',
       'projects.expense.update',
+      'projects.flow.create_project_from_template',
+      'projects.flow.create_task',
       'projects.github.apply_inbound_event',
       'projects.github.binding.save',
       'projects.github.create_issue',

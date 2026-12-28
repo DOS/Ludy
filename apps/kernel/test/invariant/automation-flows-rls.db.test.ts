@@ -138,9 +138,9 @@ suite('Ludy Flows RLS, entity scope, org_purge, and retention invariants (#13408
       ).rows[0]!.id;
       entityA2 = (
         await c.query<{ id: string }>(
-          `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default)
-           VALUES ($1, 'Org A Branch 2', false) RETURNING id`,
-          [orgA],
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, is_default, created_by)
+           VALUES ($1, 'Org A Branch 2', false, $2) RETURNING id`,
+          [orgA, ownerA],
         )
       ).rows[0]!.id;
       entityB1 = (
