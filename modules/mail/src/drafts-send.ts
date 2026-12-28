@@ -145,18 +145,60 @@ export function validateAndNormalizeRecipients(
   return { to: nTo, cc: nCc, bcc: nBcc };
 }
 
-function validateThreadingHeader(value: string | null | undefined, label: string): string | null {
+/**
+ * Sanitizes an inbound Message-ID token for reply threading (`In-Reply-To` / `References`) without throwing.
+ * Returns canonical `<local@domain>` or `null` for any non-conforming/control-char value.
+ */
+export function sanitizeInboundThreadingHeader(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512 || hasControlChar(trimmed)) return null;
+  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  const at = inner.indexOf('@');
+  if (
+    inner.length < 3 ||
+    inner.includes('<') ||
+    inner.includes('>') ||
+    /\s/.test(inner) ||
+    at <= 0 ||
+    at >= inner.length - 1
+  ) {
+    return null;
+  }
+  return `<${inner}>`;
+}
+
+/**
+ * Guards a caller-supplied reply threading header: hard-rejects CR/LF/NUL control chars (header injection),
+ * and cleanly drops non-conforming inbound Message-ID tokens (e.g. missing `@` or whitespace) to `null`
+ * so users can always reply to emails sent by non-conforming mailers.
+ */
+export function sanitizeThreadingHeader(value: string | null | undefined, label: string): string | null {
   if (value == null) return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (hasControlChar(trimmed) || trimmed.length > 512) {
+  if (hasControlChar(trimmed)) {
     throw new DomainError('MAIL_HEADER_INJECTION', 422, `${label} chứa ký tự không hợp lệ`);
   }
-  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
-  if (inner.length < 3 || inner.includes('<') || inner.includes('>') || /\s/.test(inner) || !inner.includes('@')) {
-    throw new DomainError('MAIL_HEADER_INJECTION', 422, `${label} không đúng định dạng Message-ID`);
+  return sanitizeInboundThreadingHeader(trimmed);
+}
+
+function sanitizeThreadingHeaderList(
+  values: readonly string[] | null | undefined,
+  mode: 'caller' | 'inbound',
+  label = 'References',
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values ?? []) {
+    const safe =
+      mode === 'caller' ? sanitizeThreadingHeader(raw, label) : sanitizeInboundThreadingHeader(raw);
+    if (safe && !seen.has(safe)) {
+      seen.add(safe);
+      out.push(safe);
+    }
   }
-  return `<${inner}>`;
+  return out;
 }
 
 function assertOrgMailStorageKey(orgId: string, storageKey: string, expectedSha256?: string): void {
@@ -279,10 +321,8 @@ export const mailDraftSave = defineCommand({
       input.bccAddresses,
       false,
     );
-    const inReplyTo = validateThreadingHeader(input.inReplyTo, 'In-Reply-To');
-    const referencesIds = (input.referencesIds ?? [])
-      .map((r) => validateThreadingHeader(r, 'References'))
-      .filter((r): r is string => r !== null);
+    const inReplyTo = sanitizeThreadingHeader(input.inReplyTo, 'In-Reply-To');
+    const referencesIds = sanitizeThreadingHeaderList(input.referencesIds, 'caller', 'References');
 
     if (input.sanitizedHtmlKey) {
       assertOrgMailStorageKey(ctx.orgId, input.sanitizedHtmlKey);
@@ -703,10 +743,8 @@ export const mailMessageSend = defineCommand({
       parseAddressList(msg.bcc_addresses),
       true,
     );
-    validateThreadingHeader(msg.in_reply_to, 'In-Reply-To');
-    for (const ref of msg.references_ids ?? []) {
-      validateThreadingHeader(ref, 'References');
-    }
+    sanitizeThreadingHeader(msg.in_reply_to, 'In-Reply-To');
+    sanitizeThreadingHeaderList(msg.references_ids, 'caller', 'References');
     if (msg.sanitized_html_key) {
       assertOrgMailStorageKey(ctx.orgId, msg.sanitized_html_key);
     }
@@ -968,8 +1006,8 @@ export const mailMessageBeginSend = defineCommand({
         externalCallKey: msg.external_call_key,
         sendAttempt: msg.send_attempt,
         rfcMessageId: msg.rfc_message_id,
-        inReplyTo: msg.in_reply_to,
-        referencesIds: msg.references_ids ?? [],
+        inReplyTo: sanitizeInboundThreadingHeader(msg.in_reply_to),
+        referencesIds: sanitizeThreadingHeaderList(msg.references_ids, 'inbound'),
         fromAddress: msg.from_address,
         fromName: msg.from_name,
         toAddresses: parseAddressList(msg.to_addresses),
@@ -1042,8 +1080,8 @@ export const mailMessageBeginSend = defineCommand({
       externalCallKey: msg.external_call_key,
       sendAttempt: msg.send_attempt,
       rfcMessageId: msg.rfc_message_id,
-      inReplyTo: msg.in_reply_to,
-      referencesIds: msg.references_ids ?? [],
+      inReplyTo: sanitizeInboundThreadingHeader(msg.in_reply_to),
+      referencesIds: sanitizeThreadingHeaderList(msg.references_ids, 'inbound'),
       fromAddress: msg.from_address,
       fromName: msg.from_name,
       toAddresses: parseAddressList(msg.to_addresses),

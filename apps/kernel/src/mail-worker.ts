@@ -49,6 +49,7 @@ import { guardAiMeter, memberVyRunMeter, systemMeter, type AiPrice } from './ai-
 import {
   buildOutboundRfc822,
   mailCredentialBinding,
+  sanitizeRfcMessageId,
   zWebmailSecret,
   type LudyMailGmailConnector,
   type LudyMailImapSmtpConnector,
@@ -161,9 +162,11 @@ const INPUT_LIMIT_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
   'memory',
 ]);
 
-// Service/infrastructure failures (busy, internal, or thrown ExtractServiceError) are not caused by the email input:
-// retry boundedly and hold cursor advancement so incoming mail is never dropped during an extract outage.
+// Service/call failures (bad_request from stalled/timed-out request body in apps/extract, busy, internal,
+// or thrown ExtractServiceError) are not caused by the email input: retry boundedly and hold cursor
+// advancement so incoming mail is never dropped or turned into a placeholder during a transient glitch.
 const SERVICE_EXTRACT_ERROR_CODES: ReadonlySet<ExtractErrorCode> = new Set([
+  'bad_request',
   'busy',
   'internal',
 ]);
@@ -514,7 +517,7 @@ async function extractAndStoreRawMessage(
       `[mail-sync] unreadable mail_mime extract failure (${extracted.code}) for ${cutSafe(rawMsg.providerMessageId, 64)}; storing placeholder`,
     );
     // Store a contract-valid metadata placeholder across ALL providers (Gmail, Outlook, IMAP, Sandbox)
-    // for deterministic failures (invalid, too_large, bad_request) and exhausted per-input limits (timeout, memory),
+    // for deterministic input failures (invalid, too_large) and exhausted per-input limits (timeout, memory),
     // so the user sees the envelope notice and one crafted email can never permanently stall sync or starve the parser.
     return buildPlaceholderSyncMessage(rawMsg, mailboxEmail, extracted.code);
   }
@@ -575,14 +578,24 @@ async function extractAndStoreRawMessage(
   const providerMessageId = safeProviderId(rawMsg.providerMessageId, fallbackMsgId);
   const providerThreadId = safeProviderId(rawMsg.providerThreadId, providerMessageId);
 
+  const seenInboundRefs = new Set<string>();
+  const sanitizedInboundRefs: string[] = [];
+  for (const rawRef of mail.references.slice(0, 100)) {
+    const safeRef = sanitizeRfcMessageId(rawRef);
+    if (safeRef && !seenInboundRefs.has(safeRef)) {
+      seenInboundRefs.add(safeRef);
+      sanitizedInboundRefs.push(safeRef);
+    }
+  }
+
   const candidate = {
     providerMessageId,
     providerThreadId,
     providerFolderIds: sanitizeFolderIds(rawMsg.providerFolderIds),
     providerUid: normalizeProviderUid(rawMsg.providerUid),
-    rfcMessageId: mail.messageId ? cutSafe(mail.messageId, 512) : null,
-    inReplyTo: mail.inReplyTo ? cutSafe(mail.inReplyTo, 512) : null,
-    referencesIds: mail.references.slice(0, 100).map((r) => cutSafe(r, 512)),
+    rfcMessageId: sanitizeRfcMessageId(mail.messageId),
+    inReplyTo: sanitizeRfcMessageId(mail.inReplyTo),
+    referencesIds: sanitizedInboundRefs,
     direction,
     fromAddress,
     fromName: sanitizeDisplayName(mail.from?.name),
@@ -1060,6 +1073,22 @@ async function syncSingleMailbox(
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
       return;
+    }
+    // Persist any newly rotated OAuth refresh/access token before rethrowing a transient sync failure,
+    // otherwise providers with single-use refresh tokens would lose the rotated token and fail next run.
+    if (refreshedCredential) {
+      try {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          { mailboxId, refreshedCredential },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+      } catch (persistError) {
+        console.warn(
+          `[mail-sync] best-effort refreshedCredential persist failed for mailbox ${mailboxId.slice(0, 8)}:`,
+          persistError instanceof Error ? persistError.message : String(persistError),
+        );
+      }
     }
     throw error;
   }

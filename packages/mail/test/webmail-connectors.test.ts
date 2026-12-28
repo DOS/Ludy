@@ -9,10 +9,13 @@ import {
   LudyMailOutlookConnector,
   LudyMailSandboxConnector,
   assertAllowedOAuthMailboxUrl,
+  buildOutboundRfc822,
+  buildUidSequenceChunks,
   createPkcePair,
   extractBareEmail,
   extractEmailListWithTruncation,
   mailCredentialBinding,
+  sanitizeRfcMessageId,
 } from '../src/index.ts';
 
 describe('@ludy/mail webmail connectors', () => {
@@ -584,5 +587,456 @@ describe('@ludy/mail webmail connectors', () => {
     expect(mimeFetchOrder).toContain('om-1');
     expect(mimeFetchOrder).toContain('om-2');
     expect(mimeFetchOrder).toContain('om-3');
+  });
+
+  it('chunks IMAP CONDSTORE flag sweeps >= 1,000 changed flags below readImapTagged cap and skips unchanged HIGHESTMODSEQ (#13583)', async () => {
+    // 1) Pure sequence-set chunking bounds both UID count and command length.
+    const seq1250 = Array.from({ length: 1_250 }, (_, i) => i + 1);
+    expect(buildUidSequenceChunks(seq1250, 500, 4_000)).toEqual(['1:500', '501:1000', '1001:1250']);
+    const sparse = [1, 2, 10, 11, 12, 20, 30, 40, 50];
+    expect(buildUidSequenceChunks(sparse, 4, 4_000)).toEqual(['1:2,10:11', '12,20,30,40', '50']);
+    expect(buildUidSequenceChunks([1, 3, 5, 7, 9, 11, 13, 15, 17, 19], 500, 16)).toEqual([
+      '1,3,5,7,9,11,13',
+      '15,17,19',
+    ]);
+
+    const createMockImapSocket = (handler: (line: string, emit: (data: string) => void) => void) => {
+      const ee = new EventEmitter();
+      let pending = '';
+      let greeted = false;
+      const emit = (data: string) => {
+        queueMicrotask(() => {
+          ee.emit('data', Buffer.from(data, 'utf8'));
+        });
+      };
+      ee.on('newListener', (event: string | symbol) => {
+        if (event === 'data' && !greeted) {
+          greeted = true;
+          emit('* OK mock CONDSTORE IMAP ready\r\n');
+        }
+      });
+      const sock = Object.assign(ee, {
+        write(chunk: string): boolean {
+          pending += chunk;
+          for (;;) {
+            const idx = pending.indexOf('\r\n');
+            if (idx === -1) break;
+            const line = pending.slice(0, idx);
+            pending = pending.slice(idx + 2);
+            handler(line, emit);
+          }
+          return true;
+        },
+        destroy(): void {
+          ee.emit('close');
+        },
+      });
+      return sock as unknown as tls.TLSSocket;
+    };
+
+    const expandSeqSet = (seqSet: string): number[] => {
+      const out: number[] = [];
+      for (const part of seqSet.split(',')) {
+        const range = /^(\d+):(\d+)$/.exec(part);
+        if (range) {
+          const s = Number(range[1]);
+          const e = Number(range[2]);
+          for (let u = s; u <= e; u += 1) out.push(u);
+        } else if (/^\d+$/.test(part)) {
+          out.push(Number(part));
+        }
+      }
+      return out;
+    };
+
+    const cfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 587 as const };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+
+    // 2) 1,250 changed flags since MODSEQ 500 -> chunked into 3 CHANGEDSINCE fetches (never `1:*`).
+    const seenCondstoreCmds: string[] = [];
+    const sock1 = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 900]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const joined = rest.slice(1).join(' ');
+        seenCondstoreCmds.push(joined);
+        const uids = expandSeqSet(rest[1]!);
+        expect(uids.length).toBeLessThanOrEqual(500);
+        for (const u of uids) {
+          const flags = u % 2 === 0 ? '\\Seen \\Flagged' : '\\Seen';
+          emit(`* ${u} FETCH (UID ${u} FLAGS (${flags}))\r\n`);
+        }
+        emit(`${tag} OK FETCH completed\r\n`);
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector1 = new LudyMailImapSmtpConnector({ connectFn: (async () => sock1) as never });
+    const res1 = await connector1.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '500', knownUids: seq1250 },
+      { maxMessages: 50 },
+    );
+
+    expect(seenCondstoreCmds).toEqual([
+      '1:500 (UID FLAGS) (CHANGEDSINCE 500)',
+      '501:1000 (UID FLAGS) (CHANGEDSINCE 500)',
+      '1001:1250 (UID FLAGS) (CHANGEDSINCE 500)',
+    ]);
+    expect(res1.flagUpdates).toHaveLength(1_250);
+    expect(res1.flagUpdates[0]).toEqual({ providerUid: 1, providerFolderId: 'INBOX', isRead: true, isFlagged: false });
+    expect(res1.flagUpdates[1_249]).toEqual({ providerUid: 1_250, providerFolderId: 'INBOX', isRead: true, isFlagged: true });
+    expect(res1.state.highestmodseq).toBe('900');
+    expect(res1.hasMore).toBe(false);
+
+    // 3) Identical HIGHESTMODSEQ (900 === 900) skips CHANGEDSINCE sweep completely.
+    const unchangedFetchCmds: string[] = [];
+    const sock2 = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 900]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        unchangedFetchCmds.push(rest.slice(1).join(' '));
+        emit(`${tag} OK FETCH completed\r\n`);
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector2 = new LudyMailImapSmtpConnector({ connectFn: (async () => sock2) as never });
+    const res2 = await connector2.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250 },
+      { maxMessages: 50 },
+    );
+    expect(unchangedFetchCmds).toEqual([]);
+    expect(res2.state.highestmodseq).toBe('900');
+    expect(res2.hasMore).toBe(false);
+
+    // 4) Failed CONDSTORE chunk (NO) holds prior highestmodseq and sets hasMore: true.
+    let chunkCalls = 0;
+    const sock3 = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 950]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        chunkCalls += 1;
+        if (chunkCalls === 2) {
+          emit(`${tag} NO temporary backend error\r\n`);
+        } else {
+          emit(`* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n${tag} OK FETCH completed\r\n`);
+        }
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector3 = new LudyMailImapSmtpConnector({ connectFn: (async () => sock3) as never });
+    const res3 = await connector3.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250 },
+      { maxMessages: 50 },
+    );
+    expect(res3.state.highestmodseq).toBe('900');
+    expect(res3.hasMore).toBe(true);
+    expect(res3.flagUpdates).toHaveLength(1);
+  });
+
+  it('uses per-operation and per-message IMAP timeouts and preserves partial progress on later message stall (#13583)', async () => {
+    const createDelayedImapSocket = (handler: (line: string, emit: (data: string, delayMs?: number) => void) => void) => {
+      const ee = new EventEmitter();
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      let pending = '';
+      let greeted = false;
+      let closed = false;
+      const emit = (data: string, delayMs = 0) => {
+        if (closed) return;
+        if (delayMs <= 0) {
+          queueMicrotask(() => {
+            if (!closed) ee.emit('data', Buffer.from(data, 'utf8'));
+          });
+          return;
+        }
+        const t = setTimeout(() => {
+          if (!closed) ee.emit('data', Buffer.from(data, 'utf8'));
+        }, delayMs);
+        timers.push(t);
+      };
+      ee.on('newListener', (event: string | symbol) => {
+        if (event === 'data' && !greeted) {
+          greeted = true;
+          emit('* OK slow IMAP ready\r\n', 15);
+        }
+      });
+      const sock = Object.assign(ee, {
+        write(chunk: string): boolean {
+          pending += chunk;
+          for (;;) {
+            const idx = pending.indexOf('\r\n');
+            if (idx === -1) break;
+            const line = pending.slice(0, idx);
+            pending = pending.slice(idx + 2);
+            handler(line, emit);
+          }
+          return true;
+        },
+        destroy(): void {
+          closed = true;
+          for (const t of timers) clearTimeout(t);
+          ee.emit('close');
+        },
+      });
+      return sock as unknown as tls.TLSSocket;
+    };
+
+    const cfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 587 as const };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+
+    // Case 1: Total session duration (~220ms across 6 phases + 3 slow messages) exceeds single operation timeoutMs (120ms),
+    // yet succeeds cleanly because each operation and each message gets its own bounded timeout under syncCeilingMs.
+    const sock1 = createDelayedImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY\r\n`, 25);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN\r\n`, 25);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 3 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 4]\r\n${tag} OK EXAMINE\r\n`, 25);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH 1 2 3\r\n${tag} OK SEARCH\r\n`, 25);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const arg = rest.slice(1).join(' ');
+        if (arg.includes('RFC822.SIZE')) {
+          emit(`* 1 FETCH (UID 1 RFC822.SIZE 40)\r\n* 2 FETCH (UID 2 RFC822.SIZE 40)\r\n* 3 FETCH (UID 3 RFC822.SIZE 40)\r\n${tag} OK FETCH\r\n`, 20);
+        } else if (arg.includes('BODY.PEEK[]')) {
+          const uid = Number(rest[1]);
+          const body = `From: a@example.com\r\nSubject: M${uid}\r\n\r\nHi`;
+          emit(`* ${uid} FETCH (UID ${uid} FLAGS (\\Seen) BODY[] {${Buffer.byteLength(body, 'utf8')}}\r\n${body}\r\n)\r\n${tag} OK FETCH\r\n`, 45);
+        }
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT\r\n`, 0);
+      }
+    });
+
+    const connector1 = new LudyMailImapSmtpConnector({
+      timeoutMs: 120,
+      messageTimeoutMs: 200,
+      syncCeilingMs: 2_000,
+      connectFn: (async () => sock1) as never,
+    });
+    const res1 = await connector1.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] },
+      { maxMessages: 10 },
+    );
+    expect(res1.upserts.map((m) => m.providerUid)).toEqual([1, 2, 3]);
+    expect(res1.hasMore).toBe(false);
+
+    // Case 2: Message 1 downloads cleanly, message 2 stalls past messageTimeoutMs -> returns [1] with hasMore: true.
+    const sock2 = createDelayedImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY\r\n`, 5);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN\r\n`, 5);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 2 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 3]\r\n${tag} OK EXAMINE\r\n`, 5);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH 1 2\r\n${tag} OK SEARCH\r\n`, 5);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const arg = rest.slice(1).join(' ');
+        if (arg.includes('RFC822.SIZE')) {
+          emit(`* 1 FETCH (UID 1 RFC822.SIZE 40)\r\n* 2 FETCH (UID 2 RFC822.SIZE 40)\r\n${tag} OK FETCH\r\n`, 5);
+        } else if (arg.includes('BODY.PEEK[]')) {
+          const uid = Number(rest[1]);
+          if (uid === 1) {
+            const body = 'From: a@example.com\r\nSubject: Fast1\r\n\r\nOk';
+            emit(`* 1 FETCH (UID 1 FLAGS () BODY[] {${Buffer.byteLength(body, 'utf8')}}\r\n${body}\r\n)\r\n${tag} OK FETCH\r\n`, 5);
+          }
+          // UID 2 intentionally never responds (stalled download).
+        }
+      }
+    });
+
+    const connector2 = new LudyMailImapSmtpConnector({
+      timeoutMs: 120,
+      messageTimeoutMs: 80,
+      syncCeilingMs: 2_000,
+      connectFn: (async () => sock2) as never,
+    });
+    const res2 = await connector2.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] },
+      { maxMessages: 10 },
+    );
+    expect(res2.upserts.map((m) => m.providerUid)).toEqual([1]);
+    expect(res2.hasMore).toBe(true);
+
+    // Case 3: First message stalls (zero progress) -> throws EgressError timeout rather than silently succeeding.
+    const sock3 = createDelayedImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY\r\n`, 5);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN\r\n`, 5);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 2]\r\n${tag} OK EXAMINE\r\n`, 5);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH 1\r\n${tag} OK SEARCH\r\n`, 5);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        const arg = rest.slice(1).join(' ');
+        if (arg.includes('RFC822.SIZE')) {
+          emit(`* 1 FETCH (UID 1 RFC822.SIZE 40)\r\n${tag} OK FETCH\r\n`, 5);
+        }
+        // UID 1 BODY.PEEK[] intentionally stalls.
+      }
+    });
+
+    const connector3 = new LudyMailImapSmtpConnector({
+      timeoutMs: 120,
+      messageTimeoutMs: 80,
+      syncCeilingMs: 2_000,
+      connectFn: (async () => sock3) as never,
+    });
+    await expect(
+      connector3.syncFolder(
+        cfg,
+        sec,
+        'INBOX',
+        { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] },
+        { maxMessages: 10 },
+      ),
+    ).rejects.toMatchObject({ code: 'timeout' });
+  });
+
+  it('guards non-conforming inbound Message-IDs on reply while still rejecting CR/LF header injection (#13583)', () => {
+    expect(sanitizeRfcMessageId('<valid-1@example.com>')).toBe('<valid-1@example.com>');
+    expect(sanitizeRfcMessageId('valid-2@example.com')).toBe('<valid-2@example.com>');
+    expect(sanitizeRfcMessageId('broken-no-at')).toBeNull();
+    expect(sanitizeRfcMessageId('<has space@example.com>')).toBeNull();
+    expect(sanitizeRfcMessageId('<<nested@example.com>>')).toBeNull();
+    expect(sanitizeRfcMessageId('<@missing-local.example>')).toBeNull();
+    expect(sanitizeRfcMessageId('<missing-domain@>')).toBeNull();
+    expect(sanitizeRfcMessageId('<ok@example.com>\r\nBcc: evil@example.com')).toBeNull();
+
+    const built = buildOutboundRfc822({
+      from: { email: 'sales@example.com', name: 'Sales' },
+      to: [{ email: 'client@example.com', name: 'Client' }],
+      subject: 'Re: Inquiry',
+      bodyText: 'Thanks for reaching out.',
+      rfcMessageId: '<reply-1@example.com>',
+      inReplyTo: 'non-conforming-mailer-id',
+      references: ['<root@example.com>', 'bad id without brackets', '<root@example.com>', '<child@example.com>'],
+    });
+    expect(built.rawRfc822).not.toContain('In-Reply-To:');
+    expect(built.rawRfc822).toContain('References: <root@example.com> <child@example.com>');
+
+    // Security invariant: CR/LF/NUL control chars in In-Reply-To or References MUST still fail closed.
+    expect(() =>
+      buildOutboundRfc822({
+        from: { email: 'sales@example.com' },
+        to: [{ email: 'client@example.com' }],
+        subject: 'Re: Inquiry',
+        bodyText: 'Hi',
+        rfcMessageId: '<reply-2@example.com>',
+        inReplyTo: '<ok@example.com>\r\nBcc: attacker@evil.test',
+      }),
+    ).toThrow(/Header Message-ID/);
+
+    expect(() =>
+      buildOutboundRfc822({
+        from: { email: 'sales@example.com' },
+        to: [{ email: 'client@example.com' }],
+        subject: 'Re: Inquiry',
+        bodyText: 'Hi',
+        rfcMessageId: '<reply-3@example.com>',
+        references: ['<ok@example.com>\nX-Evil: 1'],
+      }),
+    ).toThrow(/Header Message-ID/);
+  });
+
+  it('classifies Gmail and Outlook 4xx send rejections (except 408) as definite: true and 5xx/408/empty-2xx as definite: false (#13583)', async () => {
+    const makeMock = (status: number, bodyObj: Record<string, unknown> = {}) =>
+      (async () => ({
+        status,
+        headers: {},
+        body: Buffer.from(JSON.stringify(bodyObj), 'utf8'),
+      })) as never;
+
+    const gmail400 = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: makeMock(400) });
+    await expect(
+      gmail400.sendRaw({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 400 } });
+
+    const gmail403 = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: makeMock(403) });
+    await expect(
+      gmail403.sendRaw({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 403 } });
+
+    const gmail408 = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: makeMock(408) });
+    await expect(
+      gmail408.sendRaw({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 408 } });
+
+    const gmail503 = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: makeMock(503) });
+    await expect(
+      gmail503.sendRaw({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 503 } });
+
+    const gmail200NoId = new LudyMailGmailConnector({ clientId: 'gid', clientSecret: 'gsec', requestFn: makeMock(200, {}) });
+    await expect(
+      gmail200NoId.sendRaw({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 200 } });
+
+    const outlook400 = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: makeMock(400) });
+    await expect(
+      outlook400.sendMime({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: true, httpStatus: 400 } });
+
+    const outlook408 = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: makeMock(408) });
+    await expect(
+      outlook408.sendMime({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 408 } });
+
+    const outlook502 = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', requestFn: makeMock(502) });
+    await expect(
+      outlook502.sendMime({ accessToken: 'tok', rawRfc822: 'Subject: Hi\r\n\r\nBody' }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_SEND_FAILED', details: { definite: false, httpStatus: 502 } });
   });
 });
