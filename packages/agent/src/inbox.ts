@@ -324,6 +324,11 @@ import {
   type LeadTriageInput,
 } from './lead-triage.ts';
 import {
+  draftDealFollowupWithDy,
+  type DealFollowupDraftCheckResult,
+  type DealFollowupDraftInput,
+} from './deal-followup-draft.ts';
+import {
   createProjectCustomFieldFillGenerator,
   createProjectCustomFieldSchemaGenerator,
   suggestProjectCustomFieldSchema,
@@ -4764,6 +4769,15 @@ export class InboxReader {
     onUsage?: (usage: AiUsage) => void,
   ): Promise<LeadTriageCheckResult> {
     return classifyLeadTriageWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
+  }
+
+  /** Dy's grounded stale-deal follow-up draft for CRM Deals (#13463, Dy CSKH & Sales Slice 2):
+   * metered under crm.deal_followup_draft, ADR-0018 fenced deal/activity/quote context, fail-closed anti-fabrication guards, zero auto-send. */
+  draftDealFollowup(
+    input: DealFollowupDraftInput,
+    onUsage?: (usage: AiUsage) => void,
+  ): Promise<DealFollowupDraftCheckResult> {
+    return draftDealFollowupWithDy(this.aiConfig, input, onUsage ? { onUsage } : undefined);
   }
 
   /** Dy's polite lead-in and closing for suggesting a customer's active self-service portal hub link in Inbox (Wave F3, #12389):
