@@ -200,6 +200,7 @@ export async function runAutomationFlowAiJob(
       tokensOut: outcome.tokensOut,
       errorCode: outcome.errorCode,
       stopRun: outcome.stopRun,
+      confidential: preflight.confidentialBlocked === true,
     },
     { actor: ACTOR, orgId: job.orgId },
   );

@@ -1037,4 +1037,191 @@ suite('Ludy Flows Slice 2 AI guard, 4-site policies, templates & sweeps (#13534)
       });
     });
   });
+
+  it('derives net discounted unit prices on quote-to-einvoice synthesis and refuses promo-discounted quotes', async () => {
+    const discountedQuoteId = randomUUID();
+    const promoQuoteId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         )
+         VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-DISC-01',
+                 now(), 'link', $6, '8000000', '800000', '8800000', 'VND')`,
+        [orgId, discountedQuoteId, dealId, partyId, owner, defaultEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote_line (
+           org_id, quote_id, line_no, kind, description, unit, quantity, unit_price,
+           discount_percent, vat_rate, amount, vat_amount, optional, selected
+         )
+         VALUES ($1, $2, 1, 'item', 'Goi dich vu tu van', 'Goi', '1', '10000000',
+                 '20', '10', '8000000', '800000', false, true)`,
+        [orgId, discountedQuoteId],
+      );
+
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, promo_discount_amount, total, currency
+         )
+         VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-PROMO-01',
+                 now(), 'link', $6, '10000000', '1000000', '1000000', '10000000', 'VND')`,
+        [orgId, promoQuoteId, dealId, partyId, owner, defaultEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.quote_line (
+           org_id, quote_id, line_no, kind, description, unit, quantity, unit_price,
+           discount_percent, vat_rate, amount, vat_amount, optional, selected
+         )
+         VALUES ($1, $2, 1, 'item', 'Goi dich vu co ma giam gia', 'Goi', '1', '10000000',
+                 '0', '10', '10000000', '1000000', false, true)`,
+        [orgId, promoQuoteId],
+      );
+    });
+
+    const quoteFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Discounted quote e-invoice draft flow',
+        triggerType: 'event',
+        triggerEvent: 'crm.quote.accepted',
+        steps: [
+          {
+            id: 'propose_einvoice',
+            kind: 'proposal',
+            actionType: 'finance.einvoice_draft.create_approved',
+            config: {
+              quoteId: '{{trigger.quote.id}}',
+              partyId: '{{trigger.party.id}}',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: quoteFlow.id }, { orgId, actor: asUser(owner) });
+
+    // Discounted quote line (10M at 20% off) must draft net 8M unitPrice, NOT gross 10M.
+    const discountedRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: quoteFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.quote.accepted',
+        rawPayload: { quoteId: discountedQuoteId },
+        deferAiSteps: true,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    expect(discountedRes.status).toBe('waiting_approval');
+    expect(discountedRes.proposalsEnqueued).toHaveLength(1);
+
+    await admin(async (c) => {
+      const prop = (
+        await c.query<{ payload: { lines?: Array<{ unitPrice?: string; vatRate?: string }> } }>(
+          `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+          [orgId, discountedRes.proposalsEnqueued[0]],
+        )
+      ).rows[0]!;
+      expect(prop.payload.lines).toHaveLength(1);
+      expect(prop.payload.lines![0]!.unitPrice).toBe('8000000');
+      expect(prop.payload.lines![0]!.vatRate).toBe('10');
+    });
+
+    // Promo-discounted quote must be refused rather than silently drafting an overstated invoice.
+    const promoRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: quoteFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'crm.quote.accepted',
+        rawPayload: { quoteId: promoQuoteId },
+        deferAiSteps: true,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    expect(promoRes.status).toBe('failed');
+    expect(promoRes.reasonCode).toBe('QUOTE_PROMO_DISCOUNT_MANUAL');
+    expect(promoRes.proposalsEnqueued).toHaveLength(0);
+  });
+
+  it('hydrates overdue opening-balance invoices and preserves book currency label on overdue triggers', async () => {
+    const openingEntryId = randomUUID();
+    const openingInvoiceId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2025-01-01', 'Opening balance test', 'finance.opening_balance', $3, $4)`,
+        [orgId, openingEntryId, randomUUID(), defaultEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id)
+         VALUES ($1, $2, 1, '131', '4500000', '0', $3),
+                ($1, $2, 2, '331', '0', '4500000', NULL)`,
+        [orgId, openingEntryId, partyId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.opening_invoice (org_id, id, entry_id, line_no, invoice_number, issue_date, due_date, amount)
+         VALUES ($1, $2, $3, 1, 'OB-2025-001', '2024-12-01', '2025-01-15', '4500000')`,
+        [orgId, openingInvoiceId, openingEntryId],
+      );
+    });
+
+    const overdueFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Opening invoice overdue hydration test',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.invoice.overdue',
+        triggerConfig: { minOverdueDays: 7 },
+        steps: [
+          {
+            id: 'create_reminder_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Overdue {{trigger.invoice.amountDue}} {{trigger.invoice.currency}} ({{trigger.invoice.overdueDays}}d)',
+            },
+          },
+        ],
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>('kernel.flow.enable', { flowId: overdueFlow.id }, { orgId, actor: asUser(owner) });
+
+    const run = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: overdueFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.invoice.overdue',
+        rawPayload: {
+          invoiceId: openingInvoiceId,
+          invoiceSource: 'opening_invoice',
+          overdueDays: 45,
+          amountDue: '4500000',
+          currency: 'VND',
+        },
+        deferAiSteps: true,
+      },
+      { orgId, actor: { type: 'system', component: 'kernel.flows' } },
+    );
+    expect(run.status).toBe('succeeded');
+
+    await admin(async (c) => {
+      const taskRow = (
+        await c.query<{ title: string }>(
+          `SELECT title FROM ludy_kernel.task
+           WHERE org_id = $1 AND title LIKE 'Overdue 4500000 VND (45d)%'
+           ORDER BY created_at DESC LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0];
+      expect(taskRow?.title).toBe('Overdue 4500000 VND (45d)');
+    });
+  });
 });

@@ -7,11 +7,12 @@ import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, computeLineTotals, money } from '@ludy/l10n-vn';
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   COWORKER_BY_MODULE,
   COWORKER_KEYS,
+  CURRENCY_MINOR_UNITS,
   EINVOICE_ISSUE_KIND,
   FLOW_LIMITS,
   FLOW_PROPOSAL_ACTIONS,
@@ -841,7 +842,7 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     if (isUuid(raw.quoteId)) {
       const quote = await ctx.trx
         .selectFrom('ludy_crm.quote')
-        .select(['party_id', 'subtotal', 'total', 'currency', 'issuer_entity_id'])
+        .select(['party_id', 'subtotal', 'vat_amount', 'total', 'promo_discount_amount', 'currency', 'issuer_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', raw.quoteId)
         .executeTakeFirst();
@@ -849,23 +850,50 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
         assertRecordEntityMatchesFlowScope(quote.issuer_entity_id, input.legalEntityId);
         if (!partyId) partyId = quote.party_id;
         if (!sourceCurrency && quote.currency) sourceCurrency = quote.currency.toUpperCase();
-        // Load selected pre-tax quote lines so VAT is never applied twice on top of quote.total.
+        // Refuse quotes carrying invoice-level promo discounts so VAT and net totals are never misstated;
+        // finance e-invoice drafts require line-level pricing and must be prepared manually for promo quotes.
+        if (money(quote.promo_discount_amount ?? '0').gt(0)) {
+          throw new DomainError(
+            'QUOTE_PROMO_DISCOUNT_MANUAL',
+            422,
+            'Quotes with promo discounts require manual e-invoice drafting to preserve tax and discount breakdown',
+          );
+        }
+        // Load selected pre-tax item lines so VAT is never applied twice on top of quote.total
+        // and line-level discount_percent is reflected in net unitPrice (matching numeric(24,8)).
         const qLines = await ctx.trx
           .selectFrom('ludy_crm.quote_line')
-          .select(['description', 'unit', 'quantity', 'unit_price', 'amount', 'vat_rate', 'optional', 'selected'])
+          .select([
+            'kind',
+            'description',
+            'unit',
+            'quantity',
+            'unit_price',
+            'discount_percent',
+            'amount',
+            'vat_rate',
+            'optional',
+            'selected',
+          ])
           .where('org_id', '=', ctx.orgId)
           .where('quote_id', '=', raw.quoteId)
           .orderBy('line_no', 'asc')
           .execute();
-        const activeLines = qLines.filter((l) => !l.optional || l.selected);
+        const activeLines = qLines.filter((l) => l.kind === 'item' && (!l.optional || l.selected));
+        const quoteCurrency = (quote.currency || 'VND').toUpperCase();
+        const scale = CURRENCY_MINOR_UNITS[quoteCurrency] ?? 0;
         const mappedLines = activeLines
           .filter((l) => l.description.trim().length > 0 && money(l.amount ?? '0').gt(0))
           .map((l) => {
             const qty = l.quantity && money(l.quantity).gt(0) ? l.quantity : '1';
+            const hasLineDiscount =
+              l.discount_percent !== null &&
+              l.discount_percent !== undefined &&
+              money(l.discount_percent).gt(0);
             const unitPrice =
-              l.unit_price && money(l.unit_price).gt(0)
+              !hasLineDiscount && l.unit_price && money(l.unit_price).gt(0)
                 ? l.unit_price
-                : money(l.amount).div(money(qty)).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed();
+                : money(l.amount).div(money(qty)).toDecimalPlaces(8, Decimal.ROUND_HALF_UP).toFixed();
             const vatRate =
               l.vat_rate && l.vat_rate.trim().length > 0 ? l.vat_rate.trim() : '0';
             return {
@@ -877,6 +905,22 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
             };
           });
         if (mappedLines.length > 0) {
+          const recomputedSubtotal = mappedLines.reduce((sum, l) => {
+            const totals = computeLineTotals({
+              quantity: l.quantity,
+              unitPrice: l.unitPrice,
+              vatRate: l.vatRate,
+              minorUnits: scale,
+            });
+            return sum.plus(money(totals.amount));
+          }, money(0));
+          if (!recomputedSubtotal.equals(money(quote.subtotal ?? '0'))) {
+            throw new DomainError(
+              'QUOTE_TOTAL_MISMATCH',
+              422,
+              'Synthesized e-invoice line subtotal does not match quote subtotal; draft e-invoice manually',
+            );
+          }
           quoteLines = mappedLines;
           if (!amountStr) amountStr = quote.subtotal || quote.total;
         } else if (!amountStr) {
@@ -1735,19 +1779,101 @@ async function hydrateTriggerSnapshot(
     case 'finance.invoice.overdue': {
       const invoiceId = ref.ids.invoiceId ?? ref.recordId;
       if (!invoiceId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const doc = await trx
-        .selectFrom('ludy_finance.purchase_document as d')
-        .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
-          join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
-        )
-        .select(['d.id', 'd.party_id', 'd.total', 'd.currency', 'd.legal_entity_id', 'd.invoice_date', 'd.due_date'])
-        .where('d.org_id', '=', orgId)
-        .where('d.id', '=', invoiceId)
-        .where('d.direction', '=', 'sale')
-        .where('v.document_id', 'is', null)
-        .executeTakeFirst();
-      if (!doc) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      if (!entityAllowed(doc.legal_entity_id, flowLegalEntityId, actorCtx)) {
+      const invoiceSource =
+        ref.scalars.invoiceSource === 'opening_invoice' ? 'opening_invoice' : 'purchase_document';
+      let record:
+        | {
+            readonly id: string;
+            readonly partyId: string;
+            readonly total: string;
+            readonly currency: string;
+            readonly legalEntityId: string;
+            readonly invoiceDate: string;
+            readonly dueDate: string | null;
+          }
+        | undefined;
+
+      if (invoiceSource !== 'opening_invoice') {
+        const doc = await trx
+          .selectFrom('ludy_finance.purchase_document as d')
+          .leftJoin('ludy_finance.purchase_document_void as v', (join) =>
+            join.onRef('v.org_id', '=', 'd.org_id').onRef('v.document_id', '=', 'd.id'),
+          )
+          .select(['d.id', 'd.party_id', 'd.total', 'd.currency', 'd.legal_entity_id', 'd.invoice_date', 'd.due_date'])
+          .where('d.org_id', '=', orgId)
+          .where('d.id', '=', invoiceId)
+          .where('d.direction', '=', 'sale')
+          .where('v.document_id', 'is', null)
+          .executeTakeFirst();
+        if (doc) {
+          record = {
+            id: doc.id,
+            partyId: doc.party_id,
+            total: doc.total,
+            currency: doc.currency,
+            legalEntityId: doc.legal_entity_id,
+            invoiceDate: doc.invoice_date,
+            dueDate: doc.due_date,
+          };
+        }
+      }
+
+      if (!record) {
+        // Support opening-balance receivable invoices (ludy_finance.opening_invoice) when an overdue
+        // customer's oldest open document comes from the opening balance entry in force.
+        const opening = await trx
+          .selectFrom('ludy_finance.opening_invoice as o')
+          .innerJoin('ludy_finance.journal_entry as e', (join) =>
+            join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.entry_id'),
+          )
+          .innerJoin('ludy_finance.journal_line as l', (join) =>
+            join
+              .onRef('l.org_id', '=', 'o.org_id')
+              .onRef('l.entry_id', '=', 'o.entry_id')
+              .onRef('l.line_no', '=', 'o.line_no'),
+          )
+          .innerJoin('ludy_kernel.party as x', (join) =>
+            join.onRef('x.org_id', '=', 'l.org_id').onRef('x.id', '=', 'l.party_id'),
+          )
+          .select([
+            'o.id',
+            sql<string>`coalesce(x.duplicate_of, x.id)`.as('party_id'),
+            'o.amount',
+            'o.legal_entity_id',
+            'o.issue_date',
+            'o.due_date',
+          ])
+          .where('o.org_id', '=', orgId)
+          .where('o.id', '=', invoiceId)
+          .where('e.source_type', '=', 'finance.opening_balance')
+          .where(
+            sql<boolean>`not exists (select 1 from ludy_finance.journal_entry r where r.org_id = e.org_id and r.reverses_entry_id = e.id)`,
+          )
+          .executeTakeFirst();
+        if (opening) {
+          const tenantRow = await trx
+            .selectFrom('ludy_kernel.tenant')
+            .select(['localization_pack', 'base_currency'])
+            .where('org_id', '=', orgId)
+            .executeTakeFirst();
+          const bookCur =
+            tenantRow?.localization_pack && tenantRow.localization_pack !== 'vn' && tenantRow.base_currency
+              ? tenantRow.base_currency.toUpperCase()
+              : 'VND';
+          record = {
+            id: opening.id,
+            partyId: opening.party_id,
+            total: opening.amount,
+            currency: bookCur,
+            legalEntityId: opening.legal_entity_id,
+            invoiceDate: opening.issue_date,
+            dueDate: opening.due_date,
+          };
+        }
+      }
+
+      if (!record) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(record.legalEntityId, flowLegalEntityId, actorCtx)) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       let overdueDays =
@@ -1756,17 +1882,17 @@ async function hydrateTriggerSnapshot(
           : null;
       if (overdueDays === null || !Number.isFinite(overdueDays)) {
         const todayVn = vietnamDateIso(new Date());
-        if (doc.due_date) {
-          overdueDays = Math.max(0, daysBetweenIsoDates(doc.due_date, todayVn));
+        if (record.dueDate) {
+          overdueDays = Math.max(0, daysBetweenIsoDates(record.dueDate, todayVn));
         } else {
           const custTerms = await trx
             .selectFrom('ludy_finance.customer_collection')
             .select('terms_days')
             .where('org_id', '=', orgId)
-            .where('party_id', '=', doc.party_id)
+            .where('party_id', '=', record.partyId)
             .executeTakeFirst();
           const termsDays = custTerms?.terms_days ?? 30;
-          const ageDays = daysBetweenIsoDates(doc.invoice_date, todayVn);
+          const ageDays = daysBetweenIsoDates(record.invoiceDate, todayVn);
           overdueDays = Math.max(0, ageDays - termsDays);
         }
       }
@@ -1774,22 +1900,26 @@ async function hydrateTriggerSnapshot(
         .selectFrom('ludy_kernel.conversation_identity')
         .select('id')
         .where('org_id', '=', orgId)
-        .where('party_id', '=', doc.party_id)
+        .where('party_id', '=', record.partyId)
         .where('provider', '=', 'zalo_oa')
         .where('erased_at', 'is', null)
         .executeTakeFirst();
-      values['invoice.id'] = doc.id;
+      values['invoice.id'] = record.id;
       values['invoice.overdueDays'] = overdueDays;
-      const liveAmountDue =
-        typeof ref.scalars.amountDue === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(ref.scalars.amountDue)
-          ? ref.scalars.amountDue
-          : doc.total;
-      values['invoice.amountDue'] = liveAmountDue;
-      values['invoice.currency'] = doc.currency;
-      values['invoice.legalEntityId'] = doc.legal_entity_id;
-      values['party.id'] = doc.party_id;
+      const hasLiveAmountDue =
+        typeof ref.scalars.amountDue === 'string' && /^\d{1,12}(\.\d{1,6})?$/.test(ref.scalars.amountDue);
+      values['invoice.amountDue'] = hasLiveAmountDue ? (ref.scalars.amountDue as string) : record.total;
+      const liveCurrency =
+        hasLiveAmountDue &&
+        typeof ref.scalars.currency === 'string' &&
+        /^[A-Z]{3}$/.test(ref.scalars.currency.trim().toUpperCase())
+          ? ref.scalars.currency.trim().toUpperCase()
+          : record.currency;
+      values['invoice.currency'] = liveCurrency;
+      values['invoice.legalEntityId'] = record.legalEntityId;
+      values['party.id'] = record.partyId;
       values['party.hasZaloConsent'] = Boolean(zaloContact);
-      return { ok: true, values, recordEntityId: doc.legal_entity_id, confidential: false };
+      return { ok: true, values, recordEntityId: record.legalEntityId, confidential: false };
     }
 
     case 'projects.task.created': {
@@ -2177,8 +2307,8 @@ function serializeStepSummary(
   const direct = JSON.stringify(redacted);
   if (Buffer.byteLength(direct, 'utf8') <= maxBytes) return direct;
 
-  // Trim string fields to fit inside the 4096-byte JSONB column CHECK budget.
-  for (const perStringCap of [1024, 512, 256, 128]) {
+  // Trim string fields progressively to fit inside the 4096-byte JSONB column CHECK budget.
+  for (const perStringCap of [3072, 2048, 1536, 1024, 512, 256, 128]) {
     const trimmed: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(redacted)) {
       trimmed[k] = typeof v === 'string' ? truncateUtf8Bytes(v, perStringCap) : v;
@@ -2748,8 +2878,28 @@ export const flowDispatch = defineCommand({
       initialFlow.status !== 'enabled' ||
       initialFlow.trigger_event !== input.triggerEventType
     ) {
+      let finalizedRunId: string | null = null;
+      if (initialFlow) {
+        const finalizeKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
+        const finalized = await ctx.trx
+          .updateTable('ludy_kernel.automation_flow_run')
+          .set({
+            status: 'skipped',
+            reason_code: 'FLOW_NOT_ENABLED',
+            lease_expires_at: null,
+            updated_at: ctx.now,
+            finished_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('flow_id', '=', initialFlow.id)
+          .where('idempotency_key', '=', finalizeKey)
+          .where('status', 'in', ['queued', 'running', 'waiting_ai'])
+          .returning('id')
+          .executeTakeFirst();
+        finalizedRunId = finalized?.id ?? null;
+      }
       return {
-        runId: null,
+        runId: finalizedRunId,
         status: 'skipped',
         reasonCode: 'FLOW_NOT_ENABLED',
         deduplicated: false,
@@ -2841,19 +2991,27 @@ export const flowDispatch = defineCommand({
       if (existingLease && existingLease > ctx.now) {
         // When a worker retry arrives for an already-parked waiting_ai run (e.g., boss.send to automation-flow-ai failed
         // after waiting_ai committed), return pendingAiStep so the worker can idempotently re-enqueue via singletonKey.
-        const pendingRetry =
-          existingLocked.status === 'waiting_ai' && input.deferAiSteps === true
-            ? {
-                flowId: flow.id,
-                runId: existingLocked.id,
-                stepIndex: existingLocked.next_step_index,
-                idempotencyKey: existingLocked.idempotency_key,
-                triggerEventId: existingLocked.trigger_event_id,
-                triggerEventType: existingLocked.trigger_event_type as FlowTriggerEvent,
-                rawPayload: input.rawPayload,
-                triggerActorUserId: input.triggerActorUserId ?? null,
-              }
+        let pendingRetry: FlowPendingAiStep | undefined;
+        if (existingLocked.status === 'waiting_ai' && input.deferAiSteps === true) {
+          const parsedRetrySteps = zFlowSteps.safeParse(flow.steps);
+          const retryStep = parsedRetrySteps.success
+            ? parsedRetrySteps.data[existingLocked.next_step_index]
             : undefined;
+          if (retryStep && retryStep.kind === 'ai') {
+            pendingRetry = {
+              flowId: flow.id,
+              runId: existingLocked.id,
+              stepIndex: existingLocked.next_step_index,
+              stepId: retryStep.id,
+              actionType: retryStep.actionType as FlowAiAction,
+              idempotencyKey: existingLocked.idempotency_key,
+              triggerEventId: existingLocked.trigger_event_id,
+              triggerEventType: existingLocked.trigger_event_type as FlowTriggerEvent,
+              rawPayload: input.rawPayload,
+              triggerActorUserId: input.triggerActorUserId ?? null,
+            };
+          }
+        }
         return {
           runId: existingLocked.id,
           status: existingLocked.status as FlowRunStatus,
@@ -4595,8 +4753,9 @@ async function resolveCanonicalAgentTargets(
     LEFT JOIN ludy_kernel.agent_template at
       ON at.key = a.template_key
     WHERE a.org_id = ${orgId}::uuid
+      AND a.kind <> 'member_vy'
       AND (
-        (${coworkerKey} = 'gm' AND a.kind = 'member_vy')
+        (${coworkerKey} = 'gm' AND a.template_key = 'gm')
         OR p.module = ANY(${sql.val([...modules])}::text[])
         OR at.module = ANY(${sql.val([...modules])}::text[])
       )
@@ -4851,7 +5010,7 @@ export const flowAiPreflight = defineCommand({
     const terminateWaitingRun = async (
       status: 'blocked' | 'skipped' | 'failed',
       reasonCode: string,
-      pauseReason?: string,
+      pauseReason?: 'actor_permission_lost' | 'consecutive_failures',
     ): Promise<FlowAiPreflightResult> => {
       await ctx.trx
         .updateTable('ludy_kernel.automation_flow_run')
@@ -5103,6 +5262,7 @@ export const flowRecordAiStep = defineCommand({
     tokensOut: z.number().int().min(0).default(0),
     errorCode: z.string().regex(/^[A-Z0-9_]{1,64}$/).nullable().optional(),
     stopRun: z.boolean().default(false),
+    confidential: z.boolean().optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -5135,7 +5295,7 @@ export const flowRecordAiStep = defineCommand({
     if (!step) return { resume: false };
 
     const triggerSpec = FLOW_TRIGGER_SPECS[run.trigger_event_type as FlowTriggerEvent];
-    const confidential = triggerSpec?.confidential === true;
+    const confidential = input.confidential ?? (triggerSpec?.confidential === true);
     const stepIdempotencyKey = `flow:${run.id}:step:${input.stepIndex}`;
 
     await ctx.trx
@@ -5272,6 +5432,22 @@ export const flowScheduleCandidates = defineCommand({
       }
     }
 
+    // Bound candidates to remaining free concurrent active-run slots for the org so runs parked
+    // in waiting_ai never cause excess scheduled candidates to be written as terminal RATE_LIMITED
+    // under today's idempotency key and silently dropped for the rest of the day.
+    const { rows: activeRows } = await sql<{ org_active: number }>`
+      SELECT count(*)::int AS org_active
+      FROM ludy_kernel.automation_flow_run
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND status IN ('queued', 'running', 'waiting_ai')
+        AND lease_expires_at > ${ctx.now}::timestamptz`.execute(ctx.trx);
+    const orgActive = activeRows[0]?.org_active ?? 0;
+    const availableSlots = Math.max(0, FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgActive);
+    const effectiveLimit = Math.min(input.limit, availableSlots);
+    if (effectiveLimit === 0) {
+      return { candidates: [] };
+    }
+
     const cfg = asRecord(flow.trigger_config);
     const clock = vietnamClock(ctx.now);
     const triggerEvent = flow.trigger_event as FlowScheduleTriggerEvent;
@@ -5320,6 +5496,7 @@ export const flowScheduleCandidates = defineCommand({
             readonly partyId: string;
             readonly legalEntityId: string;
             readonly invoiceId: string;
+            readonly invoiceSource: 'purchase_document' | 'opening_invoice';
             readonly overdueDays: number;
             readonly amountDue: string;
             readonly currency: string;
@@ -5327,7 +5504,7 @@ export const flowScheduleCandidates = defineCommand({
         >('finance.flow.overdue_candidates', {
           legalEntityId: flow.legal_entity_id,
           minOverdueDays,
-          limit: input.limit,
+          limit: effectiveLimit,
           excludePartyEntityKeys,
         });
         for (const row of overdue) {
@@ -5338,9 +5515,11 @@ export const flowScheduleCandidates = defineCommand({
             idempotencyKey,
             rawPayload: {
               invoiceId: row.invoiceId,
+              invoiceSource: row.invoiceSource,
               partyId: row.partyId,
               overdueDays: row.overdueDays,
               amountDue: row.amountDue,
+              currency: row.currency,
               legalEntityId: row.legalEntityId,
             },
           });
@@ -5370,7 +5549,7 @@ export const flowScheduleCandidates = defineCommand({
                 AND r.idempotency_key = ${keyPrefix} || d.id::text || ${keySuffix}
             )
           ORDER BY d.updated_at ASC, d.id ASC
-          LIMIT ${input.limit}`.execute(ctx.trx);
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
         for (const deal of deals) {
           const staleDays = Math.max(
             minStaleDays,
@@ -5410,7 +5589,7 @@ export const flowScheduleCandidates = defineCommand({
                 AND r.idempotency_key = ${keyPrefix} || e.id::text || ${keySuffix}
             )
           ORDER BY e.expires_at ASC, e.id ASC
-          LIMIT ${input.limit}`.execute(ctx.trx);
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
         for (const env of envelopes) {
           const daysUntilExpiry = Math.max(
             0,

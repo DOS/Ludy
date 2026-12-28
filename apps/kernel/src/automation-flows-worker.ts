@@ -3,7 +3,7 @@
 // and 90-day retention sweeps (#13408, #13534, Refs #13365, docs/plan/ludy-flows.md §§2.6, 5.2, 6, 9).
 import { sql, type Kysely } from 'kysely';
 import type { Database } from '@ludy/db';
-import type { FlowTriggerEvent } from '@ludy/kernel-contract';
+import { FLOW_LIMITS, type FlowTriggerEvent } from '@ludy/kernel-contract';
 import type { FlowDispatchResult, FlowScheduleCandidatesResult } from '@ludy/kernel';
 import type { Runtime } from '@ludy/kernel-runtime';
 
@@ -82,6 +82,7 @@ export async function sweepAutomationFlowSchedules(
   }
 
   const deadline = Date.now() + timeBudgetMs;
+  const orgEnqueued = new Map<string, number>();
   let cursor = 0;
   let flowsChecked = 0;
   let candidatesEnqueued = 0;
@@ -98,11 +99,17 @@ export async function sweepAutomationFlowSchedules(
       cursor += 1;
       const target = rows[idx];
       if (!target) return;
+      const alreadyEnqueuedForOrg = orgEnqueued.get(target.org_id) ?? 0;
+      const remainingOrgCapacity = Math.max(
+        0,
+        FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - alreadyEnqueuedForOrg,
+      );
+      if (remainingOrgCapacity === 0) continue;
       flowsChecked += 1;
       try {
         const res = await deps.runtime.execute<FlowScheduleCandidatesResult>(
           'kernel.flow.schedule_candidates',
-          { flowId: target.flow_id, limit: candidatesPerFlow },
+          { flowId: target.flow_id, limit: Math.min(candidatesPerFlow, remainingOrgCapacity) },
           { actor: ACTOR, orgId: target.org_id },
         );
         for (const candidate of res.candidates) {
@@ -110,6 +117,9 @@ export async function sweepAutomationFlowSchedules(
             budgetExceeded = true;
             return;
           }
+          const currentOrgCount = orgEnqueued.get(target.org_id) ?? 0;
+          if (currentOrgCount >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG) break;
+          orgEnqueued.set(target.org_id, currentOrgCount + 1);
           await deps.enqueueRun({
             orgId: target.org_id,
             flowId: target.flow_id,

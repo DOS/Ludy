@@ -1605,10 +1605,12 @@ export const flowOverdueCandidates = defineCommand({
       for (const e of entities) entityIds.push(e.id);
     }
 
+    const bookCur = await bookCurrency(ctx);
     const results: Array<{
       readonly partyId: string;
       readonly legalEntityId: string;
       readonly invoiceId: string;
+      readonly invoiceSource: 'purchase_document' | 'opening_invoice';
       readonly overdueDays: number;
       readonly amountDue: string;
       readonly currency: string;
@@ -1639,9 +1641,11 @@ export const flowOverdueCandidates = defineCommand({
           partyId: customer.partyId,
           legalEntityId: entity,
           invoiceId: oldest.id,
+          invoiceSource: oldest.opening === true ? 'opening_invoice' : 'purchase_document',
           overdueDays: oldest.daysOverdue,
           amountDue: totalDue,
-          currency: oldest.currency,
+          // totalOf(overdueInvoices) always sums OpenInvoice.amountDue in the org's book currency.
+          currency: bookCur,
         });
       }
     }

@@ -22,8 +22,11 @@ SELECT ludy_jobs.create_queue('automation-flow-schedule', '{"policy":"standard",
 SELECT ludy_jobs.create_queue('automation-flow-retention', '{"policy":"standard","deadLetter":"kernel-job.dlq"}'::jsonb);
 
 -- ============================================================================
--- 2. Worker-only SECURITY DEFINER helper for fair cross-org scheduled sweeps
+-- 2. Fair sweep cursor column + worker-only SECURITY DEFINER scheduled flow listing
 -- ============================================================================
+ALTER TABLE ludy_kernel.automation_flow
+  ADD COLUMN IF NOT EXISTS last_swept_at TIMESTAMPTZ;
+
 CREATE OR REPLACE FUNCTION ludy_kernel.automation_scheduled_flows_list(p_limit integer DEFAULT 200)
 RETURNS TABLE(org_id uuid, flow_id uuid)
 LANGUAGE plpgsql
@@ -44,22 +47,30 @@ BEGIN
         f.id AS flow_id,
         pg_catalog.row_number() OVER (
           PARTITION BY f.org_id
-          ORDER BY COALESCE(lr.last_started_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
+          ORDER BY COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) ASC, f.id
         ) AS org_rank,
-        COALESCE(lr.last_started_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_run_at
+        COALESCE(f.last_swept_at, '1970-01-01T00:00:00Z'::timestamptz) AS last_swept
       FROM ludy_kernel.automation_flow f
-      LEFT JOIN LATERAL (
-        SELECT MAX(r.started_at) AS last_started_at
-        FROM ludy_kernel.automation_flow_run r
-        WHERE r.org_id = f.org_id AND r.flow_id = f.id
-      ) lr ON true
       WHERE f.status = 'enabled'
         AND f.trigger_type = 'schedule'
+    ),
+    picked AS (
+      SELECT r.org_id, r.flow_id, r.org_rank, r.last_swept
+      FROM ranked r
+      ORDER BY r.org_rank, r.last_swept ASC, r.org_id, r.flow_id
+      LIMIT p_limit
+    ),
+    stamped AS (
+      UPDATE ludy_kernel.automation_flow f
+      SET last_swept_at = pg_catalog.clock_timestamp()
+      FROM picked p
+      WHERE f.org_id = p.org_id
+        AND f.id = p.flow_id
+      RETURNING p.org_id, p.flow_id, p.org_rank, p.last_swept
     )
-    SELECT r.org_id, r.flow_id
-    FROM ranked r
-    ORDER BY r.org_rank, r.last_run_at ASC, r.org_id, r.flow_id
-    LIMIT p_limit;
+    SELECT s.org_id, s.flow_id
+    FROM stamped s
+    ORDER BY s.org_rank, s.last_swept ASC, s.org_id, s.flow_id;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_kernel.automation_scheduled_flows_list(integer) FROM PUBLIC;
