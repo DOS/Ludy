@@ -591,7 +591,7 @@ suite('Ludy Flows Slice 2 product flows (#13534)', () => {
                 partyId,
                 legalEntityId: defaultEntityId,
                 level: 1,
-                lang: 'vi',
+                total: '100000',
                 invoiceKey: 'd'.repeat(64),
                 subject: 'Nhac thanh toan hoa don qua han',
                 greeting: 'Kinh gui Quy khach,',
