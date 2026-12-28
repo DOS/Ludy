@@ -7,7 +7,7 @@
 //   * Excludes PDPL-erased parties, live `ludy_kernel.mail_suppression` (`all`, `followup`, `marketing`),
 //     Email unsubscriptions (`notUnsubscribedEmailSql`), and #13305 Email sequence pause guards
 //     (`isEmailSequenceGuardPaused`, `notSequenceGuardBlockedSql`, `partySequenceGuardBlocked`).
-//   * Keeps ADR-0031 module isolation: CRM never queries `ludy_email.*` directly.
+//   * Keeps ADR-0031 module isolation: CRM never queries the Email module's schema directly.
 //   * Binds quote, activity, and linked conversation context strictly to the deal's current party cluster.
 // - Safe internal triage persistence (`crm.dy_cskh.stale_deals_triage`) via Runtime.execute()
 //   (`risk: 'R1'`, `sideEffect: 'internal'`) updating ONLY `ludy_crm.deal.dy_stale_triage` (never

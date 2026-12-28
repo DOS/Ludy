@@ -33,7 +33,7 @@ import {
   type DyStaleDealsListResult,
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
-import { SYSTEM, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import type { Runtime, UserActor } from '@ludy/kernel-runtime';
 import type {
   DyDealFollowupSource,
   DyHelpRagCandidateArticle,
@@ -41,6 +41,8 @@ import type {
   DyTriageSource,
 } from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
+
+const DY_CSKH_SYSTEM = { type: 'system' as const, component: 'dy-cskh-ai' };
 
 export interface DyCskhAi {
   reader: Partial<Pick<InboxReader, 'draftHelpCenterReply' | 'classifyLeadTriage' | 'draftDealFollowup'>> | null;
@@ -286,7 +288,7 @@ export async function listStaleDealsForWorkspace(
     const check = await runtime.query<{ suppressedPartyIds: string[] }>(
       'kernel.mail.suppressed_parties',
       { partyIds, includeFollowup: true },
-      { actor: SYSTEM, orgId },
+      { actor: DY_CSKH_SYSTEM, orgId },
     );
     suppressedIds = new Set(check.suppressedPartyIds);
   } catch {
@@ -363,7 +365,7 @@ export async function draftDealFollowupForDeal(
     const check = await runtime.query<{ suppressedPartyIds: string[] }>(
       'kernel.mail.suppressed_parties',
       { partyIds: [source.partyId], includeFollowup: true },
-      { actor: SYSTEM, orgId },
+      { actor: DY_CSKH_SYSTEM, orgId },
     );
     if (check.suppressedPartyIds.includes(source.partyId)) {
       return {

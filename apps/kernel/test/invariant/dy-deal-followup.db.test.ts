@@ -1037,7 +1037,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
     const bulkParty = await org.createParty('Khách hàng loạt 510', 'bulk510@example.com');
     await queryAdmin(
       `INSERT INTO ludy_crm.deal (
-         org_id, id, party_id, title, amount, currency, stage_id,
+         org_id, id, party_id, title, amount, currency, stage_id, sort_key,
          owner_user_id, created_by, created_at, updated_at
        )
        SELECT
@@ -1048,6 +1048,7 @@ suite('Dy AI CSKH & Sales Slice 2: stale-deal detection, safe triage & follow-up
          2500000,
          'VND',
          $3::uuid,
+         'z' || lpad(g::text, 6, '0'),
          $4::uuid,
          $4::uuid,
          now() - make_interval(days => 6 + (g % 8)),
