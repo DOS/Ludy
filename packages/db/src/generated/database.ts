@@ -6293,6 +6293,7 @@ export interface HrEmployeeDocumentTable {
   document_kind: string;
   title: string;
   file_id: string | null;
+  previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
   issuer: string | null;
   issued_on: string | null;
   expires_on: string | null;
