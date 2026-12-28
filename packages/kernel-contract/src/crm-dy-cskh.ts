@@ -5,7 +5,8 @@
 // Owner Decision A2: safe internal triage writes run via Runtime.execute(); every outbound
 // customer message requires explicit human 1-tap insert/send approval (AI never auto-sends).
 import { z } from 'zod';
-import { zId } from './schemas.ts';
+import { zDealAmount, zDealCurrency } from './crm-deals.ts';
+import { zId, zLocalDate } from './schemas.ts';
 
 export const DY_TRIAGE_INTENTS = [
   'support',
@@ -150,3 +151,159 @@ export const zDyConversationTriageSaveInput = z.strictObject({
   triage: zDyConversationTriage,
 });
 export type DyConversationTriageSaveInput = z.infer<typeof zDyConversationTriageSaveInput>;
+
+// ---- Slice 2 (#13463): Stale-deal detection, safe internal priority/tag triage & 1-tap follow-up drafts ----
+
+export const DY_STALE_DEAL_DAYS_DEFAULT = 5;
+export const DY_STALE_DEAL_DAYS_MIN = 1;
+export const DY_STALE_DEAL_DAYS_MAX = 60;
+export const DY_STALE_DEALS_LIST_MAX = 100;
+export const DY_STALE_DEALS_TRIAGE_BATCH_MAX = 50;
+
+export const DY_STALE_DEAL_PRIORITIES = ['high', 'medium', 'low'] as const;
+export type DyStaleDealPriority = (typeof DY_STALE_DEAL_PRIORITIES)[number];
+
+export const DY_STALE_DEAL_TAGS = [
+  'stale-deal',
+  'high-value',
+  'past-close',
+  'quote-waiting',
+  'needs-followup',
+  're-engage',
+] as const;
+export type DyStaleDealTag = (typeof DY_STALE_DEAL_TAGS)[number];
+
+export const DY_STALE_DEAL_TAGS_MAX = 4;
+
+export const DY_DEAL_FOLLOWUP_CHANNELS = ['email', 'chat'] as const;
+export type DyDealFollowupChannel = (typeof DY_DEAL_FOLLOWUP_CHANNELS)[number];
+
+export const DY_DEAL_FOLLOWUP_SUBJECT_MAX = 160;
+export const DY_DEAL_FOLLOWUP_DRAFT_MAX = 1_800;
+
+export const DY_DEAL_FOLLOWUP_BLOCKED_REASONS = [
+  'closed_deal',
+  'suppressed',
+  'guard_paused',
+] as const;
+export type DyDealFollowupBlockedReason = (typeof DY_DEAL_FOLLOWUP_BLOCKED_REASONS)[number];
+
+export const DY_DEAL_FOLLOWUP_AI_STATES = [
+  'used',
+  'off',
+  'words_off',
+  'budget',
+  'busy',
+  'refused',
+  'failed',
+  'closed_deal',
+  'suppressed',
+  'guard_paused',
+] as const;
+export type DyDealFollowupAiState = (typeof DY_DEAL_FOLLOWUP_AI_STATES)[number];
+
+export const zDyStaleDealTag = z.enum(DY_STALE_DEAL_TAGS);
+
+export const zDyStaleDealTriage = z.strictObject({
+  priority: z.enum(DY_STALE_DEAL_PRIORITIES),
+  idleDays: z.number().int().min(0),
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  tags: z.array(zDyStaleDealTag).max(DY_STALE_DEAL_TAGS_MAX),
+  activityWatermark: z.iso.datetime({ offset: true }),
+  triagedAt: z.iso.datetime({ offset: true }),
+});
+export type DyStaleDealTriage = z.infer<typeof zDyStaleDealTriage>;
+
+export const zDyStaleDealThresholdGetInput = z.strictObject({});
+export type DyStaleDealThresholdGetInput = z.infer<typeof zDyStaleDealThresholdGetInput>;
+
+export const zDyStaleDealThreshold = z.strictObject({
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  isDefault: z.boolean(),
+});
+export type DyStaleDealThreshold = z.infer<typeof zDyStaleDealThreshold>;
+
+export const zDyStaleDealThresholdSetInput = z.strictObject({
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+});
+export type DyStaleDealThresholdSetInput = z.infer<typeof zDyStaleDealThresholdSetInput>;
+
+export const zDyStaleDealItem = z.strictObject({
+  dealId: zId,
+  title: z.string().min(1).max(200),
+  partyId: zId,
+  partyName: z.string().min(1).max(200),
+  partyEmail: z.string().max(320).nullable(),
+  stageId: zId,
+  stageName: z.string().min(1).max(120),
+  amount: zDealAmount,
+  currency: zDealCurrency,
+  expectedClose: zLocalDate.nullable(),
+  ownerUserId: zId.nullable(),
+  lastActivityAt: z.iso.datetime({ offset: true }),
+  idleDays: z.number().int().min(0),
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  isOverdue: z.boolean(),
+  hasUnansweredQuote: z.boolean(),
+  priority: z.enum(DY_STALE_DEAL_PRIORITIES),
+  tags: z.array(zDyStaleDealTag).max(DY_STALE_DEAL_TAGS_MAX),
+  triage: zDyStaleDealTriage.nullable(),
+});
+export type DyStaleDealItem = z.infer<typeof zDyStaleDealItem>;
+
+export const zDyStaleDealsListInput = z.strictObject({
+  scope: z.enum(['mine', 'all']).optional(),
+  limit: z.number().int().min(1).max(DY_STALE_DEALS_LIST_MAX).optional(),
+});
+export type DyStaleDealsListInput = z.infer<typeof zDyStaleDealsListInput>;
+
+export const zDyStaleDealsListResult = z.strictObject({
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  isDefaultThreshold: z.boolean(),
+  emailGuardPaused: z.boolean(),
+  excludedSuppressedCount: z.number().int().min(0),
+  items: z.array(zDyStaleDealItem),
+});
+export type DyStaleDealsListResult = z.infer<typeof zDyStaleDealsListResult>;
+
+export const zDyStaleDealsTriageInput = z.strictObject({
+  dealIds: z.array(zId).max(DY_STALE_DEALS_TRIAGE_BATCH_MAX).optional(),
+  force: z.boolean().optional(),
+});
+export type DyStaleDealsTriageInput = z.infer<typeof zDyStaleDealsTriageInput>;
+
+export const zDyStaleDealsTriageResult = z.strictObject({
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  emailGuardPaused: z.boolean(),
+  triagedCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
+  items: z.array(zDyStaleDealItem),
+});
+export type DyStaleDealsTriageResult = z.infer<typeof zDyStaleDealsTriageResult>;
+
+export const zDyDealFollowupDraftInput = z.strictObject({
+  dealId: zId,
+  channel: z.enum(DY_DEAL_FOLLOWUP_CHANNELS).optional(),
+  locale: zDyTriageLocale.optional(),
+});
+export type DyDealFollowupDraftInput = z.infer<typeof zDyDealFollowupDraftInput>;
+
+export const zDyDealFollowupDraftResult = z.strictObject({
+  dealId: zId,
+  dealTitle: z.string().min(1).max(200),
+  partyName: z.string().min(1).max(200),
+  partyEmail: z.string().max(320).nullable(),
+  amount: zDealAmount,
+  currency: zDealCurrency,
+  idleDays: z.number().int().min(0),
+  thresholdDays: z.number().int().min(DY_STALE_DEAL_DAYS_MIN).max(DY_STALE_DEAL_DAYS_MAX),
+  channel: z.enum(DY_DEAL_FOLLOWUP_CHANNELS),
+  ai: z.enum(DY_DEAL_FOLLOWUP_AI_STATES),
+  tainted: z.boolean(),
+  eligible: z.boolean(),
+  blockedReason: z.enum(DY_DEAL_FOLLOWUP_BLOCKED_REASONS).nullable(),
+  subject: z.string().max(DY_DEAL_FOLLOWUP_SUBJECT_MAX).nullable(),
+  draft: z.string().max(DY_DEAL_FOLLOWUP_DRAFT_MAX).nullable(),
+  triage: zDyStaleDealTriage.nullable(),
+});
+export type DyDealFollowupDraftResult = z.infer<typeof zDyDealFollowupDraftResult>;

@@ -12,6 +12,7 @@
 //      (Owner Decision A2: safe internal write; zero outbound customer sends).
 import {
   AiBudgetExhaustedError,
+  buildDeterministicDealFollowupDraft,
   computeDeterministicLeadTriage,
   type InboxReader,
 } from '@ludy/agent';
@@ -21,6 +22,9 @@ import {
   type DyConversationTriage,
   type DyConversationTriageInput,
   type DyConversationTriageResult,
+  type DyDealFollowupAiState,
+  type DyDealFollowupDraftInput,
+  type DyDealFollowupDraftResult,
   type DyHelpCitation,
   type DyHelpReplyAiState,
   type DyHelpReplyDraftInput,
@@ -28,21 +32,33 @@ import {
   type DyTriageAiState,
 } from '@ludy/kernel-contract';
 import type { Runtime, UserActor } from '@ludy/kernel-runtime';
-import type { DyHelpRagCandidateArticle, DyHelpRagSource, DyTriageSource } from '@ludy/mod-crm';
+import type {
+  DyDealFollowupSource,
+  DyHelpRagCandidateArticle,
+  DyHelpRagSource,
+  DyTriageSource,
+} from '@ludy/mod-crm';
 import type { DraftBudget } from './ai-draft-limit.ts';
 
 export interface DyCskhAi {
-  reader: Partial<Pick<InboxReader, 'draftHelpCenterReply' | 'classifyLeadTriage'>> | null;
+  reader: Partial<Pick<InboxReader, 'draftHelpCenterReply' | 'classifyLeadTriage' | 'draftDealFollowup'>> | null;
   draftBudget: DraftBudget;
   triageBudget: DraftBudget;
+  dealFollowupBudget?: DraftBudget;
 }
 
 export function dyCskhAi(
   reader: DyCskhAi['reader'],
   draftBudget: DraftBudget,
   triageBudget: DraftBudget,
+  dealFollowupBudget?: DraftBudget,
 ): DyCskhAi {
-  return { reader, draftBudget, triageBudget };
+  return {
+    reader,
+    draftBudget,
+    triageBudget,
+    dealFollowupBudget: dealFollowupBudget ?? draftBudget,
+  };
 }
 
 function toCitation(article: DyHelpRagCandidateArticle): DyHelpCitation {
@@ -241,4 +257,112 @@ export async function triageConversationForInbox(
     persisted: true,
     triage: saved,
   };
+}
+
+/**
+ * Dy AI CSKH & Sales Slice 2 (#13463):
+ * Drafts a personalized follow-up (email or chat) for an open stale deal.
+ * - Strictly excludes closed/won/lost deals, PDPL-erased/suppressed/opted-out parties,
+ *   and #13305 Email sequence pause guards without invoking the LLM.
+ * - Runs metered `crm.deal_followup_draft` outside any DB transaction.
+ * - Always provides a grounded deterministic VI/EN fallback when AI is off, kill-switched,
+ *   budget-exhausted, busy, refused, or failed.
+ * - Strictly human-in-the-loop: NEVER writes to DB and NEVER sends any outbound message.
+ */
+export async function draftDealFollowupForDeal(
+  runtime: Runtime,
+  ai: DyCskhAi,
+  orgId: string,
+  actor: UserActor,
+  input: DyDealFollowupDraftInput,
+): Promise<DyDealFollowupDraftResult> {
+  const source = await runtime.query<DyDealFollowupSource>(
+    'crm.dy_cskh.deal_followup_source',
+    input,
+    { actor, orgId },
+  );
+
+  const base = {
+    dealId: source.dealId,
+    dealTitle: source.dealTitle,
+    partyName: source.partyName,
+    partyEmail: source.partyEmail,
+    amount: source.amount,
+    currency: source.currency,
+    idleDays: source.idleDays,
+    thresholdDays: source.thresholdDays,
+    channel: source.channel,
+    triage: source.triage,
+  };
+
+  if (!source.eligible) {
+    const blockedReason = source.blockedReason ?? 'suppressed';
+    return {
+      ...base,
+      ai: blockedReason,
+      tainted: false,
+      eligible: false,
+      blockedReason,
+      subject: null,
+      draft: null,
+    };
+  }
+
+  const draftInput = {
+    language: source.language,
+    channel: source.channel,
+    orgName: source.orgName,
+    dealTitle: source.dealTitle,
+    partyName: source.partyName,
+    stageName: source.stageName,
+    amount: source.amount,
+    currency: source.currency,
+    idleDays: source.idleDays,
+    expectedClose: source.expectedClose,
+    recentActivities: source.recentActivities,
+    recentMessages: source.recentMessages,
+    latestQuote: source.latestQuote,
+  };
+
+  const deterministic = buildDeterministicDealFollowupDraft(draftInput);
+  const fallback = (state: DyDealFollowupAiState): DyDealFollowupDraftResult => ({
+    ...base,
+    ai: state,
+    tainted: false,
+    eligible: true,
+    blockedReason: null,
+    subject: deterministic.subject,
+    draft: deterministic.draft,
+  });
+
+  const ask = ai.reader?.draftDealFollowup;
+  if (!ask || source.aiStopped) return fallback('off');
+  if (!source.wordsAllowed) return fallback('words_off');
+
+  const budget = ai.dealFollowupBudget ?? ai.draftBudget;
+  const ticket = budget.take(orgId, actor.userId);
+  if (!ticket.allowed) return fallback('busy');
+
+  try {
+    const result = await ask(draftInput);
+    if (result.kind !== 'ok') return fallback('refused');
+    return {
+      ...base,
+      ai: 'used',
+      tainted: true,
+      eligible: true,
+      blockedReason: null,
+      subject: result.subject,
+      draft: result.draft,
+    };
+  } catch (error: unknown) {
+    if (error instanceof AiBudgetExhaustedError) return fallback('budget');
+    console.error(
+      '[dy-cskh-ai] Deal follow-up draft failed',
+      error instanceof Error ? error.name : typeof error,
+    );
+    return fallback('failed');
+  } finally {
+    ticket.release();
+  }
 }

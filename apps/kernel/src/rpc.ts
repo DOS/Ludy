@@ -758,6 +758,7 @@ import { quoteAi, suggestQuoteForDeal } from './quote-ai.ts';
 import { chatOrderAi, suggestChatOrderForConversation } from './chat-order-ai.ts';
 import { draftHelpArticleForConversation, helpCenterFaqAi } from './help-center-ai.ts';
 import {
+  draftDealFollowupForDeal,
   draftHelpCenterReplyForConversation,
   dyCskhAi,
   triageConversationForInbox,
@@ -2466,7 +2467,9 @@ export function createRpcHandler(
     suggestionBudget(),
   );
   const dyCskhCoworker = dyCskhAi(
-    conversationReader?.draftHelpCenterReply || conversationReader?.classifyLeadTriage
+    conversationReader?.draftHelpCenterReply ||
+      conversationReader?.classifyLeadTriage ||
+      conversationReader?.draftDealFollowup
       ? {
           ...(conversationReader.draftHelpCenterReply
             ? { draftHelpCenterReply: conversationReader.draftHelpCenterReply.bind(conversationReader) }
@@ -2474,8 +2477,12 @@ export function createRpcHandler(
           ...(conversationReader.classifyLeadTriage
             ? { classifyLeadTriage: conversationReader.classifyLeadTriage.bind(conversationReader) }
             : {}),
+          ...(conversationReader.draftDealFollowup
+            ? { draftDealFollowup: conversationReader.draftDealFollowup.bind(conversationReader) }
+            : {}),
         }
       : null,
+    suggestionBudget(),
     suggestionBudget(),
     suggestionBudget(),
   );
@@ -7654,6 +7661,27 @@ export function createRpcHandler(
         triageGet: os.crm.dyCskh.triageGet.handler(({ context, input }) =>
           inCrm(context, (orgId, actor) =>
             runtime.query('crm.dy_cskh.triage_get', input, { actor, orgId }),
+          ),
+        ),
+        staleThresholdGet: os.crm.dyCskh.staleThresholdGet.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query('crm.dy_cskh.stale_threshold_get', input, { actor, orgId }),
+          ),
+        ),
+        staleThresholdSet: os.crm.dyCskh.staleThresholdSet.handler(
+          crmCommand('crm.dy_cskh.stale_threshold_set'),
+        ),
+        staleDealsList: os.crm.dyCskh.staleDealsList.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            runtime.query('crm.dy_cskh.stale_deals_list', input, { actor, orgId }),
+          ),
+        ),
+        staleDealsTriage: os.crm.dyCskh.staleDealsTriage.handler(
+          crmCommand('crm.dy_cskh.stale_deals_triage'),
+        ),
+        dealFollowupDraft: os.crm.dyCskh.dealFollowupDraft.handler(({ context, input }) =>
+          inCrm(context, (orgId, actor) =>
+            draftDealFollowupForDeal(runtime, dyCskhCoworker, orgId, actor, input),
           ),
         ),
       },
