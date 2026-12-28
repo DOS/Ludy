@@ -151,12 +151,14 @@ export function validateAndNormalizeRecipients(
  */
 export function sanitizeInboundThreadingHeader(value: string | null | undefined): string | null {
   if (value == null) return null;
+  if (hasControlChar(value)) return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 512 || hasControlChar(trimmed)) return null;
+  if (!trimmed || trimmed.length > 512) return null;
   const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
   const at = inner.indexOf('@');
   if (
     inner.length < 3 ||
+    inner.length > 510 ||
     inner.includes('<') ||
     inner.includes('>') ||
     /\s/.test(inner) ||
@@ -175,11 +177,11 @@ export function sanitizeInboundThreadingHeader(value: string | null | undefined)
  */
 export function sanitizeThreadingHeader(value: string | null | undefined, label: string): string | null {
   if (value == null) return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (hasControlChar(trimmed)) {
+  if (hasControlChar(value)) {
     throw new DomainError('MAIL_HEADER_INJECTION', 422, `${label} chứa ký tự không hợp lệ`);
   }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
   return sanitizeInboundThreadingHeader(trimmed);
 }
 

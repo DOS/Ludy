@@ -183,14 +183,16 @@ export function validateRecipientLists(input: {
  */
 export function sanitizeRfcMessageId(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
+  if (hasControlChar(raw)) return null;
   const trimmed = raw.trim();
-  if (hasControlChar(trimmed) || trimmed.length === 0 || trimmed.length > 512) {
+  if (trimmed.length === 0 || trimmed.length > 512) {
     return null;
   }
   const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
   const at = inner.indexOf('@');
   if (
     inner.length < 3 ||
+    inner.length > 510 ||
     inner.includes('<') ||
     inner.includes('>') ||
     /\s/.test(inner) ||

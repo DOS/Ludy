@@ -39,7 +39,13 @@ const MAX_SEARCH_LINE_BYTES = 4 * 1024 * 1024;
 // every UID in the chunk changed flags, the response stays safely below readImapTagged's 1,000-line cap
 // and RFC 2683's ~8 KiB command-line guidance.
 const CONDSTORE_FLAG_SWEEP_CHUNK_SIZE = 500;
+const MAX_CONDSTORE_CHUNKS_PER_PASS = 50;
 const MAX_IMAP_SEQSET_CHARS = 4_000;
+
+export interface UidSequenceChunk {
+  seqSet: string;
+  maxUid: number;
+}
 
 export type GuardedTlsConnectFn = typeof guardedTlsConnect;
 
@@ -48,7 +54,7 @@ export interface ImapSmtpConnectorOptions {
   timeoutMs?: number;
   /** Per-message timeout in ms for full BODY.PEEK[] downloads and SMTP DATA transmits (default 30,000 ms). */
   messageTimeoutMs?: number;
-  /** Overall wall-clock ceiling in ms for a single syncFolder session (default 120,000 ms). */
+  /** Overall wall-clock ceiling in ms for a single syncFolder or sendRaw session (default 120,000 ms). */
   syncCeilingMs?: number;
   connectFn?: GuardedTlsConnectFn;
   // Tests only: forwarded to guardedTlsConnect (e.g. test resolver, anyPort, test CA).
@@ -57,29 +63,31 @@ export interface ImapSmtpConnectorOptions {
 
 /**
  * Compresses an ascending list of positive IMAP UIDs into compact `start:end` sequence-set chunks,
- * each containing at most `maxUids` UIDs and at most `maxChars` characters.
+ * each containing at most `maxUids` UIDs and at most `maxChars` characters, along with its highest UID.
  */
-export function buildUidSequenceChunks(
+function buildUidSequenceChunkMeta(
   uids: readonly number[],
   maxUids = CONDSTORE_FLAG_SWEEP_CHUNK_SIZE,
   maxChars = MAX_IMAP_SEQSET_CHARS,
-): string[] {
+): UidSequenceChunk[] {
   if (uids.length === 0) return [];
   const boundedMaxUids = Math.max(1, Math.floor(maxUids));
   const boundedMaxChars = Math.max(16, Math.floor(maxChars));
-  const chunks: string[] = [];
+  const chunks: UidSequenceChunk[] = [];
   let tokens: string[] = [];
   let chars = 0;
   let chunkUids = 0;
+  let chunkMaxUid = 0;
   let runStart: number | null = null;
   let runEnd: number | null = null;
 
   const flushChunk = () => {
     if (tokens.length > 0) {
-      chunks.push(tokens.join(','));
+      chunks.push({ seqSet: tokens.join(','), maxUid: chunkMaxUid });
       tokens = [];
       chars = 0;
       chunkUids = 0;
+      chunkMaxUid = 0;
     }
   };
 
@@ -94,6 +102,7 @@ export function buildUidSequenceChunks(
     tokens.push(token);
     chars = tokens.length === 1 ? token.length : chars + 1 + token.length;
     chunkUids += runLen;
+    if (runEnd > chunkMaxUid) chunkMaxUid = runEnd;
     runStart = null;
     runEnd = null;
   };
@@ -118,6 +127,18 @@ export function buildUidSequenceChunks(
   commitRun();
   flushChunk();
   return chunks;
+}
+
+/**
+ * Compresses an ascending list of positive IMAP UIDs into compact `start:end` sequence-set chunks,
+ * each containing at most `maxUids` UIDs and at most `maxChars` characters.
+ */
+export function buildUidSequenceChunks(
+  uids: readonly number[],
+  maxUids = CONDSTORE_FLAG_SWEEP_CHUNK_SIZE,
+  maxChars = MAX_IMAP_SEQSET_CHARS,
+): string[] {
+  return buildUidSequenceChunkMeta(uids, maxUids, maxChars).map((c) => c.seqSet);
 }
 
 const SMTP_LOCAL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
@@ -573,15 +594,17 @@ export class LudyMailImapSmtpConnector {
     assertNoControlChars(user, 'SMTP username');
     assertNoControlChars(pass, 'SMTP password');
 
+    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
     const socket = await this.connectFn({
       host: config.smtpHost,
       port: config.smtpPort,
       mode,
-      timeoutMs: this.timeoutMs,
+      timeoutMs: connectTimeoutMs,
       ...this.tlsTestOverrides,
     });
-    const reader = new LineSocketReader(socket, this.timeoutMs);
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
     try {
       if (mode === 'implicit') {
         const greet = await readSmtpResponse(reader);
@@ -627,15 +650,17 @@ export class LudyMailImapSmtpConnector {
     const recipients = input.recipients.map((rcpt) => assertSmtpEnvelopeAddress(rcpt, 'recipient'));
     const stuffed = dotStuffSmtpBody(input.rawRfc822);
 
+    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
     const socket = await this.connectFn({
       host: config.smtpHost,
       port: config.smtpPort,
       mode,
-      timeoutMs: this.timeoutMs,
+      timeoutMs: connectTimeoutMs,
       ...this.tlsTestOverrides,
     });
-    const reader = new LineSocketReader(socket, this.timeoutMs);
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
     try {
       if (mode === 'implicit') {
         const greet = await readSmtpResponse(reader);
@@ -806,7 +831,7 @@ export class LudyMailImapSmtpConnector {
         if (uv?.[1]) uidvalidity = Number(uv[1]);
         const un = /\[UIDNEXT\s+(\d+)\]/i.exec(line);
         if (un?.[1]) uidnext = Number(un[1]);
-        const hm = /\[HIGHESTMODSEQ\s+(\d+)\]/i.exec(line);
+        const hm = /\[HIGHESTMODSEQ\s+([1-9]\d*)\]/i.exec(line);
         if (hm?.[1]) highestmodseq = hm[1];
         if (/\[NOMODSEQ\]/i.test(line)) sawNoModseq = true;
       }
@@ -884,6 +909,8 @@ export class LudyMailImapSmtpConnector {
       const presentKnownUids = serverUids.filter((u) => knownUidSet.has(u));
       let nextFlagSweepOffset = 0;
       let flagSweepIncomplete = false;
+      let abortedEarly = false;
+      let stoppedForTimeBudget = false;
       const parseFlagLines = (lines: readonly string[]) => {
         for (const line of lines) {
           const uidMatch = /\bUID\s+(\d+)\b/i.exec(line);
@@ -904,30 +931,63 @@ export class LudyMailImapSmtpConnector {
           supportsCondstore &&
           !sawNoModseq &&
           priorState.highestmodseq &&
-          /^\d+$/.test(priorState.highestmodseq)
+          /^[1-9]\d*$/.test(priorState.highestmodseq)
         ) {
-          // RFC 7162: if EXAMINE reports the exact same HIGHESTMODSEQ, no message flags changed since prior sync.
-          if (highestmodseq === null || highestmodseq !== priorState.highestmodseq) {
-            const condstoreChunks = buildUidSequenceChunks(
-              presentKnownUids,
+          // RFC 7162: if EXAMINE reports the exact same positive HIGHESTMODSEQ and no partial sweep is pending,
+          // no message flags changed since prior sync.
+          const resumeAfterUid =
+            priorState.flagSweepOffset !== undefined &&
+            Number.isInteger(priorState.flagSweepOffset) &&
+            priorState.flagSweepOffset > 0
+              ? priorState.flagSweepOffset
+              : 0;
+          if (resumeAfterUid > 0 || highestmodseq === null || highestmodseq !== priorState.highestmodseq) {
+            const targetUids =
+              resumeAfterUid > 0 ? presentKnownUids.filter((u) => u > resumeAfterUid) : presentKnownUids;
+            const condstoreChunks = buildUidSequenceChunkMeta(
+              targetUids,
               CONDSTORE_FLAG_SWEEP_CHUNK_SIZE,
               MAX_IMAP_SEQSET_CHARS,
             );
-            for (const seqSet of condstoreChunks) {
+            // Reserve half of the sync ceiling for new-message downloads so huge folders never starve new mail.
+            const condstoreBudgetDeadline = Date.now() + Math.max(this.timeoutMs, Math.floor(this.syncCeilingMs / 2));
+            let lastSweptUid = resumeAfterUid;
+            for (let idx = 0; idx < condstoreChunks.length; idx += 1) {
+              const chunk = condstoreChunks[idx]!;
               const remainingMs = reader.remainingOverallMs();
-              if (remainingMs !== null && remainingMs <= 0) {
+              if (
+                (remainingMs !== null && remainingMs <= 0) ||
+                (idx > 0 && (idx >= MAX_CONDSTORE_CHUNKS_PER_PASS || Date.now() >= condstoreBudgetDeadline))
+              ) {
                 flagSweepIncomplete = true;
+                nextFlagSweepOffset = lastSweptUid;
                 break;
               }
               reader.setOperationTimeout(this.timeoutMs);
               const flagTag = nextTag();
-              socket.write(`${flagTag} UID FETCH ${seqSet} (UID FLAGS) (CHANGEDSINCE ${priorState.highestmodseq})\r\n`);
-              const flagRes = await readImapTagged(reader, flagTag);
+              socket.write(
+                `${flagTag} UID FETCH ${chunk.seqSet} (UID FLAGS) (CHANGEDSINCE ${priorState.highestmodseq})\r\n`,
+              );
+              let flagRes: { status: string; untagged: string[] };
+              try {
+                flagRes = await readImapTagged(reader, flagTag);
+              } catch (error) {
+                if (error instanceof EgressError && error.code === 'timeout') {
+                  flagSweepIncomplete = true;
+                  abortedEarly = true;
+                  stoppedForTimeBudget = true;
+                  nextFlagSweepOffset = lastSweptUid;
+                  break;
+                }
+                throw error;
+              }
               if (flagRes.status !== 'OK') {
                 flagSweepIncomplete = true;
+                nextFlagSweepOffset = lastSweptUid;
                 break;
               }
               parseFlagLines(flagRes.untagged);
+              lastSweptUid = chunk.maxUid;
             }
           }
         } else {
@@ -948,10 +1008,18 @@ export class LudyMailImapSmtpConnector {
         }
       }
 
-      const effectiveHighestModseq = flagSweepIncomplete ? priorState.highestmodseq : highestmodseq;
+      const effectiveHighestModseq = sawNoModseq
+        ? null
+        : flagSweepIncomplete
+          ? priorState.highestmodseq
+          : highestmodseq;
 
-      if (flagSweepIncomplete && (reader.remainingOverallMs() ?? 1) <= 0) {
-        if (flagUpdates.length === 0 && deletedUids.length === 0) {
+      if (abortedEarly || (flagSweepIncomplete && (reader.remainingOverallMs() ?? 1) <= 0)) {
+        const madeCondstoreProgress =
+          flagUpdates.length > 0 ||
+          deletedUids.length > 0 ||
+          nextFlagSweepOffset > (priorState.flagSweepOffset ?? 0);
+        if (!madeCondstoreProgress) {
           socket.destroy();
           throw new EgressError('timeout', 'mail server timed out');
         }
@@ -1000,9 +1068,7 @@ export class LudyMailImapSmtpConnector {
           : null;
       const upserts: WebmailSyncedRawMessage[] = [];
       let accumulatedRawBytes = 0;
-      let abortedEarly = false;
       let stoppedForByteBudget = false;
-      let stoppedForTimeBudget = false;
       for (const uid of newUids) {
         if ((reader.remainingOverallMs() ?? 1) <= 0 && upserts.length > 0) {
           stoppedForTimeBudget = true;

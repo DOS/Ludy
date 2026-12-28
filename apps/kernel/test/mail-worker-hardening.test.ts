@@ -1979,11 +1979,17 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       referencesIds: ['<valid-1@example.com>', '<valid-2@example.com>'],
     });
 
-    // Module threading header helpers: drop non-conforming tokens, still hard-reject CR/LF on caller path.
+    // Module threading header helpers: drop non-conforming tokens, still hard-reject CR/LF (including trailing CRLF) on caller path.
     expect(sanitizeThreadingHeader('broken-no-at', 'In-Reply-To')).toBeNull();
     expect(sanitizeThreadingHeader('ok@example.com', 'In-Reply-To')).toBe('<ok@example.com>');
+    const bare510 = `${'a'.repeat(500)}@ex.co.test`;
+    const bare511 = `${'a'.repeat(501)}@ex.co.test`;
+    expect(sanitizeThreadingHeader(bare510, 'In-Reply-To')).toBe(`<${bare510}>`);
+    expect(sanitizeThreadingHeader(bare511, 'In-Reply-To')).toBeNull();
     expect(() => sanitizeThreadingHeader('<ok@example.com>\r\nBcc: x@y.z', 'In-Reply-To')).toThrow(/ký tự không hợp lệ/);
+    expect(() => sanitizeThreadingHeader('<ok@example.com>\r\n', 'In-Reply-To')).toThrow(/ký tự không hợp lệ/);
     expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\nBcc: x@y.z')).toBeNull();
+    expect(sanitizeInboundThreadingHeader('<ok@example.com>\r\n')).toBeNull();
 
     // AI thread digest freshness considers created_at, updated_at, sent_at, and recipients.
     const baseRow: DigestMessageRow = {

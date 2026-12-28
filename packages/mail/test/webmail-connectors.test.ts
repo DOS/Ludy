@@ -769,6 +769,77 @@ describe('@ludy/mail webmail connectors', () => {
     expect(res3.state.highestmodseq).toBe('900');
     expect(res3.hasMore).toBe(true);
     expect(res3.flagUpdates).toHaveLength(1);
+    expect(res3.nextFlagSweepOffset).toBe(500);
+
+    // 5) Resuming CONDSTORE from flagSweepOffset: 500 sweeps only remaining UIDs (>500) and advances highestmodseq.
+    const resumedCmds: string[] = [];
+    const sock3b = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 1250 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 1251]\r\n* OK [HIGHESTMODSEQ 950]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq1250.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        resumedCmds.push(rest.slice(1).join(' '));
+        const uids = expandSeqSet(rest[1]!);
+        emit(`* ${uids[0]} FETCH (UID ${uids[0]} FLAGS (\\Seen))\r\n${tag} OK FETCH completed\r\n`);
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector3b = new LudyMailImapSmtpConnector({ connectFn: (async () => sock3b) as never });
+    const res3b = await connector3b.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250, flagSweepOffset: 500 },
+      { maxMessages: 50 },
+    );
+    expect(resumedCmds).toEqual([
+      '501:1000 (UID FLAGS) (CHANGEDSINCE 900)',
+      '1001:1250 (UID FLAGS) (CHANGEDSINCE 900)',
+    ]);
+    expect(res3b.state.highestmodseq).toBe('950');
+    expect(res3b.nextFlagSweepOffset).toBe(0);
+    expect(res3b.hasMore).toBe(false);
+
+    // 6) [NOMODSEQ] / [HIGHESTMODSEQ 0] falls back to rotating UID FETCH and clears highestmodseq to null.
+    const noModseqCmds: string[] = [];
+    const sock4 = createMockImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY completed\r\n`);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN completed\r\n`);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 3 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 4]\r\n* OK [NOMODSEQ]\r\n* OK [HIGHESTMODSEQ 0]\r\n${tag} OK EXAMINE completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH 1 2 3\r\n${tag} OK SEARCH completed\r\n`);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        noModseqCmds.push(rest.slice(1).join(' '));
+        emit(`* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n${tag} OK FETCH completed\r\n`);
+      } else if (upper === 'LOGOUT') {
+        emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+      }
+    });
+
+    const connector4 = new LudyMailImapSmtpConnector({ connectFn: (async () => sock4) as never });
+    const res4 = await connector4.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 4, highestmodseq: '100', knownUids: [1, 2, 3] },
+      { maxMessages: 50 },
+    );
+    expect(noModseqCmds).toEqual(['1,2,3 (UID FLAGS)']);
+    expect(res4.state.highestmodseq).toBeNull();
   });
 
   it('uses per-operation and per-message IMAP timeouts and preserves partial progress on later message stall (#13583)', async () => {
@@ -943,6 +1014,98 @@ describe('@ludy/mail webmail connectors', () => {
         { maxMessages: 10 },
       ),
     ).rejects.toMatchObject({ code: 'timeout' });
+
+    // Case 4: Timeout mid-CONDSTORE chunk inside readImapTagged preserves chunk 1 flagUpdates & nextFlagSweepOffset.
+    let condstoreAttempt = 0;
+    const seq800 = Array.from({ length: 800 }, (_, i) => i + 1);
+    const sock4 = createDelayedImapSocket((line, emit) => {
+      const [tag = '', cmd = '', ...rest] = line.split(' ');
+      const upper = cmd.toUpperCase();
+      if (upper === 'CAPABILITY') {
+        emit(`* CAPABILITY IMAP4rev1 CONDSTORE\r\n${tag} OK CAPABILITY\r\n`, 2);
+      } else if (upper === 'LOGIN') {
+        emit(`${tag} OK LOGIN\r\n`, 2);
+      } else if (upper === 'EXAMINE') {
+        emit(`* 800 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 801]\r\n* OK [HIGHESTMODSEQ 200]\r\n${tag} OK EXAMINE\r\n`, 2);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+        emit(`* SEARCH ${seq800.join(' ')}\r\n${tag} OK SEARCH\r\n`, 2);
+      } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+        condstoreAttempt += 1;
+        if (condstoreAttempt === 1) {
+          emit(`* 1 FETCH (UID 1 FLAGS (\\Seen))\r\n${tag} OK FETCH\r\n`, 2);
+        }
+        // Chunk 2 intentionally stalls past timeoutMs.
+      }
+    });
+
+    const connector4 = new LudyMailImapSmtpConnector({
+      timeoutMs: 70,
+      messageTimeoutMs: 100,
+      syncCeilingMs: 2_000,
+      connectFn: (async () => sock4) as never,
+    });
+    const res4 = await connector4.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 10, uidnext: 801, highestmodseq: '100', knownUids: seq800 },
+      { maxMessages: 10 },
+    );
+    expect(res4.flagUpdates).toEqual([{ providerUid: 1, providerFolderId: 'INBOX', isRead: true, isFlagged: false }]);
+    expect(res4.nextFlagSweepOffset).toBe(500);
+    expect(res4.state.highestmodseq).toBe('100');
+    expect(res4.hasMore).toBe(true);
+
+    // Case 5: sendRaw enforces overall syncCeilingMs across slow multi-recipient RCPT TO loops.
+    const smtpEe = new EventEmitter();
+    const smtpTimers: Array<ReturnType<typeof setTimeout>> = [];
+    let smtpPending = '';
+    let smtpClosed = false;
+    const smtpEmit = (data: string, delayMs: number) => {
+      if (smtpClosed) return;
+      smtpTimers.push(
+        setTimeout(() => {
+          if (!smtpClosed) smtpEe.emit('data', Buffer.from(data, 'utf8'));
+        }, delayMs),
+      );
+    };
+    const smtpSock = Object.assign(smtpEe, {
+      write(chunk: string): boolean {
+        smtpPending += chunk;
+        for (;;) {
+          const idx = smtpPending.indexOf('\r\n');
+          if (idx === -1) break;
+          const line = smtpPending.slice(0, idx);
+          smtpPending = smtpPending.slice(idx + 2);
+          const upper = line.toUpperCase();
+          if (upper.startsWith('EHLO')) smtpEmit('250-smtp.example.com\r\n250 AUTH PLAIN\r\n', 15);
+          else if (upper.startsWith('AUTH PLAIN')) smtpEmit('235 OK\r\n', 15);
+          else if (upper.startsWith('MAIL FROM')) smtpEmit('250 OK\r\n', 15);
+          else if (upper.startsWith('RCPT TO')) smtpEmit('250 OK\r\n', 40);
+          else if (upper === 'DATA') smtpEmit('354 Go ahead\r\n', 15);
+          else if (line === '.') smtpEmit('250 Queued\r\n', 15);
+        }
+        return true;
+      },
+      destroy(): void {
+        smtpClosed = true;
+        for (const t of smtpTimers) clearTimeout(t);
+        smtpEe.emit('close');
+      },
+    }) as unknown as tls.TLSSocket;
+    const smtpConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 120,
+      messageTimeoutMs: 120,
+      syncCeilingMs: 110,
+      connectFn: (async () => smtpSock) as never,
+    });
+    await expect(
+      smtpConnector.sendRaw(cfg, sec, {
+        fromAddress: 'a@example.com',
+        recipients: ['r1@example.com', 'r2@example.com', 'r3@example.com', 'r4@example.com', 'r5@example.com'],
+        rawRfc822: 'From: a@example.com\r\nTo: r1@example.com\r\nSubject: Hi\r\n\r\nBody',
+      }),
+    ).rejects.toMatchObject({ code: 'timeout' });
   });
 
   it('guards non-conforming inbound Message-IDs on reply while still rejecting CR/LF header injection (#13583)', () => {
@@ -954,6 +1117,13 @@ describe('@ludy/mail webmail connectors', () => {
     expect(sanitizeRfcMessageId('<@missing-local.example>')).toBeNull();
     expect(sanitizeRfcMessageId('<missing-domain@>')).toBeNull();
     expect(sanitizeRfcMessageId('<ok@example.com>\r\nBcc: evil@example.com')).toBeNull();
+    // Wrapped length boundary: 510-char bare id wraps to 512 chars (valid); 511-char bare id would wrap to 513 (dropped).
+    const bare510 = `${'a'.repeat(500)}@ex.co.test`;
+    const bare511 = `${'a'.repeat(501)}@ex.co.test`;
+    expect(bare510.length).toBe(510);
+    expect(bare511.length).toBe(511);
+    expect(sanitizeRfcMessageId(bare510)).toBe(`<${bare510}>`);
+    expect(sanitizeRfcMessageId(bare511)).toBeNull();
 
     const built = buildOutboundRfc822({
       from: { email: 'sales@example.com', name: 'Sales' },
