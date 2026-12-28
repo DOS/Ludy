@@ -68,24 +68,23 @@ describe('safeProviderJoinUrl (#13369)', () => {
 });
 
 describe('GoogleMeetAdapter creation methods (#13369)', () => {
-  const oauth = {
-    clientId: 'client-id',
-    clientSecret: 'client-secret',
-    authorizeUrl: ({ scopes }: { state: string; redirectUri: string; codeChallenge: string; scopes?: readonly string[] }) =>
-      `https://accounts.google.com/o/oauth2/v2/auth?scope=${encodeURIComponent((scopes ?? []).join(' '))}`,
-    exchange: async () => ({
-      externalAccountId: 'acct-1',
-      displayName: 'Lan',
-      scopes: [GOOGLE_MEET_SPACE_READ_SCOPE, GOOGLE_MEET_SPACE_CREATE_SCOPE],
-      secret: JSON.stringify(CRED),
-      expiresAt: new Date('2027-01-01T00:00:00Z'),
-    }),
+  const refresher = {
+    async refresh(secret: string) {
+      const s = JSON.parse(secret) as { accessToken: string; refreshToken: string };
+      return {
+        secret: JSON.stringify({ accessToken: `${s.accessToken}-renewed`, refreshToken: s.refreshToken }),
+        expiresAt: new Date('2027-01-01T00:00:00Z'),
+      };
+    },
   };
+  const app = { clientId: 'client-id', clientSecret: 'client-secret' };
 
   it('keeps default OAuth scopes read-only and adds space-create scope only when createMeeting is opted in', () => {
-    const adapter = new GoogleMeetAdapter({ oauth });
+    const adapter = new GoogleMeetAdapter({ refresher, app });
     expect(hasMeetingCreation(adapter)).toBe(true);
-    const defaultUrl = new URL(adapter.authorizeUrl({ state: 'st1', redirectUri: 'https://app.ludy.vn/cb', codeChallenge: 'cc' }));
+    const defaultUrl = new URL(
+      adapter.authorizeUrl({ state: 'st1', redirectUri: 'https://app.ludy.vn/cb', codeChallenge: 'cc' }),
+    );
     const defaultScopes = (defaultUrl.searchParams.get('scope') ?? '').split(' ');
     expect(defaultScopes).toContain(GOOGLE_MEET_SPACE_READ_SCOPE);
     expect(defaultScopes).not.toContain(GOOGLE_MEET_SPACE_CREATE_SCOPE);
@@ -125,19 +124,20 @@ describe('GoogleMeetAdapter creation methods (#13369)', () => {
       return new Response('{}', { status: 404 });
     };
 
-    const adapter = new GoogleMeetAdapter({ oauth, fetch });
-    const created = await adapter.createInstantMeeting(CRED, { title: 'Hop nhanh' });
+    const adapter = new GoogleMeetAdapter({ refresher, app, fetch });
+    const created = await adapter.createInstantMeeting(CRED, { topic: 'Hop nhanh' });
     expect(created).toEqual({
       provider: 'google_meet',
-      externalId: 'spaces/abc123',
+      externalMeetingId: 'spaces/abc123',
       joinUrl: 'https://meet.google.com/abc-defg-hij',
-      meetingCode: 'abc-defg-hij',
+      passcode: null,
+      call: { platform: 'google_meet', id: 'abc-defg-hij' },
     });
 
-    const updated = await adapter.updateMeeting(CRED, 'spaces/abc123', { title: 'Hop cap nhat' });
+    const updated = await adapter.updateMeeting(CRED, { externalMeetingId: 'spaces/abc123', topic: 'Hop cap nhat' });
     expect(updated.joinUrl).toBe('https://meet.google.com/abc-defg-hij');
 
-    await adapter.cancelMeeting(CRED, 'spaces/abc123');
+    await expect(adapter.cancelMeeting(CRED, 'spaces/abc123')).resolves.toEqual({ cancelled: true });
     expect(seen).toEqual([
       { method: 'POST', path: '/v2/spaces' },
       { method: 'GET', path: '/v2/spaces/abc123' },
@@ -147,19 +147,20 @@ describe('GoogleMeetAdapter creation methods (#13369)', () => {
 
   it('rejects spoofed meetingUri and invalid space names without leaking tokens', async () => {
     const adapter = new GoogleMeetAdapter({
-      oauth,
+      refresher,
+      app,
       fetch: async () =>
         new Response(JSON.stringify({ name: 'spaces/abc123', meetingUri: 'javascript:alert(1)' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         }),
     });
-    const err = await adapter.createInstantMeeting(CRED, { title: 'Bad' }).catch((e: unknown) => e);
+    const err = await adapter.createInstantMeeting(CRED, { topic: 'Bad' }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(MeetingPlatformError);
-    expect((err as MeetingPlatformError).code).toBe('platform_unavailable');
+    expect((err as MeetingPlatformError).code).toBe('platform_refused');
     expect(String(err)).not.toContain(SECRET_TOKEN);
 
-    await expect(adapter.cancelMeeting(CRED, '../bad/path')).rejects.toMatchObject({ code: 'platform_unavailable' });
+    await expect(adapter.cancelMeeting(CRED, '../bad/path')).rejects.toMatchObject({ code: 'recording_gone' });
   });
 });
 
@@ -175,7 +176,7 @@ describe('ZoomMeetingPlatform creation methods (#13369)', () => {
       requests.push({ method, path: url.pathname, body });
       if (method === 'POST' && url.pathname === '/v2/users/me/meetings') {
         return new Response(
-          JSON.stringify({ id: 98765432101, join_url: 'https://us05web.zoom.us/j/98765432101?pwd=xyz' }),
+          JSON.stringify({ id: 98765432101, join_url: 'https://us05web.zoom.us/j/98765432101?pwd=xyz', password: 'xyz' }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         );
       }
@@ -184,7 +185,7 @@ describe('ZoomMeetingPlatform creation methods (#13369)', () => {
       }
       if (method === 'GET' && url.pathname === '/v2/meetings/98765432101') {
         return new Response(
-          JSON.stringify({ id: 98765432101, join_url: 'https://us05web.zoom.us/j/98765432101?pwd=xyz' }),
+          JSON.stringify({ id: 98765432101, join_url: 'https://us05web.zoom.us/j/98765432101?pwd=xyz', password: 'xyz' }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
@@ -194,44 +195,69 @@ describe('ZoomMeetingPlatform creation methods (#13369)', () => {
       return new Response('{}', { status: 500 });
     };
 
-    const adapter = new ZoomMeetingPlatform({ clientId: 'cid', clientSecret: 'csec', fetch });
+    const adapter = new ZoomMeetingPlatform({ clientId: 'cid', clientSecret: 'csec' }, { fetch });
     expect(hasMeetingCreation(adapter)).toBe(true);
 
-    const instant = await adapter.createInstantMeeting(CRED, { title: 'Zoom Instant', timeZone: 'Asia/Ho_Chi_Minh' });
+    const instant = await adapter.createInstantMeeting(CRED, { topic: 'Zoom Instant', timeZone: 'Asia/Ho_Chi_Minh' });
     expect(instant).toEqual({
       provider: 'zoom',
-      externalId: '98765432101',
+      externalMeetingId: '98765432101',
       joinUrl: 'https://us05web.zoom.us/j/98765432101?pwd=xyz',
-      meetingCode: '98765432101',
+      passcode: 'xyz',
+      call: { platform: 'zoom', id: '98765432101' },
     });
     expect(requests[0]?.body).toMatchObject({ type: 1, topic: 'Zoom Instant' });
 
     const scheduled = await adapter.scheduleMeeting(CRED, {
-      title: 'Zoom Scheduled',
+      topic: 'Zoom Scheduled',
       startsAt: '2027-06-15T09:00:00.000Z',
-      endsAt: '2027-06-15T10:30:00.000Z',
+      durationMinutes: 90,
       timeZone: 'Asia/Ho_Chi_Minh',
     });
-    expect(scheduled.externalId).toBe('98765432101');
+    expect(scheduled.externalMeetingId).toBe('98765432101');
     expect(requests[1]?.body).toMatchObject({ type: 2, duration: 90, timezone: 'Asia/Ho_Chi_Minh' });
 
-    const updated = await adapter.updateMeeting(CRED, '98765432101', { title: 'Zoom Updated' });
+    const updated = await adapter.updateMeeting(CRED, { externalMeetingId: '98765432101', topic: 'Zoom Updated' });
     expect(updated.joinUrl).toBe('https://us05web.zoom.us/j/98765432101?pwd=xyz');
 
     // 404 on DELETE is idempotent.
-    await expect(adapter.cancelMeeting(CRED, '98765432101')).resolves.toBeUndefined();
-    await expect(adapter.cancelMeeting(CRED, 'not-numeric')).rejects.toMatchObject({ code: 'platform_unavailable' });
+    await expect(adapter.cancelMeeting(CRED, '98765432101')).resolves.toEqual({ cancelled: true });
+    await expect(adapter.cancelMeeting(CRED, 'not-numeric')).rejects.toMatchObject({ code: 'recording_gone' });
   });
 });
 
 describe('TeamsMeetingPlatform creation methods (#13369)', () => {
-  it('opts into OnlineMeetings.ReadWrite on authorizeUrl and creates, updates, and cancels Teams meetings', async () => {
-    const requests: Array<{ method: string; path: string }> = [];
+  it('opts into OnlineMeetings.ReadWrite on authorizeUrl, preserves scopes on exchange/refresh, and creates/updates/cancels Teams meetings', async () => {
+    const requests: Array<{ method: string; path: string; body: string | null }> = [];
+    const oid = '11111111-1111-1111-1111-111111111111';
+    const tid = '22222222-2222-2222-2222-222222222222';
+    const idToken = [
+      Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url'),
+      Buffer.from(JSON.stringify({ oid, tid, name: 'Lan' })).toString('base64url'),
+      '',
+    ].join('.');
+
     const fetch = async (input: string, init?: RequestInit): Promise<Response> => {
       const url = new URL(input);
-      if (url.hostname !== 'graph.microsoft.com') violations.push(`unexpected host ${url.hostname}`);
+      if (url.hostname !== 'graph.microsoft.com' && url.hostname !== 'login.microsoftonline.com') {
+        violations.push(`unexpected host ${url.hostname}`);
+      }
       const method = init?.method ?? 'GET';
-      requests.push({ method, path: url.pathname });
+      const bodyStr = typeof init?.body === 'string' ? init.body : null;
+      requests.push({ method, path: url.pathname, body: bodyStr });
+      if (url.hostname === 'login.microsoftonline.com' && url.pathname.endsWith('/token')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'teams-write-access',
+            refresh_token: 'teams-write-refresh',
+            expires_in: 3600,
+            scope:
+              'openid profile offline_access Calendars.ReadBasic OnlineMeetings.Read OnlineMeetings.ReadWrite OnlineMeetingRecording.Read.All OnlineMeetingTranscript.Read.All',
+            id_token: idToken,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (method === 'POST' && url.pathname === '/v1.0/me/onlineMeetings') {
         return new Response(
           JSON.stringify({
@@ -256,7 +282,7 @@ describe('TeamsMeetingPlatform creation methods (#13369)', () => {
       return new Response('{}', { status: 500 });
     };
 
-    const adapter = new TeamsMeetingPlatform({ clientId: 'cid', clientSecret: 'csec', fetch });
+    const adapter = new TeamsMeetingPlatform({ clientId: 'cid', clientSecret: 'csec' }, { fetch });
     expect(hasMeetingCreation(adapter)).toBe(true);
 
     const readAuth = new URL(adapter.authorizeUrl({ state: 's1', redirectUri: 'https://app.ludy.vn/cb', codeChallenge: 'cc' }));
@@ -266,22 +292,33 @@ describe('TeamsMeetingPlatform creation methods (#13369)', () => {
     );
     expect(writeAuth.searchParams.get('scope')).toContain(TEAMS_ONLINE_MEETING_WRITE_SCOPE);
 
+    // Exchange & refresh omit narrow read-only scope so Entra retains OnlineMeetings.ReadWrite.
+    const account = await adapter.exchange({ code: 'auth-code', redirectUri: 'https://app.ludy.vn/cb', codeVerifier: 'cv' });
+    expect(account.scopes).toContain(TEAMS_ONLINE_MEETING_WRITE_SCOPE);
+    expect(new URLSearchParams(requests[0]?.body ?? '').has('scope')).toBe(false);
+
+    const refreshed = await adapter.refresh(CRED);
+    expect('accessToken' in refreshed && refreshed.accessToken).toBe('teams-write-access');
+    expect(new URLSearchParams(requests[1]?.body ?? '').has('scope')).toBe(false);
+
     const created = await adapter.scheduleMeeting(CRED, {
-      title: 'Teams Weekly',
+      topic: 'Teams Weekly',
       startsAt: '2027-06-15T09:00:00.000Z',
-      endsAt: '2027-06-15T10:00:00.000Z',
+      durationMinutes: 60,
     });
     expect(created).toEqual({
       provider: 'microsoft_teams',
-      externalId: 'MSo5M2Qx',
+      externalMeetingId: 'MSo5M2Qx',
       joinUrl: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0',
+      passcode: null,
+      call: meetingPlatformCallOf('https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc/0'),
     });
 
-    const updated = await adapter.updateMeeting(CRED, 'MSo5M2Qx', { title: 'Teams Renamed' });
-    expect(updated.externalId).toBe('MSo5M2Qx');
+    const updated = await adapter.updateMeeting(CRED, { externalMeetingId: 'MSo5M2Qx', topic: 'Teams Renamed' });
+    expect(updated.externalMeetingId).toBe('MSo5M2Qx');
 
-    await adapter.cancelMeeting(CRED, 'MSo5M2Qx');
-    expect(requests).toEqual([
+    await expect(adapter.cancelMeeting(CRED, 'MSo5M2Qx')).resolves.toEqual({ cancelled: true });
+    expect(requests.slice(2).map((r) => ({ method: r.method, path: r.path }))).toEqual([
       { method: 'POST', path: '/v1.0/me/onlineMeetings' },
       { method: 'PATCH', path: '/v1.0/me/onlineMeetings/MSo5M2Qx' },
       { method: 'DELETE', path: '/v1.0/me/onlineMeetings/MSo5M2Qx' },
@@ -304,7 +341,7 @@ describe('MicrosoftCalendarAdapter conference write-back (#13369)', () => {
         { status: 201, headers: { 'content-type': 'application/json' } },
       );
     };
-    const adapter = new MicrosoftCalendarAdapter({ clientId: 'cid', clientSecret: 'csec', fetch });
+    const adapter = new MicrosoftCalendarAdapter({ clientId: 'cid', clientSecret: 'csec' }, fetch);
     const res = await adapter.writeEvent(JSON.stringify(CRED), {
       externalId: 'ext-1',
       summary: 'Teams Review',
@@ -323,15 +360,14 @@ describe('MicrosoftCalendarAdapter conference write-back (#13369)', () => {
   });
 
   it('drops spoofed onlineMeeting.joinUrl to null', async () => {
-    const adapter = new MicrosoftCalendarAdapter({
-      clientId: 'cid',
-      clientSecret: 'csec',
-      fetch: async () =>
+    const adapter = new MicrosoftCalendarAdapter(
+      { clientId: 'cid', clientSecret: 'csec' },
+      async () =>
         new Response(
           JSON.stringify({ id: 'ev-2', onlineMeeting: { joinUrl: 'https://evil.test/phish' } }),
           { status: 201, headers: { 'content-type': 'application/json' } },
         ),
-    });
+    );
     const res = await adapter.writeEvent(JSON.stringify(CRED), {
       externalId: 'ext-2',
       summary: 'Spoofed',
@@ -347,25 +383,27 @@ describe('SandboxMeetingPlatform creation methods (#13369)', () => {
   it('deterministically creates, updates, lists, and cancels offline sandbox meetings', async () => {
     const sandbox = new SandboxMeetingPlatform();
     expect(hasMeetingCreation(sandbox)).toBe(true);
-    const instant = await sandbox.createInstantMeeting({ accessToken: 'sandbox' }, { title: 'Instant Sandbox' });
+    const instant = await sandbox.createInstantMeeting({ accessToken: 'sandbox' }, { topic: 'Instant Sandbox' });
     expect(instant.provider).toBe('sandbox');
-    expect(meetingPlatformCallOf(instant.joinUrl)).toEqual({
-      platform: 'google_meet',
-      id: instant.meetingCode,
-    });
+    expect(meetingPlatformCallOf(instant.joinUrl)).toEqual(instant.call);
 
     const scheduled = await sandbox.scheduleMeeting(
       { accessToken: 'sandbox' },
-      { title: 'Planned Sandbox', startsAt: '2027-06-15T09:00:00.000Z', endsAt: '2027-06-15T10:00:00.000Z' },
+      { topic: 'Planned Sandbox', startsAt: '2027-06-15T09:00:00.000Z', durationMinutes: 60 },
     );
     expect(sandbox.listCreated()).toHaveLength(2);
-    expect(sandbox.getCreated(scheduled.externalId)?.title).toBe('Planned Sandbox');
+    expect(sandbox.getCreated(scheduled.externalMeetingId)?.topic).toBe('Planned Sandbox');
 
-    await sandbox.updateMeeting({ accessToken: 'sandbox' }, scheduled.externalId, { title: 'Renamed Sandbox' });
-    expect(sandbox.getCreated(scheduled.externalId)?.title).toBe('Renamed Sandbox');
+    await sandbox.updateMeeting(
+      { accessToken: 'sandbox' },
+      { externalMeetingId: scheduled.externalMeetingId, topic: 'Renamed Sandbox' },
+    );
+    expect(sandbox.getCreated(scheduled.externalMeetingId)?.topic).toBe('Renamed Sandbox');
 
-    await sandbox.cancelMeeting({ accessToken: 'sandbox' }, scheduled.externalId);
-    expect(sandbox.getCreated(scheduled.externalId)).toBeUndefined();
-    expect(sandbox.listCreated()).toHaveLength(1);
+    await expect(sandbox.cancelMeeting({ accessToken: 'sandbox' }, scheduled.externalMeetingId)).resolves.toEqual({
+      cancelled: true,
+    });
+    expect(sandbox.getCreated(scheduled.externalMeetingId)?.cancelled).toBe(true);
+    expect(sandbox.listCreated()).toHaveLength(2);
   });
 });

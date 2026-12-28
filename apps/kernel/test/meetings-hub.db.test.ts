@@ -128,7 +128,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     await root.end();
   });
 
-  it('schedules with manual link or Ludy card fallback, attaches AI Minutes + attendees, and works 100% with AI off', async () => {
+  it('schedules with manual link or Ludy card fallback, attaches AI Minutes + attendees, anchors future retention, and works 100% with AI off', async () => {
     const o = await makeOrg();
     const start = new Date(Date.now() + 2 * 3_600_000).toISOString();
     const end = new Date(Date.now() + 3 * 3_600_000).toISOString();
@@ -148,7 +148,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(card.meetingId).toBeTruthy();
     expect(card.autoAttachMinutes).toBe(true);
     expect(card.outboundInvitesSent).toBe(false);
-    expect(card.calendarEvent.attendees.map((a) => a.userId)).toEqual([o.teammate]);
+    expect((card.calendarEvent.attendees ?? []).map((a) => a.userId)).toEqual([o.teammate]);
 
     // Meeting row carries hub metadata and is linked to the calendar event
     const row = await admin((c) =>
@@ -177,6 +177,18 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(manual.meetingId).toBeNull();
     expect(manual.calendarEvent.joinUrl).toBe('https://us05web.zoom.us/j/12345678901');
     expect(manual.outboundInvitesSent).toBe(false);
+
+    // 3. Rejects mismatched provider vs joinUrl host
+    await expect(
+      o.exec(o.member, 'meetings.hub.schedule', {
+        title: 'Spoofed provider',
+        startsAt: start,
+        endsAt: end,
+        timeZone: VN,
+        provider: 'google_meet',
+        joinUrl: 'https://evil.example/phish',
+      }),
+    ).rejects.toMatchObject({ code: 'JOIN_URL_PROVIDER_MISMATCH', status: 422 });
   });
 
   it('settles Google Calendar conference joinUrl back onto ludy_kernel.calendar_event via write-back', async () => {
@@ -219,12 +231,13 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(beforePlan.actions).toHaveLength(1);
     expect(beforePlan.actions[0]?.conference).toBe(true);
 
-    const fakeCalendarAdapter = {
+    const fakeCalendarAdapter: Pick<CalendarAdapter, 'provider' | 'writeEvent' | 'removeEvent'> = {
+      provider: 'google',
       writeEvent: async () => ({ ok: true as const, meetUrl: 'https://meet.google.com/hub-sync-xyz' }),
-      deleteEvent: async () => ({ ok: true as const }),
-    } as unknown as CalendarAdapter;
+      removeEvent: async () => ({ ok: true as const }),
+    };
     const wb = await runCalendarWriteBack(
-      { runtime: worker, broker: vault, adapters: { google_calendar: fakeCalendarAdapter } },
+      { runtime: worker, broker: vault, adapters: { google_calendar: fakeCalendarAdapter as CalendarAdapter } },
       { orgId: o.orgId },
     );
     expect(wb.ran).toBe(1);
@@ -247,7 +260,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(afterPlan.actions).toEqual([]);
   });
 
-  it('starts instant meeting and joins by link with idempotent reuse of calendar event and meeting', async () => {
+  it('starts instant meeting (respecting autoAttachMinutes) and joins by link with idempotent reuse and mismatch guard', async () => {
     const o = await makeOrg();
     const instant = await o.exec<MeetingHubStartInstantResult>(o.member, 'meetings.hub.start_instant', {
       title: 'Trao doi nhanh',
@@ -260,7 +273,19 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     });
     expect(instant.fallbackMode).toBe('provider');
     expect(instant.joinService).toBe('meet');
+    expect(instant.meetingId).toBeTruthy();
     expect(instant.outboundInvitesSent).toBe(false);
+
+    // start_instant with autoAttachMinutes = false skips AI Minutes row creation
+    const instantNoMin = await o.exec<MeetingHubStartInstantResult>(o.member, 'meetings.hub.start_instant', {
+      title: 'Goi nhanh khong bien ban',
+      durationMinutes: 15,
+      timeZone: VN,
+      provider: 'manual',
+      autoAttachMinutes: false,
+    });
+    expect(instantNoMin.meetingId).toBeNull();
+    expect(instantNoMin.autoAttachMinutes).toBe(false);
 
     // Joining the same Meet URL reuses the existing calendar event and linked AI Minutes session
     const joined = await o.exec<MeetingHubJoinByLinkResult>(o.member, 'meetings.hub.join_by_link', {
@@ -273,6 +298,14 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
     expect(joined.createdMeeting).toBe(false);
     expect(joined.meetingProvider).toBe('google_meet');
     expect(joined.call).toEqual({ platform: 'google_meet', id: 'abc-defg-hij' });
+
+    // Attaching a mismatched Teams link to an existing Meet calendarEventId is refused with 409
+    await expect(
+      o.exec(o.member, 'meetings.hub.join_by_link', {
+        joinUrl: 'https://teams.microsoft.com/l/meetup-join/19%3ameeting_other/0',
+        calendarEventId: instant.calendarEvent.id,
+      }),
+    ).rejects.toMatchObject({ code: 'CALENDAR_EVENT_JOIN_URL_MISMATCH', status: 409 });
 
     // Joining a brand-new Teams link creates a new calendar event and meeting
     const teamsJoin = await o.exec<MeetingHubJoinByLinkResult>(o.member, 'meetings.hub.join_by_link', {
@@ -330,7 +363,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
         connectionId: readConn.connectionId,
         provider: 'zoom',
         mode: 'instant',
-        input: { title: 'Blocked' },
+        input: { topic: 'Blocked' },
         scopes: ['cloud_recording:read:list_user_recordings'],
       }),
     ).rejects.toMatchObject({ code: 'MEETING_PLATFORM_WRITE_SCOPE_MISSING', status: 409 });
@@ -341,7 +374,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
       connectionId: writeConn.connectionId,
       provider: 'sandbox',
       mode: 'scheduled',
-      input: { title: 'Worker Sandbox', startsAt: '2027-06-15T09:00:00.000Z', endsAt: '2027-06-15T10:00:00.000Z' },
+      input: { topic: 'Worker Sandbox', startsAt: '2027-06-15T09:00:00.000Z', durationMinutes: 60 },
     });
     expect(created.joinUrl).toMatch(/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/);
 
@@ -349,24 +382,28 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
       orgId: o.orgId,
       connectionId: writeConn.connectionId,
       provider: 'sandbox',
-      externalId: created.externalId,
-      input: { title: 'Worker Sandbox Updated' },
+      input: { externalMeetingId: created.externalMeetingId, topic: 'Worker Sandbox Updated' },
     });
-    expect(updated.externalId).toBe(created.externalId);
+    expect(updated.externalMeetingId).toBe(created.externalMeetingId);
 
-    await cancelProviderMeeting(deps, {
-      orgId: o.orgId,
-      connectionId: writeConn.connectionId,
-      provider: 'sandbox',
-      externalId: created.externalId,
-    });
-    expect(sandbox.getCreated(created.externalId)).toBeUndefined();
+    await expect(
+      cancelProviderMeeting(deps, {
+        orgId: o.orgId,
+        connectionId: writeConn.connectionId,
+        provider: 'sandbox',
+        externalMeetingId: created.externalMeetingId,
+      }),
+    ).resolves.toEqual({ cancelled: true });
+    expect(sandbox.getCreated(created.externalMeetingId)?.cancelled).toBe(true);
 
     // Expired provider maps to 409 without leaking secret token
     const expiredAdapter = {
       provider: 'sandbox',
-      listRecordings: async () => ({ items: [] }),
-      downloadMedia: async () => new Uint8Array(),
+      hosts: [],
+      list: async () => [],
+      prepareDownload: async () => {
+        throw new MeetingPlatformError('connection_expired');
+      },
       createInstantMeeting: async () => {
         throw new MeetingPlatformError('connection_expired');
       },
@@ -383,7 +420,7 @@ suite('Meetings Hub Slice 1 on PostgreSQL (#13369)', () => {
 
     const err = await createProviderMeeting(
       { runtime: worker, broker: vault, adapters: { sandbox: expiredAdapter } },
-      { orgId: o.orgId, connectionId: writeConn.connectionId, provider: 'sandbox', mode: 'instant', input: { title: 'Exp' } },
+      { orgId: o.orgId, connectionId: writeConn.connectionId, provider: 'sandbox', mode: 'instant', input: { topic: 'Exp' } },
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).code).toBe('MEETING_PLATFORM_EXPIRED');

@@ -3355,6 +3355,7 @@ export function createRpcHandler(
       title: string;
       startsAt?: string | undefined;
       endsAt?: string | undefined;
+      durationMinutes?: number | undefined;
       timeZone: string;
     },
   ): Promise<{
@@ -3365,6 +3366,11 @@ export function createRpcHandler(
     cleanup?: (() => Promise<void>) | undefined;
   }> => {
     if (params.provider === 'manual' || (params.joinUrl !== undefined && params.joinUrl !== null)) {
+      if (params.provider !== 'manual' && params.joinUrl !== undefined && params.joinUrl !== null) {
+        if (safeProviderJoinUrl(params.provider, params.joinUrl) === null) {
+          throw new DomainError('JOIN_URL_PROVIDER_MISMATCH', 422, 'Liên kết tham gia không khớp với nhà cung cấp cuộc họp đã chọn');
+        }
+      }
       return {
         provider: params.provider,
         joinUrl: params.joinUrl ?? null,
@@ -3372,14 +3378,22 @@ export function createRpcHandler(
         requestCalendarConference: Boolean(params.requestCalendarConference),
       };
     }
+    if (!(await runtime.appOn(orgId, 'meetings', { fresh: true }))) {
+      throw new DomainError('APP_DISABLED', 403, 'Ứng dụng Cuộc họp đang tắt trong tổ chức này');
+    }
     const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
     if (role === 'viewer') {
       throw new DomainError('FORBIDDEN', 403, 'Thành viên chỉ xem không thể tạo phòng họp mới');
     }
+    const derivedDuration =
+      params.durationMinutes ??
+      (params.startsAt && params.endsAt
+        ? Math.min(1440, Math.max(5, Math.round((Date.parse(params.endsAt) - Date.parse(params.startsAt)) / 60_000)))
+        : 60);
     const createInput = {
-      title: params.title,
+      topic: params.title,
       ...(params.startsAt ? { startsAt: params.startsAt } : {}),
-      ...(params.endsAt ? { endsAt: params.endsAt } : {}),
+      durationMinutes: Number.isFinite(derivedDuration) ? derivedDuration : 60,
       timeZone: params.timeZone,
     };
     if (params.provider === 'sandbox') {
@@ -3396,9 +3410,11 @@ export function createRpcHandler(
         return {
           provider: 'sandbox',
           joinUrl: safeUrl,
-          externalMeetingId: created.externalId,
+          externalMeetingId: created.externalMeetingId,
           requestCalendarConference: false,
-          cleanup: () => sandboxAdapter.cancelMeeting({ accessToken: 'sandbox' }, created.externalId),
+          cleanup: async () => {
+            await sandboxAdapter.cancelMeeting({ accessToken: 'sandbox' }, created.externalMeetingId);
+          },
         };
       }
       if (params.allowManualFallback) {
@@ -3412,10 +3428,23 @@ export function createRpcHandler(
       {},
       { actor, orgId },
     );
-    const matching = params.connectionId
-      ? connections.find((c) => c.id === params.connectionId && c.provider === params.provider)
+    const normalizedConnId = params.connectionId?.trim().toLowerCase();
+    const matching = normalizedConnId
+      ? connections.find((c) => c.id.toLowerCase() === normalizedConnId && c.provider === params.provider)
       : (connections.find((c) => c.provider === params.provider && c.status === 'active' && c.canCreateMeetings === true) ??
         connections.find((c) => c.provider === params.provider && c.status === 'active'));
+
+    const hasGoogleCalendarConferenceWriter = async (): Promise<boolean> => {
+      if (mode !== 'scheduled' || params.provider !== 'google_meet' || !(params.syncExternal || params.requestCalendarConference)) {
+        return false;
+      }
+      const calConns = await runtime.query<Array<{ provider: string; status: string; writeBack?: boolean; canWriteBack?: boolean }>>(
+        'kernel.calendar.connections',
+        {},
+        { actor, orgId },
+      );
+      return calConns.some((c) => c.provider === 'google' && c.status === 'active' && c.writeBack === true && c.canWriteBack === true);
+    };
 
     if (matching && matching.status === 'active' && matching.canCreateMeetings === true && channels?.meetingHubCreator) {
       const creator = channels.meetingHubCreator;
@@ -3430,19 +3459,20 @@ export function createRpcHandler(
         return {
           provider: params.provider,
           joinUrl: created.joinUrl,
-          externalMeetingId: created.externalId,
+          externalMeetingId: created.externalMeetingId,
           requestCalendarConference: false,
-          cleanup: () =>
-            creator.cancel({
+          cleanup: async () => {
+            await creator.cancel({
               orgId,
               connectionId: matching.id,
               provider: params.provider,
-              externalId: created.externalId,
-            }),
+              externalMeetingId: created.externalMeetingId,
+            });
+          },
         };
       } catch (error: unknown) {
         if (params.allowManualFallback) {
-          if (mode === 'scheduled' && params.provider === 'google_meet' && (params.syncExternal || params.requestCalendarConference)) {
+          if (await hasGoogleCalendarConferenceWriter()) {
             return { provider: 'google_meet', joinUrl: null, externalMeetingId: null, requestCalendarConference: true };
           }
           return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
@@ -3451,7 +3481,7 @@ export function createRpcHandler(
       }
     }
 
-    if (mode === 'scheduled' && params.provider === 'google_meet' && (params.syncExternal || params.requestCalendarConference)) {
+    if (await hasGoogleCalendarConferenceWriter()) {
       return { provider: 'google_meet', joinUrl: null, externalMeetingId: null, requestCalendarConference: true };
     }
     if (matching && matching.status === 'active' && matching.canCreateMeetings === false) {
@@ -6546,6 +6576,7 @@ export function createRpcHandler(
               externalMeetingId: input.externalMeetingId,
               allowManualFallback: input.allowManualFallback,
               title: input.title ?? 'Cuộc họp nhanh',
+              durationMinutes: input.durationMinutes,
               timeZone: input.timeZone,
             });
             try {
@@ -10947,7 +10978,12 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: attempt.stateHash, codeVerifier: attempt.codeVerifier },
             { actor, orgId },
           );
-          const authorizeUrl = adapter.authorizeUrl({ state: attempt.state, redirectUri: meetingPlatformRedirectUri(input.provider), codeChallenge: attempt.codeChallenge });
+          const authorizeUrl = adapter.authorizeUrl({
+            state: attempt.state,
+            redirectUri: meetingPlatformRedirectUri(input.provider),
+            codeChallenge: attempt.codeChallenge,
+            ...(input.createMeeting ? { createMeeting: true } : {}),
+          });
           return { authorizeUrl, state: attempt.state, expiresAt: begun.expiresAt };
         }),
       ),

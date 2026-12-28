@@ -2,9 +2,9 @@
 // Meetings Hub Slice 1 commands (Epic #13354, Refs #13369, plan docs/plan/meetings-integrations.md section 12):
 // - meetings.hub.schedule: schedules a meeting on Unified Calendar with optional provider link / manual fallback /
 //   Google Calendar conference write-back, and optional AI Minutes auto-attach via ludy_meetings.meeting_link.
-// - meetings.hub.start_instant: starts an instant meeting card + calendar event + AI Minutes record.
+// - meetings.hub.start_instant: starts an instant meeting card + calendar event + optional AI Minutes record.
 // - meetings.hub.join_by_link: validates and normalizes a Meet/Zoom/Teams URL, attaches to an existing or new
-//   calendar event and AI Minutes session.
+//   calendar event and optional AI Minutes session.
 // Safety boundary (Owner Decision A2): safe internal linkage and AI Minutes attachment run automatically when
 // enabled by the member; outbound invites/messages are never sent automatically (outboundInvitesSent: false).
 import { randomUUID } from 'node:crypto';
@@ -55,6 +55,20 @@ function providerForJoinService(service: MeetingPlatform): CapturePlatform {
   }
 }
 
+function assertProviderMatchesJoinUrl(provider: MeetingHubProvider, joinUrl: string | null): void {
+  if (joinUrl === null || provider === 'manual') return;
+  const service = joinServiceFromUrl(joinUrl);
+  if (provider === 'sandbox') {
+    if (service === null) {
+      throw new DomainError('JOIN_URL_PROVIDER_MISMATCH', 422, 'Liên kết tham gia không khớp với nhà cung cấp cuộc họp đã chọn');
+    }
+    return;
+  }
+  if (service === null || providerForJoinService(service) !== provider) {
+    throw new DomainError('JOIN_URL_PROVIDER_MISMATCH', 422, 'Liên kết tham gia không khớp với nhà cung cấp cuộc họp đã chọn');
+  }
+}
+
 function defaultJoinTitle(service: MeetingPlatform): string {
   switch (service) {
     case 'meet':
@@ -68,6 +82,12 @@ function defaultJoinTitle(service: MeetingPlatform): string {
 
 function sameCaptureCall(a: CaptureCall | null, b: CaptureCall | null): boolean {
   return a !== null && b !== null && a.platform === b.platform && a.id === b.id;
+}
+
+function sameJoinTarget(existingUrl: string, incomingUrl: string, incomingCall: CaptureCall | null): boolean {
+  if (existingUrl === incomingUrl) return true;
+  if (incomingCall === null) return false;
+  return sameCaptureCall(incomingCall, captureCallOf(existingUrl));
 }
 
 async function stampHubMeetingFields(
@@ -104,9 +124,12 @@ async function linkMeetingToCalendarEvent(
       org_id: ctx.orgId,
       id: randomUUID(),
       meeting_id: meetingId,
+      party_id: null,
+      deal_id: null,
+      project_id: null,
       calendar_event_id: calendarEventId,
       created_by: userId,
-    } as never)
+    })
     .onConflict((oc) => oc.doNothing())
     .execute();
 }
@@ -121,6 +144,7 @@ export const meetingsHubSchedule = defineCommand({
   handler: async (ctx, input): Promise<MeetingHubScheduleResult> => {
     const userId = userOf(ctx.actor);
     const resolvedJoinUrl = input.joinUrl ?? null;
+    assertProviderMatchesJoinUrl(input.provider, resolvedJoinUrl);
     const conferencePending = Boolean(input.requestCalendarConference && resolvedJoinUrl === null);
     const syncExternal = Boolean(input.syncExternal || conferencePending);
 
@@ -139,13 +163,16 @@ export const meetingsHubSchedule = defineCommand({
     const externalMeetingId = input.externalMeetingId ?? null;
     let meetingId: string | null = null;
     if (input.autoAttachMinutes) {
+      const scheduledStart = new Date(input.startsAt);
+      // Anchor retention to max(now, scheduledStart) so a meeting scheduled >30 days ahead does not expire before it begins.
+      const retentionFrom = scheduledStart.getTime() > ctx.now.getTime() ? scheduledStart : ctx.now;
       meetingId = await createMeetingRow(ctx, {
         userId,
         title: input.title,
         language: input.language,
         visibility: input.visibility,
-        startedAt: new Date(input.startsAt),
-        retentionFrom: ctx.now,
+        startedAt: scheduledStart,
+        retentionFrom,
         lengthSeconds: null,
         keepVideo: false,
         liveNotes: false,
@@ -211,6 +238,7 @@ export const meetingsHubStartInstant = defineCommand({
     const startsAt = ctx.now.toISOString();
     const endsAt = new Date(ctx.now.getTime() + input.durationMinutes * 60_000).toISOString();
     const resolvedJoinUrl = input.joinUrl ?? null;
+    assertProviderMatchesJoinUrl(input.provider, resolvedJoinUrl);
     const externalMeetingId = input.externalMeetingId ?? null;
 
     const calendarEvent = await ctx.run<CalendarEventView>('kernel.calendar.event.add', {
@@ -224,28 +252,31 @@ export const meetingsHubStartInstant = defineCommand({
       ...(input.attendeeUserIds !== undefined ? { attendeeUserIds: input.attendeeUserIds } : {}),
     });
 
-    const meetingId = await createMeetingRow(ctx, {
-      userId,
-      title,
-      language: input.language,
-      visibility: input.visibility,
-      startedAt: ctx.now,
-      retentionFrom: ctx.now,
-      lengthSeconds: null,
-      keepVideo: false,
-      liveNotes: false,
-      summaryTemplate: input.summaryTemplate,
-      consentMethod: input.consentMethod,
-      consentNoticeVersion: input.consentNoticeVersion,
-      readerUserIds: input.visibility === 'attendees' ? input.attendeeUserIds : undefined,
-      extensionTokenId: null,
-    });
-    await stampHubMeetingFields(ctx, meetingId, {
-      meetingProvider: input.provider,
-      externalMeetingId,
-      autoAttachMinutes: input.autoAttachMinutes,
-    });
-    await linkMeetingToCalendarEvent(ctx, meetingId, calendarEvent.id, userId);
+    let meetingId: string | null = null;
+    if (input.autoAttachMinutes) {
+      meetingId = await createMeetingRow(ctx, {
+        userId,
+        title,
+        language: input.language,
+        visibility: input.visibility,
+        startedAt: ctx.now,
+        retentionFrom: ctx.now,
+        lengthSeconds: null,
+        keepVideo: false,
+        liveNotes: false,
+        summaryTemplate: input.summaryTemplate,
+        consentMethod: input.consentMethod,
+        consentNoticeVersion: input.consentNoticeVersion,
+        readerUserIds: input.visibility === 'attendees' ? input.attendeeUserIds : undefined,
+        extensionTokenId: null,
+      });
+      await stampHubMeetingFields(ctx, meetingId, {
+        meetingProvider: input.provider,
+        externalMeetingId,
+        autoAttachMinutes: true,
+      });
+      await linkMeetingToCalendarEvent(ctx, meetingId, calendarEvent.id, userId);
+    }
 
     const joinService = resolvedJoinUrl ? joinServiceFromUrl(resolvedJoinUrl) : null;
     const fallbackMode: MeetingHubStartInstantResult['fallbackMode'] =
@@ -311,6 +342,13 @@ export const meetingsHubJoinByLink = defineCommand({
       if (!found) {
         throw new DomainError('CALENDAR_EVENT_NOT_FOUND', 404, 'Không tìm thấy sự kiện lịch để gắn liên kết cuộc họp');
       }
+      if (found.join_url !== null && !sameJoinTarget(found.join_url, input.joinUrl, call)) {
+        throw new DomainError(
+          'CALENDAR_EVENT_JOIN_URL_MISMATCH',
+          409,
+          'Sự kiện lịch này đã có liên kết phòng họp khác; hãy chọn đúng sự kiện hoặc cập nhật liên kết trước khi tham gia',
+        );
+      }
       if (found.join_url === null && found.kind === 'manual') {
         await ctx.run<CalendarEventView>('kernel.calendar.event.update', {
           eventId: found.id,
@@ -320,11 +358,12 @@ export const meetingsHubJoinByLink = defineCommand({
       calendarEventId = found.id;
       eventTitle = found.title;
     } else {
-      const windowStart = new Date(ctx.now.getTime() - TWO_HOURS_MS);
-      const windowEnd = new Date(ctx.now.getTime() + TWO_HOURS_MS);
+      const nowMs = ctx.now.getTime();
+      const windowStart = new Date(nowMs - TWO_HOURS_MS);
+      const windowEnd = new Date(nowMs + TWO_HOURS_MS);
       const candidates = await ctx.trx
         .selectFrom('ludy_kernel.calendar_event')
-        .select(['id', 'title', 'join_url'])
+        .select(['id', 'title', 'join_url', 'starts_at', 'ends_at'])
         .where('org_id', '=', ctx.orgId)
         .where('user_id', '=', userId)
         .where('status', '=', 'active')
@@ -336,11 +375,25 @@ export const meetingsHubJoinByLink = defineCommand({
         .orderBy('id', 'asc')
         .limit(JOIN_EVENT_SCAN_LIMIT)
         .execute();
-      const matched = candidates.find(
-        (c) =>
-          c.join_url === input.joinUrl ||
-          (call !== null && c.join_url !== null && sameCaptureCall(call, captureCallOf(c.join_url))),
+      const matches = candidates.filter(
+        (c) => c.join_url !== null && sameJoinTarget(c.join_url, input.joinUrl, call),
       );
+      let matched = matches.length === 1 ? matches[0] : undefined;
+      if (matches.length > 1) {
+        // When recurring or back-to-back events share one room link, prefer a uniquely ongoing event; otherwise require explicit calendarEventId.
+        const ongoing = matches.filter(
+          (c) => new Date(c.starts_at).getTime() <= nowMs && new Date(c.ends_at).getTime() >= nowMs,
+        );
+        if (ongoing.length === 1) {
+          matched = ongoing[0];
+        } else {
+          throw new DomainError(
+            'MEETING_HUB_AMBIGUOUS_EVENT',
+            409,
+            'Có nhiều sự kiện dùng chung liên kết phòng họp trong khung giờ này; hãy chọn cụ thể sự kiện cần gắn',
+          );
+        }
+      }
       if (matched) {
         calendarEventId = matched.id;
         eventTitle = matched.title;
@@ -349,7 +402,7 @@ export const meetingsHubJoinByLink = defineCommand({
         const created = await ctx.run<CalendarEventView>('kernel.calendar.event.add', {
           kind: 'manual',
           startsAt: ctx.now.toISOString(),
-          endsAt: new Date(ctx.now.getTime() + ONE_HOUR_MS).toISOString(),
+          endsAt: new Date(nowMs + ONE_HOUR_MS).toISOString(),
           timeZone: input.timeZone,
           title,
           joinUrl: input.joinUrl,
@@ -361,8 +414,9 @@ export const meetingsHubJoinByLink = defineCommand({
       }
     }
 
-    let meetingId: string;
+    let meetingId: string | null = null;
     let createdMeeting = false;
+    let effectiveAutoAttach = input.autoAttachMinutes;
 
     if (input.meetingId !== undefined) {
       const requestedMeetingId = normalizeId(input.meetingId);
@@ -412,18 +466,19 @@ export const meetingsHubJoinByLink = defineCommand({
 
       if (reusedId !== null) {
         meetingId = reusedId;
+        effectiveAutoAttach = linked!.auto_attach_minutes || input.autoAttachMinutes;
         await ctx.trx
           .updateTable('ludy_meetings.meeting')
           .set({
             meeting_provider: linked!.meeting_provider ?? meetingProvider,
             external_meeting_id: linked!.external_meeting_id ?? call?.id ?? null,
-            auto_attach_minutes: linked!.auto_attach_minutes || input.autoAttachMinutes,
+            auto_attach_minutes: effectiveAutoAttach,
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', meetingId)
           .execute();
-      } else {
+      } else if (input.autoAttachMinutes) {
         const title = input.title?.trim() || eventTitle || defaultJoinTitle(joinService);
         meetingId = await createMeetingRow(ctx, {
           userId,
@@ -444,7 +499,7 @@ export const meetingsHubJoinByLink = defineCommand({
         await stampHubMeetingFields(ctx, meetingId, {
           meetingProvider,
           externalMeetingId: call?.id ?? null,
-          autoAttachMinutes: input.autoAttachMinutes,
+          autoAttachMinutes: true,
         });
         await linkMeetingToCalendarEvent(ctx, meetingId, calendarEventId, userId);
         createdMeeting = true;
@@ -457,7 +512,7 @@ export const meetingsHubJoinByLink = defineCommand({
       createdEvent,
       createdMeeting,
       meetingProvider,
-      autoAttachMinutes: input.autoAttachMinutes,
+      autoAttachMinutes: effectiveAutoAttach,
     });
 
     return {
@@ -469,7 +524,7 @@ export const meetingsHubJoinByLink = defineCommand({
       joinService,
       meetingProvider,
       call: call ? { platform: call.platform, id: call.id } : null,
-      autoAttachMinutes: input.autoAttachMinutes,
+      autoAttachMinutes: effectiveAutoAttach,
     };
   },
 });

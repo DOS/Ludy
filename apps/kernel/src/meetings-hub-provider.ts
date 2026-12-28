@@ -32,7 +32,6 @@ export interface MeetingHubUpdateRequest {
   orgId: string;
   connectionId: string;
   provider: MeetingPlatformProvider;
-  externalId: string;
   input: MeetingPlatformUpdateInput;
   scopes?: readonly string[] | undefined;
 }
@@ -41,14 +40,14 @@ export interface MeetingHubCancelRequest {
   orgId: string;
   connectionId: string;
   provider: MeetingPlatformProvider;
-  externalId: string;
+  externalMeetingId: string;
   scopes?: readonly string[] | undefined;
 }
 
 export interface MeetingHubCreator {
   create(req: MeetingHubCreateRequest): Promise<MeetingPlatformCreated>;
   update(req: MeetingHubUpdateRequest): Promise<MeetingPlatformCreated>;
-  cancel(req: MeetingHubCancelRequest): Promise<void>;
+  cancel(req: MeetingHubCancelRequest): Promise<{ cancelled: true }>;
 }
 
 export interface MeetingHubCreatorDeps extends FreshCredentialDeps {
@@ -144,7 +143,7 @@ export async function updateProviderMeeting(
   try {
     const credential = await freshCredential(deps, req.orgId, req.connectionId, adapter);
     const updated = await withinTimeout(
-      (signal) => adapter.updateMeeting(credential, req.externalId, req.input, signal),
+      (signal) => adapter.updateMeeting(credential, req.input, signal),
       timeoutMs,
     );
     return validateCreated(req.provider, updated);
@@ -156,13 +155,13 @@ export async function updateProviderMeeting(
 export async function cancelProviderMeeting(
   deps: MeetingHubCreatorDeps,
   req: MeetingHubCancelRequest,
-): Promise<void> {
+): Promise<{ cancelled: true }> {
   const adapter = requireCreatorAdapter(deps, req.provider, req.scopes);
   const timeoutMs = deps.callTimeoutMs ?? PROVIDER_CALL_TIMEOUT_MS;
   try {
     const credential = await freshCredential(deps, req.orgId, req.connectionId, adapter);
-    await withinTimeout(
-      (signal) => adapter.cancelMeeting(credential, req.externalId, signal),
+    return await withinTimeout(
+      (signal) => adapter.cancelMeeting(credential, req.externalMeetingId, signal),
       timeoutMs,
     );
   } catch (error: unknown) {

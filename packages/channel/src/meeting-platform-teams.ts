@@ -703,13 +703,13 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
   // The code grant. A code Microsoft refuses (used, expired, a redirect address that is not the app's) or a client it does not know is `platform_refused`. The account is keyed by the tenant and the user
   // object ids from the id_token (stable when the address changes), lowercased because the connection's key is stored lowercased and the tokens are sealed for it.
   async exchange(input: { code: string; redirectUri: string; codeVerifier: string | null }, signal?: AbortSignal): Promise<MeetingPlatformAccount> {
+    // Omit `scope` on Entra v2.0 authorization_code exchange so all consented scopes (including optional OnlineMeetings.ReadWrite) are preserved.
     const form = new URLSearchParams({
       client_id: this.config.clientId,
       client_secret: this.config.clientSecret,
       grant_type: 'authorization_code',
       code: input.code,
       redirect_uri: input.redirectUri,
-      scope: TEAMS_SCOPES.join(' '),
     });
     if (input.codeVerifier) form.set('code_verifier', input.codeVerifier);
     const { status, body } = await this.token(form, signal);
@@ -747,8 +747,9 @@ export class TeamsMeetingPlatform implements MeetingPlatformAdapter, MeetingPlat
   // (revoked, expired, the password changed, consent withdrawn, the app removed) is `refused`: the job expires the connection and the member connects again.
   async refresh(credential: MeetingPlatformCredential, signal?: AbortSignal): Promise<MeetingPlatformCredential | { refused: true }> {
     if (!credential.refreshToken) return { refused: true };
+    // Omit `scope` on Entra v2.0 refresh so previously consented scopes (including optional OnlineMeetings.ReadWrite) are retained.
     const { status, body } = await this.token(
-      new URLSearchParams({ client_id: this.config.clientId, client_secret: this.config.clientSecret, grant_type: 'refresh_token', refresh_token: credential.refreshToken, scope: TEAMS_SCOPES.join(' ') }),
+      new URLSearchParams({ client_id: this.config.clientId, client_secret: this.config.clientSecret, grant_type: 'refresh_token', refresh_token: credential.refreshToken }),
       signal,
     );
     // Only a grant Entra will not honour expires the connection. A client Entra rejects (`invalid_client`: the operator's secret expired, say) is the operator's to fix and must not expire every member's connection.

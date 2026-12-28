@@ -16,8 +16,15 @@ import {
 import { joinServiceFromUrl, safeJoinUrl, zMeetingPlatform } from './meeting-agenda.ts';
 import { CAPTURE_PLATFORMS } from './meeting-capture.ts';
 import { MEETING_PLATFORM_PROVIDERS, type MeetingPlatformProvider } from './meeting-platform.ts';
-import { CONSENT_NOTICE_VERSION, zConsentMethod, zMeetingLanguage, zMeetingVisibility } from './meetings.ts';
-import { zMeetingSummaryTemplate } from './meeting-templates.ts';
+import {
+  CONSENT_NOTICE_VERSION,
+  IMPORT_CONSENT_NOTICE_VERSIONS,
+  KNOWN_CONSENT_NOTICE_VERSIONS,
+  zConsentMethod,
+  zMeetingLanguage,
+  zMeetingVisibility,
+} from './meetings.ts';
+import { zBuiltInSummaryTemplate } from './meeting-templates.ts';
 import { zId } from './schemas.ts';
 
 const DAY_MS = 86_400_000;
@@ -113,6 +120,16 @@ export const zMeetingHubExternalId = z
     message: 'externalMeetingId must not contain control characters',
   });
 
+const zHubConsentMethod = zConsentMethod.exclude(['platform_notice']);
+const zHubConsentNoticeVersion = z
+  .string()
+  .trim()
+  .min(1)
+  .max(20)
+  .refine((v) => !IMPORT_CONSENT_NOTICE_VERSIONS.includes(v) && KNOWN_CONSENT_NOTICE_VERSIONS.includes(v), {
+    message: 'Unknown notice version',
+  });
+
 export const zMeetingHubScheduleInput = z
   .strictObject({
     title: z.string().trim().min(1).max(200),
@@ -130,9 +147,9 @@ export const zMeetingHubScheduleInput = z
     autoAttachMinutes: z.boolean().default(true),
     language: zMeetingLanguage.default('vi'),
     visibility: zMeetingVisibility.default('attendees'),
-    summaryTemplate: zMeetingSummaryTemplate.default('general'),
-    consentMethod: zConsentMethod.default('in_invite'),
-    consentNoticeVersion: z.string().trim().min(1).max(20).default(CONSENT_NOTICE_VERSION),
+    summaryTemplate: zBuiltInSummaryTemplate.default('general'),
+    consentMethod: zHubConsentMethod.default('in_invite'),
+    consentNoticeVersion: zHubConsentNoticeVersion.default(CONSENT_NOTICE_VERSION),
   })
   .refine((v) => Date.parse(v.endsAt) > Date.parse(v.startsAt), {
     message: 'endsAt must be after startsAt',
@@ -171,15 +188,15 @@ export const zMeetingHubStartInstantInput = z.strictObject({
   autoAttachMinutes: z.boolean().default(true),
   language: zMeetingLanguage.default('vi'),
   visibility: zMeetingVisibility.default('attendees'),
-  summaryTemplate: zMeetingSummaryTemplate.default('general'),
-  consentMethod: zConsentMethod.default('in_invite'),
-  consentNoticeVersion: z.string().trim().min(1).max(20).default(CONSENT_NOTICE_VERSION),
+  summaryTemplate: zBuiltInSummaryTemplate.default('general'),
+  consentMethod: zHubConsentMethod.default('in_invite'),
+  consentNoticeVersion: zHubConsentNoticeVersion.default(CONSENT_NOTICE_VERSION),
 });
 export type MeetingHubStartInstantInput = z.infer<typeof zMeetingHubStartInstantInput>;
 
 export const zMeetingHubStartInstantResult = z.strictObject({
   calendarEvent: zCalendarEventView,
-  meetingId: zId,
+  meetingId: zId.nullable(),
   meetingProvider: zMeetingHubProvider,
   externalMeetingId: z.string().max(1024).nullable(),
   joinUrl: z.string().max(CALENDAR_JOIN_URL_MAX).nullable(),
@@ -199,15 +216,15 @@ export const zMeetingHubJoinByLinkInput = z.strictObject({
   autoAttachMinutes: z.boolean().default(true),
   language: zMeetingLanguage.default('vi'),
   visibility: zMeetingVisibility.default('attendees'),
-  summaryTemplate: zMeetingSummaryTemplate.default('general'),
-  consentMethod: zConsentMethod.default('in_invite'),
-  consentNoticeVersion: z.string().trim().min(1).max(20).default(CONSENT_NOTICE_VERSION),
+  summaryTemplate: zBuiltInSummaryTemplate.default('general'),
+  consentMethod: zHubConsentMethod.default('in_invite'),
+  consentNoticeVersion: zHubConsentNoticeVersion.default(CONSENT_NOTICE_VERSION),
 });
 export type MeetingHubJoinByLinkInput = z.infer<typeof zMeetingHubJoinByLinkInput>;
 
 export const zMeetingHubJoinByLinkResult = z.strictObject({
   calendarEventId: zId,
-  meetingId: zId,
+  meetingId: zId.nullable(),
   createdMeeting: z.boolean(),
   createdEvent: z.boolean(),
   joinUrl: z.string().max(CALENDAR_JOIN_URL_MAX),

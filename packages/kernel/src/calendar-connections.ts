@@ -1315,7 +1315,15 @@ export const calendarWriteBackPlan = defineQuery({
           const hash = writeBackHash(new Date(e.starts_at), new Date(e.ends_at), summary, hashOpts);
           const unchanged = link !== undefined && link.synced_hash === hash;
           const wantsManualConference = e.conference && asksForMeet;
-          if (unchanged && !wantsManualConference && (link.state === 'written' || link.state === 'removed' || (link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))))) continue;
+          // Preserve error attempt cap, backoff, and removed state even while conference is pending so persistent provider refusals never retry unboundedly.
+          if (
+            unchanged &&
+            (link.state === 'removed' ||
+              (link.state === 'error' && (link.attempts >= CALENDAR_LINK_MAX_ATTEMPTS || inBackoff(link))) ||
+              (!wantsManualConference && link.state === 'written'))
+          ) {
+            continue;
+          }
           actions.push({
             eventId: e.id,
             externalId,

@@ -136,7 +136,7 @@ export class GoogleMeetAdapter implements MeetingPlatformAdapter, MeetingPlatfor
     url.searchParams.set('client_id', app.clientId);
     url.searchParams.set('redirect_uri', input.redirectUri);
     url.searchParams.set('response_type', 'code');
-    const baseScopes = this.recordings ? [...GOOGLE_MEET_PICKER_AUTH_SCOPES] : [...GOOGLE_MEET_AUTH_SCOPES];
+    const baseScopes: string[] = this.recordings ? [...GOOGLE_MEET_PICKER_AUTH_SCOPES] : [...GOOGLE_MEET_AUTH_SCOPES];
     if ((input.createMeeting ?? this.createMeeting) && !baseScopes.includes(GOOGLE_MEET_SPACE_CREATE_SCOPE)) {
       baseScopes.push(GOOGLE_MEET_SPACE_CREATE_SCOPE);
     }
