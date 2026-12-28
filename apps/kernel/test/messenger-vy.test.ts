@@ -27,12 +27,12 @@ function makeRuntime(opts?: {
   existingReplyId?: string | null;
   stopped?: boolean;
   killSwitched?: boolean;
-  channelKind?: MessengerChannelKind;
+  channelKind?: MessengerChannelKind | undefined;
   readiness?: MessengerCoworkerReadiness;
   displayName?: string;
   coworkerKey?: MessengerCoworkerKey;
   customNames?: CoworkerCustomNames;
-  mentionedHumanNames?: string[];
+  mentionedHumanNames?: string[] | undefined;
   playbook?: {
     coworkerKey: MessengerCoworkerKey;
     title: string;

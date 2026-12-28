@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -17,6 +17,8 @@ import type {
 } from '@ludy/kernel-contract';
 import { Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { DraftBudget } from '../../src/ai-draft-limit.ts';
+import { dispatchMessengerCoworkerMention } from '../../src/messenger-vy.ts';
 import {
   createDbClient,
   createDbPool,
@@ -306,5 +308,125 @@ suite('Messenger Phase 2A security invariants (#9580)', () => {
     } finally {
       await listener.end();
     }
+  });
+
+  it('redacts private channel and DM R3 proposal excerpts from ludy_kernel.proposal and kernel.inbox.list (#13571)', async () => {
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, billing_entitled)
+         VALUES ($1, 'finance', 'active', true)
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = EXCLUDED.status, billing_entitled = EXCLUDED.billing_entitled`,
+        [orgA],
+      );
+    });
+
+    const privateCh = await rt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Exec Payroll Confidential', memberIds: [memberA] },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const dmCh = await rt.execute<MessengerChannelView>(
+      'messenger.dm.open',
+      { peerUserId: memberA },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    const privateSecret = '88 triệu thưởng bí mật dự án Alpha';
+    const dmSecret = '99 triệu lương bí mật CEO quý 4';
+    const responder = vi.fn(async () => ({ text: 'Should never run' }));
+
+    const sentPriv = await rt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: privateCh.id, body: `@Ly chuyển khoản ${privateSecret}` },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const privRes = await dispatchMessengerCoworkerMention({
+      runtime: rt,
+      orgId: orgA,
+      actor: asUser(ownerA),
+      channelId: privateCh.id,
+      parentMessageId: sentPriv.message.parentMessageId,
+      triggerMessageId: sentPriv.message.id,
+      body: sentPriv.message.body,
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    });
+    expect(privRes.status).toBe('proposal_created');
+    expect(privRes.proposalId).toBeTruthy();
+
+    const sentDm = await rt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: dmCh.id, body: `@Ly chuyển khoản ${dmSecret}` },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const dmRes = await dispatchMessengerCoworkerMention({
+      runtime: rt,
+      orgId: orgA,
+      actor: asUser(ownerA),
+      channelId: dmCh.id,
+      parentMessageId: sentDm.message.parentMessageId,
+      triggerMessageId: sentDm.message.id,
+      body: sentDm.message.body,
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    });
+    expect(dmRes.status).toBe('proposal_created');
+    expect(dmRes.proposalId).toBeTruthy();
+    expect(responder).not.toHaveBeenCalled();
+
+    const stored = await withAdmin(async (c) => {
+      const res = await c.query<{
+        id: string;
+        title: string;
+        tainted: boolean;
+        payload: { channelId?: string; triggerMessageId?: string; summary?: string };
+      }>(
+        `SELECT id, title, tainted, payload
+         FROM ludy_kernel.proposal
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgA, [privRes.proposalId!, dmRes.proposalId!]],
+      );
+      return res.rows;
+    });
+    expect(stored).toHaveLength(2);
+    const privProp = stored.find((r) => r.id === privRes.proposalId)!;
+    const dmProp = stored.find((r) => r.id === dmRes.proposalId)!;
+
+    expect(privProp.tainted).toBe(true);
+    expect(privProp.payload.channelId).toBe(privateCh.id);
+    expect(privProp.payload.triggerMessageId).toBe(sentPriv.message.id);
+    expect(privProp.title).toContain('kênh riêng tư');
+    expect(privProp.title).not.toContain('88 triệu');
+    expect(privProp.title).not.toContain('dự án Alpha');
+    expect(privProp.payload.summary ?? '').not.toContain('88 triệu');
+    expect(privProp.payload.summary ?? '').not.toContain('dự án Alpha');
+
+    expect(dmProp.tainted).toBe(true);
+    expect(dmProp.payload.channelId).toBe(dmCh.id);
+    expect(dmProp.payload.triggerMessageId).toBe(sentDm.message.id);
+    expect(dmProp.title).toContain('tin nhắn trực tiếp');
+    expect(dmProp.title).not.toContain('99 triệu');
+    expect(dmProp.title).not.toContain('lương bí mật CEO');
+    expect(dmProp.payload.summary ?? '').not.toContain('99 triệu');
+    expect(dmProp.payload.summary ?? '').not.toContain('lương bí mật CEO');
+
+    // Non-channel org member inspecting kernel.inbox.list sees the proposal IDs but never private channel or DM excerpts.
+    const outsiderInbox = await rt.query<Array<{ id: string; title: string }>>(
+      'kernel.inbox.list',
+      { status: 'pending' },
+      { actor: asUser(outsiderA), orgId: orgA },
+    );
+    expect(outsiderInbox.map((p) => p.id)).toEqual(
+      expect.arrayContaining([privRes.proposalId!, dmRes.proposalId!]),
+    );
+    const serializedInbox = JSON.stringify(outsiderInbox);
+    expect(serializedInbox).not.toContain('88 triệu');
+    expect(serializedInbox).not.toContain('dự án Alpha');
+    expect(serializedInbox).not.toContain('99 triệu');
+    expect(serializedInbox).not.toContain('lương bí mật CEO');
   });
 });
