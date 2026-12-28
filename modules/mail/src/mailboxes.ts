@@ -143,7 +143,7 @@ async function seedSandboxFolders(ctx: CommandContext, mailboxId: string): Promi
 async function sealMailboxCredential(
   ctx: CommandContext,
   mailboxId: string,
-  credential: { keyId: string; envelope: string; tokenExpiresAt?: string | null },
+  credential: { keyId: string; envelope: string; tokenExpiresAt?: string | null | undefined },
 ): Promise<void> {
   const tokenExpiresAt = credential.tokenExpiresAt ? new Date(credential.tokenExpiresAt) : null;
   await sql`
@@ -651,7 +651,6 @@ export const mailMailboxMemberSet = defineCommand({
       .select(['id', 'scope', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
-      .forUpdate()
       .executeTakeFirst();
     if (!mailbox || mailbox.status === 'disconnected') {
       throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư chung');
@@ -663,6 +662,17 @@ export const mailMailboxMemberSet = defineCommand({
     const priv = await resolveSharedManagerPrivilege(ctx, mailbox.id, userId, orgRole);
     if (!priv.isOrgAdmin && priv.memberRole !== 'manager') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc quản lý hộp thư chung mới được thay đổi thành viên');
+    }
+
+    const lockedMailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailbox.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!lockedMailbox || lockedMailbox.status === 'disconnected') {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư chung');
     }
 
     const targetMember = await ctx.trx
@@ -756,7 +766,6 @@ export const mailMailboxMemberRemove = defineCommand({
       .select(['id', 'scope'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
-      .forUpdate()
       .executeTakeFirst();
     if (!mailbox) {
       throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư chung');
@@ -768,6 +777,17 @@ export const mailMailboxMemberRemove = defineCommand({
     const priv = await resolveSharedManagerPrivilege(ctx, mailbox.id, userId, orgRole);
     if (!priv.isOrgAdmin && priv.memberRole !== 'manager') {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ quản trị viên hoặc quản lý hộp thư chung mới được gỡ thành viên');
+    }
+
+    const lockedMailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailbox.id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!lockedMailbox) {
+      throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư chung');
     }
 
     const existing = await ctx.trx

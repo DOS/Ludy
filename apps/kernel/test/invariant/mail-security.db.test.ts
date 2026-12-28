@@ -57,7 +57,7 @@ suite('Ludy Mail Slice 1 security invariants (#13414)', () => {
     try {
       await c.query('BEGIN');
       try {
-        await c.query(`SELECT ${ids.kernel}.enter_user_context($1::uuid, $2::text)`, [orgId, contextToken(userId, orgId)]);
+        await c.query(`SELECT ${ids.schema('kernel')}.enter_user_context($1::uuid, $2::text)`, [orgId, contextToken(userId, orgId)]);
         return await fn(c);
       } finally {
         await c.query('ROLLBACK').catch(() => undefined);
@@ -86,10 +86,10 @@ suite('Ludy Mail Slice 1 security invariants (#13414)', () => {
     adminUrl = base.toString();
     await migrate({ adminUrl, dir: MIGRATIONS });
     ids = await resolveDbIdentifiers(adminUrl);
-    await setActiveRolePasswords(adminUrl, ids, { app: 'inv-app-pw', worker: 'inv-worker-pw' });
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, ids);
     const u = new URL(adminUrl);
-    u.username = ids.appRole;
-    u.password = 'inv-app-pw';
+    u.username = ids.role('app');
+    u.password = 'test-app-pw';
     appUrl = u.toString();
     appPool = createDbPool({ connectionString: appUrl, max: 4 });
     api = new Runtime(createDb(appPool), { manifests: TEST_MANIFESTS }).register({

@@ -97,8 +97,9 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS a_mailbox_account_immutable_scope ON ludy_mail.mailbox_account;
-CREATE TRIGGER a_mailbox_account_immutable_scope
-  BEFORE UPDATE ON ludy_mail.mailbox_account
+DROP TRIGGER IF EXISTS z_mailbox_account_immutable_scope ON ludy_mail.mailbox_account;
+CREATE TRIGGER z_mailbox_account_immutable_scope
+  AFTER UPDATE ON ludy_mail.mailbox_account
   FOR EACH ROW EXECUTE FUNCTION ludy_mail.mailbox_account_immutable_scope();
 
 -- ============================================================================
@@ -164,8 +165,9 @@ BEGIN
 END $$;
 
 DROP TRIGGER IF EXISTS a_mailbox_member_shared_only ON ludy_mail.mailbox_member;
-CREATE TRIGGER a_mailbox_member_shared_only
-  BEFORE INSERT OR UPDATE ON ludy_mail.mailbox_member
+DROP TRIGGER IF EXISTS z_mailbox_member_shared_only ON ludy_mail.mailbox_member;
+CREATE TRIGGER z_mailbox_member_shared_only
+  AFTER INSERT OR UPDATE ON ludy_mail.mailbox_member
   FOR EACH ROW EXECUTE FUNCTION ludy_mail.mailbox_member_shared_only();
 
 -- ============================================================================
@@ -282,6 +284,9 @@ CREATE TABLE IF NOT EXISTS ludy_mail.thread_folder (
 CREATE INDEX IF NOT EXISTS thread_folder_list_idx
   ON ludy_mail.thread_folder (org_id, mailbox_id, folder_id, last_message_at DESC, thread_id DESC);
 
+CREATE INDEX IF NOT EXISTS thread_folder_thread_idx
+  ON ludy_mail.thread_folder (org_id, mailbox_id, thread_id);
+
 -- ============================================================================
 -- 7. ludy_mail.message
 -- ============================================================================
@@ -348,6 +353,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS message_external_call_uq
 CREATE INDEX IF NOT EXISTS message_thread_sent_idx
   ON ludy_mail.message (org_id, mailbox_id, thread_id, sent_at ASC, id ASC);
 
+CREATE INDEX IF NOT EXISTS message_folder_idx
+  ON ludy_mail.message (org_id, mailbox_id, folder_id);
+
 CREATE INDEX IF NOT EXISTS message_search_tsv_idx
   ON ludy_mail.message USING gin (search_tsv);
 
@@ -403,6 +411,9 @@ CREATE TABLE IF NOT EXISTS ludy_mail.thread_link (
 
 CREATE INDEX IF NOT EXISTS thread_link_target_idx
   ON ludy_mail.thread_link (org_id, target_kind, target_id);
+
+CREATE INDEX IF NOT EXISTS thread_link_thread_idx
+  ON ludy_mail.thread_link (org_id, mailbox_id, thread_id);
 
 -- ============================================================================
 -- 10. Cycle-free RLS helper functions (ludy_tenant executable)

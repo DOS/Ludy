@@ -630,8 +630,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       { actor: { type: 'system', component: 'mail-purge-test' }, orgId },
     );
     expect(purge.blobs.deleted).toBeGreaterThanOrEqual(2);
-    expect(await blobStore.get(htmlKey)).toBeNull();
-    expect(await blobStore.get(attKey)).toBeNull();
+    await expect(blobStore.get(htmlKey)).rejects.toThrow(/blob not found/i);
+    await expect(blobStore.get(attKey)).rejects.toThrow(/blob not found/i);
 
     const remaining = await withAdmin(async (c) => {
       const tables = [...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'] as const;

@@ -297,7 +297,7 @@ suite('Ludy Mail Slice 1 sealed credentials, privileges, and keeping duties on P
         { provider: 'sandbox', emailAddress: 'blocked@example.com', displayName: 'Blocked' },
         { actor: asUser(owner.id), orgId },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 404 });
 
     // Worker sync context returns null credential while Mail is off.
     const syncWhileOff = await worker.query<MailMailboxWorkerContextView | null>(
