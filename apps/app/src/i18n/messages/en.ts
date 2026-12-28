@@ -81846,7 +81846,7 @@ export const en = {
       title: 'Company Playbook / SOP',
       subtitle: 'Define your company tone, checklists, and operating preferences for this coworker.',
       subordinateNotice:
-        'Saved as your workspace SOP reference; automatic prompt injection into coworker runs is not yet active and will follow in a later slice. Playbook instructions are always subordinate to deterministic R2/R3 approval guardrails.',
+        'Saved as workspace SOP reference (not yet injected into coworker runs). Always subordinate to deterministic R2/R3 approval rules.',
       presetsLabel: '1-click SME starter presets',
       titleField: 'Playbook title',
       titlePlaceholder: 'Example: Vietnam SME bookkeeping SOP',

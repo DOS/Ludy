@@ -81852,7 +81852,7 @@ export const vi = {
       title: 'Quy chuẩn làm việc (Playbook / SOP)',
       subtitle: 'Hướng dẫn phong cách, quy trình và ưu tiên riêng của doanh nghiệp cho đồng nghiệp này.',
       subordinateNotice:
-        'Quy chuẩn được lưu làm tài liệu SOP tham khảo của tổ chức; việc tự động nạp vào ngữ cảnh chạy của đồng nghiệp chưa bật và sẽ triển khai ở bước tiếp theo. Quy chuẩn này luôn đứng sau luật duyệt R2/R3: không thể vượt qua bước người duyệt hoặc hạn mức chi.',
+        'Lưu làm SOP tham khảo nội bộ (chưa tự nạp vào ngữ cảnh chạy của đồng nghiệp). Luôn đứng sau luật duyệt R2/R3 và hạn mức chi.',
       presetsLabel: 'Mẫu SOP nhanh cho SME Việt Nam',
       titleField: 'Tiêu đề quy chuẩn',
       titlePlaceholder: 'Ví dụ: Quy chuẩn hạch toán chứng từ SME',
