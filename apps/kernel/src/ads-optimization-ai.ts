@@ -5,14 +5,15 @@
 // Execution flow (Owner Decision A2):
 //   1. Reads org-scoped account, guardrails, spend caps, kill switch, live launches, and daily
 //      metrics via `runtime.query('ads.optimization.source', ...)`.
-//   2. Runs deterministic `decimal.js` evaluation (`evaluateAdsOptimizationMetrics`) — 100% functional
+//   2. Runs deterministic `decimal.js` evaluation (`evaluateAdsOptimizationMetrics`), 100% functional
 //      with AI off; computes all CPA/ROAS/CTR decay/frequency metrics, action kinds, budgets, and VND impacts.
 //   3. When `mode === 'auto'`, proposals exist, AI is configured, and kill switches are off, optionally
 //      runs metered `ads.optimization_proposals` enrichment to refine Vietnamese/English rationales and
 //      creative refresh wording (strictly grounded; AI can never alter action kinds, budgets, or VND figures).
 //   4. Persists the safe internal evaluation snapshot idempotently via
-//      `runtime.execute('ads.optimization.record_snapshot', ...)` — zero external ad platform calls and
-//      zero auto-spend or live mutation.
+//      `runtime.execute('ads.optimization.record_snapshot', ...)` for owner/admin/system callers (members
+//      receive an ephemeral cap-free evaluation without overwriting the org snapshot), with zero external
+//      ad platform calls and zero auto-spend or live mutation.
 import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
@@ -153,6 +154,11 @@ export async function runAdsOptimizationEvaluation(
     campaigns: deterministic.campaigns,
     proposals,
   };
+
+  // Members cannot view org spend caps and must not overwrite the owner/admin cap-clamped snapshot.
+  if (!source.canSeeCaps) {
+    return snapshot;
+  }
 
   return deps.runtime.execute<AdsOptimizationEvaluationView>(
     'ads.optimization.record_snapshot',

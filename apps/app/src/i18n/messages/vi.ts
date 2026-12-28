@@ -34154,6 +34154,7 @@ export const vi = {
         no_manageable_object: 'Chưa tìm thấy nhóm quảng cáo có thể điều chỉnh trên lần chạy này.',
         cap_exceeded: 'Ngân sách đề xuất đã chạm trần chi tiêu đang hoạt động.',
         pending_proposal: 'Đã có đề xuất đang chờ duyệt trong Hộp thư.',
+        missing_destination_url: 'Chiến dịch này chưa có đường dẫn đích HTTPS hợp lệ để làm mới mẫu quảng cáo.',
       },
       kpi: {
         windowSpend: 'Tổng chi trong kỳ',

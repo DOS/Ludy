@@ -62,6 +62,7 @@ export type OptimizationReasonCode =
 export type OptimizationFatigueSeverity = 'none' | 'watch' | 'fatigued';
 export type OptimizationSubmitBlockedReason =
   | 'unmanaged_launch'
+  | 'missing_destination_url'
   | 'write_disabled'
   | 'account_write_disabled'
   | 'launches_blocked'
@@ -99,6 +100,7 @@ export interface AdsOptimizationCampaignInput {
   campaignName: string;
   currentDailyBudget: string | null;
   hasManageableObject: boolean;
+  canRotateCreative?: boolean | undefined;
   windowDays: readonly AdsOptimizationDaySample[];
   baselineDays: readonly AdsOptimizationDaySample[];
   existingDraftCopy?: {
@@ -451,6 +453,7 @@ function computeBlockedReason(params: {
   actionKind: OptimizationActionKind;
   launchId: string | null;
   hasManageableObject: boolean;
+  canRotateCreative: boolean;
   writeEnabled: boolean;
   accountWriteEnabled: boolean;
   launchesBlocked: boolean;
@@ -458,12 +461,17 @@ function computeBlockedReason(params: {
   capExceeded: boolean;
 }): OptimizationSubmitBlockedReason | null {
   if (params.hasPendingProposal) return 'pending_proposal';
-  if (!params.writeEnabled) return 'write_disabled';
-  if (!params.accountWriteEnabled) return 'account_write_disabled';
+  // Pausing spend is always allowed even when write switches are off (matches modules/ads/src/manage.ts).
+  if (params.actionKind !== 'pause_bleeder') {
+    if (!params.writeEnabled) return 'write_disabled';
+    if (!params.accountWriteEnabled) return 'account_write_disabled';
+  }
   if (params.launchesBlocked && (params.actionKind === 'scale_winner' || params.actionKind === 'rotate_creative')) {
     return 'launches_blocked';
   }
-  if (params.actionKind !== 'rotate_creative') {
+  if (params.actionKind === 'rotate_creative') {
+    if (!params.canRotateCreative) return 'missing_destination_url';
+  } else {
     if (!params.launchId) return 'unmanaged_launch';
     if (!params.hasManageableObject) return 'no_manageable_object';
   }
@@ -519,7 +527,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
   let projectedDailyReinvest = ZERO;
 
   const evaluatedCampaigns: AdsOptimizationCampaignEval[] = [];
-  const proposals: AdsOptimizationProposalItem[] = [];
+  const rawProposals: Array<{ item: AdsOptimizationProposalItem; projectedDailyDec: DecimalValue }> = [];
 
   for (const camp of input.campaigns) {
     const cleanName = plainLine(camp.campaignName, 200) || camp.externalObjectId;
@@ -539,12 +547,10 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       spend = spend.plus(daySpend);
       if (daySpend.gt(0)) spendDaysSet.add(row.day);
       results = results.plus(parseNonNegDecimal(row.results));
-      if (row.revenue !== undefined && row.revenue !== null && row.revenue !== '') {
+      if (row.revenue !== undefined && row.revenue !== null && row.revenue.trim() !== '') {
         const dayRev = parseNonNegDecimal(row.revenue);
-        if (dayRev.gt(0)) {
-          revenue = revenue.plus(dayRev);
-          campHasRevenue = true;
-        }
+        revenue = revenue.plus(dayRev);
+        campHasRevenue = true;
       }
       const dayImpr = parseBigIntNonNeg(row.impressions);
       const dayClicks = parseBigIntNonNeg(row.clicks);
@@ -637,7 +643,6 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       capExceeded?: boolean;
       creativeRefreshVariants?: AdsOptimizationCreativeVariant[];
     }) => {
-      if (proposals.length >= MAX_PROPOSALS) return;
       const keyTarget = camp.launchId ?? camp.externalObjectId;
       const proposalKey = `${keyTarget}:${p.actionKind}:${windowKey}`;
       const projectedDailyStr = formatMoney(p.projectedDailyDec, decimals);
@@ -648,6 +653,7 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         actionKind: p.actionKind,
         launchId: camp.launchId,
         hasManageableObject: camp.hasManageableObject,
+        canRotateCreative: camp.canRotateCreative ?? true,
         writeEnabled: input.writeEnabled,
         accountWriteEnabled: input.accountWriteEnabled,
         launchesBlocked: input.launchesBlocked,
@@ -655,46 +661,43 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
         capExceeded: p.capExceeded === true,
       });
 
-      if (p.impactDirection === 'savings') {
-        projectedDailySavings = projectedDailySavings.plus(p.projectedDailyDec);
-      } else if (p.impactDirection === 'reinvest') {
-        projectedDailyReinvest = projectedDailyReinvest.plus(p.projectedDailyDec);
-      }
-
-      proposals.push({
-        proposalKey,
-        launchId: camp.launchId,
-        adAccountId: input.adAccountId,
-        externalObjectId: camp.externalObjectId,
-        campaignName: cleanName,
-        actionKind: p.actionKind,
-        priority: p.priority,
-        reasonCode: p.reasonCode,
-        fatigueSeverity,
-        currency: input.currency,
-        metrics,
-        currentDailyBudget: currentBudgetStr,
-        proposedDailyBudget: p.proposedDailyBudget,
-        projectedDailyImpact: projectedDailyStr,
-        projectedSevenDayImpact: projectedSevenStr,
-        impactDirection: p.impactDirection,
-        rationale: buildDeterministicRationale({
-          language: input.language,
+      rawProposals.push({
+        projectedDailyDec: p.projectedDailyDec,
+        item: {
+          proposalKey,
+          launchId: camp.launchId,
+          adAccountId: input.adAccountId,
+          externalObjectId: camp.externalObjectId,
+          campaignName: cleanName,
           actionKind: p.actionKind,
+          priority: p.priority,
           reasonCode: p.reasonCode,
+          fatigueSeverity,
           currency: input.currency,
           metrics,
-          guardrails: input.guardrails,
           currentDailyBudget: currentBudgetStr,
           proposedDailyBudget: p.proposedDailyBudget,
           projectedDailyImpact: projectedDailyStr,
-        }),
-        ...(p.creativeRefreshVariants ? { creativeRefreshVariants: p.creativeRefreshVariants } : {}),
-        canSubmitApproval: blockedReason === null,
-        submitBlockedReason: blockedReason,
-        approvalProposalId: matchedPending?.id ?? null,
-        approvalStatus: matchedPending?.status ?? null,
-        draftId: matchedPending?.draftId ?? null,
+          projectedSevenDayImpact: projectedSevenStr,
+          impactDirection: p.impactDirection,
+          rationale: buildDeterministicRationale({
+            language: input.language,
+            actionKind: p.actionKind,
+            reasonCode: p.reasonCode,
+            currency: input.currency,
+            metrics,
+            guardrails: input.guardrails,
+            currentDailyBudget: currentBudgetStr,
+            proposedDailyBudget: p.proposedDailyBudget,
+            projectedDailyImpact: projectedDailyStr,
+          }),
+          ...(p.creativeRefreshVariants ? { creativeRefreshVariants: p.creativeRefreshVariants } : {}),
+          canSubmitApproval: blockedReason === null,
+          submitBlockedReason: blockedReason,
+          approvalProposalId: matchedPending?.id ?? null,
+          approvalStatus: matchedPending?.status ?? null,
+          draftId: matchedPending?.draftId ?? null,
+        },
       });
     };
 
@@ -849,15 +852,26 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
     });
   }
 
-  // Sort proposals deterministically: high -> medium -> low, then largest projected daily impact descending.
+  // Sort all proposals deterministically BEFORE capping to MAX_PROPOSALS so high-priority
+  // bleeders are never dropped behind earlier medium-priority items.
   const priorityOrder = { high: 0, medium: 1, low: 2 } as const;
-  proposals.sort((a, b) => {
-    const pDiff = priorityOrder[a.priority] - priorityOrder[b.priority];
+  rawProposals.sort((a, b) => {
+    const pDiff = priorityOrder[a.item.priority] - priorityOrder[b.item.priority];
     if (pDiff !== 0) return pDiff;
-    const impactDiff = new D(b.projectedDailyImpact).cmp(new D(a.projectedDailyImpact));
+    const impactDiff = b.projectedDailyDec.cmp(a.projectedDailyDec);
     if (impactDiff !== 0) return impactDiff;
-    return a.proposalKey.localeCompare(b.proposalKey);
+    return a.item.proposalKey.localeCompare(b.item.proposalKey);
   });
+
+  const keptProposals = rawProposals.slice(0, MAX_PROPOSALS);
+  for (const entry of keptProposals) {
+    if (entry.item.impactDirection === 'savings') {
+      projectedDailySavings = projectedDailySavings.plus(entry.projectedDailyDec);
+    } else if (entry.item.impactDirection === 'reinvest') {
+      projectedDailyReinvest = projectedDailyReinvest.plus(entry.projectedDailyDec);
+    }
+  }
+  const proposals = keptProposals.map((entry) => entry.item);
 
   const blendedCpaDec = totalWindowResults.gt(0) ? totalWindowSpend.div(totalWindowResults) : null;
   const blendedRoasDec = hasAnyRevenue && totalWindowSpend.gt(0) ? totalWindowRevenue.div(totalWindowSpend) : null;
@@ -977,74 +991,107 @@ function buildAiUserPrompt(input: AdsOptimizationAgentInput): string {
   return lines.join('\n\n');
 }
 
-function buildTrustedNumberContext(input: AdsOptimizationAgentInput): string[] {
-  const s = input.summary;
+function addTrustedMoney(trusted: string[], val: string | null | undefined, cur: string): void {
+  if (!val) return;
+  trusted.push(val, `${val}${cur}`);
+  if (cur === 'vnd') trusted.push(`${val}đ`, `${val}vnđ`);
+  if (cur === 'usd') trusted.push(`${val}$`);
+}
+
+function addTrustedPct(trusted: string[], val: string | null | undefined): void {
+  if (!val) return;
+  trusted.push(val, `${val}%`);
+}
+
+function buildTrustedGuardrailNumbers(input: AdsOptimizationAgentInput): string[] {
   const g = input.guardrails;
   const cur = (input.currency ?? 'VND').toLowerCase();
   const trusted: string[] = [
     String(input.windowDays),
     '0',
     '7',
-    String(s.campaignsEvaluated),
-    String(s.bleederCount),
-    String(s.fatiguedCount),
-    String(s.winnerCount),
-    String(s.proposalCount),
     g.cpaAlertMultiplier,
     g.minRoas,
     g.scaleWinnerRoas,
     String(g.minResultsForScale),
     g.fatigueFrequencyThreshold,
     String(g.fatigueMinImpressions),
-    plainLine(input.adAccountName, 160),
   ];
-
-  const addMoney = (val: string | null | undefined) => {
-    if (!val) return;
-    trusted.push(val, `${val}${cur}`);
-    if (cur === 'vnd') trusted.push(`${val}đ`, `${val}vnđ`);
-    if (cur === 'usd') trusted.push(`${val}$`);
-  };
-  const addPct = (val: string | null | undefined) => {
-    if (!val) return;
-    trusted.push(val, `${val}%`);
-  };
-
-  addMoney(s.totalWindowSpend);
-  addMoney(s.totalWindowRevenue);
-  addMoney(s.blendedCpa);
-  addMoney(s.projectedDailySavings);
-  addMoney(s.projectedSevenDaySavings);
-  addMoney(s.projectedDailyReinvest);
-  addMoney(g.targetCpaVnd);
-  addMoney(g.maxZeroResultSpendVnd);
-  addPct(g.maxScaleStepPct);
-  addPct(g.fatigueCtrDropPct);
-  if (s.blendedRoas) trusted.push(s.blendedRoas);
-
-  for (const p of input.proposals) {
-    trusted.push(
-      plainLine(p.campaignName, 160),
-      p.metrics.results,
-      p.metrics.impressions,
-      p.metrics.clicks,
-    );
-    addMoney(p.metrics.spend);
-    addMoney(p.metrics.revenue);
-    addMoney(p.metrics.cpa);
-    addMoney(p.metrics.spendVelocityDaily);
-    addMoney(p.currentDailyBudget);
-    addMoney(p.proposedDailyBudget);
-    addMoney(p.projectedDailyImpact);
-    addMoney(p.projectedSevenDayImpact);
-    addPct(p.metrics.ctrPct);
-    addPct(p.metrics.baselineCtrPct);
-    addPct(p.metrics.ctrDropPct);
-    if (p.metrics.roas) trusted.push(p.metrics.roas);
-    if (p.metrics.reach) trusted.push(p.metrics.reach);
-    if (p.metrics.frequency) trusted.push(p.metrics.frequency);
-  }
+  addTrustedMoney(trusted, g.targetCpaVnd, cur);
+  addTrustedMoney(trusted, g.maxZeroResultSpendVnd, cur);
+  addTrustedPct(trusted, g.maxScaleStepPct);
+  addTrustedPct(trusted, g.fatigueCtrDropPct);
   return trusted;
+}
+
+function buildTrustedSummaryNumbers(input: AdsOptimizationAgentInput): string[] {
+  const s = input.summary;
+  const cur = (input.currency ?? 'VND').toLowerCase();
+  const trusted = [
+    ...buildTrustedGuardrailNumbers(input),
+    String(s.campaignsEvaluated),
+    String(s.bleederCount),
+    String(s.fatiguedCount),
+    String(s.winnerCount),
+    String(s.proposalCount),
+  ];
+  addTrustedMoney(trusted, s.totalWindowSpend, cur);
+  addTrustedMoney(trusted, s.totalWindowRevenue, cur);
+  addTrustedMoney(trusted, s.blendedCpa, cur);
+  addTrustedMoney(trusted, s.projectedDailySavings, cur);
+  addTrustedMoney(trusted, s.projectedSevenDaySavings, cur);
+  addTrustedMoney(trusted, s.projectedDailyReinvest, cur);
+  if (s.blendedRoas) trusted.push(s.blendedRoas);
+  return trusted;
+}
+
+function buildTrustedProposalNumbers(
+  input: AdsOptimizationAgentInput,
+  p: AdsOptimizationProposalItem,
+): string[] {
+  const cur = (p.currency ?? input.currency ?? 'VND').toLowerCase();
+  const trusted = [
+    ...buildTrustedGuardrailNumbers(input),
+    p.metrics.results,
+    p.metrics.impressions,
+    p.metrics.clicks,
+  ];
+  addTrustedMoney(trusted, p.metrics.spend, cur);
+  addTrustedMoney(trusted, p.metrics.revenue, cur);
+  addTrustedMoney(trusted, p.metrics.cpa, cur);
+  addTrustedMoney(trusted, p.metrics.spendVelocityDaily, cur);
+  addTrustedMoney(trusted, p.currentDailyBudget, cur);
+  addTrustedMoney(trusted, p.proposedDailyBudget, cur);
+  addTrustedMoney(trusted, p.projectedDailyImpact, cur);
+  addTrustedMoney(trusted, p.projectedSevenDayImpact, cur);
+  addTrustedPct(trusted, p.metrics.ctrPct);
+  addTrustedPct(trusted, p.metrics.baselineCtrPct);
+  addTrustedPct(trusted, p.metrics.ctrDropPct);
+  if (p.metrics.roas) trusted.push(p.metrics.roas);
+  if (p.metrics.reach) trusted.push(p.metrics.reach);
+  if (p.metrics.frequency) trusted.push(p.metrics.frequency);
+  return trusted;
+}
+
+function checkTextSafety(text: string, trustedNumbers: readonly string[]): 'INVALID' | 'LINK' | 'FIGURES' | null {
+  if (
+    text.includes('\u2014') ||
+    hasStealthControls(text) ||
+    hasPromptMarkupLeak(text) ||
+    hasAutonomousActionDirective(text)
+  ) {
+    return 'INVALID';
+  }
+  if (draftLinksOutside(text, []).length > 0 || hasObfuscatedContactOrLink(text, []) || hasAddress(text)) {
+    return 'LINK';
+  }
+  if (draftFiguresOutside(text, trustedNumbers).length > 0) {
+    return 'FIGURES';
+  }
+  if (hasUngroundedMoneyOrScaleWords(text)) {
+    return 'FIGURES';
+  }
+  return null;
 }
 
 export function verifyAdsOptimizationOutput(
@@ -1055,54 +1102,50 @@ export function verifyAdsOptimizationOutput(
   if (!parsed.success) return { kind: 'refused', code: 'INVALID' };
   const data = parsed.data;
 
+  const summaryErr = checkTextSafety(data.uySummary, buildTrustedSummaryNumbers(input));
+  if (summaryErr) return { kind: 'refused', code: summaryErr };
+
   const allowedByKey = new Map(input.proposals.map((p) => [p.proposalKey, p]));
   const seenKeys = new Set<string>();
   const platform = normalizeAutopilotPlatform(input.provider);
 
-  const allTextParts: string[] = [data.uySummary];
   for (const item of data.proposals) {
     const allowed = allowedByKey.get(item.proposalKey);
     if (!allowed || seenKeys.has(item.proposalKey)) {
       return { kind: 'refused', code: 'INVALID' };
     }
     seenKeys.add(item.proposalKey);
-    allTextParts.push(item.rationale);
+
+    const proposalTrusted = buildTrustedProposalNumbers(input, allowed);
+    const rationaleErr = checkTextSafety(item.rationale, proposalTrusted);
+    if (rationaleErr) return { kind: 'refused', code: rationaleErr };
 
     if (item.creativeRefreshVariants && item.creativeRefreshVariants.length > 0) {
       if (allowed.actionKind !== 'rotate_creative') {
         return { kind: 'refused', code: 'INVALID' };
       }
       for (const v of item.creativeRefreshVariants) {
-        if (platform === 'tiktok_ads' && (v.callToAction === 'send_message' || v.callToAction === 'no_button')) {
+        if ((platform === 'google_ads' || platform === 'x_ads') && v.callToAction !== 'no_button') {
+          return { kind: 'refused', code: 'INVALID' };
+        }
+        if (platform === 'tiktok_ads') {
+          if (v.callToAction === 'send_message' || v.callToAction === 'no_button') {
+            return { kind: 'refused', code: 'INVALID' };
+          }
+          if (v.headline.length > 100 || v.primaryText.length > 100) {
+            return { kind: 'refused', code: 'INVALID' };
+          }
+        }
+        if (platform === 'x_ads' && v.headline.length + v.primaryText.length + 1 > 280) {
           return { kind: 'refused', code: 'INVALID' };
         }
         if (lintAutopilotCopyPolicy(`${v.headline}\n${v.primaryText}`).includes('policy_prohibited_claim')) {
           return { kind: 'refused', code: 'POLICY' };
         }
-        allTextParts.push(v.headline, v.primaryText, v.hook);
+        const copyErr = checkTextSafety(`${v.headline}\n${v.primaryText}\n${v.hook}`, proposalTrusted);
+        if (copyErr) return { kind: 'refused', code: copyErr };
       }
     }
-  }
-
-  const combined = allTextParts.join('\n');
-  if (
-    combined.includes('\u2014') ||
-    hasStealthControls(combined) ||
-    hasPromptMarkupLeak(combined) ||
-    hasAutonomousActionDirective(combined)
-  ) {
-    return { kind: 'refused', code: 'INVALID' };
-  }
-  if (draftLinksOutside(combined, []).length > 0 || hasObfuscatedContactOrLink(combined, []) || hasAddress(combined)) {
-    return { kind: 'refused', code: 'LINK' };
-  }
-
-  const trusted = buildTrustedNumberContext(input);
-  if (draftFiguresOutside(combined, trusted).length > 0) {
-    return { kind: 'refused', code: 'FIGURES' };
-  }
-  if (hasUngroundedMoneyOrScaleWords(combined) && trusted.every((t) => !hasUngroundedMoneyOrScaleWords(t))) {
-    return { kind: 'refused', code: 'FIGURES' };
   }
 
   return { kind: 'ok', output: data };

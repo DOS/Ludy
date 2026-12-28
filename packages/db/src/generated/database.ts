@@ -960,9 +960,9 @@ export interface AdsAdFlagSettingTable {
   cpr_factor: string | null;
   cpr_min_results: number | null;
   cpr_min_history_days: number | null;
-  optimization_guardrails: ColumnType<unknown, string | null | undefined, string | null>;
   set_by: string | null;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  optimization_guardrails: ColumnType<unknown, string | null | undefined, string | null>;
 }
 
 /** ludy_ads.ad_invoice */

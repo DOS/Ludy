@@ -141,7 +141,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       await c.query('ALTER TABLE ludy_ads.ad_org_setting DISABLE TRIGGER switch_guard');
       await c.query('ALTER TABLE ludy_ads.ad_account DISABLE TRIGGER switch_guard');
       await c.query('INSERT INTO ludy_ads.ad_org_setting (org_id, write_enabled, launches_blocked) VALUES ($1, true, false)', [orgId]);
-      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true WHERE org_id = $1 AND id = $2', [orgId, accountId]);
+      await c.query('UPDATE ludy_ads.ad_account SET write_enabled = true, write_connection_id = $3 WHERE org_id = $1 AND id = $2', [orgId, accountId, connId]);
       await c.query('ALTER TABLE ludy_ads.ad_account ENABLE ALWAYS TRIGGER switch_guard');
       await c.query('ALTER TABLE ludy_ads.ad_org_setting ENABLE ALWAYS TRIGGER switch_guard');
       await c.query('COMMIT');
@@ -172,8 +172,8 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       await c.query('ALTER TABLE ludy_ads.ad_object DISABLE TRIGGER object_guard');
       await c.query(
         `INSERT INTO ludy_ads.ad_campaign_draft
-           (org_id, id, ad_account_id, legal_entity_id, name, objective, status, daily_budget, start_on, end_on, origin, proposal_id, approved_at, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9, 'human', $10, pg_catalog.now(), $11)`,
+           (org_id, id, ad_account_id, legal_entity_id, name, objective, status, daily_budget, start_on, end_on, link_url, origin, proposal_id, approved_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9, 'https://moc.example.com/ca-phe', 'human', $10, pg_catalog.now(), $11)`,
         [o.orgId, draftId, o.accountId, o.entityId, `Campaign ${tag}`, objective, dailyBudget, startOn, endOn, proposalId, o.owner],
       );
       await c.query(
@@ -185,9 +185,9 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       await c.query(
         `INSERT INTO ludy_ads.ad_object
            (org_id, id, ad_account_id, legal_entity_id, launch_id, slot, level, external_id, name, configured_status)
-         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'active'),
-                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'active'),
-                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'active')`,
+         VALUES ($1, $2, $3, $4, $5, 'campaign', 'campaign', $6, $7, 'paused'),
+                ($1, $8, $3, $4, $5, 'ad_set', 'ad_set', $9, $10, 'paused'),
+                ($1, $11, $3, $4, $5, 'ad_1', 'ad', $12, $13, 'paused')`,
         [
           o.orgId,
           randomUUID(),
@@ -305,7 +305,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       rt.execute('ads.optimization.guardrails_set', { adAccountId: a.accountId, targetCpaVnd: '120000' }, { actor: asUser(b.owner), orgId: b.orgId }),
     ).rejects.toMatchObject({ status: 404 });
     await expect(
-      runAdsOptimizationEvaluation({ runtime: rt }, { actor: asUser(b.owner), orgId: b.orgId }, { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' }),
+      runAdsOptimizationEvaluation({ runtime: rt }, { actor: asUser(b.owner), orgId: b.orgId }, { adAccountId: a.accountId, language: 'vi', mode: 'deterministic', idempotencyKey: randomUUID() }),
     ).rejects.toMatchObject({ status: 404 });
 
     // Viewer is refused 403 on all endpoints.
@@ -327,7 +327,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     const memberEval = await runAdsOptimizationEvaluation(
       { runtime: rt },
       { actor: asUser(a.member), orgId: a.orgId },
-      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' },
+      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic', idempotencyKey: randomUUID() },
     );
     const memberScale = memberEval.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(memberScale?.proposedDailyBudget).toBe('720000');
@@ -341,13 +341,26 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     ).rejects.toMatchObject({ status: 403 });
 
     // Owner sees cap clamping: monthlyCap/31 = floor(20000000/31) = 645161 < dailyCap 650000 -> clamped to 645161.
+    const ownerEvalKey = randomUUID();
     const ownerEval = await runAdsOptimizationEvaluation(
       { runtime: rt },
       { actor: asUser(a.owner), orgId: a.orgId },
-      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic' },
+      { adAccountId: a.accountId, language: 'vi', mode: 'deterministic', idempotencyKey: ownerEvalKey },
     );
     const ownerScale = ownerEval.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(ownerScale?.proposedDailyBudget).toBe('645161');
+
+    // Member reading state AFTER owner persisted the cap-clamped snapshot MUST NOT see the cap-clamped 645161 ceiling.
+    const memberStateAfterOwner = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId });
+    const memberReadScale = memberStateAfterOwner.latestSnapshot?.proposals.find((p) => p.actionKind === 'scale_winner');
+    expect(memberReadScale).toBeDefined();
+    expect(memberReadScale?.proposedDailyBudget).not.toBe('645161');
+    expect(memberReadScale?.proposedDailyBudget).toBe('720000');
+
+    // Deleting account history must clear optimization_snapshot to NULL atomically.
+    await rt.execute('ads.account.delete_history', { adAccountId: a.accountId }, { actor: asUser(a.owner), orgId: a.orgId });
+    const afterDelete = await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.owner), orgId: a.orgId });
+    expect(afterDelete.latestSnapshot).toBeNull();
   });
 
   it('persists guardrails, runs deterministic VND optimization + Owner Decision A2 1-tap proposals with ZERO direct ad_manage_change writes', async () => {
@@ -428,12 +441,19 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       results: { purchase: '8', revenue: '1800000' },
     });
 
-    // 3. Evaluate with AI off (deterministic fallback)
+    // 3. Evaluate with AI off (deterministic fallback) + verify idempotency key replay
+    const evalKey = randomUUID();
     const evalRes = await runAdsOptimizationEvaluation(
       { runtime: rt },
       { actor: asUser(o.owner), orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7 },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7, idempotencyKey: evalKey },
     );
+    const evalReplay = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(o.owner), orgId: o.orgId },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', windowDays: 7, idempotencyKey: evalKey },
+    );
+    expect(evalReplay.evaluatedAt).toBe(evalRes.evaluatedAt);
     expect(evalRes.aiState).toBe('ai_off');
     expect(evalRes.deterministicFallback).toBe(true);
     expect(evalRes.summary.campaignsEvaluated).toBe(4);
@@ -572,7 +592,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     const okRes: AdsOptimizationEvaluationView = await runAdsOptimizationEvaluation(
       { runtime: rt, analyze: meteredAnalyze },
       { actor: ownerActor, orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: randomUUID() },
     );
     expect(okRes.aiState).toBe('ok');
     expect(okRes.deterministicFallback).toBe(false);
@@ -594,7 +614,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     const pausedRes = await runAdsOptimizationEvaluation(
       { runtime: rt, analyze: meteredAnalyze },
       { actor: ownerActor, orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: randomUUID() },
     );
     expect(pausedRes.aiState).toBe('paused');
     expect(pausedRes.deterministicFallback).toBe(true);
@@ -612,7 +632,7 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
     const budgetRes = await runAdsOptimizationEvaluation(
       { runtime: rt, analyze: meteredAnalyze },
       { actor: ownerActor, orgId: o.orgId },
-      { adAccountId: o.accountId, language: 'vi', mode: 'auto' },
+      { adAccountId: o.accountId, language: 'vi', mode: 'auto', idempotencyKey: randomUUID() },
     );
     expect(budgetRes.aiState).toBe('budget');
     expect(budgetRes.deterministicFallback).toBe(true);

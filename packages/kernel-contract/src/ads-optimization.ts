@@ -4,7 +4,7 @@
 // metered Uy optimization evaluations, and 1-tap human-in-the-loop VND proposals (Owner Decision A2).
 // All monetary, CPA, ROAS, percentage, and frequency values are decimal strings (never JS floats).
 import { z } from 'zod';
-import { zAdsCallToAction } from './ads-campaign.ts';
+import { zAdsAdVariant } from './ads-campaign.ts';
 import { zId } from './schemas.ts';
 
 function parseScaledInt(raw: string, scale: number): bigint | null {
@@ -112,6 +112,7 @@ export type AdsOptimizationAiState = (typeof ADS_OPTIMIZATION_AI_STATES)[number]
 
 export const ADS_OPTIMIZATION_SUBMIT_BLOCKED_REASONS = [
   'unmanaged_launch',
+  'missing_destination_url',
   'write_disabled',
   'account_write_disabled',
   'launches_blocked',
@@ -172,12 +173,12 @@ export const ADS_OPTIMIZATION_ROAS_RANGE_ISSUE = {
 };
 
 export function validAdsOptimizationGuardrails(v: AdsOptimizationGuardrailsOverrides): boolean {
-  if (v.minRoas && v.scaleWinnerRoas) {
-    const minR = parseScaledInt(v.minRoas, 2);
-    const scaleR = parseScaledInt(v.scaleWinnerRoas, 2);
-    if (minR !== null && scaleR !== null && scaleR < minR) return false;
-  }
-  return true;
+  const effectiveMin = v.minRoas ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.minRoas;
+  const effectiveScale = v.scaleWinnerRoas ?? DEFAULT_ADS_OPTIMIZATION_GUARDRAILS.scaleWinnerRoas;
+  const minR = parseScaledInt(effectiveMin, 2);
+  const scaleR = parseScaledInt(effectiveScale, 2);
+  if (minR === null || scaleR === null) return false;
+  return scaleR >= minR;
 }
 
 export const zAdsOptimizationGuardrailsSetInput = zAdsOptimizationGuardrailsOverrides.refine(
@@ -206,7 +207,7 @@ export type AdsOptimizationMetricsSnapshot = z.infer<typeof zAdsOptimizationMetr
 export const zAdsCreativeRefreshVariant = z.strictObject({
   headline: z.string().trim().min(1).max(100),
   primaryText: z.string().trim().min(1).max(500),
-  callToAction: zAdsCallToAction,
+  callToAction: zAdsAdVariant.shape.callToAction,
   hook: z.string().trim().min(1).max(160),
 });
 export type AdsCreativeRefreshVariant = z.infer<typeof zAdsCreativeRefreshVariant>;

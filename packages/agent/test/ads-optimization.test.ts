@@ -276,6 +276,111 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
       projectedDailyImpact: '90000',
     });
   });
+
+  it('preserves explicit zero revenue as ROAS 0.00, keeps pause_bleeder submittable when write switches are off, blocks rotate without HTTPS URL, and ranks before MAX_PROPOSALS slicing', () => {
+    // 1. Explicit revenue: '0' -> ROAS 0.00 (< minRoas 2.00) -> lower_budget; pause_bleeder allowed even when write switches off.
+    const zeroRevAndWriteOff = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        writeEnabled: false,
+        accountWriteEnabled: false,
+        launchesBlocked: true,
+        campaigns: [
+          {
+            launchId: LAUNCH_BLEEDER,
+            externalObjectId: 'camp_pause_off',
+            campaignName: 'Bleeder Write Off',
+            currentDailyBudget: '250000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '350000', results: '0', impressions: '2500', clicks: '20', reach: '1800' },
+            ],
+            baselineDays: [],
+          },
+          {
+            launchId: LAUNCH_ROAS,
+            externalObjectId: 'camp_zero_rev',
+            campaignName: 'Zero Revenue ROAS',
+            currentDailyBudget: '400000',
+            hasManageableObject: true,
+            windowDays: [
+              { day: '2026-12-25', spend: '200000', results: '2', revenue: '0', impressions: '3000', clicks: '60', reach: '2000' },
+            ],
+            baselineDays: [],
+          },
+          {
+            launchId: LAUNCH_FATIGUED,
+            externalObjectId: 'camp_no_url',
+            campaignName: 'Fatigued Without URL',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            canRotateCreative: false,
+            windowDays: [
+              { day: '2026-12-25', spend: '150000', results: '2', revenue: '450000', impressions: '4000', clicks: '40', reach: '1000' },
+            ],
+            baselineDays: [
+              { day: '2026-12-10', spend: '150000', results: '4', revenue: '600000', impressions: '4000', clicks: '100', reach: '2500' },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const pauseOff = zeroRevAndWriteOff.proposals.find((p) => p.externalObjectId === 'camp_pause_off');
+    expect(pauseOff?.actionKind).toBe('pause_bleeder');
+    expect(pauseOff?.canSubmitApproval).toBe(true);
+    expect(pauseOff?.submitBlockedReason).toBeNull();
+
+    const zeroRev = zeroRevAndWriteOff.proposals.find((p) => p.externalObjectId === 'camp_zero_rev');
+    expect(zeroRev?.actionKind).toBe('lower_budget');
+    expect(zeroRev?.reasonCode).toBe('roas_below_guardrail');
+    expect(zeroRev?.metrics.roas).toBe('0.00');
+    expect(zeroRev?.canSubmitApproval).toBe(false);
+    expect(zeroRev?.submitBlockedReason).toBe('write_disabled');
+
+    // Missing destination URL check when write switches are enabled
+    const missingUrlRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        campaigns: [
+          {
+            launchId: LAUNCH_FATIGUED,
+            externalObjectId: 'camp_no_url',
+            campaignName: 'Fatigued Without URL',
+            currentDailyBudget: '200000',
+            hasManageableObject: true,
+            canRotateCreative: false,
+            windowDays: [
+              { day: '2026-12-25', spend: '150000', results: '2', revenue: '450000', impressions: '4000', clicks: '40', reach: '1000' },
+            ],
+            baselineDays: [
+              { day: '2026-12-10', spend: '150000', results: '4', revenue: '600000', impressions: '4000', clicks: '100', reach: '2500' },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(missingUrlRes.proposals[0]?.canSubmitApproval).toBe(false);
+    expect(missingUrlRes.proposals[0]?.submitBlockedReason).toBe('missing_destination_url');
+
+    // 2. MAX_PROPOSALS (20) sorts by priority + projected daily impact BEFORE slicing and summing.
+    const manyCampaigns = Array.from({ length: 25 }, (_, i) => ({
+      launchId: null,
+      externalObjectId: `camp_many_${i}`,
+      campaignName: `Bleeder ${i}`,
+      currentDailyBudget: String((i + 1) * 100000),
+      hasManageableObject: false,
+      windowDays: [
+        { day: '2026-12-25', spend: '350000', results: '0', impressions: '2000', clicks: '15', reach: '1500' },
+      ],
+      baselineDays: [],
+    }));
+    const ranked = evaluateAdsOptimizationMetrics(makeEvalInput({ campaigns: manyCampaigns }));
+    expect(ranked.proposals).toHaveLength(20);
+    // Highest daily budget (25 * 100000 = 2500000) must be first, and lowest 5 (100000..500000) dropped.
+    expect(ranked.proposals[0]?.externalObjectId).toBe('camp_many_24');
+    expect(ranked.proposals[19]?.externalObjectId).toBe('camp_many_5');
+    // Sum of 600000..2500000 = 20 * (600000 + 2500000) / 2 = 31000000
+    expect(ranked.summary.projectedDailySavings).toBe('31000000');
+  });
 });
 
 describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
@@ -425,7 +530,18 @@ describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
       ),
     ).toEqual({ kind: 'refused', code: 'INVALID' });
 
-    // Prohibited medical/guaranteed cure claim in creative refresh variant
+    // Cross-proposal number leakage: citing rotate proposal's spend (150000) in bleeder proposal's rationale
+    expect(
+      verifyAdsOptimizationOutput(
+        {
+          uySummary: 'Tong chi 500000VND trong 7 ngay.',
+          proposals: [{ proposalKey: bleeder.proposalKey, rationale: 'Chien dich nay chi 450000VND.' }],
+        },
+        input,
+      ),
+    ).toEqual({ kind: 'refused', code: 'FIGURES' });
+
+    // Prohibited medical/guaranteed cure claim (zero numbers -> verifies POLICY, not FIGURES)
     expect(
       verifyAdsOptimizationOutput(
         {
@@ -437,7 +553,7 @@ describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
               creativeRefreshVariants: [
                 {
                   headline: 'Chua dut diem benh',
-                  primaryText: 'Cam ket chua khoi benh 100% sau mot tuan.',
+                  primaryText: 'Cam ket chua khoi benh sau mot tuan su dung.',
                   callToAction: 'learn_more',
                   hook: 'Hook',
                 },

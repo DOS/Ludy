@@ -17,7 +17,7 @@ import {
   type AdsOptimizationGuardrailsOverrides,
   type AdsOptimizationProposal,
 } from '@ludy/kernel-contract';
-import { tidyMoneyInput } from './money-input.ts';
+import { parseMoneyInput } from './money-input.ts';
 
 export interface AdsOptimizationGuardrailsForm {
   targetCpaVnd: string;
@@ -78,8 +78,8 @@ export type GuardrailsFormValidationError =
 export function parseGuardrailsForm(
   form: AdsOptimizationGuardrailsForm,
 ): { ok: true; value: AdsOptimizationGuardrailsOverrides } | { ok: false; field: GuardrailsFormValidationError } {
-  const targetCpa = tidyMoneyInput(form.targetCpaVnd).trim();
-  if (!zAdsOptMoney.safeParse(targetCpa).success) return { ok: false, field: 'targetCpaVnd' };
+  const targetCpa = parseMoneyInput(form.targetCpaVnd);
+  if (targetCpa === null || !zAdsOptMoney.safeParse(targetCpa).success) return { ok: false, field: 'targetCpaVnd' };
 
   const cpaMult = form.cpaAlertMultiplier.trim().replace(',', '.');
   if (!zAdsOptMultiplier.safeParse(cpaMult).success) return { ok: false, field: 'cpaAlertMultiplier' };
@@ -87,8 +87,8 @@ export function parseGuardrailsForm(
   const minRoas = form.minRoas.trim().replace(',', '.');
   if (!zAdsOptRoas.safeParse(minRoas).success) return { ok: false, field: 'minRoas' };
 
-  const maxZero = tidyMoneyInput(form.maxZeroResultSpendVnd).trim();
-  if (!zAdsOptMoney.safeParse(maxZero).success) return { ok: false, field: 'maxZeroResultSpendVnd' };
+  const maxZero = parseMoneyInput(form.maxZeroResultSpendVnd);
+  if (maxZero === null || !zAdsOptMoney.safeParse(maxZero).success) return { ok: false, field: 'maxZeroResultSpendVnd' };
 
   const scaleRoas = form.scaleWinnerRoas.trim().replace(',', '.');
   if (!zAdsOptRoas.safeParse(scaleRoas).success) return { ok: false, field: 'scaleWinnerRoas' };

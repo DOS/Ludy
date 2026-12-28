@@ -105,6 +105,8 @@ function blockedReasonLabel(reason: AdsOptimizationSubmitBlockedReason, t: AdsTr
   switch (reason) {
     case 'unmanaged_launch':
       return t('optimization.blocked.unmanaged_launch');
+    case 'missing_destination_url':
+      return t('optimization.blocked.missing_destination_url');
     case 'write_disabled':
       return t('optimization.blocked.write_disabled');
     case 'account_write_disabled':
@@ -152,16 +154,32 @@ export function AdsOptimizationPanel({
   const [guardrailsError, setGuardrailsError] = useState<string | null>(null);
   const [submittingKey, setSubmittingKey] = useState<string | null>(null);
 
-  const evalKeyRef = useRef<KeyHolder>({});
-  const guardrailsKeyRef = useRef<KeyHolder>({});
+  const evalKeyRef = useRef<KeyHolder | null>(null);
+  const saveGuardrailsKeyRef = useRef<KeyHolder | null>(null);
+  const resetGuardrailsKeyRef = useRef<KeyHolder | null>(null);
   const submitKeysRef = useRef<Map<string, KeyHolder>>(new Map());
+  const hydratedAccountRef = useRef<string | null>(null);
+  const hydratedGuardrailsAtRef = useRef<string | null>(null);
 
   useEffect(() => {
     const data = stateQuery.data;
     if (!data) return;
-    setWindowDays(data.guardrails.effective.evaluationWindowDays);
-    setGuardrailsForm(guardrailsToForm(data.guardrails.effective));
-  }, [stateQuery.data]);
+    const acctChanged = hydratedAccountRef.current !== data.adAccountId;
+    const guardrailsChanged = hydratedGuardrailsAtRef.current !== data.guardrails.updatedAt;
+    if (acctChanged) {
+      hydratedAccountRef.current = data.adAccountId;
+      hydratedGuardrailsAtRef.current = data.guardrails.updatedAt;
+      setWindowDays(data.snapshot?.windowDays ?? data.guardrails.effective.evaluationWindowDays);
+      setGuardrailsForm(guardrailsToForm(data.guardrails.effective));
+      evalKeyRef.current = null;
+      saveGuardrailsKeyRef.current = null;
+      resetGuardrailsKeyRef.current = null;
+      submitKeysRef.current.clear();
+    } else if (guardrailsChanged && !showGuardrails) {
+      hydratedGuardrailsAtRef.current = data.guardrails.updatedAt;
+      setGuardrailsForm(guardrailsToForm(data.guardrails.effective));
+    }
+  }, [stateQuery.data, showGuardrails]);
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({
@@ -170,16 +188,21 @@ export function AdsOptimizationPanel({
   };
 
   const evaluateMutation = useMutation({
-    mutationFn: (mode: 'auto' | 'deterministic') =>
-      orpc.ads.optimizationEvaluate.call({
+    mutationFn: (mode: 'auto' | 'deterministic') => {
+      const lang = locale === 'en' ? 'en' : 'vi';
+      const sig = `eval:${account.id}:${windowDays}:${mode}:${lang}`;
+      const held = keyFor(evalKeyRef.current, sig);
+      evalKeyRef.current = held;
+      return orpc.ads.optimizationEvaluate.call({
         adAccountId: account.id,
         windowDays,
         mode,
-        language: locale === 'en' ? 'en' : 'vi',
-        idempotencyKey: keyFor(evalKeyRef.current),
-      }),
+        language: lang,
+        idempotencyKey: held.key,
+      });
+    },
     onSuccess: async () => {
-      evalKeyRef.current = {};
+      evalKeyRef.current = null;
       await invalidate();
       toast.success(t('optimization.evaluateSuccess'));
     },
@@ -189,14 +212,18 @@ export function AdsOptimizationPanel({
   });
 
   const saveGuardrailsMutation = useMutation({
-    mutationFn: (payload: ReturnType<typeof parseGuardrailsForm> & { ok: true }) =>
-      orpc.ads.optimizationGuardrailsSet.call({
+    mutationFn: (payload: ReturnType<typeof parseGuardrailsForm> & { ok: true }) => {
+      const sig = `save:${account.id}:${JSON.stringify(payload.value)}`;
+      const held = keyFor(saveGuardrailsKeyRef.current, sig);
+      saveGuardrailsKeyRef.current = held;
+      return orpc.ads.optimizationGuardrailsSet.call({
         adAccountId: account.id,
         ...payload.value,
-        idempotencyKey: keyFor(guardrailsKeyRef.current),
-      }),
+        idempotencyKey: held.key,
+      });
+    },
     onSuccess: async () => {
-      guardrailsKeyRef.current = {};
+      saveGuardrailsKeyRef.current = null;
       setGuardrailsError(null);
       setShowGuardrails(false);
       await invalidate();
@@ -208,8 +235,11 @@ export function AdsOptimizationPanel({
   });
 
   const resetGuardrailsMutation = useMutation({
-    mutationFn: () =>
-      orpc.ads.optimizationGuardrailsSet.call({
+    mutationFn: () => {
+      const sig = `reset:${account.id}`;
+      const held = keyFor(resetGuardrailsKeyRef.current, sig);
+      resetGuardrailsKeyRef.current = held;
+      return orpc.ads.optimizationGuardrailsSet.call({
         adAccountId: account.id,
         targetCpaVnd: null,
         cpaAlertMultiplier: null,
@@ -222,10 +252,11 @@ export function AdsOptimizationPanel({
         fatigueFrequencyThreshold: null,
         fatigueMinImpressions: null,
         evaluationWindowDays: null,
-        idempotencyKey: keyFor(guardrailsKeyRef.current),
-      }),
+        idempotencyKey: held.key,
+      });
+    },
     onSuccess: async () => {
-      guardrailsKeyRef.current = {};
+      resetGuardrailsKeyRef.current = null;
       setGuardrailsError(null);
       await invalidate();
       toast.success(t('optimization.guardrails.resetDone'));
@@ -237,16 +268,14 @@ export function AdsOptimizationPanel({
 
   const submitProposalMutation = useMutation({
     mutationFn: (proposal: AdsOptimizationProposal) => {
-      let holder = submitKeysRef.current.get(proposal.proposalKey);
-      if (!holder) {
-        holder = {};
-        submitKeysRef.current.set(proposal.proposalKey, holder);
-      }
+      const sig = `submit:${account.id}:${proposal.proposalKey}`;
+      const held = keyFor(submitKeysRef.current.get(proposal.proposalKey) ?? null, sig);
+      submitKeysRef.current.set(proposal.proposalKey, held);
       setSubmittingKey(proposal.proposalKey);
       return orpc.ads.optimizationSubmitProposal.call({
         adAccountId: account.id,
         proposalKey: proposal.proposalKey,
-        idempotencyKey: keyFor(holder),
+        idempotencyKey: held.key,
       });
     },
     onSuccess: async (res) => {
@@ -576,7 +605,9 @@ export function AdsOptimizationPanel({
                               </Badge>
                             )}
                           </div>
-                          <p className="truncate text-sm font-semibold text-foreground">{p.campaignName}</p>
+                          <p className="break-words text-sm font-semibold text-foreground">
+                            {p.campaignName}
+                          </p>
                         </div>
 
                         <div className="shrink-0 text-left sm:text-right">

@@ -34127,6 +34127,7 @@ export const en = {
         no_manageable_object: 'No manageable ad set found on this live launch.',
         cap_exceeded: 'Proposed daily budget already meets active spend caps.',
         pending_proposal: 'A pending approval proposal already exists in Inbox.',
+        missing_destination_url: 'This campaign has no valid HTTPS destination URL for a creative refresh launch.',
       },
       kpi: {
         windowSpend: 'Window spend',
