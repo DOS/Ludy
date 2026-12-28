@@ -27,6 +27,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
+import { CostingOverheadModal } from '../components/finance/costing-overhead-modal.tsx';
 import { CostingProjectPnlControls, CostingProjectPnlTab } from '../components/finance/costing-project-pnl-tab.tsx';
 import {
   CardSkeleton,
@@ -40,6 +41,7 @@ import {
 } from '../components/ui.tsx';
 import { normalizeOrgCurrency, useOrgCurrency } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { canManageCostingTargetsRole, canProposeOverheadRole } from '../lib/costing-overhead.ts';
 import {
   buildProjectPnlCsv,
   buildProjectPnlQuarterOptions,
@@ -57,6 +59,7 @@ type StatusFilter = 'all' | 'loss' | 'thin' | 'healthy';
 const COSTING_TABS: readonly CostingTab[] = ['sku', 'customer', 'channel', 'projects'];
 const DIMENSION_TABS: readonly Exclude<CostingTab, 'projects'>[] = ['sku', 'customer', 'channel'];
 const STATUS_FILTERS: readonly StatusFilter[] = ['all', 'loss', 'thin', 'healthy'];
+const EMPTY_SEED_BUCKETS: readonly CostingProjectPnlBucketOut[] = [];
 
 function normalizeSearch(value: string): string {
   return value
@@ -109,6 +112,10 @@ export function FinanceCostingPage() {
   const [activeTab, setActiveTab] = useState<CostingTab>('sku');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+  const [overheadOpen, setOverheadOpen] = useState(false);
+
+  const canManageTargets = orgMatchesSlug && canManageCostingTargetsRole(org.data?.role);
+  const canProposeOverhead = orgMatchesSlug && canProposeOverheadRole(org.data?.role);
 
   const prevScopeRef = useRef<{ slug: string | undefined; legalEntityId: string | undefined }>({
     slug,
@@ -127,6 +134,7 @@ export function FinanceCostingPage() {
     setActiveTab('sku');
     setStatusFilter('all');
     setSearch('');
+    setOverheadOpen(false);
   }, [slug, entity.legalEntityId, today]);
 
   const isProjectsTab = activeTab === 'projects';
@@ -731,6 +739,7 @@ export function FinanceCostingPage() {
               onQuarterChange={setProjectQuarter}
               kindFilter={projectKindFilter}
               onKindFilterChange={setProjectKindFilter}
+              onOpenOverhead={() => setOverheadOpen(true)}
             />
           )}
 
@@ -857,6 +866,7 @@ export function FinanceCostingPage() {
                 effectiveCurrency={effectiveCurrency}
                 hasActiveFilters={projectsHaveActiveFilters}
                 hasKindFilter={projectKindFilter !== 'all'}
+                canManageTargets={canManageTargets}
                 onResetFilters={() => {
                   setSearch('');
                   setStatusFilter('all');
@@ -867,6 +877,18 @@ export function FinanceCostingPage() {
           </TabsContent>
         </Tabs>
       </Card>
+
+      <CostingOverheadModal
+        open={orgMatchesSlug && overheadOpen}
+        onOpenChange={setOverheadOpen}
+        slug={slug}
+        legalEntityId={entity.legalEntityId}
+        initialMonth={month}
+        monthOptions={months}
+        currency={effectiveCurrency}
+        canPropose={canProposeOverhead}
+        seedBuckets={projectReport?.projects ?? EMPTY_SEED_BUCKETS}
+      />
     </PageCanvas>
   );
 }

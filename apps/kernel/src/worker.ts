@@ -148,7 +148,7 @@ import {
 import { pruneMarketplaceColumnChecks, runMarketplacePurge, runMarketplaceRetention } from './marketplace-retention.ts';
 import { MAX_STOCK_PUSH_ROUNDS, runMarketplaceStockPush, type MarketplaceStockPushJob } from './marketplace-stock-push-job.ts';
 import { runBankStatementRetention } from './bank-statement-retention.ts';
-import { runMeetingsTranscribe, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
+import { runMeetingsTranscribe, shouldAutoTranscribeRecordedMedia, type MeetingsSummaryWriter, type MeetingsTranscribeDeps, type MeetingsTranscribeJob } from './meetings-transcribe.ts';
 import { runMeetingsLiveNotes, type MeetingsLiveNotesDeps, type MeetingsLiveNotesJob } from './meetings-live-notes.ts';
 import { createShredRefSync, pruneStaleBriefDrafts, pruneStaleCalendarAgenda, replayShreds, runMeetingsRetention, sweepMeetingMedia } from './meetings-retention.ts';
 import { CRM_BOOKING_DEPOSIT_EXPIRE_CRON, CRM_BOOKING_PREP_CRON, CRM_DEAL_STALE_CRON, CRM_ENRICHMENT_SWEEP_CRON, CRM_IMPORT_EXPIRE_CRON, CRM_RETAINER_RENEWAL_CRON, CRM_SHIPMENT_STALE_CRON, CRM_SHIPMENT_TRACK_CRON, CRM_WHATSAPP_TEMPLATE_STALE_CRON, CRM_ZNS_STALE_CRON, listPendingShipmentQuotes, raiseCrmNextSteps, sweepBookingDepositExpiry, sweepBookingPrep, sweepBookingPrepEnded, sweepCrmEnrichmentBatches, sweepCrmImports, sweepCrmLeadScoreDecay, sweepCrmRetainerRenewals, sweepCrmShipmentPii, sweepExpiredDyBundles, sweepPendingQuoteSelfAccepts, sweepPreMeetingBriefs, sweepPreMeetingBriefsExpired, sweepShipmentTracking, sweepStaleOrderShipments, sweepStaleWhatsAppTemplateQueued, sweepStaleZnsQueued } from './crm-worker.ts';
@@ -1681,6 +1681,9 @@ export interface WorkerDeps {
   meetingsBriefWriter?: MeetingsBriefWriter | null;
   // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero AI calls.
   vyRoutineWriter?: VyRoutineWriter | null;
+  // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
+  // null skips automated post-call summary chaining while keeping transcription active.
+  meetingsSummaryWriter?: MeetingsSummaryWriter | null;
   // crove-extract (plan §7.6): every PDF, XML and MIME parse happens there, never in this process.
   extract: ExtractClient;
   inboundDomain: string | null;
@@ -3287,12 +3290,14 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       broker: deps.channels.broker,
       provider: deps.meetingsTranscribe.provider,
       measurer: deps.meetingsTranscribe.measurer,
+      summaryWriter: deps.meetingsSummaryWriter ?? null,
       price: { inputPerMTok: deps.aiPrice?.inputPerMTok ?? '0', outputPerMTok: deps.aiPrice?.outputPerMTok ?? '0', audioPerMinute: deps.aiPrice?.audioPerMinute ?? '0' },
       billingSnapshot,
     };
     await boss.work<MeetingsTranscribeJob>(QUEUES.meetingsTranscribe, { batchSize: 1 }, async ([job]) => {
       // The audio is opened through a kernel command, which no gate refuses: an org whose Meetings is off (ADR-0053) must not have it sent to a provider.
-      if (job && (await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) await runMeetingsTranscribe(transcribeDeps, job.data);
+      if (!job || !(await deps.runtime.appOn(job.data.orgId, 'meetings', { fresh: true }))) return;
+      await runMeetingsTranscribe(transcribeDeps, job.data);
     });
     // Live notes (#3110, L4a-2): one job per window the recorder's tick started, on the same provider and never retried for the same reason.
     const liveDeps: MeetingsLiveNotesDeps = { ...transcribeDeps };
@@ -6848,6 +6853,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.transcript.requested') {
                 const transcribeJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId: String(row.payload.meetingId), runId: String(row.payload.runId), agentId: String(row.payload.agentId) };
                 await boss.send(QUEUES.meetingsTranscribe, transcribeJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, transcribeJob.runId), retryLimit: 0, expireInSeconds: 4 * 3600 });
+              }
+              // Post-call verified complete audio arrived (#13450): enqueue idempotent auto-transcribe (+ private auto-summary chain) carrying org/meeting ids only;
+              // recovery joins (complete: false) are skipped so audio_used_at stays unset and a late complete upload can still replace the joined audio (#3187).
+              if (deps.runtime.installed('meetings') && deps.meetingsTranscribe && deps.channels?.broker && row.type === 'meetings.media.recorded' && shouldAutoTranscribeRecordedMedia(row.payload)) {
+                const meetingId = String(row.payload.meetingId);
+                const autoJob: MeetingsTranscribeJob = { orgId: row.org_id, meetingId, autoStart: true };
+                await boss.send(QUEUES.meetingsTranscribe, autoJob, { singletonKey: jobKey(row.org_id, QUEUES.meetingsTranscribe, `auto:${meetingId}`), retryLimit: 0, expireInSeconds: 4 * 3600 });
               }
               // A member uploaded a .docx or .pdf transcript (#7688): ids, the kind and the size in the job, never the file or its name. Like every meetings event it is dropped, not parked, while Meetings is off.
               if (deps.runtime.installed('meetings') && row.type === 'meetings.transcript_extract.queued') {

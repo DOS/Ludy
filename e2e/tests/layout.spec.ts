@@ -117,8 +117,7 @@ test('the top bar and sidebar stay fixed without vertical icon shift, and each a
       urlPath.endsWith('/overview') ||
       urlPath.endsWith('/messenger') ||
       urlPath.endsWith('/vy') ||
-      urlPath.endsWith('/notifications') ||
-      urlPath.endsWith('/social/inbox');
+      urlPath.endsWith('/notifications');
     if (isRailOnlyRoute) {
       await expect(desktopSidebar).toHaveCount(0);
       links.add(urlPath);

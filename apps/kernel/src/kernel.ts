@@ -9,7 +9,7 @@ import { configureUploadTimeouts } from './upload-timeouts.ts';
 import type { HashAnchorProvider } from '@ludy/sign';
 import { resolveHashAnchorProviderFromConfig, setSignHashAnchorProvider } from './sign-anchor.ts';
 import { memberMeter } from './ai-meter.ts';
-import { createMeetingsBriefWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
+import { createMeetingsBriefWriter, createMeetingsSummaryWriter, summaryModelPort, type ModelPort } from './member-vy-ports.ts';
 import { calendarHolidayOverridesFor, calendarLayerProviders, managedCalendarEventsFor } from './calendar-layers.ts';
 import {
   AdsAutopilotNoteWriter,
@@ -147,6 +147,7 @@ import { createBitbucketTransport, createGitlabTransport, githubTransport } from
 import { adsBusy, adsCommands, adsManifest, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsManifest, analyticsQueries } from '@ludy/mod-analytics';
 import { messengerCommands, messengerManifest, messengerQueries, setMessengerWebhookBrokerAvailable } from '@ludy/mod-messenger';
+import { mailCommands, mailManifest, mailQueries } from '@ludy/mod-mail';
 import { buildEmailCommands, configureEmail, emailManifest, emailQueries, setEmailWebhookBrokerAvailable } from '@ludy/mod-email';
 import { meetingsBusy, meetingsCommands, meetingsManifest, meetingsQueries, setBotEnabled, setBotRtmsEnabled, setMeetingVideoImport, setSummaryEnabled, setTranscribeBroker, setTranscribeEnabled, setTranslationTargets } from '@ludy/mod-meetings';
 import {
@@ -628,6 +629,7 @@ export function moduleDefinitions(
     hr: () => ({ commands: hrCommands, queries: hrQueries }),
     analytics: () => ({ commands: analyticsCommands, queries: [...analyticsQueries] }),
     messenger: () => ({ commands: messengerCommands, queries: [...messengerQueries] }),
+    mail: () => ({ commands: mailCommands, queries: [...mailQueries] }),
   };
   const enabled = config.LUDY_MODULES.map((module) => all[module]());
   return { commands: enabled.flatMap((m) => m.commands), queries: enabled.flatMap((m) => m.queries) };
@@ -671,6 +673,7 @@ const MODULE_MANIFESTS: Record<ModuleId, ModuleManifest> = {
   hr: hrManifest,
   analytics: analyticsManifest,
   messenger: messengerManifest,
+  mail: mailManifest,
 };
 
 export function moduleManifests(config: Pick<Config, 'LUDY_MODULES'>): ModuleManifest[] {
@@ -2059,6 +2062,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             retainerRenewalWriter: resolved.inboxReader?.retainerRenewalWords ? { retainerRenewalWords: resolved.inboxReader.retainerRenewalWords.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             vyRoutineWriter: resolved.vyRoutineWriter,
+            meetingsSummaryWriter: summaryEnabled(config) && resolved.summaryModel ? createMeetingsSummaryWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
             revoker: resolved.identity.revoker,

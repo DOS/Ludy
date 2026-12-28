@@ -3,8 +3,8 @@
 
 import type { ColumnType, Generated } from 'kysely';
 
-/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics, ludy_messenger that ludy_tenant may read. */
-export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMeetingsSchema & LudyMessengerSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
+/** Every table of ludy_kernel, ludy_finance, ludy_social, ludy_crm, ludy_notes, ludy_ads, ludy_hr, ludy_meetings, ludy_projects, ludy_sign, ludy_email, ludy_analytics, ludy_messenger, ludy_mail that ludy_tenant may read. */
+export type Database = LudyAdsSchema & LudyAnalyticsSchema & LudyCrmSchema & LudyEmailSchema & LudyFinanceSchema & LudyHrSchema & LudyKernelSchema & LudyMailSchema & LudyMeetingsSchema & LudyMessengerSchema & LudyNotesSchema & LudyProjectsSchema & LudySignSchema & LudySocialSchema;
 
 /**
  * The insert or update type of a column ludy_tenant may not insert or update: no value but undefined, which
@@ -484,6 +484,17 @@ export interface LudyKernelSchema {
   'ludy_kernel.zalo_broadcast': KernelZaloBroadcastTable;
   'ludy_kernel.zalo_broadcast_config': KernelZaloBroadcastConfigTable;
   'ludy_kernel.zalo_broadcast_opt_out': KernelZaloBroadcastOptOutTable;
+}
+
+export interface LudyMailSchema {
+  'ludy_mail.folder': MailFolderTable;
+  'ludy_mail.mailbox_account': MailMailboxAccountTable;
+  'ludy_mail.mailbox_member': MailMailboxMemberTable;
+  'ludy_mail.message': MailMessageTable;
+  'ludy_mail.message_attachment': MailMessageAttachmentTable;
+  'ludy_mail.thread': MailThreadTable;
+  'ludy_mail.thread_folder': MailThreadFolderTable;
+  'ludy_mail.thread_link': MailThreadLinkTable;
 }
 
 export interface LudyMeetingsSchema {
@@ -6338,6 +6349,7 @@ export interface HrEmployeeDocumentTable {
   erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_hr.employee_lifecycle_change */
@@ -8900,6 +8912,8 @@ export interface KernelMemberVySystemFeatureTable {
   module: ColumnType<string, NotGranted, NotGranted>;
   adr: ColumnType<string, NotGranted, NotGranted>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  allow_user_start: ColumnType<boolean, NotGranted, NotGranted>;
+  counts_only: ColumnType<boolean, NotGranted, NotGranted>;
 }
 
 /** ludy_kernel.member_vy_table */
@@ -9599,6 +9613,158 @@ export interface KernelZaloBroadcastTable {
   failed_count: Generated<number>;
   error_code: string | null;
   sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.folder */
+export interface MailFolderTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  kind: string;
+  name: string;
+  provider_folder_id: string;
+  imap_uidvalidity: string | null;
+  imap_uidnext: string | null;
+  imap_highestmodseq: string | null;
+  unread_count: Generated<number>;
+  sort_order: Generated<number>;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.mailbox_account */
+export interface MailMailboxAccountTable {
+  org_id: string;
+  id: Generated<string>;
+  scope: string;
+  owner_user_id: string | null;
+  provider: string;
+  email_address: string;
+  display_name: string;
+  signature_markdown: Generated<string>;
+  status: Generated<string>;
+  sync_cursor: string | null;
+  last_synced_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  auto_ai_triage_enabled: Generated<boolean>;
+  imap_host: string | null;
+  imap_port: number | null;
+  smtp_host: string | null;
+  smtp_port: number | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.mailbox_member */
+export interface MailMailboxMemberTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  user_id: string;
+  role: string;
+  added_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.message_attachment */
+export interface MailMessageAttachmentTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  message_id: string;
+  filename: string;
+  content_type: string;
+  size_bytes: string;
+  sha256: string;
+  storage_key: string;
+  is_inline: Generated<boolean>;
+  content_id: string | null;
+  invoice_candidate: Generated<boolean>;
+  finance_file_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.message */
+export interface MailMessageTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  thread_id: string;
+  folder_id: string;
+  provider_message_id: string | null;
+  rfc_message_id: string | null;
+  in_reply_to: string | null;
+  references_ids: Generated<string[]>;
+  direction: string;
+  status: string;
+  draft_author_user_id: string | null;
+  draft_visibility: Generated<string>;
+  draft_version: Generated<number>;
+  draft_content_hash: string | null;
+  from_address: string;
+  from_name: string | null;
+  to_addresses: ColumnType<unknown, string | undefined, string>;
+  cc_addresses: ColumnType<unknown, string | undefined, string>;
+  bcc_addresses: ColumnType<unknown, string | undefined, string>;
+  subject: Generated<string>;
+  body_text: Generated<string>;
+  sanitized_html_key: string | null;
+  has_remote_images: Generated<boolean>;
+  sent_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  tainted: Generated<boolean>;
+  external_call_key: string | null;
+  error_code: string | null;
+  search_tsv: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.thread_folder */
+export interface MailThreadFolderTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  folder_id: string;
+  thread_id: string;
+  last_message_at: ColumnType<Date, Date | string, Date | string>;
+}
+
+/** ludy_mail.thread_link */
+export interface MailThreadLinkTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  thread_id: string;
+  target_kind: string;
+  target_id: string;
+  created_by: string;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
+/** ludy_mail.thread */
+export interface MailThreadTable {
+  org_id: string;
+  id: Generated<string>;
+  mailbox_id: string;
+  provider_thread_id: string;
+  subject: Generated<string>;
+  snippet: Generated<string>;
+  participants: ColumnType<unknown, string | undefined, string>;
+  last_message_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  message_count: Generated<number>;
+  unread_count: Generated<number>;
+  is_flagged: Generated<boolean>;
+  is_important: Generated<boolean>;
+  has_attachments: Generated<boolean>;
+  has_invoice_candidate: Generated<boolean>;
+  labels: Generated<string[]>;
+  ai_summary: string | null;
+  ai_action_items: ColumnType<unknown, string | null | undefined, string | null>;
+  ai_category: string | null;
+  ai_tainted: Generated<boolean>;
+  ai_updated_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

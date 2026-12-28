@@ -32,9 +32,11 @@ suite('one live Vy run per member per feature (#3029)', () => {
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal2' as const, sessionId: randomUUID(), mfaAt: Math.floor(Date.now() / 1000) });
   const exec = <T>(who: string, name: string, input: unknown) => runtime.execute<T>(name, input, { actor: asUser(who), orgId });
+  const isSystemOnly = (def: (typeof MEMBER_VY_FEATURES)[keyof typeof MEMBER_VY_FEATURES]): boolean =>
+    'systemStartable' in def && def.systemStartable && !('allowUserStart' in def && def.allowUserStart);
   const start = (who: string, feature: string, subjectId?: string) => {
     const def = MEMBER_VY_FEATURES[feature as keyof typeof MEMBER_VY_FEATURES];
-    if ('systemStartable' in def && def.systemStartable) {
+    if (isSystemOnly(def)) {
       return workerRuntime.execute<{ runId: string; resultId: string; expiresAt: string }>(
         'kernel.member_vy.run.start_daily',
         subjectId ? { userId: who, feature, subjectId } : { userId: who, feature },
@@ -164,7 +166,7 @@ suite('one live Vy run per member per feature (#3029)', () => {
     for (let round = 0; round < 2; round++) {
       for (const feature of FEATURES) {
         const def = MEMBER_VY_FEATURES[feature as keyof typeof MEMBER_VY_FEATURES];
-        if (round > 0 && 'systemStartable' in def && def.systemStartable) {
+        if (round > 0 && isSystemOnly(def)) {
           await expect(start(users.carol, feature)).rejects.toMatchObject({ code: 'VY_RUN_BUSY' });
         } else {
           await start(users.carol, feature);

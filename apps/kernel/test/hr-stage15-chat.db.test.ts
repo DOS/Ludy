@@ -346,6 +346,77 @@ suite('HR Stage 15 chat notifications (Telegram & Slack, CredentialBroker, PDPL 
         ),
       ).rejects.toThrow();
     }
+
+    // Exact uppercase system employee codes (NV-<8 hex>) containing CCCD pass both app and SQL checks (#13217),
+    // including adjacent codes separated by a single space.
+    for (const [idx, title] of [
+      'NV-1ACCCD07',
+      'Ludy HR: Den han danh gia ket thuc thu viec (NV-1ACCCD07)',
+      'NV-1ACCCD07 NV-2BCCCD08',
+    ].entries()) {
+      const ok = await exec<{ deliveryId: string }>('owner', 'hr.chat.enqueue', {
+        channelId: ch.id,
+        kind: 'probation_milestone_reminder',
+        dedupeKey: `nv-code-ok-${idx}`,
+        deepLinkPath: '/cty-15/hr/employees',
+        summaryMeta: { title },
+      });
+      expect(ok.deliveryId).toBeTruthy();
+
+      const inserted = await sqlAdmin<{ id: string }>(
+        `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
+         VALUES ($1, $2, 'test', $3, '/hr/employees', $4::jsonb)
+         RETURNING id`,
+        [orgId, ch.id, `sql-nv-code-ok-${idx}`, JSON.stringify({ title })],
+      );
+      expect(inserted.rows).toHaveLength(1);
+    }
+
+    // Free-text, lowercase, malformed, embedded, and adjacent forbidden keywords stay refused in both app and SQL.
+    for (const [idx, title] of [
+      'CCCD 079123456789',
+      'số CCCD',
+      'luong',
+      'lương',
+      'lu\u031bo\u031bng',
+      'cccd123',
+      'my_cccd',
+      'nv-1acccd07',
+      'NV-1acccd07',
+      'NV-1ACCCD0',
+      'NV-1ACCCD070',
+      'XNV-1ACCCD07',
+      'my_NV-1ACCCD07',
+      'sốNV-1ACCCD07',
+      'so\u0302\u0301NV-1ACCCD07',
+      's\u0301NV-1ACCCD07',
+      'NV-1ACCCD07\u0301',
+      'NV-1ACCCD07-CCCD',
+      'bot12345:NV-1ACCCD07',
+      'hooks.slack.com/services/NV-1ACCCD07',
+      'Ludy HR: luong NV-1ACCCD07',
+      `${'a'.repeat(190)} NV-1ACCCD07`,
+    ].entries()) {
+      await expect(
+        exec('owner', 'hr.chat.enqueue', {
+          channelId: ch.id,
+          kind: 'probation_milestone_reminder',
+          dedupeKey: `nv-code-bad-${idx}`,
+          deepLinkPath: '/cty-15/hr/employees',
+          summaryMeta: { title },
+        }),
+        title,
+      ).rejects.toMatchObject({ code: 'HR_CHAT_PDPL_FORBIDDEN_FIELD' });
+
+      await expect(
+        sqlAdmin(
+          `INSERT INTO ludy_hr.chat_delivery (org_id, channel_id, kind, dedupe_key, deep_link_path, summary_meta)
+           VALUES ($1, $2, 'test', $3, '/hr/employees', $4::jsonb)`,
+          [orgId, ch.id, `sql-nv-code-bad-${idx}`, JSON.stringify({ title })],
+        ),
+        title,
+      ).rejects.toThrow();
+    }
   });
 
   it('delivers link-only Telegram (with URL button) and Slack messages via worker sweep, dedupes, marks 5xx/timeout ambiguous, and never retries permanent 4xx failures', async () => {

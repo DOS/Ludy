@@ -211,6 +211,8 @@ export const zHrProbationReminderDispatchItem = z.object({
   queuedChannels: z.number().int().nonnegative(),
   deduplicated: z.boolean(),
   skippedNoChannel: z.boolean(),
+  skippedRefused: z.boolean().optional(),
+  skipCode: z.string().optional(),
 });
 export type HrProbationReminderDispatchItem = z.infer<typeof zHrProbationReminderDispatchItem>;
 
@@ -221,6 +223,7 @@ export const zHrProbationRemindersResult = z.object({
   queuedCount: z.number().int().nonnegative(),
   deduplicatedCount: z.number().int().nonnegative(),
   skippedNoChannelCount: z.number().int().nonnegative(),
+  skippedRefusedCount: z.number().int().nonnegative().optional(),
   items: z.array(zHrProbationReminderDispatchItem),
 });
 export type HrProbationRemindersResult = z.infer<typeof zHrProbationRemindersResult>;

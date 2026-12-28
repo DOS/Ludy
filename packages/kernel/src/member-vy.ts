@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { tableWrite, zId } from '@ludy/kernel-contract';
+import { parseStoredSections, tableWrite, zId, zMeetingSummaryTemplate, type MeetingSummaryTemplate, type TemplateSection } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { acquireNoteVyLock } from './advisory-lock.ts';
 import {
@@ -47,10 +47,10 @@ export const MEMBER_VY_FEATURES = {
   'notes.todo_suggest': { module: 'notes', expiryMinutes: 30 },
   'notes.todo_plan': { module: 'notes', expiryMinutes: 30 },
   'notes.organize': { module: 'notes', expiryMinutes: 30 },
-  // The recorder's Vy transcribing one meeting in the background (#2578, M4b): the longest run, so the 4 hour cap of the kernel.
-  'meetings.transcribe': { module: 'meetings', expiryMinutes: 240 },
-  // The recorder's Vy summarizing one meeting in the foreground (#2580, M6): one model call over the transcript, the member waiting for it.
-  'meetings.summary': { module: 'meetings', expiryMinutes: 30 },
+  // The recorder's Vy transcribing one meeting in the background (#2578, M4b; #13450 post-call auto-start): the longest run, so the 4 hour cap of the kernel.
+  'meetings.transcribe': { module: 'meetings', expiryMinutes: 240, systemStartable: true, allowUserStart: true, countsOnly: false },
+  // The recorder's Vy summarizing one meeting in the foreground (#2580, M6; #13450 post-call auto-chain): one model call over the transcript, strictly private until copied.
+  'meetings.summary': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: true, countsOnly: false },
   // The recorder's Vy taking live notes of one meeting being recorded (#3110, L4a-2): one run per window of one or two pieces (15 to 30 seconds), so a window that
   // fails or is abandoned never holds the next one; its own key, so it never cuts off a transcription or a summary (#3029).
   'meetings.live_notes': { module: 'meetings', expiryMinutes: 30 },
@@ -65,7 +65,7 @@ export const MEMBER_VY_FEATURES = {
   'meetings.ask': { module: 'meetings', expiryMinutes: 30 },
   'meetings.brief': { module: 'meetings', expiryMinutes: 30 },
   // The member's Vy preparing checked daily prep lines for up to five meetings on the morning briefing (#5073): system-started only when opted in, counts-only result row, never supersedes an active run.
-  'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true },
+  'meetings.brief_daily': { module: 'meetings', expiryMinutes: 30, systemStartable: true, allowUserStart: false, countsOnly: true },
   'meetings.digest': { module: 'meetings', expiryMinutes: 30 },
   // The member's Vy picking which open action items to do first from the first 50 open rows the member's own read found (#8899): one short foreground model call, the member waiting for it, the picks shown and never stored (counts only). Its own key, so it never cuts off a digest, a brief or a question (#3029).
   'meetings.open_focus': { module: 'meetings', expiryMinutes: 30 },
@@ -120,11 +120,21 @@ function isSystemStartableFeature(
 ): feature is Extract<MemberVyFeatureDef, { readonly systemStartable: true }> {
   return 'systemStartable' in feature && feature.systemStartable === true;
 }
+function isUserStartableFeature(feature: MemberVyFeatureDef): boolean {
+  return !isSystemStartableFeature(feature) || ('allowUserStart' in feature && feature.allowUserStart === true);
+}
+function isCountsOnlyFeature(feature: MemberVyFeatureDef): boolean {
+  return isSystemStartableFeature(feature) && (!('countsOnly' in feature) || feature.countsOnly !== false);
+}
 
 const FEATURE_KEYS = Object.keys(MEMBER_VY_FEATURES) as [MemberVyFeature, ...MemberVyFeature[]];
 const CLICK_FEATURE_KEYS = FEATURE_KEYS.filter(
-  (key) => !isSystemStartableFeature(MEMBER_VY_FEATURES[key]),
+  (key) => isUserStartableFeature(MEMBER_VY_FEATURES[key]),
 ) as [MemberVyFeature, ...MemberVyFeature[]];
+const MEETING_SUBJECT_SYSTEM_FEATURES: ReadonlySet<MemberVyFeature> = new Set([
+  'meetings.transcribe',
+  'meetings.summary',
+]);
 
 // Counts-only JSON body check for system-started member-Vy results (ADR-0049 decision 4 amendment, #5073):
 // fixed counter keys only, flat JSON object of 1 to 6 non-negative integers (0..9_999_999_999), <= 160 chars, zero sentence or private key text.
@@ -336,7 +346,7 @@ const buildMemberVyRunStart = (billingSnapshot?: BillingSnapshotPort) =>
         throw new DomainError('VALIDATION', 422, 'Loại đối tượng không khớp với tính năng Vy');
       }
       const feature = MEMBER_VY_FEATURES[input.feature];
-      if (isSystemStartableFeature(feature)) {
+      if (!isUserStartableFeature(feature)) {
         throw new DomainError('VALIDATION', 422, 'Tính năng Vy này do hệ thống tự khởi chạy');
       }
       if (isNoteSubject) {
@@ -512,6 +522,10 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       if (!isSystemStartableFeature(feature)) {
         throw new DomainError('VALIDATION', 422, 'Tính năng Vy này chỉ bắt đầu khi thành viên bấm');
       }
+      const isMeetingSubject = MEETING_SUBJECT_SYSTEM_FEATURES.has(input.feature);
+      if (isMeetingSubject && input.subjectId === undefined) {
+        throw new DomainError('VALIDATION', 422, 'subjectId is required for meeting system runs');
+      }
       const catalog = await ctx.trx
         .selectFrom('ludy_kernel.member_vy_system_feature')
         .select(['feature', 'module'])
@@ -594,6 +608,7 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
     }
     const runId = randomUUID();
     const resultId = randomUUID();
+    const subjectType = isMeetingSubject ? 'meeting' : input.feature;
     const subjectId = input.subjectId ?? randomUUID();
     const runClock = (
       await sql<{ ts: Date }>`SELECT GREATEST(pg_catalog.now(), pg_catalog.clock_timestamp()) AS ts`.execute(ctx.trx)
@@ -633,7 +648,7 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
         member_user_id: input.userId,
         run_id: runId,
         feature: input.feature,
-        subject_type: input.feature,
+        subject_type: subjectType,
         subject_id: subjectId,
         status: 'running',
         body: null,
@@ -763,7 +778,7 @@ export const memberVyResultStore = defineCommand({
       input.outcome.status === 'ready' &&
       featureName &&
       featureName in MEMBER_VY_FEATURES &&
-      isSystemStartableFeature(MEMBER_VY_FEATURES[featureName as MemberVyFeature]) &&
+      isCountsOnlyFeature(MEMBER_VY_FEATURES[featureName as MemberVyFeature]) &&
       !isCountsOnlyResultBody(input.outcome.body)
     ) {
       throw new DomainError('VALIDATION', 422, 'Kết quả của lượt chạy hệ thống chỉ được lưu số đếm');
@@ -1375,10 +1390,33 @@ export const memberVyMeetingAudioOpen = defineCommand({
     // The names that may be spoken (#3499): the recorder's own people and the linked party, behind the same gate as the audio (the function runs it again). Raw text people typed: the
     // transcription client cuts and cleans it (normalizeTerms) before anything leaves, and it is never stored or audited here.
     const terms = (await sql<{ term: string }>`SELECT term FROM ludy_meetings.terms_for_member_vy(${ctx.orgId}::uuid, ${input.meetingId}::uuid)`.execute(ctx.trx)).rows.map((r) => r.term);
+    // Summary template metadata read strictly under the recorder's member_vy RLS on ludy_meetings.meeting (#13450)
+    // so post-call summary chaining uses the meeting's chosen template without adding a text-returning SECURITY DEFINER.
+    const meetingMeta = (
+      await sql<{
+        summary_template: string;
+        minutes_template_sections: unknown;
+        minutes_template_hash: string | null;
+      }>`
+        SELECT summary_template, minutes_template_sections, minutes_template_hash
+        FROM ludy_meetings.meeting
+        WHERE org_id = ${ctx.orgId}::uuid AND id = ${input.meetingId}::uuid
+        LIMIT 1
+      `.execute(ctx.trx)
+    ).rows[0];
+    const minutesTemplateSections: TemplateSection[] | null =
+      meetingMeta && meetingMeta.minutes_template_sections !== null
+        ? parseStoredSections(meetingMeta.minutes_template_sections)
+        : null;
+    const parsedTemplate = zMeetingSummaryTemplate.safeParse(meetingMeta?.summary_template);
+    const summaryTemplate: MeetingSummaryTemplate = parsedTemplate.success ? parsedTemplate.data : 'general';
     ctx.audit({ runId: ctx.memberVy.runId, subjectId: input.meetingId, count: rows.length });
     return {
       language: first.is_english ? 'en' : 'vi',
       terms,
+      summaryTemplate,
+      minutesTemplateSections,
+      minutesTemplateHash: meetingMeta?.minutes_template_hash ?? null,
       keyId: first.key_id,
       wrappedKey: first.wrapped_key,
       segments: rows.map((r) => {
