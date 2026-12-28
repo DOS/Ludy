@@ -482,8 +482,8 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
       payrollPayments: [],
     });
     expect(resSameDay.purchaseCandidates.map((c) => [c.id, c.triggerReason])).toEqual([
-      ['sd-unlinked', 'same_day_total'],
       ['doc-cash-tm', 'single'],
+      ['sd-unlinked', 'same_day_total'],
     ]);
   });
 });
