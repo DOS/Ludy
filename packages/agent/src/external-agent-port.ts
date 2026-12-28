@@ -195,6 +195,10 @@ export interface ProvisionOrgDefaultResult {
   externalAgentId: string;
   externalGrantId: string | null;
   status: CoworkerEntitlementStatus;
+  /** Optional HTTPS wake webhook URL returned by the gateway for zero-touch wake auto-binding (#7289, #13531). */
+  wakeUrl?: string | null | undefined;
+  /** Optional wake signing secret returned by the gateway; sealed by CredentialBroker before crossing into kernel commands. */
+  wakeSecret?: string | null | undefined;
 }
 
 export interface SetEntitlementInput {
@@ -214,6 +218,10 @@ export interface SetEntitlementResult {
   externalAgentId: string | null;
   externalGrantId: string | null;
   removedAgentId?: string | null | undefined;
+  /** Optional HTTPS wake webhook URL returned by the gateway for zero-touch wake auto-binding (#7289, #13531). */
+  wakeUrl?: string | null | undefined;
+  /** Optional wake signing secret returned by the gateway; sealed by CredentialBroker before crossing into kernel commands. */
+  wakeSecret?: string | null | undefined;
 }
 
 export interface AgentProvisioningPort {

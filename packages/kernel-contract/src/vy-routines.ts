@@ -2,7 +2,8 @@
 // Vy Routines & Multi-Agent Orchestration wire contracts, curated starters, and zero-dependency
 // timezone-aware cron-next calculator (#13418, Refs #13366; docs/plan/vy-routines.md).
 import { z } from 'zod';
-import { zId } from './schemas.ts';
+import { MAX_BULK_APPROVE, zBulkApproveItems, zId, zLocalDate, zMoney, zProposalStatus, zSignatureStatus } from './schemas.ts';
+import { NAMED_COWORKER_KEYS } from './coworkers.ts';
 
 export const VY_ROUTINE_WAKE_TYPE = 'vy.routine_due' as const;
 
@@ -588,3 +589,140 @@ export function formatRoutineScheduledOn(date: Date, timezone: string): string {
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${year}-${month}-${day}`;
 }
+
+// ---------------------------------------------------------------------------
+// Slice 2 (#13531, Refs #13366): Coworker Readiness & Routine Batch Approval
+// ---------------------------------------------------------------------------
+
+export const COWORKER_READINESS_STATES = [
+  'active_ready',
+  'provisioning',
+  'unhired',
+  'billing_disabled',
+  'kill_switched',
+  'app_disabled',
+] as const;
+export type CoworkerReadinessState = (typeof COWORKER_READINESS_STATES)[number];
+export const zCoworkerReadinessState = z.enum(COWORKER_READINESS_STATES);
+
+export const zCoworkerReadinessItem = z.object({
+  coworkerKey: z.enum(NAMED_COWORKER_KEYS),
+  displayName: z.string().min(1).max(64),
+  state: zCoworkerReadinessState,
+  externalAgentProvisioned: z.boolean(),
+  externalGrantReady: z.boolean(),
+  wakeBound: z.boolean(),
+});
+export type CoworkerReadinessItem = z.infer<typeof zCoworkerReadinessItem>;
+
+export const zCoworkerReadinessListResult = z.object({
+  coworkers: z.array(zCoworkerReadinessItem),
+});
+export type CoworkerReadinessListResult = z.infer<typeof zCoworkerReadinessListResult>;
+
+export const zVyRoutineRunProposalsInput = z.object({
+  runId: zId,
+});
+export type VyRoutineRunProposalsInput = z.infer<typeof zVyRoutineRunProposalsInput>;
+
+export const zVyRoutineRunProposalItem = z.object({
+  id: zId,
+  kind: z.string(),
+  command: z.string(),
+  status: zProposalStatus,
+  title: z.string(),
+  revision: z.number().int().positive(),
+  coworkerKey: z.enum(['gm', 'finance', 'sales', 'marketing', 'analytics', 'system']),
+  stepId: zId.nullable(),
+  legalEntityId: zId,
+  total: zMoney.nullable(),
+  currency: z.string().nullable(),
+  issueDate: zLocalDate.nullable(),
+  sellerName: z.string().nullable(),
+  failedChecks: z.number().int().nonnegative(),
+  warnChecks: z.number().int().nonnegative(),
+  anomalyChecks: z.number().int().nonnegative(),
+  signatureStatus: zSignatureStatus.nullable(),
+  isSingleApprovalOnly: z.boolean(),
+  canApprove: z.boolean(),
+  approveRefusalCode: z.string().nullable(),
+  createdAt: z.string(),
+  decidedAt: z.string().nullable(),
+});
+export type VyRoutineRunProposalItem = z.infer<typeof zVyRoutineRunProposalItem>;
+
+export const zVyRoutineRunProposalsResult = z.object({
+  runId: zId,
+  runStatus: zVyRoutineRunStatus,
+  batchEligibleItems: z.array(zVyRoutineRunProposalItem),
+  singleReviewItems: z.array(zVyRoutineRunProposalItem),
+  decidedItems: z.array(zVyRoutineRunProposalItem),
+  requiresStepUp: z.boolean(),
+});
+export type VyRoutineRunProposalsResult = z.infer<typeof zVyRoutineRunProposalsResult>;
+
+export const zApproveRunBatchInput = z.object({
+  runId: zId,
+  items: zBulkApproveItems,
+  idempotencyKey: zId,
+});
+export type ApproveRunBatchInput = z.infer<typeof zApproveRunBatchInput>;
+
+export const zApproveRunBatchResultItem = z.discriminatedUnion('outcome', [
+  z.object({
+    id: zId,
+    outcome: z.literal('approved'),
+    journalEntryId: zId.optional(),
+    documentId: zId.optional(),
+    reversedEntryId: zId.optional(),
+    voidedDocumentId: zId.optional(),
+    voucherId: zId.optional(),
+  }),
+  z.object({
+    id: zId,
+    outcome: z.literal('refused'),
+    code: z.string(),
+    rule: z.string().nullable(),
+  }),
+]);
+export type ApproveRunBatchResultItem = z.infer<typeof zApproveRunBatchResultItem>;
+
+export const zApproveRunBatchResult = z.object({
+  runId: zId,
+  results: z.array(zApproveRunBatchResultItem),
+});
+export type ApproveRunBatchResult = z.infer<typeof zApproveRunBatchResult>;
+
+export const zRejectRunBatchItems = z
+  .array(z.object({ id: zId, revision: z.number().int().positive() }))
+  .min(1)
+  .max(MAX_BULK_APPROVE)
+  .refine((items) => new Set(items.map((i) => i.id.toLowerCase())).size === items.length, 'each proposal once');
+
+export const zRejectRunBatchInput = z.object({
+  runId: zId,
+  items: zRejectRunBatchItems,
+  reason: z.string().max(500).optional(),
+  idempotencyKey: zId,
+});
+export type RejectRunBatchInput = z.infer<typeof zRejectRunBatchInput>;
+
+export const zRejectRunBatchResultItem = z.discriminatedUnion('outcome', [
+  z.object({
+    id: zId,
+    outcome: z.literal('rejected'),
+  }),
+  z.object({
+    id: zId,
+    outcome: z.literal('refused'),
+    code: z.string(),
+    rule: z.string().nullable(),
+  }),
+]);
+export type RejectRunBatchResultItem = z.infer<typeof zRejectRunBatchResultItem>;
+
+export const zRejectRunBatchResult = z.object({
+  runId: zId,
+  results: z.array(zRejectRunBatchResultItem),
+});
+export type RejectRunBatchResult = z.infer<typeof zRejectRunBatchResult>;

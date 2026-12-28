@@ -4,7 +4,18 @@
 // ID/code-only audit payloads (never message text or client-supplied subjects).
 import { sql, type UpdateObject } from 'kysely';
 import { z } from 'zod';
-import { columns, plainLine, tableWrite, zId, type CoworkerKey } from '@ludy/kernel-contract';
+import {
+  COWORKER_ROSTER,
+  NAMED_COWORKER_KEYS,
+  columns,
+  plainLine,
+  tableWrite,
+  zId,
+  type CoworkerKey,
+  type CoworkerReadinessItem,
+  type CoworkerReadinessListResult,
+  type CoworkerReadinessState,
+} from '@ludy/kernel-contract';
 import {
   COWORKER_ATTACHMENT_EXTRACTION_STATUSES,
   ORG_COWORKER_ENTITLEMENT_GRANT_MODES,
@@ -25,6 +36,7 @@ import {
   type CommercialAiBudget,
 } from './ai-budget.ts';
 import { COWORKER_PROVISION_STUCK, notifyMembers, ownersAndAdmins } from './notifications.ts';
+import { offAppsOf } from './org-apps.ts';
 
 const COWORKER_TABLES = {
   ludy_kernel: {
@@ -569,6 +581,119 @@ export const coworkerEntitlementList = defineQuery({
   },
 });
 
+// Unified live readiness query across gm (Vy), finance (Ly), sales (Dy), and marketing (Uy) (#13531, #7289 follow-through).
+// Consumed by the Vy Routine orchestrator and Routine Starter Gallery to show live readiness without exposing secrets or URLs.
+export const coworkerReadinessList = defineQuery({
+  name: 'kernel.coworker.readiness.list',
+  input: z.object({}),
+  access: ALL_ROLES,
+  handler: async (ctx): Promise<CoworkerReadinessListResult> => {
+    const [entitlements, offAppsList, { rows: globalRows }, { rows: switchRows }, { rows: grantRows }] =
+      await Promise.all([
+        ctx.trx
+          .selectFrom('ludy_kernel.org_coworker_entitlement')
+          .select([
+            'id',
+            'coworker_key',
+            'status',
+            'billing_entitled',
+            'billing_disabled',
+            'external_agent_id',
+            'external_grant_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .execute(),
+        offAppsOf(ctx.trx, ctx.orgId),
+        sql<{ killed: boolean }>`SELECT ludy_kernel.global_kill_switch_on('ai') AS killed`.execute(ctx.trx),
+        sql<{ scope: string; target: string }>`
+          SELECT scope, target
+            FROM ludy_kernel.kill_switch
+           WHERE org_id = ${ctx.orgId}::uuid
+             AND released_at IS NULL
+             AND scope IN ('org', 'module', 'agent')`.execute(ctx.trx),
+        sql<{ grant_id: string; wake_bound: boolean }>`
+          SELECT grant_id, wake_bound FROM ludy_kernel.coworker_company_grant_readiness()`.execute(ctx.trx),
+      ]);
+
+    const offApps = new Set(offAppsList);
+    const globalAiKilled = globalRows[0]?.killed === true;
+    const orgKillSwitch = switchRows.some((r) => r.scope === 'org');
+    const killedModules = new Set(
+      switchRows.filter((r) => r.scope === 'module').map((r) => r.target),
+    );
+    const killedAgents = new Set(
+      switchRows.filter((r) => r.scope === 'agent').map((r) => r.target.toLowerCase()),
+    );
+    const entByKey = new Map(entitlements.map((e) => [e.coworker_key, e]));
+    const activeCompanyGrants = new Map(
+      grantRows.map((g) => [g.grant_id.toLowerCase(), g.wake_bound === true]),
+    );
+
+    const coworkers: CoworkerReadinessItem[] = NAMED_COWORKER_KEYS.map((key) => {
+      const ent = entByKey.get(key);
+      const externalAgentProvisioned = ent?.status === 'active' && ent.external_agent_id !== null;
+      const grantWake =
+        ent?.status === 'active' && ent.external_grant_id !== null
+          ? activeCompanyGrants.get(ent.external_grant_id.toLowerCase())
+          : undefined;
+      const externalGrantReady = grantWake !== undefined;
+      const wakeBound = grantWake === true;
+
+      const appDisabled =
+        key === 'finance'
+          ? offApps.has('finance')
+          : key === 'sales'
+            ? offApps.has('crm')
+            : key === 'marketing'
+              ? offApps.has('social') && offApps.has('ads')
+              : false;
+
+      const moduleKilled =
+        killedModules.has('kernel') ||
+        (key === 'finance' && killedModules.has('finance')) ||
+        (key === 'sales' && killedModules.has('crm')) ||
+        (key === 'marketing' && (killedModules.has('social') || killedModules.has('ads')));
+
+      const agentKilled =
+        ent !== undefined &&
+        (killedAgents.has(ent.id.toLowerCase()) ||
+          (ent.external_agent_id !== null && killedAgents.has(ent.external_agent_id.toLowerCase())) ||
+          (ent.external_grant_id !== null && killedAgents.has(ent.external_grant_id.toLowerCase())));
+
+      let state: CoworkerReadinessState;
+      if (orgKillSwitch || globalAiKilled || moduleKilled || agentKilled) {
+        state = 'kill_switched';
+      } else if (appDisabled) {
+        state = 'app_disabled';
+      } else if (
+        ent?.billing_disabled === true ||
+        (PAID_COWORKER_KEYS.has(key) && ent !== undefined && ent.billing_entitled === false)
+      ) {
+        state = 'billing_disabled';
+      } else if (!ent) {
+        state = key === 'gm' ? 'active_ready' : 'unhired';
+      } else if (ent.status !== 'active') {
+        state = 'unhired';
+      } else if (ent.external_agent_id === null || ent.external_grant_id === null || !externalGrantReady) {
+        state = 'provisioning';
+      } else {
+        state = 'active_ready';
+      }
+
+      return {
+        coworkerKey: key,
+        displayName: COWORKER_ROSTER[key],
+        state,
+        externalAgentProvisioned,
+        externalGrantReady,
+        wakeBound,
+      };
+    });
+
+    return { coworkers };
+  },
+});
+
 export const coworkerEntitlementManageCheck = defineQuery({
   name: 'kernel.coworker.entitlement.manage_check',
   input: z.object({ coworkerKey: zCoworkerKey }),
@@ -857,6 +982,14 @@ const buildCoworkerEntitlementSet = (options?: {
       ...(row.external_agent_id ? { external_agent_id: row.external_agent_id } : {}),
       ...(row.external_grant_id ? { external_grant_id: row.external_grant_id } : {}),
     });
+    if (
+      PAID_COWORKER_KEYS.has(row.coworker_key as OrgCoworkerKey) &&
+      (row.status !== 'active' || row.billing_entitled === false)
+    ) {
+      await ctx.run('kernel.vy.routine.halt_for_coworker', {
+        coworkerKey: row.coworker_key as 'finance' | 'sales' | 'marketing',
+      });
+    }
     return toEntitlementView(row);
   },
   });
@@ -1013,6 +1146,11 @@ export const coworkerEntitlementReconcile = defineCommand({
               .where('coworker_key', '=', coworkerKey)
               .execute();
             revoked += 1;
+            if (PAID_COWORKER_KEYS.has(coworkerKey)) {
+              await ctx.run('kernel.vy.routine.halt_for_coworker', {
+                coworkerKey: coworkerKey as 'finance' | 'sales' | 'marketing',
+              });
+            }
           }
         }
       }
@@ -2312,6 +2450,7 @@ export const coworkerEntitlementReconcileState = defineQuery({
 export function buildCoworkerChatQueries(options?: { billingSnapshot?: BillingSnapshotPort | undefined }) {
   return [
     coworkerEntitlementList,
+    coworkerReadinessList,
     coworkerMcpStatus,
     coworkerEntitlementManageCheck,
     coworkerEntitlementReconcileState,
