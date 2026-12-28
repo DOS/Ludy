@@ -2983,6 +2983,7 @@ export const PERSONAL_DATA_COLUMNS = {
   'ludy_sign.template_direct_link.token_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of reusable template direct signing capability token' },
   'ludy_kernel.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped unified org REST API key (#10368)' },
   'ludy_sign.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped org eSign REST API key' },
+  'ludy_social.api_key.key_sha256': { kind: 'other', handling: 'not_personal', machinery: true, reason: 'SHA-256 hash of scoped org Social REST API key (#13453)' },
   'ludy_sign.ca_connection.secret_envelope': {
     kind: 'other',
     handling: 'keep_org',
@@ -3647,6 +3648,9 @@ export const PERSONAL_DATA_EXEMPT_COLUMNS: Readonly<Record<string, { reason: str
   },
   'ludy_finance.misa_amis_connection.item_lookup_term': {
     reason: "Short-lived (at most 10 minutes) search term typed for the firm's own MISA AMIS item catalogue (#4153)",
+  },
+  'ludy_finance.misa_master_catalog.catalog_entries': {
+    reason: 'Imported MISA 5-catalog master snapshot (partners, items, units, accounts, general_ledger) scoped per (org_id, legal_entity_id, catalog_slot) for Excel export code mapping (#13401); cleared via finance.misa_master_catalog.clear or removed on org purge',
   },
   'ludy_finance.portal_invoice_list.skipped': {
     reason: 'Array of { rowNo, reason } parse-failure markers on an imported tax portal invoice list (#465); holds row numbers and failure reasons, no buyer or seller identity',

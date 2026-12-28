@@ -9,6 +9,7 @@ import type { ModuleManifest, PermissionDeclaration } from '@ludy/kernel-contrac
 import { adsManifest } from '@ludy/mod-ads';
 import { analyticsManifest } from '@ludy/mod-analytics';
 import { messengerManifest } from '@ludy/mod-messenger';
+import { mailManifest } from '@ludy/mod-mail';
 import { crmManifest } from '@ludy/mod-crm';
 import { emailManifest } from '@ludy/mod-email';
 import { financeManifest } from '@ludy/mod-finance';
@@ -38,6 +39,7 @@ export const MODULE_MANIFESTS: Manifests = {
   ads: { manifest: adsManifest, file: 'modules/ads/src/manifest.ts' },
   analytics: { manifest: analyticsManifest, file: 'modules/analytics/src/manifest.ts' },
   messenger: { manifest: messengerManifest, file: 'modules/messenger/src/manifest.ts' },
+  mail: { manifest: mailManifest, file: 'modules/mail/src/manifest.ts' },
   crm: { manifest: crmManifest, file: 'modules/crm/src/manifest.ts' },
   email: { manifest: emailManifest, file: 'modules/email/src/manifest.ts' },
   notes: { manifest: notesManifest, file: 'modules/notes/src/manifest.ts' },

@@ -447,7 +447,7 @@ export class S3BlobStore implements BlobStore {
   // s3:AbortMultipartUpload reaches: the bucket's AbortIncompleteMultipartUpload lifecycle rule on staging/ is required
   // (docs/runbooks/provision-pilot.md), and so is the s3:AbortMultipartUpload permission for the cleanup above.
   async beginStagedWrite(directory: string): Promise<StagedWrite> {
-    if (!/^(?:org|export|conversation|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
+    if (!/^(?:org|export|conversation|coworker|mail|tmp)\/[0-9a-f-]{36}$/.test(directory)) throw new Error('invalid storage directory');
     const staging = newStagingKey();
     const created = await this.client.send(
       new CreateMultipartUploadCommand({
@@ -752,7 +752,7 @@ export class S3BlobStore implements BlobStore {
   }
 
   private isStaleOrgDedupe(key: string, lastModified: Date | undefined): boolean {
-    return (key.startsWith('org/') || key.startsWith('coworker/')) && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
+    return (key.startsWith('org/') || key.startsWith('coworker/') || key.startsWith('mail/')) && lastModified !== undefined && this.now().getTime() - lastModified.getTime() >= ORG_DEDUPE_REFRESH_MS;
   }
 
   private async finishPut(

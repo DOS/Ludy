@@ -41,8 +41,7 @@ export async function appScreens(page: Page): Promise<string[]> {
       urlPath.endsWith('/overview') ||
       urlPath.endsWith('/messenger') ||
       urlPath.endsWith('/vy') ||
-      urlPath.endsWith('/notifications') ||
-      urlPath.endsWith('/social/inbox')
+      urlPath.endsWith('/notifications')
     ) {
       links.add(urlPath);
       continue;

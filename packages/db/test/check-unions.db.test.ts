@@ -44,6 +44,15 @@ import {
   ANALYTICS_DATA_SOURCE_LAYERS,
   ANALYTICS_DATA_SOURCE_STATUSES,
   ANALYTICS_REFRESH_CADENCES,
+  MAIL_DRAFT_VISIBILITIES,
+  MAIL_FOLDER_KINDS,
+  MAIL_MAILBOX_PROVIDERS,
+  MAIL_MAILBOX_SCOPES,
+  MAIL_MAILBOX_STATUSES,
+  MAIL_MEMBER_ROLES,
+  MAIL_MESSAGE_DIRECTIONS,
+  MAIL_MESSAGE_STATUSES,
+  MAIL_THREAD_LINK_TARGET_KINDS,
   MESSENGER_CHANNEL_KINDS,
   MESSENGER_CHANNEL_MEMBER_ROLES,
   MESSENGER_MESSAGE_SENDER_KINDS,
@@ -243,6 +252,8 @@ import {
   EINVOICE_NOTICE_FORM_STATES,
   EXPORT_TEMPLATE_DATE_FORMATS,
   EXPORT_TEMPLATE_VOUCHER_KINDS,
+  MISA_CATALOG_SLOTS,
+  MISA_CATALOG_SYNC_MODES,
   SUPPLIER_BANK_ACCOUNT_CHANGE_KINDS,
   SUPPLIER_BANK_ACCOUNT_STATUSES,
   SUPPLIER_PAYMENT_CHANNELS,
@@ -894,7 +905,7 @@ import {
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger'];
+const SCHEMAS = ['ludy_kernel', 'ludy_finance', 'ludy_social', 'ludy_crm', 'ludy_notes', 'ludy_ads', 'ludy_hr', 'ludy_meetings', 'ludy_projects', 'ludy_sign', 'ludy_email', 'ludy_analytics', 'ludy_messenger', 'ludy_mail'];
 const suite = ADMIN ? describe : describe.skip;
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -1077,6 +1088,15 @@ const UNIONS = unions({
   'ludy_analytics.data_source.refresh_cadence': ANALYTICS_REFRESH_CADENCES,
   'ludy_analytics.data_source.status': ANALYTICS_DATA_SOURCE_STATUSES,
   'ludy_analytics.saved_view.chart_type': ANALYTICS_CHART_TYPES,
+  'ludy_mail.folder.kind': MAIL_FOLDER_KINDS,
+  'ludy_mail.mailbox_account.provider': MAIL_MAILBOX_PROVIDERS,
+  'ludy_mail.mailbox_account.scope': MAIL_MAILBOX_SCOPES,
+  'ludy_mail.mailbox_account.status': MAIL_MAILBOX_STATUSES,
+  'ludy_mail.mailbox_member.role': MAIL_MEMBER_ROLES,
+  'ludy_mail.message.direction': MAIL_MESSAGE_DIRECTIONS,
+  'ludy_mail.message.draft_visibility': MAIL_DRAFT_VISIBILITIES,
+  'ludy_mail.message.status': MAIL_MESSAGE_STATUSES,
+  'ludy_mail.thread_link.target_kind': MAIL_THREAD_LINK_TARGET_KINDS,
   'ludy_messenger.channel.kind': MESSENGER_CHANNEL_KINDS,
   'ludy_messenger.channel.object_type': MESSENGER_OBJECT_TYPES,
   'ludy_messenger.channel_member.role': MESSENGER_CHANNEL_MEMBER_ROLES,
@@ -1840,6 +1860,8 @@ const UNIONS = unions({
   'ludy_finance.entry_review_mark.rule': ENTRY_REVIEW_RULES,
   'ludy_finance.export_template.date_format': EXPORT_TEMPLATE_DATE_FORMATS,
   'ludy_finance.export_template.voucher_kind': EXPORT_TEMPLATE_VOUCHER_KINDS,
+  'ludy_finance.misa_master_catalog.catalog_slot': MISA_CATALOG_SLOTS,
+  'ludy_finance.misa_master_catalog.sync_mode': MISA_CATALOG_SYNC_MODES,
   'ludy_finance.fct_assessment.contract_mode': FCT_CONTRACT_MODES,
   'ludy_finance.fct_assessment.service_category': FCT_SERVICE_CATEGORIES,
   'ludy_finance.fct_assessment.status': FCT_ASSESSMENT_STATUSES,

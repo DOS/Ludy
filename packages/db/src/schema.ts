@@ -1532,6 +1532,21 @@ export type ExportTemplateTable = Refine<
   'legal_entity_id'
 >;
 
+// 1-row-per-slot MISA 5-catalog master store per legal entity (Wave 32-3, #13401).
+export const MISA_CATALOG_SLOTS = ['partners', 'items', 'units', 'accounts', 'general_ledger'] as const;
+export type MisaCatalogSlotDb = (typeof MISA_CATALOG_SLOTS)[number];
+export const MISA_CATALOG_SYNC_MODES = ['merge', 'replace'] as const;
+export type MisaCatalogSyncModeDb = (typeof MISA_CATALOG_SYNC_MODES)[number];
+export type MisaMasterCatalogTable = Refine<
+  G.FinanceMisaMasterCatalogTable,
+  {
+    catalog_slot: ColumnType<MisaCatalogSlotDb, MisaCatalogSlotDb, G.NotGranted>;
+    sync_mode: ColumnType<MisaCatalogSyncModeDb, MisaCatalogSyncModeDb | undefined, MisaCatalogSyncModeDb>;
+    legal_entity_id: LegalEntityColumn;
+  },
+  'legal_entity_id'
+>;
+
 // The register of fixed assets and prepaid costs (#919). Tenant roles update only the end of a schedule, once.
 export const FIXED_ASSET_KINDS = ['fixed_asset', 'prepaid_cost'] as const;
 export type FixedAssetKind = (typeof FIXED_ASSET_KINDS)[number];
@@ -6395,10 +6410,70 @@ export type MessengerMessageTable = Refine<
   }
 >;
 
+// Ludy Mail Slice 1 (#13414, Refs #13355, ADR-0071): CHECK-constraint unions for ludy_mail.
+export const MAIL_MAILBOX_SCOPES = ['private', 'shared'] as const;
+export type MailMailboxScope = (typeof MAIL_MAILBOX_SCOPES)[number];
+export const MAIL_MAILBOX_PROVIDERS = ['gmail', 'outlook', 'imap_smtp', 'hosted_jmap', 'sandbox'] as const;
+export type MailMailboxProvider = (typeof MAIL_MAILBOX_PROVIDERS)[number];
+export const MAIL_MAILBOX_STATUSES = ['active', 'paused', 'needs_reauth', 'disconnecting', 'disconnected', 'suspended'] as const;
+export type MailMailboxStatus = (typeof MAIL_MAILBOX_STATUSES)[number];
+export const MAIL_MEMBER_ROLES = ['manager', 'sender', 'viewer'] as const;
+export type MailMemberRole = (typeof MAIL_MEMBER_ROLES)[number];
+export const MAIL_FOLDER_KINDS = ['inbox', 'sent', 'drafts', 'archive', 'spam', 'trash', 'custom'] as const;
+export type MailFolderKind = (typeof MAIL_FOLDER_KINDS)[number];
+export const MAIL_MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
+export type MailMessageDirection = (typeof MAIL_MESSAGE_DIRECTIONS)[number];
+export const MAIL_MESSAGE_STATUSES = ['received', 'draft', 'queued', 'sending', 'sent', 'ambiguous', 'failed'] as const;
+export type MailMessageStatus = (typeof MAIL_MESSAGE_STATUSES)[number];
+export const MAIL_DRAFT_VISIBILITIES = ['author_only', 'shared'] as const;
+export type MailDraftVisibility = (typeof MAIL_DRAFT_VISIBILITIES)[number];
+export const MAIL_THREAD_LINK_TARGET_KINDS = ['messenger_message', 'task', 'crm_party', 'crm_deal', 'finance_document'] as const;
+export type MailThreadLinkTargetKind = (typeof MAIL_THREAD_LINK_TARGET_KINDS)[number];
+
+export type MailMailboxAccountTable = Refine<
+  G.MailMailboxAccountTable,
+  {
+    scope: MailMailboxScope;
+    provider: MailMailboxProvider;
+    status: Generated<MailMailboxStatus>;
+  }
+>;
+export type MailMailboxMemberTable = Refine<
+  G.MailMailboxMemberTable,
+  {
+    role: MailMemberRole;
+  }
+>;
+export type MailFolderTable = Refine<
+  G.MailFolderTable,
+  {
+    kind: MailFolderKind;
+  }
+>;
+export type LudyMailMessageTable = Refine<
+  G.MailMessageTable,
+  {
+    direction: MailMessageDirection;
+    status: MailMessageStatus;
+    draft_visibility: Generated<MailDraftVisibility>;
+  }
+>;
+export type MailThreadLinkTable = Refine<
+  G.MailThreadLinkTable,
+  {
+    target_kind: MailThreadLinkTargetKind;
+  }
+>;
+
 type Refined = Tables<{
   'ludy_analytics.anomaly_alert': AnalyticsAnomalyAlertTable;
   'ludy_analytics.data_source': AnalyticsDataSourceTable;
   'ludy_analytics.saved_view': AnalyticsSavedViewTable;
+  'ludy_mail.folder': MailFolderTable;
+  'ludy_mail.mailbox_account': MailMailboxAccountTable;
+  'ludy_mail.mailbox_member': MailMailboxMemberTable;
+  'ludy_mail.message': LudyMailMessageTable;
+  'ludy_mail.thread_link': MailThreadLinkTable;
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
@@ -6906,6 +6981,7 @@ type Refined = Tables<{
   'ludy_finance.entry_review_mark': EntryReviewMarkTable;
   'ludy_finance.ad_invoice_posting': AdInvoicePostingTable;
   'ludy_finance.export_template': ExportTemplateTable;
+  'ludy_finance.misa_master_catalog': MisaMasterCatalogTable;
   'ludy_finance.fct_assessment': FctAssessmentTable;
   'ludy_finance.tax_filing_receipt': TaxFilingReceiptTable;
   'ludy_finance.tax_risk_explanation': TaxRiskExplanationTable;

@@ -772,11 +772,13 @@ describe('InboxScreen mounted bulk triage & keyboard shortcuts (#9086)', () => {
         return prevented;
       };
 
-      // Typing inside inbox search input never fires J/K/E (split view keeps #inbox-search mounted alongside reading pane).
-      const searchInput = container.querySelector('#inbox-search');
-      expect(searchInput).not.toBeNull();
-      expect(await dispatchWinKey('j', searchInput)).toBe(false);
+      // Duplicate inline #inbox-search is removed in favor of global Cmd+K (#13449); typing inside any editable input never fires J/K/E.
+      expect(container.querySelector('#inbox-search')).toBeNull();
+      const editableInput = new FakeDomNode(1, 'input');
+      container.appendChild(editableInput);
+      expect(await dispatchWinKey('j', editableInput)).toBe(false);
       expect(currentSearch.c).toBe(id(1));
+      container.removeChild(editableInput);
 
       // J moves to thread 2; K moves back to thread 1; E resolves thread 1.
       expect(await dispatchWinKey('j')).toBe(true);

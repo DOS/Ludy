@@ -286,8 +286,7 @@ const PENDING_TABLES = new Set<string>([
   // #12905 (Wave 25-6): ludy_finance.period_review_query and ludy_finance.period_review_signoff graduated to active RLS checks.
   // #12908 (Wave 25-1, graduated from Step 0 #12907): ludy_finance.payment_collection_hook and ludy_finance.payment_collection_webhook_notice graduated to active MACHINERY checks.
   // #13375 (Wave 31-2, graduated from Step 0 #13382): ludy_finance.expense_categorization_rule graduated to active RLS checks.
-  // #13401 (Wave 32-3, Step 0): 1-row-per-slot MISA 5-catalog master store (partners, items, units, accounts, general_ledger) per legal entity. Lands before its migration.
-  'ludy_finance.misa_master_catalog',
+  // #13401 (Wave 32-3, Step 0 #13430 -> Step 1): ludy_finance.misa_master_catalog graduated to active RLS checks.
   // #7039 (Stock costing methods, Build 14a, step 0; Refs #2525): per-entity fiscal-year costing policy and append-only FIFO closing layers. Lands before their tables.
   'ludy_finance.stock_costing_policy',
   // #7042 (Optional lot and expiry tracking, Build 14d; Refs #2525): ludy_finance.stock_lot graduated to active RLS checks in Step 1.
@@ -340,16 +339,7 @@ const PENDING_TABLES = new Set<string>([
   // #11699 (Accounting Partner Connect Slice 1, graduated from Step 0 #11706, ADR-0070): ludy_kernel.partner_grant graduated to active RLS checks.
   // #8183 (Zalo OA share-info card, Step 1 graduated from Step 0 #8313): ludy_kernel.contact_share_consent graduated to active RLS checks.
   // #8182 (Zalo OA follower broadcast, Step 1 graduated from Step 0 #8304): ludy_kernel.zalo_broadcast, ludy_kernel.zalo_broadcast_config, and ludy_kernel.zalo_broadcast_opt_out graduated to active RLS checks.
-  // #13355 / #13404 (Ludy Mail Step 0, ADR-0071): tenant-scoped private/shared mailbox tables plus definer-only mailbox_credential (MACHINERY). Land before their Slice 1 migration.
-  'ludy_mail.folder',
-  'ludy_mail.mailbox_account',
-  'ludy_mail.mailbox_credential',
-  'ludy_mail.mailbox_member',
-  'ludy_mail.message',
-  'ludy_mail.message_attachment',
-  'ludy_mail.thread',
-  'ludy_mail.thread_folder',
-  'ludy_mail.thread_link',
+  // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 9 ludy_mail.* tables (8 tenant tables + definer-only mailbox_credential MACHINERY) graduated to active RLS checks.
   // #5073 / #5080 (ADR-0049 #5108): short-lived 36h prep lines for opted-in members, strict user + member_briefing RLS.
   'ludy_meetings.morning_brief_lines',
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
@@ -409,8 +399,7 @@ const PENDING_TABLES = new Set<string>([
   // #12504 (Wave G1, graduated from Step 0 #12533): ludy_social.landing_page_catalog_item graduated to active RLS checks.
   // #12630 (Wave H4, graduated from Step 0 #12636): ludy_social.campaign_qr and ludy_social.campaign_qr_scan_daily graduated to active RLS checks.
   // #12848 (Wave I4, graduated from Step 0 #12854): ludy_social.marketing_campaign and ludy_social.marketing_campaign_item graduated to active RLS checks.
-  // #13453 (Social external REST API v1, step 0): definer-only MACHINERY table storing SHA-256 hashes of scoped ludy_sk_ keys. Lands before its table.
-  'ludy_social.api_key',
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): ludy_social.api_key graduated to active MACHINERY RLS checks.
 ]);
 // Tables whose rows belong to one member (ADR-0037, notes plan §3.6 and step N1): unlike saved_view and notification,
 // the system context reads only what the value's predicate selects (over alias t, operators schema-qualified so a

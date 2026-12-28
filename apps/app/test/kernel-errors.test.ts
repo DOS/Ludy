@@ -252,12 +252,22 @@ const NOT_SHOWN: Record<string, string> = {
   RAW_HTML_FORBIDDEN: 'external email api v1',
   SENDER_DOMAIN_REQUIRED: 'external email api v1',
   UNSAFE_URL: 'external email api v1',
-  // 2-Way Sales Rep Mailbox Sync worker/adapter internal refusals (#13111, Wave J4): raised only inside background worker sync/send/revoke or sealed-credential contract guards, never returned to the SPA.
+  // External Social API v1 edge refusals (#13453): answered on /api/v1/social/* to API key callers, never shown in the authenticated SPA.
+  COVER_NEEDS_VIDEO: 'external social api v1',
+  IDEMPOTENCY_KEY_MISMATCH: 'external social api v1',
+  SOCIAL_QUERY_TOKEN_FORBIDDEN: 'external social api v1',
+  // 2-Way Sales Rep Mailbox Sync & Ludy Mail connector internal refusals (#13111, #13414): raised only inside background worker sync/send/revoke or low-level IMAP/SMTP connector guards, never returned to the SPA.
   CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
   CREDENTIAL_REQUIRED: 'rep mailbox connect contract',
+  MAILBOX_AUTH_FAILED: 'ludy mail connector',
+  MAILBOX_CONNECTION_CLOSED: 'ludy mail connector',
   MAILBOX_HOST_BLOCKED: 'rep mailbox adapter egress',
+  MAILBOX_PORT_BLOCKED: 'ludy mail connector egress',
+  MAILBOX_PROTOCOL_INVALID: 'ludy mail connector',
+  MAILBOX_PROTOCOL_OVERFLOW: 'ludy mail connector',
   MAILBOX_REVOKE_RETRY: 'rep mailbox worker revoke',
   MAILBOX_SEND_FAILED: 'rep mailbox adapter send',
+  MAILBOX_SEND_INVALID: 'ludy mail connector',
   MAILBOX_SEND_UNKNOWN: 'rep mailbox adapter send',
   MAILBOX_SYNC_FAILED: 'rep mailbox adapter sync',
   MAILBOX_URL_INVALID: 'rep mailbox adapter egress',

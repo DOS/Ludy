@@ -110,95 +110,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   },
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
-  // #13453 (Social external REST API v1, Step 0): orgless /api/v1/social/* definers gated by ludy_kernel.org_app_on(..., 'social') + edge entitlement -> opaque 404; Step 1 graduates into CHECKED below.
-  {
-    fn: 'ludy_social.api_key_authenticate(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless SHA-256 key authentication definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_channels_list(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless connected channel list definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_channel_sets_list(text)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless channel-set list definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless 24h upload quota admission definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless social media file record definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless post validation context and idempotency preflight definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless atomic post/variant/approval/audit create definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
-  {
-    fn: 'ludy_social.api_key_post_get(text,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'edge_entitlement',
-    callerFile: 'social-api-v1.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13453 (Social REST API v1 Step 0: orgless post status read definer; Step 1 graduates to CHECKED)',
-    expires: '2027-02-28',
-  },
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): all 8 ludy_social.api_key_* edge definers graduated to CHECKED below.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -222,21 +134,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id, ctx_user_id and the recorder of the meeting checked under the row lock); only reachable after Runtime enforces MODULE_OFF and entitlement via meetings.action_item.dismiss; marks a published suggested action item dismissed without deleting rows and returns boolean, never text (#9022)',
     { reason: '#9022 (non-destructive action item dismiss definer, Step 1 PR pending)', expires: '2027-01-31' },
   ],
-  [
-    'ludy_social.api_key_list()',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
-    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key list definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
-  ],
-  [
-    'ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)',
-    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key insert definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
-  ],
-  [
-    'ludy_social.api_key_revoke(uuid)',
-    'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)',
-    { reason: '#13453 (Social REST API v1 Step 0: sealed owner/admin API key revoke definer; Step 1 graduates to EXEMPT)', expires: '2027-02-28' },
-  ],
+  // #13453 (Social external REST API v1, graduated from Step 0 #13462): ludy_social.api_key_{list,insert,revoke} graduated to EXEMPT below.
   [
     'ludy_messenger.caller_org_role()',
     'sealed-context RLS helper reading the authenticated caller role from tenant_member using ctx_org_id and ctx_user_id only; never bypasses MODULE_OFF (#9580)',
@@ -299,26 +197,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13108 (Wave J1, graduated from Step 0 #13117): ludy_ads.conversion_destination_secret_{put,drop} graduated to EXEMPT below.
   // #13257 (Unified Calendar Slice 2, graduated from Step 0b #13288): ludy_hr.managed_interview_event_ids(uuid[]) graduated to EXEMPT below.
   // #13333 (Unified Calendar Slice 3, graduated from Step 0 #13337): ludy_kernel.calendar_teammate_busy(uuid[],timestamp with time zone,timestamp with time zone) graduated to EXEMPT below.
-  [
-    'ludy_mail.can_read_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 cycle-free RLS helper, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.can_manage_shared_mailbox(uuid,uuid)',
-    'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 cycle-free shared-mailbox write helper, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)',
-    'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 sealed credential put definer, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
-  [
-    'ludy_mail.mailbox_credential_drop(uuid)',
-    'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13355, #13404)',
-    { reason: '#13355 / #13404 (Ludy Mail Step 0 keeping credential drop definer, Slice 1 migration pending)', expires: '2027-06-30' },
-  ],
+  // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -446,6 +325,14 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_sign.api_key_templates_list(text,integer)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_create_draft_from_template(text,uuid,text,text,text,timestamp with time zone,boolean,jsonb,jsonb,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.api_key_send_envelope(text,uuid,text,text,text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_authenticate(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_channels_list(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_channel_sets_list(text)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_media_admit(text,bigint,text,bigint)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_media_record(text,text,text,bigint,text,text,text,integer,integer,integer)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_preflight(text,text,text,text,uuid,uuid[],uuid[],uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_create(text,text,text,text,text,text,text,text,timestamp with time zone,jsonb,jsonb,uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
+  { fn: 'ludy_social.api_key_post_get(text,uuid)', app: 'social', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'social-api-v1.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_sign.public_embed_frame_ancestors(text)', app: 'sign', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'sign-link.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_view(text,text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_projects.public_roadmap_resolve_board(text,text,text)', app: 'projects', mode: 'direct', entitlement: 'edge_entitlement', callerFile: 'projects-public-roadmap.ts', secdef: true, appExecutable: true },
@@ -931,6 +818,10 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_meetings.hook_for_publish(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_get()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_put(text,jsonb,text,text[],boolean)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_mail.can_manage_shared_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_user_id owner/admin role, and shared mailbox scope without triggering reciprocal mailbox_account RLS recursion during mailbox_member writes; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.can_read_mailbox(uuid,uuid)', 'non-recursive sealed-context RLS helper checking ctx_org_id, ctx_actor_type, private owner_user_id = ctx_user_id, and shared mailbox_member membership via ctx_user_id; returns boolean only (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_drop(uuid)', 'ADR-0053 keeping duty wiping a mailbox row in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id and either system context or active/offboarding tenant + active authorized mailbox owner/admin in SQL so credentials can always be revoked while Mail is off or offboarding (#13414, graduated from Step 0 #13404)'],
+  ['ludy_mail.mailbox_credential_put(uuid,text,bytea,timestamp with time zone)', 'sealed-context definer storing a CredentialBroker-sealed OAuth or IMAP/SMTP credential envelope in definer-only ludy_mail.mailbox_credential; enforces ctx_org_id, active tenant, org_app_on(ctx_org_id, mail), and active authorized mailbox owner/admin in SQL (#13414, graduated from Step 0 #13404)'],
   ['ludy_meetings.hook_rotate(jsonb,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hook_test()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_meetings.hooks_drop_all()', 'ADR-0053 keeping duty (erasure, retention, credential/hook cleanup) that must remain callable when the app is off'],
@@ -1002,6 +893,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_sign.api_key_insert(uuid,text,text,text,text[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.api_key_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
+  ['ludy_social.api_key_insert(uuid,text,text,text,text[],uuid[],timestamp with time zone)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (#13453)'],
+  ['ludy_social.api_key_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)'],
+  ['ludy_social.api_key_revoke(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id and owner/admin role); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty) (#13453)'],
   ['ludy_sign.ca_connection_disable(uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_list()', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_sign.ca_connection_lookup_id(text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],

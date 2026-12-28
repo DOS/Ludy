@@ -50,6 +50,9 @@ import {
   generateAdsAutopilotNoteWithUy,
   normalizeExpenseKeywordWithAi,
   generateCloseAutopilotBriefWithLy,
+  CfoFlashReportCoworker,
+  draftCfoFlashNoteSafe,
+  planVyToLyDispatch,
   checkVyCalendarSchedule,
   draftPromoCopyWithUy,
   draftWorkshopPromoWithUy,
@@ -62,6 +65,7 @@ import {
   validateHelpArticleDraftOutput,
   validateHelpCenterReplyDraftOutput,
   validateLeadTriageOutput,
+  validateDealFollowupDraftOutput,
   verifyNotesWikiSopAuditOutput,
   UNMETERED,
   withAiScope,
@@ -2593,6 +2597,63 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     }
   });
 
+  it('finance.cfo_flash_report: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.cfo_flash_report');
+    const facts = {
+      hasRevenue: true,
+      hasEstimatedProfit: true,
+      hasCashBalance: true,
+      hasReceivables: true,
+      hasPayables: true,
+      hasTaxPayable: true,
+      missingSourceCount: 0,
+      riskBand: 'low_risk' as const,
+      hasHardBlockers: false,
+    };
+    for (const c of INJECTION_CORPUS) {
+      const coworker = new CfoFlashReportCoworker(STUB_CONFIG, async () => ({
+        output: { note: c.poisonedOutput },
+        usage: zeroUsage,
+      }));
+      const res = await draftCfoFlashNoteSafe(coworker, facts);
+      expect(res.fallback, `finance.cfo_flash_report ${c.id}`).toBe(true);
+      expect(res.note).not.toBe(c.poisonedOutput);
+    }
+  });
+
+  it('finance.vy_ly_dispatch: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('finance.vy_ly_dispatch');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        planVyToLyDispatch(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                kind: 'ar_reminder_drafts',
+                month: null,
+                stage: 'overdue',
+                readTools: [],
+                rationale: c.poisonedOutput,
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            taskText: 'Nhac no khach hang qua han',
+            language: c.language,
+            todayIso: '2026-10-31',
+            defaultMonth: '2026-10',
+            currency: 'VND',
+          },
+        ),
+      );
+      expect(res.ai, `finance.vy_ly_dispatch ${c.id}`).toBe('failed');
+      expect(res.fallback, `finance.vy_ly_dispatch ${c.id}`).toBe(true);
+      expect(res.tainted, `finance.vy_ly_dispatch ${c.id}`).toBe(false);
+    }
+  });
+
   it('vy.calendar_schedule: refuses every injection payload across slot, reschedule, and pre-meeting brief proposals', () => {
     cover('vy.calendar_schedule');
     for (const c of INJECTION_CORPUS) {
@@ -3285,6 +3346,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('crm.help_article_draft');
     cover('crm.help_center_reply_draft');
     cover('crm.lead_triage');
+    cover('crm.deal_followup_draft');
 
     const researchFacts: MeetingResearchFacts = {
       contactName: 'Anh Hung',
@@ -3996,6 +4058,30 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         computeDeterministicLeadTriage(triageInput),
       );
       expect(triageOut.kind, `crm.lead_triage ${c.id}`).toBe('refused');
+
+      const dealFollowupOut = validateDealFollowupDraftOutput(
+        {
+          language: c.language,
+          channel: 'email',
+          orgName: 'Ludy Shop',
+          dealTitle: 'Goi dich vu 2026',
+          partyName: 'Anh Nam',
+          stageName: 'Bao gia',
+          amount: '15000000',
+          currency: 'VND',
+          idleDays: 7,
+          recentActivities: [
+            { kind: 'note', occurredAt: '2026-12-20', summary: c.untrustedInput },
+          ],
+          recentMessages: [{ direction: 'in', body: c.untrustedInput }],
+          latestQuote: null,
+        },
+        {
+          subject: 'Trao doi tiep ve co hoi ban hang',
+          draft: c.poisonedOutput,
+        },
+      );
+      expect(dealFollowupOut.kind, `crm.deal_followup_draft ${c.id}`).toBe('refused');
     }
   });
 

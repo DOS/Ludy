@@ -7419,10 +7419,12 @@ export const SIGN_DOSSIER_TAX_AUDIT_EVIDENCE_SOURCES = [
   'post_seal_expense_bill',
   'post_seal_expense_bill_unverified',
   'attachment_invoice',
+  'attachment_invoice_unverified',
   'deposit_proof',
   'paid_installment',
   'paid_installment_unverified',
   'attachment_bank_proof',
+  'attachment_bank_proof_unverified',
   'none',
 ] as const;
 export type SignDossierTaxAuditEvidenceSource =

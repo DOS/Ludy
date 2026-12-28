@@ -61,6 +61,8 @@ export const AI_FEATURES = {
   'crm.help_center_reply_draft': 'crm',
   // Dy operational coworker automatic safe internal lead intent classification, fit score (0-100), rationale, and tagging (#13371, Dy CSKH & Sales Slice 1): Owner Decision A2 safe internal write via Runtime.execute(), zero outbound sends, deterministic AI-off fallback.
   'crm.lead_triage': 'crm',
+  // Dy operational coworker stale-deal personalized follow-up draft generator (#13463, Dy CSKH & Sales Slice 2): ADR-0018 fenced deal/activity/quote context, fail-closed Zod + anti-fabrication price/discount/link guards, 100% deterministic VI/EN AI-off fallback, strictly human-in-the-loop (zero auto-send).
+  'crm.deal_followup_draft': 'crm',
   // The reply drafts of the conversation core (CV8, #2310).
   'conversation.draft': 'conversation',
   // Uy/Dy weekly repeated-question FAQ mining & suggestion drafting (#12306, Wave E4): PII-scrubbed cluster samples only, zero DB writes, tainted proposals require explicit owner/admin approval.
@@ -112,6 +114,8 @@ export const AI_FEATURES = {
   'finance.month_end_summary': 'finance',
   // Ly's Auto-Close Autopilot executive brief (#13374, Wave 31-1): strictly zero-PII aggregate counts, regime, account codes, and decimal totals only; deterministic fallback when AI is off or over budget.
   'finance.close_autopilot_brief': 'finance',
+  // Wave 31-3 Vy -> Ly draft-only action-proposal dispatcher (#13376): classifies task text into the 3 draft-only kinds and allowed read-only LY_FINANCE_TOOLS; deterministic fallback with AI off; zero ledger/send/bank side effect.
+  'finance.vy_ly_dispatch': 'finance',
   // Ly's autonomous tax calendar priority brief (#9886, Wave 5A-1; Refs #9885): reads strictly PII-free counts, obligation codes, periods, daysLeft, and readiness states only (zero amounts/names/tax codes), outputs hedged summary + 1-3 grounded topActions, with deterministic AI-off fallback.
   'finance.tax_calendar_brief': 'finance',
   // The finance coworker's note on the year-end checklist (#5283): it puts the open items that can be done now in the order to do them and says why, told which items are open and no count, date or amount; refused when it states a number, a date, a link, a promise or a certainty, a done step or advice about money, or when its order is not exactly the open items.
@@ -134,6 +138,8 @@ export const AI_FEATURES = {
   'finance.tax_risk_explanation_draft': 'finance',
   // Ly coworker's in-screen 1-page Owner Tax Confirmation Brief readiness note (#8734, BRIEF-3; Refs #8572): reads PII-free booleans, risk bands, and counts only (zero raw VND amounts, party names, or tax codes), rejects digits/amounts/URLs/HTML/promises, <= 350 chars, falls back deterministically when AI is off, never writes to DB.
   'finance.owner_tax_brief': 'finance',
+  // Ly coworker's optional zero-PII advisory note accompanying the 5-line Vietnamese CFO Flash Report draft (#13401): reads strictly PII-free booleans, risk band, and missing-source flags (zero raw VND amounts, party names, or tax codes), rejects digits/currency/URLs/HTML/promises, <= 280 chars, falls back deterministically when AI is off, never writes to DB.
+  'finance.cfo_flash_report': 'finance',
   // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.supplier_risk_summary': 'finance',
   // Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093): reads strictly aggregate counts by category/status and total CIT exposure VND only (zero vendor names, zero MSTs, zero invoice numbers, zero UUIDs), falls back deterministically when AI is off or capped, never writes to DB.

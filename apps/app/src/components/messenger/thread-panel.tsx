@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
+  MessengerMentionCandidatesResult,
   MessengerMessageListResult,
   MessengerMessageView,
   ProjectMessengerCardPreviewCard,
@@ -30,7 +31,11 @@ export interface MessengerThreadPanelProps {
   gmName: string;
   currentUserId: string | undefined;
   memberNames: ReadonlyMap<string, string>;
+  mentionCandidates?: MessengerMentionCandidatesResult | undefined;
+  onMentionQueryChange?: ((query: string) => void) | undefined;
   canApprove: boolean;
+  isOrgAdmin?: boolean | undefined;
+  canManageCoworkers?: boolean | undefined;
   canSend: boolean;
   canCreateTask?: boolean | undefined;
   canSaveNote?: boolean | undefined;
@@ -61,7 +66,11 @@ export function MessengerThreadPanel({
   gmName,
   currentUserId,
   memberNames,
+  mentionCandidates,
+  onMentionQueryChange,
   canApprove,
+  isOrgAdmin,
+  canManageCoworkers = false,
   canSend,
   canCreateTask = false,
   canSaveNote = false,
@@ -85,10 +94,15 @@ export function MessengerThreadPanel({
 }: MessengerThreadPanelProps) {
   const t = useTranslations('messenger.thread');
   const tMsg = useTranslations('messenger.message');
+  const tComposer = useTranslations('messenger.composer');
   const tObj = useTranslations('messenger.objectTypes');
   const tCh = useTranslations('messenger.channel');
   const tVyPackager = useTranslations('messenger.vyPackager');
-  const [replyPrefill, setReplyPrefill] = useState<{ text: string; seq: number } | null>(null);
+  const [replyPrefill, setReplyPrefill] = useState<{
+    parentMessageId: string;
+    text: string;
+    seq: number;
+  } | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -106,13 +120,16 @@ export function MessengerThreadPanel({
         const previous = queryClient.getQueryData<MessengerMessageListResult>(
           threadQueryOptions.queryKey,
         );
-        const optimistic = buildOptimisticMessage({
-          tempId: `optimistic-${Date.now()}`,
-          channelId: variables.channelId,
-          parentMessageId: variables.parentMessageId,
-          body: variables.body,
-          authorUserId: currentUserId ?? null,
-        });
+        const optimistic: MessengerMessageView = {
+          ...buildOptimisticMessage({
+            tempId: `optimistic-${Date.now()}`,
+            channelId: variables.channelId,
+            parentMessageId: variables.parentMessageId,
+            body: variables.body,
+            authorUserId: currentUserId ?? null,
+          }),
+          mentions: variables.mentions ?? [],
+        };
         queryClient.setQueryData<MessengerMessageListResult>(threadQueryOptions.queryKey, (old) => ({
           items: [...(old?.items ?? []), optimistic],
           nextCursor: old?.nextCursor ?? null,
@@ -126,8 +143,31 @@ export function MessengerThreadPanel({
         }
         toast(tMsg('sendFailed'), 'error');
       },
-      onSuccess: () => {
+      onSuccess: (result) => {
         onReplySent();
+        const dispatches =
+          result.coworkerDispatches && result.coworkerDispatches.length > 0
+            ? result.coworkerDispatches
+            : result.vyDispatch.status !== 'none'
+              ? [{ coworkerKey: 'gm' as const, displayName: gmName, status: result.vyDispatch.status, replyMessageId: result.vyDispatch.replyMessageId, note: result.vyDispatch.note }]
+              : [];
+        for (const entry of dispatches) {
+          if (entry.status === 'proposal_created') {
+            toast(tComposer('coworkerProposalCreated', { name: entry.displayName }), 'success');
+          } else if (entry.status === 'unhired') {
+            toast(tComposer('coworkerUnhiredNotice', { name: entry.displayName }));
+          } else if (entry.status === 'disabled') {
+            toast(tComposer('vyDispatchDisabled', { name: entry.displayName }));
+          } else if (entry.status === 'budget_exhausted') {
+            toast(tComposer('vyDispatchBudget', { name: entry.displayName }));
+          } else if (entry.status === 'kill_switched') {
+            toast(tComposer('vyDispatchKillSwitched'));
+          } else if (entry.status === 'not_allowed') {
+            toast(tComposer('vyDispatchNotAllowed', { name: entry.displayName }), 'error');
+          } else if (entry.status === 'failed') {
+            toast(tComposer('vyDispatchFailed', { name: entry.displayName }), 'error');
+          }
+        }
       },
       onSettled: async () => {
         await queryClient.invalidateQueries({
@@ -223,7 +263,10 @@ export function MessengerThreadPanel({
             gmName={gmName}
             currentUserId={currentUserId}
             memberNames={memberNames}
+            coworkers={mentionCandidates?.coworkers}
             canApprove={canApprove}
+            isOrgAdmin={isOrgAdmin}
+            canManageCoworkers={canManageCoworkers}
             canReact={canSend}
             canModify={canSend}
             canCreateTask={canCreateTask}
@@ -236,7 +279,11 @@ export function MessengerThreadPanel({
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
             onAppCardReplyPrompt={(promptText) =>
-              setReplyPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }))
+              setReplyPrefill((prev) => ({
+                parentMessageId: parentMessage.id,
+                text: promptText,
+                seq: (prev?.seq ?? 0) + 1,
+              }))
             }
           />
         </div>
@@ -257,7 +304,10 @@ export function MessengerThreadPanel({
                 gmName={gmName}
                 currentUserId={currentUserId}
                 memberNames={memberNames}
+                coworkers={mentionCandidates?.coworkers}
                 canApprove={canApprove}
+                isOrgAdmin={isOrgAdmin}
+                canManageCoworkers={canManageCoworkers}
                 canReact={canSend}
                 canModify={canSend}
                 canCreateTask={canCreateTask}
@@ -270,7 +320,11 @@ export function MessengerThreadPanel({
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
                 onAppCardReplyPrompt={(promptText) =>
-                  setReplyPrefill((prev) => ({ text: promptText, seq: (prev?.seq ?? 0) + 1 }))
+                  setReplyPrefill((prev) => ({
+                    parentMessageId: parentMessage.id,
+                    text: promptText,
+                    seq: (prev?.seq ?? 0) + 1,
+                  }))
                 }
               />
             ))
@@ -279,27 +333,33 @@ export function MessengerThreadPanel({
       </div>
 
       <MessengerComposer
+        key={parentMessage.id}
         channelName={channelName}
         placeholderOverride={t('placeholder')}
         gmName={gmName}
         canUseVy={canUseVy}
         permissionsLoaded={permissionsLoaded}
         aiStatus={aiStatus}
+        mentionCandidates={mentionCandidates}
+        onMentionQueryChange={onMentionQueryChange}
+        currentUserId={currentUserId}
         disabled={!canSend}
         sending={sendReply.isPending}
-        prefillDraft={replyPrefill}
+        prefillDraft={replyPrefill && replyPrefill.parentMessageId === parentMessage.id ? replyPrefill : null}
         testIdPrefix="messenger-thread-composer"
-        onSend={(body) =>
-          sendReply.mutateAsync({
+        onSend={(body, mentions) => {
+          setReplyPrefill(null);
+          return sendReply.mutateAsync({
             channelId,
             parentMessageId: parentMessage.id,
             body,
+            ...(mentions && mentions.length > 0 ? { mentions } : {}),
             clientIdempotencyKey:
               typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                 ? crypto.randomUUID()
                 : `reply-${Date.now()}`,
-          })
-        }
+          });
+        }}
       />
     </aside>
   );

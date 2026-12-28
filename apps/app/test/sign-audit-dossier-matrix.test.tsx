@@ -299,18 +299,61 @@ describe('sign-audit-dossier-matrix: filtering, CSV export, and SSR UI (#13134)'
       'vi',
     );
     expect(html).toContain('data-testid="sign-audit-tax-matrix-filters"');
+    expect(
+      html.match(/role="group" aria-label="Lọc theo chứng từ còn thiếu \(4\/4\)"/g),
+    ).toHaveLength(1);
     expect(html).toContain('data-testid="sign-audit-tax-filter-invoice"');
     expect(html).toContain('data-testid="sign-audit-tax-filter-bank_proof"');
     expect(html).toContain('data-testid="sign-dossier-matrix-score-11111111-1111-4111-8111-111111111111"');
     expect(html).toContain('4/4');
     expect(html).toContain('2/4');
     expect(html).toContain('Nháp');
-    expect(html).toContain('Đã ghi thu');
+    expect(html).toContain('Đã ghi thu (thiếu tệp)');
     expect(html).toContain('Không áp dụng');
     expect(html).toContain('min-h-11');
     expect(html).toContain('[overflow-wrap:anywhere]');
     expect(html).not.toContain('Hỏi Ly');
     expect(html).not.toContain('Hỏi Uy');
+  });
+
+  it('renders unverified attachment warning badges without granting present status', () => {
+    const unverifiedAttachment = makeItem({
+      envelopeId: '44444444-4444-4444-8444-444444444444',
+      title: 'Hợp đồng có tệp chưa xác minh',
+      taxAuditMatrix: {
+        applicable: true,
+        completeCount: 2,
+        totalCount: 4,
+        isComplete: false,
+        contract: { status: 'present', source: 'sealed_envelope' },
+        acceptance: { status: 'present', source: 'child_acceptance' },
+        invoice: { status: 'missing', source: 'attachment_invoice_unverified' },
+        bankProof: { status: 'missing', source: 'attachment_bank_proof_unverified' },
+        missingPieces: ['invoice', 'bank_proof'],
+      },
+    });
+    testState.readiness = {
+      totalMatched: 1,
+      truncated: false,
+      readyCount: 0,
+      incompleteCount: 1,
+      attentionCount: 0,
+      items: [unverifiedAttachment],
+    };
+
+    const html = renderLocale(
+      <AuditDossierDialog open onOpenChange={() => {}} orgSlug="acme" canUseVy />,
+      'vi',
+    );
+    expect(html).toContain('Chưa xác minh tệp');
+    expect(html).toMatch(
+      /data-testid="sign-dossier-matrix-score-44444444-4444-4444-8444-444444444444"[^>]*>2\/4</,
+    );
+
+    const csvVi = buildAccountingHandoverCsv(testState.readiness, 'Quý 2/2026', 'vi');
+    expect(csvVi).toContain('Thiếu (tệp chưa xác minh)');
+    const csvEn = buildAccountingHandoverCsv(testState.readiness, 'Q2 2026', 'en');
+    expect(csvEn).toContain('Missing (unverified file)');
   });
 
   it('keeps VI and EN taxMatrix i18n keys in exact parity without em dashes', () => {

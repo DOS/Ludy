@@ -784,8 +784,17 @@ import {
   zDyConversationTriageGetResult,
   zDyConversationTriageInput,
   zDyConversationTriageResult,
+  zDyDealFollowupDraftInput,
+  zDyDealFollowupDraftResult,
   zDyHelpReplyDraftInput,
   zDyHelpReplyDraftResult,
+  zDyStaleDealThreshold,
+  zDyStaleDealThresholdGetInput,
+  zDyStaleDealThresholdSetInput,
+  zDyStaleDealsListInput,
+  zDyStaleDealsListResult,
+  zDyStaleDealsTriageInput,
+  zDyStaleDealsTriageResult,
 } from './crm-dy-cskh.ts';
 import {
   zOrderReturnClaimCloseInput,
@@ -2358,11 +2367,16 @@ export const crmContract = {
       .input(zHelpArticleDraftFromConversationInput)
       .output(zHelpArticleDraftFromConversationResult),
   },
-  // Dy AI CSKH & Sales Slice 1 (#13371): org-scoped Help Center RAG cited reply drafts and automatic safe internal lead triage.
+  // Dy AI CSKH & Sales Slice 1 (#13371) & Slice 2 (#13463): Help Center RAG cited reply drafts, lead triage, stale-deal triage, and 1-tap follow-up drafts.
   dyCskh: {
     helpReplyDraft: oc.input(zDyHelpReplyDraftInput).output(zDyHelpReplyDraftResult),
     triageConversation: oc.input(zDyConversationTriageInput).output(zDyConversationTriageResult),
     triageGet: oc.input(zDyConversationTriageGetInput).output(zDyConversationTriageGetResult),
+    staleThresholdGet: oc.input(zDyStaleDealThresholdGetInput).output(zDyStaleDealThreshold),
+    staleThresholdSet: oc.input(zDyStaleDealThresholdSetInput).output(zDyStaleDealThreshold),
+    staleDealsList: oc.input(zDyStaleDealsListInput).output(zDyStaleDealsListResult),
+    staleDealsTriage: oc.input(zDyStaleDealsTriageInput).output(zDyStaleDealsTriageResult),
+    dealFollowupDraft: oc.input(zDyDealFollowupDraftInput).output(zDyDealFollowupDraftResult),
   },
   // Sales Order Returns, Exchanges, and Warranty Claims (#12631, Wave H5).
   orderReturns: {
