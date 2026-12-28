@@ -15,7 +15,7 @@ export const CLOSE_AUTOPILOT_PREVIEW_COMMAND = 'finance.close.autopilot_preview'
 export const CLOSE_AUTOPILOT_PREPARE_COMMAND = 'finance.close.autopilot_prepare' as const;
 export const CLOSE_AUTOPILOT_STEPS_MAX = 50;
 export const CLOSE_AUTOPILOT_OFFSET_MAX = 500;
-export const CLOSE_AUTOPILOT_PROPOSALS_MAX = 50;
+export const CLOSE_AUTOPILOT_PROPOSALS_MAX = 120;
 export const CLOSE_AUTOPILOT_PENDING_IDS_MAX = 20;
 
 export const CLOSE_AUTOPILOT_STEP_KEYS = [
@@ -171,7 +171,7 @@ export const zFinanceCloseAutopilotPrepareResult = z.object({
   created: z.array(zCloseAutopilotPreparedItem).max(CLOSE_AUTOPILOT_PROPOSALS_MAX),
   reused: z.array(zCloseAutopilotPreparedItem).max(CLOSE_AUTOPILOT_PROPOSALS_MAX),
   skipped: z.array(zCloseAutopilotSkippedItem).max(CLOSE_AUTOPILOT_STEPS_MAX),
-  failed: z.array(zCloseAutopilotFailedItem).max(CLOSE_AUTOPILOT_STEPS_MAX),
+  failed: z.array(zCloseAutopilotFailedItem).max(CLOSE_AUTOPILOT_PROPOSALS_MAX),
   preview: zFinanceCloseAutopilotPreviewResult,
 });
 export type FinanceCloseAutopilotPrepareResult = z.infer<typeof zFinanceCloseAutopilotPrepareResult>;

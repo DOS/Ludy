@@ -168,4 +168,62 @@ describe('close autopilot domain helpers (#13374)', () => {
     expect(lastPage.steps).toHaveLength(2);
     expect(lastPage.hasMore).toBe(false);
   });
+
+  it('does not double-count pendingApprovalCount across overlapping accrual_proposals summary', () => {
+    const preview = buildCloseAutopilotPreview({
+      month: '2026-10',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        depreciation_allocation: {
+          key: 'depreciation_allocation',
+          status: 'draft_prepared',
+          count: 1,
+          totalAmount: '1000000',
+          currency: 'VND',
+          accountCodes: ['214', '242'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 1,
+          pendingProposalIds: ['22222222-2222-4222-8222-222222222222'],
+          blockerCode: null,
+          details: 'Pending depreciation.',
+        },
+        recurring_expenses: {
+          key: 'recurring_expenses',
+          status: 'draft_prepared',
+          count: 1,
+          totalAmount: '2000000',
+          currency: 'VND',
+          accountCodes: ['642', '111', '112'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 1,
+          pendingProposalIds: ['33333333-3333-4333-8333-333333333333'],
+          blockerCode: null,
+          details: 'Pending recurring.',
+        },
+        accrual_proposals: {
+          key: 'accrual_proposals',
+          status: 'draft_prepared',
+          count: 2,
+          totalAmount: '3000000',
+          currency: 'VND',
+          accountCodes: ['335', '642'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 2,
+          pendingProposalIds: [
+            '22222222-2222-4222-8222-222222222222',
+            '33333333-3333-4333-8333-333333333333',
+          ],
+          blockerCode: null,
+          details: 'All pending proposals.',
+        },
+      },
+    });
+    expect(preview.summary.pendingApprovalCount).toBe(2);
+  });
 });

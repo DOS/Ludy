@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
   AiBudgetExhaustedError,
-  UNMETERED,
   buildCloseAutopilotBriefPrompt,
   deterministicCloseAutopilotBriefFallback,
   generateCloseAutopilotBriefWithLy,
@@ -17,7 +16,7 @@ import {
 } from '../src/index.ts';
 
 const STUB_CONFIG: AiConfig = {
-  baseUrl: 'http://localhost:11434/v1',
+  baseURL: 'http://localhost:11434/v1',
   apiKey: 'test-key',
   model: 'stub-model',
 };
@@ -146,8 +145,8 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
     expect(quietRes.topSteps).toEqual([]);
 
     const budgetMeter = {
-      check: async () => {
-        throw new AiBudgetExhaustedError('finance', 'monthly_cap', 100);
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
       },
       record: async () => {},
     };
@@ -167,15 +166,33 @@ describe('Ly finance.close_autopilot_brief (#13374)', () => {
     expect(budgetRes.fallback).toBe(true);
   });
 
+  it('refuses false locked/approved/ready claims contradicting supplied facts', () => {
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'The period is locked and all proposals are approved.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    expect(
+      validateCloseAutopilotBriefOutput(
+        { summary: 'Ky 2026-10 da san sang khoa so.', topSteps: [] },
+        sampleFacts,
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+  });
+
   it('meters valid calls under finance.close_autopilot_brief', async () => {
     const seen: string[] = [];
-    const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+    const trackingMeter = {
+      admit: async () => {},
+      record: async (call: { feature: string }) => {
+        seen.push(call.feature);
+      },
+    };
+    const res = await withAiScope({ orgId: 'test-org', meter: trackingMeter }, () =>
       generateCloseAutopilotBriefWithLy(
         {
           config: STUB_CONFIG,
-          sink: (entry) => {
-            seen.push(entry.feature);
-          },
           generator: async () => ({
             output: {
               summary: 'Ky 2026-10 con 3 muc mo, 1 buoc co the lap nhap cho duyet R3.',

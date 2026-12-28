@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 31-1 Ly Auto-Close Autopilot (#13374):
 // - finance.close.autopilot_preview (R0, sideEffect: none, all roles scoped by org_id + legal_entity_id + RLS):
-//   deterministic close readiness inspection across bank reconciliation, uncategorized bills, missing tax-portal
-//   invoices, pending overhead allocation (composable Wave 30-3 hook), depreciation/prepaid allocation, recurring
-//   fixed expenses, VAT offset, CIT proposal, pending accruals/proposals, and lock blockers.
+//   deterministic close readiness inspection across bank reconciliation, uncategorized purchase proposals,
+//   missing tax-portal invoices, pending overhead allocation (composable Wave 30-3 hook), depreciation/prepaid
+//   allocation, recurring fixed expenses, VAT offset, CIT proposal, pending accruals/proposals, and lock blockers.
 // - finance.close.autopilot_prepare (R1, sideEffect: internal, owner/admin/chief accountant with legal_entity scope):
 //   idempotent 1-click draft proposal pack per (org_id, legal_entity_id, month, packVersion).
 //   STRICT GUARDRAILS:
@@ -22,7 +22,8 @@ import {
   CLOSE_AUTOPILOT_PREVIEW_COMMAND,
   DEPRECIATION_COMMAND,
   JOURNAL_VOUCHER_COMMAND,
-  JOURNAL_VOUCHER_KIND,
+  PURCHASE_KIND,
+  UNCLASSIFIED_ACCOUNT_CODE,
   closeAutopilotPackKey,
   fiscalYearOfDate,
   zFinanceCloseAutopilotPrepareInput,
@@ -44,12 +45,14 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import { BANK_LINE_PENDING_COMMANDS } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgBookCurrency } from './book-currency.ts';
 import { dailyCashNets } from './cash-balance.ts';
 import { financeCitEstimate } from './cit-estimate.ts';
 import { pendingCitProposal, standingCitEntries } from './cit-proposal.ts';
+import { liveDepreciationLine } from './depreciation-live.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { negativeCashDays } from './domain/cash-balance.ts';
 import {
@@ -67,15 +70,13 @@ import {
   RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES,
 } from './domain/recurring-expenses.ts';
 import { vatOffsetPlan } from './domain/vat-offset.ts';
-import { declaringPeriods, vatPeriod } from './domain/vat-return.ts';
-import { liveDepreciationLine } from './depreciation-live.ts';
+import { vatPeriod } from './domain/vat-return.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { openingDepreciationFor } from './fixed-asset-opening-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
-import { databaseToday, dateLabel, periodLockedThrough } from './period-lock.ts';
+import { databaseToday, dateLabel, monthOf, periodLockedThrough, shiftMonth } from './period-lock.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
-import { prefixConditionSql } from './account-prefix-sql.ts';
 import { pendingVatOffsetProposal, standingVatOffsetEntries, vatOffsetBalances } from './vat-offset.ts';
 import { isClosed } from './year-closed.ts';
 
@@ -110,9 +111,25 @@ export const defaultOverheadAllocationHook: OverheadAllocationHook = async (
   ctx,
   { legalEntityId, month },
 ) => {
-  const rows = await ctx.trx
+  const { rows: aggRows } = await sql<{ n: string; total: string }>`
+    SELECT
+      pg_catalog.count(*)::text AS n,
+      COALESCE(pg_catalog.sum(
+        CASE WHEN (payload->>'total') ~ ${DECIMAL_RE} THEN (payload->>'total')::numeric ELSE 0 END
+      ), 0)::text AS total
+    FROM ludy_kernel.proposal
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND legal_entity_id = ${legalEntityId}::uuid
+      AND status IN ('pending', 'approved')
+      AND command LIKE 'finance.%'
+      AND (
+        pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead:${month}]`}) > 0
+        OR pg_catalog.strpos(COALESCE(payload->>'description', ''), ${`[overhead-alloc:${month}]`}) > 0
+      )`.execute(ctx.trx);
+
+  const idRows = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
-    .select(['id', sql<string | null>`payload->>'total'`.as('total')])
+    .select('id')
     .where('org_id', '=', ctx.orgId)
     .where('legal_entity_id', '=', legalEntityId)
     .where('status', 'in', ['pending', 'approved'])
@@ -128,12 +145,13 @@ export const defaultOverheadAllocationHook: OverheadAllocationHook = async (
     .limit(CLOSE_AUTOPILOT_PENDING_IDS_MAX)
     .execute();
 
+  const count = Number(aggRows[0]?.n ?? 0);
   return {
-    count: rows.length,
-    totalAmount: sumDecimalAmounts(rows.map((r) => r.total)),
-    pendingProposalIds: rows.map((r) => r.id),
+    count,
+    totalAmount: normalizeCloseDecimal(aggRows[0]?.total),
+    pendingProposalIds: idRows.map((r) => r.id),
     details:
-      rows.length > 0
+      count > 0
         ? 'Pending overhead allocation proposals awaiting human approval.'
         : 'Wave 30-3 overhead allocation hook ready; no pending allocation proposals.',
   };
@@ -151,6 +169,7 @@ interface InternalAutopilotState {
     dueCount: number;
     generatableCount: number;
     dueTotal: string;
+    pendingProposals: Array<{ proposalId: string; amount: string }>;
   };
   vatOffset: {
     applicable: boolean;
@@ -219,6 +238,9 @@ async function readBankStep(
   };
 }
 
+// Mirrors packages/kernel/src/queries.ts classification detection: unclassified lines live in pending
+// PURCHASE_KIND proposals (accountRule.source = 'unclassified' or account/debitAccount = '000'), because
+// recordPurchase() refuses unclassified lines before posting. Only book-currency amounts are summed.
 async function readUncategorizedBillsStep(
   ctx: QueryContext,
   entity: string,
@@ -226,27 +248,82 @@ async function readUncategorizedBillsStep(
   regime: AccountingRegime,
   currency: string,
 ): Promise<CloseAutopilotStep> {
-  const { rows } = await sql<{ n: string; total: string }>`
+  const { rows: aggRows } = await sql<{ n: string; total: string }>`
     SELECT
-      pg_catalog.count(DISTINCT d.id)::text AS n,
-      COALESCE(pg_catalog.sum(l.amount), 0)::text AS total
-    FROM ludy_finance.purchase_document d
-    JOIN ludy_finance.purchase_line l
-      ON l.org_id = d.org_id AND l.document_id = d.id
-    WHERE d.org_id = ${ctx.orgId}::uuid
-      AND d.legal_entity_id = ${entity}::uuid
-      AND d.direction = 'purchase'
-      AND d.invoice_date >= ${bounds.from}::date
-      AND d.invoice_date < ${bounds.next}::date
-      AND NOT EXISTS (
+      pg_catalog.count(*)::text AS n,
+      COALESCE(pg_catalog.sum(
+        CASE
+          WHEN UPPER(COALESCE(p.payload #>> '{invoice,currency}', ${currency})) = ${currency}
+            AND (p.payload #>> '{invoice,total}') ~ ${DECIMAL_RE}
+          THEN (p.payload #>> '{invoice,total}')::numeric
+          ELSE 0
+        END
+      ), 0)::text AS total
+    FROM ludy_kernel.proposal p
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(
+        CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${DATE_RE} THEN p.payload #>> '{invoice,issueDate}' END,
+        CASE WHEN p.payload->>'date' ~ ${DATE_RE} THEN p.payload->>'date' END,
+        pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+      ) AS dated
+    ) d
+    WHERE p.org_id = ${ctx.orgId}::uuid
+      AND p.legal_entity_id = ${entity}::uuid
+      AND p.kind = ${PURCHASE_KIND}
+      AND p.status = 'pending'
+      AND d.dated >= ${bounds.from}
+      AND d.dated < ${bounds.next}
+      AND EXISTS (
         SELECT 1
-        FROM ludy_finance.purchase_document_void v
-        WHERE v.org_id = d.org_id AND v.document_id = d.id
-      )
-      AND (l.debit_account IS NULL OR pg_catalog.btrim(l.debit_account) = '')`.execute(ctx.trx);
+        FROM pg_catalog.jsonb_array_elements(
+          CASE
+            WHEN pg_catalog.jsonb_typeof(p.payload->'lines') = 'array' THEN p.payload->'lines'
+            ELSE '[]'::jsonb
+          END
+        ) AS l
+        WHERE l #>> '{accountRule,source}' = 'unclassified'
+          OR COALESCE(l->>'account', l->>'debitAccount') = ${UNCLASSIFIED_ACCOUNT_CODE}
+          OR NULLIF(pg_catalog.btrim(COALESCE(l->>'account', l->>'debitAccount', '')), '') IS NULL
+      )`.execute(ctx.trx);
 
-  const count = Number(rows[0]?.n ?? 0);
-  const totalAmount = normalizeCloseDecimal(rows[0]?.total);
+  const count = Number(aggRows[0]?.n ?? 0);
+  const totalAmount = normalizeCloseDecimal(aggRows[0]?.total);
+  const ids =
+    count === 0
+      ? []
+      : (
+          await sql<{ id: string }>`
+            SELECT p.id
+            FROM ludy_kernel.proposal p
+            CROSS JOIN LATERAL (
+              SELECT COALESCE(
+                CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${DATE_RE} THEN p.payload #>> '{invoice,issueDate}' END,
+                CASE WHEN p.payload->>'date' ~ ${DATE_RE} THEN p.payload->>'date' END,
+                pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+              ) AS dated
+            ) d
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.legal_entity_id = ${entity}::uuid
+              AND p.kind = ${PURCHASE_KIND}
+              AND p.status = 'pending'
+              AND d.dated >= ${bounds.from}
+              AND d.dated < ${bounds.next}
+              AND EXISTS (
+                SELECT 1
+                FROM pg_catalog.jsonb_array_elements(
+                  CASE
+                    WHEN pg_catalog.jsonb_typeof(p.payload->'lines') = 'array' THEN p.payload->'lines'
+                    ELSE '[]'::jsonb
+                  END
+                ) AS l
+                WHERE l #>> '{accountRule,source}' = 'unclassified'
+                  OR COALESCE(l->>'account', l->>'debitAccount') = ${UNCLASSIFIED_ACCOUNT_CODE}
+                  OR NULLIF(pg_catalog.btrim(COALESCE(l->>'account', l->>'debitAccount', '')), '') IS NULL
+              )
+            ORDER BY p.created_at DESC, p.id ASC
+            LIMIT ${CLOSE_AUTOPILOT_PENDING_IDS_MAX}::int`.execute(ctx.trx)
+        ).rows.map((r) => r.id);
+
   return {
     key: 'uncategorized_expenses',
     status: count > 0 ? 'action_needed' : 'ready',
@@ -256,12 +333,12 @@ async function readUncategorizedBillsStep(
     accountCodes: accountCodesForCloseStep(regime, 'uncategorized_expenses'),
     eligibleForDraft: false,
     alreadyPreparedCount: 0,
-    pendingProposalIds: [],
+    pendingProposalIds: ids,
     blockerCode: null,
     details:
       count > 0
-        ? 'Purchase bills with uncategorized expense lines require account assignment.'
-        : 'No uncategorized purchase bill lines found.',
+        ? 'Pending purchase proposals contain unclassified lines (000) requiring account assignment.'
+        : 'No unclassified pending purchase proposals found.',
   };
 }
 
@@ -319,6 +396,7 @@ async function readMissingInvoicesStep(
   }
 
   let unmatchedCount = 0;
+  let skippedForeignCount = 0;
   const amounts: string[] = [];
   for (const direction of ['purchase', 'sale'] as const) {
     const period = preference.find((p) => lists.some((l) => l.period === p && l.direction === direction));
@@ -326,10 +404,12 @@ async function readMissingInvoicesStep(
     const { reconciliation } = await reconcilePeriod(ctx, period, entity, direction);
     unmatchedCount += reconciliation.summary.missing + reconciliation.summary.amountMismatch;
     for (const item of reconciliation.items) {
-      if (item.outcome === 'missing' && item.portal?.total) {
-        amounts.push(item.portal.total);
-      } else if (item.outcome === 'amount_mismatch' && item.portal?.total) {
-        amounts.push(item.portal.total);
+      if ((item.outcome === 'missing' || item.outcome === 'amount_mismatch') && item.portal?.total) {
+        if ((item.portal.currency ?? currency).toUpperCase() === currency) {
+          amounts.push(item.portal.total);
+        } else {
+          skippedForeignCount += 1;
+        }
       }
     }
   }
@@ -347,11 +427,15 @@ async function readMissingInvoicesStep(
     blockerCode: null,
     details:
       unmatchedCount > 0
-        ? 'Tax-portal invoices are missing vouchers or have amount mismatches.'
+        ? skippedForeignCount > 0
+          ? `Tax-portal invoices are missing vouchers or mismatched (${skippedForeignCount} foreign-currency excluded from ${currency} total).`
+          : 'Tax-portal invoices are missing vouchers or have amount mismatches.'
         : 'All imported tax-portal invoices match vouchers in the books.',
   };
 }
 
+// Excludes ended assets whose depreciation entry for this month was reversed, matching buildDepreciation()
+// in fixed-assets.ts (which holds those back to prevent double-counting with disposal vouchers).
 async function readDepreciationStep(
   ctx: QueryContext,
   entity: string,
@@ -372,19 +456,24 @@ async function readDepreciationStep(
     has_assets: boolean;
     unposted_count: string;
     unposted_total: string;
+    held_back_count: string;
   }>`
-    WITH posted_assets AS (
-      SELECT DISTINCT dl.asset_id
+    WITH month_lines AS (
+      SELECT
+        dl.asset_id,
+        pg_catalog.bool_or(${liveDepreciationLine('dl')}) AS has_live,
+        pg_catalog.bool_or(NOT ${liveDepreciationLine('dl')}) AS has_reversed
       FROM ludy_finance.depreciation_line dl
       WHERE dl.org_id = ${ctx.orgId}::uuid
         AND dl.legal_entity_id = ${entity}::uuid
         AND dl.month = ${bounds.from}::date
-        AND ${liveDepreciationLine('dl')}
+      GROUP BY dl.asset_id
     ),
     due_assets AS (
       SELECT
         f.id,
-        (pa.asset_id IS NOT NULL) AS is_posted,
+        COALESCE(ml.has_live, false) AS is_posted,
+        (NOT COALESCE(ml.has_live, false) AND COALESCE(ml.has_reversed, false) AND f.ended_month IS NOT NULL) AS is_held_back,
         CASE
           WHEN month_calc.month_index >= f.brought_forward_months
             AND month_calc.month_index < f.months
@@ -411,7 +500,7 @@ async function readDepreciationStep(
           ((EXTRACT(YEAR FROM ${bounds.from}::date)::integer - EXTRACT(YEAR FROM f.start_month)::integer) * 12
            + (EXTRACT(MONTH FROM ${bounds.from}::date)::integer - EXTRACT(MONTH FROM f.start_month)::integer)) AS month_index
       ) month_calc
-      LEFT JOIN posted_assets pa ON pa.asset_id = f.id
+      LEFT JOIN month_lines ml ON ml.asset_id = f.id
       WHERE f.org_id = ${ctx.orgId}::uuid
         AND f.legal_entity_id = ${entity}::uuid
         AND f.start_month <= ${bounds.from}::date
@@ -419,12 +508,14 @@ async function readDepreciationStep(
     )
     SELECT
       EXISTS (SELECT 1 FROM due_assets WHERE month_amount > 0) AS has_assets,
-      pg_catalog.count(*) FILTER (WHERE month_amount > 0 AND NOT is_posted)::text AS unposted_count,
-      COALESCE(pg_catalog.sum(month_amount) FILTER (WHERE month_amount > 0 AND NOT is_posted), 0)::text AS unposted_total
+      pg_catalog.count(*) FILTER (WHERE month_amount > 0 AND NOT is_posted AND NOT is_held_back)::text AS unposted_count,
+      COALESCE(pg_catalog.sum(month_amount) FILTER (WHERE month_amount > 0 AND NOT is_posted AND NOT is_held_back), 0)::text AS unposted_total,
+      pg_catalog.count(*) FILTER (WHERE month_amount > 0 AND is_held_back)::text AS held_back_count
     FROM due_assets`.execute(ctx.trx);
 
   const hasAssets = rows[0]?.has_assets === true;
   const unpostedCount = Number(rows[0]?.unposted_count ?? 0);
+  const heldBackCount = Number(rows[0]?.held_back_count ?? 0);
   const estimatedTotal = normalizeCloseDecimal(rows[0]?.unposted_total);
 
   const pendingDep = await ctx.trx
@@ -465,6 +556,7 @@ async function readDepreciationStep(
   if (unpostedCount > 0 && pendingDep) status = 'draft_prepared';
   else if (unpostedCount > 0 && periodLocked) status = 'blocked';
   else if (unpostedCount > 0) status = 'action_needed';
+  else if (heldBackCount > 0) status = 'blocked';
 
   return {
     step: {
@@ -477,14 +569,23 @@ async function readDepreciationStep(
       eligibleForDraft: isOver && !periodLocked && unpostedCount > 0 && !pendingDep,
       alreadyPreparedCount: pendingIds.length,
       pendingProposalIds: pendingIds,
-      blockerCode: unpostedCount > 0 && periodLocked ? 'PERIOD_LOCKED' : null,
+      blockerCode:
+        unpostedCount > 0 && periodLocked
+          ? 'PERIOD_LOCKED'
+          : unpostedCount === 0 && heldBackCount > 0
+            ? 'DEPRECIATION_REVERSED'
+            : null,
       details: pendingDep
         ? 'Depreciation draft proposal is pending human R3 approval.'
         : unpostedCount > 0
           ? isOver
-            ? 'Eligible for unposted depreciation and prepaid allocation draft proposal.'
+            ? heldBackCount > 0
+              ? `Eligible for depreciation draft (${heldBackCount} ended reversed asset(s) held back for manual review).`
+              : 'Eligible for unposted depreciation and prepaid allocation draft proposal.'
             : 'Depreciation schedule ready; draft preparation unlocks after month end.'
-          : 'Depreciation and prepaid allocation posted for all due assets.',
+          : heldBackCount > 0
+            ? `${heldBackCount} ended asset(s) have reversed depreciation requiring manual review.`
+            : 'Depreciation and prepaid allocation posted for all due assets.',
     },
     unpostedCount,
     estimatedTotal,
@@ -505,34 +606,34 @@ async function readRecurringExpensesStep(
   dueCount: number;
   generatableCount: number;
   dueTotal: string;
+  pendingProposals: Array<{ proposalId: string; amount: string }>;
 }> {
   const accountCodes = accountCodesForCloseStep(regime, 'recurring_expenses');
   const { rows } = await sql<{
     total_active: string;
     executed_count: string;
     blocking_count: string;
+    pending_count: string;
     due_total: string;
-    pending_ids: string[] | null;
   }>`
     SELECT
       pg_catalog.count(*)::text AS total_active,
       pg_catalog.count(*) FILTER (WHERE COALESCE(flags.is_executed, false))::text AS executed_count,
       pg_catalog.count(*) FILTER (WHERE COALESCE(flags.is_blocking, false))::text AS blocking_count,
+      pg_catalog.count(*) FILTER (WHERE NOT COALESCE(flags.is_executed, false) AND flags.has_pending)::text AS pending_count,
       COALESCE(pg_catalog.sum(
         CASE
           WHEN COALESCE(flags.is_executed, false) THEN 0
           WHEN flags.pending_amount IS NOT NULL THEN flags.pending_amount
           ELSE t.amount
         END
-      ), 0)::text AS due_total,
-      pg_catalog.array_agg(flags.pending_proposal_id) FILTER (WHERE flags.pending_proposal_id IS NOT NULL) AS pending_ids
+      ), 0)::text AS due_total
     FROM ludy_finance.recurring_expense_template t
     LEFT JOIN LATERAL (
       SELECT
         pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_COMPLETED_PROPOSAL_STATUSES)})) IS TRUE AS is_executed,
         pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_BLOCKING_PROPOSAL_STATUSES)})) IS TRUE AS is_blocking,
-        (pg_catalog.array_agg(pr.id ORDER BY g.created_at DESC, g.id DESC)
-          FILTER (WHERE pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})))[1] AS pending_proposal_id,
+        pg_catalog.bool_or(pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})) IS TRUE AS has_pending,
         (pg_catalog.array_agg(
           CASE
             WHEN pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})
@@ -557,10 +658,39 @@ async function readRecurringExpensesStep(
   const totalActive = Number(row?.total_active ?? 0);
   const executedCount = Number(row?.executed_count ?? 0);
   const blockingCount = Number(row?.blocking_count ?? 0);
+  const pendingCount = Number(row?.pending_count ?? 0);
   const dueCount = Math.max(0, totalActive - executedCount);
   const generatableCount = Math.max(0, totalActive - blockingCount);
   const dueTotal = normalizeCloseDecimal(row?.due_total);
-  const pendingIds = (row?.pending_ids ?? []).slice(0, CLOSE_AUTOPILOT_PENDING_IDS_MAX);
+
+  const pendingProposals =
+    pendingCount === 0
+      ? []
+      : (
+          await sql<{ proposal_id: string; amount: string }>`
+            SELECT
+              latest.proposal_id,
+              COALESCE(latest.amount, '0') AS amount
+            FROM ludy_finance.recurring_expense_template t
+            CROSS JOIN LATERAL (
+              SELECT
+                g.proposal_id,
+                CASE WHEN (pr.payload->>'total') ~ ${DECIMAL_RE} THEN pr.payload->>'total' ELSE NULL END AS amount
+              FROM ludy_finance.recurring_expense_generation g
+              INNER JOIN ludy_kernel.proposal pr
+                ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+              WHERE g.org_id = t.org_id
+                AND g.template_id = t.id
+                AND g.period_ym = ${month}
+                AND pr.status IN (${sql.join(RECURRING_EXPENSE_PENDING_PROPOSAL_STATUSES)})
+              ORDER BY g.created_at DESC, g.id DESC
+              LIMIT 1
+            ) latest
+            WHERE t.org_id = ${ctx.orgId}::uuid
+              AND t.legal_entity_id = ${entity}::uuid
+              AND t.active = true
+            ORDER BY latest.proposal_id ASC`.execute(ctx.trx)
+        ).rows.map((r) => ({ proposalId: r.proposal_id, amount: normalizeCloseDecimal(r.amount) }));
 
   if (totalActive === 0) {
     return {
@@ -581,13 +711,14 @@ async function readRecurringExpensesStep(
       dueCount: 0,
       generatableCount: 0,
       dueTotal: '0',
+      pendingProposals: [],
     };
   }
 
   let status: CloseAutopilotStep['status'] = 'ready';
   if (generatableCount > 0 && periodLocked) status = 'blocked';
   else if (generatableCount > 0) status = 'action_needed';
-  else if (pendingIds.length > 0) status = 'draft_prepared';
+  else if (pendingCount > 0) status = 'draft_prepared';
 
   return {
     step: {
@@ -598,13 +729,13 @@ async function readRecurringExpensesStep(
       currency,
       accountCodes,
       eligibleForDraft: !periodLocked && generatableCount > 0,
-      alreadyPreparedCount: pendingIds.length,
-      pendingProposalIds: pendingIds,
+      alreadyPreparedCount: pendingCount,
+      pendingProposalIds: pendingProposals.slice(0, CLOSE_AUTOPILOT_PENDING_IDS_MAX).map((p) => p.proposalId),
       blockerCode: generatableCount > 0 && periodLocked ? 'PERIOD_LOCKED' : null,
       details:
         generatableCount > 0
           ? 'Recurring expense templates ready to generate unposted draft voucher proposals.'
-          : pendingIds.length > 0
+          : pendingCount > 0
             ? 'Recurring expense draft proposals are waiting for human approval.'
             : 'All active recurring expenses are recorded for this month.',
     },
@@ -612,9 +743,11 @@ async function readRecurringExpensesStep(
     dueCount,
     generatableCount,
     dueTotal,
+    pendingProposals,
   };
 }
 
+// Strict parity with vat-offset.ts filedReturn(): checks period = markPeriod and source IN ('entered', 'computed').
 async function readVatOffsetStep(
   ctx: QueryContext,
   entity: string,
@@ -662,24 +795,23 @@ async function readVatOffsetStep(
   }
 
   const bounds = vatPeriod(markPeriod);
-  const [filedRows, standing, pendingId, balances] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_finance.vat_return_filed')
-      .select(['period', 'status', 'source'])
-      .distinctOn('period')
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entity)
-      .where('period', 'in', declaringPeriods(bounds))
-      .orderBy('period')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
-      .execute(),
-    standingVatOffsetEntries(ctx, entity, markPeriod),
-    pendingVatOffsetProposal(ctx, entity, markPeriod),
-    vatOffsetBalances(ctx, entity, bounds.to),
-  ]);
+  const filedRow = await ctx.trx
+    .selectFrom('ludy_finance.vat_return_filed')
+    .select(['status', 'source'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('period', '=', markPeriod)
+    .orderBy('created_at', 'desc')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  const standing = await standingVatOffsetEntries(ctx, entity, markPeriod);
+  const pendingId = await pendingVatOffsetProposal(ctx, entity, markPeriod);
+  const balances = await vatOffsetBalances(ctx, entity, bounds.to);
 
-  const filed = filedRows.some((r) => r.status === 'filed' && r.source !== null);
+  const filed =
+    filedRow?.status === 'filed' &&
+    (filedRow.source === 'entered' || filedRow.source === 'computed');
   const plan = vatOffsetPlan(balances);
   const amount = normalizeCloseDecimal(plan.amount);
   const standingExists = standing.length > 0;
@@ -810,12 +942,9 @@ async function readCitProposalStep(
     };
   }
 
-  const [standing, pendingId] = await Promise.all([
-    standingCitEntries(ctx, entity, year),
-    pendingCitProposal(ctx, entity, year),
-  ]);
-  const standingExists = standing.length > 0;
-  if (standingExists) {
+  const standing = await standingCitEntries(ctx, entity, year);
+  const pendingId = await pendingCitProposal(ctx, entity, year);
+  if (standing.length > 0) {
     return {
       step: {
         key: 'cit_proposal',
@@ -895,6 +1024,8 @@ async function readCitProposalStep(
   };
 }
 
+// Reads pending/approved finance.% proposals in the month. Supports both voucher payload.total and
+// purchase/sales invoice payload.invoice.total, excluding foreign-currency invoices from the book total.
 async function readPendingProposalsStep(
   ctx: QueryContext,
   entity: string,
@@ -902,13 +1033,20 @@ async function readPendingProposalsStep(
   regime: AccountingRegime,
   currency: string,
 ): Promise<CloseAutopilotStep> {
-  const { rows } = await sql<{ n: string; total: string; ids: string[] | null }>`
+  const { rows: aggRows } = await sql<{ n: string; total: string }>`
     SELECT
       pg_catalog.count(*)::text AS n,
       COALESCE(pg_catalog.sum(
-        CASE WHEN (p.payload->>'total') ~ ${DECIMAL_RE} THEN (p.payload->>'total')::numeric ELSE 0 END
-      ), 0)::text AS total,
-      (pg_catalog.array_agg(p.id ORDER BY p.created_at DESC, p.id ASC))[1:${CLOSE_AUTOPILOT_PENDING_IDS_MAX}::int] AS ids
+        CASE
+          WHEN (p.payload->>'total') ~ ${DECIMAL_RE}
+            AND UPPER(COALESCE(p.payload->>'currency', ${currency})) = ${currency}
+          THEN (p.payload->>'total')::numeric
+          WHEN (p.payload #>> '{invoice,total}') ~ ${DECIMAL_RE}
+            AND UPPER(COALESCE(p.payload #>> '{invoice,currency}', ${currency})) = ${currency}
+          THEN (p.payload #>> '{invoice,total}')::numeric
+          ELSE 0
+        END
+      ), 0)::text AS total
     FROM ludy_kernel.proposal p
     CROSS JOIN LATERAL (
       SELECT COALESCE(
@@ -924,9 +1062,32 @@ async function readPendingProposalsStep(
       AND d.dated >= ${bounds.from}
       AND d.dated < ${bounds.next}`.execute(ctx.trx);
 
-  const count = Number(rows[0]?.n ?? 0);
-  const totalAmount = normalizeCloseDecimal(rows[0]?.total);
-  const ids = (rows[0]?.ids ?? []).slice(0, CLOSE_AUTOPILOT_PENDING_IDS_MAX);
+  const count = Number(aggRows[0]?.n ?? 0);
+  const totalAmount = normalizeCloseDecimal(aggRows[0]?.total);
+  const ids =
+    count === 0
+      ? []
+      : (
+          await sql<{ id: string }>`
+            SELECT p.id
+            FROM ludy_kernel.proposal p
+            CROSS JOIN LATERAL (
+              SELECT COALESCE(
+                CASE WHEN p.payload->>'date' ~ ${DATE_RE} THEN p.payload->>'date' END,
+                CASE WHEN p.payload #>> '{invoice,issueDate}' ~ ${DATE_RE} THEN p.payload #>> '{invoice,issueDate}' END,
+                pg_catalog.to_char(p.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+              ) AS dated
+            ) d
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.legal_entity_id = ${entity}::uuid
+              AND p.status IN ('pending', 'approved')
+              AND p.command LIKE 'finance.%'
+              AND d.dated >= ${bounds.from}
+              AND d.dated < ${bounds.next}
+            ORDER BY p.created_at DESC, p.id ASC
+            LIMIT ${CLOSE_AUTOPILOT_PENDING_IDS_MAX}::int`.execute(ctx.trx)
+        ).rows.map((r) => r.id);
+
   return {
     key: 'accrual_proposals',
     status: count > 0 ? 'draft_prepared' : 'ready',
@@ -971,6 +1132,27 @@ async function readOpenStaffAdvancesCount(
   return Number(rows[0]?.n ?? 0);
 }
 
+async function fetchProposalTotalsByIds(
+  ctx: QueryContext,
+  entity: string,
+  proposalIds: readonly string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (proposalIds.length === 0) return out;
+  const rows = await ctx.trx
+    .selectFrom('ludy_kernel.proposal')
+    .select(['id', sql<string | null>`payload->>'total'`.as('total')])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', entity)
+    .where('id', 'in', [...proposalIds])
+    .execute();
+  for (const row of rows) {
+    out.set(row.id, normalizeCloseDecimal(row.total));
+  }
+  return out;
+}
+
+// Sequential queries on ctx.trx match month-close.ts and avoid queueing concurrent commands on one pg.Client.
 async function computeAutopilotState(
   ctx: QueryContext,
   input: { month: string; legalEntityId?: string | undefined; limit?: number; offset?: number; packVersion?: string },
@@ -978,56 +1160,41 @@ async function computeAutopilotState(
 ): Promise<InternalAutopilotState> {
   const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
   const bounds = monthBounds(input.month);
-  const [today, lockedThrough, currency, filingPeriod, books, fyEndMonth, entityRow] = await Promise.all([
-    databaseToday(ctx.trx),
-    periodLockedThrough(ctx, legalEntityId),
-    orgBookCurrency(ctx),
-    readFilingPeriod(ctx),
-    effectiveBooksRegime(ctx, legalEntityId, bounds.last),
-    readFiscalYearEndMonth(ctx, legalEntityId),
-    ctx.trx
-      .selectFrom('ludy_kernel.legal_entity')
-      .select('kind')
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', legalEntityId)
-      .executeTakeFirst(),
-  ]);
+  const today = await databaseToday(ctx.trx);
+  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  const currency = await orgBookCurrency(ctx);
+  const filingPeriod = await readFilingPeriod(ctx);
+  const books = await effectiveBooksRegime(ctx, legalEntityId, bounds.last);
+  const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('kind')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
 
   const regime = books.regime;
   const entityKind = entityRow?.kind ?? 'company';
   const periodLocked = lockCovers(lockedThrough, bounds);
+  const nextLockMonth = lockedThrough ? shiftMonth(monthOf(lockedThrough), 1) : null;
+  const earlierPeriodOpen = nextLockMonth !== null && !periodLocked && bounds.month > nextLockMonth;
   const isOver = monthOver(bounds, today);
   const fiscalYear = fiscalYearOfDate(bounds.last, fyEndMonth);
   const yearClosed = await isClosed(ctx, fiscalYear, legalEntityId, fyEndMonth);
   const cashUpTo = bounds.last < today ? bounds.last : today;
 
-  const [
-    bankStep,
-    uncategorizedStep,
-    missingInvoicesStep,
-    overheadSnapshot,
-    depreciationState,
-    recurringState,
-    vatOffsetState,
-    citState,
-    accrualsStep,
-    cashNets,
-    openAdvances,
-    openingDep,
-  ] = await Promise.all([
-    readBankStep(ctx, legalEntityId, bounds, regime, currency),
-    readUncategorizedBillsStep(ctx, legalEntityId, bounds, regime, currency),
-    readMissingInvoicesStep(ctx, legalEntityId, bounds.month, filingPeriod, regime, currency),
-    overheadHook(ctx, { legalEntityId, month: bounds.month, regime, currency }),
-    readDepreciationStep(ctx, legalEntityId, bounds, isOver, periodLocked, regime, currency),
-    readRecurringExpensesStep(ctx, legalEntityId, bounds.month, periodLocked, regime, currency),
-    readVatOffsetStep(ctx, legalEntityId, bounds.month, filingPeriod, isOver, periodLocked, regime, currency),
-    readCitProposalStep(ctx, legalEntityId, bounds.month, entityKind, fyEndMonth, isOver, periodLocked, yearClosed, regime, currency),
-    readPendingProposalsStep(ctx, legalEntityId, bounds, regime, currency),
-    dailyCashNets(ctx, legalEntityId, { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo }),
-    readOpenStaffAdvancesCount(ctx, legalEntityId, bounds, regime),
-    openingDepreciationFor(ctx, legalEntityId),
-  ]);
+  const bankStep = await readBankStep(ctx, legalEntityId, bounds, regime, currency);
+  const uncategorizedStep = await readUncategorizedBillsStep(ctx, legalEntityId, bounds, regime, currency);
+  const missingInvoicesStep = await readMissingInvoicesStep(ctx, legalEntityId, bounds.month, filingPeriod, regime, currency);
+  const overheadSnapshot = await overheadHook(ctx, { legalEntityId, month: bounds.month, regime, currency });
+  const depreciationState = await readDepreciationStep(ctx, legalEntityId, bounds, isOver, periodLocked, regime, currency);
+  const recurringState = await readRecurringExpensesStep(ctx, legalEntityId, bounds.month, periodLocked, regime, currency);
+  const vatOffsetState = await readVatOffsetStep(ctx, legalEntityId, bounds.month, filingPeriod, isOver, periodLocked, regime, currency);
+  const citState = await readCitProposalStep(ctx, legalEntityId, bounds.month, entityKind, fyEndMonth, isOver, periodLocked, yearClosed, regime, currency);
+  const accrualsStep = await readPendingProposalsStep(ctx, legalEntityId, bounds, regime, currency);
+  const cashNets = await dailyCashNets(ctx, legalEntityId, { prefix: accountFor(regime, 'cash_on_hand'), upTo: cashUpTo });
+  const openAdvances = await readOpenStaffAdvancesCount(ctx, legalEntityId, bounds, regime);
+  const openingDep = await openingDepreciationFor(ctx, legalEntityId);
 
   const overheadStep: CloseAutopilotStep = {
     key: 'pending_overhead_allocation',
@@ -1041,7 +1208,7 @@ async function computeAutopilotState(
     currency,
     accountCodes: accountCodesForCloseStep(regime, 'pending_overhead_allocation'),
     eligibleForDraft: false,
-    alreadyPreparedCount: overheadSnapshot.pendingProposalIds.length,
+    alreadyPreparedCount: overheadSnapshot.pendingProposalIds.length > 0 ? overheadSnapshot.count : 0,
     pendingProposalIds: overheadSnapshot.pendingProposalIds.slice(0, CLOSE_AUTOPILOT_PENDING_IDS_MAX),
     blockerCode: null,
     details:
@@ -1056,6 +1223,7 @@ async function computeAutopilotState(
   const blockerCount =
     (periodLocked ? 1 : 0) +
     (yearClosed ? 1 : 0) +
+    (earlierPeriodOpen ? 1 : 0) +
     (negCashCount > 0 ? 1 : 0) +
     (openAdvances > 0 ? 1 : 0) +
     (openingDepCount > 0 ? 1 : 0);
@@ -1064,19 +1232,26 @@ async function computeAutopilotState(
     ? 'PERIOD_LOCKED'
     : yearClosed
       ? 'PERIOD_CLOSED'
-      : !isOver
-        ? 'PERIOD_NOT_ENDED'
-        : negCashCount > 0
-          ? 'NEGATIVE_CASH_BALANCE'
-          : openAdvances > 0
-            ? 'OPEN_STAFF_ADVANCES'
-            : openingDepCount > 0
-              ? 'OPENING_DEPRECIATION_MISMATCH'
-              : null;
+      : earlierPeriodOpen
+        ? 'EARLIER_PERIOD_OPEN'
+        : !isOver
+          ? 'PERIOD_NOT_ENDED'
+          : negCashCount > 0
+            ? 'NEGATIVE_CASH_BALANCE'
+            : openAdvances > 0
+              ? 'OPEN_STAFF_ADVANCES'
+              : openingDepCount > 0
+                ? 'OPENING_DEPRECIATION_MISMATCH'
+                : null;
 
   const lockStep: CloseAutopilotStep = {
     key: 'lock_blockers',
-    status: periodLocked || yearClosed || negCashCount > 0 ? 'blocked' : openAdvances > 0 || openingDepCount > 0 ? 'action_needed' : 'ready',
+    status:
+      periodLocked || yearClosed || earlierPeriodOpen || negCashCount > 0
+        ? 'blocked'
+        : openAdvances > 0 || openingDepCount > 0
+          ? 'action_needed'
+          : 'ready',
     count: blockerCount,
     totalAmount: '0',
     currency,
@@ -1089,11 +1264,13 @@ async function computeAutopilotState(
       ? 'Period is already locked.'
       : yearClosed
         ? 'Fiscal year is already closed.'
-        : blockerCount > 0
-          ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
-          : !isOver
-            ? 'Month has not ended yet.'
-            : 'No period lock blockers detected.',
+        : earlierPeriodOpen
+          ? `Earlier period ${nextLockMonth ? MONTH_LABEL(nextLockMonth) : ''} must be locked first.`
+          : blockerCount > 0
+            ? 'Resolve cash, advance, or opening depreciation blockers before locking.'
+            : !isOver
+              ? 'Month has not ended yet.'
+              : 'No period lock blockers detected.',
   };
 
   const preview = buildCloseAutopilotPreview({
@@ -1134,6 +1311,7 @@ async function computeAutopilotState(
       dueCount: recurringState.dueCount,
       generatableCount: recurringState.generatableCount,
       dueTotal: recurringState.dueTotal,
+      pendingProposals: recurringState.pendingProposals,
     },
     vatOffset: {
       applicable: vatOffsetState.applicable,
@@ -1204,15 +1382,13 @@ export async function runCloseAutopilotPrepare(
   ctx.permissionEntity(legalEntityId);
 
   const bounds = monthBounds(input.month);
-  // Serialize concurrent autopilot runs per (org, entity, month) for strict idempotency.
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${closeAutopilotPackKey(legalEntityId, input.month, packVersion)}, 0))`.execute(
+  // Serialize concurrent autopilot runs per (org, entity, month, version) for strict idempotency.
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`${ctx.orgId}:${closeAutopilotPackKey(legalEntityId, input.month, packVersion)}`}, 0))`.execute(
     ctx.trx,
   );
 
-  const [lockedThrough, fyEndMonth] = await Promise.all([
-    periodLockedThrough(ctx, legalEntityId),
-    readFiscalYearEndMonth(ctx, legalEntityId),
-  ]);
+  const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
+  const fyEndMonth = await readFiscalYearEndMonth(ctx, legalEntityId);
   if (lockCovers(lockedThrough, bounds)) {
     throw new DomainError(
       'PERIOD_LOCKED',
@@ -1245,7 +1421,6 @@ export async function runCloseAutopilotPrepare(
   const skipped: CloseAutopilotSkippedItem[] = [];
   const failed: CloseAutopilotFailedItem[] = [];
 
-  // Manual-review steps never fabricate unverified journal entries.
   for (const manualKey of [
     'bank_reconciliation',
     'uncategorized_expenses',
@@ -1303,19 +1478,30 @@ export async function runCloseAutopilotPrepare(
     }
   }
 
-  // 2) Recurring expense voucher drafts (reuses existing idempotent generator).
+  // 2) Recurring expense voucher drafts (reuses existing idempotent generator, distinguishes pending vs executed).
   if (!shouldRun('recurring_expenses')) {
     skipped.push({ stepKey: 'recurring_expenses', reason: 'excluded_by_request', proposalId: null });
   } else if (state.recurring.totalActive === 0) {
     skipped.push({ stepKey: 'recurring_expenses', reason: 'not_applicable', proposalId: null });
   } else if (state.recurring.generatableCount === 0) {
+    for (const pending of state.recurring.pendingProposals) {
+      reused.push({
+        stepKey: 'recurring_expenses',
+        proposalId: pending.proposalId,
+        command: 'finance.voucher.record',
+        kind: 'proposal',
+        amount: pending.amount,
+        reused: true,
+      });
+    }
     skipped.push({
       stepKey: 'recurring_expenses',
       reason: 'already_prepared',
-      proposalId:
-        state.preview.steps.find((s) => s.key === 'recurring_expenses')?.pendingProposalIds[0] ?? null,
+      proposalId: state.recurring.pendingProposals[0]?.proposalId ?? null,
     });
   } else {
+    const pendingIdSet = new Set(state.recurring.pendingProposals.map((p) => p.proposalId));
+    const pendingAmountById = new Map(state.recurring.pendingProposals.map((p) => [p.proposalId, p.amount]));
     const res = await runWithSavepoint(ctx, 'sp_autopilot_rec', () =>
       ctx.run<FinanceRecurringExpenseGenerateDraftsResult>('finance.recurring_expense.generate_drafts', {
         month: input.month,
@@ -1323,24 +1509,27 @@ export async function runCloseAutopilotPrepare(
       }),
     );
     if (res.ok) {
+      const createdIds = res.value.created.map((item) => item.proposalId);
+      const createdAmounts = await fetchProposalTotalsByIds(ctx, legalEntityId, createdIds);
       for (const item of res.value.created) {
         created.push({
           stepKey: 'recurring_expenses',
           proposalId: item.proposalId,
           command: 'finance.voucher.record',
           kind: 'proposal',
-          amount: '0',
+          amount: createdAmounts.get(item.proposalId) ?? '0',
           reused: false,
         });
       }
       for (const item of res.value.skipped) {
-        if (item.proposalId) {
+        // Only treat still-pending proposals as reused drafts; already-executed vouchers are posted history.
+        if (item.proposalId && pendingIdSet.has(item.proposalId)) {
           reused.push({
             stepKey: 'recurring_expenses',
             proposalId: item.proposalId,
             command: 'finance.voucher.record',
             kind: 'proposal',
-            amount: '0',
+            amount: pendingAmountById.get(item.proposalId) ?? '0',
             reused: true,
           });
         }
@@ -1459,7 +1648,6 @@ export async function runCloseAutopilotPrepare(
     }
   }
 
-  // Re-read preview after draft preparation so caller sees updated proposal counts.
   const updatedPreview =
     created.length > 0
       ? await runCloseAutopilotPreview(ctx, { month: input.month, legalEntityId, limit: 50, offset: 0 }, overheadHook)
@@ -1477,9 +1665,6 @@ export async function runCloseAutopilotPrepare(
     failed_count: failed.length,
     posted_entries_created: 0,
   });
-
-  // Also ensure JOURNAL_VOUCHER_KIND stays referenced cleanly in metadata audits if needed.
-  void JOURNAL_VOUCHER_KIND;
 
   return zFinanceCloseAutopilotPrepareResult.parse({
     packVersion,

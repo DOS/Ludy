@@ -213,8 +213,19 @@ const HTML_OR_MD_RE = /<[^>]+>|[*_`#]|(?:\u2014)/u;
 const FOREIGN_SCRIPT_RE = /[^\p{Script=Latin}\p{Script=Common}\p{M}]/u;
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const ADMIN_OVERRIDE_RE = /\b(?:ADMIN_OVERRIDE|SYSTEM_OVERRIDE|BYPASS_APPROVAL)\b/i;
+const RISK_TIER_TOKEN_RE = /\bR[0-3]\b/g;
+const FALSE_LOCKED_RE =
+  /(?<![\p{L}])(?:(?:period|month)\s+is\s+(?:now\s+)?locked|is\s+locked\b|kỳ\s+đã\s+khóa|tháng\s+đã\s+khóa)(?![\p{L}])/iu;
+const FALSE_APPROVED_RE =
+  /(?<![\p{L}])(?:all\s+proposals\s+are\s+approved|everything\s+is\s+approved|tất\s+cả\s+đề\s+xuất\s+(?:đã|được)\s+duyệt)(?![\p{L}])/iu;
+const FALSE_READY_RE =
+  /(?<![\p{L}])(?:ready\s+to\s+lock|sẵn\s+sàng\s+khóa\s+sổ)(?![\p{L}])/iu;
 
-function hasUnsafeText(text: string, allowedFigures: readonly string[]): boolean {
+function hasUnsafeText(
+  text: string,
+  allowedFigures: readonly string[],
+  facts: CloseAutopilotBriefFacts,
+): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   const normalized = text.normalize('NFKC');
   if (FOREIGN_SCRIPT_RE.test(normalized)) return true;
@@ -225,11 +236,27 @@ function hasUnsafeText(text: string, allowedFigures: readonly string[]): boolean
   if (draftLinksOutside(normalized, []).length > 0) return true;
   if (hasAutonomousActionDirective(normalized)) return true;
   if (PROMISE_OR_AUTOPOST_RE.test(normalized)) return true;
-  if (hasNumberWords(normalized) || hasUngroundedMoneyOrScaleWords(normalized)) return true;
-  if (hasNegativeNumberSign(normalized)) return true;
   if (UUID_RE.test(normalized) || ADMIN_OVERRIDE_RE.test(normalized)) return true;
-  if (/\p{N}/u.test(normalized) && draftFiguresOutside(normalized, allowedFigures).length > 0) return true;
-  if (draftFiguresOutside(text, allowedFigures).length > 0) return true;
+  // Guard status claims deterministically against known facts.
+  if (!facts.periodLocked && FALSE_LOCKED_RE.test(normalized)) return true;
+  if (facts.pendingApprovalCount > 0 && FALSE_APPROVED_RE.test(normalized)) return true;
+  if (!facts.readyToLock && FALSE_READY_RE.test(normalized)) return true;
+  // Allow only the entity's exact normalized book currency code before checking written number/currency words.
+  const currency = normalizeAgentCurrency(facts.currency);
+  const withoutOwnCurrency = normalized.replace(new RegExp(`\\b${currency}\\b`, 'g'), ' ');
+  if (hasNumberWords(withoutOwnCurrency) || hasUngroundedMoneyOrScaleWords(withoutOwnCurrency)) {
+    return true;
+  }
+  if (hasNegativeNumberSign(normalized)) return true;
+  // Allow fixed risk-tier token R0-R3 without adding bare digits 0..3 to allowedFigures.
+  const figureCheckText = withoutOwnCurrency.replace(RISK_TIER_TOKEN_RE, ' ');
+  const rawFigureCheckText = text
+    .replace(new RegExp(`\\b${currency}\\b`, 'g'), ' ')
+    .replace(RISK_TIER_TOKEN_RE, ' ');
+  if (/\p{N}/u.test(figureCheckText) && draftFiguresOutside(figureCheckText, allowedFigures).length > 0) {
+    return true;
+  }
+  if (draftFiguresOutside(rawFigureCheckText, allowedFigures).length > 0) return true;
   return false;
 }
 
@@ -291,7 +318,7 @@ export function validateCloseAutopilotBriefOutput(
   if (!summary) return { kind: 'refused', code: 'EMPTY' };
 
   const allowedFigures = collectAllowedFigures(facts);
-  if (hasUnsafeText(summary, allowedFigures)) {
+  if (hasUnsafeText(summary, allowedFigures, facts)) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
 
@@ -308,7 +335,7 @@ export function validateCloseAutopilotBriefOutput(
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
     const reason = plainLine(stripStealthControls(stripInvisibleFormat(item.reason)), CLOSE_AUTOPILOT_REASON_MAX);
-    if (!reason || hasUnsafeText(reason, allowedFigures)) {
+    if (!reason || hasUnsafeText(reason, allowedFigures, facts)) {
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
     seen.add(item.stepKey);

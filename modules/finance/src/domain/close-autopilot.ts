@@ -138,11 +138,20 @@ export function summarizeCloseAutopilotSteps(
   let totalOpenItems = 0;
   const amountInputs: string[] = [];
 
+  let hasAccrualSummary = false;
+  let accrualPendingCount = 0;
+  let nonAccrualPendingCount = 0;
+
   for (const step of steps) {
     if (step.status === 'action_needed') actionNeededCount += 1;
     if (step.status === 'blocked') blockedCount += 1;
     if (step.eligibleForDraft && step.status === 'action_needed') draftEligibleCount += 1;
-    pendingApprovalCount += step.alreadyPreparedCount;
+    if (step.key === 'accrual_proposals') {
+      hasAccrualSummary = true;
+      accrualPendingCount = step.alreadyPreparedCount;
+    } else {
+      nonAccrualPendingCount += step.alreadyPreparedCount;
+    }
     if (step.status === 'action_needed' || step.status === 'blocked') {
       totalOpenItems += step.count;
       // Avoid double-counting lock_blockers or accrual_proposals summary amounts against actionable items.
@@ -151,6 +160,12 @@ export function summarizeCloseAutopilotSteps(
       }
     }
   }
+
+  // accrual_proposals counts all pending/approved finance.% proposals in the month (including depreciation,
+  // recurring, VAT, CIT, overhead), so use it directly instead of double-counting overlapping steps.
+  pendingApprovalCount = hasAccrualSummary
+    ? Math.max(accrualPendingCount, nonAccrualPendingCount)
+    : nonAccrualPendingCount;
 
   return {
     actionNeededCount,
