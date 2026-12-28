@@ -62,15 +62,20 @@ const NON_INVOICE_BILL_RECEIPT_EXCLUDE_RE = /\b(?:bill of (?:lading|materials|qu
 const INVOICE_CONTEXT_VAT_RE = /(?:^|[\s._/-])(?:thue|hoa don|hoadon)[\s._/-]+vat(?:$|[\s._/-])|(?:^|[\s._/-])vat[\s._/-]+(?:invoice|e ?invoice)(?:$|[\s._/-])/i;
 const INVOICE_NON_TAX_VAT_RE = /\bvat[\s./_-]+(?:tu|lieu|dung|pham|chat|the)\b/i;
 const INVOICE_WEAK_RECEIPT_RE = /\b(?:receipt|bill)\b/i;
-const BANK_PROOF_TOKEN_ALT = '(?:unc|uy nhiem chi|chung tu ngan hang|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)';
+const BANK_PROOF_TOKEN_ALT = '(?:unc|uy nhiem chi|chung tu ngan hang|chung tu chuyen khoan|chuyen khoan|sao ke|bank proof|bank receipt|transfer proof|payment proof|wire receipt|giay bao no|giay bao co)';
 const BANK_STRONG_PROOF_RE = /\b(?:unc|uy nhiem chi|sao ke|giay bao no|giay bao co|bank proof|bank receipt|transfer proof|payment proof|wire receipt)\b/i;
 const BANK_INSTRUCTION_EXCLUDE_RE = /\b(?:ma qr|qr|noi dung|tai khoan|cu phap|thong tin|de nghi|yeu cau|huong dan|mau)\b/i;
 const INVOICE_TERM_ALT = '(?:hoa don|hoadon|gtgt|e ?invoice|invoice|vat)(?:\\s+(?:vat|gtgt))?';
 const BANK_PROOF_ATTACHMENT_RE = new RegExp(`\\b${BANK_PROOF_TOKEN_ALT}\\b`, 'i');
-const BANK_REQUEST_EXCLUDE_RE = /\b(?:thong tin|de nghi|yeu cau|huong dan|mau)\s+(?:(?:thanh toan|lap)\s+)?(?:chuyen khoan|unc|uy nhiem chi|sao ke|giay bao no|giay bao co)\b/i;
+const BANK_REQUEST_EXCLUDE_RE = /\b(?:thong tin|de nghi|yeu cau|huong dan|mau)\s+(?:(?:thanh toan|lap)\s+)?(?:chung tu chuyen khoan|chuyen khoan|unc|uy nhiem chi|sao ke|giay bao no|giay bao co)\b/i;
 const COMBINED_INVOICE_AND_BANK_RE = new RegExp(
   `\\b(?:${INVOICE_TERM_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${BANK_PROOF_TOKEN_ALT}|${BANK_PROOF_TOKEN_ALT}(?:\\s+(?:va|and|kem)\\s+|\\s*[&+]\\s*)${INVOICE_TERM_ALT})\\b`,
   'i',
+);
+const EXPLICIT_INVOICE_TERM_ALT = '(?:hoa don|hoadon|e ?invoice|invoice)(?:\\s+(?:vat|gtgt))?';
+const INVOICE_WITH_ATTACHED_SCHEDULE_RE = new RegExp(
+  `\\b${EXPLICIT_INVOICE_TERM_ALT}(?:\\s+(?:kem|va|and)\\s+|\\s*[&+]\\s*)bang\\s+ke\\b`,
+  'gi',
 );
 
 function isNonFinalInvoicePart(rawPart: string | null | undefined): boolean {
@@ -109,10 +114,13 @@ export function classifyTaxAttachmentEvidence(
     isNonFinalInvoicePart(filename) ||
     INVOICE_NON_FINAL_NFC_RE.test(descNoDots) ||
     INVOICE_NON_FINAL_ALWAYS_RE.test(desc);
+  const docCheckDesc = desc.replace(INVOICE_WITH_ATTACHED_SCHEDULE_RE, (match) =>
+    match.replace(/(?:\s+(?:kem|va|and)\s+|\s*[&+]\s*)bang\s+ke$/i, ''),
+  );
   if (
     INVOICE_REQUEST_EXCLUDE_RE.test(desc) ||
     isNonFinalInvoice ||
-    INVOICE_DOC_CONTEXT_EXCLUDE_RE.test(desc)
+    INVOICE_DOC_CONTEXT_EXCLUDE_RE.test(docCheckDesc)
   ) {
     return { isInvoice: false, isBankProof };
   }
@@ -130,7 +138,6 @@ export function classifyTaxAttachmentEvidence(
   }
   // When bank proof is matched, treat any invoice mention as a payment reference by default.
   // Credit both only when an explicit conjunction sits directly between the invoice and bank terms.
-  const descKeepAmpPlus = desc.replace(/\s+/g, ' ');
   const rawAsciiConj = rawCombined
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -139,11 +146,15 @@ export function classifyTaxAttachmentEvidence(
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+  const rawAsciiConjNoSchedule = rawAsciiConj.replace(
+    INVOICE_WITH_ATTACHED_SCHEDULE_RE,
+    (match) => match.replace(/(?:\s+(?:kem|va|and)\s+|\s*[&+]\s*)bang\s+ke$/i, ''),
+  );
   const hasExplicitInvoice = INVOICE_STRONG_ATTACHMENT_RE.test(desc) || hasExplicitVat;
   const isInvoice =
     hasExplicitInvoice &&
-    (COMBINED_INVOICE_AND_BANK_RE.test(descKeepAmpPlus) ||
-      COMBINED_INVOICE_AND_BANK_RE.test(rawAsciiConj));
+    (COMBINED_INVOICE_AND_BANK_RE.test(docCheckDesc) ||
+      COMBINED_INVOICE_AND_BANK_RE.test(rawAsciiConjNoSchedule));
   return { isInvoice, isBankProof: true };
 }
 
@@ -270,6 +281,8 @@ function formatTaxPieceCsvValue(piece: SignDossierTaxAuditPieceItem | undefined)
   if (piece.source === 'post_seal_sales_invoice_draft') return 'missing (draft)';
   if (piece.source === 'post_seal_expense_bill_unverified') return 'missing (bill ref unverified)';
   if (piece.source === 'paid_installment_unverified') return 'missing (paid unverified)';
+  if (piece.source === 'attachment_invoice_unverified') return 'missing (attachment unverified)';
+  if (piece.source === 'attachment_bank_proof_unverified') return 'missing (attachment unverified)';
   return piece.status;
 }
 
@@ -530,7 +543,9 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   const isSelfAcceptanceParent =
     Boolean(input.parentEnvelopeId) &&
     (input.relationshipKind === 'termination' ||
-      (input.relationshipKind === 'addendum' && isAcceptanceEnvelopeTitle(input.title)));
+      (input.relationshipKind === 'addendum' &&
+        !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(input.title)) &&
+        isAcceptanceEnvelopeTitle(input.title)));
 
   let contract: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (isProjectAcceptanceDoc || isSelfAcceptanceParent || isRevisionAcceptanceDoc) {
@@ -558,7 +573,8 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
 
   let invoice: SignDossierTaxAuditPieceItem = { status: 'missing', source: 'none' };
   if (input.hasReadableInvoiceAttachment) {
-    invoice = { status: 'present', source: 'attachment_invoice' };
+    // Signer-uploaded attachment filename matches are not content-verified; keep missing so a renamed file never grants a false present badge.
+    invoice = { status: 'missing', source: 'attachment_invoice_unverified' };
   } else if (input.postSealState?.expenseBillRefId) {
     // post_seal.record_action stores an unverified bill UUID without checking ludy_finance; keep missing until file/posting verified.
     invoice = { status: 'missing', source: 'post_seal_expense_bill_unverified' };
@@ -571,7 +587,8 @@ export function computeTaxAuditMatrix(input: ComputeTaxAuditMatrixInput): SignDo
   if (input.hasReadableDepositProof) {
     bankProof = { status: 'present', source: 'deposit_proof' };
   } else if (input.hasReadableBankProofAttachment) {
-    bankProof = { status: 'present', source: 'attachment_bank_proof' };
+    // Signer-uploaded attachment filename matches are not content-verified; keep missing so a renamed file never grants a false present badge.
+    bankProof = { status: 'missing', source: 'attachment_bank_proof_unverified' };
   } else if (input.hasPaidInstallment) {
     // Manual mark_paid requires no bank receipt file; keep missing until proof is attached.
     bankProof = { status: 'missing', source: 'paid_installment_unverified' };
@@ -932,6 +949,7 @@ async function hydrateDossierEnvelopes(
   const nonConfidentialIds = envRows
     .filter((r) => !isConfidentialSourceKind(r.source_kind))
     .map((r) => r.id);
+  const nonConfidentialIdSet = new Set(nonConfidentialIds);
   const parentIdsToCheck = [
     ...new Set(
       envRows
@@ -1012,15 +1030,22 @@ async function hydrateDossierEnvelopes(
       ])
       .where('org_id', '=', ctx.orgId)
       .where('parent_envelope_id', 'in', envIds)
-      .where((eb) =>
-        eb.or([
+      .where((eb) => {
+        const completedTermination = eb.and([
+          eb('relationship_kind', '=', 'termination'),
+          eb('status', '=', 'completed'),
+        ]);
+        if (nonConfidentialIds.length === 0) {
+          return completedTermination;
+        }
+        return eb.or([
+          completedTermination,
           eb.and([
-            eb('relationship_kind', '=', 'termination'),
-            eb('status', '=', 'completed'),
+            eb('relationship_kind', '=', 'addendum'),
+            eb('parent_envelope_id', 'in', nonConfidentialIds),
           ]),
-          eb('relationship_kind', '=', 'addendum'),
-        ]),
-      )
+        ]);
+      })
       .execute(),
     parentIdsToCheck.length > 0
       ? ctx.trx
@@ -1146,12 +1171,13 @@ async function hydrateDossierEnvelopes(
   for (const child of childFollowups) {
     if (!child.parent_envelope_id) continue;
     const isConfidentialChild = isConfidentialSourceKind(child.source_kind);
+    const isNonConfidentialParent = nonConfidentialIdSet.has(child.parent_envelope_id);
     const isSealedChild =
       child.source_kind === 'external_archived' || child.seal_status === 'sealed';
     if (child.relationship_kind === 'termination') {
       // Termination query is already status = 'completed'; preserve existing hasChildFollowup behavior.
       followupParents.add(child.parent_envelope_id);
-      if (!isConfidentialChild && isSealedChild) {
+      if (!isConfidentialChild && isNonConfidentialParent && isSealedChild) {
         childAcceptanceCandidates.push({
           rootParentId: child.parent_envelope_id,
           id: child.id,
@@ -1164,7 +1190,9 @@ async function hydrateDossierEnvelopes(
       }
     } else if (
       !isConfidentialChild &&
+      isNonConfidentialParent &&
       child.relationship_kind === 'addendum' &&
+      !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(child.title)) &&
       isAcceptanceEnvelopeTitle(child.title)
     ) {
       if (child.status === 'completed' && isSealedChild) {

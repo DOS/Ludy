@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Self-contained: no imports from outside test/invariant/ besides code under test.
 // Regression test ensuring analyzeSignAuditReadiness strictly excludes confidential
-// hr_contract and meeting_minutes envelopes even when includeConfidential is true (#13134).
+// hr_contract and meeting_minutes envelopes even when includeConfidential is true (#13134, #13171).
 import { describe, expect, it, vi } from 'vitest';
 import type { SignAuditReadinessRequest } from '@ludy/agent';
 import type { SignDossierReadinessResult } from '@ludy/kernel-contract';
 import type { Runtime } from '@ludy/kernel-runtime';
-import { analyzeSignAuditReadiness, type SignAi } from '../src/sign-ai.ts';
+import { analyzeSignAuditReadiness, type SignAi } from '../../src/sign-ai.ts';
 
 const COMMERCIAL_ID = '01900000-0000-7000-8000-000000009101';
 const HR_ID = '01900000-0000-7000-8000-000000009102';

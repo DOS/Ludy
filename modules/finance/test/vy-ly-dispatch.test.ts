@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 31-3 Vy -> Ly dispatch contracts, deterministic request hashing,
+// note sanitization, read-only LY_FINANCE_TOOLS guard, and single-interface checks (#13376).
+import { describe, expect, it, vi } from 'vitest';
+import {
+  LY_OPS_TOOL_NAMES,
+  VY_LY_DISPATCH_KINDS,
+  VY_LY_READINESS_QUERY,
+  zVyLyDispatchInput,
+  zVyLyDraftAckPayload,
+} from '@ludy/kernel-contract';
+import { type UserActor } from '@ludy/kernel-runtime';
+import {
+  computeVyLyDispatchRequestHash,
+  executeVyLyReadTool,
+  sanitizeDraftNote,
+  type LyFinanceQueryRunner,
+} from '../src/index.ts';
+
+const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const ENTITY_ID = '22222222-2222-4222-8222-222222222222';
+const PARTY_A = '33333333-3333-4333-8333-333333333333';
+const PARTY_B = '44444444-4444-4444-8444-444444444444';
+const USER_ACTOR: UserActor = {
+  type: 'user',
+  userId: '55555555-5555-4555-8555-555555555555',
+  aal: 'aal1',
+};
+
+describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
+  it('supports strictly the 3 draft-only dispatch kinds', () => {
+    expect(VY_LY_DISPATCH_KINDS).toEqual([
+      'month_end_close_pack',
+      'ar_reminder_drafts',
+      'ap_payout_batch_draft',
+    ]);
+  });
+
+  it('rejects unknown fields, weak idempotency keys, negative amounts, and empty AP candidates', () => {
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'month_end_close_pack',
+        month: '2026-10',
+        idempotencyKey: 'short',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'month_end_close_pack',
+        month: '2026-10',
+        idempotencyKey: 'dispatch-key-0001',
+        autoPost: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'ar_reminder_drafts',
+        stage: 'overdue',
+        candidates: [{ partyId: PARTY_A, expectedTotal: '-100' }],
+        idempotencyKey: 'dispatch-key-0002',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'ap_payout_batch_draft',
+        candidates: [{ expectedAmount: '50000' }],
+        idempotencyKey: 'dispatch-key-0003',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('enforces false side-effect flags in zVyLyDraftAckPayload', () => {
+    const validAr = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'ar_reminder_drafts',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-ar-01',
+      dispatchRequestHash: 'a'.repeat(64),
+      stage: 'overdue',
+      asOfDate: '2026-10-15',
+      currency: 'VND',
+      totalAmount: '1500000',
+      itemCount: 1,
+      items: [
+        {
+          partyId: PARTY_A,
+          stage: 'overdue',
+          level: 1,
+          invoiceCount: 1,
+          invoiceKey: 'inv-key-1',
+          total: '1500000',
+          currency: 'VND',
+          note: null,
+        },
+      ],
+      taintedAiInput: true,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+    });
+    expect(validAr.success).toBe(true);
+
+    const badAr = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'ar_reminder_drafts',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-ar-01',
+      dispatchRequestHash: 'a'.repeat(64),
+      stage: 'overdue',
+      asOfDate: '2026-10-15',
+      currency: 'VND',
+      totalAmount: '1500000',
+      itemCount: 1,
+      items: [
+        {
+          partyId: PARTY_A,
+          stage: 'overdue',
+          level: 1,
+          invoiceCount: 1,
+          invoiceKey: 'inv-key-1',
+          total: '1500000',
+          currency: 'VND',
+          note: null,
+        },
+      ],
+      taintedAiInput: true,
+      requiresHumanApproval: true,
+      outboundSendAllowed: true,
+      ledgerPostAllowed: false,
+    });
+    expect(badAr.success).toBe(false);
+  });
+
+  it('computes deterministic order-independent request hashes and detects payload changes', () => {
+    const a = zVyLyDispatchInput.parse({
+      kind: 'ar_reminder_drafts',
+      stage: 'overdue',
+      candidates: [
+        { partyId: PARTY_B, expectedTotal: '200000' },
+        { partyId: PARTY_A, expectedTotal: '100000' },
+      ],
+      idempotencyKey: 'dispatch-key-hash-1',
+    });
+    const b = zVyLyDispatchInput.parse({
+      kind: 'ar_reminder_drafts',
+      stage: 'overdue',
+      candidates: [
+        { partyId: PARTY_A, expectedTotal: '100000' },
+        { partyId: PARTY_B, expectedTotal: '200000' },
+      ],
+      idempotencyKey: 'dispatch-key-hash-1',
+    });
+    const c = zVyLyDispatchInput.parse({
+      kind: 'ar_reminder_drafts',
+      stage: 'overdue',
+      candidates: [
+        { partyId: PARTY_A, expectedTotal: '100000' },
+        { partyId: PARTY_B, expectedTotal: '250000' },
+      ],
+      idempotencyKey: 'dispatch-key-hash-1',
+    });
+
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, a)).toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, b),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, a)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, c),
+    );
+  });
+
+  it('sanitizes draft notes by stripping HTML, stealth controls, and em dashes', () => {
+    expect(sanitizeDraftNote('  <b>Check</b>\u200B  overdue \u2014 today\n')).toBe(
+      'Check overdue - today',
+    );
+    expect(sanitizeDraftNote('   ')).toBeNull();
+  });
+
+  it('blocks executeVyLyReadTool fail-closed when Ly is unhired or disabled', async () => {
+    const queryUnhired = vi.fn(async (name: string) => {
+      if (name === VY_LY_READINESS_QUERY) {
+        return {
+          coworkerKey: 'finance',
+          readiness: 'unhired',
+          appEnabled: true,
+          billingEntitled: false,
+          killSwitched: false,
+          actionHintVi: 'Ly chua duoc thue',
+          actionHintEn: 'Ly is not hired',
+          readTools: [],
+        };
+      }
+      throw new Error(`unexpected query ${name}`);
+    });
+    await expect(
+      executeVyLyReadTool(
+        { query: queryUnhired } as unknown as LyFinanceQueryRunner,
+        'ly_finance_overview',
+        { range: 'last_30_days' },
+        { actor: USER_ACTOR, orgId: ORG_ID },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+    expect(queryUnhired).toHaveBeenCalledTimes(1);
+
+    const queryDisabled = vi.fn(async (name: string) => {
+      if (name === VY_LY_READINESS_QUERY) {
+        return {
+          coworkerKey: 'finance',
+          readiness: 'disabled',
+          appEnabled: false,
+          billingEntitled: true,
+          killSwitched: false,
+          actionHintVi: 'Ly dang tam tat',
+          actionHintEn: 'Ly is disabled',
+          readTools: [],
+        };
+      }
+      throw new Error(`unexpected query ${name}`);
+    });
+    await expect(
+      executeVyLyReadTool(
+        { query: queryDisabled } as unknown as LyFinanceQueryRunner,
+        'ly_month_close',
+        { month: '2026-10' },
+        { actor: USER_ACTOR, orgId: ORG_ID },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_DISABLED', status: 403 });
+    expect(queryDisabled).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows strictly read-only LY_FINANCE_TOOLS through executeVyLyReadTool when Ly is active', async () => {
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_READINESS_QUERY) {
+        return {
+          coworkerKey: 'finance',
+          readiness: 'active',
+          appEnabled: true,
+          billingEntitled: true,
+          killSwitched: false,
+          actionHintVi: 'ok',
+          actionHintEn: 'ok',
+          readTools: [...LY_OPS_TOOL_NAMES],
+        };
+      }
+      if (name === 'finance.month_close') {
+        return { month: '2026-10', locked: false, items: [] };
+      }
+      throw new Error(`unexpected query ${name}`);
+    });
+
+    const result = await executeVyLyReadTool(
+      { query } as unknown as LyFinanceQueryRunner,
+      'ly_month_close',
+      { month: '2026-10' },
+      { actor: USER_ACTOR, orgId: ORG_ID, legalEntityId: ENTITY_ID },
+    );
+    expect(result.traceChip.tool).toBe('ly_month_close');
+    expect(result.traceChip.status).toBe('done');
+
+    await expect(
+      executeVyLyReadTool(
+        { query } as unknown as LyFinanceQueryRunner,
+        'finance.supplier_payment.record',
+        {},
+        { actor: USER_ACTOR, orgId: ORG_ID },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_TOOL_NOT_ALLOWED', status: 400 });
+  });
+});

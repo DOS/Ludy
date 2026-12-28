@@ -452,7 +452,11 @@ export function AuditDossierDialog({
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div
+                    role="group"
+                    aria-label={t('taxMatrix.filterLabel')}
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
                     {TAX_MATRIX_FILTERS.map((filterKey) => {
                       const active = taxFilter === filterKey;
                       return (
@@ -623,19 +627,18 @@ export function AuditDossierDialog({
                                     {TAX_PIECE_FIELDS.map(({ key, prop }) => {
                                       const piece = matrix[prop];
                                       const present = piece.status === 'present';
-                                      const isDraftInvoice =
-                                        piece.source === 'post_seal_sales_invoice_draft';
-                                      const isUnverifiedBillRef =
-                                        piece.source === 'post_seal_expense_bill_unverified';
-                                      const isUnverifiedPaid =
-                                        piece.source === 'paid_installment_unverified';
-                                      const hintKey = isDraftInvoice
-                                        ? 'taxMatrix.sourceHint.post_seal_sales_invoice_draft'
-                                        : isUnverifiedBillRef
-                                          ? 'taxMatrix.sourceHint.post_seal_expense_bill_unverified'
-                                          : isUnverifiedPaid
-                                            ? 'taxMatrix.sourceHint.paid_installment_unverified'
-                                            : null;
+                                      const hintKey =
+                                        piece.source === 'post_seal_sales_invoice_draft'
+                                          ? 'taxMatrix.sourceHint.post_seal_sales_invoice_draft'
+                                          : piece.source === 'post_seal_expense_bill_unverified'
+                                            ? 'taxMatrix.sourceHint.post_seal_expense_bill_unverified'
+                                            : piece.source === 'paid_installment_unverified'
+                                              ? 'taxMatrix.sourceHint.paid_installment_unverified'
+                                              : piece.source === 'attachment_invoice_unverified'
+                                                ? 'taxMatrix.sourceHint.attachment_invoice_unverified'
+                                                : piece.source === 'attachment_bank_proof_unverified'
+                                                  ? 'taxMatrix.sourceHint.attachment_bank_proof_unverified'
+                                                  : null;
                                       const fullLabel = t(`taxMatrix.pieces.${key}`);
                                       const statusLabel = hintKey
                                         ? t(hintKey)
