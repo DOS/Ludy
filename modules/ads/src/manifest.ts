@@ -17,7 +17,7 @@ export const adsManifest = defineModule({
       ad_account: columns(
         [
           'org_id', 'id', 'legal_entity_id', 'channel_connection_id', 'provider', 'external_account_id', 'name', 'currency', 'time_zone', 'expense_account_code', 'result_kind',
-          'backfill_from', 'settled_through', 'synced_through', 'last_requested_at', 'last_run_at', 'last_error_kind', 'next_run_at', 'created_by', 'created_at', 'updated_at', 'write_enabled', 'write_connection_id',
+          'backfill_from', 'settled_through', 'synced_through', 'last_requested_at', 'last_run_at', 'last_error_kind', 'next_run_at', 'created_by', 'created_at', 'updated_at', 'write_enabled', 'write_connection_id', 'optimization_snapshot',
         ],
         { granted_by_hash: 'sensitive', write_granted_by_hash: 'sensitive' },
       ),
@@ -58,8 +58,8 @@ export const adsManifest = defineModule({
       ad_creative_request: columns([
         'org_id', 'id', 'objective', 'aspect_ratio', 'mode', 'brief', 'source_post_id', 'style_profile_id', 'state', 'code', 'asset_id', 'requested_by', 'requested_at', 'settled_at',
       ]),
-      // The org's thresholds of the spend flags (#2378): org-wide, no legal entity; a NULL threshold is the default.
-      ad_flag_setting: columns(['org_id', 'id', 'pace_min_days', 'day_factor', 'cpr_factor', 'cpr_min_results', 'cpr_min_history_days', 'set_by', 'updated_at']),
+      // The org's thresholds of the spend flags (#2378) and Uy Slice 2 optimization guardrails (#13467): org-wide, no legal entity; NULL is the default.
+      ad_flag_setting: columns(['org_id', 'id', 'pace_min_days', 'day_factor', 'cpr_factor', 'cpr_min_results', 'cpr_min_history_days', 'optimization_guardrails', 'set_by', 'updated_at']),
       // Platform-issued monthly billing invoices per ad account (Ads slice D, #6735): ids, billing month, dates, amount, currency, optional PDF URL and stored file link.
       ad_invoice: columns([
         'org_id', 'id', 'ad_account_id', 'legal_entity_id', 'external_invoice_id', 'month', 'issue_date', 'due_date', 'amount', 'currency', 'invoice_type', 'pdf_url', 'file_id', 'fetched_at',
