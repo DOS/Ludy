@@ -302,4 +302,192 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       legalEntityId: '22222222-2222-4222-8222-222222222222',
     });
   });
+
+  it('bypasses dispatch_lookup on explicit retry so mismatched same-kind payloads hit execute idempotency check', async () => {
+    const staleSameKindResult = {
+      kind: 'month_end_close_pack',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'vy-ly-explicit-key-04',
+      packKey: 'close-autopilot:v1:22222222-2222-4222-8222-222222222222:2026-09',
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '500000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: false,
+    };
+    const generator = vi.fn();
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) return ACTIVE_READINESS;
+      if (name === VY_LY_AGENT_DISPATCH_LOOKUP_QUERY) return staleSameKindResult;
+      return null;
+    });
+    const execute = vi.fn(async () => {
+      throw Object.assign(new Error('idempotency mismatch'), { code: 'IDEMPOTENCY_MISMATCH', status: 422 });
+    });
+    const runtime = makeRuntimePort(query, execute);
+
+    await expect(
+      orchestrateVyToLyDispatch(
+        { runtime, config: null, generator },
+        {
+          taskText: 'Chot so thang 2026-10',
+          idempotencyKey: 'vy-ly-explicit-key-04',
+          legalEntityId: '22222222-2222-4222-8222-222222222222',
+          todayIso: FACTS.todayIso,
+          defaultMonth: FACTS.defaultMonth,
+          explicitRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-10',
+            legalEntityId: '22222222-2222-4222-8222-222222222222',
+            idempotencyKey: 'vy-ly-explicit-key-04',
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'IDEMPOTENCY_MISMATCH' });
+
+    expect(query).not.toHaveBeenCalledWith(VY_LY_AGENT_DISPATCH_LOOKUP_QUERY, expect.anything());
+    expect(generator).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(
+      VY_LY_AGENT_DISPATCH_COMMAND,
+      {
+        kind: 'month_end_close_pack',
+        month: '2026-10',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        idempotencyKey: 'vy-ly-explicit-key-04',
+      },
+      'vy-ly-explicit-key-04',
+    );
+  });
+
+  it('rejects explicitRequest whose idempotencyKey or legalEntityId contradicts the orchestrator input', async () => {
+    const query = vi.fn(async () => ACTIVE_READINESS);
+    const execute = vi.fn();
+    const runtime = makeRuntimePort(query, execute);
+
+    await expect(
+      orchestrateVyToLyDispatch(
+        { runtime, config: null },
+        {
+          taskText: FACTS.taskText,
+          idempotencyKey: 'vy-ly-outer-key-005',
+          todayIso: FACTS.todayIso,
+          defaultMonth: FACTS.defaultMonth,
+          explicitRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-10',
+            idempotencyKey: 'vy-ly-inner-key-005',
+          },
+        },
+      ),
+    ).rejects.toThrow('IDEMPOTENCY_KEY_MISMATCH');
+
+    await expect(
+      orchestrateVyToLyDispatch(
+        { runtime, config: null },
+        {
+          taskText: FACTS.taskText,
+          idempotencyKey: 'vy-ly-entity-key-06',
+          legalEntityId: '22222222-2222-4222-8222-222222222222',
+          todayIso: FACTS.todayIso,
+          defaultMonth: FACTS.defaultMonth,
+          explicitRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-10',
+            legalEntityId: '44444444-4444-4444-8444-444444444444',
+            idempotencyKey: 'vy-ly-entity-key-06',
+          },
+        },
+      ),
+    ).rejects.toThrow('LEGAL_ENTITY_MISMATCH');
+
+    await expect(
+      orchestrateVyToLyDispatch(
+        { runtime, config: null },
+        {
+          taskText: FACTS.taskText,
+          idempotencyKey: 'vy-ly-entity-key-06b',
+          legalEntityId: '22222222-2222-4222-8222-222222222222',
+          todayIso: FACTS.todayIso,
+          defaultMonth: FACTS.defaultMonth,
+          explicitRequest: {
+            kind: 'month_end_close_pack',
+            month: '2026-10',
+            idempotencyKey: 'vy-ly-entity-key-06b',
+          },
+        },
+      ),
+    ).rejects.toThrow('LEGAL_ENTITY_MISMATCH');
+
+    expect(query).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('preserves idempotent replay on matching explicit retry without invoking the AI planner', async () => {
+    const replayed = {
+      kind: 'ar_reminder_drafts',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'ar-retry-0007',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '1500000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    };
+    const generator = vi.fn();
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) return ACTIVE_READINESS;
+      return null;
+    });
+    const execute = vi.fn(async () => replayed);
+    const runtime = makeRuntimePort(query, execute);
+    const explicitRequest = {
+      kind: 'ar_reminder_drafts' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      stage: 'overdue' as const,
+      asOfDate: '2026-10-31',
+      maxCustomers: 10,
+      idempotencyKey: 'ar-retry-0007',
+      taintedAiInput: true,
+    };
+
+    const out = await orchestrateVyToLyDispatch(
+      { runtime, config: null, generator },
+      {
+        taskText: 'Nhac no khach hang qua han',
+        idempotencyKey: 'ar-retry-0007',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+        explicitRequest,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.dispatched).toBe(true);
+    if (out.dispatched) {
+      expect(out.result.createdProposalIds).toEqual(['33333333-3333-4333-8333-333333333333']);
+    }
+    expect(generator).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledWith(
+      VY_LY_AGENT_DISPATCH_COMMAND,
+      explicitRequest,
+      'ar-retry-0007',
+    );
+  });
 });
