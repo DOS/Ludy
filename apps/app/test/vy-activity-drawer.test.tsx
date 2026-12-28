@@ -711,7 +711,7 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
           voucher: null,
           failedChecks: 1,
           payload: makeInvoicePayload({
-            checks: [{ id: 'tax_code', status: 'fail', message: 'Buyer tax code mismatch' }],
+            checks: [{ id: 'buyer_tax_code', status: 'fail', message: 'Buyer tax code mismatch' }],
           }),
         })}
         externalMcpProposal={null}
@@ -725,6 +725,67 @@ describe('Vy Workspace v2 Slice 2 Drawer, Timeline & Embedded Proposal (#13279)'
       clickNode(warnOnly.querySelector('[data-testid="vy-embedded-proposal-failed-check"]')!);
     });
     expect(approveBtn.disabled).toBe(false);
+    await domHarness.teardownScopedDom();
+
+    // 5. If proposal status changes while waiting for 2FA (STEP_UP_REQUIRED), StepUpDialog closes without resending approve.
+    mockState.approveHandler.mockReset().mockRejectedValueOnce(Object.assign(new Error('Step-up required'), { code: 'STEP_UP_REQUIRED' }));
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyEmbeddedProposalCard
+              slug="test-org"
+              coworkerKey="finance"
+              coworkerName="Ly"
+              proposal={makeInboxDetail({ status: 'pending' })}
+              externalMcpProposal={null}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-embedded-proposal-approve"]')!);
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(container.querySelector('[data-testid="mock-step-up-dialog"]')).not.toBeNull();
+    // Simulate another member executing the proposal (same revision, status flips to executed).
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyEmbeddedProposalCard
+              slug="test-org"
+              coworkerKey="finance"
+              coworkerName="Ly"
+              proposal={makeInboxDetail({ status: 'executed' })}
+              externalMcpProposal={null}
+            />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    for (let i = 0; i < 6; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    expect(container.querySelector('[data-testid="mock-step-up-dialog"]')).toBeNull();
+    expect(mockState.approveHandler).toHaveBeenCalledTimes(1);
     await domHarness.teardownScopedDom();
   });
 

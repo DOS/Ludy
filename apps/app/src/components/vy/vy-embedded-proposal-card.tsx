@@ -304,6 +304,55 @@ export function VyEmbeddedProposalCard({
   const mcpRejectRef = useRef<HTMLButtonElement>(null);
   const askedStepUp = useRef(false);
 
+  const proposalPreview = proposal
+    ? buildProposalPreviewFacts(
+        proposal,
+        resolveProposalCurrency(proposal, orgBookCurrency),
+        (key, values) => t(key as never, values as never),
+        (iso) => f.date(iso),
+        (amount, curr) => f.money(amount, curr),
+      )
+    : null;
+  const proposalConfirmKey = proposal ? `${proposal.id}:${proposal.revision}` : null;
+  const proposalAcceptSignature = proposalConfirmKey !== null && confirmedSignatureKey === proposalConfirmKey;
+  const proposalAcceptFailedChecks = proposalConfirmKey !== null && confirmedFailedChecksKey === proposalConfirmKey;
+  const proposalIsPending = proposal?.status === 'pending';
+  const proposalExtractionInFlight = Boolean(proposal?.extraction?.inFlight);
+  const proposalIsReversal = Boolean(proposal && (proposal.reversal || proposal.kind === 'finance.journal_reversal'));
+  const proposalPayloadFailedChecks = proposal?.payload
+    ? proposal.payload.checks.filter((c) => c.status === 'fail')
+    : [];
+  const proposalHasBlockingCheck = proposalPayloadFailedChecks.some((c) => BLOCKING_CHECK_IDS.includes(c.id));
+  const proposalPayloadUnclassifiedCount = proposal?.payload
+    ? proposal.payload.lines.filter(
+        (l) => l.account === UNCLASSIFIED_ACCOUNT_CODE || l.accountRule?.source === 'unclassified',
+      ).length
+    : 0;
+  const proposalUnclassifiedCount = proposal
+    ? Math.max(proposalPayloadUnclassifiedCount, proposal.unclassifiedLines)
+    : 0;
+  const proposalFailedChecks = proposal
+    ? proposal.payload
+      ? Math.max(proposalPayloadFailedChecks.length, proposal.failedChecks)
+      : proposal.failedChecks
+    : 0;
+  const proposalNeedsUnverifiedSignature = proposal?.signatureStatus === 'unverified';
+  const proposalCanInlineApprove = Boolean(
+    proposal &&
+      proposal.canApprove &&
+      !proposalIsReversal &&
+      proposalPreview?.hasStructuredPreview &&
+      !proposalExtractionInFlight &&
+      !proposalHasBlockingCheck &&
+      proposalUnclassifiedCount === 0,
+  );
+  const proposalCanSubmitApprove = Boolean(
+    proposalIsPending &&
+      proposalCanInlineApprove &&
+      (!proposalNeedsUnverifiedSignature || proposalAcceptSignature) &&
+      (proposalFailedChecks === 0 || proposalAcceptFailedChecks),
+  );
+
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
@@ -348,9 +397,20 @@ export function VyEmbeddedProposalCard({
     }),
   );
 
-  const proposalStepUp = isStepUpRequired(approveProposal.error);
+  const rawProposalStepUp = isStepUpRequired(approveProposal.error);
+  const proposalStepUp = rawProposalStepUp && proposalCanSubmitApprove;
   const mcpStepUp = isStepUpRequired(decideExternalMcp.error);
   const stepUpOpen = proposalStepUp || mcpStepUp;
+  const resetApprove = approveProposal.reset;
+
+  useEffect(() => {
+    // If the proposal became ineligible (e.g. decided by another user, blocked, or reclassified) while waiting for 2FA,
+    // clear the stale STEP_UP_REQUIRED error so StepUpDialog closes without resending approve.
+    if (rawProposalStepUp && !proposalCanSubmitApprove) {
+      askedStepUp.current = false;
+      resetApprove();
+    }
+  }, [rawProposalStepUp, proposalCanSubmitApprove, resetApprove]);
 
   useEffect(() => {
     if (stepUpOpen) {
@@ -366,46 +426,27 @@ export function VyEmbeddedProposalCard({
   }, [stepUpOpen, approveProposal.isPending, decideExternalMcp.isPending, proposal, pendingMcpDecision]);
 
   if (proposal) {
-    const confirmKey = `${proposal.id}:${proposal.revision}`;
-    const acceptUnverifiedSignature = confirmedSignatureKey === confirmKey;
-    const acceptFailedChecks = confirmedFailedChecksKey === confirmKey;
-    const isPending = proposal.status === 'pending';
-    const extractionInFlight = Boolean(proposal.extraction?.inFlight);
-    const isReversal = Boolean(proposal.reversal || proposal.kind === 'finance.journal_reversal');
+    const confirmKey = proposalConfirmKey!;
+    const acceptUnverifiedSignature = proposalAcceptSignature;
+    const acceptFailedChecks = proposalAcceptFailedChecks;
+    const isPending = proposalIsPending;
+    const extractionInFlight = proposalExtractionInFlight;
+    const isReversal = proposalIsReversal;
     const warnChecks = proposal.warnChecks;
-    const payloadFailedChecks = proposal.payload ? proposal.payload.checks.filter((c) => c.status === 'fail') : [];
-    const hasBlockingCheck = payloadFailedChecks.some((c) => BLOCKING_CHECK_IDS.includes(c.id));
-    const payloadUnclassifiedCount = proposal.payload
-      ? proposal.payload.lines.filter((l) => l.account === UNCLASSIFIED_ACCOUNT_CODE).length
-      : 0;
-    const unclassifiedCount = Math.max(payloadUnclassifiedCount, proposal.unclassifiedLines);
-    const failedChecks = proposal.payload
-      ? Math.max(payloadFailedChecks.length, proposal.failedChecks)
-      : proposal.failedChecks;
+    const hasBlockingCheck = proposalHasBlockingCheck;
+    const unclassifiedCount = proposalUnclassifiedCount;
+    const failedChecks = proposalFailedChecks;
     const proposalCurrency = resolveProposalCurrency(proposal, orgBookCurrency);
-    const needsUnverifiedSignature = proposal.signatureStatus === 'unverified';
-    const { facts: previewFacts, hasStructuredPreview } = buildProposalPreviewFacts(
-      proposal,
-      proposalCurrency,
-      (key, values) => t(key as never, values as never),
-      (iso) => f.date(iso),
-      (amount, curr) => f.money(amount, curr),
-    );
-    const canInlineApprove =
-      proposal.canApprove &&
-      !isReversal &&
-      hasStructuredPreview &&
-      !extractionInFlight &&
-      !hasBlockingCheck &&
-      unclassifiedCount === 0;
-    const canSubmitApprove =
-      isPending &&
-      canInlineApprove &&
-      (!needsUnverifiedSignature || acceptUnverifiedSignature) &&
-      (failedChecks === 0 || acceptFailedChecks);
+    const needsUnverifiedSignature = proposalNeedsUnverifiedSignature;
+    const { facts: previewFacts, hasStructuredPreview } = proposalPreview!;
+    const canInlineApprove = proposalCanInlineApprove;
+    const canSubmitApprove = proposalCanSubmitApprove;
 
     const sendApprove = () => {
-      if (!canSubmitApprove) return;
+      if (!canSubmitApprove) {
+        resetApprove();
+        return;
+      }
       approveProposal.mutate({
         id: proposal.id,
         revision: proposal.revision,
@@ -492,6 +533,7 @@ export function VyEmbeddedProposalCard({
               <div className="space-y-1.5">
                 {hasBlockingCheck ? (
                   <p
+                    role="alert"
                     data-testid="vy-embedded-proposal-blocked-notice"
                     className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-foreground"
                   >
@@ -500,10 +542,11 @@ export function VyEmbeddedProposalCard({
                 ) : null}
                 {unclassifiedCount > 0 ? (
                   <p
+                    role="status"
                     data-testid="vy-embedded-proposal-unclassified-notice"
                     className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
                   >
-                    {t('unclassifiedInvoiceNotice', { count: String(unclassifiedCount) })}
+                    {t('unclassifiedInvoiceNotice', { count: unclassifiedCount })}
                   </p>
                 ) : null}
               </div>
