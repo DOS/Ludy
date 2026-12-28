@@ -396,6 +396,55 @@ describe('CIT Decree 441/2026/ND-CP exception candidates (#11958)', () => {
     expect(result.totalCandidateAmount).toBe('10000001');
     expect(result.reviewLabelVi).toBe(CIT_DECREE_441_REVIEW_LABEL_VI);
   });
+
+  it('suppresses purchase_document candidates with valid non-overdue deferred-payment contracts but never cash_voucher (#13400)', () => {
+    const resActive = evaluateCitDecree441Exceptions({
+      asOfDate: '2026-12-20',
+      purchases: [
+        {
+          id: 'doc-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '7000000',
+          partyId: 'hkd-1',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-01',
+          deferredDueDate: '2026-12-31',
+        },
+        {
+          id: 'voucher-cash-even-with-contract',
+          sourceKind: 'cash_voucher',
+          transactionDate: '2026-12-15',
+          amount: '6000000',
+          partyId: 'hkd-2',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-02',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resActive.purchaseCandidates.map((c) => c.id)).toEqual(['voucher-cash-even-with-contract']);
+
+    // Once due date has passed (2027-01-01), purchase_document candidate re-appears
+    const resOverdue = evaluateCitDecree441Exceptions({
+      asOfDate: '2027-01-01',
+      purchases: [
+        {
+          id: 'doc-deferred',
+          sourceKind: 'purchase_document',
+          transactionDate: '2026-12-15',
+          amount: '7000000',
+          partyId: 'hkd-1',
+          partyKind: 'household_business',
+          deferredContractRef: 'HD-441-01',
+          deferredDueDate: '2026-12-31',
+        },
+      ],
+      payrollPayments: [],
+    });
+    expect(resOverdue.purchaseCandidates.map((c) => c.id)).toEqual(['doc-deferred']);
+  });
 });
 
 describe('Tax Risk Audit separation of Pair 6 (VAT) vs Pair 7 (CIT Decree 441) (#11958)', () => {

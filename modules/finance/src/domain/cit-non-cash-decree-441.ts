@@ -5,7 +5,7 @@
 // Never auto-concludes tax deductibility or auto-modifies books/filings: every flagged item requires human accountant verification.
 import { Decimal, money, type LegalCitationId, type Money } from '@ludy/l10n-vn';
 import { canonical } from './money.ts';
-import { paymentMethodKind } from './non-cash-payment.ts';
+import { hasValidDeferredPaymentContract, paymentMethodKind } from './non-cash-payment.ts';
 
 export const CIT_DECREE_441_CHECK_KIND = 'cit_decree_441_exception_review' as const;
 export const CIT_DECREE_441_PROVENANCE = 'Decree 441/2026/ND-CP' as const;
@@ -61,6 +61,10 @@ export interface CitDecree441CashPurchaseInput {
   hasPurchaseDebitAccount?: boolean | undefined;
   /** True when the purchase document already has verified bank settlement. */
   hasVerifiedBankSettlement?: boolean | undefined;
+  /** Optional written deferred-payment contract ref (suppresses purchase_document candidates before due date; never cash_voucher). */
+  deferredContractRef?: string | null | undefined;
+  /** Optional contractual payment due date (YYYY-MM-DD) paired with deferredContractRef. */
+  deferredDueDate?: string | null | undefined;
 }
 
 export interface CitDecree441CashPayrollInput {
@@ -255,15 +259,28 @@ function resolveSellerGroupKey(input: CitDecree441CashPurchaseInput): string {
   return '';
 }
 
-function isNonBankPurchase(input: CitDecree441CashPurchaseInput): boolean {
+function isNonBankPurchase(input: CitDecree441CashPurchaseInput, asOfDate?: string | null): boolean {
   if (input.hasVerifiedBankSettlement === true) return false;
   if (input.sourceKind === 'cash_voucher') return true;
+  if (
+    hasValidDeferredPaymentContract(
+      {
+        issueDate: input.transactionDate,
+        deferredContractRef: input.deferredContractRef,
+        deferredDueDate: input.deferredDueDate,
+      },
+      asOfDate,
+    )
+  ) {
+    return false;
+  }
   return paymentMethodKind(input.paymentMethod ?? null) !== 'bank';
 }
 
 export function findCitDecree441PurchaseCandidates(
   purchases: readonly CitDecree441CashPurchaseInput[],
   thresholdVnd: Money = CIT_DECREE_441_THRESHOLD_VND,
+  asOfDate?: string | null | undefined,
 ): CitDecree441Candidate[] {
   const threshold = money(thresholdVnd);
   const flaggedReason = new Map<string, { reason: 'single' | 'same_day_total'; groupDayTotal: Money }>();
@@ -272,7 +289,7 @@ export function findCitDecree441PurchaseCandidates(
 
   for (const item of purchases) {
     if (!isCitDecree441EffectiveDate(item.transactionDate)) continue;
-    if (!isNonBankPurchase(item)) continue;
+    if (!isNonBankPurchase(item, asOfDate)) continue;
     if (!isAgriculturalOrList01TndnPurchase(item)) continue;
     const amt = money(item.amount);
     if (!amt.greaterThan(0)) continue;
@@ -373,9 +390,10 @@ export function evaluateCitDecree441Exceptions(input: {
   purchases: readonly CitDecree441CashPurchaseInput[];
   payrollPayments: readonly CitDecree441CashPayrollInput[];
   thresholdVnd?: Money | undefined;
+  asOfDate?: string | null | undefined;
 }): CitDecree441EvaluationResult {
   const thresholdVnd = input.thresholdVnd ?? CIT_DECREE_441_THRESHOLD_VND;
-  const purchaseCandidates = findCitDecree441PurchaseCandidates(input.purchases, thresholdVnd);
+  const purchaseCandidates = findCitDecree441PurchaseCandidates(input.purchases, thresholdVnd, input.asOfDate);
   const payrollCandidates = findCitDecree441PayrollCandidates(input.payrollPayments);
 
   let purchaseTotal = money(0);

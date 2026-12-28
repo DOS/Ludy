@@ -3,9 +3,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
+  LegalCitedExceptionTriageCoworker,
   TaxRiskExplanationDraftCoworker,
   checkTaxRiskExplanationDraftOutput,
+  deterministicLegalCitedTriageFallback,
   deterministicTaxRiskExplanationFallback,
+  resolveLegalCitationsForTriage,
   taxRiskExplanationDraftPrompt,
   type AiConfig,
   type TaxRiskExplanationDraftFacts,
@@ -190,5 +193,91 @@ describe('finance.tax_risk_explanation_draft', () => {
         checklist: ['Bảng kê có 123 triệu đồng', 'Chứng từ gốc'],
       }),
     ).toEqual({ kind: 'none', code: 'DIGIT' });
+  });
+
+  it('grounds legal-cited exception triage in legal-registry.ts and warns on expired, future, and unknown citations (#13400)', async () => {
+    const resolved = resolveLegalCitationsForTriage(
+      [
+        'vn/tt/219-2013-btc/art-15',
+        'vn/nd/252-2026-nd-cp/art-43',
+        'vn/nd/117-2025-nd-cp/art-1',
+        'vn/fake/999',
+      ],
+      '2025-12-15',
+      'en',
+    );
+    expect(resolved.citations.map((c) => [c.id, c.status])).toEqual([
+      ['vn/tt/219-2013-btc/art-15', 'expired'],
+      ['vn/nd/252-2026-nd-cp/art-43', 'not_yet_effective'],
+      ['vn/nd/117-2025-nd-cp/art-1', 'effective'],
+    ]);
+    expect(resolved.warnings.map((w) => [w.citationId, w.status])).toEqual([
+      ['vn/tt/219-2013-btc/art-15', 'expired'],
+      ['vn/nd/252-2026-nd-cp/art-43', 'not_yet_effective'],
+      ['vn/fake/999', 'unknown'],
+    ]);
+
+    // Deterministic AI-off fallback is always draftOnly and never auto-resolves
+    const fallback = deterministicLegalCitedTriageFallback({
+      ...BASE_FACTS,
+      findingCode: 'non_cash_invoice_unchecked',
+      pair: 'cash_threshold_unusual',
+      language: 'vi',
+      asOfDate: '2025-12-15',
+      citationIds: ['vn/tt/219-2013-btc/art-15', 'vn/nd/181-2025-nd-cp/art-26'],
+    });
+    expect(fallback.kind).toBe('fallback');
+    expect(fallback.draftOnly).toBe(true);
+    expect(fallback.autoResolved).toBe(false);
+    expect(fallback.citationWarnings.map((w) => w.status)).toEqual(['expired']);
+
+    // Metered coworker attaches verified citation warnings and rejects bad AI output back to fallback
+    const coworker = new LegalCitedExceptionTriageCoworker(STUB_CONFIG, async () => ({
+      output: {
+        draft:
+          'Suggested explanation: Please review the deferred payment contract and supporting bank transfer proof before closing this period.',
+        checklist: ['Commercial contract with deferred payment terms', 'Bank transfer proof'],
+      },
+      usage: { inputTokens: 80, outputTokens: 40 },
+    }));
+    let tokens = 0;
+    const drafted = await coworker.triage(
+      {
+        ...BASE_FACTS,
+        findingCode: 'non_cash_invoice_unchecked',
+        pair: 'cash_threshold_unusual',
+        language: 'en',
+        asOfDate: '2026-07-01',
+        citationIds: ['vn/nd/117-2025-nd-cp/art-1', 'vn/nd/252-2026-nd-cp/art-43'],
+      },
+      (u) => {
+        tokens = u.inputTokens + u.outputTokens;
+      },
+    );
+    expect(tokens).toBe(120);
+    expect(drafted.kind).toBe('draft');
+    expect(drafted.draftOnly).toBe(true);
+    expect(drafted.autoResolved).toBe(false);
+    expect(drafted.citationWarnings.map((w) => [w.citationId, w.status])).toEqual([
+      ['vn/nd/117-2025-nd-cp/art-1', 'expired'],
+    ]);
+
+    const rejectingCoworker = new LegalCitedExceptionTriageCoworker(STUB_CONFIG, async () => ({
+      output: {
+        draft: 'Suggested: auto-posted 5000000 VND now.',
+        checklist: ['Receipt', 'Invoice'],
+      },
+    }));
+    const degraded = await rejectingCoworker.triage({
+      ...BASE_FACTS,
+      findingCode: 'non_cash_invoice_unchecked',
+      pair: 'cash_threshold_unusual',
+      language: 'en',
+      asOfDate: '2026-07-01',
+      citationIds: ['vn/nd/117-2025-nd-cp/art-1'],
+    });
+    expect(degraded.kind).toBe('fallback');
+    expect(degraded.draftOnly).toBe(true);
+    expect(degraded.autoResolved).toBe(false);
   });
 });

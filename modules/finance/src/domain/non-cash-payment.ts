@@ -4,7 +4,7 @@
 // - before: 20 million VND, Circular 219/2013/TT-BTC, Article 15.
 // The threshold applies per invoice by its invoice date, and also to multiple purchases from one seller on the same
 // day whose VAT-included total reaches the threshold (Decree 181/2025/ND-CP, Article 26).
-import { money, type Money } from '@ludy/l10n-vn';
+import { isCalendarDate, money, type Money } from '@ludy/l10n-vn';
 
 export interface NonCashThreshold {
   // First invoice date the threshold applies to; null for the earliest rule.
@@ -51,11 +51,49 @@ export function paymentMethodKind(method: string | null): PaymentMethodKind {
   return 'unknown';
 }
 
-// Whether an input invoice needs proof of non-cash payment checked: at or above the threshold of its date and not
-// shown as paid by bank.
-export function needsPaymentCheck(invoice: { issueDate: string; total: Money; paymentMethod: string | null }, rules?: readonly NonCashThreshold[]): boolean {
+/**
+ * Returns true when an invoice carries a written deferred-payment contract reference and a valid
+ * non-overdue contractual due date (>= issueDate, and >= asOfDate when asOfDate is provided).
+ * Per Decree 181/2025/ND-CP Art. 26 (and legacy Circular 219/2013/TT-BTC Art. 15), qualifying
+ * deferred-payment purchases remain eligible before their due date without immediate bank proof.
+ */
+export function hasValidDeferredPaymentContract(
+  invoice: {
+    issueDate: string;
+    deferredContractRef?: string | null | undefined;
+    deferredDueDate?: string | null | undefined;
+  },
+  asOfDate?: string | null | undefined,
+): boolean {
+  const ref = invoice.deferredContractRef?.trim() ?? '';
+  const due = invoice.deferredDueDate?.trim() ?? '';
+  if (ref.length === 0 || !isCalendarDate(due)) return false;
+  if (!isCalendarDate(invoice.issueDate) || due < invoice.issueDate) return false;
+  if (asOfDate !== undefined && asOfDate !== null && asOfDate.trim().length > 0) {
+    const checkDate = asOfDate.trim();
+    if (!isCalendarDate(checkDate) || checkDate > due) return false;
+  }
+  return true;
+}
+
+// Whether an input invoice needs proof of non-cash payment checked: at or above the threshold of its date, not
+// shown as paid by bank, and not covered by a valid non-overdue written deferred-payment contract.
+export function needsPaymentCheck(
+  invoice: {
+    issueDate: string;
+    total: Money;
+    paymentMethod: string | null;
+    deferredContractRef?: string | null | undefined;
+    deferredDueDate?: string | null | undefined;
+  },
+  rules?: readonly NonCashThreshold[],
+  asOfDate?: string | null | undefined,
+): boolean {
   const threshold = nonCashThreshold(invoice.issueDate, rules);
-  return money(invoice.total).greaterThanOrEqualTo(money(threshold.amount)) && paymentMethodKind(invoice.paymentMethod) !== 'bank';
+  if (!money(invoice.total).greaterThanOrEqualTo(money(threshold.amount))) return false;
+  if (paymentMethodKind(invoice.paymentMethod) === 'bank') return false;
+  if (hasValidDeferredPaymentContract(invoice, asOfDate)) return false;
+  return true;
 }
 
 export type PaymentCheckReason = 'single' | 'same_day_total';
@@ -68,20 +106,28 @@ export interface PaymentCheckInvoice {
   sellerTaxCode: string | null;
   /** Optional fallback supplier key (e.g. partyId) for same-day grouping when sellerTaxCode is blank (#8358). */
   partyId?: string | null;
+  /** Optional written deferred-payment contract/PO reference suppressing false non-cash flags prior to due date (#13400). */
+  deferredContractRef?: string | null | undefined;
+  /** Optional contractual payment due date (YYYY-MM-DD) paired with deferredContractRef (#13400). */
+  deferredDueDate?: string | null | undefined;
 }
 
-// Finds every input invoice that needs proof of non-cash payment checked (#917, #6646, #8358):
+// Finds every input invoice that needs proof of non-cash payment checked (#917, #6646, #8358, #13400):
 // 1. Single invoice at or above the threshold of its date and not paid by bank ('single').
 // 2. Multiple invoices from the same seller on the same invoice date whose VAT-included total reaches the threshold of
 //    that date, flagging every non-bank invoice in the group ('same_day_total'; Decree 181/2025/ND-CP Art. 26). Grouped
 //    by trimmed sellerTaxCode when present, falling back to folded partyId when sellerTaxCode is blank. Single-invoice
-//    flags keep 'single'.
-export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rules?: readonly NonCashThreshold[]): Map<string, PaymentCheckReason> {
+//    flags keep 'single'. Invoices covered by a valid non-overdue written deferred-payment contract are suppressed.
+export function findPaymentChecks(
+  invoices: readonly PaymentCheckInvoice[],
+  rules?: readonly NonCashThreshold[],
+  asOfDate?: string | null | undefined,
+): Map<string, PaymentCheckReason> {
   const flagged = new Map<string, PaymentCheckReason>();
   const groups = new Map<string, PaymentCheckInvoice[]>();
 
   for (const inv of invoices) {
-    if (needsPaymentCheck(inv, rules)) {
+    if (needsPaymentCheck(inv, rules, asOfDate)) {
       flagged.set(inv.id, 'single');
     }
     const taxCode = inv.sellerTaxCode?.trim() ?? '';
@@ -113,6 +159,7 @@ export function findPaymentChecks(invoices: readonly PaymentCheckInvoice[], rule
     for (const inv of group) {
       if (!money(inv.total).greaterThan(0)) continue;
       if (paymentMethodKind(inv.paymentMethod) === 'bank') continue;
+      if (hasValidDeferredPaymentContract(inv, asOfDate)) continue;
       if (!flagged.has(inv.id)) flagged.set(inv.id, 'same_day_total');
     }
   }
@@ -134,13 +181,22 @@ export interface VatNonCashCheckItem {
   ruleSource: string;
 }
 
+export interface DeferredContractSuppressionItem {
+  id: string;
+  deferredContractRef: string;
+  deferredDueDate: string;
+  threshold: Money;
+  ruleSource: string;
+}
+
 // Structured wrapper over findPaymentChecks() that attaches explicit VAT input-deduction scope and legal provenance
-// without altering any existing VAT threshold or same-day aggregation behavior (#11958).
+// without altering any existing VAT threshold or same-day aggregation behavior (#11958, #13400).
 export function evaluateVatNonCashChecks(
   invoices: readonly PaymentCheckInvoice[],
   rules: readonly NonCashThreshold[] = NON_CASH_THRESHOLDS,
+  asOfDate?: string | null | undefined,
 ): VatNonCashCheckItem[] {
-  const flagged = findPaymentChecks(invoices, rules);
+  const flagged = findPaymentChecks(invoices, rules, asOfDate);
   const byId = new Map<string, PaymentCheckInvoice>();
   for (const inv of invoices) byId.set(inv.id, inv);
 
@@ -159,4 +215,42 @@ export function evaluateVatNonCashChecks(
     });
   }
   return items;
+}
+
+/**
+ * Evaluates VAT non-cash checks while also reporting invoices whose false-positive flag was
+ * deterministically suppressed by a valid, non-overdue written deferred-payment contract (#13400).
+ */
+export function evaluateNonCashChecksWithDeferred(
+  invoices: readonly PaymentCheckInvoice[],
+  options?: { rules?: readonly NonCashThreshold[] | undefined; asOfDate?: string | null | undefined },
+): {
+  flagged: VatNonCashCheckItem[];
+  suppressedByDeferredContract: DeferredContractSuppressionItem[];
+} {
+  const rules = options?.rules ?? NON_CASH_THRESHOLDS;
+  const asOfDate = options?.asOfDate;
+  const flagged = evaluateVatNonCashChecks(invoices, rules, asOfDate);
+  const unlinkedFlagged = findPaymentChecks(
+    invoices.map(({ deferredContractRef: _ref, deferredDueDate: _due, ...rest }) => rest),
+    rules,
+    asOfDate,
+  );
+  const flaggedIds = new Set(flagged.map((f) => f.id));
+  const suppressedByDeferredContract: DeferredContractSuppressionItem[] = [];
+
+  for (const inv of invoices) {
+    if (!unlinkedFlagged.has(inv.id) || flaggedIds.has(inv.id)) continue;
+    if (!hasValidDeferredPaymentContract(inv, asOfDate)) continue;
+    const rule = nonCashThreshold(inv.issueDate, rules);
+    suppressedByDeferredContract.push({
+      id: inv.id,
+      deferredContractRef: inv.deferredContractRef!.trim(),
+      deferredDueDate: inv.deferredDueDate!.trim(),
+      threshold: rule.amount,
+      ruleSource: rule.source,
+    });
+  }
+
+  return { flagged, suppressedByDeferredContract };
 }

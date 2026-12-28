@@ -4,7 +4,7 @@
 // change of the year-to-date estimate, and what is booked on 3334. The query that reads the books is tested on PostgreSQL in apps/kernel/test/finance-cit-estimate.db.test.ts.
 import { describe, expect, it } from 'vitest';
 import { CIT_NOT_COUNTED, CIT_RATE_FIRST_YEAR } from '@ludy/kernel-contract';
-import { CIT_RATE_TABLE, bookedOn3334, citFigures, citOn, booksCoverPriorYear, decideCitRate, monthsOperating, scaleToTwelveMonths, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, revenueBase, type CitRateFacts } from '../src/domain/cit-estimate.ts';
+import { CIT_RATE_TABLE, CIT_RES_198, bookedOn3334, citFigures, citOn, booksCoverPriorYear, decideCitRate, isRes198ThreeYearExempt, monthsOperating, scaleToTwelveMonths, citRateFor, citRateRow, priorYearKnown, profitBeforeTax, revenueBase, type CitRateFacts } from '../src/domain/cit-estimate.ts';
 
 const row = (accountCode: string, debit: string, credit: string) => ({ accountCode, debit, credit });
 
@@ -276,5 +276,47 @@ describe('decideCitRate: what is known decides the rate', () => {
     });
     expect(decideCitRate({ ...base, year: 2025, relatedCompany: true })).toMatchObject({ percent: '20', basis: 'standard_related_company', source: 'Nghị định 320/2025/NĐ-CP Điều 11 khoản 4 điểm c' });
     expect(decideCitRate({ ...base, relatedCompany: true, firstPeriod: true, expectedRevenue: '800000000' })).toMatchObject({ percent: '20', basis: 'standard_related_company' });
+  });
+
+  it('applies Res 198/2025 3-year SME exemption strictly on explicit opt-in without altering Law 67 / Decree 141 bands (#13400)', () => {
+    const profile = { res198SmeExemptionOptIn: true, firstRegistrationDate: '2025-05-20' };
+    // Never assumed silently when citProfile is missing or opt-in is false
+    expect(isRes198ThreeYearExempt(2026, undefined, false)).toBe(false);
+    expect(isRes198ThreeYearExempt(2026, { ...profile, res198SmeExemptionOptIn: false }, false)).toBe(false);
+    expect(decideCitRate({ ...base, booksRevenue: '5000000000' })).toMatchObject({ percent: '17', basis: 'reduced_17' });
+
+    // 3-year window: 2025, 2026, 2027 exempt; 2028 reverts to normal Law 67 / Decree 141 bands
+    for (const yr of [2025, 2026, 2027]) {
+      expect(isRes198ThreeYearExempt(yr, profile, false)).toBe(true);
+      expect(decideCitRate({ ...base, year: yr, booksRevenue: '5000000000', citProfile: profile })).toMatchObject({
+        percent: '0',
+        basis: 'exempt',
+        source: `${CIT_RES_198} Điều 10 khoản 4 (chờ kế toán #61 xác nhận)`,
+        res198Applied: true,
+        requiresAccountantSignOff: true,
+      });
+    }
+    expect(isRes198ThreeYearExempt(2028, profile, false)).toBe(false);
+    expect(decideCitRate({ ...base, year: 2028, booksRevenue: '5000000000', citProfile: profile })).toMatchObject({
+      percent: '17',
+      basis: 'reduced_17',
+    });
+
+    // Disqualifiers: restructuring, related company, invalid date, pre-2025
+    expect(isRes198ThreeYearExempt(2026, { ...profile, excludedByRestructuring: true }, false)).toBe(false);
+    expect(isRes198ThreeYearExempt(2026, profile, true)).toBe(false);
+    expect(decideCitRate({ ...base, relatedCompany: true, booksRevenue: '5000000000', citProfile: profile })).toMatchObject({
+      percent: '20',
+      basis: 'standard_related_company',
+    });
+    expect(isRes198ThreeYearExempt(2026, { ...profile, firstRegistrationDate: '2026-02-30' }, false)).toBe(false);
+    expect(isRes198ThreeYearExempt(2024, { ...profile, firstRegistrationDate: '2024-01-01' }, false)).toBe(false);
+
+    // Decree 141/2026 <=1B exempt band remains intact even without Res 198 opt-in
+    expect(decideCitRate({ ...base, year: 2026, booksRevenue: '900000000' })).toMatchObject({
+      percent: '0',
+      basis: 'exempt',
+      source: 'Nghị định 320/2025/NĐ-CP Điều 4 khoản 15.3 (thêm bởi Nghị định 141/2026/NĐ-CP Điều 2)',
+    });
   });
 });

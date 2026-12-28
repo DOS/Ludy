@@ -9,6 +9,7 @@ import {
   booksOnDate,
   buildExpenseVariance,
   compareTo,
+  detectMissingRecurringSupplierBills,
   isExpenseAccount,
   monthBounds,
   sourceKindOf,
@@ -262,5 +263,95 @@ describe('buildExpenseVariance', () => {
     const result = buildExpenseVariance('2026-11', flat('632', big, big, big, '18014398509481986'), []);
     expect(result.lines[0]?.previous.change).toBe(big);
     expect(result.lines[0]?.amount).toBe('18014398509481986');
+  });
+});
+
+describe('detectMissingRecurringSupplierBills (#13400)', () => {
+  it('flags 3 consecutive prior periods as medium and 2 consecutive prior periods as low', () => {
+    const res = detectMissingRecurringSupplierBills({
+      currentMonth: '2026-12',
+      snapshots: [
+        {
+          month: '2026-09',
+          bills: [{ supplierKey: 'evn', supplierName: 'EVN', amount: '10000000' }],
+        },
+        {
+          month: '2026-10',
+          bills: [
+            { supplierKey: 'evn', supplierName: 'EVN', amount: '12000000' },
+            { supplierKey: 'fpt', supplierName: 'FPT Telecom', amount: '500000' },
+            { supplierKey: 'rent', supplierName: 'Office Rent', amount: '20000000' },
+          ],
+        },
+        {
+          month: '2026-11',
+          bills: [
+            { supplierKey: 'evn', supplierName: 'EVN', amount: '11000000' },
+            { supplierKey: 'fpt', supplierName: 'FPT Telecom', amount: '500000' },
+            { supplierKey: 'rent', supplierName: 'Office Rent', amount: '20000000' },
+          ],
+        },
+        {
+          month: '2026-12',
+          bills: [{ supplierKey: 'rent', supplierName: 'Office Rent', amount: '20000000' }],
+        },
+      ],
+    });
+
+    expect(res.status).toBe('ok');
+    expect(res.missingSourceMonths).toEqual([]);
+    expect(res.findings).toEqual([
+      {
+        supplierKey: 'evn',
+        supplierName: 'EVN',
+        severity: 'medium',
+        consecutivePriorPeriods: 3,
+        expectedAmount: '11000000',
+        priorTotals: { '2026-09': '10000000', '2026-10': '12000000', '2026-11': '11000000' },
+        missingMonth: '2026-12',
+      },
+      {
+        supplierKey: 'fpt',
+        supplierName: 'FPT Telecom',
+        severity: 'low',
+        consecutivePriorPeriods: 2,
+        expectedAmount: '500000',
+        priorTotals: { '2026-10': '500000', '2026-11': '500000' },
+        missingMonth: '2026-12',
+      },
+    ]);
+  });
+
+  it('emits explicit missing_source when prev1 or prev2 lacks a snapshot', () => {
+    const res = detectMissingRecurringSupplierBills({
+      currentMonth: '2026-12',
+      snapshots: [{ month: '2026-11', bills: [{ supplierKey: 'evn', amount: '10000000' }] }],
+    });
+    expect(res.status).toBe('missing_source');
+    expect(res.missingSourceMonths).toEqual(['2026-09', '2026-10']);
+    expect(res.findings).toEqual([]);
+  });
+
+  it('reports missing prev3 month while still evaluating 2-month consecutive low findings', () => {
+    const res = detectMissingRecurringSupplierBills({
+      currentMonth: '2026-12',
+      snapshots: [
+        { month: '2026-10', bills: [{ supplierKey: 'water', amount: '1500000' }] },
+        { month: '2026-11', bills: [{ supplierKey: 'water', amount: '1500000' }] },
+      ],
+    });
+    expect(res.status).toBe('ok');
+    expect(res.missingSourceMonths).toEqual(['2026-09']);
+    expect(res.findings).toEqual([
+      {
+        supplierKey: 'water',
+        supplierName: null,
+        severity: 'low',
+        consecutivePriorPeriods: 2,
+        expectedAmount: '1500000',
+        priorTotals: { '2026-10': '1500000', '2026-11': '1500000' },
+        missingMonth: '2026-12',
+      },
+    ]);
   });
 });
