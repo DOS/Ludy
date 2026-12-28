@@ -21,6 +21,7 @@ const basePreview: FinanceCloseAutopilotPreviewResult = {
   offset: 0,
   hasMore: false,
   readyToLock: false,
+  canPrepare: false,
   summary: {
     actionNeededCount: 1,
     blockedCount: 0,

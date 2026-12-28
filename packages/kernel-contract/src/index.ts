@@ -404,6 +404,7 @@ export * from './ads.ts';
 export * from './channel-providers.ts';
 export * from './ads-autoboost.ts';
 export * from './ads-autopilot.ts';
+export * from './ads-optimization.ts';
 export * from './ads-boost.ts';
 export * from './ads-campaign.ts';
 export * from './ads-conversions.ts';

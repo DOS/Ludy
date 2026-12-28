@@ -195,12 +195,17 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   // The Ludy Mail provider adapters (@ludy/mail, #13355, Step 0 #13404, ADR-0071): Gmail OAuth/API hosts (provider:gmail), Microsoft Graph OAuth/API hosts (provider:outlook), and tenant-supplied IMAP/SMTP hosts over guardedTlsConnect (tenant_url).
   // Reached only by mail-sync and mail-send worker jobs. Classified before the field exists (step 0, as for channels.calendars and channels.shippingCarriers).
   'channels.mailProviders': ['provider:gmail', 'provider:outlook', 'tenant_url'],
+  // The Ludy Mail Phase 2 hosted mailbox provisioning adapter (@ludy/mail MailboxProvisioningAdapter, #13355, Step 0b #13495, ADR-0071):
+  // sandbox and external_imap make zero network calls; stalwart calls the operator-configured MAIL_PROVISION_ADMIN_URL with SSRF/HTTPS validation and redirect: 'manual' (mirroring agentProvisioning: ['provider:agent_gateway']).
+  // Classified before the field exists (Step 0b, as for channels.mailProviders and channels.shippingCarriers).
+  'channels.mailProvisioning': ['provider:mail_provisioning'],
   publicUrl: [],
   // Where the links in mail and chat alerts open the web app (APP_URL, #2261): a string, no egress.
   appUrl: [],
   brand: [],
   mail: ['provider:mail'],
-  // Sender domain DNS TXT lookups (#540, Step 1 of 2): rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); Step 2 adds emailDomainCheck in worker.ts.
+  // Sender domain DNS TXT lookups (#540, Step 1 of 2) and Ludy Mail Phase 2 hosted custom-domain MX/SPF/DKIM/DMARC DNS lookups (#13355, Step 0b #13495):
+  // rides deps.mail?.dns (@ludy/mail), resolver queries only (no HTTP); used by emailDomainCheck and mailDomainCheck in worker.ts.
   'mail.dns': ['provider:mail'],
   push: ['tenant_url'],
   'push.brand': [],

@@ -259,6 +259,11 @@ const ALLOWED: Record<string, Record<string, string>> = {
   'modules/hr/src/staff-expenses.ts': { 'aiReason <- input.aiReason': 'closed-set AI availability/fallback reason code for HR staff expense receipt OCR audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/stage8c-compensation.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR raise impact audit, never ludy_social.listening_item.ai_reason (#9894)' },
   'modules/hr/src/team-directory.ts': { 'aiReason <- parsed.aiReason': 'closed-set AI availability/fallback reason code for HR absence coverage audit, never ludy_social.listening_item.ai_reason (#9894)' },
+  'modules/ads/src/optimization.ts': {
+    'campaignsEvaluated <- reconciled.summary.campaignsEvaluated': 'count of campaigns evaluated in the ads optimization snapshot (numeric metric, never classified summary text) (#13467)',
+    'proposalCount <- reconciled.summary.proposalCount': 'count of ads optimization proposals in the snapshot (numeric metric, never classified summary text) (#13467)',
+    'projectedSevenDaySavings <- reconciled.summary.projectedSevenDaySavings': 'projected 7-day savings decimal string computed from campaign spend metrics, never classified summary text (#13467)',
+  },
 };
 
 // An expression with every auditValue(...) call cut out (blanked, so offsets keep).

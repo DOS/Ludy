@@ -258,6 +258,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
     namespaces: [
       'financeOverview',
       'lyAutopilot',
+      'vnComplianceFlux',
       'stock',
       'inboxDetail',
       'financeMonthEndHub',

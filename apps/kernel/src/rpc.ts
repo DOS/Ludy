@@ -155,7 +155,7 @@ import {
   type GithubTaskLinkView,
   normalizeAdCampaignProvider,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, hasOAuth, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -276,8 +276,9 @@ import type { MeetingResults, MeetingPortalUpdateSource, Notes, Transcript } fro
 import type { ProjectAutomationDraftSource, ProjectAutomationVySuggestSource, ProjectBudgetHealthInputsSource, ProjectCommsAiDigestSource, ProjectCommsCheckinBlockerSummarySource, ProjectCustomFieldAiFillSource, ProjectCustomFieldAiSchemaSource, ProjectCycleSummarySource, ProjectDeliveryInsightsSource, ProjectGithubIssueMatchSource, ProjectGithubPrSummarySource, ProjectGoalAiCheckinSource, ProjectIssueTriageSuggestSource, ProjectMetaFieldsAiSchemaSource, ProjectOkrRiskBriefInputs, ProjectCashGapBriefInputs, ProjectExpenseCostAuditSource, ProjectTimeBillingAuditSource, ProjectChangeOrderDraftSource, ProjectMessengerThreadActionsSource, ProjectRetainerAdvisorInputs, ProjectPortfolioMarginAuditInputs, ProjectRetainerMonthEndBriefInputs, ProjectsMobileDailyBriefStatus, ProjectHandoverVyClientSummarySource, ProjectHandoverVyRetrospectiveSource, ProjectTaskBulkTriageSource, SopPlaybookAdvisorInputs, ProjectCrmKickoffPlanSource, ProjectPortalFeedbackDigestSource, ProjectPortalReplyDraftSource, ProjectPortalDocReminderSource, ProjectEsignHandoffVyDraftSource, ProjectClientDeliveryBriefSource, ProjectPortalStatusDraftSource, ProjectPortfolioExecutiveBriefInputs, ProjectTriageAssistSource, ProjectTriageResolutionDraftSource, ProjectTriageThreadExtractSource, ProjectTriageVyInputsSource, ProjectWeeklyStatusSource, ProjectWorkloadRebalanceAssistSource, RoadmapAiChangelogSource, RoadmapAiDedupeSource, RoadmapAiSignalMatchSource, ProjectPortalCashCsatVySource, PortalNotificationVyDraftSource, ProjectWorkOrderDraftBriefSource, ProjectWorkOrderAuditSubmissionSource, ProjectCostControlAuditSource, ProjectBoqAdvisorInputsSource, ProjectWarrantyAdvisorSource, ProjectProofAdvisorSource, ProjectSiteLogAdvisorSource, ProjectSubcontractAdvisorSource, ProjectMaterialReceiptAdvisorSource, ProjectPunchHandoverAdvisorSource, ProjectEquipmentAdvisorSource, ProjectDrawingAdvisorSource, ProjectImportAssistSource, ProjectVoiceCaptureContextSource } from '@ludy/mod-projects';
 import { enrichMeetingSignalMatchSource, starterPlaybookSopNotes } from '@ludy/mod-projects';
 import { sql } from 'kysely';
-import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
+import { AiBudgetExhaustedError, GITHUB_ISSUE_MATCH_CANDIDATES_MAX, withAiScope, type AdsAutopilotDraftAgentInput, type AdsAutopilotDraftCheckResult, type AdsConversionHealthAdvisorInput, type AdsConversionHealthCheckResult, type AdsOptimizationAgentInput, type AdsOptimizationCheckResult, type AiMeter, type BriefFacts, type BriefResult, type ProjectGithubIssueMatchCandidateInput, type ProjectTriageThreadAiPort, type WeeklyFacts, type WeeklyResult } from '@ludy/agent';
 import { runAdsAutopilotDraft } from './ads-autopilot-draft-ai.ts';
+import { runAdsOptimizationEvaluation } from './ads-optimization-ai.ts';
 import { runAdsConversionHealthAdvisor } from './ads-conversion-health-ai.ts';
 import { deriveConversionDestinationId, sealAdsConversionToken } from './ads-conversions.ts';
 import { IntentCache, matchContacts, suggestIntents, type ConversationAi, type ConversationReader } from './conversations-ai.ts';
@@ -1138,6 +1139,7 @@ export type SocialDrafter = Pick<SocialWriter, 'draft' | 'rewrite'> &
     summarizeMarketingCampaignRoi?: (input: MarketingCampaignRoiBriefInput) => Promise<MarketingCampaignRoiBriefCheckResult>;
     analyzeAdsConversionHealth?: (input: AdsConversionHealthAdvisorInput) => Promise<AdsConversionHealthCheckResult>;
     draftAdsAutopilotCampaign?: (input: AdsAutopilotDraftAgentInput) => Promise<AdsAutopilotDraftCheckResult>;
+    analyzeAdsOptimization?: (input: AdsOptimizationAgentInput) => Promise<AdsOptimizationCheckResult>;
     // Uy's margin-safe promo & voucher campaign copy draft (#12387, Wave F1), through the same endpoint and budget meter.
     draftPromoCopy?: (input: PromoCopyAiDraftInput) => Promise<PromoCopyAiDraftCheckResult>;
     // Uy's Social quote post draft from an owner-approved 4-5 star verified testimonial (#12508, Wave G4).
@@ -3426,6 +3428,9 @@ export function createRpcHandler(
     requestCalendarConference: boolean;
     cleanup?: (() => Promise<void>) | undefined;
   }> => {
+    if (actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên mới có thể tạo phòng họp tự động');
+    }
     if (params.provider === 'manual' || (params.joinUrl !== undefined && params.joinUrl !== null)) {
       if (params.provider !== 'manual' && params.joinUrl !== undefined && params.joinUrl !== null) {
         if (safeProviderJoinUrl(params.provider, params.joinUrl) === null) {
@@ -3494,7 +3499,8 @@ export function createRpcHandler(
     const matching = normalizedConnId
       ? connections.find((c) => c.id.toLowerCase() === normalizedConnId && c.provider === requestedProvider)
       : (connections.find((c) => c.provider === requestedProvider && c.status === 'active' && c.canCreateMeetings === true) ??
-        connections.find((c) => c.provider === requestedProvider && c.status === 'active'));
+        connections.find((c) => c.provider === requestedProvider && c.status === 'active') ??
+        connections.find((c) => c.provider === requestedProvider));
 
     const hasGoogleCalendarConferenceWriter = async (): Promise<boolean> => {
       if (mode !== 'scheduled' || requestedProvider !== 'google_meet' || !(params.syncExternal || params.requestCalendarConference)) {
@@ -3551,7 +3557,7 @@ export function createRpcHandler(
         return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
       }
       throw new DomainError(
-        'MEETING_PLATFORM_EXPIRED',
+        'MEETING_PROVIDER_RECONNECT_REQUIRED',
         409,
         'Kết nối nền tảng họp đã hết hạn hoặc bị thu hồi quyền; hãy kết nối lại để tạo phòng họp tự động',
       );
@@ -3561,7 +3567,7 @@ export function createRpcHandler(
         return { provider: 'manual', joinUrl: null, externalMeetingId: null, requestCalendarConference: false };
       }
       throw new DomainError(
-        'MEETING_PLATFORM_WRITE_SCOPE_MISSING',
+        'MEETING_PROVIDER_RECONNECT_REQUIRED',
         409,
         'Kết nối nền tảng họp chưa có quyền tạo cuộc họp; hãy kết nối lại để bật quyền tạo link tự động',
       );
@@ -3572,10 +3578,22 @@ export function createRpcHandler(
     if (params.connectionId && !matching) {
       throw new DomainError('MEETING_PLATFORM_NOT_FOUND', 404, 'Không tìm thấy kết nối nền tảng họp phù hợp');
     }
+    // Fail closed with 503 when this deployment does not configure automatic conference creation for the
+    // requested provider; otherwise the server supports it and the member simply needs to connect (409).
+    const serverSupportsProvider =
+      Boolean(channels?.meetingHubCreator) &&
+      hasMeetingCreation(channels?.meetingPlatforms?.[requestedProvider]);
+    if (!serverSupportsProvider) {
+      throw new DomainError(
+        'MEETING_PROVIDER_CREATE_UNAVAILABLE',
+        503,
+        'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+      );
+    }
     throw new DomainError(
-      'MEETING_PROVIDER_CREATE_UNAVAILABLE',
-      503,
-      'Chưa kết nối nền tảng họp có quyền tạo phòng họp tự động',
+      'MEETING_PROVIDER_NOT_CONNECTED',
+      409,
+      'Bạn chưa kết nối nền tảng họp này; hãy kết nối hoặc dùng liên kết thủ công',
     );
   };
   // A command whose caller may send its own key for a repeat of the call (meetings.create from a phone whose answer was lost): the key goes to the runtime, never into the command's input.
@@ -13229,7 +13247,14 @@ export function createRpcHandler(
         }),
       ),
       // A person marks one hit as reviewed: an audited, idempotent command that touches no ledger table.
-      review: os.financeUnusualEntries.review.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.execute('finance.unusual_entries.review', input, { actor, orgId }))),
+      review: os.financeUnusualEntries.review.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.execute<FinanceUnusualEntryReviewOutput>('finance.unusual_entries.review', input, { actor, orgId });
+          // Invalidate cached crossAudit reports immediately so unusual_* counts and risk score stay fresh.
+          monthEndReportCache.invalidate(orgId, undefined, input.legalEntityId);
+          return result;
+        }),
+      ),
     },
     financeQuarterSummary: {
       get: os.financeQuarterSummary.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query<FinanceQuarterSummary>('finance.quarter_summary', input, { actor, orgId }))),
@@ -17666,6 +17691,41 @@ export function createRpcHandler(
       autopilotRevokePolicy: os.ads.autopilotRevokePolicy.handler(({ context, input }) =>
         inAds(context, (orgId, actor) =>
           runtime.execute('ads.autopilot.policy_revoke', { adAccountId: input.adAccountId }, { actor, orgId, idempotencyKey: input.idempotencyKey }),
+        ),
+      ),
+      // Uy AI Ads Autopilot Slice 2 (#13467, Epic #13363): CPA/ROAS optimization loop, creative fatigue detection,
+      // and 1-tap human-in-the-loop VND proposals (Owner Decision A2).
+      optimizationState: os.ads.optimizationState.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => runtime.query('ads.optimization.state', input, { actor, orgId })),
+      ),
+      optimizationGuardrailsSet: os.ads.optimizationGuardrailsSet.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute('ads.optimization.guardrails_set', rest, { actor, orgId, idempotencyKey });
+        }),
+      ),
+      optimizationEvaluate: os.ads.optimizationEvaluate.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runAdsOptimizationEvaluation(
+            {
+              runtime,
+              ...(socialWriter?.analyzeAdsOptimization
+                ? { analyze: (arg) => socialWriter.analyzeAdsOptimization!(arg) }
+                : {}),
+              takeDraft: () => drafts.take(orgId, actor.userId),
+            },
+            { orgId, actor },
+            input,
+          ),
+        ),
+      ),
+      optimizationSubmitProposal: os.ads.optimizationSubmitProposal.handler(({ context, input }) =>
+        inAds(context, (orgId, actor) =>
+          runtime.execute(
+            'ads.optimization.submit_proposal',
+            { adAccountId: input.adAccountId, proposalKey: input.proposalKey },
+            { actor, orgId, idempotencyKey: input.idempotencyKey },
+          ),
         ),
       ),
       // An owner's or admin's deletion of an account's stored figures and sync log (#2219).

@@ -63,6 +63,11 @@ const SEALED_STORES = [
 // present, and fails on the day after `expires` (yyyy-mm-dd), so the allowance is replaced by pinned tests or removed before then.
 const SEALED_ALLOWANCES: Readonly<Record<string, { issue: string; expires: string; reason: string }>> = {
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404): ludy_mail.mailbox_credential.envelope graduated to SEALED_STORES above.
+  'ludy_mail.hosted_dkim_key.envelope': {
+    issue: '#13355',
+    expires: '2027-06-30',
+    reason: 'Ludy Mail Phase 2 Step 0b (#13495, Slice 5b): definer-only CredentialBroker-sealed 2048-bit RSA DKIM private key per hosted custom domain (AAD { orgId, provider: mail_hosted_dkim, externalAccountId: hostedDomainId }); promoted to SEALED_STORES with pinned DB tests in Slice 5b.',
+  },
 };
 
 suite('channel credentials on PostgreSQL (ADR-0025)', () => {

@@ -11,6 +11,7 @@ import {
   zAgentPlaybookUpsertCommandInput,
   zAgentProfileInput,
   zSignatureStatus,
+  type AgentPlaybookRuntimeView,
   type AgentPlaybookView,
   type AgentProfile,
   type AgentProfileActivityItem,
@@ -1090,10 +1091,35 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
   });
 }
 
+// Lightweight tenant-scoped playbook loader for coworker runtime prompt assembly (#13526, Refs #13379).
+// Runs inside the caller's tenant context with ludy_kernel.agent_playbook RLS intact (MEMBER_VY_READS stays false).
+export const getAgentPlaybook = defineQuery({
+  name: 'kernel.agent.playbook.get',
+  input: zAgentProfileInput,
+  access: ALL_ROLES,
+  handler: async (ctx: QueryContext, input): Promise<AgentPlaybookRuntimeView | null> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.agent_playbook')
+      .select(['id', 'coworker_key', 'title', 'instructions', 'version', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('coworker_key', '=', input.coworkerKey)
+      .executeTakeFirst();
+    if (!row) return null;
+    return {
+      id: row.id,
+      coworkerKey: row.coworker_key,
+      title: row.title,
+      instructions: row.instructions,
+      version: row.version,
+      updatedAt: row.updated_at.toISOString(),
+    };
+  },
+});
+
 export const agentProfileCommands = [upsertAgentPlaybook];
 
 export function buildAgentProfileQueries(options: AgentProfileQueryOptions = {}) {
-  return [buildAgentProfileQuery(options)];
+  return [buildAgentProfileQuery(options), getAgentPlaybook];
 }
 
 export const agentProfileQueries = buildAgentProfileQueries();

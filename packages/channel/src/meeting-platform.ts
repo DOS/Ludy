@@ -187,6 +187,9 @@ export interface MeetingPlatformCreator {
   cancelMeeting(credential: MeetingPlatformCredential, externalMeetingId: string, signal?: AbortSignal): Promise<{ cancelled: true }>;
 }
 
+/** Vendor-neutral port for native conference creation adapters (Google Meet, Zoom, Microsoft Teams, Sandbox; #13501). */
+export type MeetingConferenceAdapter = MeetingPlatformCreator;
+
 const PROVIDER_JOIN_URL_MAX = 2048;
 
 function isUnsafeProviderUrlChar(text: string): boolean {

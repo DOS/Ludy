@@ -101,6 +101,7 @@ const SAMPLE_PREVIEW: FinanceCloseAutopilotPreviewResult = {
   offset: 0,
   hasMore: false,
   readyToLock: false,
+  canPrepare: true,
   summary: {
     actionNeededCount: 2,
     blockedCount: 0,
@@ -500,23 +501,34 @@ describe('LyAutopilotControlCenter SSR rendering', () => {
     expect(autoCatTile).toContain('aria-pressed="false"');
   });
 
-  it('gates prepare button on finance.vat.file for member role', async () => {
+  it('gates prepare button on entity-scoped preview.canPrepare (safe fallback to false when absent)', async () => {
     const deniedHtml = await renderControlCenter({
       locale: 'vi',
       role: 'member',
-      permissions: [],
-      preview: SAMPLE_PREVIEW,
+      permissions: ['finance.vat.file'],
+      preview: { ...SAMPLE_PREVIEW, canPrepare: false },
       rules: [],
     });
     const deniedBtn = deniedHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
     expect(deniedBtn).toContain('disabled=""');
     expect(deniedHtml).not.toContain('finance.vat.file');
 
+    const absentPreview = { ...SAMPLE_PREVIEW } as Record<string, unknown>;
+    delete absentPreview.canPrepare;
+    const absentHtml = await renderControlCenter({
+      locale: 'vi',
+      role: 'owner',
+      preview: absentPreview as FinanceCloseAutopilotPreviewResult,
+      rules: [],
+    });
+    const absentBtn = absentHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
+    expect(absentBtn).toContain('disabled=""');
+
     const allowedHtml = await renderControlCenter({
       locale: 'vi',
       role: 'member',
-      permissions: ['finance.vat.file'],
-      preview: SAMPLE_PREVIEW,
+      permissions: [],
+      preview: { ...SAMPLE_PREVIEW, canPrepare: true },
       rules: [],
     });
     const allowedBtn = allowedHtml.match(/<button\b[^>]*data-testid="ly-autopilot-prepare-button"[^>]*>/)?.[0] ?? '';
