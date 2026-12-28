@@ -5664,18 +5664,37 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         "MEMBER_VY_FEATURES systemStartable (feature, module) entries match member_vy_system_feature",
       ).toEqual(catalogRows);
 
-      const hasDualModeCols =
-        (
-          await admin((c) =>
-            c.query<{ n: number }>(
-              `SELECT count(*)::int AS n FROM pg_catalog.pg_attribute
-               WHERE attrelid = 'ludy_kernel.member_vy_system_feature'::regclass
-                 AND attname IN ('allow_user_start', 'counts_only')
-                 AND NOT attisdropped`,
-            ),
-          )
-        ).rows[0]?.n === 2;
+      const dualModeCols = (
+        await admin((c) =>
+          c.query<{ attname: string; typname: string; attnotnull: boolean; default_expr: string | null }>(
+            `SELECT a.attname,
+                    t.typname,
+                    a.attnotnull,
+                    pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS default_expr
+             FROM pg_catalog.pg_attribute a
+             JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+             LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+             WHERE a.attrelid = 'ludy_kernel.member_vy_system_feature'::regclass
+               AND a.attname IN ('allow_user_start', 'counts_only')
+               AND NOT a.attisdropped
+             ORDER BY 1`,
+          ),
+        )
+      ).rows;
+      expect([0, 2], "member_vy_system_feature must have both dual-mode columns or neither").toContain(dualModeCols.length);
+      const hasDualModeCols = dualModeCols.length === 2;
+      const allowDualFeatures = new Set(["meetings.transcribe", "meetings.summary"]);
+      if (catalogRows.some((r) => allowDualFeatures.has(r.feature))) {
+        expect(
+          hasDualModeCols,
+          "allow_user_start and counts_only columns are required when meetings.transcribe or meetings.summary is cataloged",
+        ).toBe(true);
+      }
       if (hasDualModeCols) {
+        expect(dualModeCols, "dual-mode columns keep fail-closed NOT NULL boolean defaults").toEqual([
+          { attname: "allow_user_start", typname: "bool", attnotnull: true, default_expr: "false" },
+          { attname: "counts_only", typname: "bool", attnotnull: true, default_expr: "true" },
+        ]);
         const dualRows = (
           await admin((c) =>
             c.query<{ feature: string; module: string; allow_user_start: boolean; counts_only: boolean }>(
@@ -5683,7 +5702,6 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
             ),
           )
         ).rows;
-        const allowDualFeatures = new Set(["meetings.transcribe", "meetings.summary"]);
         for (const row of dualRows) {
           if (allowDualFeatures.has(row.feature)) {
             expect(row.module, `${row.feature} module`).toBe("meetings");

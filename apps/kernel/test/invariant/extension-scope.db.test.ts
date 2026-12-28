@@ -397,6 +397,33 @@ suite('the extension token past the HTTP edge: scope, standing and meetings (#25
       );
     expect((await refusal(media(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
     expect((await refusal(media(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+    // Fast auto-finalize (#13450 Step 0): before Step 1 declares extension scope, extension calls are refused FORBIDDEN;
+    // once Step 1 declares extension scope, a token reaches only meetings its own extension_token_id created.
+    const assemblePlanHasExt = meetingsQueries.some((q) => q.name === 'meetings.live.assemble_plan' && q.extension !== undefined);
+    const assembleRecordHasExt = meetingsCommands.some((c) => c.name === 'meetings.live.assemble_record' && c.extension !== undefined);
+    const assemblePlan = (id: string, actor: UserActor) => runtime.query('meetings.live.assemble_plan', { meetingId: id }, { actor, orgId: orgA });
+    const assembleRecord = (id: string, actor: UserActor) =>
+      runtime.execute(
+        'meetings.live.assemble_record',
+        { meetingId: id, keyId: 'k1', wrappedKeyHex: 'a'.repeat(120), storageKey: fileKey(orgA, 'b'.repeat(64)), sizeBytes: 10, sha256: 'b'.repeat(64), contentType: 'audio/webm', lengthSeconds: 5, pieces: 1, lastSeq: 0, leftOut: [] },
+        { actor, orgId: orgA },
+      );
+    if (assemblePlanHasExt) {
+      expect((await refusal(assemblePlan(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
+      expect((await refusal(assemblePlan(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+      expect((await refusal(assemblePlan(meetingId, ext(users.other, otherToken)))).code).toBe('MEETING_NOT_FOUND');
+    } else {
+      expect((await refusal(assemblePlan(inApp, mine))).code).toBe('FORBIDDEN');
+      expect((await refusal(assemblePlan(meetingId, ext(users.member, anotherToken)))).code).toBe('FORBIDDEN');
+    }
+    if (assembleRecordHasExt) {
+      expect((await refusal(assembleRecord(inApp, mine))).code).toBe('MEETING_NOT_FOUND');
+      expect((await refusal(assembleRecord(meetingId, ext(users.member, anotherToken)))).code).toBe('MEETING_NOT_FOUND');
+      expect((await refusal(assembleRecord(meetingId, ext(users.other, otherToken)))).code).toBe('MEETING_NOT_FOUND');
+    } else {
+      expect((await refusal(assembleRecord(inApp, mine))).code).toBe('FORBIDDEN');
+      expect((await refusal(assembleRecord(meetingId, ext(users.member, anotherToken)))).code).toBe('FORBIDDEN');
+    }
     // A non-meeting id is not a meeting either.
     expect((await refusal(status(mine, randomUUID()))).code).toBe('MEETING_NOT_FOUND');
   });
