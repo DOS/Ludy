@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { isVietnamHoliday, weekdayOf, zonedDate, zonedInstant } from '@ludy/kernel-contract';
 import { contentGeneration, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
@@ -48,23 +49,24 @@ class SpyMemoryStore implements BlobStore {
   }
 }
 
-function futureWeekdayAt(daysAhead: number, minutesUtcPlus7: number): string {
-  const base = new Date(Date.now() + daysAhead * DAY);
-  const y = base.getUTCFullYear();
-  const m = String(base.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(base.getUTCDate()).padStart(2, '0');
-  const hh = String(Math.floor(minutesUtcPlus7 / 60)).padStart(2, '0');
-  const mm = String(minutesUtcPlus7 % 60).padStart(2, '0');
-  return new Date(`${y}-${m}-${d}T${hh}:${mm}:00+07:00`).toISOString();
+// Next Vietnam weekday (Monday to Friday) that is not a Vietnam public holiday, at least `minDaysAhead` days ahead.
+function nextOpenWorkday(minDaysAhead: number): string {
+  let date = zonedDate(VN, Date.now() + minDaysAhead * DAY);
+  while (weekdayOf(date) > 5 || isVietnamHoliday(date)) {
+    date = zonedDate(VN, Date.parse(`${date}T12:00:00Z`) + DAY);
+  }
+  return date;
 }
 
-function dayBounds(daysAhead: number): { from: string; to: string } {
-  const base = new Date(Date.now() + daysAhead * DAY);
-  const y = base.getUTCFullYear();
-  const m = String(base.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(base.getUTCDate()).padStart(2, '0');
-  const start = new Date(`${y}-${m}-${d}T00:00:00+07:00`);
-  return { from: start.toISOString(), to: new Date(start.getTime() + DAY).toISOString() };
+function dayAt(date: string, minutesUtcPlus7: number): string {
+  return new Date(zonedInstant(VN, date, minutesUtcPlus7)).toISOString();
+}
+
+function dayBounds(date: string): { from: string; to: string } {
+  return {
+    from: new Date(zonedInstant(VN, date, 0)).toISOString(),
+    to: new Date(zonedInstant(VN, date, 1440)).toISOString(),
+  };
 }
 
 suite('public pages entitlement check across Social and CRM (#3393)', () => {
@@ -175,7 +177,7 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
 
     const { postId: planPostId } = await adminRt.execute<{ postId: string }>(
       'social.post.create',
-      { body: 'Bài kế hoạch #3393', scheduledAt: futureWeekdayAt(3, 600), channels: [{ connectionId: conn }] },
+      { body: 'Bài kế hoạch #3393', scheduledAt: dayAt(nextOpenWorkday(3), 600), channels: [{ connectionId: conn }] },
       { actor: asUser(owner), orgId },
     );
     const reviewPlan = await adminRt.execute<{ token: string; linkId: string }>(
@@ -261,11 +263,11 @@ suite('public pages entitlement check across Social and CRM (#3393)', () => {
       { actor: asUser(host), orgId },
     );
 
-    const bookingDaysAhead = 4;
-    const confirmedStart = futureWeekdayAt(bookingDaysAhead, 540);
-    const freeSlotStart = futureWeekdayAt(bookingDaysAhead, 720);
-    const dealSlotStart = futureWeekdayAt(bookingDaysAhead, 780);
-    const bookingRange = dayBounds(bookingDaysAhead);
+    const bookingDate = nextOpenWorkday(4);
+    const confirmedStart = dayAt(bookingDate, 540);
+    const freeSlotStart = dayAt(bookingDate, 720);
+    const dealSlotStart = dayAt(bookingDate, 780);
+    const bookingRange = dayBounds(bookingDate);
 
     // Seed one confirmed booking + requestToken + manageToken via the HTTP booking flow while entitled.
     const { app: setupHttp } = makeHttp(['social', 'crm']);
