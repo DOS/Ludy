@@ -183,6 +183,25 @@ describe('brand name (#1040)', () => {
     expect(hits).toEqual([]);
   });
 
+  // #13510, #1210 (DESIGN.md 1.1): Vy is the sole conversational interface; operational coworkers
+  // (Ly, Uy, Dy, My, Ty) never appear on "Hỏi <name>" / "Ask <name>" action buttons. Checks literal
+  // coworker names in SOURCE_CATALOGS (not resolved {role} placeholders or TSX source). Only
+  // existing prose/status messages are allowlisted until rewritten.
+  it('contains no "Hỏi/Ask <coworker>" action button labels in vi or en (#13510)', () => {
+    const ALLOWED_PROSE_COWORKER_ASK = new Set<string>([
+      'hrMy.payslips.disputeHint',
+      'hrPayroll.diff.aiStates.busy',
+      'hrPayroll.stage7e.publishHint',
+    ]);
+    const ASK_COWORKER_RE = /(?<![\p{L}\p{N}_])(?:[Hh]ỏi|HỎI|[Aa]sk|ASK)\s+(?:Ly|Uy|Dy|My|Ty|LY|UY|DY|MY|TY)(?![\p{L}\p{N}_])/u;
+    for (const locale of LOCALES) {
+      const offenders = messages(SOURCE_CATALOGS[locale])
+        .filter(([key, text]) => !ALLOWED_PROSE_COWORKER_ASK.has(key) && ASK_COWORKER_RE.test(text.normalize('NFC')))
+        .map(([key, text]) => `${key}: ${text}`);
+      expect(offenders, locale).toEqual([]);
+    }
+  });
+
   // #1683: the products are named after the brand, so a deployment's own name carries over.
   it('names the apps after the brand', () => {
     expect(catalog('vi').nav.appNames).toMatchObject({ finance: 'Ludy Tài chính', crm: 'Ludy CRM', marketing: 'Ludy Marketing', sign: 'Ludy eSign' });
