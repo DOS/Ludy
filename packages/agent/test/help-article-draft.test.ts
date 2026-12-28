@@ -71,6 +71,35 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     expect(policy).not.toContain('[MA_DON]');
   });
 
+  it('masks double-spaced, decomposed (NFD) and zero-width variants of known names (#13424)', () => {
+    const name = 'Nguyễn Văn An';
+    const variants = [
+      'Nguyễn  Văn An',
+      'Nguyễn\u00a0Văn\nAn',
+      name.normalize('NFD'),
+      'Nguy\u200bễn Văn An',
+    ];
+    for (const variant of variants) {
+      for (const known of [name, name.normalize('NFD'), 'Nguyễn   Văn An']) {
+        const scrubbed = scrubHelpFaqConversationText(`Giao cho ${variant} giúp shop`, { names: [known] });
+        expect(scrubbed).toBe('Giao cho [KHACH_HANG] giúp shop');
+      }
+    }
+  });
+
+  it('drops a line that still carries a known literal before it reaches the model (#13424)', () => {
+    const built = buildHelpArticleDraftPrompt({
+      knownPii: { names: ['Nguyễn Văn An', 'Hằng'] },
+      messages: [
+        { direction: 'in', body: 'Người nhận là Nguyễn Van An nhé' },
+        { direction: 'out', body: 'Dạ Hằng được đổi trả trong 7 ngày ạ.' },
+      ],
+    });
+
+    expect(built.prompt).not.toContain('Van An');
+    expect(built.prompt).toContain('Support: Dạ [KHACH_HANG] được đổi trả trong 7 ngày ạ.');
+  });
+
   it('fences scrubbed conversation snippets inside <<< >>> and breaks embedded fence sequences', () => {
     const built = buildHelpArticleDraftPrompt({
       language: 'vi',
