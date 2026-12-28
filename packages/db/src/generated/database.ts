@@ -4946,6 +4946,7 @@ export interface FinanceMisaMasterCatalogTable {
   catalog_slot: ColumnType<string, string, NotGranted>;
   catalog_entries: ColumnType<unknown, string | undefined, string>;
   entry_count: Generated<number>;
+  skipped_count: Generated<number>;
   source_sha256: string | null;
   sync_mode: Generated<string>;
   updated_by: string | null;

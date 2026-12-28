@@ -14,6 +14,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import {
   EXPORT_TEMPLATE_VOUCHER_KINDS,
   MISA_CATALOG_SLOTS,
+  MISA_CATALOG_STALE_PENDING_MINUTES,
   MISA_CATALOG_SYNC_MODES,
   type ExportTemplateBuiltinId,
   type ExportTemplateVoucherKind,
@@ -51,6 +52,7 @@ import {
   formatCatalogDecimal,
   formatCatalogFileSize,
   hasPendingMisaCatalogSync,
+  isMisaCatalogPendingStale,
   validateMisaCatalogFile,
   type MisaCatalogFileValidationError,
 } from '../../lib/misa-catalog.ts';
@@ -300,7 +302,9 @@ export function MisaCatalogSyncPanel({
         <div className="space-y-3">
           {clearSlot.error && <ErrorText>{errorMessage(clearSlot.error)}</ErrorText>}
           <ul className="divide-y rounded-lg border" data-testid="misa-catalog-slot-list">
-            {slotRows.map((row) => (
+            {slotRows.map((row) => {
+              const stalePending = isMisaCatalogPendingStale(row);
+              return (
               <li
                 key={row.catalogSlot}
                 className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center sm:justify-between"
@@ -316,12 +320,26 @@ export function MisaCatalogSyncPanel({
                     ) : (
                       <Badge variant="outline">{t('notSynced')}</Badge>
                     )}
+                    {row.synced && row.skippedCount > 0 && (
+                      <Badge
+                        variant="outline"
+                        className="tabular-nums"
+                        data-testid={`misa-catalog-skipped-${row.catalogSlot}`}
+                      >
+                        {t('skippedBadge', { count: f.decimal(String(row.skippedCount), 0) })}
+                      </Badge>
+                    )}
                     {row.syncMode && row.synced && (
                       <Badge variant="outline">{t(`modes.${row.syncMode}.badge`)}</Badge>
                     )}
-                    {row.syncStatus === 'pending' && (
+                    {row.syncStatus === 'pending' && !stalePending && (
                       <Badge variant="outline" data-testid={`misa-catalog-status-pending-${row.catalogSlot}`}>
                         {t('syncPendingBadge')}
+                      </Badge>
+                    )}
+                    {stalePending && (
+                      <Badge variant="outline" data-testid={`misa-catalog-status-stale-${row.catalogSlot}`}>
+                        {t('syncStaleBadge')}
                       </Badge>
                     )}
                     {row.syncStatus === 'failed' && (
@@ -331,9 +349,15 @@ export function MisaCatalogSyncPanel({
                     )}
                   </div>
                   <p className="text-xs text-muted-foreground">{t(`slots.${row.catalogSlot}.hint`)}</p>
-                  {row.syncStatus === 'pending' && row.pendingFileName && (
+                  {row.syncStatus === 'pending' && !stalePending && row.pendingFileName && (
                     <p className="break-all text-xs text-muted-foreground">
                       {t('syncPendingFile', { name: row.pendingFileName })}
+                    </p>
+                  )}
+                  {stalePending && (
+                    <p className="break-words text-xs font-medium text-destructive" role="alert">
+                      {t('syncStaleNotice', { minutes: String(MISA_CATALOG_STALE_PENDING_MINUTES) })}
+                      {row.pendingFileName ? ` (${row.pendingFileName})` : ''}
                     </p>
                   )}
                   {row.syncStatus === 'failed' && (
@@ -416,7 +440,8 @@ export function MisaCatalogSyncPanel({
                   )}
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         </div>
       )}

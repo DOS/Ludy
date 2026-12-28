@@ -15193,10 +15193,11 @@ export function createHttpApp(deps: HttpDeps) {
             .filter((pair) => pair.rows.length > 0);
           await assertExportLifecycleAllowed('purchase', purchasePairs.map((pair) => pair.voucher), effectiveEntity, actor, orgId);
           const rows = purchasePairs.flatMap((pair) => pair.rows);
+          const catalogIndex = await loadCatalogIndexForExport(actor, orgId, effectiveEntity);
           entryCount = vouchers.length;
           bytes = presetId
-            ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME)
-            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolvePurchaseField, config.BRAND_NAME);
+            ? await buildPresetExportWorkbook(presetId, 'purchase', rows, config.BRAND_NAME, catalogIndex)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolvePurchaseField, config.BRAND_NAME, catalogIndex);
         } else if (voucherKind === 'sale') {
           const vouchers = await runtime.query<SalesVoucher[]>('finance.vouchers.sales', range, { actor, orgId });
           if (vouchers.length >= JOURNAL_EXPORT_LIMIT) {
@@ -15204,10 +15205,11 @@ export function createHttpApp(deps: HttpDeps) {
           }
           await assertExportLifecycleAllowed('sale', vouchers, effectiveEntity, actor, orgId);
           const rows = vouchers.flatMap(salesRows);
+          const catalogIndex = await loadCatalogIndexForExport(actor, orgId, effectiveEntity);
           entryCount = vouchers.length;
           bytes = presetId
-            ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME)
-            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveSalesField, config.BRAND_NAME);
+            ? await buildPresetExportWorkbook(presetId, 'sale', rows, config.BRAND_NAME, catalogIndex)
+            : await buildCustomExportWorkbook(customTemplate as Parameters<typeof buildCustomExportWorkbook>[0], rows, resolveSalesField, config.BRAND_NAME, catalogIndex);
         } else {
           let cashTypes: readonly VoucherType[];
           if (cashTypeParam) {

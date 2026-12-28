@@ -12,6 +12,11 @@ import {
   resolveSalesField,
   safeExportText,
 } from '../src/export-templates.ts';
+import {
+  EMPTY_MISA_CATALOG_STORE,
+  buildMisaCatalogCodeIndex,
+  type MisaCatalogEntry,
+} from '../src/domain/misa-catalog.ts';
 import { cashRows, purchaseRows, salesRows, type CashVoucher, type PurchaseVoucher, type SalesVoucher } from '../src/misa.ts';
 
 const SAMPLE_PURCHASE: PurchaseVoucher = {
@@ -174,5 +179,96 @@ describe('custom Excel export templates (Wave 66c)', () => {
       expect(resolveCashField(cRow, 'line.debitAccount')).toEqual({ kind: 'text', value: '1111' });
       expect(resolveCashField(cRow, 'line.creditAccount')).toEqual({ kind: 'text', value: '131' });
     }
+  });
+
+  it('resolves partner, item, and unit codes from MisaCatalogCodeIndex on Smart Pro, EasyBooks, Fast, Bravo, MISA SME, and custom templates', async () => {
+    const entry = (code: string, overrides: Partial<MisaCatalogEntry> = {}): MisaCatalogEntry => ({
+      entryKey: code.toLowerCase(),
+      code,
+      name: null,
+      taxCode: null,
+      address: null,
+      unit: null,
+      warehouseCode: null,
+      stockAccount: null,
+      parentCode: null,
+      entryDate: null,
+      voucherNo: null,
+      debitAccount: null,
+      creditAccount: null,
+      amount: null,
+      ...overrides,
+    });
+    const catalogIndex = buildMisaCatalogCodeIndex({
+      ...EMPTY_MISA_CATALOG_STORE,
+      partners: [
+        entry('NCC01', { name: 'NCC Test', taxCode: '0312345678' }),
+        entry('KH01', { name: 'Cong ty Khach Hang', taxCode: '0109998888' }),
+      ],
+      items: [
+        entry('DV_CLOUD', { name: '+SUM(1,2) Dich vu cloud' }),
+        entry('DV_TVKT', { name: 'Tu van ke toan' }),
+      ],
+      units: [
+        entry('THANG_STD', { name: 'Thang' }),
+        entry('GOI_STD', { name: 'Goi' }),
+      ],
+      accounts: [entry('6422'), entry('131'), entry('5113')],
+    });
+
+    const spBytes = await buildPresetExportWorkbook('smart_pro', 'purchase', purchaseRows(SAMPLE_PURCHASE), 'Ludy', catalogIndex);
+    const spSheet = (await readWorkbook(spBytes)).getWorksheet('SmartPro_MuaHang')!;
+    expect(spSheet.getRow(1).getCell(20).value).toBe('MA_DT');
+    expect(spSheet.getRow(1).getCell(21).value).toBe('MA_HH');
+    expect(spSheet.getRow(2).getCell(11).value).toBe('THANG_STD');
+    expect(spSheet.getRow(2).getCell(20).value).toBe('NCC01');
+    expect(spSheet.getRow(2).getCell(21).value).toBe('DV_CLOUD');
+
+    const ebBytes = await buildPresetExportWorkbook('easybooks', 'sale', salesRows(SAMPLE_SALE), 'Ludy', catalogIndex);
+    const ebSheet = (await readWorkbook(ebBytes)).getWorksheet('EasyBooks_BanHang')!;
+    expect(ebSheet.getRow(2).getCell(11).value).toBe('GOI_STD');
+    expect(ebSheet.getRow(2).getCell(20).value).toBe('KH01');
+    expect(ebSheet.getRow(2).getCell(21).value).toBe('DV_TVKT');
+
+    const fastBytes = await buildPresetExportWorkbook('fast_accounting', 'sale', salesRows(SAMPLE_SALE), 'Ludy', catalogIndex);
+    const fastSheet = (await readWorkbook(fastBytes)).getWorksheet('Fast_Ban_Hang')!;
+    expect(fastSheet.getRow(2).getCell(11).value).toBe('GOI_STD');
+    expect(fastSheet.getRow(2).getCell(20).value).toBe('KH01');
+    expect(fastSheet.getRow(2).getCell(21).value).toBe('DV_TVKT');
+
+    const bravoBytes = await buildPresetExportWorkbook('bravo', 'purchase', purchaseRows(SAMPLE_PURCHASE), 'Ludy', catalogIndex);
+    const bravoSheet = (await readWorkbook(bravoBytes)).getWorksheet('Bravo_MuaHang')!;
+    expect(bravoSheet.getRow(2).getCell(10).value).toBe('THANG_STD');
+    expect(bravoSheet.getRow(2).getCell(19).value).toBe('NCC01');
+    expect(bravoSheet.getRow(2).getCell(20).value).toBe('DV_CLOUD');
+
+    const misaBytes = await buildPresetExportWorkbook('misa_sme', 'sale', salesRows(SAMPLE_SALE), 'Ludy', catalogIndex);
+    const misaSheet = (await readWorkbook(misaBytes)).getWorksheet('Chứng từ bán hàng')!;
+    const headerRow = misaSheet.getRow(1);
+    const colIndexByHeader = new Map<string, number>();
+    headerRow.eachCell((cell, colNumber) => colIndexByHeader.set(String(cell.value), colNumber));
+    expect(misaSheet.getRow(2).getCell(colIndexByHeader.get('Mã khách hàng')!).value).toBe('KH01');
+    expect(misaSheet.getRow(2).getCell(colIndexByHeader.get('Mã hàng (*)')!).value).toBe('DV_TVKT');
+    expect(misaSheet.getRow(2).getCell(colIndexByHeader.get('ĐVT')!).value).toBe('GOI_STD');
+
+    const customBytes = await buildCustomExportWorkbook(
+      {
+        sheetName: 'Custom_Codes',
+        dateFormat: 'DD/MM/YYYY',
+        columns: [
+          { header: 'PartnerCode', fieldKey: 'party.code' },
+          { header: 'ItemCode', fieldKey: 'line.itemCode' },
+          { header: 'Unit', fieldKey: 'line.unit' },
+        ],
+      },
+      purchaseRows(SAMPLE_PURCHASE),
+      resolvePurchaseField,
+      'Ludy',
+      catalogIndex,
+    );
+    const customSheet = (await readWorkbook(customBytes)).getWorksheet('Custom_Codes')!;
+    expect(customSheet.getRow(2).getCell(1).value).toBe('NCC01');
+    expect(customSheet.getRow(2).getCell(2).value).toBe('DV_CLOUD');
+    expect(customSheet.getRow(2).getCell(3).value).toBe('THANG_STD');
   });
 });

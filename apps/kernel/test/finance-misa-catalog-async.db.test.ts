@@ -166,7 +166,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     );
     expect(req1.syncStatus).toBe('pending');
 
-    const extractOne = (code: string) =>
+    const extractOne = (code: string, skippedCount = 0) =>
       ({
         extract: async () => ({
           ok: true,
@@ -192,7 +192,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
               amount: null,
             },
           ],
-          skippedCount: 0,
+          skippedCount,
           truncated: false,
         }),
       }) as unknown as ExtractClient;
@@ -200,12 +200,19 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     const done = await runMisaCatalogSyncJob({
       runtime: workerRuntime,
       store,
-      extract: extractOne('NCC01'),
+      extract: extractOne('NCC01', 5),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: req1.requestedAt },
       retryCount: 0,
       retryLimit: 3,
     });
     expect(done).toEqual({ outcome: 'idle' });
+
+    const afterFirst = await runtime.query<{ entryCount: number; skippedCount: number } | null>(
+      'finance.misa_master_catalog.get',
+      { catalogSlot: 'partners', legalEntityId: entityA },
+      { actor: ownerA, orgId: orgA },
+    );
+    expect(afterFirst).toMatchObject({ entryCount: 1, skippedCount: 5 });
 
     // Stale replay must be ignored by CAS.
     const replay = await runMisaCatalogSyncJob({
@@ -242,7 +249,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     const latestMerge = await runMisaCatalogSyncJob({
       runtime: workerRuntime,
       store,
-      extract: extractOne('NCC02'),
+      extract: extractOne('NCC02', 3),
       job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'partners', fileId: fileIdA, requestedAt: reqMerge.requestedAt },
       retryCount: 0,
       retryLimit: 3,
@@ -277,7 +284,7 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     });
     expect(failed).toEqual({ outcome: 'failed' });
 
-    const list = await runtime.query<Array<{ catalogSlot: string; entryCount: number; syncStatus: string; syncErrorCode: string | null }>>(
+    const list = await runtime.query<Array<{ catalogSlot: string; entryCount: number; skippedCount: number; syncStatus: string; syncErrorCode: string | null }>>(
       'finance.misa_master_catalog.list',
       { legalEntityId: entityA, includeEntries: false },
       { actor: ownerA, orgId: orgA },
@@ -286,6 +293,8 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
     expect(list[0]).toMatchObject({
       catalogSlot: 'partners',
       entryCount: 2,
+      // Failed empty-replace must not overwrite the previously persisted skippedCount (3).
+      skippedCount: 3,
       syncStatus: 'failed',
       syncErrorCode: 'MISA_CATALOG_EMPTY_REPLACE',
     });
@@ -386,6 +395,81 @@ suite('MISA 5-catalog async sync DB flow (#13538)', () => {
         syncStatus: 'failed',
         syncErrorCode: 'MISA_CATALOG_SYNC_DEAD_LETTER',
       });
+    }
+  });
+
+  it('rejects erased files up front in request_sync and recovers stale pending rows (>15 min)', async () => {
+    const erasedBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x09]);
+    const erasedSha = sha256Hex(erasedBytes);
+    const erasedKey = fileKey(orgA, erasedSha);
+    const erasedGen = await store.put(erasedKey, erasedBytes);
+    const erasedFile = await runtime.execute<{ fileId: string }>(
+      'kernel.file.ingest',
+      {
+        filename: 'erased.xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: erasedBytes.byteLength,
+        sha256: erasedSha,
+        storageKey: erasedKey,
+        generation: erasedGen,
+        source: 'import',
+      },
+      { actor: ownerA, orgId: orgA },
+    );
+    const adminPool = new pg.Pool({ connectionString: adminUrl });
+    try {
+      await adminPool.query(
+        `UPDATE ludy_kernel.file SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`,
+        [orgA, erasedFile.fileId],
+      );
+      await expect(
+        runtime.execute(
+          'finance.misa_master_catalog.request_sync',
+          { fileId: erasedFile.fileId, expectedSlot: 'units', mode: 'merge', legalEntityId: entityA },
+          { actor: ownerA, orgId: orgA },
+        ),
+      ).rejects.toMatchObject({ code: 'MISA_CATALOG_FILE_MISSING', status: 404 });
+
+      // Queue a pending sync, age sync_requested_at past 15 minutes, then verify recovery via new request_sync.
+      const staleReq = await runtime.execute<{ requestedAt: string }>(
+        'finance.misa_master_catalog.request_sync',
+        { fileId: fileIdA, expectedSlot: 'units', mode: 'merge', legalEntityId: entityA },
+        { actor: ownerA, orgId: orgA },
+      );
+      await adminPool.query(
+        `UPDATE ludy_finance.misa_master_catalog
+         SET sync_requested_at = pg_catalog.now() - interval '20 minutes'
+         WHERE org_id = $1 AND legal_entity_id = $2 AND catalog_slot = 'units'`,
+        [orgA, entityA],
+      );
+      const recoveredReq = await runtime.execute<{ syncStatus: string; requestedAt: string }>(
+        'finance.misa_master_catalog.request_sync',
+        { fileId: fileIdA2, expectedSlot: 'units', mode: 'merge', legalEntityId: entityA },
+        { actor: ownerA, orgId: orgA },
+      );
+      expect(recoveredReq.syncStatus).toBe('pending');
+      expect(new Date(recoveredReq.requestedAt).getTime()).toBeGreaterThan(new Date(staleReq.requestedAt).getTime());
+
+      const audit = await adminPool.query<{ detail: { recovered_stale_pending?: boolean } }>(
+        `SELECT detail FROM ludy_kernel.audit_event
+         WHERE org_id = $1 AND action = 'finance.misa_master_catalog.request_sync'
+         ORDER BY seq DESC LIMIT 1`,
+        [orgA],
+      );
+      expect(audit.rows[0]?.detail.recovered_stale_pending).toBe(true);
+
+      // The old stale worker job must fail CAS and be skipped.
+      const skipped = await runMisaCatalogSyncJob({
+        runtime: workerRuntime,
+        store,
+        extract: { extract: async () => ({ ok: true, kind: 'misa_catalog', slot: 'units', detectedSlot: 'units', sheetName: 'DVT', rows: [], skippedCount: 0, truncated: false }) } as unknown as ExtractClient,
+        job: { orgId: orgA, legalEntityId: entityA, catalogSlot: 'units', fileId: fileIdA, requestedAt: staleReq.requestedAt },
+        retryCount: 0,
+        retryLimit: 3,
+      });
+      expect(skipped).toEqual({ outcome: 'skipped' });
+    } finally {
+      await adminPool.end();
     }
   });
 });

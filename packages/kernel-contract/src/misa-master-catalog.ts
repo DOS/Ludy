@@ -21,6 +21,8 @@ export const zMisaCatalogSyncStatus = z.enum(MISA_CATALOG_SYNC_STATUSES);
 export const MISA_CATALOG_MAX_BYTES = 10 * 1024 * 1024;
 export const MISA_CATALOG_MAX_PREVIEW_LIMIT = 200;
 export const MISA_CATALOG_DEFAULT_PREVIEW_LIMIT = 50;
+// A pending async catalog sync older than this is treated as recoverable on server & client.
+export const MISA_CATALOG_STALE_PENDING_MINUTES = 15;
 
 export const zMisaCatalogEntry = z.object({
   entryKey: z.string(),
@@ -44,6 +46,7 @@ export const zMisaCatalogSlotSummary = z.object({
   legalEntityId: zId,
   catalogSlot: zMisaCatalogSlot,
   entryCount: z.number().int().min(0),
+  skippedCount: z.number().int().min(0),
   syncMode: zMisaCatalogSyncMode,
   sourceSha256: z.string().nullable(),
   updatedAt: z.string(),

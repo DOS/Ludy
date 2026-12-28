@@ -24,6 +24,7 @@ import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { createHttpApp } from '../src/http.ts';
+import { readXlsxText } from '../../extract/src/xlsx-text.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -944,5 +945,122 @@ suite('Wave 32-1 Slice 2 live wiring (#13399)', () => {
     });
     expect(novCheck.status).toBe(200);
     expect(novCheck.body.blocked).toBe(false);
+  });
+
+  it('wires MISA catalog code index into /api/export/custom.xlsx for Smart Pro and EasyBooks with entity isolation', async () => {
+    const actor = { type: 'user' as const, userId: owner.userId, aal: 'aal1' as const, sessionId: owner.session };
+    const sellerB = randomUUID();
+    const buyerB = randomUUID();
+    const purDocB = randomUUID();
+    const saleDocB = randomUUID();
+    const jePurB = randomUUID();
+    const jeSaleB = randomUUID();
+
+    await runtime.execute(
+      'finance.misa_master_catalog.sync',
+      {
+        legalEntityId: entityB,
+        expectedSlot: 'partners',
+        detectedSlot: 'partners',
+        mode: 'replace',
+        skippedCount: 2,
+        entries: [
+          { code: 'NCC_HTTP_01', name: 'NCC Export Test', taxCode: '9900111222' },
+          { code: 'KH_HTTP_01', name: 'KH Export Test', taxCode: '9900222333' },
+        ],
+      },
+      { actor, orgId: org.orgId },
+    );
+    await runtime.execute(
+      'finance.misa_master_catalog.sync',
+      {
+        legalEntityId: entityB,
+        expectedSlot: 'items',
+        detectedSlot: 'items',
+        mode: 'replace',
+        entries: [{ code: 'VT_HTTP_01', name: 'Dich vu luu tru dam may' }],
+      },
+      { actor, orgId: org.orgId },
+    );
+    await runtime.execute(
+      'finance.misa_master_catalog.sync',
+      {
+        legalEntityId: entityB,
+        expectedSlot: 'units',
+        detectedSlot: 'units',
+        mode: 'replace',
+        entries: [{ code: 'THANG_HTTP', name: 'Thang' }],
+      },
+      { actor, orgId: org.orgId },
+    );
+
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code)
+         VALUES ($1, $2, 'organization', 'NCC Export Test', '9900111222'),
+                ($1, $3, 'organization', 'KH Export Test', '9900222333')`,
+        [org.orgId, sellerB, buyerB],
+      );
+      await c.query('BEGIN');
+      await c.query('SET LOCAL session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total)
+         VALUES ($1, $2, $3, 'purchase', $4, '1C26TAA', '0000101', '2026-08-10', 'VND', 1000000, 100000, 1100000),
+                ($1, $5, $3, 'sale', $6, '1C26TAA', '0000202', '2026-08-11', 'VND', 2000000, 200000, 2200000)`,
+        [org.orgId, purDocB, entityB, sellerB, saleDocB, buyerB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_line (org_id, legal_entity_id, document_id, line_no, description, unit, amount, vat_rate, debit_account, credit_account)
+         VALUES ($1, $2, $3, 1, 'Dich vu luu tru dam may', 'Thang', 1000000, '10%', '6422', NULL),
+                ($1, $2, $4, 1, 'Dich vu luu tru dam may', 'Thang', 2000000, '10%', NULL, '5113')`,
+        [org.orgId, entityB, purDocB, saleDocB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-08-10', 'Mua dich vu cloud', 'finance.purchase_document', $3, $4),
+                ($1, $5, '2026-08-11', 'Ban dich vu cloud', 'finance.purchase_document', $6, $4)`,
+        [org.orgId, jePurB, purDocB, entityB, jeSaleB, saleDocB],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id, party_id)
+         VALUES ($1, $2, 1, '6422', 1000000, 0, $3, $4), ($1, $2, 2, '1331', 100000, 0, $3, $4), ($1, $2, 3, '331', 0, 1100000, $3, $4),
+                ($1, $5, 1, '131', 2200000, 0, $3, $6), ($1, $5, 2, '5113', 0, 2000000, $3, $6), ($1, $5, 3, '3331', 0, 200000, $3, $6)`,
+        [org.orgId, jePurB, entityB, sellerB, jeSaleB, buyerB],
+      );
+      await c.query('COMMIT');
+    });
+
+    const headers = { authorization: `Bearer ${await tokenFor(owner)}`, 'x-ludy-org': org.slug };
+    const spRes = await app.request(
+      `/api/export/custom.xlsx?preset=smart_pro&voucherKind=purchase&from=2026-08-01&to=2026-08-31&legalEntityId=${entityB}`,
+      { headers },
+    );
+    expect(spRes.status).toBe(200);
+    const spText = readXlsxText(new Uint8Array(await spRes.arrayBuffer())).text;
+    expect(spText).toContain('MA_DT');
+    expect(spText).toContain('MA_HH');
+    expect(spText).toContain('NCC_HTTP_01');
+    expect(spText).toContain('VT_HTTP_01');
+    expect(spText).toContain('THANG_HTTP');
+
+    const ebRes = await app.request(
+      `/api/export/custom.xlsx?preset=easybooks&voucherKind=sale&from=2026-08-01&to=2026-08-31&legalEntityId=${entityB}`,
+      { headers },
+    );
+    expect(ebRes.status).toBe(200);
+    const ebText = readXlsxText(new Uint8Array(await ebRes.arrayBuffer())).text;
+    expect(ebText).toContain('KH_HTTP_01');
+    expect(ebText).toContain('VT_HTTP_01');
+    expect(ebText).toContain('THANG_HTTP');
+
+    // Entity A has no catalogs in this slot: graceful no-op and zero cross-entity bleed.
+    const isoRes = await app.request(
+      `/api/export/custom.xlsx?preset=smart_pro&voucherKind=purchase&from=2026-08-01&to=2026-08-31&legalEntityId=${entityA}`,
+      { headers },
+    );
+    expect(isoRes.status).toBe(200);
+    const isoText = readXlsxText(new Uint8Array(await isoRes.arrayBuffer())).text;
+    expect(isoText).not.toContain('NCC_HTTP_01');
+    expect(isoText).not.toContain('VT_HTTP_01');
   });
 });
