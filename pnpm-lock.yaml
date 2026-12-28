@@ -669,6 +669,9 @@ importers:
       '@ludy/mod-hr':
         specifier: workspace:*
         version: link:../../modules/hr
+      '@ludy/mod-mail':
+        specifier: workspace:*
+        version: link:../../modules/mail
       '@ludy/mod-meetings':
         specifier: workspace:*
         version: link:../../modules/meetings
@@ -1007,6 +1010,21 @@ importers:
         specifier: 'catalog:'
         version: 0.29.6
 
+  modules/mail:
+    dependencies:
+      '@ludy/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@ludy/kernel-contract':
+        specifier: workspace:*
+        version: link:../../packages/kernel-contract
+      '@ludy/kernel-runtime':
+        specifier: workspace:*
+        version: link:../../packages/kernel-runtime
+      kysely:
+        specifier: 'catalog:'
+        version: 0.29.6
+
   modules/meetings:
     dependencies:
       '@ludy/db':
@@ -1293,9 +1311,15 @@ importers:
 
   packages/mail:
     dependencies:
+      '@ludy/kernel-runtime':
+        specifier: workspace:*
+        version: link:../kernel-runtime
       nodemailer:
         specifier: 'catalog:'
         version: 10.1.4
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
   packages/media-contract:
     dependencies:

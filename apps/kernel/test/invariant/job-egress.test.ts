@@ -9,6 +9,7 @@ import { deriveRisk, type CommandDef } from '@ludy/kernel-runtime';
 import { adsCommands } from '@ludy/mod-ads';
 import { crmCommands } from '@ludy/mod-crm';
 import { emailCommands } from '@ludy/mod-email';
+import { mailCommands } from '@ludy/mod-mail';
 import { meetingsCommands } from '@ludy/mod-meetings';
 import { messengerCommands } from '@ludy/mod-messenger';
 import { projectsCommands } from '@ludy/mod-projects';
@@ -74,6 +75,7 @@ const all = (): Array<CommandDef<unknown, unknown>> => {
     crmCommands,
     adsCommands,
     emailCommands,
+    mailCommands,
     meetingsCommands,
     messengerCommands,
     projectsCommands,

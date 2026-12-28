@@ -1,0 +1,20 @@
+{
+  "name": "@ludy/mod-mail",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Ludy Mail Slice 1 module: private and shared webmail accounts, RBAC members, and definer-only sealed credentials (docs/plan/ludy-mail.md, ADR-0071)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ludy/db": "workspace:*",
+    "@ludy/kernel-contract": "workspace:*",
+    "@ludy/kernel-runtime": "workspace:*",
+    "kysely": "catalog:"
+  }
+}

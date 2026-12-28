@@ -7,6 +7,7 @@ export * from './localization-pack.ts';
 export * from './org-api-keys.ts';
 export * from './external-mcp.ts';
 export * from './analytics.ts';
+export * from './mail.ts';
 export * from './messenger.ts';
 export * from './contact-detail.ts';
 export * from './social-campaign-qr.ts';

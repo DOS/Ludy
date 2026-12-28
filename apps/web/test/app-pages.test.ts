@@ -15,6 +15,7 @@ import { crmVi } from '../src/content/crm-vi';
 import { en } from '../src/content/en';
 import { esignEn } from '../src/content/esign-en';
 import { esignVi } from '../src/content/esign-vi';
+import { accountingGlobalEn, globalEn } from '../src/content/global-en';
 import { hrmEn } from '../src/content/hrm-en';
 import { hrmVi } from '../src/content/hrm-vi';
 import { marketingEn } from '../src/content/marketing-en';
@@ -152,6 +153,27 @@ describe('app pages', () => {
     expect(pricingSource).not.toContain("'use client'");
     expect(pricingSource).not.toContain('"use client"');
     expect(pricingSource).toContain('min-h-11');
+  });
+
+  it('does not claim 2FA protects locking an accounting period (#13470)', () => {
+    const viFaq = accountingVi.faq.items.find((item) => /xác thực/i.test(item.q));
+    expect(viFaq).toBeDefined();
+    expect(viFaq!.a).toMatch(/duyệt ghi sổ/);
+    expect(viFaq!.a).toMatch(/mở khóa/);
+    expect(viFaq!.a).toMatch(/không yêu cầu.*2FA/i);
+
+    const viTexts = [JSON.stringify(accountingVi), JSON.stringify(vi)];
+    const badVi = /(?<!mở\s+)khóa\s+(?:kỳ|sổ)(?:\s+(?:kế\s+toán|từng\s+tháng|tháng))?\s+(?:hỗ\s+trợ|cần|yêu\s+cầu|có|bằng|được\s+bảo\s+vệ\s+bởi)\s+(?:xác\s+thực\s+hai\s+lớp|2fa)/i;
+    for (const text of viTexts) {
+      expect(text).not.toMatch(/duyệt\s+ghi\s+sổ\s+và\s+khóa\s+(?:kỳ|sổ)/i);
+      expect(text).not.toMatch(badVi);
+    }
+
+    const enTexts = [JSON.stringify(accountingEn), JSON.stringify(accountingGlobalEn), JSON.stringify(en), JSON.stringify(globalEn)];
+    const badEn = /\b(?:lock(?:ing)?\s+(?:a\s+|an\s+|the\s+|closed\s+)?(?:periods?|months?)|(?:period|monthly)\s+locks?)(?:\s+in\s+order)?\s+(?:is\s+protected\s+by|with|using|requires?|needs?|via)\s+(?:2fa|two-factor|mfa|step-up)\b/i;
+    for (const text of enTexts) {
+      expect(text).not.toMatch(badEn);
+    }
   });
 
   it('are linked from the home page card and the footer in each language', () => {

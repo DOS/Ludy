@@ -68,11 +68,12 @@ test('answers, hides, notes and resolves a comment on a published post, and the 
   await comments.getByTestId('conversation-resolve').click();
   await expect(comments.getByTestId('conversation-status')).toHaveText('Đã xong');
   // The comment inbox of CV1 moved into the Inbox group of the Social app (CV3, #2306): its old address opens the Inbox on the comments.
-  // On desktop (>= 1280px), the 3-column Customer Inbox collapses the CRM secondary sidebar to rail-only and renders the Col 1 facet rail (#12162).
+  // On desktop (>= 1280px), Customer Inbox stays inside the standard CRM secondary sidebar with a unified Hộp thư filter header (#13449).
   await page.goto(`/${slug}/social/comments`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/social/inbox\\?kind=comment_thread`));
   await expect(page.getByRole('heading', { name: 'Hộp thư', exact: true })).toBeVisible();
-  await expect(page.getByTestId('inbox-facets')).toBeVisible();
+  await expect(page.getByTestId('desktop-sidebar')).toBeVisible();
+  await expect(page.getByTestId('inbox-filter-trigger')).toBeVisible();
   await page.getByTestId('conversation-tab-resolved').click();
   await expect(page.getByTestId('conversation-item')).toHaveCount(1);
   await expect(page.getByTestId('conversation-thread').getByText('Dạ còn hàng ạ, bạn nhắn số điện thoại nhé.')).toBeVisible();

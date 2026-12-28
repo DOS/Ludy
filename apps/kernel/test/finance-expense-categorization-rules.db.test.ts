@@ -407,4 +407,182 @@ suite('Ly self-learning expense categorization & costObject rules (#13375)', () 
       purgeClient.release();
     }
   });
+
+  it('enforces pending-only reject, blocks priority mutation on rejected rules, folds legacy keywords in SQL, and bounds reconciled evidence at cap 20 (#13475)', async () => {
+    const missingId = randomUUID();
+
+    // Missing rules return 404 RULE_NOT_FOUND for both reject and update_priority.
+    await expect(
+      runtime.execute('finance.expense_cat_rule.reject', { id: missingId }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'RULE_NOT_FOUND', status: 404 });
+
+    await expect(
+      runtime.execute(
+        'finance.expense_cat_rule.update_priority',
+        { id: missingId, priority: 50 },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'RULE_NOT_FOUND', status: 404 });
+
+    // Item 1: reject allowed ONLY on pending_approval (never on active or disabled previously-approved rules).
+    const activeRule = await runtime.execute<{ id: string }>(
+      'finance.expense_cat_rule.create',
+      { legalEntityId: entityTT133, keyword: 've sinh van phong', expenseAccountCode: '6422', date: '2026-12-01', approveNow: true },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      runtime.execute('finance.expense_cat_rule.reject', { id: activeRule.id }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'RULE_NOT_FOUND_OR_ACTIVE', status: 409 });
+
+    await runtime.execute(
+      'finance.expense_cat_rule.set_enabled',
+      { id: activeRule.id, enabled: false },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await expect(
+      runtime.execute('finance.expense_cat_rule.reject', { id: activeRule.id }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'RULE_NOT_FOUND_OR_ACTIVE', status: 409 });
+
+    // Pending rule can have priority updated, then rejected, after which both reject and update_priority are blocked.
+    const pendingRule = await runtime.execute<{ id: string }>(
+      'finance.expense_cat_rule.create',
+      { legalEntityId: entityTT133, keyword: 'chuyen phat nhanh', expenseAccountCode: '6422', date: '2026-12-01' },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const updatedPriority = await runtime.execute<{ priority: number }>(
+      'finance.expense_cat_rule.update_priority',
+      { id: pendingRule.id, priority: 42 },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(updatedPriority.priority).toBe(42);
+
+    const rejected = await runtime.execute<{ status: string }>(
+      'finance.expense_cat_rule.reject',
+      { id: pendingRule.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(rejected.status).toBe('rejected');
+
+    await expect(
+      runtime.execute('finance.expense_cat_rule.reject', { id: pendingRule.id }, { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() }),
+    ).rejects.toMatchObject({ code: 'RULE_ALREADY_REJECTED', status: 409 });
+
+    // Item 2: update_priority refuses rejected rules with 409 and leaves stored priority untouched.
+    await expect(
+      runtime.execute(
+        'finance.expense_cat_rule.update_priority',
+        { id: pendingRule.id, priority: 10 },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'RULE_ALREADY_REJECTED', status: 409 });
+
+    const persistedPriority = await admin(async (c) =>
+      (await c.query<{ priority: number }>('SELECT priority FROM ludy_finance.expense_categorization_rule WHERE org_id = $1 AND id = $2', [orgA, pendingRule.id])).rows[0]?.priority,
+    );
+    expect(persistedPriority).toBe(42);
+
+    // Item 3: legacy unfolded keyword (uppercase NFC, NFD decomposed, and punctuation-only) is handled cleanly by SQL folding.
+    const legacyRuleId = randomUUID();
+    const nfdRuleId = randomUUID();
+    const punctRuleId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.expense_categorization_rule
+           (org_id, id, legal_entity_id, keyword, regime, expense_account_code, status, priority, evidence_count, source_kind, source_refs, created_by, approved_by, approved_at)
+         VALUES
+           ($1, $2, $3, 'BẢO TRÌ ĐIỆN', 'tt133', '6422', 'active', 25, 2, 'manual', '[]'::jsonb, $4, $4, now()),
+           ($1, $5, $3, $6, 'tt133', '6422', 'active', 30, 2, 'manual', '[]'::jsonb, $4, $4, now()),
+           ($1, $7, $3, '---', 'tt133', '6422', 'active', 35, 2, 'manual', '[]'::jsonb, $4, $4, now())`,
+        [orgA, legacyRuleId, entityTT133, ownerA, nfdRuleId, 'DỊCH VỤ MẠNG'.normalize('NFD'), punctRuleId],
+      );
+    });
+    const foldedMatch = await runtime.query<{
+      matchedCount: number;
+      lines: Array<{ matched: boolean; ruleId: string | null }>;
+    }>(
+      'finance.expense_cat_rules.preview_apply',
+      {
+        legalEntityId: entityTT133,
+        date: '2026-12-01',
+        lines: [
+          { lineNo: 1, description: 'Hoa don bao tri dien thang 12' },
+          { lineNo: 2, description: 'Phi dich vu mang internet thang 12' },
+          { lineNo: 3, description: 'Mua van phong pham' },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(foldedMatch.matchedCount).toBe(2);
+    expect(foldedMatch.lines[0]).toMatchObject({ matched: true, ruleId: legacyRuleId });
+    expect(foldedMatch.lines[1]).toMatchObject({ matched: true, ruleId: nfdRuleId });
+    expect(foldedMatch.lines[2]).toMatchObject({ matched: false, ruleId: null });
+
+    // Item 4: reconcileExistingRule updates evidence_count cleanly and stays bounded when source_refs hits 20.
+    const firstBatch = await runtime.execute<{ created: Array<{ id: string; evidenceCount: number }> }>(
+      'finance.expense_cat_rule.detect_candidates',
+      {
+        legalEntityId: entityTT133,
+        date: '2026-12-01',
+        minOccurrences: 2,
+        samples: [
+          { description: 'Chi phi du phong may chu T1', expenseAccountCode: '6422', sourceRef: 'srv-1' },
+          { description: 'Chi phi du phong may chu T2', expenseAccountCode: '6422', sourceRef: 'srv-2' },
+        ],
+      },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const reconcileId = firstBatch.created[0]?.id as string;
+    expect(firstBatch.created[0]?.evidenceCount).toBe(2);
+
+    // Partial overlap (srv-2 already seen, srv-3 new) increments by 1 only (2 -> 3).
+    const secondBatch = await runtime.execute<{ updatedPending: Array<{ id: string; evidenceCount: number }> }>(
+      'finance.expense_cat_rule.detect_candidates',
+      {
+        legalEntityId: entityTT133,
+        date: '2026-12-01',
+        minOccurrences: 2,
+        samples: [
+          { description: 'Chi phi du phong may chu T2', expenseAccountCode: '6422', sourceRef: 'srv-2' },
+          { description: 'Chi phi du phong may chu T3', expenseAccountCode: '6422', sourceRef: 'srv-3' },
+        ],
+      },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(secondBatch.updatedPending).toEqual([{ id: reconcileId, evidenceCount: 3 }]);
+
+    // Saturate source_refs at 20 with evidence_count = 20 and verify repeated unretained refs do not inflate count.
+    const twentyRefs = Array.from({ length: 20 }, (_, i) => `cap-${i + 1}`);
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_finance.expense_categorization_rule
+            SET evidence_count = 20, source_refs = $3::jsonb
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, reconcileId, JSON.stringify(twentyRefs)],
+      );
+    });
+    const overCapRun = await runtime.execute<{ updatedPending: Array<{ id: string; evidenceCount: number }> }>(
+      'finance.expense_cat_rule.detect_candidates',
+      {
+        legalEntityId: entityTT133,
+        date: '2026-12-01',
+        minOccurrences: 2,
+        samples: [
+          { description: 'Chi phi du phong may chu T21', expenseAccountCode: '6422', sourceRef: 'cap-21' },
+          { description: 'Chi phi du phong may chu T22', expenseAccountCode: '6422', sourceRef: 'cap-22' },
+        ],
+      },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(overCapRun.updatedPending).toEqual([{ id: reconcileId, evidenceCount: 20 }]);
+
+    const persistedCap = await admin(async (c) =>
+      (await c.query<{ evidence_count: number; ref_len: number }>(
+        `SELECT evidence_count, pg_catalog.jsonb_array_length(source_refs) AS ref_len
+           FROM ludy_finance.expense_categorization_rule
+          WHERE org_id = $1 AND id = $2`,
+        [orgA, reconcileId],
+      )).rows[0],
+    );
+    expect(persistedCap).toEqual({ evidence_count: 20, ref_len: 20 });
+  });
 });
