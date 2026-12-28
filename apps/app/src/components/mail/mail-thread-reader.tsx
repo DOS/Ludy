@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Pane 3 of Ludy Mail: Reading pane with collapsible message stack, sandboxed HTML frames,
+// optional AI triage/summary/draft proposals (strictly gated on aiEnabled), cross-app action slots,
+// and inline MailComposer.
+import { useState, type ReactNode } from 'react';
+import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
+import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { cn } from '@ludy/ui/lib/utils';
+import { MailComposer } from './mail-composer.tsx';
+import {
+  MailAlertIcon,
+  MailArchiveIcon,
+  MailArrowLeftIcon,
+  MailForwardIcon,
+  MailPaperclipIcon,
+  MailReplyIcon,
+  MailStarIcon,
+  MailTrashIcon,
+} from './mail-icons.tsx';
+import { MailMessageFrame } from './mail-message-frame.tsx';
+import {
+  MAIL_AI_CATEGORY_LABELS,
+  formatMailAddress,
+  formatMailTimestamp,
+} from './mail-utils.ts';
+import type {
+  MailAiActionItem,
+  MailAiReplyDraftProposal,
+  MailAttachmentView,
+  MailComposerDraft,
+  MailComposerMode,
+  MailComposerSendPayload,
+  MailDraftConflict,
+  MailSignatureOption,
+  MailThreadDetailView,
+} from './types.ts';
+
+export interface MailThreadReaderProps {
+  thread: MailThreadDetailView | null;
+  aiEnabled?: boolean | undefined;
+  canSend?: boolean | undefined;
+  composerDraft?: MailComposerDraft | null | undefined;
+  composerConflict?: MailDraftConflict | null | undefined;
+  composerSending?: boolean | undefined;
+  composerSaving?: boolean | undefined;
+  signatures?: MailSignatureOption[] | undefined;
+  attachmentSlot?: ReactNode | undefined;
+  onBack?: (() => void) | undefined;
+  onStartReply?: ((mode: Exclude<MailComposerMode, 'new'>) => void) | undefined;
+  onOpenAiDraft?: ((proposal: MailAiReplyDraftProposal) => void) | undefined;
+  onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
+  onArchiveThread?: ((threadId: string) => void) | undefined;
+  onTrashThread?: ((threadId: string) => void) | undefined;
+  onForwardToChat?: ((threadId: string) => void) | undefined;
+  onCreateTask?: ((threadId: string, actionItem?: MailAiActionItem) => void) | undefined;
+  onLinkCrm?: ((threadId: string) => void) | undefined;
+  onAllowRemoteImagesChange?: ((messageId: string, allow: boolean) => void) | undefined;
+  onDownloadAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
+  onPreviewAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
+  onSendAttachmentToFinance?: ((attachment: MailAttachmentView) => void) | undefined;
+  onSendEmail?: ((payload: MailComposerSendPayload) => void) | undefined;
+  onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
+  onReloadDraft?: (() => void) | undefined;
+  onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
+  onAttachFiles?: (() => void) | undefined;
+  onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
+  onRequestAiDraft?: (() => void) | undefined;
+  onCloseComposer?: (() => void) | undefined;
+  className?: string | undefined;
+}
+
+export function MailThreadReader({
+  thread,
+  aiEnabled = false,
+  canSend = true,
+  composerDraft = null,
+  composerConflict = null,
+  composerSending = false,
+  composerSaving = false,
+  signatures = [],
+  attachmentSlot,
+  onBack,
+  onStartReply,
+  onOpenAiDraft,
+  onToggleStar,
+  onArchiveThread,
+  onTrashThread,
+  onForwardToChat,
+  onCreateTask,
+  onLinkCrm,
+  onAllowRemoteImagesChange,
+  onDownloadAttachment,
+  onPreviewAttachment,
+  onSendAttachmentToFinance,
+  onSendEmail,
+  onSaveDraft,
+  onReloadDraft,
+  onOverwriteDraft,
+  onAttachFiles,
+  onRemoveAttachment,
+  onRequestAiDraft,
+  onCloseComposer,
+  className,
+}: MailThreadReaderProps) {
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
+  const [aiSummaryOpen, setAiSummaryOpen] = useState(true);
+
+  if (!thread) {
+    if (composerDraft && onSendEmail) {
+      return (
+        <main
+          aria-label="Soạn thư mới"
+          data-testid="mail-thread-reader-pane"
+          className={cn(
+            'flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background p-4 text-foreground',
+            className,
+          )}
+        >
+          {onBack && (
+            <div className="mb-3 lg:hidden">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="max-md:min-h-11"
+                onClick={onBack}
+                data-testid="mail-reader-back-btn"
+              >
+                <MailArrowLeftIcon />
+                <span>Quay lại</span>
+              </Button>
+            </div>
+          )}
+          <MailComposer
+            key={`${composerDraft.draftId ?? 'new'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            initialDraft={composerDraft}
+            signatures={signatures}
+            conflict={composerConflict}
+            aiEnabled={aiEnabled}
+            sending={composerSending}
+            saving={composerSaving}
+            readOnly={!canSend}
+            attachmentSlot={attachmentSlot}
+            onSend={onSendEmail}
+            onSaveDraft={onSaveDraft}
+            onReloadDraft={onReloadDraft}
+            onOverwriteDraft={onOverwriteDraft}
+            onAttachFiles={onAttachFiles}
+            onRemoveAttachment={onRemoveAttachment}
+            onRequestAiDraft={onRequestAiDraft}
+            onClose={onCloseComposer}
+          />
+        </main>
+      );
+    }
+
+    return (
+      <main
+        aria-label="Nội dung hội thoại email"
+        data-testid="mail-thread-reader-pane"
+        className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
+      >
+        <Empty data-testid="mail-reader-empty">
+          <EmptyHeader>
+            <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
+            <EmptyDescription>
+              Chọn email từ danh sách bên trái hoặc bấm Soạn thư để bắt đầu.
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </main>
+    );
+  }
+
+  const latestMessageId = thread.messages[thread.messages.length - 1]?.id ?? null;
+  const hasAiCard =
+    aiEnabled &&
+    Boolean(thread.aiSummary || (thread.aiActionItems && thread.aiActionItems.length > 0));
+  const ambiguousOrFailedMessages = thread.messages.filter(
+    (msg) => msg.status === 'ambiguous' || msg.status === 'failed',
+  );
+
+  const isMessageExpanded = (messageId: string) => {
+    if (messageId in expandedMap) return Boolean(expandedMap[messageId]);
+    return messageId === latestMessageId;
+  };
+
+  const toggleMessageExpanded = (messageId: string) => {
+    setExpandedMap((prev) => ({
+      ...prev,
+      [messageId]: !(messageId in prev ? prev[messageId] : messageId === latestMessageId),
+    }));
+  };
+
+  return (
+    <main
+      aria-label="Nội dung hội thoại email"
+      data-testid="mail-thread-reader-pane"
+      className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
+    >
+      <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {onBack && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="lg:hidden max-md:min-h-11"
+                onClick={onBack}
+                data-testid="mail-reader-back-btn"
+              >
+                <MailArrowLeftIcon />
+                <span>Quay lại</span>
+              </Button>
+            )}
+            <h2 className="truncate text-base font-semibold text-foreground" data-testid="mail-reader-subject">
+              {thread.subject.trim() || '(Không có tiêu đề)'}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {!canSend && (
+              <Badge variant="outline" data-testid="mail-reader-readonly-badge">
+                Chỉ xem
+              </Badge>
+            )}
+            {onToggleStar && (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="ghost"
+                aria-label={thread.isFlagged ? 'Bỏ gắn sao hội thoại' : 'Gắn sao hội thoại'}
+                aria-pressed={thread.isFlagged}
+                onClick={() => onToggleStar(thread.id, !thread.isFlagged)}
+                data-testid="mail-reader-star-btn"
+                className={thread.isFlagged ? 'text-warning' : 'text-muted-foreground'}
+              >
+                <MailStarIcon filled={thread.isFlagged} />
+              </Button>
+            )}
+            {canSend && onArchiveThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Lưu trữ hội thoại"
+                onClick={() => onArchiveThread(thread.id)}
+                data-testid="mail-reader-archive-btn"
+              >
+                <MailArchiveIcon />
+                <span className="hidden sm:inline">Lưu trữ</span>
+              </Button>
+            )}
+            {canSend && onTrashThread && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Chuyển hội thoại vào thùng rác"
+                onClick={() => onTrashThread(thread.id)}
+                data-testid="mail-reader-trash-btn"
+              >
+                <MailTrashIcon />
+                <span className="hidden sm:inline">Xóa</span>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {thread.hasInvoiceCandidate && <Badge variant="secondary">Có hóa đơn</Badge>}
+            {aiEnabled && thread.aiCategory && (
+              <Badge variant="proposal" data-testid="mail-reader-ai-category">
+                AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
+              </Badge>
+            )}
+            {thread.labels.map((label) => (
+              <Badge key={label} variant="outline">
+                {label}
+              </Badge>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {canSend && onStartReply && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => onStartReply('reply')}
+                  data-testid="mail-reader-reply-btn"
+                >
+                  <MailReplyIcon />
+                  <span>Trả lời</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onStartReply('reply_all')}
+                  data-testid="mail-reader-reply-all-btn"
+                >
+                  <span>Trả lời tất cả</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onStartReply('forward')}
+                  data-testid="mail-reader-forward-btn"
+                >
+                  <MailForwardIcon />
+                  <span>Chuyển tiếp</span>
+                </Button>
+              </>
+            )}
+            {onForwardToChat && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onForwardToChat(thread.id)}
+                data-testid="mail-action-forward-chat-btn"
+              >
+                <NavIcon name="messenger" className="size-3.5" />
+                <span>Chuyển sang Chat</span>
+              </Button>
+            )}
+            {onCreateTask && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onCreateTask(thread.id)}
+                data-testid="mail-action-create-task-btn"
+              >
+                <NavIcon name="tasks" className="size-3.5" />
+                <span>Tạo công việc</span>
+              </Button>
+            )}
+            {onLinkCrm && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onLinkCrm(thread.id)}
+                data-testid="mail-action-link-crm-btn"
+              >
+                <NavIcon name="contacts" className="size-3.5" />
+                <span>Gắn CRM</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {ambiguousOrFailedMessages.map((msg) => (
+          <Alert
+            key={`status-${msg.id}`}
+            variant="destructive"
+            className="border-destructive/40 bg-destructive/10"
+            data-testid={`mail-delivery-alert-${msg.id}`}
+          >
+            <MailAlertIcon />
+            <AlertTitle>
+              {msg.status === 'ambiguous'
+                ? 'Chưa xác nhận được trạng thái gửi email'
+                : 'Gửi email thất bại'}
+            </AlertTitle>
+            <AlertDescription>
+              {msg.status === 'ambiguous'
+                ? 'Kết nối bị gián đoạn trong lúc gửi. Hệ thống không tự động gửi lại để tránh gửi trùng; hãy kiểm tra thư mục Đã gửi trước khi thao tác lại.'
+                : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}. Bạn có thể mở bản nháp và gửi lại.`}
+            </AlertDescription>
+          </Alert>
+        ))}
+
+        {hasAiCard && (
+          <section
+            aria-label="Tóm tắt AI"
+            data-testid="mail-ai-summary-card"
+            className="rounded-xl border border-dashed border-proposal/50 bg-proposal/5 p-3 text-sm"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="proposal">Tóm tắt AI</Badge>
+                <span className="text-xs text-muted-foreground">
+                  Dữ liệu gợi ý chưa xác thực - hãy đối chiếu với nội dung thư gốc.
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={aiSummaryOpen}
+                onClick={() => setAiSummaryOpen((prev) => !prev)}
+                data-testid="mail-ai-summary-toggle"
+              >
+                {aiSummaryOpen ? 'Thu gọn' : 'Mở rộng'}
+              </Button>
+            </div>
+            {aiSummaryOpen && (
+              <div className="mt-2.5 space-y-2">
+                {thread.aiSummary && (
+                  <p className="text-sm leading-relaxed text-foreground" data-testid="mail-ai-summary-text">
+                    {thread.aiSummary}
+                  </p>
+                )}
+                {thread.aiActionItems && thread.aiActionItems.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border/70 pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">Việc cần làm gợi ý</div>
+                    <ul className="space-y-1">
+                      {thread.aiActionItems.map((item) => (
+                        <li
+                          key={item.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card/80 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="text-foreground">
+                            {item.title}
+                            {item.dueHint ? ` (${item.dueHint})` : ''}
+                          </span>
+                          {onCreateTask && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => onCreateTask(thread.id, item)}
+                            >
+                              Tạo việc
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {aiEnabled && canSend && thread.aiReplyDraft && !composerDraft && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-proposal/50 bg-proposal/5 px-3.5 py-2.5 text-sm"
+            data-testid="mail-ai-draft-banner"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="proposal">Bản nháp gợi ý AI</Badge>
+              <span className="text-xs text-foreground">
+                Có sẵn bản nháp trả lời riêng tư để bạn xem, chỉnh sửa và tự bấm Gửi email.
+              </span>
+            </div>
+            {onOpenAiDraft && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onOpenAiDraft(thread.aiReplyDraft!)}
+                data-testid="mail-open-ai-draft-btn"
+              >
+                Xem &amp; sửa bản nháp
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className="space-y-3" data-testid="mail-messages-stack">
+          {thread.messages.map((message) => {
+            const expanded = isMessageExpanded(message.id);
+            const attachmentCount = message.attachments.filter((att) => !att.isInline).length;
+
+            return (
+              <article
+                key={message.id}
+                data-testid={`mail-message-card-${message.id}`}
+                className="overflow-hidden rounded-xl border border-border bg-card text-card-foreground"
+              >
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleMessageExpanded(message.id)}
+                  data-testid={`mail-message-toggle-${message.id}`}
+                  className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40 max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                >
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-sm font-semibold text-foreground">
+                        {formatMailAddress(message.from)}
+                      </span>
+                      {message.status === 'draft' && <Badge variant="outline">Nháp</Badge>}
+                      {message.status === 'queued' && <Badge variant="secondary">Đang chờ gửi</Badge>}
+                      {message.status === 'sending' && <Badge variant="secondary">Đang gửi</Badge>}
+                      {message.status === 'ambiguous' && <Badge variant="warning">Chưa rõ trạng thái</Badge>}
+                      {message.status === 'failed' && <Badge variant="destructive">Gửi lỗi</Badge>}
+                    </div>
+                    {!expanded && (
+                      <p className="truncate text-xs text-muted-foreground">
+                        {message.bodyText.slice(0, 140)}
+                      </p>
+                    )}
+                    {expanded && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+                        <span>Đến: {message.to.map(formatMailAddress).join(', ') || '(trống)'}</span>
+                        {message.cc.length > 0 && (
+                          <span>Cc: {message.cc.map(formatMailAddress).join(', ')}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-muted-foreground">
+                    {attachmentCount > 0 && (
+                      <span className="inline-flex items-center gap-0.5" aria-label={`${attachmentCount} tệp đính kèm`}>
+                        <MailPaperclipIcon className="size-3.5" />
+                        <span>{attachmentCount}</span>
+                      </span>
+                    )}
+                    <span>{formatMailTimestamp(message.sentAt)}</span>
+                  </div>
+                </button>
+
+                {expanded && (
+                  <div className="border-t border-border px-4 py-3">
+                    <MailMessageFrame
+                      message={message}
+                      onAllowRemoteImagesChange={onAllowRemoteImagesChange}
+                      onDownloadAttachment={onDownloadAttachment}
+                      onPreviewAttachment={onPreviewAttachment}
+                      onSendAttachmentToFinance={onSendAttachmentToFinance}
+                    />
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+
+        {composerDraft && onSendEmail && (
+          <MailComposer
+            key={`${thread.id}-${composerDraft.draftId ?? 'reply'}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.draftVersion}-${composerDraft.mode}`}
+            initialDraft={composerDraft}
+            signatures={signatures}
+            conflict={composerConflict}
+            aiEnabled={aiEnabled}
+            sending={composerSending}
+            saving={composerSaving}
+            readOnly={!canSend}
+            attachmentSlot={attachmentSlot}
+            onSend={onSendEmail}
+            onSaveDraft={onSaveDraft}
+            onReloadDraft={onReloadDraft}
+            onOverwriteDraft={onOverwriteDraft}
+            onAttachFiles={onAttachFiles}
+            onRemoveAttachment={onRemoveAttachment}
+            onRequestAiDraft={onRequestAiDraft}
+            onClose={onCloseComposer}
+          />
+        )}
+      </div>
+    </main>
+  );
+}

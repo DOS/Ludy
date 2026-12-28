@@ -10,6 +10,7 @@ import {
 } from '@ludy/kernel-contract';
 import {
   accountCodesForCloseStep,
+  bankReconciliationTotalByAccount,
   buildCloseAutopilotPreview,
   isPositiveDecimal,
   isVnOnlyCloseAutopilotStep,
@@ -32,6 +33,45 @@ describe('close autopilot domain helpers (#13374)', () => {
     expect(isPositiveDecimal('0.0001')).toBe(true);
     expect(isPositiveDecimal('0')).toBe(false);
     expect(isPositiveDecimal('-10')).toBe(false);
+    // Same account: max(|open|, |diff|) avoids double-counting an unbooked line causing its own mismatch.
+    expect(
+      bankReconciliationTotalByAccount(
+        [{ bankAccount: '1121', total: '100000' }],
+        [{ bankAccount: '1121', matched: false, difference: '999000' }],
+      ),
+    ).toBe('999000');
+    expect(
+      bankReconciliationTotalByAccount(
+        [{ bankAccount: '1121', total: '750000' }],
+        [{ bankAccount: '1121', matched: false, difference: '-750000' }],
+      ),
+    ).toBe('750000');
+    expect(
+      bankReconciliationTotalByAccount(
+        [{ bankAccount: '1121', total: '500000.25' }],
+        [{ bankAccount: '1121', matched: false, difference: '120000.50' }],
+      ),
+    ).toBe('500000.25');
+    // Distinct accounts: independent open lines and mismatches sum instead of dropping the smaller account.
+    expect(
+      bankReconciliationTotalByAccount(
+        [{ bankAccount: '1121', total: '100000' }],
+        [
+          { bankAccount: '1121', matched: true, difference: '0' },
+          { bankAccount: '1122', matched: false, difference: '999000' },
+        ],
+      ),
+    ).toBe('1099000');
+    expect(
+      bankReconciliationTotalByAccount(
+        [],
+        [{ bankAccount: '1121', matched: false, difference: '250000' }],
+      ),
+    ).toBe('250000');
+    expect(
+      bankReconciliationTotalByAccount([{ bankAccount: '1121', total: '100000' }], []),
+    ).toBe('100000');
+    expect(bankReconciliationTotalByAccount([], [])).toBe('0');
   });
 
   it('builds stable idempotency pack keys per (legalEntityId, month, version)', () => {
@@ -400,5 +440,68 @@ describe('close autopilot domain helpers (#13374)', () => {
       },
     });
     expect(marketplaceBlocked.readyToLock).toBe(false);
+  });
+
+  it('preserves bank mismatch gap and blocks CIT draft readiness when stock close is open', () => {
+    const bankWithBoth = buildCloseAutopilotPreview({
+      month: '2026-06',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        bank_reconciliation: {
+          key: 'bank_reconciliation',
+          status: 'blocked',
+          count: 1,
+          totalAmount: bankReconciliationTotalByAccount(
+            [{ bankAccount: '1121', total: '100000' }],
+            [{ bankAccount: '1121', matched: false, difference: '999000' }],
+          ),
+          currency: 'VND',
+          accountCodes: ['112'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'BANK_BALANCE_MISMATCH',
+          details:
+            'Open bank lines (100000 VND) and 1 account balance mismatch(es) (999000 VND) require reconciliation.',
+        },
+      },
+    });
+    expect(bankWithBoth.summary.totalEstimatedAmount).toBe('999000');
+    expect(bankWithBoth.readyToLock).toBe(false);
+
+    const citBlockedByStock = buildCloseAutopilotPreview({
+      month: '2025-12',
+      legalEntityId: ENTITY,
+      regime: 'tt133',
+      currency: 'VND',
+      periodLocked: false,
+      yearClosed: false,
+      lockedThrough: null,
+      monthOver: true,
+      stepsByKey: {
+        cit_proposal: {
+          key: 'cit_proposal',
+          status: 'blocked',
+          count: 1,
+          totalAmount: '120000000',
+          currency: 'VND',
+          accountCodes: ['821', '3334'],
+          eligibleForDraft: false,
+          alreadyPreparedCount: 0,
+          pendingProposalIds: [],
+          blockerCode: 'STOCK_CLOSE_OPEN',
+          details:
+            'Run the stock close to post COGS (632) before preparing the year-end CIT accrual proposal.',
+        },
+      },
+    });
+    expect(citBlockedByStock.summary.draftEligibleCount).toBe(0);
+    expect(citBlockedByStock.readyToLock).toBe(false);
   });
 });
