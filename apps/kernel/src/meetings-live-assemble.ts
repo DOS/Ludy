@@ -20,7 +20,14 @@ import {
   type Runtime,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { LIVE_CHUNK_MAX_BYTES, LIVE_CHUNK_MAX_TOTAL_BYTES, type LiveAssemblePlan, type LiveAssemblePlanPiece, type MeetingLiveAssembled } from '@ludy/kernel-contract';
+import {
+  LIVE_CHUNK_MAX_BYTES,
+  LIVE_CHUNK_MAX_TOTAL_BYTES,
+  type LiveAssemblePlan,
+  type LiveAssemblePlanPiece,
+  type MeetingLiveAssembled,
+  type RecordingStopReason,
+} from '@ludy/kernel-contract';
 import { decryptedWindows, unavailable, type MediaMeasurer } from './meetings-measure.ts';
 import { sealMedia } from './media-seal.ts';
 
@@ -77,12 +84,19 @@ async function* piecesInOrder(deps: LiveAssembleDeps, orgId: string, meetingId: 
 }
 
 /** Joins the live pieces of one meeting into its recording, as the recorder. Throws a DomainError the route returns as is. */
-export async function assembleLivePieces(deps: LiveAssembleDeps, input: { actor: UserActor; orgId: string; meetingId: string }): Promise<MeetingLiveAssembled> {
+export async function assembleLivePieces(
+  deps: LiveAssembleDeps,
+  input: { actor: UserActor; orgId: string; meetingId: string; finalize?: boolean; stopReason?: RecordingStopReason; expectedLengthSeconds?: number },
+): Promise<MeetingLiveAssembled> {
   const { runtime, store, broker, measurer } = deps;
-  const { actor, orgId, meetingId } = input;
+  const { actor, orgId, meetingId, finalize, stopReason, expectedLengthSeconds } = input;
   // The length of the recording is measured in crove-media after sealing, so without it nothing is read or stored (#2985).
   if (!measurer.configured) throw unavailable();
-  const plan = await runtime.query<LiveAssemblePlan>('meetings.live.assemble_plan', { meetingId }, { actor, orgId });
+  const plan = await runtime.query<LiveAssemblePlan>(
+    'meetings.live.assemble_plan',
+    { meetingId, ...(finalize === true ? { finalize: true } : {}) },
+    { actor, orgId },
+  );
   if (plan.pieces.length === 0) throw new DomainError('LIVE_NO_PIECES', 404, 'This meeting kept no live pieces to join');
   // Known before a byte is read: each piece's plaintext length follows from its stored size, so the sealing can declare the whole length and refuse a piece that decrypts
   // to anything else.
@@ -123,6 +137,9 @@ export async function assembleLivePieces(deps: LiveAssembleDeps, input: { actor:
           pieces: plan.pieces.length,
           lastSeq: plan.lastSeq,
           leftOut: plan.leftOut,
+          ...(finalize === true ? { finalize: true } : {}),
+          ...(stopReason !== undefined ? { stopReason } : {}),
+          ...(expectedLengthSeconds !== undefined ? { expectedLengthSeconds } : {}),
         },
         { actor, orgId },
       );

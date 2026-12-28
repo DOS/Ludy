@@ -1580,4 +1580,274 @@ suite('Stage 47 S47-2 performance-linked compensation (#13211)', () => {
     });
     expect(money(simHourly.budgetImpact!.currentCommittedMonthly).toFixed()).toBe('4000000');
   }, 180_000);
+
+  it('normalizes allowance UUID case when storing and checking other-allowance conflicts (#13319)', async () => {
+    const o = await setupOrg('other-uuid-case');
+    const emp = await o.addEmployee('Nguyen UUID Case', '18000000');
+    const origOther = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: emp,
+      code: 'other',
+      label: 'Parking case stipend',
+      amount: '400000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const lowerId = origOther.allowanceId.toLowerCase();
+    const upperId = origOther.allowanceId.toUpperCase();
+
+    // 1. Same proposal: duplicate upsert and deactivate+upsert with mixed-case UUIDs reject.
+    const { participantId: rpDup } = await o.createFinalizedReview(emp, true, '2026-UC-DUP');
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: rpDup,
+        changeKind: 'raise',
+        effectiveOn: '2026-08-01',
+        allowanceChanges: [
+          {
+            op: 'upsert',
+            allowanceId: upperId,
+            code: 'other',
+            label: 'Parking A',
+            amount: '500000',
+            taxExemptAmount: '0',
+            namedInContract: false,
+            calcBasis: 'flat_monthly',
+            effectiveFrom: '2026-08-01',
+          },
+          {
+            op: 'upsert',
+            allowanceId: lowerId,
+            code: 'other',
+            label: 'Parking B',
+            amount: '600000',
+            taxExemptAmount: '0',
+            namedInContract: false,
+            calcBasis: 'flat_monthly',
+            effectiveFrom: '2026-08-01',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_DUPLICATE_ACTIVE', status: 422 });
+
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: rpDup,
+        changeKind: 'raise',
+        effectiveOn: '2026-08-01',
+        allowanceChanges: [
+          {
+            op: 'deactivate',
+            allowanceId: upperId,
+            code: 'other',
+          },
+          {
+            op: 'upsert',
+            allowanceId: lowerId,
+            code: 'other',
+            label: 'Parking conflict',
+            amount: '500000',
+            taxExemptAmount: '0',
+            namedInContract: false,
+            calcBasis: 'flat_monthly',
+            effectiveFrom: '2026-08-01',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_CONFLICT', status: 422 });
+
+    // 2. Storage normalization + scheduled conflict across uppercase and lowercase proposals.
+    const { participantId: rpA } = await o.createFinalizedReview(emp, true, '2026-UC-A');
+    const { participantId: rpB } = await o.createFinalizedReview(emp, true, '2026-UC-B');
+    const propA = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpA,
+      changeKind: 'raise',
+      effectiveOn: '2026-08-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: upperId,
+          code: 'other',
+          label: 'Parking v2 upper',
+          amount: '550000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-08-01',
+        },
+      ],
+    });
+    const storedA = await adminPool.query<{ allowance_id: string }>(
+      `SELECT allowance_changes -> 0 ->> 'allowanceId' AS allowance_id
+         FROM ludy_hr.employee_lifecycle_change
+        WHERE org_id = $1 AND id = $2`,
+      [o.orgId, propA.change!.id],
+    );
+    expect(storedA.rows[0]?.allowance_id).toBe(lowerId);
+
+    const propB = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpB,
+      changeKind: 'raise',
+      effectiveOn: '2026-09-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: lowerId,
+          code: 'other',
+          label: 'Parking v3 lower',
+          amount: '650000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-09-01',
+        },
+      ],
+    });
+
+    const schedA = await withVietnamDate('2026-07-15', () =>
+      o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propA.change!.id }, asMfa(o.admin)),
+    );
+    expect(schedA.status).toBe('scheduled');
+
+    await expect(
+      withVietnamDate('2026-07-15', () =>
+        o.exec<HrJobPayChangeView>(o.admin, 'hr.job_pay_change.approve', { changeId: propB.change!.id }, asMfa(o.admin)),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
+
+    // 3. Pre-fix legacy scheduled row with uppercase allowanceId still blocks lowercase approval.
+    const empLegacy = await o.addEmployee('Tran Legacy Uppercase', '18000000');
+    const legacyOther = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empLegacy,
+      code: 'other',
+      label: 'Legacy parking',
+      amount: '400000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    const legacyLowerId = legacyOther.allowanceId.toLowerCase();
+    const legacyUpperId = legacyOther.allowanceId.toUpperCase();
+    const legacySchedChanges = JSON.stringify([
+      {
+        op: 'upsert',
+        allowanceId: legacyUpperId,
+        code: 'other',
+        label: 'Legacy scheduled uppercase',
+        amount: '500000.00',
+        taxExemptAmount: '0.00',
+        namedInContract: false,
+        calcBasis: 'flat_monthly',
+        prorateCapDays: null,
+        effectiveFrom: '2026-08-01',
+        effectiveTo: null,
+      },
+    ]);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_lifecycle_change (
+         org_id, legal_entity_id, employee_id, change_kind, effective_on, status, currency,
+         allowance_changes, approved_by, approved_at, created_by
+       ) VALUES ($1, $2, $3, 'raise', '2026-08-01', 'scheduled', 'VND', $4::jsonb, $5, now(), $6)`,
+      [o.orgId, o.legalEntityId, empLegacy, legacySchedChanges, o.admin, o.owner],
+    );
+    const { participantId: rpLegacySched } = await o.createFinalizedReview(empLegacy, true, '2026-UC-LS');
+    const propLegacySched = await o.exec<HrPerformanceCompProposeResult>(o.owner, 'hr.performance_comp.propose', {
+      reviewParticipantId: rpLegacySched,
+      changeKind: 'raise',
+      effectiveOn: '2026-09-01',
+      allowanceChanges: [
+        {
+          op: 'upsert',
+          allowanceId: legacyLowerId,
+          code: 'other',
+          label: 'Conflicts with legacy uppercase scheduled',
+          amount: '600000',
+          taxExemptAmount: '0',
+          namedInContract: false,
+          calcBasis: 'flat_monthly',
+          effectiveFrom: '2026-09-01',
+        },
+      ],
+    });
+    await expect(
+      withVietnamDate('2026-07-15', () =>
+        o.exec<HrJobPayChangeView>(
+          o.admin,
+          'hr.job_pay_change.approve',
+          { changeId: propLegacySched.change!.id },
+          asMfa(o.admin),
+        ),
+      ),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SCHEDULED_CONFLICT', status: 409 });
+
+    // 4. Pre-fix legacy applied row with uppercase allowanceId is matched by hasAppliedOtherAllowanceSuccessor.
+    const empLegacyApp = await o.addEmployee('Le Legacy Applied', '18000000');
+    const legacyAppOther = await o.exec<HrRecurringAllowanceActionResult>(o.owner, 'hr.payroll.allowance.create', {
+      employeeId: empLegacyApp,
+      code: 'other',
+      label: 'Legacy applied parking',
+      amount: '400000',
+      taxExemptAmount: '0',
+      namedInContract: false,
+      calcBasis: 'flat_monthly',
+      effectiveFrom: '2026-01-01',
+    });
+    await o.exec(o.owner, 'hr.payroll.allowance.update', {
+      allowanceId: legacyAppOther.allowanceId,
+      effectiveTo: '2026-07-31',
+    });
+    const legacyAppChanges = JSON.stringify([
+      {
+        op: 'upsert',
+        allowanceId: legacyAppOther.allowanceId.toUpperCase(),
+        code: 'other',
+        label: 'Legacy applied uppercase successor',
+        amount: '550000.00',
+        taxExemptAmount: '0.00',
+        namedInContract: false,
+        calcBasis: 'flat_monthly',
+        prorateCapDays: null,
+        effectiveFrom: '2026-08-01',
+        effectiveTo: null,
+      },
+    ]);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_lifecycle_change (
+         org_id, legal_entity_id, employee_id, change_kind, effective_on, status, currency,
+         allowance_changes, approved_by, approved_at, applied_by, applied_at, created_by
+       ) VALUES ($1, $2, $3, 'raise', '2026-08-01', 'applied', 'VND', $4::jsonb, $5, now(), $5, now(), $6)`,
+      [o.orgId, o.legalEntityId, empLegacyApp, legacyAppChanges, o.admin, o.owner],
+    );
+    const { participantId: rpLegacyApp } = await o.createFinalizedReview(empLegacyApp, true, '2026-UC-LA');
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: rpLegacyApp,
+        changeKind: 'pay_adjustment',
+        effectiveOn: '2026-08-01',
+        allowanceChanges: [
+          {
+            op: 'deactivate',
+            allowanceId: legacyAppOther.allowanceId.toLowerCase(),
+            code: 'other',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SUPERSEDED', status: 409 });
+    await expect(
+      o.exec(o.owner, 'hr.performance_comp.propose', {
+        reviewParticipantId: rpLegacyApp,
+        changeKind: 'pay_adjustment',
+        effectiveOn: '2026-08-01',
+        allowanceChanges: [
+          {
+            op: 'deactivate',
+            allowanceId: legacyAppOther.allowanceId.toUpperCase(),
+            code: 'other',
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'HR_ALLOWANCE_SUPERSEDED', status: 409 });
+  }, 180_000);
 });

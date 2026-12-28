@@ -61,6 +61,7 @@ export * from './domain/listening.ts';
 export * from './domain/listening-digest.ts';
 export * from './listening.ts';
 export * from './listening-monitors.ts';
+export * from './api-keys.ts';
 export * from './report-schedules.ts';
 export * from './brand-voice.ts';
 export * from './watermark.ts';

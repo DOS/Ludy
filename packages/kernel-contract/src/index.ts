@@ -13,6 +13,7 @@ export * from './contact-detail.ts';
 export * from './social-campaign-qr.ts';
 export * from './social-campaigns.ts';
 export * from './social-landing-pages.ts';
+export * from './social-api-keys.ts';
 export * from './web-chat.ts';
 export * from './social-listening.ts';
 export * from './contract.ts';
