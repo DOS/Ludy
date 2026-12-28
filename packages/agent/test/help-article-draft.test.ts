@@ -78,6 +78,7 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
       'Nguyễn\u00a0Văn\nAn',
       name.normalize('NFD'),
       'Nguy\u200bễn Văn An',
+      'Nguy\ufeffễn Văn\ufeffAn',
     ];
     for (const variant of variants) {
       for (const known of [name, name.normalize('NFD'), 'Nguyễn   Văn An']) {
@@ -109,6 +110,17 @@ describe('Help Center FAQ draft extraction from resolved Inbox conversations (#1
     scrubHelpFaqConversationText(`a${run}`, { names: ['Trần Văn An'] });
     scrubHelpFaqConversationText(`Trần${run}`, { names: ['Trần Văn An'] });
     expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it('catches split phones, mixed-accent names and literals across the length limit (#13424)', () => {
+    const knownPii = { names: ['Nguyễn Văn An'], phones: ['+84 912 345 678'] };
+    expect(scrubHelpFaqConversationText('gọi 0912\u200b345678', knownPii)).toBe('gọi [SDT]');
+    expect(scrubHelpFaqConversationText(`${'x '.repeat(395)}Nguyễn Văn An`, knownPii)).not.toContain('Ngu');
+    const built = buildHelpArticleDraftPrompt({
+      knownPii,
+      messages: [{ direction: 'in', body: 'Gửi Nguyễn\u200b Van An nhé' }],
+    });
+    expect(built.prompt).not.toContain('Van An');
   });
 
   it('keeps everyday words that only look like a name without accents (#13424)', () => {

@@ -133,6 +133,7 @@ function foldForMatch(value: string): string {
 const INVISIBLE = '[\\p{Cf}\\u034F\\u115F\\u1160\\u3164\\uFFA0]';
 // One class, one quantifier: overlapping quantifiers backtrack badly on a long invisible run.
 const NAME_GAP = `${INVISIBLE.replace('[', '[\\s')}+`;
+const PHONE_GAP = `${INVISIBLE.replace('[', '[\\s.\\-')}*`;
 const INVISIBLE_RE = new RegExp(INVISIBLE, 'gu');
 const INVISIBLE_BEFORE_MARK_RE = new RegExp(`(?<!${INVISIBLE})${INVISIBLE}+(?=\\p{M})`, 'gu');
 
@@ -145,7 +146,10 @@ const composePiiText = (value: string): string =>
       .replace(INVISIBLE_BEFORE_MARK_RE, '')
       .normalize('NFC')
       // The blank fillers count as letters; a zero-width space is a boundary.
-      .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B'),
+      .replace(/[\u115F\u1160\u3164\uFFA0]/g, '\u200B')
+      // U+FEFF also matches \s: next to a letter it must not become a space inside a name. Between
+      // digits it stays one, so the phone patterns still see a separator.
+      .replace(/(?<=\p{L})\uFEFF|\uFEFF(?=\p{L})/gu, '\u200B'),
   );
 const normalizePiiText = (value: string): string => cleanSingleLine(composePiiText(value).replace(INVISIBLE_RE, ''));
 
@@ -198,7 +202,7 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
     const localDigits = digits.startsWith('84') && digits.length >= 10 ? `0${digits.slice(2)}` : digits;
     for (const d of new Set([digits, localDigits])) {
       if (d.length < 7) continue;
-      const flexible = d.split('').map(escapeRegExp).join('[\\s.-]?');
+      const flexible = d.split('').map(escapeRegExp).join(PHONE_GAP);
       out = out.replace(new RegExp(`(?<!\\d)\\+?${flexible}(?!\\d)`, 'g'), '[SDT]');
     }
   }
@@ -211,7 +215,8 @@ function replaceKnownPhones(text: string, phones: readonly string[] | undefined)
  * from conversation text before sending it to an LLM.
  */
 export function scrubHelpFaqConversationText(raw: string, knownPii?: HelpArticleDraftKnownPii): string {
-  let out = composePiiText(raw).slice(0, HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
+  // Masked over a wider window and cut afterwards, so the limit does not split a known literal.
+  let out = composePiiText(raw).slice(0, 2 * HELP_ARTICLE_DRAFT_MESSAGE_CHARS_MAX);
   const known = normalizeKnownPii(knownPii);
   if (known) {
     out = replaceKnownLiterals(out, known.emails, '[EMAIL]');
@@ -246,6 +251,13 @@ function hasResidualKnownLiteral(scrubbed: string, knownPii?: HelpArticleDraftKn
   const known = normalizeKnownPii(knownPii);
   if (!known) return false;
   const rest = scrubbed.replace(new RegExp(PLACEHOLDER_ECHO_RE.source, 'g'), ' ');
+  // An invisible character may sit inside a word or stand for the space between two: check both.
+  return [rest.replace(INVISIBLE_RE, ''), rest.replace(INVISIBLE_RE, ' ')].some((form) =>
+    carriesKnownLiteral(cleanSingleLine(form), known),
+  );
+}
+
+function carriesKnownLiteral(rest: string, known: HelpArticleDraftKnownPii): boolean {
   const lower = rest.toLowerCase();
   const folded = foldForMatch(rest);
   const compact = rest.replace(/[\s.()-]+/g, '');
