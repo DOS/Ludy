@@ -78,8 +78,8 @@ const PERCENT_NUMBER_RE = /(\d+(?:[.,]\d+)?)\s*%/gu;
 const ALL_NUMBERS_RE = new RegExp(AGENT_NUMBER_TOKEN_SOURCE, 'g');
 
 const PROMISE_WORDS = [
-  /(?<![\p{L}])(?:đã\s+hạch\s+toán|đã\s+ghi\s+sổ|đã\s+duyệt|đã\s+phê\s+duyệt|đã\s+phân\s+bổ\s+xong|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|phân\s+bổ)|cam\s+kết|đảm\s+bảo|hứa|sẽ\s+tự\s+động)(?![\p{L}])/iu,
-  /(?<![\p{L}])(?:already\s+posted|auto-?posted|auto-?approved|automatically\s+posted|guaranteed|guarantee|promise|promised|will\s+automatically)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:đã\s+(?:được\s+)?(?:hạch\s+toán|ghi\s+sổ|duyệt|phê\s+duyệt|phân\s+bổ)|tự\s+động\s+(?:ghi|duyệt|phê\s+duyệt|phân\s+bổ)|cam\s+kết|đảm\s+bảo|hứa|sẽ\s+tự\s+động)(?![\p{L}])/iu,
+  /(?<![\p{L}])(?:already\s+(?:posted|approved|allocated)|has\s+been\s+(?:posted|approved|allocated)|have\s+been\s+(?:posted|approved|allocated)|was\s+(?:posted|approved|allocated)|were\s+(?:posted|approved|allocated)|is\s+(?:already\s+)?(?:posted|approved|allocated)|approved\s+and\s+posted|posted\s+and\s+approved|auto-?posted|auto-?approved|automatically\s+(?:posted|approved|allocated)|guaranteed|guarantee|promise|promised|will\s+automatically)(?![\p{L}])/iu,
 ];
 
 const VI_HEDGE =

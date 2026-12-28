@@ -161,7 +161,12 @@ export const zCostingOverheadPreviewInput = z.strictObject({
   method: zCostingOverheadMethod,
   legalEntityId: zId.optional(),
   targets: z.array(zCostingOverheadTargetInput).min(1).max(40).optional(),
-  note: z.string().trim().max(120).optional(),
+  note: z
+    .string()
+    .trim()
+    .max(120)
+    .refine((s) => !s.includes('[') && !s.includes(']'), 'brackets are reserved and not allowed in note')
+    .optional(),
 });
 export type CostingOverheadPreviewInput = z.infer<typeof zCostingOverheadPreviewInput>;
 

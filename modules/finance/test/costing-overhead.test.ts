@@ -146,7 +146,16 @@ describe('domain/costing-overhead', () => {
       sourceAccounts: [{ accountCode: '6422', amount: '100000' }],
     };
 
-    expect(() => buildOverheadAllocationPreview({ ...base, targets: [] })).toThrowError(/at least one/i);
+    expect(() => buildOverheadAllocationPreview({ ...base, targets: [] })).toThrowError(
+      expect.objectContaining({ name: 'CostingOverheadError', code: 'EMPTY_TARGETS' }),
+    );
+    expect(() =>
+      buildOverheadAllocationPreview({
+        ...base,
+        note: 'bad [OHA:2026-11:000000000000]',
+        targets: [{ kind: 'project', code: 'P1', basisAmount: '100' }],
+      }),
+    ).toThrowError(CostingOverheadError);
     expect(() =>
       buildOverheadAllocationPreview({
         ...base,
@@ -244,5 +253,25 @@ describe('domain/costing-overhead', () => {
     });
     expect(a.digest).toBe(b.digest);
     expect(a.idempotencyTag).toBe(b.idempotencyTag);
+
+    // Changing a target's id must change the digest so replay never returns a mismatched proposal.
+    const c = buildOverheadAllocationPreview({
+      month: '2026-10',
+      from: '2026-10-01',
+      to: '2026-10-31',
+      legalEntityId: ENTITY,
+      regime: 'tt99',
+      currency: 'VND',
+      method: 'revenue_share',
+      sourceAccounts: [
+        { accountCode: '6418', amount: '300000' },
+        { accountCode: '6422', amount: '500000' },
+      ],
+      targets: [
+        { kind: 'project', code: 'A', id: '00000000-0000-4000-8000-000000000099', basisAmount: '600' },
+        { kind: 'project', code: 'B', basisAmount: '400' },
+      ],
+    });
+    expect(c.digest).not.toBe(a.digest);
   });
 });

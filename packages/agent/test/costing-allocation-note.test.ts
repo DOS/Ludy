@@ -63,6 +63,8 @@ describe('finance.costing_allocation_note (#13358)', () => {
     expect(checkCostingAllocationNoteOutput(BASE_FACTS, { note: 'Vui lòng rà soát https://evil.example.' })).toMatchObject({ kind: 'none', code: 'LINK' });
     expect(checkCostingAllocationNoteOutput(BASE_FACTS, { note: 'Vui lòng rà soát 11111111-1111-1111-1111-111111111111.' })).toMatchObject({ kind: 'none', code: 'UUID' });
     expect(checkCostingAllocationNoteOutput(BASE_FACTS, { note: 'Hệ thống đã ghi sổ 100.000.000 VND.' })).toMatchObject({ kind: 'none', code: 'PROMISE' });
+    expect(checkCostingAllocationNoteOutput(BASE_FACTS, { note: 'Hệ thống đã được phân bổ 100.000.000 VND.' })).toMatchObject({ kind: 'none', code: 'PROMISE' });
+    expect(checkCostingAllocationNoteOutput({ ...BASE_FACTS, language: 'en' }, { note: 'Please review the voucher. It has been approved and posted.' })).toMatchObject({ kind: 'none', code: 'PROMISE' });
     expect(checkCostingAllocationNoteOutput(BASE_FACTS, { note: 'Tổng chi phí là 100.000.000 VND.' })).toMatchObject({ kind: 'none', code: 'UNHEDGED' });
   });
 

@@ -95,7 +95,7 @@ export interface ParsedOverheadKey {
   readonly digest: string | null;
 }
 
-const OVERHEAD_TAG_RE = /\[OHA:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]))(?::([0-9a-f]{12}))?\]/i;
+const OVERHEAD_TAG_RE = /\[OHA:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2]))(?::([0-9a-f]{12}))?\]$/i;
 
 export function overheadPrefixesFor(regime: AccountingRegime): ProjectPnlAccountPrefixes {
   return projectPnlPrefixesFor(regime);
@@ -113,8 +113,9 @@ export function monthDateBounds(month: string): { from: string; to: string } {
 }
 
 export function parseOverheadAllocationKey(description: string): ParsedOverheadKey | null {
-  if (!description.toUpperCase().includes(COSTING_OVERHEAD_TAG_PREFIX)) return null;
-  const match = OVERHEAD_TAG_RE.exec(description);
+  const upper = description.trimEnd().toUpperCase();
+  if (!upper.includes(COSTING_OVERHEAD_TAG_PREFIX)) return null;
+  const match = OVERHEAD_TAG_RE.exec(description.trimEnd());
   if (!match || !match[1]) return null;
   return {
     month: match[1],
@@ -122,10 +123,14 @@ export function parseOverheadAllocationKey(description: string): ParsedOverheadK
   };
 }
 
-function parseStrictDecimal(raw: string, label: string): DecimalNum {
+function parseStrictDecimal(
+  raw: string,
+  label: string,
+  code: CostingOverheadErrorCode = 'INVALID_MANUAL_PCT',
+): DecimalNum {
   const trimmed = raw.trim();
   if (!DECIMAL_RE.test(trimmed)) {
-    throw new CostingOverheadError('INVALID_MANUAL_PCT', `Invalid decimal value for ${label}: ${raw}`);
+    throw new CostingOverheadError(code, `Invalid decimal value for ${label}: ${raw}`);
   }
   return money(trimmed);
 }
@@ -254,6 +259,14 @@ export function buildOverheadVoucherDescription(
     ? `Overhead allocation ${month} (${methodLabel(method, true)})`
     : `Phân bổ chi phí chung ${month} (${methodLabel(method, false)})`;
   const trimmedNote = note?.trim();
+  if (trimmedNote && (trimmedNote.includes('[') || trimmedNote.includes(']'))) {
+    throw new CostingOverheadError(
+      'RESERVED_TARGET_CODE',
+      international
+        ? 'Brackets are reserved and cannot appear in the overhead allocation note.'
+        : 'Không được dùng dấu ngoặc vuông [ ] trong ghi chú phân bổ chi phí chung.',
+    );
+  }
   const fullPrefix = trimmedNote ? `${base}: ${trimmedNote}` : base;
   const maxPrefixLen = Math.max(0, OVERHEAD_ALLOCATION_DESCRIPTION_MAX - tag.length - 1);
   return `${fullPrefix.slice(0, maxPrefixLen).trimEnd()} ${tag}`;
@@ -265,7 +278,13 @@ export function computeOverheadDigest(params: {
   method: CostingOverheadMethod;
   currency: string;
   sourceAccounts: readonly { accountCode: string; amount: string }[];
-  targets: readonly { kind: CostObjectKind; code: string; basisAmount: string; manualPct: string | null }[];
+  targets: readonly {
+    kind: CostObjectKind;
+    code: string;
+    id: string | null;
+    basisAmount: string;
+    manualPct: string | null;
+  }[];
 }): string {
   const payload = JSON.stringify({
     month: params.month,
@@ -276,6 +295,7 @@ export function computeOverheadDigest(params: {
     targets: params.targets.map((t) => ({
       kind: t.kind,
       code: t.code,
+      id: t.id ? t.id.toLowerCase() : null,
       basisAmount: t.basisAmount,
       manualPct: t.manualPct,
     })),
@@ -293,7 +313,7 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
   for (const row of input.sourceAccounts) {
     const code = row.accountCode.trim();
     if (!code) continue;
-    const amt = parseStrictDecimal(row.amount, `account ${code}`);
+    const amt = parseStrictDecimal(row.amount, `account ${code}`, 'AMOUNT_SCALE');
     if (amt.decimalPlaces() > units) {
       throw new CostingOverheadError(
         'AMOUNT_SCALE',
@@ -449,6 +469,20 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
   const perTargetTotal: DecimalNum[] = normalizedTargets.map(() => ZERO);
   const journalLines: CostingOverheadProposalLineOut[] = [];
 
+  const throwTooManyLines = (count: number): never => {
+    throw new CostingOverheadError(
+      'TOO_MANY_LINES',
+      international
+        ? `Allocation generates ${count} journal lines, exceeding the ${JOURNAL_VOUCHER_MAX_LINES}-line voucher limit. Reduce target count or allocate with fewer pools.`
+        : `Phiếu kế toán phân bổ có ${count} dòng, vượt giới hạn ${JOURNAL_VOUCHER_MAX_LINES} dòng. Hãy giảm số dự án nhận phân bổ.`,
+      { lineCount: count, maxLines: JOURNAL_VOUCHER_MAX_LINES },
+    );
+  };
+
+  if (activePools.length * 2 > JOURNAL_VOUCHER_MAX_LINES) {
+    throwTooManyLines(activePools.length * 2);
+  }
+
   for (const pool of activePools) {
     const shares = allocatePoolExact(pool.amount, weights, weightDenom, currency);
     journalLines.push({
@@ -460,6 +494,7 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
         : `Kết chuyển phân bổ chi phí chung ${pool.accountCode} (${input.month})`,
       costObject: null,
     });
+    if (journalLines.length > JOURNAL_VOUCHER_MAX_LINES) throwTooManyLines(journalLines.length);
 
     for (let i = 0; i < normalizedTargets.length; i += 1) {
       const share = shares[i]!;
@@ -467,6 +502,7 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
       perTargetByAccount[i]!.push({ accountCode: pool.accountCode, amount: canonical(share) });
       perTargetTotal[i] = perTargetTotal[i]!.plus(share);
       if (share.greaterThan(0)) {
+        if (journalLines.length + 1 > JOURNAL_VOUCHER_MAX_LINES) throwTooManyLines(journalLines.length + 1);
         const tag: CostObjectTag = {
           kind: target.kind,
           code: target.code,
@@ -483,16 +519,6 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
         });
       }
     }
-  }
-
-  if (journalLines.length > JOURNAL_VOUCHER_MAX_LINES) {
-    throw new CostingOverheadError(
-      'TOO_MANY_LINES',
-      international
-        ? `Allocation generates ${journalLines.length} journal lines, exceeding the ${JOURNAL_VOUCHER_MAX_LINES}-line voucher limit. Reduce target count or allocate with fewer pools.`
-        : `Phiếu kế toán phân bổ có ${journalLines.length} dòng, vượt giới hạn ${JOURNAL_VOUCHER_MAX_LINES} dòng. Hãy giảm số dự án nhận phân bổ.`,
-      { lineCount: journalLines.length, maxLines: JOURNAL_VOUCHER_MAX_LINES },
-    );
   }
 
   let totalAllocatedDec = ZERO;
@@ -513,6 +539,7 @@ export function buildOverheadAllocationPreview(input: BuildOverheadAllocationInp
     targets: normalizedTargets.map((t) => ({
       kind: t.kind,
       code: t.code,
+      id: t.id,
       basisAmount: canonical(t.basisDec),
       manualPct: t.manualPctDec ? canonical(t.manualPctDec) : null,
     })),

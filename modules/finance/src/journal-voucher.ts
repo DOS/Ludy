@@ -45,7 +45,7 @@ import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxP
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
 import { FCT_KEY_PREFIX, checkFctVoucher, fctKeyReserved, fctVoucherRequest, markFctAssessmentPosted, refuseSecondFctEntry } from './fct.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
-import { refuseSecondOverheadAllocation } from './costing-overhead.ts';
+import { checkOverheadAllocationAtApproval, consumeOverheadAllocationGrant, overheadKeyReserved, refuseSecondOverheadAllocation } from './costing-overhead.ts';
 import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
 import {
@@ -290,7 +290,12 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondBadDebtProvision(ctx, legalEntityId, input.description);
     // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): one standing or pending per entity and asOf date, plus TK 2294 reversal balance check.
     await refuseSecondInventoryProvision(ctx, legalEntityId, input.description, input.date, lines);
-    // Overhead allocation entry ([OHA:<YYYY-MM>:<digest>], #13358): one standing or pending per entity and month.
+    // Overhead allocation entry ([OHA:<YYYY-MM>:<digest>], #13358): reserved for finance.costing.overhead_propose via transaction-local grant; one standing or pending per entity and month.
+    if (plainRequest && input.description.toUpperCase().includes('[OHA:')) {
+      await consumeOverheadAllocationGrant(ctx, legalEntityId, input.description, input.date);
+    } else if (!plainRequest && input.description.toUpperCase().includes('[OHA:')) {
+      throw overheadKeyReserved();
+    }
     await refuseSecondOverheadAllocation(ctx, legalEntityId, input.description);
     // A month already locked (in that entity) is refused now, while the user is still on the form; the posting guard
     // refuses it again when the proposal is approved, with a lock made since.
@@ -465,8 +470,6 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondFxRevaluation(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // The same for the year-end bad-debt provision entry (#8159).
     if (payload.legalEntityId) await refuseSecondBadDebtProvision(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
-    // The same for monthly overhead allocation (#13358).
-    if (payload.legalEntityId) await refuseSecondOverheadAllocation(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // Foreign Contractor Tax assessment posting (#8573 FCT-1): refuse duplicate posted entry or concurrent proposal.
     if (payload.legalEntityId) await refuseSecondFctEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): re-checked under advisory lock at approval time to prevent concurrent double-posting and stale TK 2294 over-reversals.
@@ -479,6 +482,9 @@ export const recordJournalVoucher = defineCommand({
       lines,
       ctx.proposalId,
     );
+    // Overhead allocation entry ([OHA:<YYYY-MM>:<digest>], #13358): keep identical lock order after inventory provision, reuse resolved entity, and verify live balances have not drifted.
+    await refuseSecondOverheadAllocation(ctx, provisionLegalEntityId, payload.description, ctx.proposalId);
+    await checkOverheadAllocationAtApproval(ctx, provisionLegalEntityId, payload);
     await checkVatOffsetVoucher(ctx, payload);
     const fctChecked = await checkFctVoucher(ctx, payload);
     if (!money(journalVoucherTotal(lines)).equals(money(payload.total))) {

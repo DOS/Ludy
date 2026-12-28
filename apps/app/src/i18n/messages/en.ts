@@ -41180,6 +41180,7 @@ export const en = {
       finance_cit_evidence_summary: 'CIT deductible expense evidence checklist summary',
       finance_tax_dossier_readiness: '5-folder tax-audit dossier readiness brief',
       finance_working_capital_commentary: 'Working capital (DSO/DPO), AR/AP aging & concentration commentary',
+      finance_costing_allocation_note: 'Overhead allocation weights & spread note',
       finance_inventory_health_commentary: 'Inventory capital health, slow/dead stock aging, COGS TK 632 & TK 2294 provision commentary',
       finance_statement_variance_commentary: 'Comparative financial statement variance commentary (B01/B02/B03)',
       finance_opening_invoice_draft: 'Draft opening debt invoices from a statement',

@@ -41211,6 +41211,7 @@ export const vi = {
       finance_cit_evidence_summary: 'Tóm tắt hồ sơ chứng từ chi phí được trừ thuế TNDN',
       finance_tax_dossier_readiness: 'Ghi chú sẵn sàng bộ hồ sơ kiểm tra thuế 5 thư mục',
       finance_working_capital_commentary: 'Nhận định vốn lưu động (DSO/DPO), tuổi nợ phải thu/phải trả và rủi ro tập trung',
+      finance_costing_allocation_note: 'Giải thích tỷ trọng và chênh lệch phân bổ chi phí chung',
       finance_inventory_health_commentary: 'Nhận định sức khỏe vốn tồn kho, hàng chậm luân chuyển, giá vốn TK 632 và gợi ý dự phòng TK 2294',
       finance_statement_variance_commentary: 'Nhận xét biến động báo cáo tài chính (B01/B02/B03)',
       finance_opening_invoice_draft: 'Gợi ý bảng kê hóa đơn công nợ đầu kỳ',

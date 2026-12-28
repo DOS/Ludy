@@ -196,14 +196,14 @@ suite('Overhead Allocation Engine (Wave 30-3, #13358)', () => {
     const org = await makeOrg('TT99');
     await configureBooksRegime(org, 'tt99', '2026-01-01');
 
-    // Seed assigned revenue (5111) and direct cost (632) for two projects plus unassigned 641/642 overhead.
+    // Seed assigned revenue (511) and direct cost (632) for two projects plus unassigned 641/642 overhead.
     await postEntry(org, {
       date: '2026-10-05',
       description: 'Project revenues',
       lines: [
         { line_no: 1, account_code: '111', debit: '100000000', credit: '0' },
-        { line_no: 2, account_code: '5111', debit: '0', credit: '60000000', costObjectKind: 'project', costObjectCode: 'PRJ-A' },
-        { line_no: 3, account_code: '5111', debit: '0', credit: '40000000', costObjectKind: 'project', costObjectCode: 'PRJ-B' },
+        { line_no: 2, account_code: '511', debit: '0', credit: '60000000', costObjectKind: 'project', costObjectCode: 'PRJ-A' },
+        { line_no: 3, account_code: '511', debit: '0', credit: '40000000', costObjectKind: 'project', costObjectCode: 'PRJ-B' },
       ],
     });
     await postEntry(org, {
@@ -311,7 +311,7 @@ suite('Overhead Allocation Engine (Wave 30-3, #13358)', () => {
       'kernel.proposal.request',
       {
         command: 'finance.journal.reverse',
-        input: { entryId: approved.journalEntryId, date: '2026-10-31', reason: 'Re-allocate by direct cost' },
+        input: { entryId: approved.journalEntryId, entryDate: '2026-10-31', reason: 'Re-allocate by direct cost' },
       },
       { actor: asUser(org.requester), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
@@ -320,6 +320,26 @@ suite('Overhead Allocation Engine (Wave 30-3, #13358)', () => {
       { id: revReq.proposalId, revision: 1 },
       { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
     );
+    // Manual voucher with reserved [OHA:] (upper or lower case) must be refused.
+    await expect(
+      rt.execute(
+        'kernel.proposal.request',
+        {
+          command: 'finance.journal_voucher.record',
+          input: {
+            date: '2026-10-31',
+            description: 'Manual spoof [oha:2026-10:0123456789ab]',
+            legalEntityId: org.entity,
+            lines: [
+              { account: '6422', debit: '1000', credit: '0' },
+              { account: '111', debit: '0', credit: '1000' },
+            ],
+          },
+        },
+        { actor: asUser(org.requester), orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OVERHEAD_ALLOCATION_KEY_RESERVED' });
+
     const reProposed = await rt.execute<CostingOverheadProposeOut>(
       'finance.costing.overhead_propose',
       { month: '2026-10', method: 'direct_cost_share' },
@@ -327,6 +347,23 @@ suite('Overhead Allocation Engine (Wave 30-3, #13358)', () => {
     );
     expect(reProposed.replayed).toBe(false);
     expect(reProposed.preview.totalOverhead).toBe('30000001');
+
+    // 9. Changing unassigned overhead after proposing makes approval fail as OVERHEAD_ALLOCATION_STALE.
+    await postEntry(org, {
+      date: '2026-10-20',
+      description: 'Late overhead entry',
+      lines: [
+        { line_no: 1, account_code: '6422', debit: '500000', credit: '0' },
+        { line_no: 2, account_code: '111', debit: '0', credit: '500000' },
+      ],
+    });
+    await expect(
+      rt.execute(
+        'kernel.proposal.approve',
+        { id: reProposed.proposalId, revision: 1 },
+        { actor: asUser(org.owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'OVERHEAD_ALLOCATION_STALE' });
   });
 
   it('supports Global US GAAP (6100-6300 USD 2dp), refuses locked periods, and isolates orgs', async () => {
