@@ -45,7 +45,7 @@ import {
   upsertExternalMcpServer,
 } from './external-mcp.ts';
 import { fetchChannelAvatarDataUrl } from './channel-avatar-fetch.ts';
-import { dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
+import { dispatchMessengerCoworkerMention, dispatchMessengerVyMention, type MessengerVyResponder } from './messenger-vy.ts';
 import { sandboxAdPlatform, sandboxWriteLogin, type AdPlatform } from '@ludy/ad-platform';
 import { EInvoiceProviderError, SANDBOX_EINVOICE_SECRET, type ConnectionState, type EInvoiceProvider } from '@ludy/einvoice';
 import { EMAIL_DKIM_PROVIDER, MAX_SENDER_DOMAINS_PER_ORG, newDomainMaterial, normalizeCampaignSubject, normalizeDomain } from '@ludy/mod-email';
@@ -22678,6 +22678,7 @@ export function createRpcHandler(
       memberList: os.messenger.memberList.handler(messengerQuery('messenger.member.list')),
       memberAdd: os.messenger.memberAdd.handler(messengerCommand('messenger.member.add')),
       memberRemove: os.messenger.memberRemove.handler(messengerCommand('messenger.member.remove')),
+      mentionCandidates: os.messenger.mentionCandidates.handler(messengerQuery('messenger.mention.candidates')),
       messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
       messageGet: os.messenger.messageGet.handler(messengerQuery('messenger.message.get')),
       messageSend: os.messenger.messageSend.handler(({ context, input }) =>
@@ -22688,20 +22689,55 @@ export function createRpcHandler(
             orgId,
             ...(idempotencyKey ? { idempotencyKey } : {}),
           });
-          if (!result.deduplicated && result.vyDispatch.status === 'queued') {
-            const vyDispatch = await dispatchMessengerVyMention({
-              runtime,
-              orgId,
-              actor,
-              channelId: result.message.channelId,
-              parentMessageId: result.message.parentMessageId,
-              triggerMessageId: result.message.id,
-              body: result.message.body,
-              aiEnabled,
-              responder: channels?.messengerVyResponder ?? null,
-              budget: messengerVyBudget,
-            });
-            return { ...result, vyDispatch };
+          if (!result.deduplicated) {
+            if (result.coworkerDispatches && result.coworkerDispatches.length > 0) {
+              const updatedDispatches = [];
+              let nextVyDispatch = result.vyDispatch;
+              for (const entry of result.coworkerDispatches) {
+                if (entry.status !== 'queued') {
+                  updatedDispatches.push(entry);
+                  continue;
+                }
+                const dispatched = await dispatchMessengerCoworkerMention({
+                  runtime,
+                  orgId,
+                  actor,
+                  channelId: result.message.channelId,
+                  parentMessageId: result.message.parentMessageId,
+                  triggerMessageId: result.message.id,
+                  body: result.message.body,
+                  coworkerKey: entry.coworkerKey,
+                  displayName: entry.displayName,
+                  aiEnabled,
+                  responder: channels?.messengerVyResponder ?? null,
+                  budget: messengerVyBudget,
+                });
+                updatedDispatches.push(dispatched);
+                if (entry.coworkerKey === 'gm') {
+                  nextVyDispatch = {
+                    status: dispatched.status,
+                    replyMessageId: dispatched.replyMessageId,
+                    note: dispatched.note,
+                  };
+                }
+              }
+              return { ...result, vyDispatch: nextVyDispatch, coworkerDispatches: updatedDispatches };
+            }
+            if (result.vyDispatch.status === 'queued') {
+              const vyDispatch = await dispatchMessengerVyMention({
+                runtime,
+                orgId,
+                actor,
+                channelId: result.message.channelId,
+                parentMessageId: result.message.parentMessageId,
+                triggerMessageId: result.message.id,
+                body: result.message.body,
+                aiEnabled,
+                responder: channels?.messengerVyResponder ?? null,
+                budget: messengerVyBudget,
+              });
+              return { ...result, vyDispatch };
+            }
           }
           return result;
         }),

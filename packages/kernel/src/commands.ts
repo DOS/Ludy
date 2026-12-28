@@ -12,12 +12,14 @@ import {
   UPLOAD_PURPOSES,
   VOUCHER_COMMAND,
   VOUCHER_TYPES,
+  tableWrite,
   zBulkApproveItems,
   zExchangeRate,
   zId,
   zLineAccount,
   zLocalDate,
   zLookupHint,
+  zMessengerCoworkerKey,
   AD_WRITE_PROVIDERS,
   zProposalSignature,
   zPurchaseProposal,
@@ -86,6 +88,7 @@ import {
 } from './invites.ts';
 import { buildMailCommands, queueContactMail, queueMemberMail } from './mail.ts';
 import { mailReplyStopCommands } from './mail-reply-stop.ts';
+import { kernelManifest } from './manifest.ts';
 import { auditLogCommands } from './audit-log.ts';
 import { personalDataCommands } from './personal-data.ts';
 import { notificationCommands } from './notifications.ts';
@@ -787,6 +790,89 @@ export function conversationAddressRotateCommand(limits: InboundRotateLimits = D
     },
   });
 }
+
+export const createMessengerCoworkerProposal = defineCommand({
+  name: 'kernel.coworker.messenger_proposal.create',
+  input: z.strictObject({
+    coworkerKey: zMessengerCoworkerKey,
+    channelId: zId,
+    triggerMessageId: zId,
+    risk: z.enum(['R2', 'R3']),
+    category: z.enum(['money', 'outbound', 'spend']),
+    title: z.string().trim().min(1).max(300),
+    summary: z.string().trim().min(1).max(1000),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  writes: [
+    tableWrite(kernelManifest.tables, 'ludy_kernel', 'proposal', [
+      'org_id',
+      'kind',
+      'command',
+      'title',
+      'payload',
+      'eligible_approvers',
+      'authors',
+      'tainted',
+      'legal_entity_id',
+    ]),
+  ],
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'user') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới tạo được đề xuất từ Tin nhắn');
+    }
+    const vyCheck = await sql<{ allowed: boolean }>`SELECT ludy_kernel.ctx_vy_use() AS allowed`.execute(ctx.trx);
+    if (vyCheck.rows[0]?.allowed !== true) {
+      throw new DomainError('VY_NOT_ALLOWED', 403, 'Bạn chưa được phép làm việc với đồng nghiệp AI');
+    }
+    const entity = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .orderBy('is_default', 'desc')
+      .orderBy('created_at', 'asc')
+      .limit(1)
+      .executeTakeFirst();
+    if (!entity) {
+      throw new DomainError('FORBIDDEN', 403, 'Không tìm thấy pháp nhân hợp lệ để tạo đề xuất');
+    }
+    const proposal = await ctx.trx
+      .insertInto('ludy_kernel.proposal')
+      .values({
+        org_id: ctx.orgId,
+        kind: 'messenger.coworker_action',
+        command: 'messenger.coworker_action',
+        title: input.title,
+        payload: JSON.stringify({
+          source: 'messenger',
+          coworkerKey: input.coworkerKey,
+          channelId: input.channelId,
+          triggerMessageId: input.triggerMessageId,
+          risk: input.risk,
+          category: input.category,
+          summary: input.summary,
+        }),
+        eligible_approvers: [],
+        authors: JSON.stringify([actorRef(ctx.actor)]),
+        tainted: true,
+        legal_entity_id: entity.id,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    ctx.audit({
+      proposal_id: proposal.id,
+      coworker_key: input.coworkerKey,
+      channel_id: input.channelId,
+      trigger_message_id: input.triggerMessageId,
+      risk: input.risk,
+      category: input.category,
+      tainted: true,
+    });
+    await ctx.activity('kernel.proposal', proposal.id, 'proposal.created', 'Đồng nghiệp AI tạo đề xuất chờ duyệt từ Tin nhắn');
+    return { proposalId: proposal.id, status: 'pending' as const, tainted: true as const };
+  },
+});
 
 export const rotateConversationAddress = conversationAddressRotateCommand();
 
@@ -1539,6 +1625,7 @@ const otherKernelCommands = [
   ...onboardingWelcomeMailCommands,
   requestProposal,
   requestSystemProposal,
+  createMessengerCoworkerProposal,
   editProposal,
   approveProposal,
   approveProposals,

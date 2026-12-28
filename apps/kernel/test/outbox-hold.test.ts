@@ -87,6 +87,7 @@ describe('which events wait', () => {
     expect(heldAppOf('kernel.task.status_changed')).toBe('projects');
     expect(heldAppOf('projects.budget.threshold_crossed')).toBe('projects');
     expect(heldAppOf('projects.work_order.submitted')).toBe('projects');
+    expect(heldAppOf('messenger.message.mentioned')).toBe('messenger');
   });
 
   it('never parks the keeping events, a takedown, a kernel event, a Meetings event (bound to its time) or a public act a person asked for then', () => {

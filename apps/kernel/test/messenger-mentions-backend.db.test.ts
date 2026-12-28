@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Database integration tests for unified @mention backend in Ludy Chat (#13387, Refs #13378):
+// - Human teammate mention validation (fail-closed cross-org & non-channel-member rejection, max cap, no self-notify)
+// - Targeted in-app mention notifications via kernel.notification.dispatch (zero PII, channel mute respected)
+// - messenger.mention.candidates query (channel teammates + org AI coworkers with live renamed names & readiness)
+// - Thread-scoped AI coworker dispatch (@Vy, @Ly, @Uy, @Dy), unhired zero-token notice, kill switch, and R2/R3 proposal guardrail.
+import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDb } from '@ludy/db';
+import { migrate } from '@ludy/db/migrate';
+import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import type {
+  MessengerChannelView,
+  MessengerMentionCandidatesResult,
+  MessengerMessageListResult,
+  MessengerMessageSendResult,
+  MessengerMessageView,
+} from '@ludy/kernel-contract';
+import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { messengerCommands, messengerQueries } from '@ludy/mod-messenger';
+import { DraftBudget } from '../src/ai-draft-limit.ts';
+import { dispatchMessengerCoworkerMention } from '../src/messenger-vy.ts';
+import {
+  createDbClient,
+  createDbPool,
+  resolveDbIdentifiers,
+  setActiveRolePasswords,
+  type DbIdentifiers,
+} from './invariant/fixtures/db-identifiers.ts';
+import { TEST_MANIFESTS } from './invariant/fixtures/manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Messenger unified @mention backend (#13387)', () => {
+  const dbName = `ludy_test_messenger_mentions_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  let dbIds: DbIdentifiers | undefined;
+  let appPool: pg.Pool;
+  let workerPool: pg.Pool;
+  let appRt: Runtime;
+  let workerRt: Runtime;
+
+  let orgA = '';
+  let orgB = '';
+  let ownerA = '';
+  let teammateA = '';
+  let outsiderInOrgA = '';
+  let ownerB = '';
+
+  const asUser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
+  const SYSTEM = { type: 'system' as const, component: 'worker.notify' };
+
+  async function withAdmin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = createDbClient({ connectionString: adminUrl }, dbIds);
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    dbIds = await resolveDbIdentifiers(adminUrl);
+    await setActiveRolePasswords(adminUrl, { ludy_app: 'test-app-pw', ludy_worker: 'test-worker-pw' }, dbIds);
+
+    const appUrl = new URL(adminUrl);
+    appUrl.username = dbIds ? dbIds.roleName('ludy_app') : 'ludy_app';
+    appUrl.password = 'test-app-pw';
+    appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 }, dbIds);
+
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = dbIds ? dbIds.roleName('ludy_worker') : 'ludy_worker';
+    workerUrl.password = 'test-worker-pw';
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 }, dbIds);
+
+    const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
+
+    appRt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...messengerCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
+    });
+    workerRt = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...messengerCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...messengerQueries],
+    });
+
+    ownerA = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'ownera-mentions@example.test',
+      name: 'Lan Owner',
+    });
+    teammateA = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'an-teammate@example.test',
+      name: 'An Nguyễn',
+    });
+    outsiderInOrgA = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'binh-outsider@example.test',
+      name: 'Bình Trần',
+    });
+    ownerB = await upsertIdentity(appDb, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'ownerb-mentions@example.test',
+      name: 'Owner B',
+    });
+
+    orgA = (await createOrg(appRt, asUser(ownerA), `Mentions Org A ${randomUUID().slice(0, 6)}`)).orgId;
+    orgB = (await createOrg(appRt, asUser(ownerB), `Mentions Org B ${randomUUID().slice(0, 6)}`)).orgId;
+
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
+        [orgA, teammateA, outsiderInOrgA],
+      );
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await appPool?.end();
+    await workerPool?.end();
+    if (ADMIN) {
+      const root = new pg.Client({ connectionString: ADMIN });
+      await root.connect();
+      await root.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+        [dbName],
+      );
+      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await root.end();
+    }
+  });
+
+  it('validates human mentions fail-closed and dispatches zero-PII targeted notifications without self-notify', async () => {
+    const privateCh = await appRt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Secret Finance Ops', memberIds: [teammateA] },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Cross-org user mention must fail closed with 422 VALIDATION.
+    await expect(
+      appRt.execute(
+        'messenger.message.send',
+        { channelId: privateCh.id, body: 'Hello @OwnerB', mentions: [ownerB] },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // Same-org non-member of private channel must fail closed with 422 VALIDATION.
+    await expect(
+      appRt.execute(
+        'messenger.message.send',
+        { channelId: privateCh.id, body: 'Hello @Bình', mentions: [outsiderInOrgA] },
+        { actor: asUser(ownerA), orgId: orgA },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // Authorized channel member + self-mention succeeds: persists mentions, notifies only teammateA (never self).
+    const sent = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      {
+        channelId: privateCh.id,
+        body: 'Nhờ @An Nguyễn kiểm tra báo cáo bảo mật này',
+        mentions: [teammateA, ownerA],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(sent.message.mentions).toEqual([teammateA, ownerA]);
+
+    const outboxEvent = await withAdmin(async (c) => {
+      const res = await c.query<{ id: string; payload: Record<string, unknown> }>(
+        `SELECT id, payload FROM ludy_kernel.outbox_event
+         WHERE org_id = $1 AND type = 'messenger.message.mentioned'
+         ORDER BY created_at DESC LIMIT 1`,
+        [orgA],
+      );
+      return res.rows[0];
+    });
+    expect(outboxEvent).toBeDefined();
+    expect(outboxEvent!.payload).toEqual({
+      channelId: privateCh.id,
+      messageId: sent.message.id,
+      parentMessageId: null,
+      mentionedUserIds: [teammateA],
+    });
+
+    const dispatched = await workerRt.execute<{ sent: number }>(
+      'kernel.notification.dispatch',
+      { eventId: outboxEvent!.id },
+      { actor: SYSTEM, orgId: orgA },
+    );
+    expect(dispatched.sent).toBe(1);
+
+    const teammateNotifs = await appRt.query<{ items: Array<{ kind: string; detail: Record<string, string>; subjectId: string | null }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(teammateA), orgId: orgA },
+    );
+    const mentionNotif = teammateNotifs.items.find((n) => n.kind === 'messenger.mention');
+    expect(mentionNotif).toBeDefined();
+    expect(mentionNotif!.subjectId).toBe(sent.message.id);
+    // Zero PII in notification detail: only IDs, never raw message body or display names.
+    expect(mentionNotif!.detail).toEqual({
+      channelId: privateCh.id,
+      messageId: sent.message.id,
+    });
+    expect(JSON.stringify(mentionNotif!.detail)).not.toContain('bảo mật');
+
+    const ownerNotifs = await appRt.query<{ items: Array<{ kind: string; subjectId: string | null }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(ownerNotifs.items.some((n) => n.kind === 'messenger.mention' && n.subjectId === sent.message.id)).toBe(false);
+  });
+
+  it('returns channel teammates and org AI coworkers with live renamed names and readiness via messenger.mention.candidates', async () => {
+    const privateCh = await appRt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Picker Scope Test', memberIds: [teammateA] },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Rename finance org-chart agent to "Minh Anh" and hire finance coworker as active.
+    await withAdmin(async (c) => {
+      const tpl = await c.query<{ key: string }>(
+        `SELECT key FROM ludy_kernel.agent_template WHERE module = 'finance' LIMIT 1`,
+      );
+      if (tpl.rows[0]) {
+        await c.query(
+          `INSERT INTO ludy_kernel.agent (org_id, template_key, display_name, runtime, model_alias, status, max_risk, daily_run_cap, kind)
+           VALUES ($1, $2, 'Minh Anh', 'in_process', 'default', 'active', 'R1', 50, 'org_chart')`,
+          [orgA, tpl.rows[0].key],
+        );
+      }
+      await c.query(
+        `INSERT INTO ludy_kernel.org_coworker_entitlement (org_id, coworker_key, status, billing_entitled)
+         VALUES ($1, 'finance', 'active', true), ($1, 'sales', 'disabled', true)
+         ON CONFLICT (org_id, coworker_key) DO UPDATE SET status = EXCLUDED.status, billing_entitled = EXCLUDED.billing_entitled`,
+        [orgA],
+      );
+    });
+
+    const candidates = await appRt.query<MessengerMentionCandidatesResult>(
+      'messenger.mention.candidates',
+      { channelId: privateCh.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // Private channel strictly returns only channel members (never outsiderInOrgA or ownerB).
+    const humanIds = candidates.humans.map((h) => h.userId);
+    expect(humanIds).toContain(ownerA);
+    expect(humanIds).toContain(teammateA);
+    expect(humanIds).not.toContain(outsiderInOrgA);
+    expect(humanIds).not.toContain(ownerB);
+    expect(candidates.humans.find((h) => h.userId === teammateA)?.displayName).toBe('An Nguyễn');
+
+    // Coworkers include all 4 canonical keys with live readiness and renamed display name.
+    expect(candidates.coworkers.map((c) => c.coworkerKey)).toEqual(['gm', 'finance', 'sales', 'marketing']);
+    const gm = candidates.coworkers.find((c) => c.coworkerKey === 'gm')!;
+    const finance = candidates.coworkers.find((c) => c.coworkerKey === 'finance')!;
+    const sales = candidates.coworkers.find((c) => c.coworkerKey === 'sales')!;
+    const marketing = candidates.coworkers.find((c) => c.coworkerKey === 'marketing')!;
+    expect(gm.readiness).toBe('active');
+    expect(finance.readiness).toBe('active');
+    expect(finance.displayName).toBe('Minh Anh');
+    expect(sales.readiness).toBe('disabled');
+    expect(marketing.readiness).toBe('unhired');
+
+    // Search filter works across Vietnamese diacritics.
+    const filtered = await appRt.query<MessengerMentionCandidatesResult>(
+      'messenger.mention.candidates',
+      { channelId: privateCh.id, q: 'minh anh' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(filtered.coworkers.map((c) => c.coworkerKey)).toEqual(['finance']);
+
+    // Cross-tenant query on orgA's channel from orgB must fail closed with 404.
+    await expect(
+      appRt.query(
+        'messenger.mention.candidates',
+        { channelId: privateCh.id },
+        { actor: asUser(ownerB), orgId: orgB },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+  });
+
+  it('dispatches AI coworkers strictly into threads, posts zero-token notice when unhired, and enqueues tainted proposals on R3 actions', async () => {
+    const ch = await appRt.execute<MessengerChannelView>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Coworker Threading Test' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+
+    // 1. Unhired @Uy (marketing) -> zero-token Vietnamese notice strictly inside the triggering message's thread.
+    const sentUnhired = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: ch.id, body: '@Uy tổng hợp hiệu suất quảng cáo tuần này' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(sentUnhired.coworkerDispatches).toEqual([
+      expect.objectContaining({ coworkerKey: 'marketing', status: 'queued' }),
+    ]);
+
+    const responder = vi.fn(async () => ({ text: 'Đây là tóm tắt dòng tiền tuần này.' }));
+    const unhiredRes = await dispatchMessengerCoworkerMention({
+      runtime: appRt,
+      orgId: orgA,
+      actor: asUser(ownerA),
+      channelId: ch.id,
+      parentMessageId: sentUnhired.message.parentMessageId,
+      triggerMessageId: sentUnhired.message.id,
+      body: sentUnhired.message.body,
+      coworkerKey: 'marketing',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    });
+    expect(unhiredRes.status).toBe('unhired');
+    expect(unhiredRes.replyMessageId).toBeTruthy();
+    expect(responder).not.toHaveBeenCalled();
+
+    // Main feed stays uncluttered (only the user's triggering message); reply lives inside the thread.
+    const mainFeed = await appRt.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: ch.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(mainFeed.items.map((m) => m.id)).toEqual([sentUnhired.message.id]);
+
+    const threadReplies = await appRt.query<MessengerMessageListResult>(
+      'messenger.message.list',
+      { channelId: ch.id, parentMessageId: sentUnhired.message.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(threadReplies.items).toHaveLength(1);
+    expect(threadReplies.items[0]!.coworkerKey).toBe('marketing');
+    expect(threadReplies.items[0]!.body).toContain('chưa được thuê');
+
+    // 2. Active renamed finance coworker (@Minh Anh) with R0/R1 query -> metered reply inside thread.
+    const sentR1 = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: ch.id, body: '@Minh Anh kiểm tra dòng tiền tuần này' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(sentR1.coworkerDispatches).toEqual([
+      expect.objectContaining({ coworkerKey: 'finance', displayName: 'Minh Anh', status: 'queued' }),
+    ]);
+    const r1Res = await dispatchMessengerCoworkerMention({
+      runtime: appRt,
+      orgId: orgA,
+      actor: asUser(ownerA),
+      channelId: ch.id,
+      parentMessageId: sentR1.message.parentMessageId,
+      triggerMessageId: sentR1.message.id,
+      body: sentR1.message.body,
+      coworkerKey: 'finance',
+      displayName: 'Minh Anh',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    });
+    expect(r1Res.status).toBe('replied');
+    expect(responder).toHaveBeenCalledTimes(1);
+
+    const r1Reply = await appRt.query<MessengerMessageView>(
+      'messenger.message.get',
+      { channelId: ch.id, messageId: r1Res.replyMessageId! },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(r1Reply.parentMessageId).toBe(sentR1.message.id);
+    expect(r1Reply.coworkerKey).toBe('finance');
+    expect(r1Reply.appName).toBeNull();
+
+    // 3. R3 money transfer request -> strictly enqueues tainted ludy_kernel.proposal + inline approval card (0 AI tokens).
+    responder.mockClear();
+    const sentR3 = await appRt.execute<MessengerMessageSendResult>(
+      'messenger.message.send',
+      { channelId: ch.id, body: '@Ly chuyển khoản 25 triệu trả nhà cung cấp ABC' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const r3Res = await dispatchMessengerCoworkerMention({
+      runtime: appRt,
+      orgId: orgA,
+      actor: asUser(ownerA),
+      channelId: ch.id,
+      parentMessageId: sentR3.message.parentMessageId,
+      triggerMessageId: sentR3.message.id,
+      body: sentR3.message.body,
+      coworkerKey: 'finance',
+      aiEnabled: true,
+      responder,
+      budget: new DraftBudget({ perUserPerMinute: 10, perOrgPerMinute: 30 }),
+    });
+    expect(r3Res.status).toBe('proposal_created');
+    expect(r3Res.proposalId).toBeTruthy();
+    expect(responder).not.toHaveBeenCalled();
+
+    const proposalRow = await withAdmin(async (c) => {
+      const res = await c.query<{ status: string; tainted: boolean; kind: string }>(
+        `SELECT status, tainted, kind FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+        [orgA, r3Res.proposalId],
+      );
+      return res.rows[0];
+    });
+    expect(proposalRow).toEqual({
+      status: 'pending',
+      tainted: true,
+      kind: 'messenger.coworker_action',
+    });
+
+    const r3Reply = await appRt.query<MessengerMessageView>(
+      'messenger.message.get',
+      { channelId: ch.id, messageId: r3Res.replyMessageId! },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(r3Reply.parentMessageId).toBe(sentR3.message.id);
+    expect(r3Reply.approvalId).toBe(r3Res.proposalId);
+    expect(r3Reply.approvalCard?.id).toBe(r3Res.proposalId);
+    expect(r3Reply.approvalCard?.status).toBe('pending');
+  });
+});

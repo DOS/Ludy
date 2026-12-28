@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it } from 'vitest';
+import {
+  detectCoworkerMentions,
+  detectR2R3ActionIntent,
+  extractCoworkerPrompt,
+} from '../src/coworker-mention.ts';
 import { detectVyMention, extractVyPrompt } from '../src/vy-mention.ts';
 
 describe('Messenger @Vy mention detection (DESIGN.md 1.1)', () => {
@@ -24,5 +29,76 @@ describe('Messenger @Vy mention detection (DESIGN.md 1.1)', () => {
     expect(extractVyPrompt('@Vy summarize the overdue invoices')).toBe('summarize the overdue invoices');
     expect(extractVyPrompt('Hey @vy check this')).toBe('Hey check this');
     expect(extractVyPrompt('@Vy')).toBe('@Vy');
+  });
+});
+
+describe('Unified AI coworker @mention detection (#13387)', () => {
+  it('detects explicit mentions for all 4 org-chart coworkers in order without duplicates', () => {
+    expect(detectCoworkerMentions('@Ly kiểm tra công nợ tháng này')).toEqual(['finance']);
+    expect(detectCoworkerMentions('@Uy xem hiệu suất quảng cáo tuần qua')).toEqual(['marketing']);
+    expect(detectCoworkerMentions('@Dy tóm tắt deal đang mở')).toEqual(['sales']);
+    expect(detectCoworkerMentions('Nhờ @Ly và @Dy kiểm tra cùng @Vy và @Uy, @ly nhé!')).toEqual([
+      'finance',
+      'sales',
+      'gm',
+      'marketing',
+    ]);
+  });
+
+  it('supports org-customized coworker display names including Vietnamese diacritics and multi-word names', () => {
+    const customNames = {
+      finance: 'Minh Anh',
+      marketing: 'Hạnh',
+      sales: 'Tuấn',
+    };
+    expect(detectCoworkerMentions('@Minh Anh kiểm tra báo cáo quý 4', customNames)).toEqual(['finance']);
+    expect(detectCoworkerMentions('Nhờ @hạnh và @TUẤN xem giúp', customNames)).toEqual(['marketing', 'sales']);
+    // Default roster names still match when not colliding with custom names.
+    expect(detectCoworkerMentions('@Ly tóm tắt tồn quỹ', customNames)).toEqual(['finance']);
+    expect(extractCoworkerPrompt('@Minh Anh kiểm tra báo cáo quý 4', 'finance', customNames)).toBe(
+      'kiểm tra báo cáo quý 4',
+    );
+  });
+
+  it('ignores emails, fenced code blocks, inline code spans, substrings, and uninvited messages', () => {
+    expect(detectCoworkerMentions('Contact ke-toan@ly.example.com and sales@dy.example.com')).toEqual([]);
+    expect(detectCoworkerMentions('Check @ly_test, @uy2, @dynamic, @vy.example.com')).toEqual([]);
+    expect(detectCoworkerMentions('Use `@Vy` or `@Ly` inside inline code')).toEqual([]);
+    expect(
+      detectCoworkerMentions('Ví dụ:\n```ts\n// @Vy @Ly @Uy @Dy\nconst x = "@Ly";\n```\nXong rồi.'),
+    ).toEqual([]);
+    expect(
+      detectCoworkerMentions('~~~\n@Dy check this\n~~~\nCòn ngoài code thì gọi @Uy xem giúp.'),
+    ).toEqual(['marketing']);
+    expect(detectCoworkerMentions('Hôm nay doanh thu rất tốt, không nhắc ai cả.')).toEqual([]);
+  });
+
+  it('classifies R2/R3 money, ad spend, and outbound imperatives while leaving R0/R1 queries unaffected', () => {
+    expect(detectR2R3ActionIntent('Chuyển khoản 25 triệu trả nhà cung cấp ABC')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Hạch toán phiếu chi này ngay')).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(detectR2R3ActionIntent('Tăng ngân sách quảng cáo thêm 5 triệu')).toMatchObject({
+      risk: 'R3',
+      category: 'spend',
+    });
+    expect(detectR2R3ActionIntent('Gửi báo giá này cho khách hàng Minh')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent('Publish post to Facebook page now')).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // R0/R1 read-only summaries, checks, and drafting requests stay non-R2/R3.
+    expect(detectR2R3ActionIntent('Tóm tắt các hóa đơn quá hạn tháng này')).toBeNull();
+    expect(detectR2R3ActionIntent('Kiểm tra dòng tiền tuần này')).toBeNull();
+    expect(detectR2R3ActionIntent('Soạn nháp email gửi báo giá cho khách')).toBeNull();
+    expect(detectR2R3ActionIntent('Summarize overdue invoices and check payment status')).toBeNull();
   });
 });

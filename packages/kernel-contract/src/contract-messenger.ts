@@ -14,6 +14,8 @@ import {
   zMessengerMemberAddInput,
   zMessengerMemberListInput,
   zMessengerMemberRemoveInput,
+  zMessengerMentionCandidatesInput,
+  zMessengerMentionCandidatesResult,
   zMessengerMessageDeleteInput,
   zMessengerMessageEditInput,
   zMessengerMessageGetInput,
@@ -73,6 +75,9 @@ export const messengerContract = {
   memberRemove: oc
     .input(zMessengerMemberRemoveInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(z.object({ removed: z.boolean() })),
+  mentionCandidates: oc
+    .input(zMessengerMentionCandidatesInput)
+    .output(zMessengerMentionCandidatesResult),
   messageList: oc.input(zMessengerMessageListInput).output(zMessengerMessageListResult),
   messageGet: oc.input(zMessengerMessageGetInput).output(zMessengerMessageView),
   messageSend: oc.input(zMessengerMessageSendRpcInput).output(zMessengerMessageSendResult),

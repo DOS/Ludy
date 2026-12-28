@@ -5,6 +5,15 @@ import { messageCommands, messageQueries } from './messages.ts';
 import { webhookCommands, webhookQueries } from './webhooks.ts';
 
 export { messengerManifest } from './manifest.ts';
+export {
+  MESSENGER_COWORKER_ROLE_TITLES,
+  detectCoworkerMentions,
+  detectR2R3ActionIntent,
+  extractCoworkerPrompt,
+  stripMarkdownCode,
+  type CoworkerActionIntent,
+  type CoworkerCustomNames,
+} from './coworker-mention.ts';
 export { detectVyMention, extractVyPrompt } from './vy-mention.ts';
 export {
   enqueueMessengerOutgoingWebhookEvent,
