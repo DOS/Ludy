@@ -548,11 +548,10 @@ suite('Ludy Flows live privilege, confidentiality, and R0/R1 adapter invariants 
       await c.query(
         `INSERT INTO ludy_sign.envelope (
            org_id, id, title, status, source_kind, source_id, source_revision, source_file_id,
-           source_storage_key, source_generation, source_sha256, created_by,
-           retained_org_visible, retained_reader_ids
+           source_storage_key, source_generation, source_sha256, created_by
          ) VALUES (
            $1, $2, 'Labor Contract', 'completed', 'hr_contract', $3, 'legacy', $4,
-           $5, $6, $7, $8, true, ARRAY[]::uuid[]
+           $5, $6, $7, $8
          )`,
         [
           orgId,
