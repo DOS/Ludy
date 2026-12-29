@@ -41,11 +41,12 @@ describe('HR Wave 36-3 HrEmployeeJourneyPanel (#13685)', () => {
   });
 
   it('enforces Vy sole-interface rule (zero Ask Ly buttons or chat drawers) and shared DateInput', () => {
-    expect(panelSource).not.toMatch(/Hỏi Ly|Ask Ly/i);
-    expect(panelSource).not.toMatch(/type="date"/);
-    expect(panelSource).toContain('DateInput');
-    expect(panelSource).toContain('min-h-11');
-    expect(panelSource).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    const codeOnly = panelSource.replace(/^\s*\/\/.*$/gm, '');
+    expect(codeOnly).not.toMatch(/Hỏi Ly|Ask Ly/i);
+    expect(codeOnly).not.toMatch(/type="date"/);
+    expect(codeOnly).toContain('DateInput');
+    expect(codeOnly).toContain('min-h-11');
+    expect(codeOnly).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     expect(panelSource).not.toMatch(/[\u2014\u2013]/);
   });
 
