@@ -2,7 +2,7 @@
 // Pane 3 of Ludy Mail: Reading pane with collapsible message stack, sandboxed HTML frames,
 // optional AI triage/summary/draft proposals (strictly gated on aiEnabled), cross-app action slots,
 // and inline MailComposer.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -89,6 +89,8 @@ export interface MailThreadReaderProps {
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  /** Opens a new draft with the content of an email that failed to send. */
+  onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   /** Why no thread is shown, when the address names one: still loading, or it cannot be opened. */
@@ -142,6 +144,7 @@ export function MailThreadReader({
   onCloseComposer,
   onResendAmbiguous,
   onEditDraft,
+  onReopenFailed,
   onMessageExpand,
   overrideContent,
   pendingThreadState,
@@ -149,6 +152,18 @@ export function MailThreadReader({
 }: MailThreadReaderProps) {
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
   const [aiSummaryOpen, setAiSummaryOpen] = useState(true);
+  const composerSlotRef = useRef<HTMLDivElement | null>(null);
+  const focusReopenedRef = useRef(false);
+
+  // The composer opens below every message: bring a reopened email into view and move focus to it.
+  useEffect(() => {
+    if (!composerDraft || !focusReopenedRef.current) return;
+    focusReopenedRef.current = false;
+    composerSlotRef.current?.scrollIntoView({ block: 'start' });
+    if (!composerSlotRef.current?.contains(document.activeElement)) {
+      composerSlotRef.current?.focus({ preventScroll: true });
+    }
+  }, [composerDraft]);
 
   if (overrideContent) {
     return (
@@ -221,8 +236,17 @@ export function MailThreadReader({
     Boolean(thread) &&
     aiEnabled &&
     Boolean(summaryText || (thread?.aiActionItems && thread.aiActionItems.length > 0));
+  const canReopenFailed = canSend && Boolean(onReopenFailed);
   const ambiguousOrFailedMessages =
     thread?.messages.filter((msg) => msg.status === 'ambiguous' || msg.status === 'failed') ?? [];
+
+  // A failed email stays in the conversation after it is sent again, so warn before it is sent twice.
+  const hasLaterOutbound = (messageId: string) => {
+    const messages = thread?.messages ?? [];
+    return messages
+      .slice(messages.findIndex((msg) => msg.id === messageId) + 1)
+      .some((msg) => msg.direction === 'outbound' && ['queued', 'sending', 'sent', 'ambiguous'].includes(msg.status));
+  };
 
   const isMessageExpanded = (messageId: string) => {
     if (messageId in expandedMap) return Boolean(expandedMap[messageId]);
@@ -528,8 +552,31 @@ export function MailThreadReader({
               <span>
                 {msg.status === 'ambiguous'
                   ? 'Kết nối bị gián đoạn trong lúc gửi. Hệ thống không tự động gửi lại để tránh gửi trùng; hãy kiểm tra thư mục Đã gửi trước khi thao tác lại.'
-                  : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}. Bạn có thể mở bản nháp và gửi lại.`}
+                  : `Thư không thể gửi đi${msg.errorCode ? ` (${msg.errorCode})` : ''}.${canReopenFailed ? ' Bấm Soạn lại để mở lại nội dung, sửa rồi gửi.' : ''}`}
               </span>
+              {msg.status === 'failed' && hasLaterOutbound(msg.id) && (
+                <span data-testid={`mail-failed-later-sent-${msg.id}`}>
+                  Sau thư này đã có thư khác được gửi trong hội thoại. Hãy kiểm tra trước khi gửi lại.
+                </span>
+              )}
+              {msg.status === 'failed' && canReopenFailed && (
+                <div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={Boolean(composerDraft)}
+                    onClick={() => {
+                      focusReopenedRef.current = true;
+                      onReopenFailed?.(msg.id);
+                    }}
+                    data-testid={`mail-reopen-failed-${msg.id}`}
+                    className="max-md:min-h-11"
+                  >
+                    Soạn lại
+                  </Button>
+                </div>
+              )}
               {msg.status === 'ambiguous' && canSend && onResendAmbiguous && (
                 <div>
                   <Button
@@ -797,32 +844,34 @@ export function MailThreadReader({
         )}
 
         {composerDraft && onSendEmail && (
-          <MailComposer
-            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
-            initialDraft={composerDraft}
-            signatures={signatures}
-            conflict={composerConflict}
-            aiEnabled={aiEnabled}
-            aiDraftLoading={aiDraftLoading}
-            aiDraftLabel={aiDraftLabel}
-            sending={composerSending}
-            saving={composerSaving}
-            readOnly={!canSend}
-            attachmentSlot={attachmentSlot}
-            onSend={onSendEmail}
-            onSaveDraft={onSaveDraft}
-            onDraftChange={onDraftChange}
-            onReloadDraft={onReloadDraft}
-            onOverwriteDraft={onOverwriteDraft}
-            onAttachFiles={onAttachFiles}
-            onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={
-              thread && (composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all')
-                ? onRequestAiDraft
-                : undefined
-            }
-            onClose={onCloseComposer}
-          />
+          <div ref={composerSlotRef} tabIndex={-1} className="outline-none">
+            <MailComposer
+              key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
+              initialDraft={composerDraft}
+              signatures={signatures}
+              conflict={composerConflict}
+              aiEnabled={aiEnabled}
+              aiDraftLoading={aiDraftLoading}
+              aiDraftLabel={aiDraftLabel}
+              sending={composerSending}
+              saving={composerSaving}
+              readOnly={!canSend}
+              attachmentSlot={attachmentSlot}
+              onSend={onSendEmail}
+              onSaveDraft={onSaveDraft}
+              onDraftChange={onDraftChange}
+              onReloadDraft={onReloadDraft}
+              onOverwriteDraft={onOverwriteDraft}
+              onAttachFiles={onAttachFiles}
+              onRemoveAttachment={onRemoveAttachment}
+              onRequestAiDraft={
+                thread && (composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all')
+                  ? onRequestAiDraft
+                  : undefined
+              }
+              onClose={onCloseComposer}
+            />
+          </div>
         )}
       </div>
     </main>
