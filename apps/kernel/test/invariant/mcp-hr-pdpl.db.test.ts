@@ -247,7 +247,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
            ($1, $19, $3, 'Resolved Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $9, $3, 'Pre Exit Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($1, $10, $3, 'Disclosed Exit Emp', NULL, NULL, NULL, 'ended', $11, NULL, NULL, $8),
-           ($1, $12, $3, 'Erased Emp', NULL, NULL, NULL, 'ended', $11, now(), NULL, $8),
+           ($1, $12, $3, 'Erased Emp', NULL, NULL, NULL, 'ended', '2015-01-01'::date, now(), NULL, $8),
            ($1, $13, $14, 'Branch 2 Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $8),
            ($15, $16, $17, 'Org B Emp', NULL, NULL, NULL, 'active', NULL, NULL, NULL, $18)`,
         [
@@ -278,6 +278,14 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
           randomUUID(), empResolvedA1,
           randomUUID(), in21Days, in365Days,
         ],
+      );
+
+      // Stale extend probation review on empActiveA2 (already converted: probation_end_on IS NULL)
+      // MUST NOT resurrect probation_ending alerts in either MCP or Vy pulse readers.
+      await c.query(
+        `INSERT INTO ludy_hr.probation_review (org_id, id, legal_entity_id, employee_id, period_start, period_end, decision, extended_until, decided_at, created_by)
+         VALUES ($1, $2, $3, $4, '2025-01-01'::date, '2025-03-01'::date, 'extend', $5, '2025-02-20T00:00:00Z'::timestamptz, $6)`,
+        [orgA, randomUUID(), entityA2, empActiveA2, in5Days, users.ownerA],
       );
 
       // Pending approvals across tables (A1 + A2 + B1)
@@ -484,7 +492,7 @@ suite('Wave 37-3 HR MCP read-only tools & Vy pulse PDPL invariants (#13753)', ()
       { ownerUserId: users.ownerA, domainRead: 'hr_operations_pulse', legalEntityId: null },
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
-    expect(sysRes.privateRead).toBe(false);
+    expect(sysRes.privateRead).toBe(true);
     expect(sysRes.counts).toEqual({
       hr_pending_approvals: 4,
       hr_probation_ending_30d: 1,

@@ -282,7 +282,7 @@ export async function executeVyRoutineRunModeA(
   let totalReads = 0;
   let succeededReadSteps = 0;
   let failedReadSteps = 0;
-  let privateRead = false;
+  let privateRead = stepsPlan.some((step) => step.domainRead === 'hr_operations_pulse');
   let completedReviewTaskStep = false;
   let memberVyFatalCode: MemberVyRunErrorCode | null = null;
   let storedResultFailed = false;

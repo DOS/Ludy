@@ -216,6 +216,10 @@ BEGIN
     SELECT DISTINCT ON (pr.employee_id)
       pr.employee_id,
       pr.decision,
+      pr.decided_at,
+      pr.period_start,
+      pr.period_end,
+      pr.probation_end_on,
       pr.extended_until
     FROM ludy_hr.probation_review pr
     WHERE pr.org_id = v_org
@@ -230,8 +234,29 @@ BEGIN
       pe.contract_type,
       pe.term_months,
       CASE
-        WHEN lpr.decision IN ('pass', 'terminate') THEN NULL
-        WHEN lpr.decision = 'extend' THEN coalesce(lpr.extended_until, pe.probation_end_on)
+        WHEN pe.probation_end_on IS NULL THEN NULL
+        WHEN lpr.decision IN ('pass', 'terminate') AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment conv
+           WHERE conv.org_id = v_org
+             AND conv.employee_id = pe.employee_id
+             AND conv.probation_end_on IS NULL
+             AND (
+               conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+               OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+             )
+        ) THEN NULL
+        WHEN lpr.decision = 'extend' AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment conv
+           WHERE conv.org_id = v_org
+             AND conv.employee_id = pe.employee_id
+             AND conv.probation_end_on IS NULL
+             AND (
+               conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+               OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+             )
+        ) THEN coalesce(lpr.extended_until, pe.probation_end_on)
         ELSE pe.probation_end_on
       END AS effective_probation_end_on,
       pe.contract_end_on AS raw_contract_end_on,
@@ -575,6 +600,10 @@ BEGIN
     SELECT DISTINCT ON (pr.employee_id)
       pr.employee_id,
       pr.decision,
+      pr.decided_at,
+      pr.period_start,
+      pr.period_end,
+      pr.probation_end_on,
       pr.extended_until
     FROM ludy_hr.probation_review pr
     WHERE pr.org_id = v_org
@@ -589,8 +618,29 @@ BEGIN
       pe.contract_type,
       pe.term_months,
       CASE
-        WHEN lpr.decision IN ('pass', 'terminate') THEN NULL
-        WHEN lpr.decision = 'extend' THEN coalesce(lpr.extended_until, pe.probation_end_on)
+        WHEN pe.probation_end_on IS NULL THEN NULL
+        WHEN lpr.decision IN ('pass', 'terminate') AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment conv
+           WHERE conv.org_id = v_org
+             AND conv.employee_id = pe.employee_id
+             AND conv.probation_end_on IS NULL
+             AND (
+               conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+               OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+             )
+        ) THEN NULL
+        WHEN lpr.decision = 'extend' AND NOT EXISTS (
+          SELECT 1
+            FROM ludy_hr.payroll_employment conv
+           WHERE conv.org_id = v_org
+             AND conv.employee_id = pe.employee_id
+             AND conv.probation_end_on IS NULL
+             AND (
+               conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+               OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+             )
+        ) THEN coalesce(lpr.extended_until, pe.probation_end_on)
         ELSE pe.probation_end_on
       END AS effective_probation_end_on,
       pe.contract_end_on AS raw_contract_end_on,

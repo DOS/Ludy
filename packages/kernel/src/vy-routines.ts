@@ -2615,6 +2615,8 @@ async function executeRoutineDomainReadSql(
       };
     }
     case 'hr_operations_pulse': {
+      // Mark HR aggregate reads private so org-scoped finance.proposal.approve RLS
+      // on mixed ledger-proposal runs can never expose owner/admin-only HR counts.
       if (offApps.has('hr')) {
         return {
           recordsReadCount: 0,
@@ -2626,7 +2628,7 @@ async function executeRoutineDomainReadSql(
             hr_journey_gaps_overdue: 0,
           },
           summary: 'Nhịp vận hành nhân sự: ứng dụng Nhân sự đang tắt',
-          privateRead: false,
+          privateRead: true,
         };
       }
       if (!options.allowHrPulse) {
@@ -2640,7 +2642,7 @@ async function executeRoutineDomainReadSql(
             hr_journey_gaps_overdue: 0,
           },
           summary: 'Nhịp vận hành nhân sự: chỉ chủ sở hữu hoặc quản trị viên mới xem tổng hợp này',
-          privateRead: false,
+          privateRead: true,
         };
       }
       const asOfVn = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
@@ -2670,7 +2672,7 @@ async function executeRoutineDomainReadSql(
           hr_journey_gaps_overdue: journeyGapsOverdue,
         },
         summary: `Nhịp vận hành nhân sự: ${pendingApprovals} đề xuất chờ duyệt, ${probationEnding30d} thử việc sắp hết hạn, ${contractExpiring30d} hợp đồng sắp hết hạn, ${journeyGapsPending} bước hành trình chưa xong (${journeyGapsOverdue} quá hạn)`,
-        privateRead: false,
+        privateRead: true,
       };
     }
     case 'sign_ops_pulse': {
