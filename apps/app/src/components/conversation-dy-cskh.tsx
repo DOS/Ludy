@@ -219,7 +219,21 @@ export function DyTriageBadge({
   const crmInstalled = Boolean(installedModules()?.includes('crm'));
   const orgSlug = activeOrg();
   const threadKey = `${orgSlug ?? ''}:${conversation.id}:${conversation.lastSeq}`;
-  const [staleThreadKey, setStaleThreadKey] = useState<string | null>(null);
+  const [staleThreadKeys, setStaleThreadKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const markStale = (key: string) =>
+    setStaleThreadKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  const clearStale = (key: string) =>
+    setStaleThreadKeys((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
   const dyClient = (client as { crm?: { dyCskh?: typeof client.crm.dyCskh } }).crm?.dyCskh;
   const hasApi = Boolean(dyClient?.triageConversation && dyClient?.triageGet);
   const enabled = crmInstalled && hasApi && Boolean(orgSlug) && !paused && conversation.lastSeq > 0;
@@ -238,13 +252,13 @@ export function DyTriageBadge({
         });
         if (res.persisted || res.ai === 'cached') {
           if (isSameOrgEpoch(expectedOrg, expectedEpoch)) {
-            setStaleThreadKey((prev) => (prev === expectedThreadKey ? null : prev));
+            clearStale(expectedThreadKey);
           }
           showTriageInList(expectedOrg, expectedEpoch, conversation.id, res.triage);
           return res.triage;
         }
         if (expectedOrg && isSameOrgEpoch(expectedOrg, expectedEpoch)) {
-          setStaleThreadKey(expectedThreadKey);
+          markStale(expectedThreadKey);
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, expectedOrg] });
         }
         return null;
@@ -279,7 +293,7 @@ export function DyTriageBadge({
     onSuccess: (res, _vars, context) => {
       if (!context || !isSameOrgEpoch(context.org, context.orgEpoch)) return;
       if (!res.persisted) {
-        setStaleThreadKey(context.threadKey);
+        markStale(context.threadKey);
         if (context.org) {
           queryClient.setQueryData(context.triageKey, null);
           void queryClient.invalidateQueries({ queryKey: [...HOT_LEADS_KEY, context.org] });
@@ -287,7 +301,7 @@ export function DyTriageBadge({
         toast(t('triage.staleNotice'), 'error');
         return;
       }
-      setStaleThreadKey((prev) => (prev === context.threadKey ? null : prev));
+      clearStale(context.threadKey);
       queryClient.setQueryData(context.triageKey, res.triage);
       showTriageInList(context.org, context.orgEpoch, conversation.id, res.triage);
       toast(t('triage.refreshed'), 'success');
@@ -297,7 +311,7 @@ export function DyTriageBadge({
   const triage = isDyConversationTriage(triageQuery.data) ? triageQuery.data : null;
   if (!crmInstalled) return null;
   if (!triage) {
-    if (canWrite && staleThreadKey === threadKey) {
+    if (canWrite && staleThreadKeys.has(threadKey)) {
       return (
         <div className="inline-flex flex-col items-start gap-1">
           <Button
