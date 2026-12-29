@@ -787,14 +787,16 @@ async function ingestEvents(
   }
   // A Facebook Page saved as publish-only (without inbox scopes) drops comment and direct-message webhooks at intake
   // without issuing an app-wide DELETE /{page-id}/subscribed_apps that could break linked Instagram accounts or other orgs (#13678).
+  // Removal/unsend events always pass through so previously stored bodies are still blanked.
   if (connection.provider === 'facebook_page') {
     const storedScopes = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('scopes').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
     const granted = new Set((storedScopes?.scopes ?? []).map((s) => s.toLowerCase()));
     if (granted.size > 0) {
-      const canComments = granted.has('pages_read_user_content');
+      const canComments = granted.has('pages_read_user_content') || granted.has('pages_messaging');
       const canMessages = granted.has('pages_messaging');
       allowedEvents = inputEvents.filter((event) => {
-        if (event.kind === 'comment') return canComments;
+        if (event.removed) return true;
+        if (event.kind === 'comment_thread') return canComments;
         if (event.kind === 'direct') return canMessages;
         return true;
       });

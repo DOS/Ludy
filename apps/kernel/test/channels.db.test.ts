@@ -1677,7 +1677,7 @@ suite('channel connections through the API (ADR-0025)', () => {
           connectionId: inboxConn.connectionId,
           events: [
             {
-              kind: 'comment',
+              kind: 'comment_thread',
               threadId: 'post_1',
               postId: 'post_1',
               messageId: 'cmt_1',
@@ -1700,6 +1700,69 @@ suite('channel connections through the API (ADR-0025)', () => {
         { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
       );
       expect(dropped).toEqual({ stored: 0, duplicates: 0, ignored: 2 });
+
+      // Removal events pass through even on a publish-only Page so stored bodies can be blanked.
+      const removal = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: inboxConn.connectionId,
+          events: [
+            {
+              kind: 'direct',
+              threadId: 'dm_1',
+              messageId: 'msg_missing',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(removal.ignored).toBeLessThanOrEqual(1);
+
+      // Verify channel_hub_grant_active_user_ids(uuid[]) EXECUTE grants (ludy_app only) and disabled/cross-org guards.
+      const { rows: grantsRows } = await admin((c) =>
+        c.query<{ rolname: string }>(
+          `SELECT r.rolname
+           FROM pg_catalog.pg_proc p
+           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+           JOIN pg_catalog.pg_roles r ON has_function_privilege(r.oid, p.oid, 'EXECUTE')
+           WHERE n.nspname = 'ludy_kernel'
+             AND p.proname = 'channel_hub_grant_active_user_ids'
+             AND r.rolname IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant')
+           ORDER BY r.rolname`,
+        ),
+      );
+      expect(grantsRows.map((r) => r.rolname)).toEqual(['ludy_app']);
+
+      // Disabled admin connector must not be returned by channel_hub_grant_active_user_ids.
+      const orgE = await createTestOrg(owner, 'FB Hub Org E');
+      const hubIdE = randomUUID();
+      const invAdminE = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgE.slug });
+      expect(invAdminE.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdminE.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      await connectChannel(orgE.orgId, adminMember, {
+        provider: 'facebook_page',
+        externalAccountId: '40001',
+        displayName: 'Disabled Admin Page',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdE },
+      });
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [adminMember.userId]));
+      try {
+        expect(await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgE.orgId })).toEqual([]);
+        // Cross-org owner cannot see orgE's active user via hub_facebook_grants either.
+        expect(
+          await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgD.orgId }),
+        ).not.toContainEqual(expect.objectContaining({ hubConnectionId: hubIdE }));
+      } finally {
+        await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [adminMember.userId]));
+      }
     });
   });
 });
