@@ -63,7 +63,7 @@ export interface CalendarEventModalSubmit {
   readonly endsAt: string;
   readonly timeZone: string;
   readonly allDay: boolean;
-  readonly joinUrl: string | null;
+  readonly joinUrl?: string | null | undefined;
   readonly syncExternal: boolean;
   readonly conference?: boolean | undefined;
   readonly attendeeUserIds: readonly string[];
@@ -259,8 +259,10 @@ export function CalendarEventModal({
     }
 
     const trimmedJoin = joinUrl.trim();
+    const initialJoin = draft.joinUrl.trim();
+    const joinUrlUnchangedOnEdit = draft.mode === 'edit' && trimmedJoin === initialJoin;
     let normalizedJoin: string | null = null;
-    if (trimmedJoin.length > 0) {
+    if (!joinUrlUnchangedOnEdit && trimmedJoin.length > 0) {
       normalizedJoin = safeCalendarJoinUrl(trimmedJoin);
       if (!normalizedJoin) {
         setErrorText(t('modal.invalidJoinUrlError'));
@@ -277,7 +279,7 @@ export function CalendarEventModal({
       endsAt: endsAtIso,
       timeZone: submitTimeZone,
       allDay,
-      joinUrl: normalizedJoin,
+      ...(joinUrlUnchangedOnEdit ? {} : { joinUrl: normalizedJoin }),
       syncExternal: isTimeOff
         ? false
         : draft.mode === 'edit'

@@ -841,7 +841,7 @@ function getSupportedTimeZones(): { readonly list: readonly string[]; readonly s
 }
 
 const SHORT_OFFSET_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
-const SHORT_OFFSET_FORMATTER_CACHE_MAX = 32;
+const SHORT_OFFSET_FORMATTER_CACHE_MAX = 600;
 
 function cachedZoneOffset(timeZone: string, atMs: number): string {
   let formatter = SHORT_OFFSET_FORMATTER_CACHE.get(timeZone);

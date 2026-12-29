@@ -328,7 +328,7 @@ export function CalendarPage() {
         title: values.title,
         kind: 'manual',
         allDay: values.allDay,
-        joinUrl: values.joinUrl,
+        joinUrl: values.joinUrl ?? null,
         syncExternal: values.syncExternal,
         ...(values.conference ? { conference: true } : {}),
         attendeeUserIds: [...values.attendeeUserIds],
@@ -355,7 +355,7 @@ export function CalendarPage() {
         ...(values.preserveMetadata
           ? {}
           : {
-              joinUrl: values.joinUrl,
+              ...(values.joinUrl !== undefined ? { joinUrl: values.joinUrl } : {}),
               syncExternal: values.syncExternal,
               attendeeUserIds: [...values.attendeeUserIds],
             }),

@@ -1336,8 +1336,8 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       expect(container.querySelector('[data-testid="calendar-secondary-tz-gutter"]')).toBeNull();
 
       await act(async () => {
-        tzSelect!.setAttribute('value', 'Asia/Kolkata');
-        (tzSelect as unknown as { value: string }).value = 'Asia/Kolkata';
+        const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+        setter?.call(tzSelect!, 'Asia/Kolkata');
         tzSelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
         await new Promise((r) => setTimeout(r, 15));
       });
@@ -1418,8 +1418,8 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       const tzSelectReset = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
       await act(async () => {
         if (tzSelectReset) {
-          tzSelectReset.setAttribute('value', '');
-          (tzSelectReset as unknown as { value: string }).value = '';
+          const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+          setter?.call(tzSelectReset, '');
           tzSelectReset.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
         }
         await new Promise((r) => setTimeout(r, 10));
@@ -1549,5 +1549,103 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       syncExternal: true,
       conference: true,
     });
+  });
+
+  it('omits unchanged joinUrl on title-only edit to preserve background-settled Meet links, and sends null when cleared (#13837)', async () => {
+    const pendingMeetEventId = '00000000-0000-4000-8000-0000000000f1';
+    const withLinkEventId = '00000000-0000-4000-8000-0000000000f2';
+    state.items = [
+      makeItem({
+        id: `ev:${pendingMeetEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Pending Meet Call',
+        startsAt: '2026-06-10T02:00:00.000Z',
+        endsAt: '2026-06-10T03:00:00.000Z',
+        editable: true,
+        joinUrl: null,
+        syncExternal: true,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: `ev:${withLinkEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Existing Link Call',
+        startsAt: '2026-06-10T04:00:00.000Z',
+        endsAt: '2026-06-10T05:00:00.000Z',
+        editable: true,
+        joinUrl: 'https://meet.google.com/xyz-uvwx-rst',
+        syncExternal: false,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. Title-only edit on event with null joinUrl must NOT send joinUrl: null
+    const pendingCard = container.querySelector(`[data-testid="calendar-event-card-ev:${pendingMeetEventId}"]`) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(pendingCard!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const editBtn1 = globalThis.document.body.querySelector('[data-testid="calendar-event-edit-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(editBtn1!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const titleInput1 = globalThis.document.body.querySelector('[data-testid="calendar-event-title-input"]') as FakeDomNode | null;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+      setter?.call(titleInput1!, 'Renamed Meet Call');
+      titleInput1!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const modal1 = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    await act(async () => {
+      modal1!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(1);
+    expect(state.updateEventCalls[0]?.eventId).toBe(pendingMeetEventId);
+    expect('joinUrl' in state.updateEventCalls[0]!).toBe(false);
+
+    // 2. Explicitly clearing a non-empty joinUrl must send joinUrl: null
+    const withLinkCard = container.querySelector(`[data-testid="calendar-event-card-ev:${withLinkEventId}"]`) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(withLinkCard!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const editBtn2 = globalThis.document.body.querySelector('[data-testid="calendar-event-edit-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(editBtn2!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const joinInput2 = globalThis.document.body.querySelector('[data-testid="calendar-event-join-url-input"]') as FakeDomNode | null;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+      setter?.call(joinInput2!, '');
+      joinInput2!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const modal2 = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    await act(async () => {
+      modal2!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    expect(state.updateEventCalls[1]?.eventId).toBe(withLinkEventId);
+    expect(state.updateEventCalls[1]?.joinUrl).toBeNull();
   });
 });
