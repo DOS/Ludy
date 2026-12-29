@@ -183,7 +183,6 @@ export function MailPage() {
     description: string;
   } | null>(null);
   const [linkCrmThreadId, setLinkCrmThreadId] = useState<string | null>(null);
-  const [chatChannelByMessageId, setChatChannelByMessageId] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const latestDraftRef = useRef<MailComposerDraft | null>(null);
@@ -1785,7 +1784,6 @@ export function MailPage() {
                 projectsEnabled={projectsEnabled}
                 crmEnabled={crmEnabled}
                 financeEnabled={financeEnabled}
-                chatChannelByMessageId={chatChannelByMessageId}
               />
             ) : undefined
           }
@@ -2174,8 +2172,7 @@ export function MailPage() {
         onOpenChange={(open) => {
           if (!open) setForwardChatThreadId(null);
         }}
-        onForwarded={(msg, res) => {
-          setChatChannelByMessageId((prev) => ({ ...prev, [res.messageId]: res.channelId }));
+        onForwarded={(msg) => {
           setSyncBanner({ state: 'synced', message: msg });
         }}
       />

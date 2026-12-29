@@ -23,9 +23,12 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   MailCrossAppCreateTaskResult,
+  MailCrossAppForwardToChatResult,
   MailCrossAppLinkCrmResult,
   MailMailboxView,
   MailThreadDetailView,
+  MailThreadLinkView,
+  MessengerMessageChannelRef,
 } from '@ludy/kernel-contract';
 import { LocalDiskStore, Runtime, mailKey, type SystemActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -599,5 +602,251 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     const second = await list({ unreadOnly: true, limit: 1, cursor: first.nextCursor });
     expect(second.subjects).toEqual(['unread-old']);
     expect(second.nextCursor).toBeNull();
+  });
+
+  it('resolves persisted channelId and parentMessageId on mail.thread.links with strict private/DM membership and cross-org fail-closed privacy (#13648)', async () => {
+    const asOwnerMfa = () => ({
+      type: 'user' as const,
+      userId: ownerUserId,
+      sessionId: ownerSessionId,
+      aal: 'aal2' as const,
+      mfaAt: Math.floor(Date.now() / 1000),
+    });
+
+    const createMember = async (tag: string, name: string) => {
+      const email = `${tag}-${randomUUID().slice(0, 8)}@mail4b.test`;
+      const userId = await upsertIdentity(appDb, {
+        issuer: JWT_ISSUER,
+        subject: `sub-${tag}-${randomUUID()}`,
+        email,
+        name,
+      });
+      const sessionId = randomUUID();
+      const actor = () => ({ type: 'user' as const, userId, sessionId, aal: 'aal1' as const });
+      const { acceptPath } = await api.execute<{ acceptPath: string }>(
+        'kernel.member.invite.create',
+        { email, role: 'member' },
+        { actor: asOwnerMfa(), orgId },
+      );
+      await api.executeOrgless(
+        'kernel.member.invite.accept',
+        { token: acceptPath.split('#')[1] },
+        { actor: actor() },
+      );
+      return { userId, actor };
+    };
+
+    const memberB = await createMember('chatlink-b', 'Member B');
+    const memberC = await createMember('chatlink-c', 'Member C');
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: sharedBox.id, userId: memberB.userId, role: 'viewer' },
+      { actor: asOwner(), orgId },
+    );
+
+    const otherOwnerId = await upsertIdentity(appDb, {
+      issuer: JWT_ISSUER,
+      subject: `sub-other-org-${randomUUID()}`,
+      email: `other-org-${randomUUID().slice(0, 8)}@mail4b.test`,
+      name: 'Other Org Owner',
+    });
+    const otherOwnerActor = () => ({
+      type: 'user' as const,
+      userId: otherOwnerId,
+      sessionId: randomUUID(),
+      aal: 'aal1' as const,
+    });
+    const otherOrg = await createOrg(api, otherOwnerActor(), 'Other Org ChatLink');
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [otherOrg.orgId]);
+    });
+
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: sharedBox.id,
+        folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+        messages: [
+          {
+            providerMessageId: 'flow-chatlink-13648',
+            providerThreadId: 'flow-thread-chatlink-13648',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'vip@partner.test',
+            fromName: 'VIP Partner',
+            toAddresses: [{ email: 'support@flow.test', name: 'Support' }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Trao doi hop dong moi',
+            bodyText: 'Ben em gui noi dung trao doi hop dong.',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date().toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: SYSTEM_SYNC, orgId },
+    );
+
+    const threadId = await withAdmin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'flow-thread-chatlink-13648'`,
+        [orgId],
+      );
+      return r.rows[0]!.id;
+    });
+
+    // Non-default public channel, private channel (owner only), and 1:1 DM (owner + memberC only).
+    const supportPublic = await api.execute<{ id: string }>(
+      'messenger.channel.create',
+      { kind: 'public', name: 'Support Escalations' },
+      { actor: asOwner(), orgId },
+    );
+    const execPrivate = await api.execute<{ id: string }>(
+      'messenger.channel.create',
+      { kind: 'private', name: 'Exec Private Review' },
+      { actor: asOwner(), orgId },
+    );
+    const ownerMemberCDm = await api.execute<{ id: string }>(
+      'messenger.dm.open',
+      { peerUserId: memberC.userId },
+      { actor: asOwner(), orgId },
+    );
+    const publicRoot = await api.execute<{ message: { id: string; channelId: string } }>(
+      'messenger.message.send',
+      { channelId: supportPublic.id, body: 'Thread root for customer escalation' },
+      { actor: asOwner(), orgId },
+    );
+
+    const fwdPublic = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId, channelId: supportPublic.id, note: 'Public escalation' },
+      { actor: asOwner(), orgId },
+    );
+    const fwdReply = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      {
+        threadId,
+        channelId: supportPublic.id,
+        parentMessageId: publicRoot.message.id,
+        note: 'Reply in escalation thread',
+      },
+      { actor: asOwner(), orgId },
+    );
+    const fwdPrivate = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId, channelId: execPrivate.id, note: 'Private exec review' },
+      { actor: asOwner(), orgId },
+    );
+    const fwdDm = await api.execute<MailCrossAppForwardToChatResult>(
+      'mail.cross_app.forward_to_chat',
+      { threadId, channelId: ownerMemberCDm.id, note: 'Direct check with memberC' },
+      { actor: asOwner(), orgId },
+    );
+    const linkedTask = await api.execute<MailCrossAppCreateTaskResult>(
+      'mail.cross_app.create_task',
+      { threadId, title: 'Follow up VIP contract' },
+      { actor: asOwner(), orgId },
+    );
+
+    expect(fwdPublic.link.channelId).toBe(supportPublic.id);
+    expect(fwdPublic.link.parentMessageId).toBeNull();
+    expect(fwdReply.link.channelId).toBe(supportPublic.id);
+    expect(fwdReply.link.parentMessageId).toBe(publicRoot.message.id);
+    expect(fwdPrivate.link.channelId).toBe(execPrivate.id);
+    expect(fwdDm.link.channelId).toBe(ownerMemberCDm.id);
+
+    const byTarget = (links: MailThreadLinkView[]) => new Map(links.map((l) => [l.targetId, l]));
+
+    // 1. Fresh mail.thread.links query (simulating page reload) as owner resolves all accessible channels.
+    const ownerLinks = byTarget(
+      await api.query<MailThreadLinkView[]>('mail.thread.links', { threadId }, { actor: asOwner(), orgId }),
+    );
+    expect(ownerLinks.get(fwdPublic.messageId)?.channelId).toBe(supportPublic.id);
+    expect(ownerLinks.get(fwdPublic.messageId)?.parentMessageId).toBeNull();
+    expect(ownerLinks.get(fwdReply.messageId)?.channelId).toBe(supportPublic.id);
+    expect(ownerLinks.get(fwdReply.messageId)?.parentMessageId).toBe(publicRoot.message.id);
+    expect(ownerLinks.get(fwdPrivate.messageId)?.channelId).toBe(execPrivate.id);
+    expect(ownerLinks.get(fwdDm.messageId)?.channelId).toBe(ownerMemberCDm.id);
+    expect(ownerLinks.get(linkedTask.taskId)?.channelId).toBeUndefined();
+
+    // 2. Non-member of execPrivate & owner-memberC DM resolves ONLY public links; private/DM channelIds stay null.
+    const memberBLinks = byTarget(
+      await api.query<MailThreadLinkView[]>('mail.thread.links', { threadId }, { actor: memberB.actor(), orgId }),
+    );
+    expect(memberBLinks.get(fwdPublic.messageId)?.channelId).toBe(supportPublic.id);
+    expect(memberBLinks.get(fwdReply.messageId)?.channelId).toBe(supportPublic.id);
+    expect(memberBLinks.get(fwdReply.messageId)?.parentMessageId).toBe(publicRoot.message.id);
+    expect(memberBLinks.get(fwdPrivate.messageId)?.channelId).toBeNull();
+    expect(memberBLinks.get(fwdPrivate.messageId)?.parentMessageId).toBeNull();
+    expect(memberBLinks.get(fwdDm.messageId)?.channelId).toBeNull();
+    expect(memberBLinks.get(fwdDm.messageId)?.parentMessageId).toBeNull();
+
+    // 3. Membership grant & revocation dynamically controls private channelId resolution (zero stale leak).
+    await api.execute(
+      'messenger.member.add',
+      { channelId: execPrivate.id, userId: memberB.userId, role: 'member' },
+      { actor: asOwner(), orgId },
+    );
+    const memberBLinksAfterAdd = byTarget(
+      await api.query<MailThreadLinkView[]>('mail.thread.links', { threadId }, { actor: memberB.actor(), orgId }),
+    );
+    expect(memberBLinksAfterAdd.get(fwdPrivate.messageId)?.channelId).toBe(execPrivate.id);
+    expect(memberBLinksAfterAdd.get(fwdDm.messageId)?.channelId).toBeNull();
+
+    await api.execute(
+      'messenger.member.remove',
+      { channelId: execPrivate.id, userId: memberB.userId },
+      { actor: asOwner(), orgId },
+    );
+    const memberBLinksAfterRemove = byTarget(
+      await api.query<MailThreadLinkView[]>('mail.thread.links', { threadId }, { actor: memberB.actor(), orgId }),
+    );
+    expect(memberBLinksAfterRemove.get(fwdPrivate.messageId)?.channelId).toBeNull();
+
+    // 4. Turning Messenger OFF keeps mail.thread.links working while returning null channelIds.
+    try {
+      await withAdmin(async (c) => {
+        await c.query(`UPDATE ludy_kernel.tenant SET apps_off = ARRAY['messenger']::text[] WHERE org_id = $1`, [orgId]);
+      });
+      const offLinks = byTarget(
+        await api.query<MailThreadLinkView[]>('mail.thread.links', { threadId }, { actor: asOwner(), orgId }),
+      );
+      expect(offLinks.get(fwdPublic.messageId)?.channelId).toBeNull();
+      expect(offLinks.get(fwdPrivate.messageId)?.channelId).toBeNull();
+      expect(offLinks.get(fwdDm.messageId)?.channelId).toBeNull();
+    } finally {
+      await withAdmin(async (c) => {
+        await c.query(`UPDATE ludy_kernel.tenant SET apps_off = '{}'::text[] WHERE org_id = $1`, [orgId]);
+      });
+    }
+
+    // 5. Direct messenger.message.channels enforces human-user actor, channel membership, and tenant isolation.
+    const allChatMsgIds = [fwdPublic.messageId, fwdReply.messageId, fwdPrivate.messageId, fwdDm.messageId];
+    await expect(
+      workerRuntime.query<MessengerMessageChannelRef[]>(
+        'messenger.message.channels',
+        { messageIds: allChatMsgIds },
+        { actor: SYSTEM_SYNC, orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const crossOrgRefs = await api.query<MessengerMessageChannelRef[]>(
+      'messenger.message.channels',
+      { messageIds: allChatMsgIds },
+      { actor: otherOwnerActor(), orgId: otherOrg.orgId },
+    );
+    expect(crossOrgRefs).toEqual([]);
+
+    const memberBRefs = await api.query<MessengerMessageChannelRef[]>(
+      'messenger.message.channels',
+      { messageIds: allChatMsgIds },
+      { actor: memberB.actor(), orgId },
+    );
+    expect(memberBRefs.map((r) => r.messageId).sort()).toEqual(
+      [fwdPublic.messageId, fwdReply.messageId].sort(),
+    );
   });
 });
