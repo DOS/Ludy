@@ -160,7 +160,13 @@ function formatScheduledOn(iso: string, timeZone: string): string {
 }
 
 function moduleForStep(step: VyRoutinePlanStep): string | null {
-  if (step.coworkerKey === 'finance' || step.domainRead === 'finance_overview' || step.domainRead === 'finance_receivables') {
+  if (
+    step.coworkerKey === 'finance' ||
+    step.domainRead === 'finance_overview' ||
+    step.domainRead === 'finance_receivables' ||
+    step.domainRead === 'finance_cash_risk' ||
+    step.domainRead === 'finance_month_close_status'
+  ) {
     return 'finance';
   }
   if (step.coworkerKey === 'sales' || step.domainRead === 'crm_sales_week') {
@@ -421,6 +427,9 @@ export async function executeVyRoutineRunModeA(
           haltedByPolicy = { errorCode: 'MODULE_KILL_SWITCH', summary: msg };
           break;
         }
+        // Force deterministic summary when any module kill switch fires so killed-module metrics
+        // (such as finance_cash_risk balances) never reach the AI synthesis prompt.
+        aiBlockedByGate = true;
         // Deterministic count fallback without coworker AI.
         const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache).catch(
           (): VyRoutineDomainReadResult => ({

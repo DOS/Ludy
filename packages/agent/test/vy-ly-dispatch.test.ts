@@ -490,4 +490,126 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'ar-retry-0007',
     );
   });
+
+  it('classifies tax_risk_audit_brief and recurring_expense_draft_pack deterministically and gates metered explainers on kill switch', async () => {
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Nho Ly lap bao cao rui ro thue thang 2026-10',
+      }).kind,
+    ).toBe('tax_risk_audit_brief');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        taskText: 'Nho Ly kiem tra chi phi dinh ky thang 2026-10',
+      }).kind,
+    ).toBe('recurring_expense_draft_pack');
+
+    const explainCashForecast = vi.fn(async () => 'cash note');
+    const draftTaxRiskExplanation = vi.fn(async () => 'tax note');
+    const query = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) {
+        return { ...ACTIVE_READINESS, killSwitched: true };
+      }
+      return null;
+    });
+    const execute = vi.fn(async () => ({
+      kind: 'tax_risk_audit_brief',
+      status: 'empty',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'tax-killswitch-01',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(query, execute),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        explainCashForecast,
+        draftTaxRiskExplanation,
+      },
+      {
+        taskText: 'Nho Ly ra soat rui ro thue thang 2026-10',
+        idempotencyKey: 'tax-killswitch-01',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+      },
+    );
+    expect(out.status).toBe('empty');
+    expect(explainCashForecast).not.toHaveBeenCalled();
+    expect(draftTaxRiskExplanation).not.toHaveBeenCalled();
+
+    // Active (not kill-switched) prepared tax_risk_audit_brief calls draftTaxRiskExplanation once after execute,
+    // sanitizes HTML/em-dash output, and propagates taint.
+    const activeTaxQuery = vi.fn(async (name: string) => {
+      if (name === VY_LY_AGENT_READINESS_QUERY) return ACTIVE_READINESS;
+      return null;
+    });
+    const preparedTaxExec = vi.fn(async () => ({
+      kind: 'tax_risk_audit_brief',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'tax-active-note-01',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '1000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: false,
+    }));
+    const safeTaxDraft = vi.fn(async () => '<b>Gợi ý</b> rà soát \u2014 cần xác nhận.');
+    const preparedOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(activeTaxQuery, preparedTaxExec),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => ({
+          output: {
+            kind: 'tax_risk_audit_brief',
+            month: '2026-10',
+            stage: null,
+            readTools: ['ly_vat_position'],
+            rationale: 'Rà soát rủi ro thuế tháng 2026-10.',
+          },
+          usage: { inputTokens: 10, outputTokens: 10 },
+        }),
+        explainCashForecast,
+        draftTaxRiskExplanation: safeTaxDraft,
+      },
+      {
+        taskText: 'Nho Ly ra soat rui ro thue thang 2026-10',
+        idempotencyKey: 'tax-active-note-01',
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        todayIso: FACTS.todayIso,
+        defaultMonth: FACTS.defaultMonth,
+      },
+    );
+    expect(preparedOut.status).toBe('prepared');
+    expect(preparedOut.dispatched).toBe(true);
+    if (preparedOut.dispatched) {
+      expect(preparedOut.taxRiskExplanationNote).toBe('Gợi ý rà soát - cần xác nhận.');
+      expect(preparedOut.tainted).toBe(true);
+    }
+    expect(safeTaxDraft).toHaveBeenCalledTimes(1);
+    expect(explainCashForecast).not.toHaveBeenCalled();
+  });
 });

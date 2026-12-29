@@ -1104,4 +1104,149 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       }
     }
   });
+
+  it('Wave 37-2: dispatches tax_risk_audit_brief (respects no_data) and recurring_expense_draft_pack with zero PII/side effects (#13752)', async () => {
+    const owner = await person('w37-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W37Org ${randomUUID().slice(0, 6)}`);
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'tax_risk_audit_brief',
+          month: '2026-10',
+          legalEntityId: entityId,
+          idempotencyKey: 'w37-tax-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Empty org must respect #13707 no_data band and produce status 'empty' with zero proposals.
+    const emptyTax = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_risk_audit_brief',
+        month: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'tax-empty-000001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyTax.status).toBe('empty');
+    expect(emptyTax.itemCount).toBe(0);
+    expect(emptyTax.createdProposalIds).toEqual([]);
+    expect(emptyTax.postedEntriesCreated).toBe(0);
+    expect(emptyTax.outboundSendsCreated).toBe(0);
+    expect(emptyTax.bankTransfersCreated).toBe(0);
+
+    // Seed one active recurring expense template with a secret free-text label that must NOT leak into the draft payload.
+    const secretLabel = 'Secret Rent Landlord Nguyen Van A 0123456789';
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.recurring_expense_template
+           (org_id, legal_entity_id, label, category, voucher_type, amount, expense_account, cash_account, day_of_month, active)
+         VALUES ($1, $2, $3, 'rent', 'bank_debit', 5000000::numeric, '6422', '1121', 5, true)`,
+        [orgId, entityId, secretLabel],
+      );
+    });
+
+    const recRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'recurring_expense_draft_pack',
+        month: '2026-10',
+        legalEntityId: entityId,
+        maxTemplates: 10,
+        idempotencyKey: 'w37-rec-pack-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(recRes.status).toBe('prepared');
+    expect(recRes.itemCount).toBe(1);
+    expect(recRes.totalAmount).toBe('5000000');
+    expect(recRes.postedEntriesCreated).toBe(0);
+    expect(recRes.outboundSendsCreated).toBe(0);
+    expect(recRes.bankTransfersCreated).toBe(0);
+
+    const recDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: recRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(recDetail.vyLyDraft?.draftType).toBe('recurring_expense_draft_pack');
+    expect(JSON.stringify(recDetail.vyLyDraft)).not.toContain(secretLabel);
+
+    // Idempotent replay reuses the existing proposal.
+    const recReplay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'recurring_expense_draft_pack',
+        month: '2026-10',
+        legalEntityId: entityId,
+        maxTemplates: 10,
+        idempotencyKey: 'w37-rec-pack-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(recReplay.status).toBe('reused');
+    expect(recReplay.reusedProposalIds).toEqual(recRes.createdProposalIds);
+
+    // Seed one journal entry so tax_risk_audit_brief moves out of no_data and prepares a review-only draft.
+    const txEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-15'::date, 'Seed activity for tax risk brief', 'finance.manual', $3, $4)`,
+        [orgId, txEntryId, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 1000000::numeric, 0, $3),
+                ($1, $2, 2, '1121', 0, 1000000::numeric, $3)`,
+        [orgId, txEntryId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const populatedTax = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_risk_audit_brief',
+        month: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'tax-brief-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(populatedTax.status).toBe('prepared');
+    expect(populatedTax.createdProposalIds).toHaveLength(1);
+    expect(populatedTax.postedEntriesCreated).toBe(0);
+    expect(populatedTax.outboundSendsCreated).toBe(0);
+    expect(populatedTax.bankTransfersCreated).toBe(0);
+
+    const taxDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: populatedTax.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(taxDetail.vyLyDraft?.draftType).toBe('tax_risk_audit_brief');
+    if (taxDetail.vyLyDraft?.draftType === 'tax_risk_audit_brief') {
+      expect(taxDetail.vyLyDraft.hasData).toBe(true);
+      expect(taxDetail.vyLyDraft.riskBand).not.toBe('no_data');
+    }
+  });
 });
