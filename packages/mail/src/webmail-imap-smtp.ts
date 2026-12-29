@@ -469,6 +469,21 @@ const IMAP_SYSTEM_FOLDER_NAMES: ReadonlyMap<string, ImapSystemFolderKind> = new 
   ).flatMap(([kind, names]) => names.map((name) => [name.normalize('NFC'), kind] as const)),
 );
 
+// The plain names most servers use themselves; the others are mostly folders a mail program added next to them.
+const IMAP_USUAL_FOLDER_NAMES: ReadonlySet<string> = new Set([
+  'sent',
+  'sent items',
+  'drafts',
+  'archive',
+  'spam',
+  'junk',
+  'trash',
+  'deleted items',
+]);
+
+/** How sure a match is, lowest first: 0 special-use flag, 1 usual top-level name, 2 usual name under INBOX, 3 other. */
+type ImapFolderMatch = { kind: WebmailFolderKind; rank: 0 | 1 | 2 | 3 };
+
 /**
  * Decodes an IMAP folder name from modified UTF-7 (RFC 3501 section 5.1.3), for display and name matching only:
  * commands must keep the name exactly as the server gave it. A name that does not decode to clean text (invalid
@@ -485,24 +500,27 @@ export function decodeImapFolderName(wireName: string): string {
     }
     return bytes.swap16().toString('utf16le');
   });
-  return valid && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(decoded) ? decoded : wireName;
+  return valid && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(decoded) ? decoded : wireName;
 }
 
 function classifyImapFolder(
   flags: ReadonlySet<string>,
   name: string,
   delimiter: string | null,
-): { kind: WebmailFolderKind; flagged: boolean } {
+): ImapFolderMatch {
   const fullName = name.trim().normalize('NFC').toLowerCase();
-  if (fullName === 'inbox') return { kind: 'inbox', flagged: false };
+  if (fullName === 'inbox') return { kind: 'inbox', rank: 0 };
   for (const flag of flags) {
     const kind = IMAP_SPECIAL_USE_KINDS.get(flag);
-    if (kind) return { kind, flagged: true };
+    if (kind) return { kind, rank: 0 };
   }
   // Many hosts keep every folder under the inbox ("INBOX.Sent"). Only a direct child counts as a system folder.
   const inboxPrefix = delimiter ? `inbox${delimiter.toLowerCase()}` : null;
-  const ownName = inboxPrefix && fullName.startsWith(inboxPrefix) ? fullName.slice(inboxPrefix.length) : fullName;
-  return { kind: IMAP_SYSTEM_FOLDER_NAMES.get(ownName) ?? 'custom', flagged: false };
+  const underInbox = inboxPrefix !== null && fullName.startsWith(inboxPrefix);
+  const ownName = underInbox ? fullName.slice(inboxPrefix.length) : fullName;
+  const kind = IMAP_SYSTEM_FOLDER_NAMES.get(ownName) ?? 'custom';
+  if (!IMAP_USUAL_FOLDER_NAMES.has(ownName)) return { kind, rank: 3 };
+  return { kind, rank: underInbox ? 2 : 1 };
 }
 
 function parseImapListLine(line: string): { flags: Set<string>; delimiter: string | null; name: string } | null {
@@ -520,11 +538,11 @@ function parseImapListLine(line: string): { flags: Set<string>; delimiter: strin
 }
 
 /**
- * Turns LIST answers into folders, best candidate of each kind first. The sync worker reads only the first few
+ * Turns LIST answers into folders, surest match of each kind first. The sync worker reads only the first few
  * system folders, so a second "sent" or "spam" folder is sorted after every kind's first one, never before.
  */
 function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSummary[] {
-  const found: Array<{ wireName: string; name: string; kind: WebmailFolderKind; flagged: boolean }> = [];
+  const found: Array<ImapFolderMatch & { wireName: string; name: string }> = [];
   for (const line of listLines) {
     if (found.length >= MAX_LIST_FOLDERS) break;
     const parsed = parseImapListLine(line);
@@ -536,7 +554,7 @@ function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSu
   const firstOfKind = new Map<WebmailFolderKind, (typeof found)[number]>();
   for (const folder of found) {
     const first = firstOfKind.get(folder.kind);
-    if (!first || (folder.flagged && !first.flagged)) firstOfKind.set(folder.kind, folder);
+    if (!first || folder.rank < first.rank) firstOfKind.set(folder.kind, folder);
   }
 
   let customSort = 100;
@@ -547,8 +565,9 @@ function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSu
       else if (folder.kind === 'inbox') sortOrder = 10;
       else {
         const base = IMAP_KIND_SORT_ORDER[folder.kind];
-        // Duplicates land on 70 to 90: after every first folder (10 to 60) and before custom folders (100 and up).
-        sortOrder = firstOfKind.get(folder.kind) === folder ? base : 60 + base / 2;
+        // Duplicates come after every first folder (10 to 60) and before custom folders (100 and up), sure ones first.
+        const duplicateBase = folder.rank <= 1 ? 60 : 70;
+        sortOrder = firstOfKind.get(folder.kind) === folder ? base : duplicateBase + base / 10;
       }
       return {
         providerFolderId: folder.wireName.slice(0, 256),

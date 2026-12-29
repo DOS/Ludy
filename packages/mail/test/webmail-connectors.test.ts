@@ -1396,11 +1396,28 @@ describe('@ludy/mail webmail connectors', () => {
       ['Archive', 'archive', 40],
       ['Junk', 'spam', 50],
       ['Trash', 'trash', 60],
-      ['Sent Items', 'sent', 70],
-      ['Sent Messages', 'sent', 70],
-      ['Spam', 'spam', 85],
+      ['Sent Items', 'sent', 62],
+      ['Spam', 'spam', 65],
+      ['Sent Messages', 'sent', 72],
       ['Work', 'custom', 100],
     ]);
+  });
+
+  it('never lets a folder a mail program added push out the usual one (#13790)', async () => {
+    const names = ['INBOX', 'Archive', 'Deleted Items', 'Deleted Messages', 'Junk', 'Sent', 'Sent Messages', 'Trash'];
+    const { folders } = await listImapFolders({ plain: names.map((name) => `() "/" "${name}"`) });
+    // The sync worker reads the first six.
+    expect(folders.slice(0, 6).map((folder) => folder.providerFolderId)).toEqual([
+      'INBOX',
+      'Sent',
+      'Archive',
+      'Junk',
+      'Deleted Items',
+      'Trash',
+    ]);
+
+    const nested = await listImapFolders({ plain: ['() "." "INBOX.Deleted Messages"', '() "." INBOX.Trash'] });
+    expect(nested.folders.map((folder) => folder.providerFolderId)).toEqual(['INBOX.Trash', 'INBOX.Deleted Messages']);
   });
 
   it('skips a malformed LIST answer without heavy backtracking (#13790)', async () => {
