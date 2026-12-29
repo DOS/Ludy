@@ -111,4 +111,23 @@ describe('enrichVarianceMemoWithAi', () => {
     expect(failedOut.aiProse).toContain('Tổng hợp kỳ 2026-11');
     expect(failedOut.aiProse).toContain('1 trọng yếu');
   });
+
+  it('never forwards legal-entity names from memo.summary when no material or moderate variance exists', async () => {
+    const draftProse = vi.fn(async (facts) => {
+      expect(facts.deterministicSummary).not.toContain('Nguyen Van A');
+      expect(facts.deterministicSummary).toContain('Tổng hợp kỳ 2026-11');
+      return { kind: 'prose' as const, prose: facts.deterministicSummary };
+    });
+    const ai = varianceMemoAi({ draftProse }, new DraftBudget());
+    const cleanMemo = makeMemo({
+      counts: { material: 0, moderate: 0, aligned: 3, zeroBaseline: 0, missingSource: 0, total: 3 },
+      summaryVi: 'Hộ kinh doanh Nguyen Van A: số liệu khớp.',
+      summaryEn: 'Household Nguyen Van A: figures align.',
+    });
+
+    const out = await enrichVarianceMemoWithAi(ai, ORG_ID, USER_ID, cleanMemo, true, 'vi');
+    expect(out.aiState).toBe('used');
+    expect(out.aiProse).not.toContain('Nguyen Van A');
+    expect(draftProse).toHaveBeenCalledTimes(1);
+  });
 });

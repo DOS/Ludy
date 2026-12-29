@@ -493,6 +493,71 @@ describe('cashflow-tax-trends domain', () => {
     expect(memo.missingSources.some((m) => m.key === 'cit_data')).toBe(false);
     expect(memo.items.some((i) => i.id === 'cit_3334')).toBe(false);
   });
+
+  it('keeps DSO/DPO at 0 when ending balance is fully settled and includes zero-VAT periods in spike baselines', () => {
+    const res = analyzeCashflowTaxTrends({
+      legalEntityId: ENTITY,
+      endPeriod: '2026-06',
+      lookbackMonths: 3,
+      points: [
+        {
+          period: '2026-04',
+          hasJournalEntries: true,
+          hasBankFlows: false,
+          hasVatActivity: true,
+          bankInflow: null,
+          bankOutflow: null,
+          endingCash: null,
+          revenue: '100000000',
+          cogsOrExpense: '60000000',
+          outputVat: '10000000',
+          inputVat: '0',
+          vatPayable: '10000000',
+          receivablesClosing: '300000000', // 90d
+          payablesClosing: '180000000', // 90d
+        },
+        {
+          period: '2026-05',
+          hasJournalEntries: true,
+          hasBankFlows: false,
+          hasVatActivity: true,
+          bankInflow: null,
+          bankOutflow: null,
+          endingCash: null,
+          revenue: '100000000',
+          cogsOrExpense: '60000000',
+          outputVat: '0',
+          inputVat: '0',
+          vatPayable: '0',
+          receivablesClosing: '0',
+          payablesClosing: '0',
+        },
+        {
+          period: '2026-06',
+          hasJournalEntries: true,
+          hasBankFlows: false,
+          hasVatActivity: true,
+          bankInflow: null,
+          bankOutflow: null,
+          endingCash: null,
+          revenue: '100000000',
+          cogsOrExpense: '60000000',
+          outputVat: '10000000',
+          inputVat: '0',
+          vatPayable: '10000000',
+          receivablesClosing: '0', // fully paid -> DSO 0, no stale 90d alert
+          payablesClosing: '0', // fully paid -> DPO 0, no stale 90d alert
+        },
+      ],
+    });
+    expect(res.summary.latestDsoDays).toBe('0');
+    expect(res.summary.latestDpoDays).toBe('0');
+    expect(res.alerts.some((a) => a.code === 'DSO_SPIKE')).toBe(false);
+    expect(res.alerts.some((a) => a.code === 'DPO_SPIKE')).toBe(false);
+    const vatSpike = res.alerts.find((a) => a.code === 'VAT_PAYABLE_SPIKE');
+    expect(vatSpike).toBeDefined();
+    expect(vatSpike?.baselineValue).toBe('5000000');
+  });
 });
 
 describe('close-summary-draft domain', () => {

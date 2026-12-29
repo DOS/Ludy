@@ -223,7 +223,7 @@ function computeTurnoverDays(
   if (balance === null || flow === null) return null;
   const balDec = toDec(balance);
   const flowDec = toDec(flow);
-  if (flowDec.lessThanOrEqualTo(0) || balDec.lessThanOrEqualTo(0)) return null;
+  if (flowDec.lessThanOrEqualTo(0) || balDec.isNegative()) return null;
   const days = new TrendDecimal(daysInCalendarMonth(period));
   return canonical(balDec.div(flowDec).times(days).toDecimalPlaces(1, Decimal.ROUND_HALF_UP));
 }
@@ -529,7 +529,7 @@ export function analyzeCashflowTaxTrends(input: {
     if (valid.length < 2) return;
     const latest = valid[valid.length - 1]!;
     const latestVal = toDec(getter(latest)!);
-    const priorVals = valid.slice(0, -1).map((p) => toDec(getter(p)!)).filter((v) => v.greaterThan(0));
+    const priorVals = valid.slice(0, -1).map((p) => toDec(getter(p)!));
     const baseAvg = avgDec(priorVals);
     if (!baseAvg || baseAvg.lessThanOrEqualTo(0)) return;
     const diff = latestVal.minus(baseAvg);

@@ -35,7 +35,7 @@ function alertSeverityVariant(
 }
 
 export interface CashflowTaxTrendsCardContentProps {
-  trends: CashflowTaxTrendsOut;
+  trends?: CashflowTaxTrendsOut | undefined;
   lookback: Lookback;
   onLookbackChange?: ((next: Lookback) => void) | undefined;
   className?: string | undefined;
@@ -52,9 +52,9 @@ export function CashflowTaxTrendsCardContent({
   const headingId = useId();
   const selectId = useId();
   const captionId = useId();
-  const currency = trends.currency || 'VND';
+  const currency = trends?.currency || 'VND';
   const fmt = (raw: string) => formatMoney(raw, locale, currency);
-  const summaryText = locale === 'en' ? trends.summaryEn : trends.summaryVi;
+  const summaryText = trends ? (locale === 'en' ? trends.summaryEn : trends.summaryVi) : '';
 
   return (
     <article
@@ -69,10 +69,12 @@ export function CashflowTaxTrendsCardContent({
               <h3 id={headingId} className="text-base font-semibold text-foreground">
                 {t('title')}
               </h3>
-              <Badge variant="outline">
-                {trends.windowStartPeriod} - {trends.windowEndPeriod}
-              </Badge>
-              {!trends.hasData && (
+              {trends && (
+                <Badge variant="outline">
+                  {trends.windowStartPeriod} - {trends.windowEndPeriod}
+                </Badge>
+              )}
+              {trends && !trends.hasData && (
                 <Badge variant="secondary" data-testid="trends-nodata-badge">
                   {t('status.noData')}
                 </Badge>
@@ -103,7 +105,9 @@ export function CashflowTaxTrendsCardContent({
           )}
         </header>
 
-        {!trends.hasData ? (
+        {!trends ? (
+          <CardSkeleton className="min-h-32" />
+        ) : !trends.hasData ? (
           <div data-testid="trends-empty">
             <Empty title={t('emptyTitle')} hint={summaryText} />
           </div>
@@ -303,9 +307,6 @@ export function CashflowTaxTrendsCard({
   enabled?: boolean;
   className?: string;
 }) {
-  const t = useTranslations('financeCashflowTaxTrends');
-  const headingId = useId();
-  const selectId = useId();
   const [lookback, setLookback] = useState<Lookback>(6);
 
   const query = useQuery<CashflowTaxTrendsOut>({
@@ -326,44 +327,6 @@ export function CashflowTaxTrendsCard({
         refetch={() => void query.refetch()}
         isFetching={query.isFetching}
       />
-    );
-  }
-
-  // Keep the lookback <select> mounted while fetching a new window so keyboard/screen-reader focus is never lost.
-  if (!query.data) {
-    return (
-      <article aria-labelledby={headingId} className={cn('min-w-0', className)} data-testid="cashflow-tax-trends-card">
-        <Card padding="md" className="min-w-0 space-y-4 sm:p-5">
-          <header className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <h3 id={headingId} className="text-base font-semibold text-foreground">
-                {t('title')}
-              </h3>
-              <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
-            </div>
-            <label htmlFor={selectId} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground">
-              <span className="whitespace-nowrap">{t('lookbackLabel')}</span>
-              <NativeSelect
-                id={selectId}
-                value={String(lookback)}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (v === 3 || v === 4 || v === 5 || v === 6) setLookback(v);
-                }}
-                className="w-28 [&_select]:min-h-11"
-                data-testid="trends-lookback-select"
-              >
-                {([3, 4, 5, 6] as const).map((m) => (
-                  <NativeSelectOption key={m} value={String(m)}>
-                    {t('lookbackOption', { count: String(m) })}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </label>
-          </header>
-          <CardSkeleton className="min-h-32" />
-        </Card>
-      </article>
     );
   }
 
