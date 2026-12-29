@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Public exports for Ludy Mail 3-pane webmail UI components (Slice 3a).
-export { MailComposer, type MailComposerProps } from './mail-composer.tsx';
+export {
+  MailComposer,
+  type MailComposerLabels,
+  type MailComposerProps,
+} from './mail-composer.tsx';
+export {
+  applyPlainTextList,
+  computeMinimalTextDiff,
+  extractDroppedFiles,
+  hasDraggedFiles,
+  insertPlainTextLink,
+  validateMailLinkUrl,
+  type MailLinkValidationError,
+  type MailLinkValidationResult,
+  type TextEditResult,
+} from './mail-composer-format.ts';
 export { MailFolderRail, type MailFolderRailProps } from './mail-folder-rail.tsx';
 export { MailMessageFrame, type MailMessageFrameProps } from './mail-message-frame.tsx';
 export { MailThreadList, type MailThreadListLabels, type MailThreadListProps } from './mail-thread-list.tsx';

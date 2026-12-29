@@ -2127,17 +2127,16 @@ export function MailPage() {
     }
   }, [activeMailboxId, activeThreadId, composerDraft, invalidateMailQueries, t]);
 
-  const handleFileInputChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const file = event.target.files?.[0];
-      event.target.value = '';
-      if (!file || !activeMailboxId) return;
+  const uploadSingleAttachmentFile = useCallback(
+    async (file: File, expectedSessionId?: number): Promise<boolean> => {
+      if (!activeMailboxId) return false;
+      const sessionId = expectedSessionId ?? composerSessionIdRef.current;
+      if (sessionId !== composerSessionIdRef.current) return false;
       if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
         setActionError(t('attachmentsUploadTooLarge'));
-        return;
+        return true;
       }
-      if (!latestDraftRef.current && !composerDraft) return;
-      const sessionId = composerSessionIdRef.current;
+      if (!latestDraftRef.current && !composerDraft) return false;
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
         autosaveTimerRef.current = null;
@@ -2149,7 +2148,7 @@ export function MailPage() {
         // Read and encode file bytes before joining the unified draft FIFO queue
         // so no await occurs between acquiring the slot, reading draftVersion, and uploading.
         const buffer = await file.arrayBuffer();
-        if (sessionId !== composerSessionIdRef.current) return;
+        if (sessionId !== composerSessionIdRef.current) return false;
         const contentBase64 = arrayBufferToBase64(buffer);
         const previousOp = draftOpQueueRef.current;
         let releaseOp: () => void = () => undefined;
@@ -2158,19 +2157,19 @@ export function MailPage() {
         });
         try {
           await previousOp.catch(() => undefined);
-          if (sessionId !== composerSessionIdRef.current) return;
+          if (sessionId !== composerSessionIdRef.current) return false;
           if (autosaveTimerRef.current) {
             clearTimeout(autosaveTimerRef.current);
             autosaveTimerRef.current = null;
             pendingAutosaveSessionAfterUploadRef.current = sessionId;
           }
           const currentDraft = latestDraftRef.current ?? composerDraft;
-          if (!currentDraft) return;
+          if (!currentDraft) return false;
           if (composerConflictRef.current) {
             uploadFailureCounterRef.current += 1;
             lastUploadErrorRef.current = t('attachmentsUploadError');
             setActionError(t('attachmentsUploadError'));
-            return;
+            return false;
           }
 
           let messageId = currentDraft.draftId ?? null;
@@ -2182,7 +2181,7 @@ export function MailPage() {
               sessionId,
               skipQueue: true,
             });
-            if (sessionId !== composerSessionIdRef.current) return;
+            if (sessionId !== composerSessionIdRef.current) return false;
             messageId = saved.message.id;
             draftVersion = saved.draftVersion;
             draftThreadId = saved.threadId;
@@ -2238,7 +2237,7 @@ export function MailPage() {
             draftContentHash: uploaded.draftContentHash,
             attachments: mergedSessionAttachments,
           });
-          if (sessionId !== composerSessionIdRef.current) return;
+          if (sessionId !== composerSessionIdRef.current) return false;
           if (latestDraftRef.current) {
             const hasAtt = latestDraftRef.current.attachments.some(
               (a) => a.id === uploadedAttachment.id,
@@ -2286,20 +2285,23 @@ export function MailPage() {
             state: 'synced',
             message: t('attachmentsUploaded', { filename: sanitizeAttachmentFilename(file.name) }),
           });
+          return true;
         } finally {
           releaseOp();
         }
       } catch (err) {
-        if (sessionId !== composerSessionIdRef.current) return;
+        if (sessionId !== composerSessionIdRef.current) return false;
         uploadFailureCounterRef.current += 1;
         const msg = errorMessage(err);
         lastUploadErrorRef.current = msg || t('attachmentsUploadError');
         const conflict = extractDraftConflict(err, msg);
         if (conflict) {
+          composerConflictRef.current = conflict;
           setComposerConflict(conflict);
-        } else {
-          setActionError(msg || t('attachmentsUploadError'));
+          return false;
         }
+        setActionError(msg || t('attachmentsUploadError'));
+        return true;
       } finally {
         activeAttachmentUploadsRef.current = Math.max(0, activeAttachmentUploadsRef.current - 1);
         setUploadingAttachmentCount(activeAttachmentUploadsRef.current);
@@ -2329,6 +2331,30 @@ export function MailPage() {
       scheduleDebouncedAutosave,
       t,
     ],
+  );
+
+  const uploadAttachmentFiles = useCallback(
+    async (files: readonly File[]) => {
+      const startSessionId = composerSessionIdRef.current;
+      for (const file of files) {
+        if (composerSessionIdRef.current !== startSessionId || composerConflictRef.current) {
+          break;
+        }
+        const okToContinue = await uploadSingleAttachmentFile(file, startSessionId);
+        if (!okToContinue) break;
+      }
+    },
+    [uploadSingleAttachmentFile],
+  );
+
+  const handleFileInputChange = useCallback(
+    async (event: ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+      await uploadSingleAttachmentFile(file);
+    },
+    [uploadSingleAttachmentFile],
   );
 
   const mergeQueuedDraftWithLatest = useCallback((queued: QueuedUndoSend): MailComposerDraft => {
@@ -3478,6 +3504,9 @@ export function MailPage() {
             });
           }}
           onAttachFiles={() => fileInputRef.current?.click()}
+          onDropFiles={(files) => {
+            void uploadAttachmentFiles(files);
+          }}
           onRemoveAttachment={(attachmentId) => {
             const base = latestDraftRef.current ?? composerDraft;
             if (!base) return;
@@ -3599,6 +3628,29 @@ export function MailPage() {
             draftBadge: t('printDialogDraftBadge'),
             failedBadge: t('printDialogFailedBadge'),
             ambiguousBadge: t('printDialogAmbiguousBadge'),
+          }}
+          composerLabels={{
+            formatToolbarLabel: t('composerFormatToolbarLabel'),
+            bulletListLabel: t('composerBulletListLabel'),
+            bulletListAria: t('composerBulletListAria'),
+            numberedListLabel: t('composerNumberedListLabel'),
+            numberedListAria: t('composerNumberedListAria'),
+            insertLinkLabel: t('composerInsertLinkLabel'),
+            insertLinkAria: t('composerInsertLinkAria'),
+            plainTextNote: t('composerPlainTextNote'),
+            linkPanelLabel: t('composerLinkPanelLabel'),
+            linkUrlLabel: t('composerLinkUrlLabel'),
+            linkUrlPlaceholder: t('composerLinkUrlPlaceholder'),
+            linkTextLabel: t('composerLinkTextLabel'),
+            linkTextPlaceholder: t('composerLinkTextPlaceholder'),
+            linkInsertSubmit: t('composerLinkInsertSubmit'),
+            linkCancel: t('composerLinkCancel'),
+            linkErrorEmpty: t('composerLinkErrorEmpty'),
+            linkErrorControlChars: t('composerLinkErrorControlChars'),
+            linkErrorInvalidScheme: t('composerLinkErrorInvalidScheme'),
+            linkErrorInvalidUrl: t('composerLinkErrorInvalidUrl'),
+            dropzoneTitle: t('composerDropzoneTitle'),
+            dropzoneHint: t('composerDropzoneHint'),
           }}
           onDownloadAttachment={(att) => void handleDownloadAttachment(att)}
           onPreviewAttachment={(att) => void handlePreviewAttachment(att)}

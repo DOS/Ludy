@@ -9,7 +9,7 @@ import { Button } from '@ludy/ui/components/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
-import { MailComposer } from './mail-composer.tsx';
+import { MailComposer, type MailComposerLabels } from './mail-composer.tsx';
 import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
 import { buildEmlFilename, buildThreadEml, downloadEmlFile } from './mail-export.ts';
 import {
@@ -84,6 +84,7 @@ export interface MailThreadReaderProps {
   aiDraftLabel?: string | undefined;
   labels?: Partial<MailThreadReaderLabels> | undefined;
   printLabels?: Partial<MailThreadPrintLabels> | undefined;
+  composerLabels?: Partial<MailComposerLabels> | undefined;
   canSend?: boolean | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
   composerConflict?: MailDraftConflict | null | undefined;
@@ -117,6 +118,7 @@ export interface MailThreadReaderProps {
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
+  onDropFiles?: ((files: File[]) => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
   onCloseComposer?: (() => void) | undefined;
@@ -148,6 +150,7 @@ export function MailThreadReader({
   aiDraftLabel = 'Vy gợi ý trả lời',
   labels,
   printLabels,
+  composerLabels,
   canSend = true,
   composerDraft = null,
   composerConflict = null,
@@ -181,6 +184,7 @@ export function MailThreadReader({
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
+  onDropFiles,
   onRemoveAttachment,
   onRequestAiDraft,
   onCloseComposer,
@@ -1021,12 +1025,14 @@ export function MailThreadReader({
               saving={composerSaving}
               readOnly={!canSend}
               attachmentSlot={attachmentSlot}
+              labels={composerLabels}
               onSend={onSendEmail}
               onSaveDraft={onSaveDraft}
               onDraftChange={onDraftChange}
               onReloadDraft={onReloadDraft}
               onOverwriteDraft={onOverwriteDraft}
               onAttachFiles={onAttachFiles}
+              onDropFiles={onDropFiles}
               onRemoveAttachment={onRemoveAttachment}
               onRequestAiDraft={
                 thread && (composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all')
