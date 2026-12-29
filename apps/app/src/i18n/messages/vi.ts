@@ -59985,6 +59985,7 @@ export const vi = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'Tháng này chưa kết thúc nên chưa xuất được tờ khai 01/CNKD; xuất được từ ngày hôm sau ngày cuối tháng',
       CASH_FORECAST_ITEM_LIMIT: 'Mỗi pháp nhân chỉ nhập được tối đa 100 khoản dự kiến; hãy xóa bớt một khoản trước khi thêm khoản mới.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'Mỗi pháp nhân chỉ lưu được tối đa 100 mẫu chi phí định kỳ; hãy xóa bớt một mẫu trước khi thêm mới.',
+      RECURRING_ALREADY_GENERATED: 'Mẫu chi phí định kỳ này đã có đề xuất chứng từ đang chờ duyệt hoặc đã ghi sổ trong tháng.',
       PERIOD_ALREADY_COLLECTED: 'Kỳ hóa đơn này đã ghi nhận thanh toán từ nháp trước đó, không thể tạo lại yêu cầu thu tiền mới.',
       RECURRING_SALES_DATE_RANGE: 'Ngày lập hoặc ngày kết thúc của lịch hóa đơn định kỳ không hợp lệ.',
       RECURRING_SALES_ENDED: 'Lịch hóa đơn bán ra định kỳ đã kết thúc, không thể tạo thêm bản nháp.',
@@ -64337,9 +64338,11 @@ export const vi = {
     },
     finance: {
       flow: {
+        budget_alerts: 'Tìm nhóm chi phí chạm ngưỡng cảnh báo ngân sách cho quy trình tự động',
         overdue_candidates: 'Tìm hóa đơn quá hạn đủ điều kiện quét cho quy trình tự động',
         prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
+        recurring_candidates: 'Tìm mẫu chi phí định kỳ đến hạn chưa có chứng từ nháp cho quy trình tự động',
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       partner: {

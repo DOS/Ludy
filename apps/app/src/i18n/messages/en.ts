@@ -59952,6 +59952,7 @@ export const en = {
       HOUSEHOLD_CNKD_MONTH_OPEN: 'This month has not ended yet, so the 01/CNKD file cannot be made; it is available the day after the month ends',
       CASH_FORECAST_ITEM_LIMIT: 'An entity holds at most 100 expected items; remove one before adding another.',
       RECURRING_EXPENSE_TEMPLATE_LIMIT: 'An entity holds at most 100 recurring fixed-expense templates; remove one before adding another.',
+      RECURRING_ALREADY_GENERATED: 'This recurring fixed-expense template already has a pending or posted voucher proposal for the month.',
       PERIOD_ALREADY_COLLECTED: 'This billing period already has a recorded payment from an earlier draft and cannot generate a duplicate collection intent.',
       RECURRING_SALES_DATE_RANGE: 'The recurring sales invoice schedule date range is invalid.',
       RECURRING_SALES_ENDED: 'This recurring sales invoice schedule has ended and cannot generate new drafts.',
@@ -64304,9 +64305,11 @@ export const en = {
     },
     finance: {
       flow: {
+        budget_alerts: 'Find expense budget categories crossing alert thresholds for an automation flow',
         overdue_candidates: 'Find overdue customer invoices eligible for an automation flow sweep',
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
+        recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       partner: {
