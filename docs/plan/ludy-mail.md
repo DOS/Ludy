@@ -168,7 +168,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
 
 - **Pagination and indexes:**
   - Per-folder thread list queries use keyset pagination on `ludy_mail.thread_folder(org_id, mailbox_id, folder_id, last_message_at DESC, thread_id DESC)` with a hard cap (`limit <= 50`). Never load unbounded thread lists.
-  - Full-text search uses a dedicated GIN index on `ludy_mail.message.search_tsv` (subject + sender + bounded body text) scoped by `(org_id, mailbox_id)`.
+  - Full-text search uses a dedicated GIN index on `ludy_mail.message.search_tsv` (subject + sender + To/Cc recipients + bounded body text) scoped by `(org_id, mailbox_id)`. It holds the words as written and, through `ludy_kernel.search_vector`, without accents: a search ignores Vietnamese accents and matches the start of each word, so `bao gia`, `hop do` and `example.com` find `Báo giá`, `hợp đồng` and `an@example.com`. Bcc is not indexed (#13745).
   - Idempotent sync uses a unique index on `(org_id, mailbox_id, provider_message_id)`.
 - **BlobStore prefix registration (`packages/kernel-runtime/src/storage.ts`):**
   - Slice 1/2 registers `mail/<org_id>/<sha256>` in `KEY_PATTERN`, `isContentAddressedKey`, and `LISTED_KEY` (`'mail/'`) inside `packages/kernel-runtime/src/storage.ts` (protected path) along with storage unit tests and org-purge cleanup of BOTH `message_attachment.storage_key` and `message.sanitized_html_key`.

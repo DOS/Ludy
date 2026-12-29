@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
 // Folder, thread, message, search, and preview-source queries + thread state mutations.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   MAIL_INLINE_PICTURE_TYPES,
@@ -530,6 +530,18 @@ export async function refreshFolderUnreadCounts(
 // Queries
 // ============================================================================
 
+/**
+ * What the person typed, as a tsquery for ludy_mail.message.search_tsv or ludy_kernel.search_vector (#13745).
+ * Latin text also matches without accents and by the start of each word. Folding drops other scripts, so a search
+ * that holds one (Chinese, Korean...) keeps to the words as typed instead of matching on what is left of it.
+ */
+function mailSearchQuery(search: string): RawBuilder<unknown> {
+  const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})`;
+  const hasOtherScript = /[^\p{Script=Latin}\P{L}]/u.test(search);
+  if (hasOtherScript) return asTyped;
+  return sql`(${asTyped} || COALESCE(ludy_kernel.search_query(${search}), ''::pg_catalog.tsquery))`;
+}
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -655,7 +667,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
-          AND m.search_tsv @@ pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})
+          AND m.search_tsv @@ ${mailSearchQuery(search)}
       )`);
     }
 
@@ -1033,6 +1045,7 @@ export const mailAttachmentList = defineQuery({
           sql<boolean>`a.filename ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`t.subject ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`m.from_address ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`ludy_kernel.search_vector(a.filename || ' ' || t.subject || ' ' || m.from_address || ' ' || COALESCE(m.from_name, '')) @@ ${mailSearchQuery(input.search!)}`,
         ]),
       );
     }
