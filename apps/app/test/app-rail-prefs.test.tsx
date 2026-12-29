@@ -307,6 +307,18 @@ describe('app-rail-prefs', () => {
     expect(store.has(`${APP_RAIL_V2_MIGRATED_STORAGE_PREFIX}acme`)).toBe(false);
   });
 
+  it('preserves unmigrated hidden teamwork when toggling another app before org-scoped migration (#13691)', () => {
+    store.set('ludy-app-rail-hidden:gamma', JSON.stringify(['teamwork']));
+    toggleAppRailHidden('gamma', 'finance');
+    expect(readAppRailHidden('gamma')).toEqual(['finance']);
+    expect(store.get('ludy-app-rail-hidden:gamma')).toBe(JSON.stringify(['finance', 'teamwork']));
+    expect(store.has(appRailV2MigratedStorageKey('gamma')!)).toBe(false);
+
+    expect(migrateAppRailPrefsV2('gamma', { legacyPinnedPaths: ['/$slug/mail'] })).toBe(true);
+    expect(readAppRailHidden('gamma')).toEqual(['finance', 'calendar', 'meetings', 'work', 'notes']);
+    expect(store.get(appRailV2MigratedStorageKey('gamma')!)).toBe('1');
+  });
+
   it('sets v2 marker immediately on read when hidden has no legacy teamwork entry (#13691)', () => {
     store.set('ludy-app-rail-order:beta', JSON.stringify(['finance', 'teamwork']));
     store.set('ludy-app-rail-hidden:beta', JSON.stringify(['hr']));

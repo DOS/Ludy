@@ -529,7 +529,9 @@ export function OrgLayout() {
       !navPrefsQuery.isPlaceholderData &&
       (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
     if (!hasLiveNavPrefs && !navPrefsQuery.isError) return;
-    const legacyPaths = hasLiveNavPrefs ? navPrefsQuery.data.pinnedPaths : readAppRailPins(pinScope);
+    const legacyPaths = hasLiveNavPrefs
+      ? [...new Set([...navPrefsQuery.data.pinnedPaths, ...readAppRailPins(pinScope)])]
+      : readAppRailPins(pinScope);
     migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
   }, [
     activeQueryClient,

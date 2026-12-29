@@ -956,11 +956,16 @@ export function setAppRailHidden(
   const store = localStorageOrNull();
   if (store) {
     try {
-      if (normalized.length === 0) {
+      const markerKey = appRailV2MigratedStorageKey(orgKey);
+      const markerUnset = Boolean(markerKey && !v2MigratedMemoryKeys.has(markerKey) && store.getItem(markerKey) !== '1');
+      const rawBefore = markerUnset ? readRawStringArray(store, key) : null;
+      const preserveLegacyTeamwork = Boolean(rawBefore && rawBefore.includes(LEGACY_TEAMWORK_APP_ID));
+      if (normalized.length === 0 && !preserveLegacyTeamwork) {
         store.removeItem(key);
         hiddenSnapshotCache.delete(key);
       } else {
-        const serialized = JSON.stringify(normalized);
+        const persisted = preserveLegacyTeamwork ? [...normalized, LEGACY_TEAMWORK_APP_ID] : normalized;
+        const serialized = JSON.stringify(persisted);
         store.setItem(key, serialized);
         hiddenSnapshotCache.set(key, { raw: serialized, ids: normalized });
       }
