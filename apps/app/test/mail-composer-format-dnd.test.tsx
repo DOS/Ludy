@@ -11,8 +11,10 @@ import {
   extractDroppedFiles,
   formatSessionAttachmentFailureSummary,
   hasDraggedFiles,
+  hasSessionUploadFailureSince,
   insertPlainTextLink,
   partitionDroppedFilesBySize,
+  rebindSessionAttachmentFailures,
   validateMailLinkUrl,
 } from '../src/components/mail/mail-composer-format.ts';
 import { MailComposer } from '../src/components/mail/mail-composer.tsx';
@@ -257,13 +259,17 @@ describe('mail-composer-format helpers (#13883)', () => {
     });
   });
 
-  it('tracks per-file session attachment failures across drops, conflicts, retries, and session switches', () => {
+  it('tracks per-file session attachment failures across drops, same-name collisions, retries, reloads, and session isolation', () => {
     const hint = 'Dismiss this notice to send without the unattached files.';
+    const fileA = { name: 'a.pdf', size: 100, lastModified: 1 };
+    const fileB = { name: 'b.pdf', size: 200, lastModified: 2 };
+    const fileC = { name: 'c.pdf', size: 300, lastModified: 3 };
+    const huge = { name: 'huge.pdf', size: 900_000, lastModified: 4 };
 
     // Consecutive failing drops accumulate without overwriting earlier filenames.
-    let state = addSessionAttachmentFailure(null, 1, 'a.pdf', 'Conflict');
-    state = addSessionAttachmentFailure(state, 1, 'b.pdf', 'Skipped');
-    state = addSessionAttachmentFailure(state, 1, 'c.pdf', 'Skipped');
+    let state = addSessionAttachmentFailure(null, 1, fileA, 'Conflict');
+    state = addSessionAttachmentFailure(state, 1, fileB, 'Skipped');
+    state = addSessionAttachmentFailure(state, 1, fileC, 'Skipped');
     const conflictSummary = formatSessionAttachmentFailureSummary(state, 1, hint);
     expect(conflictSummary).toContain('a.pdf');
     expect(conflictSummary).toContain('b.pdf');
@@ -271,23 +277,43 @@ describe('mail-composer-format helpers (#13883)', () => {
     expect(conflictSummary).toContain(hint);
 
     // Oversized file in a second drop stays alongside prior failures.
-    state = addSessionAttachmentFailure(state, 1, 'huge.pdf', 'Too large');
+    state = addSessionAttachmentFailure(state, 1, huge, 'Too large');
     expect(state.failures.map((f) => f.filename)).toEqual(['a.pdf', 'b.pdf', 'c.pdf', 'huge.pdf']);
 
-    // Retrying and succeeding on failed files clears them individually; clearing the last unblocks Send.
-    let cleared = clearSessionAttachmentFailure(state, 1, 'a.pdf');
-    cleared = clearSessionAttachmentFailure(cleared, 1, 'b.pdf');
-    cleared = clearSessionAttachmentFailure(cleared, 1, 'c.pdf');
+    // Distinct same-name files (different size/lastModified) never clear each other's failure.
+    const dupFail = { name: 'invoice.pdf', size: 800_000, lastModified: 10 };
+    const dupOk = { name: 'invoice.pdf', size: 10_000, lastModified: 20 };
+    let dupState = addSessionAttachmentFailure(null, 1, dupFail, 'Too large');
+    dupState = clearSessionAttachmentFailure(dupState, 1, dupOk)!;
+    expect(dupState).not.toBeNull();
+    expect(dupState.failures.map((f) => f.filename)).toEqual(['invoice.pdf']);
+
+    // Retrying and succeeding on the exact failed file clears it; clearing the last unblocks Send.
+    let cleared = clearSessionAttachmentFailure(state, 1, fileA);
+    cleared = clearSessionAttachmentFailure(cleared, 1, fileB);
+    cleared = clearSessionAttachmentFailure(cleared, 1, fileC);
     expect(formatSessionAttachmentFailureSummary(cleared, 1, hint)).toContain('huge.pdf');
-    cleared = clearSessionAttachmentFailure(cleared, 1, 'huge.pdf');
+    cleared = clearSessionAttachmentFailure(cleared, 1, huge);
     expect(cleared).toBeNull();
     expect(formatSessionAttachmentFailureSummary(cleared, 1, hint)).toBeNull();
 
-    // Switching composer sessions ignores stale failures from prior sessions.
-    const oldSessionState = addSessionAttachmentFailure(null, 1, 'old.pdf', 'Network error');
-    expect(formatSessionAttachmentFailureSummary(oldSessionState, 2, hint)).toBeNull();
-    const newSessionState = addSessionAttachmentFailure(oldSessionState, 2, 'new.pdf', 'Network error');
-    expect(newSessionState.failures.map((f) => f.filename)).toEqual(['new.pdf']);
+    // Reloading a draft or restoring a parked mailbox draft rebinds unresolved failures to the new session id.
+    const rebound = rebindSessionAttachmentFailures(state, 5);
+    expect(rebound?.sessionId).toBe(5);
+    expect(formatSessionAttachmentFailureSummary(rebound, 5, hint)).toContain('a.pdf');
+
+    // A failure in composer session B must NOT abort queued send for session A.
+    const counts = new Map<number, { count: number; lastError: string | null }>([
+      [2, { count: 1, lastError: 'Too large (huge.pdf)' }],
+    ]);
+    expect(hasSessionUploadFailureSince(counts, 1, 0)).toEqual({
+      failed: false,
+      lastError: null,
+    });
+    expect(hasSessionUploadFailureSince(counts, 2, 0)).toEqual({
+      failed: true,
+      lastError: 'Too large (huge.pdf)',
+    });
   });
 });
 

@@ -288,6 +288,12 @@ export function partitionDroppedFilesBySize<T extends { size: number }>(
   return { accepted, oversized };
 }
 
+export interface AttachmentFileIdentity {
+  name: string;
+  size?: number | undefined;
+  lastModified?: number | undefined;
+}
+
 export interface SessionAttachmentFailure {
   fileKey: string;
   filename: string;
@@ -299,18 +305,25 @@ export interface SessionAttachmentFailureState {
   failures: readonly SessionAttachmentFailure[];
 }
 
+function attachmentFileKey(file: AttachmentFileIdentity): string {
+  const safeName = sanitizeAttachmentFilename(file.name).toLowerCase();
+  const sizePart = typeof file.size === 'number' ? String(file.size) : '';
+  const modPart = typeof file.lastModified === 'number' ? String(file.lastModified) : '';
+  return `${safeName}\0${sizePart}\0${modPart}`;
+}
+
 /**
- * Records a rejected/failed/skipped attachment for a composer session, keyed by sanitized filename
- * so consecutive drops accumulate without overwriting earlier errors and retries replace cleanly.
+ * Records a rejected/failed/skipped attachment for a composer session, keyed by filename, size,
+ * and lastModified so distinct same-named files never collide and consecutive drops accumulate.
  */
 export function addSessionAttachmentFailure(
   state: SessionAttachmentFailureState | null,
   sessionId: number,
-  filename: string,
+  file: AttachmentFileIdentity,
   reason: string,
 ): SessionAttachmentFailureState {
-  const safeName = sanitizeAttachmentFilename(filename);
-  const fileKey = safeName.toLowerCase();
+  const safeName = sanitizeAttachmentFilename(file.name);
+  const fileKey = attachmentFileKey(file);
   const base = state && state.sessionId === sessionId ? state.failures : [];
   const next = base.filter((entry) => entry.fileKey !== fileKey);
   next.push({ fileKey, filename: safeName, reason });
@@ -318,17 +331,29 @@ export function addSessionAttachmentFailure(
 }
 
 /**
- * Clears a previously failed attachment entry once that same file uploads successfully.
+ * Clears a previously failed attachment entry once that exact file (name, size, lastModified)
+ * uploads successfully.
  */
 export function clearSessionAttachmentFailure(
   state: SessionAttachmentFailureState | null,
   sessionId: number,
-  filename: string,
+  file: AttachmentFileIdentity,
 ): SessionAttachmentFailureState | null {
   if (!state || state.sessionId !== sessionId) return null;
-  const fileKey = sanitizeAttachmentFilename(filename).toLowerCase();
+  const fileKey = attachmentFileKey(file);
   const next = state.failures.filter((entry) => entry.fileKey !== fileKey);
   return next.length === 0 ? null : { sessionId, failures: next };
+}
+
+/**
+ * Carries unresolved attachment failures to a new composer session id (for draft reload or mailbox restore).
+ */
+export function rebindSessionAttachmentFailures(
+  state: SessionAttachmentFailureState | null,
+  nextSessionId: number,
+): SessionAttachmentFailureState | null {
+  if (!state || state.failures.length === 0) return null;
+  return { sessionId: nextSessionId, failures: [...state.failures] };
 }
 
 /**
@@ -343,4 +368,20 @@ export function formatSessionAttachmentFailureSummary(
   if (!state || state.sessionId !== sessionId || state.failures.length === 0) return null;
   const parts = state.failures.map((entry) => `${entry.reason} (${entry.filename})`);
   return `${parts.join(' ')} ${dismissHint}`.trim();
+}
+
+/**
+ * Checks whether a queued send's own session recorded a new upload failure while waiting,
+ * ignoring failures from any other composer session.
+ */
+export function hasSessionUploadFailureSince(
+  countsBySession: ReadonlyMap<number, { count: number; lastError: string | null }>,
+  sessionId: number,
+  failuresBefore: number,
+): { failed: boolean; lastError: string | null } {
+  const entry = countsBySession.get(sessionId);
+  if (!entry || entry.count <= failuresBefore) {
+    return { failed: false, lastError: null };
+  }
+  return { failed: true, lastError: entry.lastError };
 }
