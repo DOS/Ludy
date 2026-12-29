@@ -757,7 +757,7 @@ export function SocialChannelsPage() {
           slug,
           externalAccountId: c.externalAccountId,
           sourceConnectionId: c.id,
-          requireComments: comments,
+          requireComments: undefined,
           redirectOnNoHub: true,
         });
         return;

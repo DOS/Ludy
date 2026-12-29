@@ -2131,8 +2131,11 @@ export const conversationLeadExists = defineQuery({
   name: 'kernel.conversation.lead_exists',
   input: zConversationLeadExists,
   access: 'system',
-  handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null }> => {
+  handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null; leadsAllowed: boolean }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
+    const connection = await connectionOf(ctx, input.connectionId, false);
+    const granted = new Set((connection?.scopes ?? []).map((s) => s.toLowerCase()));
+    const leadsAllowed = granted.size === 0 || granted.has('leads_retrieval');
     const threadId = `lead:${input.leadgenId}`;
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
@@ -2142,8 +2145,8 @@ export const conversationLeadExists = defineQuery({
       .where('kind', '=', 'lead')
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
-    if (!existing) return { exists: false, conversationId: null, partyId: null, formName: null };
-    return { exists: true, conversationId: existing.id, partyId: existing.party_id, formName: existing.lead_form_name };
+    if (!existing) return { exists: false, conversationId: null, partyId: null, formName: null, leadsAllowed };
+    return { exists: true, conversationId: existing.id, partyId: existing.party_id, formName: existing.lead_form_name, leadsAllowed };
   },
 });
 
@@ -2165,6 +2168,12 @@ export const conversationLeadIngest = defineCommand({
     const connection = await connectionOf(ctx, input.connectionId, true);
     if (!connection || connection.status !== 'active' || connection.provider !== 'facebook_page') {
       throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh Facebook này không còn hoạt động');
+    }
+    const grantedScopes = new Set(connection.scopes.map((s) => s.toLowerCase()));
+    // Reject Lead Ads ingestion when a Facebook Page opted out of inbox/lead scopes (#13678).
+    // Empty scopes preserve backward compatibility with legacy test rows created without explicit scopes.
+    if (grantedScopes.size > 0 && !grantedScopes.has('leads_retrieval')) {
+      throw new DomainError('CHANNEL_SCOPE_MISSING', 409, 'Trang Facebook chưa cấp quyền nhận khách hàng tiềm năng (leads_retrieval)');
     }
     const threadId = `lead:${input.leadgenId}`;
     const messageId = `lead:${input.leadgenId}`;

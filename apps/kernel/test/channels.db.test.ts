@@ -112,6 +112,7 @@ suite('channel connections through the API (ADR-0025)', () => {
               'pages_read_user_content',
               'pages_manage_metadata',
               'pages_messaging',
+              'leads_retrieval',
             ];
       return new Response(
         JSON.stringify({
@@ -1722,6 +1723,65 @@ suite('channel connections through the API (ADR-0025)', () => {
         { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
       );
       expect(removal.ignored).toBeLessThanOrEqual(1);
+
+      // Lead Ads ingestion is also refused after opt-out (missing leads_retrieval scope).
+      expect(
+        await worker.query<{ leadsAllowed: boolean }>(
+          'kernel.conversation.lead_exists',
+          { connectionId: inboxConn.connectionId, leadgenId: '999001' },
+          { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+        ),
+      ).toMatchObject({ exists: false, leadsAllowed: false });
+      await expect(
+        worker.execute(
+          'kernel.conversation.lead_ingest',
+          {
+            connectionId: inboxConn.connectionId,
+            leadgenId: '999001',
+            formId: 'form_1',
+            formName: 'Form OptOut',
+            adId: null,
+            adName: null,
+            createdAt: new Date().toISOString(),
+            fields: [{ name: 'full_name', values: ['Test'] }],
+          },
+          { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'CHANNEL_SCOPE_MISSING' });
+
+      // Lead-only Page (pages_manage_metadata + leads_retrieval) preserves its exact scopes on reconnect
+      // with requireComments omitted, without adding comment/message scopes or dropping leads_retrieval.
+      const orgLead = await createTestOrg(owner, 'FB Hub Lead Only');
+      fbHubState.subscribed.length = 0;
+      const leadOnly = await connectChannel(orgLead.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20003',
+        displayName: 'Page Available',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_manage_metadata', 'leads_retrieval'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: leadOnly.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgLead.orgId },
+      );
+      const reconnectedLead = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20003', sourceConnectionId: leadOnly.connectionId },
+        { app: 'fbHub', slug: orgLead.slug },
+      );
+      expect(reconnectedLead.status).toBe(200);
+      expect(reconnectedLead.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'subscribed' });
+      expect(fbHubState.subscribed).toContain('20003');
+      const listLead = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgLead.slug });
+      expect((listLead.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === leadOnly.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+        'pages_manage_metadata',
+        'leads_retrieval',
+      ]);
 
       // Verify channel_hub_grant_active_user_ids(uuid[]) EXECUTE grants (ludy_app only) and disabled/cross-org guards.
       const { rows: grantsRows } = await admin((c) =>

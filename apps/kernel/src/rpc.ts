@@ -11198,27 +11198,34 @@ export function createRpcHandler(
           if (!input.hubConnectionId && !preferredSourceConnectionId) {
             preferredSourceConnectionId = existingTarget?.id;
           }
+          const ALL_FB_INBOX_SCOPES = ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging', 'leads_retrieval'] as const;
+          const ALL_FB_INBOX_SCOPE_SET = new Set<string>(ALL_FB_INBOX_SCOPES);
           const existingInboxScopes = existingTarget
-            ? existingTarget.scopes.filter((s) =>
-                ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'].includes(s.toLowerCase()),
-              )
+            ? existingTarget.scopes.filter((s) => ALL_FB_INBOX_SCOPE_SET.has(s.toLowerCase()))
             : [];
+          const existingInboxLower = new Set(existingInboxScopes.map((s) => s.toLowerCase()));
+          const existingHadMetadata = existingInboxLower.has('pages_manage_metadata');
+          const existingHadCommentsOrMessages =
+            existingHadMetadata &&
+            (existingInboxLower.has('pages_read_user_content') || existingInboxLower.has('pages_messaging'));
           const existingHadInbox =
-            existingTarget !== undefined &&
-            existingInboxScopes.some((s) => s.toLowerCase() === 'pages_manage_metadata') &&
-            existingInboxScopes.some((s) => {
-              const lower = s.toLowerCase();
-              return lower === 'pages_read_user_content' || lower === 'pages_messaging';
-            });
-          // Preserve a publish-only connection's opt-out when reconnecting with requireComments omitted (#13678).
+            existingHadCommentsOrMessages || (existingHadMetadata && existingInboxLower.has('leads_retrieval'));
+          const existingCommentMessageScopes = existingInboxScopes.filter((s) => {
+            const lower = s.toLowerCase();
+            return lower === 'pages_read_user_content' || lower === 'pages_manage_metadata' || lower === 'pages_messaging';
+          });
+          // Preserve publish-only opt-out or existing opt-in scope subset (including lead-only Pages) when
+          // reconnecting with requireComments omitted (#13678).
           const effectiveComments =
             input.requireComments !== undefined ? input.requireComments : existingTarget && !existingHadInbox ? false : undefined;
           const requiredInboxScopes =
-            effectiveComments === true
-              ? existingTarget && existingInboxScopes.length > 0
-                ? existingInboxScopes
+            input.requireComments === true
+              ? existingHadCommentsOrMessages
+                ? existingCommentMessageScopes
                 : ['pages_read_user_content', 'pages_manage_metadata', 'pages_messaging']
-              : null;
+              : input.requireComments === undefined && existingHadInbox
+                ? existingInboxScopes
+                : null;
           if (!hasExplicitRef && !(connector instanceof SocialOAuthHubConnector)) {
             return { status: 'fallback_oauth' as const, reason: 'hub_not_configured' as const };
           }
@@ -11252,12 +11259,23 @@ export function createRpcHandler(
               else sawProviderError = true;
               continue;
             }
-            const account = discovery.accounts.find((a) => a.externalAccountId === input.externalAccountId);
-            if (!account) continue;
+            const rawAccount = discovery.accounts.find((a) => a.externalAccountId === input.externalAccountId);
+            if (!rawAccount) continue;
             if (requiredInboxScopes !== null && !hasFacebookInboxScopes(discovery.scopes, requiredInboxScopes)) {
               sawMissingScopes = true;
               continue;
             }
+            // When preserving an existing opt-in (such as a lead-only Page) with requireComments omitted,
+            // never silently add inbox scopes the org had not previously enabled on this connection.
+            const account =
+              input.requireComments === undefined && existingHadInbox
+                ? {
+                    ...rawAccount,
+                    scopes: rawAccount.scopes.filter(
+                      (s) => !ALL_FB_INBOX_SCOPE_SET.has(s.toLowerCase()) || existingInboxLower.has(s.toLowerCase()),
+                    ),
+                  }
+                : rawAccount;
             const command: ChannelConnectInput = {
               ...pendingChannelConnectInput(sealPendingAccount(channels.broker, orgId, account)),
               requireActiveHubGrant: true,
