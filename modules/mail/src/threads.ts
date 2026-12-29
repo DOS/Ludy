@@ -686,8 +686,10 @@ export const mailThreadList = defineQuery({
       // so To/Cc/subject/body matches and other users' author_only drafts are never returned (#13864).
       const escapedSender = sender.replace(/[%_\\]/g, '\\$&');
       const senderPattern = `%${escapedSender}%`;
-      const canFoldSender = !/[@.]/.test(sender);
-      const foldedSenderWords = canFoldSender ? foldableWords(sender).slice(0, SEARCH_QUERY_WORDS) : [];
+      const looksLikeAddressOrDomain = !/\s/.test(sender) && /[@.]/.test(sender);
+      const foldedSenderWords = looksLikeAddressOrDomain
+        ? []
+        : foldableWords(sender).slice(0, SEARCH_QUERY_WORDS);
       q = q.where(sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_mail.message m
         WHERE m.org_id = t.org_id

@@ -217,19 +217,42 @@ export function encodeBase64MimeBody(text: string): string {
 
 const WINDOWS_RESERVED_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
-/**
- * Produces a filesystem-safe `.eml` filename with control chars, separators,
- * bidi overrides, reserved characters, and Windows device names neutralized.
- */
-export function buildEmlFilename(subject: string, fallbackId: string): string {
-  const sanitizedBase = sanitizeAttachmentFilename(subject || fallbackId || 'email');
-  const cleaned = sanitizedBase
+function cleanEmlFilenamePart(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    const code = ch.charCodeAt(0);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      ch === '/' ||
+      ch === '\\' ||
+      (code >= 0x202a && code <= 0x202e) ||
+      (code >= 0x2066 && code <= 0x2069) ||
+      code === 0x200e ||
+      code === 0x200f
+    ) {
+      continue;
+    }
+    out += ch;
+  }
+  return out
     .replace(/[<>:"|?*]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-{2,}/g, '-')
     .replace(/^[.-]+|[.-]+$/g, '')
     .slice(0, 80);
-  const candidate = cleaned || sanitizeAttachmentFilename(fallbackId).slice(0, 40) || 'email';
+}
+
+/**
+ * Produces a filesystem-safe `.eml` filename with control chars, separators,
+ * bidi overrides, reserved characters, and Windows device names neutralized.
+ * Falls back to `fallbackId` whenever `subject` is empty or holds only stripped chars.
+ */
+export function buildEmlFilename(subject: string, fallbackId: string): string {
+  const fromSubject = cleanEmlFilenamePart(subject.trim());
+  const fromFallback = cleanEmlFilenamePart(fallbackId.trim()).slice(0, 40);
+  const candidate = fromSubject || fromFallback || 'email';
   const finalBase = WINDOWS_RESERVED_NAME_RE.test(candidate) ? `_${candidate}` : candidate;
   return finalBase.toLowerCase().endsWith('.eml') ? finalBase : `${finalBase}.eml`;
 }

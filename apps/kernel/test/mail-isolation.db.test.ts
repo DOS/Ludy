@@ -842,6 +842,11 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
             subject: 'Wildcard test',
             fromAddress: 'a_b%c@wild.test',
           }),
+          mail('dotted-vn-name', {
+            subject: 'Thông báo thuế',
+            fromAddress: 'tax@gov.example',
+            fromName: 'TP. Hồ Chí Minh',
+          }),
         ],
       },
       { actor: { type: 'system', component: 'mail.sync' }, orgId },
@@ -861,6 +866,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await bySender('nguyen lan')).toEqual(['from-lan']);
     expect(await bySender('nguyen lan', 'hoa don')).toEqual(['from-lan']);
     expect(await bySender('nguyen lan', 'hop dong')).toEqual([]);
+    expect(await bySender('tp. ho chi minh')).toEqual(['dotted-vn-name']);
     // LIKE wildcards must match literally, not every row.
     expect(await bySender('%')).toEqual(['wild-card']);
     expect(await bySender('a_b%c@wild.test')).toEqual(['wild-card']);

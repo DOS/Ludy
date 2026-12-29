@@ -103,7 +103,8 @@ export function parseMailSearchQuery(raw: string): ParsedMailSearchQuery {
             end: valueEnd,
           });
         } else {
-          freeParts.push(value);
+          // Keep any extra `from:` token verbatim in freeText instead of silently dropping its prefix.
+          freeParts.push(raw.slice(start, valueEnd));
         }
       }
       continue;
@@ -205,7 +206,7 @@ export function insertMailSearchToken(currentQuery: string, token: string): stri
   if (!normalizedToken) return currentQuery;
   const trimmedEnd = currentQuery.replace(/\s+$/, '');
   if (!trimmedEnd) return normalizedToken;
-  if (normalizedToken.toLowerCase() === 'from:' && /(?:^|\s)from:$/i.test(trimmedEnd)) {
+  if (normalizedToken.toLowerCase() === 'from:' && /(?:^|\s)from:/i.test(trimmedEnd)) {
     return trimmedEnd;
   }
   const existingParts = trimmedEnd.split(/\s+/).map((part) => part.toLowerCase());

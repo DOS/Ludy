@@ -233,6 +233,7 @@ describe('Mail Wave B header-injection-safe .eml export (#13864)', () => {
   it('sanitizes .eml filenames against path traversal, bidi overrides, and reserved characters', () => {
     expect(buildEmlFilename('../../invoice:12/2026*\u202e.txt', 'id-1')).toBe('invoice122026.txt.eml');
     expect(buildEmlFilename('   ', 'fallback-id')).toBe('fallback-id.eml');
+    expect(buildEmlFilename('///', 'fallback-id')).toBe('fallback-id.eml');
     expect(buildEmlFilename('Bao gia thang 12', 'id-1')).toBe('Bao-gia-thang-12.eml');
     expect(buildEmlFilename('report.eml', 'id-1')).toBe('report.eml');
     expect(buildEmlFilename('CON', 'id-1')).toBe('_CON.eml');
@@ -355,6 +356,7 @@ describe('Mail Wave B search filter chips & composition (#13864)', () => {
   it('inserts from: idempotently and removes a single chip without losing accent-free keywords', () => {
     expect(insertMailSearchToken('bao gia', 'from:')).toBe('bao gia from:');
     expect(insertMailSearchToken('bao gia from:', 'from:')).toBe('bao gia from:');
+    expect(insertMailSearchToken('bao gia from:lan', 'from:')).toBe('bao gia from:lan');
     expect(insertMailSearchToken('', 'from:')).toBe('from:');
 
     const query = 'hoa don has:attachment from:lan@congty.vn';
