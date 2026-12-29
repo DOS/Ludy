@@ -1053,11 +1053,15 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
           }
           if (parsed.leads && parsed.leads.length > 0 && notice.provider === 'facebook_page') {
             for (const leadRef of parsed.leads) {
-              const existing = await deps.runtime.query<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null }>(
+              const existing = await deps.runtime.query<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null; leadsAllowed?: boolean }>(
                 'kernel.conversation.lead_exists',
                 { connectionId: target.connectionId, leadgenId: leadRef.leadgenId },
                 { actor: SYSTEM, orgId: target.orgId },
               );
+              if (existing.leadsAllowed === false) {
+                log('lead fetch skipped (LEAD_SCOPE_MISSING)');
+                continue;
+              }
               if (existing.exists) {
                 if (existing.conversationId && existing.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
                   try {
@@ -1117,21 +1121,30 @@ export async function runConversationIntake(deps: IntakeDeps): Promise<{ stored:
                 if (fetched.retry) failed = true;
                 continue;
               }
-              const done = await deps.runtime.execute<ConversationLeadIngested>(
-                'kernel.conversation.lead_ingest',
-                {
-                  connectionId: target.connectionId,
-                  leadgenId: leadRef.leadgenId,
-                  formId: fetched.lead.formId ?? leadRef.formId ?? null,
-                  formName: fetched.lead.formName,
-                  adId: fetched.lead.adId ?? leadRef.adId ?? null,
-                  adName: fetched.lead.adName,
-                  createdAt: fetched.lead.createdAt || leadRef.createdAt || new Date().toISOString(),
-                  fields: fetched.lead.fields,
-                  receivedAt,
-                },
-                { actor: SYSTEM, orgId: target.orgId },
-              );
+              let done: ConversationLeadIngested;
+              try {
+                done = await deps.runtime.execute<ConversationLeadIngested>(
+                  'kernel.conversation.lead_ingest',
+                  {
+                    connectionId: target.connectionId,
+                    leadgenId: leadRef.leadgenId,
+                    formId: fetched.lead.formId ?? leadRef.formId ?? null,
+                    formName: fetched.lead.formName,
+                    adId: fetched.lead.adId ?? leadRef.adId ?? null,
+                    adName: fetched.lead.adName,
+                    createdAt: fetched.lead.createdAt || leadRef.createdAt || new Date().toISOString(),
+                    fields: fetched.lead.fields,
+                    receivedAt,
+                  },
+                  { actor: SYSTEM, orgId: target.orgId },
+                );
+              } catch (error) {
+                if (error instanceof DomainError && error.code === 'CHANNEL_SCOPE_MISSING') {
+                  log('lead ingest skipped (LEAD_SCOPE_MISSING)');
+                  continue;
+                }
+                throw error;
+              }
               out.stored += done.stored;
               if (done.conversationId && done.partyId && deps.runtime.installed('crm') && (await deps.runtime.appOn(target.orgId, 'crm', { fresh: true }))) {
                 try {

@@ -276,7 +276,7 @@ describe('vy-floating-dock pure helpers (#10345, #13287)', () => {
   it('returns 2 to 3 module- and role-filtered suggestions and isolates HR member from manager prompts', () => {
     const allModules = ['kernel', 'crm', 'finance', 'projects', 'notes', 'meetings', 'social', 'ads', 'email', 'hr', 'sign'];
 
-    for (const appId of ['crm', 'finance', 'teamwork', 'marketing', 'hr', 'sign', null] as const) {
+    for (const appId of ['crm', 'finance', 'work', 'notes', 'meetings', 'calendar', 'mail', 'marketing', 'hr', 'sign', null] as const) {
       const ownerChips = getVyDockSuggestions({ pathname: '/acme/overview', appId, modules: allModules, role: 'owner' });
       expect(ownerChips.length).toBeGreaterThanOrEqual(2);
       expect(ownerChips.length).toBeLessThanOrEqual(3);

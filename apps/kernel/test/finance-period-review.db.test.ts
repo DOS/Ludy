@@ -231,8 +231,10 @@ suite('finance.period_review (Wave 25-6 #12905)', () => {
     expect(summary.canSignOff).toBe(true);
     expect(summary.canWriteQueries).toBe(true);
     expect(summary.signoff?.status).toBe('needs_changes');
-    expect(summary.booksHealth.score).toBeGreaterThanOrEqual(0);
-    expect(summary.booksHealth.score).toBeLessThanOrEqual(100);
+    expect(summary.booksHealth.hasData).toBe(false);
+    expect(summary.booksHealth.band).toBe('no_data');
+    expect(summary.booksHealth.score).toBe(0);
     expect(summary.taxRisk.applicable).toBe(true);
+    expect(summary.taxRisk.band).toBe('no_data');
   });
 });

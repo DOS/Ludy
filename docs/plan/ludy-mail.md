@@ -193,6 +193,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
 ### 5.2 Outbound Send Pipeline (`mail-send` Worker Queue)
 
 1. User edits draft (`mail.draft.save`, R1, user actor with `manager` or `sender` role; increments `draft_version` and recomputes `draft_content_hash` over canonical `to`/`cc`/`bcc`, subject, body, and attachment IDs/SHA-256s; defaults `draft_visibility = 'author_only'` until explicitly shared) and clicks **Gửi** (`mail.message.send`, R2, `sideEffect: 'external'`, user actor only).
+   - `Bỏ nháp` (`mail.draft.discard`, R1, same roles) deletes one saved draft after a confirmation, checked against `expectedDraftVersion`. The rest of the conversation stays, a conversation that held only that draft goes with it (in a shared mailbox the next sync removes it), and another member's private draft is never deleted (#13741).
 2. `mail.message.send` validates `expectedDraftVersion` and `expectedContentHash` (rejecting concurrent shared-mailbox edits with `409 DRAFT_CONFLICT`), validates recipients (linear-time RFC 5322 validator, max 100 total recipients, strips CR/LF header injection), checks attachment ownership/caps, locks the draft row, freezes that exact revision, transitions `status` from `draft` -> `queued`, writes an `outbox_event` (`mail.message.send_queued`), and commits.
 3. Worker consumes `mail-send`:
    - Opens sealed credentials via `ludy_mail.mailbox_credential_open_for_sync` (verifying active org, `org_app_on(org_id, 'mail')`, and active `owner_user_id` for private mailboxes).
@@ -200,6 +201,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
    - Otherwise writes `ludy_kernel.external_call` (`mail_send:<message_id>:<attempt>`, state `started`) and commits before contacting Gmail/Graph/SMTP.
    - Dispatches message with stable `Message-ID`, `In-Reply-To`, and `References` headers so remote threads stay grouped.
    - Records `sent` (with `provider_message_id`) or `failed` (permanent 4xx/5xx rejection) via `mail.message.record_send` (`runsWhenOff: 'Records the outcome of an in-flight mail send started before Mail was toggled off'`, allowlisted in `app-gate-keeping.test.ts`).
+   - A `failed` message is final. `Soạn lại` in Pane 3 opens a new draft with its recipients, text and files, in the same conversation; the person reviews it and presses `Gửi` as usual (#13690).
    - On network timeout or ambiguous transport drop, marks the message `ambiguous` and surfaces a clear Vietnamese status banner in Pane 3 (`aria-live="polite"`); never silently double-sends.
 
 ### 5.3 Cross-App Superpowers (Slice 4)

@@ -316,7 +316,7 @@ function makeSnippet(bodyText: string): string {
  *   author's userId so RLS hides the thread row completely from all other mailbox members.
  */
 export async function recomputeThreadMetadata(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
   mailboxId: string,
   threadId: string,
 ): Promise<void> {
@@ -337,6 +337,8 @@ export async function recomputeThreadMetadata(
 
   const totalCount = counts?.total_count ?? 0;
   if (totalCount === 0) {
+    // A person's count leaves out other members' private drafts, which deleting the thread would delete too (#13741).
+    if (ctx.actor.type !== 'system') return;
     // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
     await ctx.trx
       .deleteFrom('ludy_mail.thread_folder')
@@ -579,12 +581,29 @@ export const mailThreadList = defineQuery({
     }
 
     if (input.folderId) {
+      // Drafts lists only threads where the caller can read a message kept there (a draft, or an email not sent yet):
+      // in a shared mailbox the placement can stand for another member's private draft (#13741).
       q = q.where(sql<boolean>`EXISTS (
-        SELECT 1 FROM ludy_mail.thread_folder tf
+        SELECT 1
+        FROM ludy_mail.thread_folder tf
+        JOIN ludy_mail.folder f
+          ON f.org_id = tf.org_id
+         AND f.mailbox_id = tf.mailbox_id
+         AND f.id = tf.folder_id
         WHERE tf.org_id = t.org_id
           AND tf.mailbox_id = t.mailbox_id
           AND tf.thread_id = t.id
           AND tf.folder_id = ${input.folderId}::uuid
+          AND (
+            f.kind <> 'drafts'
+            OR EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = tf.org_id
+                AND m.mailbox_id = tf.mailbox_id
+                AND m.thread_id = tf.thread_id
+                AND m.folder_id = tf.folder_id
+            )
+          )
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {

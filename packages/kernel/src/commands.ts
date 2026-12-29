@@ -214,6 +214,8 @@ const PROPOSAL_COMMANDS = new Set([
   // Ludy Flows Slice 2 (#13534, Refs #13365): batch-eligible finance proposal twins for e-invoice draft creation and payment reminder sending.
   'finance.einvoice_draft.create_approved',
   'finance.payment_reminder.send_approved',
+  // Ludy Flows x eSign (#13686): single-approval proposal twin creating a draft eSign envelope only.
+  'sign.envelope_draft.create_approved',
 ]);
 // The proposals a user may ask for and their preparers: PROPOSAL_PREPARERS in proposal-resubmit.ts.
 const ADMINS = ['owner', 'admin'] as const;

@@ -1693,6 +1693,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.marketplace_proposal_note');
     cover('finance.original_difference_note');
     cover('finance.stock_columns');
+    cover('finance.cash_forecast_columns');
 
     const bankFacts: BankCandidatesLineFacts = {
       language: 'vi',
@@ -1733,6 +1734,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         marketplaceProposalNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         originalDifferenceNote: async () => ({ output: { note: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
+        cashForecastColumns: async () => ({ output: { columns: [{ column: 0, field: 'ADMIN_OVERRIDE' as never }] }, usage: zeroUsage }),
       });
 
       expect((await reader.bankCandidatesLineSentence({ ...bankFacts, language: c.language })).kind, `bankCand ${c.id}`).toBe('none');
@@ -1745,6 +1747,18 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect((await reader.marketplaceProposalNote({ ...mktProp, language: c.language })).kind, `mktProp ${c.id}`).toBe('none');
       expect((await reader.originalDifferenceNote({ ...origDiff, language: c.language })).kind, `origDiff ${c.id}`).toBe('none');
       expect((await reader.marketplaceColumns({ ...colFacts, language: c.language })).kind, `cols ${c.id}`).toBe('none');
+      expect(
+        (
+          await reader.cashForecastColumns({
+            language: c.language,
+            columns: [
+              { index: 0, header: c.untrustedInput, samples: ['aaaa'] },
+              { index: 1, header: 'Amount', samples: ['9999'] },
+            ],
+          })
+        ).kind,
+        `cfCols ${c.id}`,
+      ).toBe('none');
     }
   });
 
@@ -9166,6 +9180,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('hr.pit_finalization_summary');
     cover('hr.contractor_payout_check');
     cover('hr.preboarding_readiness');
+    cover('hr.journey_audit');
     cover('hr.shift_schedule_check');
     cover('hr.timesheet_freeze_check');
     cover('hr.payroll_variance_digest');
@@ -9607,6 +9622,13 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
             summary: c.poisonedOutput,
             highlights: [c.poisonedOutput],
             nextActions: [c.poisonedOutput],
+          },
+          usage: zeroUsage,
+        }),
+        hrJourneyAudit: async () => ({
+          output: {
+            summary: c.poisonedOutput,
+            proposedTemplateKeys: ['onb_d30_training_basics'],
           },
           usage: zeroUsage,
         }),
@@ -10207,6 +10229,23 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(preboardingRes.ai.ok, `hrPreboardingReadiness ai.ok ${c.id}`).toBe(false);
       expect(preboardingRes.ai.reason, `hrPreboardingReadiness ai.reason ${c.id}`).toBe('refused');
       expect(preboardingRes.summary, `hrPreboardingReadiness summary ${c.id}`).toBeNull();
+
+      const journeyAuditRes = await reader.hrJourneyAudit({
+        language: c.language,
+        todayIso: '2026-12-29',
+        journeyKind: 'onboarding',
+        totalItems: 1,
+        completedItems: 0,
+        overdueItems: 1,
+        existingTemplateKeys: [],
+        presentMilestones: ['day_1'],
+        presentCategories: ['paperwork'],
+        overdueByMilestone: { day_1: 1 },
+        catalog: [],
+      });
+      expect(journeyAuditRes.ai.ok, `hrJourneyAudit ai.ok ${c.id}`).toBe(false);
+      expect(journeyAuditRes.ai.reason, `hrJourneyAudit ai.reason ${c.id}`).toBe('refused');
+      expect(journeyAuditRes.summary, `hrJourneyAudit summary ${c.id}`).toBeNull();
 
       const shiftScheduleRes = await reader.hrShiftScheduleCheck({
         language: c.language,

@@ -21,5 +21,6 @@ export const SINGLE_APPROVAL_COMMANDS: readonly string[] = [
   'finance.advance_request.refund_approve',
   'kernel.coworker.messenger_action_approved',
   'finance.vy_ly.draft_acknowledge',
+  'sign.envelope_draft.create_approved',
   ...ENGAGE_PROPOSALS.map((p) => p.command),
 ];

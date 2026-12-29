@@ -198,7 +198,12 @@ describe('hasSecondaryNav (#4519)', () => {
     );
     expect(rail.hasSecondaryNav('hr', hrMemberOnlyApps, '/acme/hr/my')).toBe(false);
     expect(rail.hasSecondaryNav('hr', apps, '/acme/hr/employees')).toBe(true);
-    expect(rail.hasSecondaryNav('teamwork', [], '/acme/my-work')).toBe(false);
+    expect(rail.hasSecondaryNav('work', [], '/acme/my-work')).toBe(false);
+    expect(rail.hasSecondaryNav('work', apps, '/acme/tasks')).toBe(true);
+    expect(rail.hasSecondaryNav('mail', apps, '/acme/mail')).toBe(false);
+    expect(rail.hasSecondaryNav('calendar', apps, '/acme/calendar')).toBe(false);
+    expect(rail.hasSecondaryNav('meetings', apps, '/acme/meetings')).toBe(false);
+    expect(rail.hasSecondaryNav('notes', apps, '/acme/notes')).toBe(false);
   });
 });
 

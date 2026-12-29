@@ -443,27 +443,35 @@ export async function discoverFacebookPages(graph: Graph, token: string): Promis
   return pages;
 }
 
-/** Subscribes a Facebook Page to webhook events permitted by the connection's scopes. */
-export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<void> {
-  if (!NUMERIC_ID.test(pageId)) return;
+/**
+ * Subscribes a Facebook Page to webhook events permitted by the connection's scopes.
+ * Returns true only when Meta confirmed every requested field (including `leadgen` when `leads_retrieval` is granted).
+ * If Meta rejects a request that includes `leadgen`, falls back best-effort to non-lead fields so inbox sync continues,
+ * while still returning false so callers do not hide missing Lead Ads sync (#13746).
+ */
+export async function subscribeFacebookPageWebhooks(graph: Graph, pageId: string, pageAccessToken: string, scopes: readonly string[]): Promise<boolean> {
+  if (!NUMERIC_ID.test(pageId)) return false;
+  const granted = new Set(scopes.map((s) => s.toLowerCase()));
   const baseSubscribedFields = [
-    ...(scopes.includes('pages_read_user_content') ? ['feed'] : []),
-    ...(scopes.includes('pages_messaging') ? ['messages', 'message_echoes'] : []),
+    ...(granted.has('pages_read_user_content') ? ['feed'] : []),
+    ...(granted.has('pages_messaging') ? ['messages', 'message_echoes'] : []),
   ];
   const subscribedFieldsList = [
     ...baseSubscribedFields,
-    ...(scopes.includes('leads_retrieval') ? ['leadgen'] : []),
+    ...(granted.has('leads_retrieval') ? ['leadgen'] : []),
   ];
   const subscribedFields = subscribedFieldsList.join(',');
-  if (!scopes.includes('pages_manage_metadata') || subscribedFields === '') return;
+  if (!granted.has('pages_manage_metadata') || subscribedFields === '') return false;
   const subErr = await graph
     .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: subscribedFields } })
     .then(() => null, (err: unknown) => err);
-  if (subErr && scopes.includes('leads_retrieval') && baseSubscribedFields.length > 0) {
+  if (!subErr) return true;
+  if (granted.has('leads_retrieval') && baseSubscribedFields.length > 0) {
     await graph
       .call('POST', `${pageId}/subscribed_apps`, { token: pageAccessToken, form: { subscribed_fields: baseSubscribedFields.join(',') } })
-      .catch(() => undefined);
+      .catch(() => null);
   }
+  return false;
 }
 
 // Graph error codes (developers.facebook.com/docs/graph-api/guides/error-handling).

@@ -20,11 +20,16 @@ export type BooksHealthItemKey = z.infer<typeof zBooksHealthItemKey>;
 
 export const BOOKS_HEALTH_HINT_CODES = [
   'healthy',
+  'no_data',
   ...BOOKS_HEALTH_ITEM_KEYS,
 ] as const;
 
 export const zBooksHealthHintCode = z.enum(BOOKS_HEALTH_HINT_CODES);
 export type BooksHealthHintCode = z.infer<typeof zBooksHealthHintCode>;
+
+export const BOOKS_HEALTH_BAND_VALUES = ['healthy', 'attention', 'critical', 'no_data'] as const;
+export const zBooksHealthBand = z.enum(BOOKS_HEALTH_BAND_VALUES);
+export type BooksHealthBand = z.infer<typeof zBooksHealthBand>;
 
 export const zFinanceBooksHealthInput = z.object({
   month: zMonth.optional(),
@@ -52,8 +57,9 @@ export const zFinanceBooksHealthResult = z.object({
   purchasePeriod: z.string().nullable(),
   localizationPack: zLocalizationPack.optional(),
   bookCurrency: z.string().optional(),
+  hasData: z.boolean().optional(),
   score: z.number(),
-  band: z.enum(['healthy', 'attention', 'critical']),
+  band: zBooksHealthBand,
   items: z.array(zFinanceBooksHealthItem),
   priorityHint: z.object({
     kind: z.enum(['deterministic', 'ai']),

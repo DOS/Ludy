@@ -10,10 +10,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { AD_PROVIDERS } from '@ludy/kernel-contract';
-import { hubGrantLockKey, kernelCommands, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
+import { buildKernelCommands, hubGrantLockKey, kernelQueries, type ChannelConnectInput, type SealedChannelCredential } from '@ludy/kernel';
 import { CredentialVault, parseVaultKey, Runtime, type BlobStore } from '@ludy/kernel-runtime';
 import {
   ConnectorError,
+  OAuthHubClient,
+  SocialOAuthHubConnector,
   ThreadsConnector,
   type CalendarAdapter,
   type ConnectedAccount,
@@ -87,7 +89,73 @@ suite('channel connections through the API (ADR-0025)', () => {
   let runtime: Runtime;
   let worker: Runtime;
   let config: ReturnType<typeof loadConfig>;
-  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads' | 'dual', ReturnType<typeof createHttpApp>>;
+  let apps: Record<'on' | 'noKey' | 'sandboxOff' | 'threads' | 'dual' | 'fbHub', ReturnType<typeof createHttpApp>>;
+  const fbHubState = {
+    hubId: randomUUID(),
+    mode: 'ok' as 'ok' | 'expired' | 'publish_only' | 'meta_revoked',
+    subscribed: [] as string[],
+    unsubscribed: [] as string[],
+  };
+  const fbHubFetch: Fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.hostname === 'oauth-hub.example.test') {
+      if (fbHubState.mode === 'expired') {
+        return new Response(JSON.stringify({ code: 'needs_reauth' }), { status: 403 });
+      }
+      const scopes =
+        fbHubState.mode === 'publish_only'
+          ? ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement']
+          : [
+              'pages_show_list',
+              'pages_manage_posts',
+              'pages_read_engagement',
+              'pages_read_user_content',
+              'pages_manage_metadata',
+              'pages_messaging',
+              'leads_retrieval',
+            ];
+      return new Response(
+        JSON.stringify({
+          connectionId: fbHubState.hubId,
+          provider: 'facebook-page',
+          access_token: 'RAW-HUB-USER-TOKEN-NEVER-LEAK',
+          expires_at: '2027-06-01T00:00:00.000Z',
+          scopes,
+          metadata: {
+            accounts: [
+              { id: '20001', name: 'Page Active', access_token: 'RAW-PAGE-TOKEN-20001', tasks: ['CREATE_CONTENT'] },
+              { id: '20002', name: 'Page Expired', access_token: 'RAW-PAGE-TOKEN-20002', tasks: ['CREATE_CONTENT'] },
+              { id: '20003', name: 'Page Available', access_token: 'RAW-PAGE-TOKEN-20003', tasks: ['CREATE_CONTENT'] },
+            ],
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    const match = /\/(\d+)\/subscribed_apps$/.exec(url.pathname);
+    if (match && init?.method === 'POST') {
+      fbHubState.subscribed.push(match[1] as string);
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    if (match && init?.method === 'DELETE') {
+      fbHubState.unsubscribed.push(match[1] as string);
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    }
+    const pageProbe = /\/v24\.0\/(\d+)$/.exec(url.pathname);
+    if (pageProbe && (init?.method ?? 'GET') === 'GET') {
+      if (fbHubState.mode === 'meta_revoked') {
+        return new Response(JSON.stringify({ error: { code: 190, message: 'Token revoked' } }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ id: pageProbe[1] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: { message: 'unexpected' } }), { status: 404 });
+  };
+  const fbHubClient = new OAuthHubClient({
+    baseUrl: 'https://oauth-hub.example.test',
+    apiKey: 'test-fb-hub-key-0123456789',
+    fetch: fbHubFetch,
+  });
+  const fbHubConnector = new SocialOAuthHubConnector('facebook_page', fbHubClient, { fetch: fbHubFetch });
   const threadsCalls: string[] = [];
   const threadsFetch: Fetch = async (input, init) => {
     const pathname = new URL(input).pathname;
@@ -211,7 +279,7 @@ suite('channel connections through the API (ADR-0025)', () => {
     pool = createPool({ connectionString: appUrl, max: 4 });
     db = createDb(pool);
     workerPool = createPool({ connectionString: login('ludy_worker', 'test-worker-pw'), max: 2 });
-    const defs = { commands: kernelCommands, queries: kernelQueries({ inboundDomain: null }) };
+    const defs = { commands: buildKernelCommands({ orgCreateLimits: { perDay: 50, total: 50 } }), queries: kernelQueries({ inboundDomain: null }) };
     runtime = new Runtime(db, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off'), stepUp: 'required' }).register(defs);
     workerDb = createDb(workerPool);
     worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
@@ -245,6 +313,7 @@ suite('channel connections through the API (ADR-0025)', () => {
       noKey: make({ broker: noCredentialBroker, sandbox: true, connectors: { facebook_page: fake.connector }, publicUrl: 'https://ludy.example/' }),
       sandboxOff: make({ broker: vault, sandbox: false }),
       threads: make({ broker: vault, sandbox: true, connectors: { threads: threadsConnector }, publicUrl: 'https://ludy.example/' }),
+      fbHub: make({ broker: vault, sandbox: true, connectors: { facebook_page: fbHubConnector }, publicUrl: 'https://ludy.example/' }),
       dual: createHttpApp({
         config: dualConfig,
         runtime,
@@ -634,49 +703,51 @@ suite('channel connections through the API (ADR-0025)', () => {
     }
   });
 
+  const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
+
+  async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
+    const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
+    expect(res.status).toBe(200);
+    return { orgId: String(res.body?.orgId), slug: String(res.body?.slug) };
+  }
+
+  async function connectChannel(
+    targetOrgId: string,
+    actor: Account,
+    params: {
+      provider: string;
+      externalAccountId: string;
+      displayName: string;
+      scopes?: string[];
+      oauthHub: { slug: string; connectionId: string } | null;
+    },
+  ): Promise<{ connectionId: string; reconnected: boolean }> {
+    const payload = params.oauthHub
+      ? JSON.stringify({
+          kind: 'oauth_hub_ref',
+          version: 1,
+          hubSlug: params.oauthHub.slug,
+          hubConnectionId: params.oauthHub.connectionId,
+          externalAccountId: params.externalAccountId,
+        })
+      : JSON.stringify({ accessToken: `direct-${params.externalAccountId}` });
+    const sealed = vault.seal(payload, { orgId: targetOrgId, provider: params.provider, externalAccountId: params.externalAccountId });
+    const command: ChannelConnectInput = {
+      provider: params.provider,
+      externalAccountId: params.externalAccountId,
+      displayName: params.displayName,
+      scopes: params.scopes ?? ['manage_posts'],
+      expiresAt: null,
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      oauthHub: params.oauthHub,
+    };
+    return runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, {
+      actor: asUser(actor),
+      orgId: targetOrgId,
+    });
+  }
+
   describe('external OAuth hub grant tracking & revocation (#9255)', () => {
-    const asUser = (who: Account) => ({ type: 'user' as const, userId: who.userId, sessionId: who.session, aal: 'aal1' as const });
-
-    async function createTestOrg(creator: Account, name: string): Promise<{ orgId: string; slug: string }> {
-      const res = await rpc('org/create', await tokenFor(creator), { name, idempotencyKey: randomUUID() }, { slug: null });
-      expect(res.status).toBe(200);
-      return { orgId: String(res.body?.orgId), slug: String(res.body?.slug) };
-    }
-
-    async function connectChannel(
-      targetOrgId: string,
-      actor: Account,
-      params: {
-        provider: string;
-        externalAccountId: string;
-        displayName: string;
-        oauthHub: { slug: string; connectionId: string } | null;
-      },
-    ): Promise<{ connectionId: string; reconnected: boolean }> {
-      const payload = params.oauthHub
-        ? JSON.stringify({
-            kind: 'oauth_hub_ref',
-            version: 1,
-            hubSlug: params.oauthHub.slug,
-            hubConnectionId: params.oauthHub.connectionId,
-            externalAccountId: params.externalAccountId,
-          })
-        : JSON.stringify({ accessToken: `direct-${params.externalAccountId}` });
-      const sealed = vault.seal(payload, { orgId: targetOrgId, provider: params.provider, externalAccountId: params.externalAccountId });
-      const command: ChannelConnectInput = {
-        provider: params.provider,
-        externalAccountId: params.externalAccountId,
-        displayName: params.displayName,
-        scopes: ['manage_posts'],
-        expiresAt: null,
-        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
-        oauthHub: params.oauthHub,
-      };
-      return runtime.execute<{ connectionId: string; reconnected: boolean }>('kernel.channel.connect', command, {
-        actor: asUser(actor),
-        orgId: targetOrgId,
-      });
-    }
 
     async function hubRowsFor(targetOrgId: string, externalAccountId: string) {
       const { rows } = await admin((c) =>
@@ -686,11 +757,12 @@ suite('channel connections through the API (ADR-0025)', () => {
           status_reason: string | null;
           oauth_hub_slug: string | null;
           oauth_hub_connection_id: string | null;
+          oauth_hub_grantor_id: string | null;
           oauth_hub_revoke_pending: boolean;
           oauth_hub_revoke_attempts: number;
           oauth_hub_revoke_next_at: Date | null;
         }>(
-          `SELECT id, status, status_reason, oauth_hub_slug, oauth_hub_connection_id, oauth_hub_revoke_pending, oauth_hub_revoke_attempts, oauth_hub_revoke_next_at
+          `SELECT id, status, status_reason, oauth_hub_slug, oauth_hub_connection_id, oauth_hub_grantor_id, oauth_hub_revoke_pending, oauth_hub_revoke_attempts, oauth_hub_revoke_next_at
            FROM ludy_kernel.channel_connection
            WHERE org_id = $1 AND external_account_id = $2
            ORDER BY status = 'revoked', status_changed_at ASC, id ASC`,
@@ -791,7 +863,7 @@ suite('channel connections through the API (ADR-0025)', () => {
         { slug: 'facebook-page', id: grantB },
       ]);
       const finalRows = await hubRowsFor(hubOrg.orgId, 'fb-sup-1');
-      expect(finalRows.every((r) => !r.oauth_hub_revoke_pending && r.oauth_hub_connection_id === null)).toBe(true);
+      expect(finalRows.every((r) => !r.oauth_hub_revoke_pending && r.oauth_hub_connection_id === null && r.oauth_hub_grantor_id === null)).toBe(true);
     });
 
     it('defers revocation when another channel in the org or another active org shares the grant, ignoring closed tenants', async () => {
@@ -1270,6 +1342,693 @@ suite('channel connections through the API (ADR-0025)', () => {
       expect(
         await rpc('channels/oauthResolveAttempt', ownerTok, { provider: 'mail_gmail', state: mailState }, { app: 'dual', slug: null }),
       ).toMatchObject({ status: 200, body: { orgSlug: null } });
+    });
+  });
+
+  describe('1-click Facebook Page reconnect & add-page via OAuth Hub (#13678)', () => {
+    it('discovers, reconnects, adds pages without Facebook OAuth, falls back cleanly, and enforces tenancy & human admin auth', async () => {
+      const orgA = await createTestOrg(owner, 'FB Hub Org A');
+      const orgB = await createTestOrg(owner, 'FB Hub Org B');
+      const hubId = fbHubState.hubId;
+      fbHubState.mode = 'ok';
+      fbHubState.subscribed.length = 0;
+
+      // Connect Page 20001 (active) and Page 20002 (then mark expired) on orgA under hubId.
+      const connActive = await connectChannel(orgA.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20001',
+        displayName: 'Page Active',
+        scopes: [
+          'pages_show_list',
+          'pages_manage_posts',
+          'pages_read_engagement',
+          'pages_read_user_content',
+          'pages_manage_metadata',
+          'pages_messaging',
+        ],
+        oauthHub: { slug: 'facebook-page', connectionId: hubId },
+      });
+      const connExpired = await connectChannel(orgA.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20002',
+        displayName: 'Page Expired',
+        scopes: [
+          'pages_show_list',
+          'pages_manage_posts',
+          'pages_read_engagement',
+          'pages_read_user_content',
+          'pages_manage_metadata',
+          'pages_messaging',
+        ],
+        oauthHub: { slug: 'facebook-page', connectionId: hubId },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: connExpired.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgA.orgId },
+      );
+
+      // Invite member and viewer roles into orgA using the real invite flow.
+      for (const [acct, role] of [
+        [memberUser, 'member'],
+        [viewer, 'viewer'],
+      ] as const) {
+        const invited = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: acct.email, role }, { slug: orgA.slug });
+        expect(invited.status).toBe(200);
+        const accepted = await rpc(
+          'invites/accept',
+          await tokenFor(acct),
+          { token: String(invited.body?.acceptPath).split('#')[1] },
+          { slug: null },
+        );
+        expect(accepted.status).toBe(200);
+      }
+
+      const ownerTok = await tokenFor(owner);
+      const memberTok = await tokenFor(memberUser);
+      const viewerTok = await tokenFor(viewer);
+
+      // 1. Discover pages on orgA: sorted by vi localeCompare, deduplicated on active connActive sourceConnectionId,
+      // and ZERO secrets or hubId leaked.
+      const listed = await rpc('channels/facebookHubPages', ownerTok, {}, { app: 'fbHub', slug: orgA.slug });
+      expect(listed.status).toBe(200);
+      expect(listed.body).toEqual({
+        available: true,
+        reason: 'ok',
+        pages: [
+          {
+            externalAccountId: '20001',
+            displayName: 'Page Active',
+            status: 'connected',
+            connectionId: connActive.connectionId,
+            sourceConnectionId: connActive.connectionId,
+            hasCommentsScope: true,
+          },
+          {
+            externalAccountId: '20003',
+            displayName: 'Page Available',
+            status: 'not_connected',
+            connectionId: null,
+            sourceConnectionId: connActive.connectionId,
+            hasCommentsScope: true,
+          },
+          {
+            externalAccountId: '20002',
+            displayName: 'Page Expired',
+            status: 'expired',
+            connectionId: connExpired.connectionId,
+            sourceConnectionId: connActive.connectionId,
+            hasCommentsScope: true,
+          },
+        ],
+      });
+      const listedText = JSON.stringify(listed.body);
+      expect(listedText).not.toContain(hubId);
+      expect(listedText).not.toContain('RAW-HUB-USER-TOKEN');
+      expect(listedText).not.toContain('RAW-PAGE-TOKEN');
+
+      // 2. 1-click reconnect expired Page 20002 restores the existing row & subscribes webhooks.
+      const reconnected = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: connExpired.connectionId, requireComments: true },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(reconnected.status).toBe(200);
+      expect(reconnected.body).toEqual({
+        status: 'connected',
+        connectionId: connExpired.connectionId,
+        displayName: 'Page Expired',
+        reconnected: true,
+        webhookStatus: 'subscribed',
+      });
+      expect(fbHubState.subscribed).toContain('20002');
+
+      // 3. 1-click add-page connects Page 20003 as a new active row & subscribes webhooks.
+      const added = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20003', sourceConnectionId: connActive.connectionId },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(added.status).toBe(200);
+      expect(added.body).toMatchObject({
+        status: 'connected',
+        displayName: 'Page Available',
+        reconnected: false,
+        webhookStatus: 'subscribed',
+      });
+      expect(fbHubState.subscribed).toContain('20003');
+
+      // 4. Direct OAuth mode returns hub_not_configured cleanly.
+      const directList = await rpc('channels/facebookHubPages', ownerTok, {}, { app: 'on', slug: orgA.slug });
+      expect(directList.status).toBe(200);
+      expect(directList.body).toEqual({ available: false, reason: 'hub_not_configured', pages: [] });
+      const directConnect = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20003' },
+        { app: 'on', slug: orgA.slug },
+      );
+      expect(directConnect.status).toBe(200);
+      expect(directConnect.body).toEqual({ status: 'fallback_oauth', reason: 'hub_not_configured' });
+
+      // 5. Missing inbox scopes falls back cleanly when requireComments is true.
+      fbHubState.mode = 'publish_only';
+      const missingScopes = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: connExpired.connectionId, requireComments: true },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(missingScopes.status).toBe(200);
+      expect(missingScopes.body).toEqual({ status: 'fallback_oauth', reason: 'missing_scopes' });
+
+      // 6. Expired Hub token falls back cleanly with reauth_required.
+      fbHubState.mode = 'expired';
+      const expiredList = await rpc('channels/facebookHubPages', ownerTok, {}, { app: 'fbHub', slug: orgA.slug });
+      expect(expiredList.status).toBe(200);
+      expect(expiredList.body).toEqual({ available: false, reason: 'reauth_required', pages: [] });
+      const expiredConnect = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: connExpired.connectionId },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(expiredConnect.status).toBe(200);
+      expect(expiredConnect.body).toEqual({ status: 'fallback_oauth', reason: 'reauth_required' });
+      // Cached Hub metadata.accounts whose Page token Meta revoked (code 190) must fail closed with reauth_required.
+      fbHubState.mode = 'meta_revoked';
+      const metaRevoked = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: connExpired.connectionId },
+        { app: 'fbHub', slug: orgA.slug },
+      );
+      expect(metaRevoked.status).toBe(200);
+      expect(metaRevoked.body).toEqual({ status: 'fallback_oauth', reason: 'reauth_required' });
+      fbHubState.mode = 'ok';
+
+      // 7. Cross-org hubConnectionId and sourceConnectionId reuse MUST fail closed (404).
+      expect(
+        await rpc('channels/facebookHubPages', ownerTok, { hubConnectionId: hubId }, { app: 'fbHub', slug: orgB.slug }),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await rpc('channels/facebookHubPages', ownerTok, { sourceConnectionId: connActive.connectionId }, { app: 'fbHub', slug: orgB.slug }),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await rpc(
+          'channels/facebookHubConnect',
+          ownerTok,
+          { externalAccountId: '20003', hubConnectionId: hubId },
+          { app: 'fbHub', slug: orgB.slug },
+        ),
+      ).toMatchObject({ status: 404 });
+      expect(
+        await rpc(
+          'channels/facebookHubConnect',
+          ownerTok,
+          { externalAccountId: '20003', sourceConnectionId: connActive.connectionId },
+          { app: 'fbHub', slug: orgB.slug },
+        ),
+      ).toMatchObject({ status: 404 });
+      // Even in direct OAuth mode, cross-org hubConnectionId fails closed.
+      expect(
+        await rpc(
+          'channels/facebookHubConnect',
+          ownerTok,
+          { externalAccountId: '20003', hubConnectionId: hubId },
+          { app: 'on', slug: orgB.slug },
+        ),
+      ).toMatchObject({ status: 404 });
+      // Org B without explicit ref sees no_hub_grant.
+      expect(await rpc('channels/facebookHubPages', ownerTok, {}, { app: 'fbHub', slug: orgB.slug })).toMatchObject({
+        status: 200,
+        body: { available: false, reason: 'no_hub_grant', pages: [] },
+      });
+
+      // 8. Non-admin member & viewer callers are strictly refused (403).
+      for (const tok of [memberTok, viewerTok]) {
+        expect(await rpc('channels/facebookHubPages', tok, {}, { app: 'fbHub', slug: orgA.slug })).toMatchObject({ status: 403 });
+        expect(
+          await rpc('channels/facebookHubConnect', tok, { externalAccountId: '20003' }, { app: 'fbHub', slug: orgA.slug }),
+        ).toMatchObject({ status: 403 });
+      }
+
+      // 9. Kernel query refuses MCP, extension, system, and non-admin actors directly.
+      // Runtime validates fake MCP grants and extension tokens before handler dispatch, refusing them closed.
+      for (const [badActor, expectedCode] of [
+        [{ type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, mcp: { kind: 'company' as const, grantId: randomUUID(), scopes: ['ludy.read'] } }, 'MCP_GRANT_INVALID'],
+        [{ type: 'user' as const, userId: owner.userId, sessionId: owner.session, aal: 'aal1' as const, extension: { tokenId: randomUUID(), scopes: ['meetings'] } }, 'EXTENSION_TOKEN_INVALID'],
+        [{ type: 'system' as const, component: 'agent.test' }, 'FORBIDDEN'],
+      ] as const) {
+        await expect(
+          runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: badActor as never, orgId: orgA.orgId }),
+        ).rejects.toMatchObject({ code: expectedCode });
+      }
+      await expect(
+        runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(memberUser), orgId: orgA.orgId }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      // 10. A grant whose connected_by is no longer an active owner/admin cannot be reused, and
+      // kernel.channel.connect with requireActiveHubGrant refuses a revoked/pending-revoke grant.
+      const orgC = await createTestOrg(owner, 'FB Hub Org C');
+      const hubIdC = randomUUID();
+      const invAdmin = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgC.slug });
+      expect(invAdmin.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdmin.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      await connectChannel(orgC.orgId, adminMember, {
+        provider: 'facebook_page',
+        externalAccountId: '30001',
+        displayName: 'Demoted Admin Page',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdC },
+      });
+      await admin((c) =>
+        c.query("UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2", [orgC.orgId, adminMember.userId]),
+      );
+      const demotedGrants = await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgC.orgId });
+      expect(demotedGrants).toEqual([]);
+      const sealedC = vault.seal(
+        JSON.stringify({ kind: 'oauth_hub_ref', version: 1, hubSlug: 'facebook-page', hubConnectionId: hubIdC, externalAccountId: '30002' }),
+        { orgId: orgC.orgId, provider: 'facebook_page', externalAccountId: '30002' },
+      );
+      await expect(
+        runtime.execute(
+          'kernel.channel.connect',
+          {
+            provider: 'facebook_page',
+            externalAccountId: '30002',
+            displayName: 'Stale Grant Page',
+            scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+            expiresAt: null,
+            credential: { keyId: sealedC.keyId, envelope: sealedC.envelope.toString('base64') },
+            oauthHub: { slug: 'facebook-page', connectionId: hubIdC },
+            requireActiveHubGrant: true,
+          },
+          { actor: asUser(owner), orgId: orgC.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+
+      // 11. Reconnecting a publish-only Page with requireComments omitted preserves publish-only scopes
+      // and does not subscribe webhooks; opting out an inbox-enabled Page removes its Meta subscription.
+      const orgD = await createTestOrg(owner, 'FB Hub Org D');
+      const hubIdD = fbHubState.hubId;
+      fbHubState.mode = 'ok';
+      fbHubState.subscribed.length = 0;
+      fbHubState.unsubscribed.length = 0;
+      const pubOnly = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20001',
+        displayName: 'Page Active',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: pubOnly.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      const reconnectedPub = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20001', sourceConnectionId: pubOnly.connectionId },
+        { app: 'fbHub', slug: orgD.slug },
+      );
+      expect(reconnectedPub.status).toBe(200);
+      expect(reconnectedPub.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'not_needed' });
+      expect(fbHubState.subscribed).toEqual([]);
+      const listD = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgD.slug });
+      expect((listD.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === pubOnly.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+      ]);
+
+      const inboxConn = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20002',
+        displayName: 'Page Expired',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_read_user_content', 'pages_manage_metadata', 'pages_messaging'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      const optedOut = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20002', sourceConnectionId: inboxConn.connectionId, requireComments: false },
+        { app: 'fbHub', slug: orgD.slug },
+      );
+      expect(optedOut.status).toBe(200);
+      expect(optedOut.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'not_needed' });
+      // Opt-out never calls app-wide DELETE /{page-id}/subscribed_apps (shared with Instagram and other orgs);
+      // instead it strips inbox scopes so intake ignores comment/direct events for this connection.
+      expect(fbHubState.unsubscribed).toEqual([]);
+      const listDAfterOptOut = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgD.slug });
+      expect((listDAfterOptOut.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === inboxConn.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+      ]);
+      const dropped = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: inboxConn.connectionId,
+          events: [
+            {
+              kind: 'comment_thread',
+              threadId: 'post_1',
+              postId: 'post_1',
+              messageId: 'cmt_1',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: 'Test comment',
+              at: new Date().toISOString(),
+            },
+            {
+              kind: 'direct',
+              threadId: 'dm_1',
+              messageId: 'msg_1',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: 'Test DM',
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(dropped).toEqual({ stored: 0, duplicates: 0, ignored: 2 });
+
+      // Removal events pass through even on a publish-only Page so stored bodies can be blanked.
+      const removal = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: inboxConn.connectionId,
+          events: [
+            {
+              kind: 'direct',
+              threadId: 'dm_1',
+              messageId: 'msg_missing',
+              direction: 'in',
+              contact: { id: 'cust_1', name: 'Khach' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(removal.ignored).toBeLessThanOrEqual(1);
+
+      // A Messenger-only Page (pages_messaging without pages_read_user_content) drops comment_thread
+      // events at intake while still ingesting direct messages and letting comment removals through (#13746).
+      const messengerOnly = await connectChannel(orgD.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20004',
+        displayName: 'Page Messenger Only',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_manage_metadata', 'pages_messaging'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      const messengerIntake = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: messengerOnly.connectionId,
+          events: [
+            {
+              kind: 'comment_thread',
+              threadId: 'post_msg_only',
+              postId: 'post_msg_only',
+              messageId: 'cmt_msg_only',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: 'Should be dropped',
+              at: new Date().toISOString(),
+            },
+            {
+              kind: 'direct',
+              threadId: 'dm_msg_only',
+              messageId: 'msg_msg_only',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: 'Should be stored',
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(messengerIntake).toMatchObject({ stored: 1, duplicates: 0, ignored: 1 });
+      const { rows: storedKinds } = await admin((c) =>
+        c.query<{ kind: string }>(
+          'SELECT kind FROM ludy_kernel.conversation WHERE org_id = $1 AND channel_connection_id = $2',
+          [orgD.orgId, messengerOnly.connectionId],
+        ),
+      );
+      expect(storedKinds.map((r) => r.kind)).toEqual(['direct']);
+      const commentRemoval = await worker.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: messengerOnly.connectionId,
+          events: [
+            {
+              kind: 'comment_thread',
+              threadId: 'post_msg_only',
+              postId: 'post_msg_only',
+              messageId: 'cmt_missing',
+              direction: 'in',
+              contact: { id: 'cust_msg', name: 'Khach' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+      );
+      expect(commentRemoval).toMatchObject({ stored: 1, duplicates: 0, ignored: 0 });
+      const { rows: tombstones } = await admin((c) =>
+        c.query<{ body: string; platform_removed_at: Date | null }>(
+          `SELECT body, platform_removed_at
+             FROM ludy_kernel.conversation_message
+            WHERE org_id = $1 AND channel_connection_id = $2 AND external_message_id = 'cmt_missing'`,
+          [orgD.orgId, messengerOnly.connectionId],
+        ),
+      );
+      expect(tombstones).toHaveLength(1);
+      expect(tombstones[0]?.body).toBe('');
+      expect(tombstones[0]?.platform_removed_at).not.toBeNull();
+
+      // Lead Ads ingestion is also refused after opt-out (missing leads_retrieval scope).
+      expect(
+        await worker.query<{ leadsAllowed: boolean }>(
+          'kernel.conversation.lead_exists',
+          { connectionId: inboxConn.connectionId, leadgenId: '999001' },
+          { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+        ),
+      ).toMatchObject({ exists: false, leadsAllowed: false });
+      await expect(
+        worker.execute(
+          'kernel.conversation.lead_ingest',
+          {
+            connectionId: inboxConn.connectionId,
+            leadgenId: '999001',
+            formId: 'form_1',
+            formName: 'Form OptOut',
+            adId: null,
+            adName: null,
+            createdAt: new Date().toISOString(),
+            fields: [{ name: 'full_name', values: ['Test'] }],
+          },
+          { actor: { type: 'system', component: 'test' }, orgId: orgD.orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'CHANNEL_SCOPE_MISSING' });
+
+      // Lead-only Page (pages_manage_metadata + leads_retrieval) preserves its exact scopes on reconnect
+      // with requireComments omitted, without adding comment/message scopes or dropping leads_retrieval.
+      const orgLead = await createTestOrg(owner, 'FB Hub Lead Only');
+      fbHubState.subscribed.length = 0;
+      const leadOnly = await connectChannel(orgLead.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20003',
+        displayName: 'Page Available',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement', 'pages_manage_metadata', 'leads_retrieval'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdD },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: leadOnly.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgLead.orgId },
+      );
+      const reconnectedLead = await rpc(
+        'channels/facebookHubConnect',
+        ownerTok,
+        { externalAccountId: '20003', sourceConnectionId: leadOnly.connectionId },
+        { app: 'fbHub', slug: orgLead.slug },
+      );
+      expect(reconnectedLead.status).toBe(200);
+      expect(reconnectedLead.body).toMatchObject({ status: 'connected', reconnected: true, webhookStatus: 'subscribed' });
+      expect(fbHubState.subscribed).toContain('20003');
+      const listLead = await rpc('channels/list', ownerTok, {}, { app: 'fbHub', slug: orgLead.slug });
+      expect((listLead.body as Array<{ id: string; scopes: string[] }>).find((c) => c.id === leadOnly.connectionId)?.scopes).toEqual([
+        'pages_show_list',
+        'pages_manage_posts',
+        'pages_read_engagement',
+        'pages_manage_metadata',
+        'leads_retrieval',
+      ]);
+
+      // Verify channel_hub_grant_active_user_ids(uuid[]) EXECUTE grants (ludy_app only) and disabled/cross-org guards.
+      const { rows: grantsRows } = await admin((c) =>
+        c.query<{ rolname: string }>(
+          `SELECT r.rolname
+           FROM pg_catalog.pg_proc p
+           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+           JOIN pg_catalog.pg_roles r ON has_function_privilege(r.oid, p.oid, 'EXECUTE')
+           WHERE n.nspname = 'ludy_kernel'
+             AND p.proname = 'channel_hub_grant_active_user_ids'
+             AND r.rolname IN ('ludy_app', 'ludy_worker', 'ludy_tenant', 'ludy_definer_tenant')
+           ORDER BY r.rolname`,
+        ),
+      );
+      expect(grantsRows.map((r) => r.rolname)).toEqual(['ludy_app']);
+
+      // Disabled admin connector must not be returned by channel_hub_grant_active_user_ids.
+      const orgE = await createTestOrg(owner, 'FB Hub Org E');
+      const hubIdE = randomUUID();
+      const invAdminE = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgE.slug });
+      expect(invAdminE.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdminE.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      await connectChannel(orgE.orgId, adminMember, {
+        provider: 'facebook_page',
+        externalAccountId: '40001',
+        displayName: 'Disabled Admin Page',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdE },
+      });
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [adminMember.userId]));
+      try {
+        expect(await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgE.orgId })).toEqual([]);
+        // Cross-org owner cannot see orgE's active user via hub_facebook_grants either.
+        expect(
+          await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(owner), orgId: orgD.orgId }),
+        ).not.toContainEqual(expect.objectContaining({ hubConnectionId: hubIdE }));
+      } finally {
+        await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [adminMember.userId]));
+      }
+
+      // 12. Two-admin grantor isolation: another admin in the org may reconnect an existing connected Page,
+      // MUST NOT see or connect unshared not_connected Pages from the first admin's Hub grant, and reconnecting
+      // an existing Page never overwrites oauth_hub_grantor_id.
+      const orgF = await createTestOrg(owner, 'FB Hub Two Admins');
+      const hubIdF = fbHubState.hubId;
+      const invAdminF = await rpc('org/invite', await tokenFor(owner, { mfa: true }), { email: adminMember.email, role: 'admin' }, { slug: orgF.slug });
+      expect(invAdminF.status).toBe(200);
+      expect(
+        (await rpc('invites/accept', await tokenFor(adminMember), { token: String(invAdminF.body?.acceptPath).split('#')[1] }, { slug: null })).status,
+      ).toBe(200);
+      const adminTok = await tokenFor(adminMember);
+      const sharedConn = await connectChannel(orgF.orgId, owner, {
+        provider: 'facebook_page',
+        externalAccountId: '20001',
+        displayName: 'Page Active',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        oauthHub: { slug: 'facebook-page', connectionId: hubIdF },
+      });
+      await worker.execute(
+        'kernel.channel.mark_expired',
+        { connectionId: sharedConn.connectionId, reason: 'token_expired' },
+        { actor: { type: 'system', component: 'test' }, orgId: orgF.orgId },
+      );
+      const adminListBefore = await rpc('channels/facebookHubPages', adminTok, {}, { app: 'fbHub', slug: orgF.slug });
+      expect(adminListBefore.status).toBe(200);
+      expect((adminListBefore.body as { pages: Array<{ externalAccountId: string }> }).pages.map((p) => p.externalAccountId)).toEqual(['20001']);
+      const adminAddAttempt = await rpc(
+        'channels/facebookHubConnect',
+        adminTok,
+        { externalAccountId: '20003' },
+        { app: 'fbHub', slug: orgF.slug },
+      );
+      expect(adminAddAttempt.status).toBe(200);
+      expect(adminAddAttempt.body).toEqual({ status: 'fallback_oauth', reason: 'page_not_in_grant' });
+      const adminReconnectShared = await rpc(
+        'channels/facebookHubConnect',
+        adminTok,
+        { externalAccountId: '20001', sourceConnectionId: sharedConn.connectionId },
+        { app: 'fbHub', slug: orgF.slug },
+      );
+      expect(adminReconnectShared.status).toBe(200);
+      expect(adminReconnectShared.body).toMatchObject({ status: 'connected', connectionId: sharedConn.connectionId, reconnected: true });
+      const { rows: grantorRows } = await admin((c) =>
+        c.query<{ oauth_hub_grantor_id: string | null }>('SELECT oauth_hub_grantor_id FROM ludy_kernel.channel_connection WHERE id = $1', [sharedConn.connectionId]),
+      );
+      expect(grantorRows[0]?.oauth_hub_grantor_id).toBe(owner.userId);
+      const adminListAfter = await rpc('channels/facebookHubPages', adminTok, {}, { app: 'fbHub', slug: orgF.slug });
+      expect((adminListAfter.body as { pages: Array<{ externalAccountId: string }> }).pages.map((p) => p.externalAccountId)).toEqual(['20001']);
+
+      // Offboarding regression (#13678): after adminMember reconnects owner's Page (connected_by becomes
+      // adminMember, oauth_hub_grantor_id stays owner), disabling owner MUST invalidate hubIdF in BOTH
+      // channelHubFacebookGrants and channelConnect(requireActiveHubGrant: true).
+      const sealedOffboard = vault.seal(
+        JSON.stringify({
+          kind: 'oauth_hub_ref',
+          version: 1,
+          hubSlug: 'facebook-page',
+          hubConnectionId: hubIdF,
+          externalAccountId: '20001',
+        }),
+        { orgId: orgF.orgId, provider: 'facebook_page', externalAccountId: '20001' },
+      );
+      await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = now() WHERE id = $1', [owner.userId]));
+      try {
+        expect(await runtime.query('kernel.channel.hub_facebook_grants', {}, { actor: asUser(adminMember), orgId: orgF.orgId })).toEqual([]);
+        await expect(
+          runtime.query(
+            'kernel.channel.hub_facebook_grants',
+            { hubConnectionId: hubIdF },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+        await expect(
+          runtime.execute(
+            'kernel.channel.connect',
+            {
+              provider: 'facebook_page',
+              externalAccountId: '20001',
+              displayName: 'Page Active',
+              scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+              expiresAt: null,
+              credential: { keyId: sealedOffboard.keyId, envelope: sealedOffboard.envelope.toString('base64') },
+              oauthHub: { slug: 'facebook-page', connectionId: hubIdF },
+              requireActiveHubGrant: true,
+            },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+        // Also prove requireActiveHubGrant without oauthHub fails closed.
+        await expect(
+          runtime.execute(
+            'kernel.channel.connect',
+            {
+              provider: 'facebook_page',
+              externalAccountId: '20001',
+              displayName: 'Page Active',
+              scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+              expiresAt: null,
+              credential: { keyId: sealedOffboard.keyId, envelope: sealedOffboard.envelope.toString('base64') },
+              oauthHub: null,
+              requireActiveHubGrant: true,
+            },
+            { actor: asUser(adminMember), orgId: orgF.orgId },
+          ),
+        ).rejects.toMatchObject({ code: 'CHANNEL_HUB_GRANT_NOT_FOUND' });
+      } finally {
+        await admin((c) => c.query('UPDATE ludy_kernel.user_account SET disabled_at = NULL WHERE id = $1', [owner.userId]));
+      }
     });
   });
 });

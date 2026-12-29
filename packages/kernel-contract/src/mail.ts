@@ -456,6 +456,23 @@ export const zMailDraftSaveResult = z.strictObject({
 });
 export type MailDraftSaveResult = z.infer<typeof zMailDraftSaveResult>;
 
+/** Removes one saved draft. An email that was queued, sent or refused is not a draft any more. */
+export const zMailDraftDiscardInput = z.strictObject({
+  messageId: zId,
+  expectedDraftVersion: z.number().int().min(1),
+});
+export type MailDraftDiscardInput = z.infer<typeof zMailDraftDiscardInput>;
+
+export const zMailDraftDiscardResult = z.strictObject({
+  messageId: zId,
+  threadId: zId,
+  /** True when the caller has nothing left to read in the conversation: it held only this draft. */
+  threadEmptied: z.boolean(),
+  /** True when the caller can still read another message kept in Drafts there, so the conversation stays listed. */
+  stillInDrafts: z.boolean(),
+});
+export type MailDraftDiscardResult = z.infer<typeof zMailDraftDiscardResult>;
+
 export const zMailMessageSendInput = z.strictObject({
   messageId: zId,
   expectedDraftVersion: z.number().int().min(1),

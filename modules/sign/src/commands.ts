@@ -58,6 +58,7 @@ import { signApprovalCommands } from './approval.ts';
 import { signBrandingCommands } from './branding.ts';
 import { signClauseSnippetCommands } from './clause-snippets.ts';
 import { signFolderCommands } from './folders.ts';
+import { signFlowDraftCommands } from './flow-draft.ts';
 import { signDirectPublicCommands } from './direct-public.ts';
 import { signDocxConvertCommands, verifySourceDocxProvenance } from './docx-convert.ts';
 import { signDriveImportCommands } from './drive-import.ts';
@@ -4351,6 +4352,7 @@ const baseSignCommands: SignCommandList = [
   ...signReminderCommands,
   ...signScheduledSendCommands,
   ...signNotificationCommands,
+  ...signFlowDraftCommands,
 ];
 
 const ESIGN_QUOTA_COMMANDS: ReadonlySet<string> = new Set([
@@ -4360,6 +4362,7 @@ const ESIGN_QUOTA_COMMANDS: ReadonlySet<string> = new Set([
   'sign.envelope.create_revision',
   'sign.envelope.send',
   'sign.template.instantiate',
+  'sign.envelope_draft.create_approved',
   'sign.docx_merge.complete',
   'sign.envelope.scheduled_send_run',
   'sign.bulk.process_recipient',

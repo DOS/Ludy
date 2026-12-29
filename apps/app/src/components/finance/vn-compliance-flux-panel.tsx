@@ -125,7 +125,8 @@ function severityBadgeVariant(
 
 function riskBandBadgeVariant(
   band: TaxRiskAuditOut['riskBand'],
-): 'success' | 'warning' | 'destructive' {
+): 'success' | 'warning' | 'destructive' | 'secondary' {
+  if (band === 'no_data') return 'secondary';
   if (band === 'low_risk') return 'success';
   if (band === 'needs_review') return 'warning';
   return 'destructive';
@@ -798,7 +799,13 @@ export function VnComplianceFluxPanel({
         {isVnOrg && (
           <StatCard
             label={t('metrics.riskScore')}
-            value={audit ? `${audit.score}/100` : '--'}
+            value={
+              audit
+                ? audit.hasData === false || audit.riskBand === 'no_data'
+                  ? '--/100'
+                  : `${audit.score}/100`
+                : '--'
+            }
             hint={
               audit
                 ? t(`riskBand.${audit.riskBand}`)
@@ -813,10 +820,18 @@ export function VnComplianceFluxPanel({
         {isVnOrg && (
           <StatCard
             label={t('metrics.complianceAlerts')}
-            value={audit ? String(severityCounts.all) : '--'}
+            value={
+              audit
+                ? audit.hasData === false || audit.riskBand === 'no_data'
+                  ? '--'
+                  : String(severityCounts.all)
+                : '--'
+            }
             hint={
               audit
-                ? t('metrics.highCountHint', { count: String(severityCounts.high) })
+                ? audit.hasData === false || audit.riskBand === 'no_data'
+                  ? t('riskBand.no_data')
+                  : t('metrics.highCountHint', { count: String(severityCounts.high) })
                 : crossAuditQuery.isError || orgFailed
                   ? t('errorHint')
                   : t('loadingHint')
@@ -899,7 +914,53 @@ export function VnComplianceFluxPanel({
             </div>
           )}
 
-          {audit && (
+          {audit && (audit.hasData === false || audit.riskBand === 'no_data') ? (
+            <Card className="space-y-4 p-6" data-testid="vn-compliance-no-data">
+              <Empty
+                title={t('alerts.emptyNoDataTitle')}
+                hint={t('alerts.emptyNoDataHint')}
+              />
+              <div className="flex flex-wrap justify-center gap-2">
+                <Link
+                  to="/$slug/inbox"
+                  params={{ slug }}
+                  data-testid="vn-compliance-cta-inbox"
+                  className={cn(
+                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                    'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+                  )}
+                >
+                  {t('alerts.onboarding.inbox')}
+                </Link>
+                <Link
+                  to="/$slug/bank"
+                  params={{ slug }}
+                  search={{ month }}
+                  data-testid="vn-compliance-cta-bank"
+                  className={cn(
+                    buttonVariants({ variant: 'outline', size: 'sm' }),
+                    'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+                  )}
+                >
+                  {t('alerts.onboarding.bank')}
+                </Link>
+                {isVnOrg && (
+                  <Link
+                    to="/$slug/portal-invoices"
+                    params={{ slug }}
+                    search={{ period: month }}
+                    data-testid="vn-compliance-cta-portal-invoices"
+                    className={cn(
+                      buttonVariants({ variant: 'outline', size: 'sm' }),
+                      'min-h-11 px-4 focus-visible:ring-2 focus-visible:ring-ring',
+                    )}
+                  >
+                    {t('alerts.onboarding.portalInvoices')}
+                  </Link>
+                )}
+              </div>
+            </Card>
+          ) : audit && (
             <>
               {/* Filter chips + search */}
               <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('alerts.filterGroupAria')}>

@@ -263,7 +263,7 @@ afterEach(async () => {
 
 const mockApps: InstalledApp[] = [
   { 
-    id: 'teamwork' as AppId, 
+    id: 'work' as AppId, 
     home: '/$slug/tasks' as NavItem['to'], 
     groups: [
       { id: 'group1' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem] }
@@ -285,7 +285,7 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{ tasks: 2 }}
         appDots={{ finance: true }}
         vyOpen={false}
@@ -299,14 +299,14 @@ describe('AppRail', () => {
     expect(html).toContain('Vy');
     
     // Apps should be rendered
-    expect(html).toContain('apps.teamwork');
+    expect(html).toContain('apps.work');
     expect(html).toContain('apps.finance');
     
     // Badges mapped correctly
     expect(html).toContain('2');
 
     // aria-label mapped correctly
-    expect(html).toContain('aria-label="apps.teamwork (2)"');
+    expect(html).toContain('aria-label="apps.work (2)"');
     
     // Test active-state exclusivity (should only be one element with aria-current="page")
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
@@ -315,7 +315,7 @@ describe('AppRail', () => {
     // Expanded desktop rail uses md:w-[200px] and never puts aria-hidden="true" on visible labels
     expect(html).toContain('md:w-[200px]');
     expect(html).toContain('<span class="truncate text-sm font-medium">Vy</span>');
-    expect(html).toContain('<span class="truncate text-sm font-medium">apps.teamwork</span>');
+    expect(html).toContain('<span class="truncate text-sm font-medium">apps.work</span>');
     expect(html).not.toContain('aria-hidden="true" class="truncate text-sm font-medium"');
 
     // Badge pill span carries aria-hidden="true"
@@ -326,7 +326,7 @@ describe('AppRail', () => {
     mockCollapsed = false;
     const mockMultiBadgeApps: InstalledApp[] = [
       { 
-        id: 'teamwork' as AppId, 
+        id: 'work' as AppId, 
         home: '/$slug/tasks' as NavItem['to'], 
         groups: [
           { id: 'group1' as AppGroupId, items: [
@@ -352,7 +352,7 @@ describe('AppRail', () => {
     );
     
     expect(html).toContain('5');
-    expect(html).toContain('aria-label="apps.teamwork (5)"');
+    expect(html).toContain('aria-label="apps.work (5)"');
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>5<\/span>/);
   });
 
@@ -363,7 +363,7 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         vyOpen={false}
@@ -385,7 +385,7 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{ tasks: 2 }}
         appDots={{ finance: true }}
         vyOpen={false}
@@ -419,14 +419,14 @@ describe('AppRail', () => {
     expect(html).toContain('stroke-width="2"');
     expect(html).toContain('stroke-width="1.85"');
 
-    for (const label of ['Vy', 'apps.teamwork', 'apps.finance']) {
+    for (const label of ['Vy', 'apps.work', 'apps.finance']) {
       expect(html, label).toMatch(
         new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*tracking-\\[-0\\.01em\\][^"]*">${label}</span>`),
       );
     }
     // The badge anchors on the 32x32 icon slot (-top-1 -right-1.5), before the name, so it cannot cover the name.
-    expect(html).toMatch(/<span class="relative flex size-8 shrink-0[^"]*">(?:(?!<\/a>).)*-top-1 -right-1\.5[^>]*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.teamwork<\/span>/s);
-    expect(html).toContain('aria-label="apps.teamwork (2)"');
+    expect(html).toMatch(/<span class="relative flex size-8 shrink-0[^"]*">(?:(?!<\/a>).)*-top-1 -right-1\.5[^>]*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.work<\/span>/s);
+    expect(html).toContain('aria-label="apps.work (2)"');
     expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
 
@@ -441,7 +441,7 @@ describe('AppRail', () => {
     expect(html).toContain('data-testid="account-menu-trigger"');
     expect(html).toContain('min-h-[42px]');
     expect(html).not.toContain('<div data-testid="tooltip-content">Vy</div>');
-    expect(html).not.toContain('<div data-testid="tooltip-content">apps.teamwork</div>');
+    expect(html).not.toContain('<div data-testid="tooltip-content">apps.work</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">apps.finance</div>');
     expect(html).not.toContain('<div data-testid="tooltip-content">bell</div>');
     expect(html).toContain('<div data-testid="tooltip-content">settings</div>');
@@ -456,7 +456,7 @@ describe('AppRail', () => {
 
     // Vy is pinned (not draggable) while apps below Vy are draggable when multiple apps exist.
     expect(html).toMatch(/<a[^>]*draggable="false"[^>]*data-testid="rail-vy-link"/);
-    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-teamwork"[^>]*draggable="true"/);
+    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-work"[^>]*draggable="true"/);
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-finance"[^>]*draggable="true"/);
   });
 
@@ -475,9 +475,10 @@ describe('AppRail', () => {
     }
   });
 
-  it('uses the same English product names in both languages (#11989)', () => {
-    const names = {
+  it('uses the same English product names in both languages (#11989, #13691)', () => {
+    const shared = {
       messenger: 'Chat',
+      mail: 'Mail',
       teamwork: 'Teamwork',
       finance: 'Finance',
       crm: 'CRM',
@@ -486,8 +487,22 @@ describe('AppRail', () => {
       sign: 'eSign',
       analytics: 'Analytics',
     };
-    expect(viMessages.nav.apps).toEqual({ ...names, ai: 'Ứng dụng & AI' });
-    expect(en.nav.apps).toEqual({ ...names, ai: 'Apps & AI' });
+    expect(viMessages.nav.apps).toEqual({
+      ...shared,
+      calendar: 'Lịch',
+      meetings: 'Cuộc họp',
+      work: 'Công việc',
+      notes: 'Ghi chú',
+      ai: 'Ứng dụng & AI',
+    });
+    expect(en.nav.apps).toEqual({
+      ...shared,
+      calendar: 'Calendar',
+      meetings: 'Meetings',
+      work: 'Work',
+      notes: 'Notes',
+      ai: 'Apps & AI',
+    });
     // Settings and the notification filter name a one-module app from `modules`.
     for (const { modules } of [viMessages, en]) {
       expect(modules).toMatchObject({ messenger: 'Chat', finance: 'Finance', crm: 'CRM', hr: 'HRM', sign: 'eSign', analytics: 'Analytics' });
@@ -501,7 +516,7 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         canUseVy={true}
@@ -533,7 +548,7 @@ describe('AppRail', () => {
         variant="drawer"
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{ tasks: 2 }}
         appDots={{}}
         vyOpen={false}
@@ -545,10 +560,10 @@ describe('AppRail', () => {
     expect(html).toContain('w-14');
     expect(html).toContain('min-h-[44px] min-w-[44px]');
     expect(html).not.toContain('max-md:fixed');
-    expect(html).not.toContain('>apps.teamwork</span>');
+    expect(html).not.toContain('>apps.work</span>');
     expect(html).not.toContain('expandAppRail');
     expect(html).not.toContain('data-testid="app-rail-resize-handle"');
-    expect(html).toContain('aria-label="apps.teamwork (2)"');
+    expect(html).toContain('aria-label="apps.work (2)"');
     expect(html).toMatch(/<span[^>]*aria-hidden="true"[^>]*>2<\/span>/);
   });
   
@@ -741,7 +756,7 @@ describe('AppRail', () => {
       <AppRail
         slug="acme"
         apps={mockApps}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         canUseVy={true}
@@ -778,7 +793,7 @@ describe('AppRail', () => {
         slug="acme"
         apps={mockApps}
         pinnedItems={[]}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         canUseVy={true}
@@ -800,7 +815,7 @@ describe('AppRail', () => {
         slug="acme"
         apps={mockApps}
         pinnedItems={pinnedItems}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{ documents: 7 }}
         appDots={{}}
         onUnpinItem={vi.fn()}
@@ -821,7 +836,7 @@ describe('AppRail', () => {
     const activeCount = (html.match(/aria-current="page"/g) || []).length;
     expect(activeCount).toBe(1);
     expect(html).toMatch(/<a[^>]*href="\/acme\/tasks"[^>]*aria-current="page"/);
-    expect(html).not.toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.teamwork/);
+    expect(html).not.toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.work/);
 
     // When on another screen inside Teamwork that is NOT pinned, the parent Teamwork icon highlights instead.
     mockPathname = '/acme/projects';
@@ -830,7 +845,7 @@ describe('AppRail', () => {
         slug="acme"
         apps={mockApps}
         pinnedItems={pinnedItems}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         canUseVy={true}
@@ -838,7 +853,7 @@ describe('AppRail', () => {
       />,
     );
     expect((parentActiveHtml.match(/aria-current="page"/g) || []).length).toBe(1);
-    expect(parentActiveHtml).toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.teamwork"/);
+    expect(parentActiveHtml).toMatch(/<a[^>]*aria-current="page"[^>]*aria-label="apps\.work"/);
   });
 
   it('supports unlimited pinned items with scrollable middle region and 44px drawer targets (#12161)', () => {
@@ -880,7 +895,7 @@ describe('AppRail', () => {
         slug="acme"
         apps={mockApps}
         pinnedItems={manyPins.slice(0, 2)}
-        currentAppId={'teamwork' as AppId}
+        currentAppId={'work' as AppId}
         badges={{}}
         appDots={{}}
         onNavigate={vi.fn()}
@@ -950,7 +965,7 @@ describe('AppRail', () => {
         <AppRail
           slug="acme"
           apps={threeApps}
-          currentAppId={'teamwork' as AppId}
+          currentAppId={'work' as AppId}
           badges={{}}
           appDots={{}}
           canUseVy={true}
@@ -961,7 +976,7 @@ describe('AppRail', () => {
 
     const appIdsInDom = () =>
       Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
 
     const dragData = new Map<string, string>();
     const dt = {
@@ -975,7 +990,7 @@ describe('AppRail', () => {
     };
 
     const crmLink = body.querySelector('[data-testid="rail-app-link-crm"]')!;
-    const teamworkItem = body.querySelector('[data-testid="rail-app-item-teamwork"]')!;
+    const teamworkItem = body.querySelector('[data-testid="rail-app-item-work"]')!;
     expect(crmLink).not.toBeNull();
     expect(teamworkItem).not.toBeNull();
 
@@ -988,7 +1003,7 @@ describe('AppRail', () => {
     await act(async () => {
       teamworkItem.dispatchEvent({ type: 'dragover', bubbles: true, cancelable: true, dataTransfer: dt });
     });
-    expect(body.querySelector('[data-testid="rail-drop-indicator-before-teamwork"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="rail-drop-indicator-before-work"]')).not.toBeNull();
 
     // Drop CRM into the gap on the apps list container (preserving the active drop indicator) and ensure click does not navigate.
     const appsList = body.querySelector('[data-testid="rail-apps-list"]')!;
@@ -999,8 +1014,8 @@ describe('AppRail', () => {
       crmLink.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
     });
 
-    expect(appIdsInDom()).toEqual(['crm', 'teamwork', 'finance']);
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'teamwork', 'finance']));
+    expect(appIdsInDom()).toEqual(['crm', 'work', 'finance']);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'work', 'finance']));
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(body.querySelector('[data-testid="rail-order-announcement"]')?.textContent).toContain(
       'appOrderMenu.movedAnnouncement',
@@ -1053,7 +1068,7 @@ describe('AppRail', () => {
 
     const appIdsInDom = () =>
       Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
 
     // Focus Finance and press Alt+ArrowUp -> Finance moves to slot 0 and keeps focus.
     const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
@@ -1062,9 +1077,9 @@ describe('AppRail', () => {
       financeLink.dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(appIdsInDom()).toEqual(['finance', 'teamwork', 'crm']);
+    expect(appIdsInDom()).toEqual(['finance', 'work', 'crm']);
     expect(document.activeElement).toBe(body.querySelector('[data-testid="rail-app-link-finance"]'));
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'teamwork', 'crm']));
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['finance', 'work', 'crm']));
 
     // Press Alt+ArrowDown -> moves back down to slot 1 (default order) and removes custom storage key.
     await act(async () => {
@@ -1073,7 +1088,7 @@ describe('AppRail', () => {
         .dispatchEvent({ type: 'keydown', key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
     expect(store.has('ludy-app-rail-order:acme')).toBe(false);
 
     // Open right-click context menu on CRM -> Reset default order is disabled initially, Move up works.
@@ -1092,7 +1107,7 @@ describe('AppRail', () => {
         .dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(appIdsInDom()).toEqual(['teamwork', 'crm', 'finance']);
+    expect(appIdsInDom()).toEqual(['work', 'crm', 'finance']);
 
     // Re-open context menu on CRM -> Reset default order is now enabled and restores default order.
     await act(async () => {
@@ -1107,7 +1122,7 @@ describe('AppRail', () => {
       resetAfter.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
     expect(store.has('ludy-app-rail-order:acme')).toBe(false);
     expect(body.querySelector('[data-testid="rail-order-announcement"]')?.textContent).toBe(
       'appOrderMenu.resetAnnouncement',
@@ -1140,7 +1155,7 @@ describe('AppRail', () => {
     });
 
     // Seed a custom order: crm, finance, teamwork.
-    setAppRailOrder('acme', ['crm', 'finance', 'teamwork']);
+    setAppRailOrder('acme', ['crm', 'finance', 'work']);
 
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1163,7 +1178,7 @@ describe('AppRail', () => {
 
     const appIdsInDom = () =>
       Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
-    expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
+    expect(appIdsInDom()).toEqual(['crm', 'finance', 'work']);
     expect(body.querySelector('[data-testid="rail-app-link-ai"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="rail-workplace-trigger"]')).toBeNull();
     expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
@@ -1182,7 +1197,7 @@ describe('AppRail', () => {
     });
 
     // Finance leaves rail-apps-list, persists in ludy-app-rail-hidden:acme, and appears in the transient active slot above Workplace.
-    expect(appIdsInDom()).toEqual(['crm', 'teamwork']);
+    expect(appIdsInDom()).toEqual(['crm', 'work']);
     expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['finance']));
     const transientSlot = body.querySelector('[data-testid="rail-app-transient-finance"]')!;
     expect(transientSlot).not.toBeNull();
@@ -1190,15 +1205,15 @@ describe('AppRail', () => {
     expect(transientLink.getAttribute('aria-current')).toBe('page');
     expect(body.querySelectorAll('[aria-current="page"]').length).toBe(1);
 
-    // Move teamwork up while finance is hidden -> merged order matches default ['teamwork', 'finance', 'crm'],
+    // Move teamwork up while finance is hidden -> merged order matches default ['work', 'finance', 'crm'],
     // cleaning up the redundant custom-order storage key while keeping finance at slot 1 on re-pin.
     await act(async () => {
       body
-        .querySelector('[data-testid="rail-app-link-teamwork"]')!
+        .querySelector('[data-testid="rail-app-link-work"]')!
         .dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'crm']);
     expect(store.has('ludy-app-rail-order:acme')).toBe(false);
 
     // Right-click the transient active slot -> "Ghim lên thanh trái" re-pins Finance in its preserved relative slot (index 1).
@@ -1212,7 +1227,7 @@ describe('AppRail', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(body.querySelector('[data-testid="rail-app-transient-finance"]')).toBeNull();
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
     expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
 
     // Leaving an unpinned app removes the transient slot cleanly.
@@ -1242,7 +1257,7 @@ describe('AppRail', () => {
     mockPathname = '/other-org/accounting';
     const store = new Map<string, string>([
       ['ludy-app-rail-hidden:other-org', JSON.stringify(['finance'])],
-      ['ludy-app-rail-order:other-org', JSON.stringify(['finance', 'teamwork'])],
+      ['ludy-app-rail-order:other-org', JSON.stringify(['finance', 'work'])],
     ]);
     vi.stubGlobal('localStorage', {
       get length() {
@@ -1269,13 +1284,13 @@ describe('AppRail', () => {
     );
 
     // Both apps render in default order without hiding finance, enabling drag, or rendering context menus.
-    expect(html).toContain('data-testid="rail-app-link-teamwork"');
+    expect(html).toContain('data-testid="rail-app-link-work"');
     expect(html).toContain('data-testid="rail-app-link-finance"');
     expect(html).not.toContain('data-testid="rail-app-transient-finance"');
-    expect(html).not.toContain('data-testid="rail-app-move-up-teamwork"');
-    expect(html).not.toContain('data-testid="rail-app-unpin-teamwork"');
-    expect(html.indexOf('rail-app-link-teamwork')).toBeLessThan(html.indexOf('rail-app-link-finance'));
-    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-teamwork"[^>]*draggable="false"/);
+    expect(html).not.toContain('data-testid="rail-app-move-up-work"');
+    expect(html).not.toContain('data-testid="rail-app-unpin-work"');
+    expect(html.indexOf('rail-app-link-work')).toBeLessThan(html.indexOf('rail-app-link-finance'));
+    expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-work"[^>]*draggable="false"/);
   });
 
   it('keeps ArrowUp/ArrowDown/Home/End keyboard navigation working when mounted inside an outer NavDrawer SheetContent (#13302)', async () => {
@@ -1294,7 +1309,7 @@ describe('AppRail', () => {
             variant="drawer"
             slug="acme"
             apps={mockApps}
-            currentAppId={'teamwork' as AppId}
+            currentAppId={'work' as AppId}
             badges={{}}
             appDots={{}}
             canUseVy={true}
@@ -1304,7 +1319,7 @@ describe('AppRail', () => {
       );
     });
 
-    const teamworkLink = body.querySelector('[data-testid="rail-app-link-teamwork"]')!;
+    const teamworkLink = body.querySelector('[data-testid="rail-app-link-work"]')!;
     const financeLink = body.querySelector('[data-testid="rail-app-link-finance"]')!;
     const appsAiLink = body.querySelector('[data-testid="rail-app-link-ai"]')!;
     expect(teamworkLink).not.toBeNull();
@@ -1366,10 +1381,155 @@ describe('AppRail', () => {
       />,
     );
     expect(html.match(/data-testid="rail-app-link-ai"/g)).toHaveLength(1);
+    expect(html).toContain('data-testid="rail-apps-hub-divider"');
+    expect(html.indexOf('rail-apps-hub-divider')).toBeLessThan(html.indexOf('rail-app-link-ai'));
     expect(html).not.toContain('data-testid="rail-workplace-trigger"');
     expect(html).not.toContain('data-app-id="ai"');
     expect(html).toContain('href="/acme/apps"');
     expect(html).toMatch(/<a[^>]*data-testid="rail-app-link-ai"[^>]*aria-current="page"/);
+  });
+
+  it('omits the Apps & AI divider when no workspace apps render above it (#13691)', () => {
+    const onlyAi: InstalledApp[] = [
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AppRail
+        slug="acme"
+        apps={onlyAi}
+        currentAppId={'ai' as AppId}
+        badges={{}}
+        appDots={{}}
+        canUseVy={true}
+        gmName="Vy"
+      />,
+    );
+    expect(html).toContain('data-testid="rail-app-link-ai"');
+    expect(html).not.toContain('data-testid="rail-apps-hub-divider"');
+  });
+
+  it('aggregates hidden suite badges and dots onto Apps & AI Hub without double-counting the transient active app (#13691)', async () => {
+    const body = domHarness.installScopedDom();
+    const store = new Map<string, string>([
+      ['ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'marketing'])],
+    ]);
+    vi.stubGlobal('localStorage', {
+      get length() {
+        return store.size;
+      },
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+    });
+
+    const appsWithSuites: InstalledApp[] = [
+      {
+        id: 'work' as AppId,
+        home: '/$slug/tasks' as NavItem['to'],
+        groups: [{ id: 'work' as AppGroupId, items: [{ to: '/$slug/tasks', label: 'tasks' as any, module: 'kernel' } as NavItem] }],
+      },
+      {
+        id: 'finance' as AppId,
+        home: '/$slug/accounting' as NavItem['to'],
+        groups: [{ id: 'finance' as AppGroupId, items: [{ to: '/$slug/inbox', label: 'documents' as any, module: 'finance' } as NavItem] }],
+      },
+      {
+        id: 'marketing' as AppId,
+        home: '/$slug/social' as NavItem['to'],
+        groups: [{ id: 'marketing' as AppGroupId, items: [{ to: '/$slug/social', label: 'social' as any, module: 'social' } as NavItem] }],
+      },
+      {
+        id: 'ai' as AppId,
+        home: '/$slug/apps' as NavItem['to'],
+        groups: [{ id: 'ai' as AppGroupId, items: [{ to: '/$slug/apps', label: 'appsHub' as any, module: 'kernel' } as NavItem] }],
+      },
+    ];
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    // Both Finance (count 4) and Marketing (count 2 + dot) are hidden -> Hub shows total 6.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={null}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (6)');
+
+    // When Finance is open in the transient active slot, only hidden Marketing (2) aggregates onto the Hub anchor.
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithSuites}
+          currentAppId={'finance' as AppId}
+          badges={{ documents: 4, social: 2 }}
+          appDots={{ marketing: true }}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (2)');
+    expect(body.querySelector('[data-testid="rail-app-transient-link-finance"]')?.getAttribute('aria-label')).toBe(
+      'apps.finance (4, workplace.transientSlotLabel)',
+    );
+
+    // Mixed string + numeric badges sum properly (Messenger '5' + Finance 4 -> 9) and preserve '99+' overflow.
+    const appsWithMessenger: InstalledApp[] = [
+      ...appsWithSuites,
+      {
+        id: 'messenger' as AppId,
+        home: '/$slug/messenger' as NavItem['to'],
+        groups: [{ id: 'messenger' as AppGroupId, items: [{ to: '/$slug/messenger', label: 'messenger' as any, module: 'messenger' } as NavItem] }],
+      },
+    ];
+    await act(async () => {
+      store.set('ludy-app-rail-hidden:acme', JSON.stringify(['finance', 'messenger']));
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '5' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (9)');
+
+    await act(async () => {
+      root.render(
+        <AppRail
+          slug="acme"
+          apps={appsWithMessenger}
+          currentAppId={null}
+          badges={{ documents: 4, messenger: '99+' }}
+          appDots={{}}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+    });
+    expect(body.querySelector('[data-testid="rail-app-link-ai"]')?.getAttribute('aria-label')).toBe('apps.ai (99+)');
   });
 
   it('preserves a hidden app slot on first reorder when no prior custom order existed (#13302)', async () => {
@@ -1406,7 +1566,7 @@ describe('AppRail', () => {
         <AppRail
           slug="acme"
           apps={threeApps}
-          currentAppId={'teamwork' as AppId}
+          currentAppId={'work' as AppId}
           badges={{}}
           appDots={{}}
           canUseVy={true}
@@ -1417,27 +1577,27 @@ describe('AppRail', () => {
 
     const appIdsInDom = () =>
       Array.from(body.querySelectorAll('[data-app-id]')).map((el) => el.getAttribute('data-app-id'));
-    expect(appIdsInDom()).toEqual(['teamwork', 'finance', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'finance', 'crm']);
 
     // Unpin middle app (finance) before any custom order exists, then move crm up before teamwork.
     await act(async () => {
       setAppRailHidden('acme', ['finance']);
     });
-    expect(appIdsInDom()).toEqual(['teamwork', 'crm']);
+    expect(appIdsInDom()).toEqual(['work', 'crm']);
 
     const crmLink = body.querySelector('[data-testid="rail-app-link-crm"]')!;
     crmLink.focus();
     await act(async () => {
       crmLink.dispatchEvent({ type: 'keydown', key: 'ArrowUp', altKey: true, bubbles: true, cancelable: true });
     });
-    expect(appIdsInDom()).toEqual(['crm', 'teamwork']);
-    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'finance', 'teamwork']));
+    expect(appIdsInDom()).toEqual(['crm', 'work']);
+    expect(store.get('ludy-app-rail-order:acme')).toBe(JSON.stringify(['crm', 'finance', 'work']));
 
     // Re-pinning finance restores it in its preserved middle slot between crm and teamwork.
     await act(async () => {
       setAppRailHidden('acme', []);
     });
-    expect(appIdsInDom()).toEqual(['crm', 'finance', 'teamwork']);
+    expect(appIdsInDom()).toEqual(['crm', 'finance', 'work']);
   });
 
   it('supports drag-to-resize snapping, double-click toggle, and keyboard Arrow/Enter/Home/End on the resize handle (#13395)', async () => {
@@ -1457,7 +1617,7 @@ describe('AppRail', () => {
           <AppRail
             slug="acme"
             apps={mockApps}
-            currentAppId={'teamwork' as AppId}
+            currentAppId={'work' as AppId}
             badges={{}}
             appDots={{}}
             canUseVy={true}

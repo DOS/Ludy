@@ -324,10 +324,10 @@ export const en: Dictionary = {
       },
       {
         key: 'hr' as const, name: 'Ludy HR', shortLabel: 'HR', coworker: N.finance,
-        short: 'Attendance, leave approvals, contracts and payroll.',
+        short: 'Attendance, leave approvals, contracts and draft payroll.',
         bullets: [
           'Manage staff records, attendance, and leave approvals with zero clutter.',
-          'Run payroll, statutory insurance, and tax filings linked to Accounting.'
+          'Calculate draft payroll, insurance and tax privately (approval and posting coming soon).'
         ]
       },
       {
@@ -410,11 +410,11 @@ export const en: Dictionary = {
         depositValue: 'Bank matched',
       },
       hr: {
-        header: 'Timekeeping & pay run',
+        header: 'Timekeeping & draft run',
         period: 'Oct 2026',
         items: [
           { label: 'Overtime cap check', value: 'Within limit', tone: 'ok' },
-          { label: 'Pay run close', value: 'Accountant review', tone: 'warn' },
+          { label: 'Pay run close', value: 'Coming soon', tone: 'warn' },
         ],
       },
       ai: {
@@ -520,7 +520,7 @@ export const en: Dictionary = {
         { action: 'Parse XML/PDF invoices, run 5 checks, and draft entries', owner: `${N.finance}`, tier: 'autonomous' as const },
         { action: 'Triage inbox threads, flag payroll variances, and review clauses', owner: `${N.sales} · ${N.finance} · ${N.gm}`, tier: 'autonomous' as const },
         { action: 'Send customer replies, email campaigns, and social posts (1-click)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
-        { action: 'Post journal entries to ledger and close payroll (2FA)', owner: `${N.finance}`, tier: 'approval' as const },
+        { action: 'Post journal entries to ledger (2FA); pay-run close opens after rule confirmation', owner: `${N.finance}`, tier: 'approval' as const },
         { action: 'Edit or delete posted books and sealed contracts', owner: 'Kernel', tier: 'locked' as const },
         { action: 'Invite members, alter roles, raise budget, or disable kill switch', owner: 'Kernel', tier: 'locked' as const },
       ],
@@ -710,15 +710,15 @@ export const en: Dictionary = {
     },
     hr: {
       name: 'Ludy HR',
-      body: 'Per-person encrypted employee records, contracts, timekeeping, leave ledger, payroll and lightweight recruiting.',
+      body: 'Per-person encrypted employee records, contracts, timekeeping, leave ledger, draft payroll and lightweight recruiting.',
       points: [
         'Per-person encrypted IDs, tax codes, social insurance and bank accounts with contract tracking',
         'Paste timekeeping from spreadsheets, flag 40-hour overtime caps and accrue annual leave automatically',
-        'Compute monthly payroll, insurance and income tax while keeping individual pay private from accountants',
+        'Calculate draft monthly payroll, insurance and income tax while keeping individual pay private from accountants',
         `Lightweight recruiting with one-click hire and pseudonymized anomaly checks by ${N.finance}`,
       ],
       soonLabel: 'Coming soon',
-      soon: 'Final pay-run approval unlock, electronic tax filing exports and secure payslip emails',
+      soon: 'Final pay-run approval, bank files, VietQR lists, Finance posting, approved-run tax/insurance sheets and payslip emails',
     },
     sign: {
       name: 'Ludy eSign',

@@ -784,6 +784,8 @@ import {
   zDyConversationTriageGetResult,
   zDyConversationTriageInput,
   zDyConversationTriageResult,
+  zDyHotLeadsInput,
+  zDyHotLeadsResult,
   zDyDealFollowupDraftInput,
   zDyDealFollowupDraftResult,
   zDyHelpReplyDraftInput,
@@ -1311,6 +1313,19 @@ import {
   zHrSelfOnboardingSubmit,
   zHrSelfOnboardingSubmitResult,
 } from './hr-onboarding.ts';
+import {
+  zHrJourneyAddItemInput,
+  zHrJourneyAiAuditInput,
+  zHrJourneyAiAuditResult,
+  zHrJourneyCreateFromTemplateInput,
+  zHrJourneyCreateFromTemplateResult,
+  zHrJourneyItemActionResult,
+  zHrJourneyItemRef,
+  zHrJourneyItemView,
+  zHrJourneyListInput,
+  zHrJourneyListResult,
+  zHrJourneySelfListInput,
+} from './hr-journey.ts';
 import {
   zHrPreboardingInviteActionResult,
   zHrPreboardingInviteApprove,
@@ -2372,6 +2387,7 @@ export const crmContract = {
     helpReplyDraft: oc.input(zDyHelpReplyDraftInput).output(zDyHelpReplyDraftResult),
     triageConversation: oc.input(zDyConversationTriageInput).output(zDyConversationTriageResult),
     triageGet: oc.input(zDyConversationTriageGetInput).output(zDyConversationTriageGetResult),
+    hotLeads: oc.input(zDyHotLeadsInput).output(zDyHotLeadsResult),
     staleThresholdGet: oc.input(zDyStaleDealThresholdGetInput).output(zDyStaleDealThreshold),
     staleThresholdSet: oc.input(zDyStaleDealThresholdSetInput).output(zDyStaleDealThreshold),
     staleDealsList: oc.input(zDyStaleDealsListInput).output(zDyStaleDealsListResult),
@@ -2788,6 +2804,16 @@ export const hrContract = {
     list: oc.input(zHrOnboardingList).output(z.array(zHrOnboardingSubmissionView)),
     approve: oc.input(zHrOnboardingDecide).output(zHrOnboardingApproveResult),
     reject: oc.input(zHrOnboardingDecide).output(zHrOnboardingRejectResult),
+  },
+  journey: {
+    list: oc.input(zHrJourneyListInput).output(zHrJourneyListResult),
+    selfList: oc.input(zHrJourneySelfListInput).output(zHrJourneyListResult),
+    createFromTemplate: oc.input(zHrJourneyCreateFromTemplateInput).output(zHrJourneyCreateFromTemplateResult),
+    addItem: oc.input(zHrJourneyAddItemInput).output(zHrJourneyItemView),
+    completeItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    reopenItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    removeItem: oc.input(zHrJourneyItemRef).output(zHrJourneyItemActionResult),
+    aiAudit: oc.input(zHrJourneyAiAuditInput).output(zHrJourneyAiAuditResult),
   },
   preboarding: {
     list: oc.input(zHrPreboardingInviteList).output(z.array(zHrPreboardingInviteSummary)),

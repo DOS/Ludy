@@ -779,6 +779,7 @@ async function ingestEvents(
       return out;
     }
   }
+  let allowedEvents = inputEvents;
   // A Threads profile that did not opt in to reading replies (#3133) has none stored, whatever the platform pushes for the app.
   if (connection.provider === 'threads') {
     const scopes = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('scopes').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
@@ -786,6 +787,32 @@ async function ingestEvents(
       out.ignored = inputEvents.length;
       ctx.audit({ connection_id: connectionId, ...out });
       return out;
+    }
+  }
+  // A Facebook Page drops comment and direct-message webhooks whose corresponding inbox scope was not granted
+  // (`pages_read_user_content` for `comment_thread`, `pages_messaging` for `direct`) at intake without issuing
+  // an app-wide DELETE /{page-id}/subscribed_apps that could break linked Instagram accounts or other orgs (#13678, #13746).
+  // Removal/unsend events always pass through so previously stored bodies are still blanked.
+  if (connection.provider === 'facebook_page') {
+    const storedScopes = await ctx.trx.selectFrom('ludy_kernel.channel_connection').select('scopes').where('org_id', '=', ctx.orgId).where('id', '=', connectionId).executeTakeFirst();
+    const granted = new Set((storedScopes?.scopes ?? []).map((s) => s.toLowerCase()));
+    if (granted.size > 0) {
+      const canComments = granted.has('pages_read_user_content');
+      const canMessages = granted.has('pages_messaging');
+      allowedEvents = inputEvents.filter((event) => {
+        if (event.removed) return true;
+        if (event.kind === 'comment_thread') return canComments;
+        if (event.kind === 'direct') return canMessages;
+        return true;
+      });
+      const dropped = inputEvents.length - allowedEvents.length;
+      if (dropped > 0) {
+        out.ignored += dropped;
+        if (allowedEvents.length === 0) {
+          ctx.audit({ connection_id: connectionId, ...out });
+          return out;
+        }
+      }
     }
   }
   // Telegram Business (#3191): the events came through a business connection, which counts only while this connection's stored state lists it as
@@ -826,7 +853,7 @@ async function ingestEvents(
     receivedBeforeConnected = Boolean(since?.received_before_connected);
   }
   // Oldest first, so a thread's messages take their seq in the order the platform dated them within one notice.
-  const events = inputEvents
+  const events = allowedEvents
     .map((event, i) => ({ event, i, eventNanos: isoToEpochNanos(event.at) }))
     .sort((a, b) => (a.eventNanos !== null && b.eventNanos !== null ? (a.eventNanos < b.eventNanos ? -1 : a.eventNanos > b.eventNanos ? 1 : a.i - b.i) : Date.parse(a.event.at) - Date.parse(b.event.at) || a.i - b.i));
   const isEventBlocked = (event: ConversationEvent, eventNanos: bigint | null): boolean => {
@@ -2109,8 +2136,11 @@ export const conversationLeadExists = defineQuery({
   name: 'kernel.conversation.lead_exists',
   input: zConversationLeadExists,
   access: 'system',
-  handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null }> => {
+  handler: async (ctx, input): Promise<{ exists: boolean; conversationId: string | null; partyId: string | null; formName: string | null; leadsAllowed: boolean }> => {
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới chạy được việc này');
+    const connection = await connectionOf(ctx, input.connectionId, false);
+    const granted = connection ? new Set(connection.scopes.map((s) => s.toLowerCase())) : null;
+    const leadsAllowed = granted !== null && (granted.size === 0 || granted.has('leads_retrieval'));
     const threadId = `lead:${input.leadgenId}`;
     const existing = await ctx.trx
       .selectFrom('ludy_kernel.conversation')
@@ -2120,8 +2150,8 @@ export const conversationLeadExists = defineQuery({
       .where('kind', '=', 'lead')
       .where('external_thread_id', '=', threadId)
       .executeTakeFirst();
-    if (!existing) return { exists: false, conversationId: null, partyId: null, formName: null };
-    return { exists: true, conversationId: existing.id, partyId: existing.party_id, formName: existing.lead_form_name };
+    if (!existing) return { exists: false, conversationId: null, partyId: null, formName: null, leadsAllowed };
+    return { exists: true, conversationId: existing.id, partyId: existing.party_id, formName: existing.lead_form_name, leadsAllowed };
   },
 });
 
@@ -2143,6 +2173,12 @@ export const conversationLeadIngest = defineCommand({
     const connection = await connectionOf(ctx, input.connectionId, true);
     if (!connection || connection.status !== 'active' || connection.provider !== 'facebook_page') {
       throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh Facebook này không còn hoạt động');
+    }
+    const grantedScopes = new Set(connection.scopes.map((s) => s.toLowerCase()));
+    // Reject Lead Ads ingestion when a Facebook Page opted out of inbox/lead scopes (#13678).
+    // Empty scopes preserve backward compatibility with legacy test rows created without explicit scopes.
+    if (grantedScopes.size > 0 && !grantedScopes.has('leads_retrieval')) {
+      throw new DomainError('CHANNEL_SCOPE_MISSING', 409, 'Trang Facebook chưa cấp quyền nhận khách hàng tiềm năng (leads_retrieval)');
     }
     const threadId = `lead:${input.leadgenId}`;
     const messageId = `lead:${input.leadgenId}`;

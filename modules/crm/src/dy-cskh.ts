@@ -6,6 +6,7 @@
 // - Safe internal lead triage persistence (`crm.dy_cskh.triage_save`) via Runtime.execute() storing
 //   strictly non-PII intent/score/tier/rationale/tags in `ludy_kernel.conversation.dy_triage` (Owner
 //   Decision A2: automatic safe internal write; zero outbound customer sends).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -14,6 +15,7 @@ import {
   zDyConversationTriageGetInput,
   zDyConversationTriageSaveInput,
   zDyHelpReplyDraftInput,
+  zDyHotLeadsInput,
   zDyConversationTriageInput,
   type DyConversationTriage,
   type DyConversationTriageGetResult,
@@ -84,6 +86,8 @@ export interface DyTriageSource {
   readonly hasMatchedHelpArticle: boolean;
   readonly existingTriage: DyConversationTriage | null;
   readonly inboundMessages: readonly string[];
+  /** SHA-256 fingerprint of the newest visible inbound messages read for triage; omitted on short-circuit cache hit. */
+  readonly inboundHash?: string;
 }
 
 function requireHumanAppUser(
@@ -107,6 +111,16 @@ function requireStaffOrSystem(
 ): void {
   if (ctx.actor.type === 'system') return;
   requireHumanAppUser(ctx);
+}
+
+export interface DyHotLeadsSourceItem {
+  readonly conversationId: string;
+  readonly channelProvider: string;
+  readonly conversationKind: string;
+  readonly hasLinkedParty: boolean;
+  /** Dy's saved triage, only while no newer customer message arrived; then `inboundMessages` is empty. */
+  readonly savedTriage: DyConversationTriage | null;
+  readonly inboundMessages: readonly string[];
 }
 
 /** Accent-folds Vietnamese/Latin text into lowercase ASCII tokens for deterministic retrieval. */
@@ -264,10 +278,47 @@ export async function retrieveOrgPublishedHelpArticles(
   return rankOrgPublishedHelpArticles(rows, tokens, orgSlug, limit);
 }
 
+const INBOUND_HASH_RE = /^[0-9a-f]{64}$/;
+
+function computeInboundHash(messages: readonly { id: string; seq: number; body: string }[]): string {
+  const ordered = [...messages].sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return createHash('sha256')
+    .update(JSON.stringify(ordered.map((m) => [m.id, m.seq, m.body])))
+    .digest('hex');
+}
+
+function splitStoredTriage(raw: unknown): { triage: DyConversationTriage; inboundHash: string | null } | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { inboundHash, ...rest } = raw as Record<string, unknown>;
+  const parsed = zDyConversationTriage.safeParse(rest);
+  if (!parsed.success) return null;
+  return {
+    triage: parsed.data,
+    inboundHash: typeof inboundHash === 'string' && INBOUND_HASH_RE.test(inboundHash) ? inboundHash : null,
+  };
+}
+
 function parseStoredTriage(raw: unknown): DyConversationTriage | null {
-  if (raw === null || raw === undefined) return null;
-  const parsed = zDyConversationTriage.safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return splitStoredTriage(raw)?.triage ?? null;
+}
+
+async function readVisibleInboundMessages(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  conversationId: string,
+): Promise<Array<{ id: string; seq: number; body: string }>> {
+  const res = await sql<{ id: string; seq: number; body: string }>`
+    SELECT m.id, m.seq, pg_catalog.left(m.body, 600) AS body
+    FROM ludy_kernel.conversation_message m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.conversation_id = ${conversationId}::uuid
+      AND m.direction = 'in'
+      AND m.platform_removed_at IS NULL
+      AND m.hidden_at IS NULL
+      AND pg_catalog.btrim(m.body) <> ''
+    ORDER BY m.seq DESC, m.id DESC
+    LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
+  `.execute(ctx.trx);
+  return res.rows;
 }
 
 async function readAiGates(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{
@@ -432,9 +483,16 @@ export const dyCskhTriageSource = defineQuery({
       throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
 
-    const existingTriage = parseStoredTriage(conv.dy_triage);
-    // Short-circuit on cache hit to avoid unnecessary message/Help Center queries.
-    if (!input.force && existingTriage !== null && existingTriage.lastSeq === conv.last_seq) {
+    const newestRows = await readVisibleInboundMessages(ctx, conv.id);
+    const inboundHash = computeInboundHash(newestRows);
+    const stored = splitStoredTriage(conv.dy_triage);
+    // Cache hit only when both lastSeq and the visible inbound message fingerprint match (repairs legacy rows without inboundHash).
+    if (
+      !input.force &&
+      stored !== null &&
+      stored.triage.lastSeq === conv.last_seq &&
+      stored.inboundHash === inboundHash
+    ) {
       return {
         conversationId: conv.id,
         language: input.locale ?? 'vi',
@@ -444,34 +502,23 @@ export const dyCskhTriageSource = defineQuery({
         channelProvider: conv.provider ?? 'unknown',
         conversationKind: conv.kind,
         hasLinkedParty: conv.party_id !== null,
-        hasMatchedHelpArticle: existingTriage.tags.includes('help-center-match'),
-        existingTriage,
+        hasMatchedHelpArticle: stored.triage.tags.includes('help-center-match'),
+        existingTriage: stored.triage,
         inboundMessages: [],
+        inboundHash,
       };
     }
 
-    const [tenant, gates, msgRows] = await Promise.all([
+    const [tenant, gates] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['slug', 'localization_pack'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow(),
       readAiGates(ctx),
-      sql<{ body: string }>`
-        SELECT pg_catalog.left(m.body, 600) AS body
-        FROM ludy_kernel.conversation_message m
-        WHERE m.org_id = ${ctx.orgId}::uuid
-          AND m.conversation_id = ${conv.id}::uuid
-          AND m.direction = 'in'
-          AND m.platform_removed_at IS NULL
-          AND m.hidden_at IS NULL
-          AND pg_catalog.btrim(m.body) <> ''
-        ORDER BY m.seq DESC, m.id DESC
-        LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
-      `.execute(ctx.trx),
     ]);
 
-    const newestInbound = msgRows.rows.map((r) => r.body);
+    const newestInbound = newestRows.map((r) => r.body);
     const inboundMessages = [...newestInbound].reverse();
     const matchedArticles =
       newestInbound.length > 0
@@ -488,8 +535,9 @@ export const dyCskhTriageSource = defineQuery({
       conversationKind: conv.kind,
       hasLinkedParty: conv.party_id !== null,
       hasMatchedHelpArticle: matchedArticles.length > 0,
-      existingTriage,
+      existingTriage: null,
       inboundMessages,
+      inboundHash,
     };
   },
 });
@@ -514,6 +562,97 @@ export const dyCskhTriageGet = defineQuery({
   },
 });
 
+/**
+ * The Inbox list's source for hot leads (#13721): one bounded read for up to DY_HOT_LEADS_BATCH_MAX threads. Row security
+ * and `conversation_access` leave out every thread the caller may not read. Resolved threads and threads a person labelled
+ * as something other than a purchase are no lead to chase, so they are left out too. The newest messages of each thread
+ * come from its (org_id, conversation_id, seq) index.
+ */
+export const dyCskhHotLeadsSource = defineQuery({
+  name: 'crm.dy_cskh.hot_leads_source',
+  input: zDyHotLeadsInput,
+  access: ALL,
+  handler: async (ctx, input): Promise<readonly DyHotLeadsSourceItem[]> => {
+    requireHumanAppUser(ctx);
+    const ids = [...new Set(input.conversationIds)];
+    const { rows } = await sql<{
+      id: string;
+      kind: string;
+      has_party: boolean;
+      dy_triage: unknown;
+      provider: string | null;
+      last_inbound_seq: number;
+      message_ids: string[];
+      seqs: number[];
+      bodies: string[];
+    }>`
+      SELECT
+        c.id,
+        c.kind,
+        c.party_id IS NOT NULL AS has_party,
+        c.dy_triage,
+        cc.provider,
+        inbound.last_inbound_seq,
+        inbound.message_ids,
+        inbound.seqs,
+        inbound.bodies
+      FROM ludy_kernel.conversation c
+      LEFT JOIN ludy_kernel.channel_connection cc
+        ON cc.org_id = c.org_id
+       AND cc.id = c.channel_connection_id
+      CROSS JOIN LATERAL (
+        SELECT
+          pg_catalog.max(newest.seq)::integer AS last_inbound_seq,
+          pg_catalog.array_agg(newest.id ORDER BY newest.seq, newest.id) AS message_ids,
+          pg_catalog.array_agg(newest.seq ORDER BY newest.seq, newest.id) AS seqs,
+          pg_catalog.array_agg(newest.body ORDER BY newest.seq, newest.id) AS bodies
+        FROM (
+          SELECT m.id, m.seq, pg_catalog.left(m.body, 600) AS body
+          FROM ludy_kernel.conversation_message m
+          WHERE m.org_id = c.org_id
+            AND m.conversation_id = c.id
+            AND m.direction = 'in'
+            AND m.platform_removed_at IS NULL
+            AND m.hidden_at IS NULL
+            AND pg_catalog.btrim(m.body) <> ''
+          ORDER BY m.seq DESC, m.id DESC
+          LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
+        ) newest
+      ) inbound
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.id = ANY(${ids}::uuid[])
+        AND c.status <> 'resolved'
+        AND (c.intent IS NULL OR c.intent = 'order_or_price')
+        AND ludy_kernel.conversation_access(c.kind, c.channel_connection_id, false)
+        AND inbound.last_inbound_seq IS NOT NULL
+    `.execute(ctx.trx);
+
+    return rows.map((row) => {
+      const messages = row.bodies.map((body, i) => ({
+        id: row.message_ids[i] as string,
+        seq: row.seqs[i] as number,
+        body,
+      }));
+      const currentHash = computeInboundHash(messages);
+      const stored = splitStoredTriage(row.dy_triage);
+      const savedTriage =
+        stored !== null &&
+        stored.triage.lastSeq >= row.last_inbound_seq &&
+        stored.inboundHash === currentHash
+          ? stored.triage
+          : null;
+      return {
+        conversationId: row.id,
+        channelProvider: row.provider ?? 'unknown',
+        conversationKind: row.kind,
+        hasLinkedParty: row.has_party,
+        savedTriage,
+        inboundMessages: savedTriage ? [] : row.bodies,
+      };
+    });
+  },
+});
+
 // ---- Commands ----
 
 export const dyCskhTriageSave = defineCommand({
@@ -533,34 +672,64 @@ export const dyCskhTriageSave = defineCommand({
       tier: expectedTier,
     };
 
-    // Guard against stale concurrent triage writes overwriting a newer conversation lastSeq.
-    const updatedRows = await sql<{ id: string }>`
-      UPDATE ludy_kernel.conversation
-      SET dy_triage = ${JSON.stringify(normalizedTriage)}::jsonb
+    // Lock conversation first (matches the documented conversation -> conversation_message lock order),
+    // then verify last_seq and the inbound message fingerprint before storing dy_triage.
+    const lockedRes = await sql<{ id: string; last_seq: number; dy_triage: unknown }>`
+      SELECT id, last_seq, dy_triage
+      FROM ludy_kernel.conversation
       WHERE org_id = ${ctx.orgId}::uuid
         AND id = ${input.conversationId}::uuid
-        AND last_seq <= ${normalizedTriage.lastSeq}
-        AND (
-          dy_triage IS NULL
-          OR COALESCE((dy_triage->>'lastSeq')::integer, 0) <= ${normalizedTriage.lastSeq}
-        )
-      RETURNING id
+      FOR UPDATE
     `.execute(ctx.trx);
 
-    if (updatedRows.rows.length === 0) {
-      const existing = await ctx.trx
-        .selectFrom('ludy_kernel.conversation')
-        .select(['id', 'dy_triage'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.conversationId)
-        .executeTakeFirst();
-      if (!existing) {
-        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
-      }
-      const newer = parseStoredTriage(existing.dy_triage);
-      if (newer) return newer;
-      return normalizedTriage;
+    const existing = lockedRes.rows[0];
+    if (!existing) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
+
+    const stored = splitStoredTriage(existing.dy_triage);
+    if (
+      existing.last_seq > normalizedTriage.lastSeq ||
+      (stored !== null && stored.triage.lastSeq > normalizedTriage.lastSeq)
+    ) {
+      if (
+        stored === null ||
+        (stored.triage.lastSeq === normalizedTriage.lastSeq &&
+          stored.triage.triagedAt === normalizedTriage.triagedAt)
+      ) {
+        throw new DomainError(
+          'CONVERSATION_TRIAGE_STALE',
+          409,
+          'Nội dung hội thoại vừa thay đổi, vui lòng thử lại',
+        );
+      }
+      return stored.triage;
+    }
+
+    const currentInbound = await readVisibleInboundMessages(ctx, input.conversationId);
+    const currentInboundHash = computeInboundHash(currentInbound);
+    if (
+      input.expectedInboundHash !== undefined &&
+      input.expectedInboundHash !== currentInboundHash
+    ) {
+      throw new DomainError(
+        'CONVERSATION_TRIAGE_STALE',
+        409,
+        'Nội dung hội thoại vừa thay đổi, vui lòng thử lại',
+      );
+    }
+
+    const storedPayload = {
+      ...normalizedTriage,
+      inboundHash: currentInboundHash,
+    };
+
+    await sql`
+      UPDATE ludy_kernel.conversation
+      SET dy_triage = ${JSON.stringify(storedPayload)}::jsonb
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.conversationId}::uuid
+    `.execute(ctx.trx);
 
     ctx.audit({
       conversationId: input.conversationId,
@@ -577,4 +746,9 @@ export const dyCskhTriageSave = defineCommand({
 });
 
 export const dyCskhCommands = [dyCskhTriageSave] as const;
-export const dyCskhQueries = [dyCskhHelpRagSource, dyCskhTriageSource, dyCskhTriageGet] as const;
+export const dyCskhQueries = [
+  dyCskhHelpRagSource,
+  dyCskhTriageSource,
+  dyCskhTriageGet,
+  dyCskhHotLeadsSource,
+] as const;

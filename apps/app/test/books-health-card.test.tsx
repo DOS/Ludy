@@ -356,6 +356,48 @@ describe('BooksHealthCard (#9672, #12640)', () => {
     expect(orgErrorHtml).toContain('Failed to load books health.');
   });
 
+  it('renders honest no_data empty state with --/100 score, neutral badge, 0% bar, and onboarding CTAs', () => {
+    const emptyData: FinanceBooksHealthResult = {
+      month: '2026-12',
+      legalEntityId: '00000000-0000-4000-8000-0000000000e1',
+      purchasePeriod: null,
+      localizationPack: 'vn',
+      bookCurrency: 'VND',
+      hasData: false,
+      score: 0,
+      band: 'no_data',
+      items: [
+        { key: 'missing_purchase_invoices', count: 0, amountVnd: null, severity: 'ok', weightDeducted: 0, maxWeight: 20, recoverablePoints: 0 },
+      ],
+      priorityHint: { kind: 'deterministic', text: 'Chưa có dữ liệu kế toán.', topKey: null, hintCode: 'no_data' },
+      receivedPendingReview: 0,
+      overdueCount: 0,
+    };
+
+    const vnHtml = renderCard(emptyData, { slug: 'demo-vn', locale: 'vi', isGlobalPack: false });
+    expect(vnHtml).toContain('--/100');
+    expect(vnHtml).not.toContain('100/100');
+    expect(vnHtml).toContain('Chưa có dữ liệu');
+    expect(vnHtml).not.toContain('Mọi chỉ số đều tốt');
+    expect(vnHtml).toContain('aria-valuenow="0"');
+    expect(vnHtml).toContain('bg-muted-foreground/30');
+    expect(vnHtml).toContain('data-testid="books-health-empty-state"');
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-inbox')?.to).toBe('/$slug/inbox');
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-bank')?.to).toBe('/$slug/bank');
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-portal-invoices')?.to).toBe('/$slug/portal-invoices');
+
+    const globalHtml = renderCard(
+      { ...emptyData, localizationPack: 'global', bookCurrency: 'USD', priorityHint: { kind: 'deterministic', text: 'No accounting data yet.', topKey: null, hintCode: 'no_data' } },
+      { slug: 'demo-us', locale: 'en', isGlobalPack: true },
+    );
+    expect(globalHtml).toContain('--/100');
+    expect(globalHtml).toContain('No data yet');
+    expect(globalHtml).not.toContain('All indicators are healthy');
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-inbox')).toBeTruthy();
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-bank')).toBeTruthy();
+    expect(capturedLinks.find((l) => l.testId === 'books-health-cta-portal-invoices')).toBeUndefined();
+  });
+
   it('enforces 1:1 EN/VI i18n key and ICU placeholder parity for booksHealth.*', () => {
     const enKeys = collectKeyPaths(en.booksHealth as unknown as Record<string, unknown>);
     const viKeys = collectKeyPaths(viMessages.booksHealth as unknown as Record<string, unknown>);

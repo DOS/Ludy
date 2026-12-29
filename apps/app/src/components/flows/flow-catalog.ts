@@ -488,6 +488,15 @@ export const FLOW_ACTION_CATALOG: Readonly<Record<FlowAllowedAction, FlowActionM
     batchEligible: false,
     defaultConfig: { payload: { campaignId: '' } },
   },
+  'sign.envelope_draft.create_approved': {
+    actionType: 'sign.envelope_draft.create_approved',
+    kind: 'action',
+    mode: 'proposal',
+    risk: 'R2',
+    module: 'sign',
+    batchEligible: false,
+    defaultConfig: { payload: {} },
+  },
 
   // Metered zero-tool AI steps
   'ai.classify': {
@@ -535,6 +544,7 @@ export const BUILDER_EXECUTABLE_PROPOSAL_ACTIONS: readonly FlowProposalAction[] 
   'crm.booking.zns_remind_approved',
   'crm.order.zns_notify_approved',
   'email.campaign.schedule_approved',
+  'sign.envelope_draft.create_approved',
 ] as const;
 
 // Triggers that implement live sample loading in kernel.flow.dry_run (loadDryRunSamples in packages/kernel/src/automation-flows.ts).
@@ -543,8 +553,11 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'crm.deal.stage_changed',
   'crm.deal.stale',
   'crm.quote.accepted',
+  'crm.booking.scheduled',
   'hr.leave.approved',
+  'finance.payment_collection.received',
   'finance.voucher.recorded',
+  'projects.task.created',
   'kernel.conversation.inbound_recorded',
 ]);
 

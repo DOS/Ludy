@@ -4673,6 +4673,40 @@ export interface HrLifecycleAllowanceChange {
   effectiveFrom?: string | null;
   effectiveTo?: string | null;
 }
+export const HR_JOURNEY_KINDS = ['onboarding', 'exit'] as const;
+export type HrJourneyKind = (typeof HR_JOURNEY_KINDS)[number];
+export const HR_JOURNEY_MILESTONES = ['day_1', 'day_30', 'day_60', 'day_90', 'exit'] as const;
+export type HrJourneyMilestone = (typeof HR_JOURNEY_MILESTONES)[number];
+export const HR_JOURNEY_CATEGORIES = [
+  'paperwork',
+  'access_it',
+  'equipment',
+  'orientation',
+  'training',
+  'compliance',
+  'feedback',
+  'goals',
+  'knowledge_transfer',
+  'final_pay',
+  'offboarding_admin',
+] as const;
+export type HrJourneyCategory = (typeof HR_JOURNEY_CATEGORIES)[number];
+export const HR_JOURNEY_OWNER_ROLES = ['hr', 'manager', 'it', 'employee', 'finance'] as const;
+export type HrJourneyOwnerRole = (typeof HR_JOURNEY_OWNER_ROLES)[number];
+export const HR_JOURNEY_STATUSES = ['pending', 'completed'] as const;
+export type HrJourneyStatus = (typeof HR_JOURNEY_STATUSES)[number];
+export type HrEmployeeJourneyItemTable = Refine<
+  G.HrEmployeeJourneyItemTable,
+  {
+    legal_entity_id: LegalEntityColumn;
+    journey_kind: ColumnType<HrJourneyKind, HrJourneyKind, G.NotGranted>;
+    milestone: ColumnType<HrJourneyMilestone, HrJourneyMilestone, G.NotGranted>;
+    category: ColumnType<HrJourneyCategory, HrJourneyCategory, G.NotGranted>;
+    owner_role: Generated<HrJourneyOwnerRole>;
+    status: Generated<HrJourneyStatus>;
+  },
+  'legal_entity_id'
+>;
 export type HrEmployeeLifecycleChangeTable = Refine<
   G.HrEmployeeLifecycleChangeTable,
   {
@@ -6846,6 +6880,7 @@ type Refined = Tables<{
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_journey_item': HrEmployeeJourneyItemTable;
   'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;

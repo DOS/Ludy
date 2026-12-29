@@ -39,7 +39,7 @@ import {
   type NavMessage,
   type SettingsNavItem,
 } from '../lib/apps.ts';
-import { isCanonicalPinnablePath } from '../lib/app-rail-pins.ts';
+import { isCanonicalPinnablePath, isPromotedStandalonePinPath } from '../lib/app-rail-pins.ts';
 import { installedItems } from '../lib/modules.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
@@ -62,15 +62,6 @@ import {
   useMyWorkSidebarExpanded,
   type MyWorkNavSelection,
 } from '../lib/my-work-prefs.ts';
-import {
-  buildNotesHref,
-  isNotesPath,
-  notifyNotesNavSelect,
-  setPendingNotesNav,
-  useActiveNotesNavSelection,
-  useNotesSidebarExpanded,
-  type NotesNavSelection,
-} from '../lib/notes-nav-prefs.ts';
 import type { ProjectViewMode } from '../lib/projects.ts';
 import {
   buildSignEnvelopesHref,
@@ -113,18 +104,6 @@ export interface SidebarTodoListItem {
 export interface SidebarMyWorkData {
   inboxCount?: number | undefined;
   lists: readonly SidebarTodoListItem[];
-}
-
-export interface SidebarNotebookItem {
-  id: string;
-  name: string;
-  stackName?: string | null | undefined;
-  noteCount?: number | undefined;
-}
-
-export interface SidebarNotesData {
-  allCount?: number | undefined;
-  notebooks: readonly SidebarNotebookItem[];
 }
 
 export interface SidebarEngageData {
@@ -177,8 +156,6 @@ export interface ShellNavProps {
   sidebarProjects?: readonly SidebarProjectItem[] | undefined;
   // My Work smart buckets and personal lists nested directly under Viec in Ludy Cong tac (Wave 14C #6950, DESIGN.md §3.8).
   sidebarMyWork?: SidebarMyWorkData | undefined;
-  // Notes smart buckets and notebooks nested directly under Ghi chu in Ludy Cong tac (Wave 14D #6953, DESIGN.md §3.8).
-  sidebarNotes?: SidebarNotesData | undefined;
   // Live conversation counts for the nested Engage secondary sidebar tree.
   sidebarEngage?: SidebarEngageData | undefined;
   // Live status counts, write flag, and org folders for the eSign secondary sidebar CTA & shortcuts (Slice 86 #8762).
@@ -345,7 +322,6 @@ export function ShellNav({
   badges,
   sidebarProjects,
   sidebarMyWork,
-  sidebarNotes,
   sidebarEngage: _sidebarEngage,
   sidebarSign,
   notesEnabled = false,
@@ -419,7 +395,6 @@ export function ShellNav({
   const [automationsTabEnabled] = useProjectAutomationsTabEnabled();
   const [, setProjectsExpanded] = useProjectsSidebarExpanded();
   const [, setMyWorkExpanded] = useMyWorkSidebarExpanded();
-  const [, setNotesExpanded] = useNotesSidebarExpanded();
   const [customizeNavOpen, setCustomizeNavOpen] = useState(false);
   const [signFoldersOpen, setSignFoldersOpen] = useState(true);
   const marketingSettingsHostRef = useRef<HTMLDivElement>(null);
@@ -429,8 +404,6 @@ export function ShellNav({
   const onTasksRoute = isTasksPath(effectivePathname);
   const onMyWorkRoute = isMyWorkPath(effectivePathname);
   const activeMyWorkNav = useActiveMyWorkNavSelection(effectivePathname, searchStr);
-  const onNotesRoute = isNotesPath(effectivePathname);
-  const activeNotesNav = useActiveNotesNavSelection(effectivePathname, searchStr);
   const signSidebarState = useActiveSignSidebarState(effectivePathname, searchStr);
   const marketingSettingsActive = current?.id === 'marketing' && isMarketingSettingsRoute(effectivePathname, effectiveSearchStr);
   const resolveDynamicTreeExpanded = (treeId: string, activeOnRoute: boolean): boolean => {
@@ -451,7 +424,7 @@ export function ShellNav({
     }));
   };
   const showProjectsCustomize =
-    current?.id === 'teamwork' &&
+    current?.id === 'work' &&
     current.groups.some((group) => group.items.some((item) => item.to === '/$slug/projects'));
   const accordionTabs: ReadonlyArray<{
     key: ProjectViewMode;
@@ -508,19 +481,6 @@ export function ShellNav({
     }
     onNavigate?.();
   };
-  const navigateNotesView = (selection: NotesNavSelection) => {
-    const href = buildNotesHref(slug, selection);
-    if (onNotesRoute) {
-      if (typeof window !== 'undefined' && typeof window.history?.pushState === 'function') {
-        window.history.pushState(window.history.state, '', href);
-      }
-      notifyNotesNavSelect(selection);
-    } else {
-      setPendingNotesNav(selection);
-      void navigate({ to: '/$slug/notes', params: { slug } });
-    }
-    onNavigate?.();
-  };
   const navigateSignShortcut = (search: SignSidebarShortcutSearch, event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (!isPlainLeftClick(event)) return;
     event.preventDefault();
@@ -542,33 +502,18 @@ export function ShellNav({
       const badge = badges[item.label];
       const isCurrent = item.to === currentTo && !marketingSettingsActive;
       const isFinanceApp = current?.id === 'finance';
-      const isProjectsRoot = item.to === '/$slug/projects' && current?.id === 'teamwork';
+      const isProjectsRoot = item.to === '/$slug/projects' && current?.id === 'work';
       const nestedProjects = isProjectsRoot && sidebarProjects && sidebarProjects.length > 0 ? sidebarProjects : null;
       const nestedListId = `${groupIdBase}-nested-projects`;
-      const isMyWorkRoot = item.to === '/$slug/tasks' && current?.id === 'teamwork' && notesEnabled && isPathVisible('/$slug/my-work');
+      const isMyWorkRoot = item.to === '/$slug/tasks' && current?.id === 'work' && notesEnabled && isPathVisible('/$slug/my-work');
       const nestedMyWorkId = `${groupIdBase}-nested-my-work`;
-      const isNotesRoot = item.to === '/$slug/notes' && current?.id === 'teamwork' && notesEnabled;
-      const nestedNotesId = `${groupIdBase}-nested-notes`;
-      const tasksTreeExpanded = resolveDynamicTreeExpanded('teamwork:my-work', onTasksRoute || onMyWorkRoute);
-      const notesTreeExpanded = resolveDynamicTreeExpanded('teamwork:notes', onNotesRoute);
-      const projectsTreeExpanded = resolveDynamicTreeExpanded('teamwork:projects', onProjectsRoute || Boolean(activeProjectId));
+      const tasksTreeExpanded = resolveDynamicTreeExpanded('work:my-work', onTasksRoute || onMyWorkRoute);
+      const projectsTreeExpanded = resolveDynamicTreeExpanded('work:projects', onProjectsRoute || Boolean(activeProjectId));
       const hasActiveMyWorkChild = isMyWorkRoot && tasksTreeExpanded && onMyWorkRoute;
       const hasActiveTasksChild = isMyWorkRoot && tasksTreeExpanded && (onTasksRoute || onMyWorkRoute);
-      const hasActiveNotesChild = isNotesRoot && notesTreeExpanded && onNotesRoute && activeNotesNav !== null;
       const hasActiveNestedChild =
         (isProjectsRoot && projectsTreeExpanded && Boolean(activeProjectId)) ||
-        hasActiveTasksChild ||
-        hasActiveNotesChild;
-      const notesSmartBuckets: ReadonlyArray<{
-        key: 'all' | 'daily' | 'meetings';
-        label: string;
-        icon: 'file' | 'calendar' | 'users';
-        count?: number | undefined;
-      }> = [
-        { key: 'all', label: t('notesSidebar.all'), icon: 'file', count: sidebarNotes?.allCount },
-        { key: 'daily', label: t('notesSidebar.daily'), icon: 'calendar' },
-        { key: 'meetings', label: t('notesSidebar.meetings'), icon: 'users' },
-      ];
+        hasActiveTasksChild;
       const myWorkSmartBuckets: ReadonlyArray<{
         key: 'inbox' | 'today' | 'upcoming';
         label: string;
@@ -580,7 +525,7 @@ export function ShellNav({
         { key: 'upcoming', label: t('myWorkSidebar.upcoming'), icon: 'clock' },
       ];
       const itemDisplayLabel = t(IN_MENU_LABEL[item.label as NavLabel] ?? item.label);
-      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to);
+      const canPin = Boolean(onTogglePin) && isCanonicalPinnablePath(item.to) && !isPromotedStandalonePinPath(item.to);
       const buildRootLink = (onContextMenu?: (event: ReactMouseEvent<HTMLAnchorElement>) => void) => (
         <Link
           to={item.to}
@@ -600,7 +545,7 @@ export function ShellNav({
                 : 'text-muted-foreground',
           )}
           activeOptions={{ exact: true }}
-          {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild && !hasActiveNotesChild ? { 'aria-current': 'page' as const } : {})}
+          {...(isCurrent && !activeProjectId && !hasActiveMyWorkChild ? { 'aria-current': 'page' as const } : {})}
         >
           <NavIcon name={menuIcon(item.label)} className={cn('size-4 shrink-0', isCurrent && 'text-primary')} />
           <span className="min-w-0 flex-1 truncate">{itemDisplayLabel}</span>
@@ -629,9 +574,9 @@ export function ShellNav({
         return (
           <li key={item.to}>
             <AppSidebarTree
-              treeId="teamwork:my-work"
+              treeId="work:my-work"
               expanded={tasksTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('teamwork:my-work', setMyWorkExpanded)}
+              onExpandedChange={handleTreeExpandedChange('work:my-work', setMyWorkExpanded)}
               toggleLabel={t('myWorkSidebar.toggleList')}
               toggleTestId="sidebar-my-work-toggle"
               listTestId="sidebar-my-work-list"
@@ -776,123 +721,15 @@ export function ShellNav({
         );
       }
 
-      if (isNotesRoot) {
-        const visibleNotebooks = sidebarNotes ? sidebarNotes.notebooks.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS) : [];
-        const hasMoreNotebooks = Boolean(sidebarNotes && sidebarNotes.notebooks.length > MAX_SIDEBAR_DYNAMIC_ITEMS);
-        return (
-          <li key={item.to}>
-            <AppSidebarTree
-              treeId="teamwork:notes"
-              expanded={notesTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('teamwork:notes', setNotesExpanded)}
-              toggleLabel={t('notesSidebar.toggleList')}
-              toggleTestId="sidebar-notes-toggle"
-              listTestId="sidebar-notes-list"
-              listId={nestedNotesId}
-              trigger={rootLink}
-            >
-              {notesSmartBuckets.map((bucket) => {
-                const isBucketActive = onNotesRoute && activeNotesNav?.view === bucket.key;
-                const selection: NotesNavSelection = { view: bucket.key };
-                const href = buildNotesHref(slug, selection);
-                return (
-                  <li key={bucket.key}>
-                    <a
-                      href={href}
-                      data-testid={`sidebar-notes-${bucket.key}`}
-                      onClick={(event) => {
-                        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                          return;
-                        }
-                        event.preventDefault();
-                        navigateNotesView(selection);
-                      }}
-                      className={cn(
-                        SIDEBAR_SUBITEM_CLASS,
-                        isBucketActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                      )}
-                      {...(isBucketActive ? { 'aria-current': 'page' as const } : {})}
-                    >
-                      <ProjectIcon name={bucket.icon} className="size-3.5 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate">{bucket.label}</span>
-                      {typeof bucket.count === 'number' && bucket.count > 0 && (
-                        <span className={cn('text-xs tabular-nums', isBucketActive ? 'text-current' : 'text-subtle-foreground')}>{bucket.count}</span>
-                      )}
-                    </a>
-                  </li>
-                );
-              })}
-              {visibleNotebooks.length > 0 && (
-                <>
-                  <li aria-hidden="true" className="px-2 pt-1.5 pb-0.5 text-xs font-medium tracking-wide text-subtle-foreground uppercase">
-                    {t('notesSidebar.notebooksHeading')}
-                  </li>
-                  {visibleNotebooks.map((notebook) => {
-                    const isNotebookActive = onNotesRoute && activeNotesNav?.view === 'notebook' && activeNotesNav.notebookId === notebook.id;
-                    const selection: NotesNavSelection = { view: 'notebook', notebookId: notebook.id };
-                    const href = buildNotesHref(slug, selection);
-                    const displayLabel = notebook.stackName ? `${notebook.stackName} / ${notebook.name}` : notebook.name;
-                    return (
-                      <li key={notebook.id}>
-                        <a
-                          href={href}
-                          data-testid={`sidebar-notes-notebook-${notebook.id}`}
-                          onClick={(event) => {
-                            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) {
-                              return;
-                            }
-                            event.preventDefault();
-                            navigateNotesView(selection);
-                          }}
-                          className={cn(
-                            SIDEBAR_SUBITEM_CLASS,
-                            isNotebookActive ? SIDEBAR_ACTIVE_PILL_CLASS : 'text-muted-foreground',
-                          )}
-                          {...(isNotebookActive ? { 'aria-current': 'page' as const } : {})}
-                        >
-                          <ProjectIcon name="folderTree" className="size-3.5 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate" title={displayLabel}>
-                            {notebook.name}
-                          </span>
-                          {typeof notebook.noteCount === 'number' && notebook.noteCount > 0 && (
-                            <span className={cn('text-xs tabular-nums', isNotebookActive ? 'text-current' : 'text-subtle-foreground')}>{notebook.noteCount}</span>
-                          )}
-                        </a>
-                      </li>
-                    );
-                  })}
-                  {hasMoreNotebooks && (
-                    <li>
-                      <a
-                        href={buildNotesHref(slug, { view: 'all' })}
-                        onClick={(event) => {
-                          if (!isPlainLeftClick(event)) return;
-                          event.preventDefault();
-                          navigateNotesView({ view: 'all' });
-                        }}
-                        data-testid="sidebar-notes-view-all"
-                        className={cn(SIDEBAR_SUBITEM_CLASS, 'text-xs font-medium text-primary')}
-                      >
-                        <span className="min-w-0 flex-1 truncate">{t('appSettings.viewAll')}</span>
-                      </a>
-                    </li>
-                  )}
-                </>
-              )}
-            </AppSidebarTree>
-          </li>
-        );
-      }
-
       if (nestedProjects) {
         const visibleProjects = nestedProjects.slice(0, MAX_SIDEBAR_DYNAMIC_ITEMS);
         const hasMoreProjects = nestedProjects.length > MAX_SIDEBAR_DYNAMIC_ITEMS;
         return (
           <li key={item.to}>
             <AppSidebarTree
-              treeId="teamwork:projects"
+              treeId="work:projects"
               expanded={projectsTreeExpanded}
-              onExpandedChange={handleTreeExpandedChange('teamwork:projects', setProjectsExpanded)}
+              onExpandedChange={handleTreeExpandedChange('work:projects', setProjectsExpanded)}
               toggleLabel={t('projectNavCustomize.toggleProjectsList')}
               toggleTestId="sidebar-projects-toggle"
               listTestId="sidebar-projects-list"
@@ -941,7 +778,7 @@ export function ShellNav({
                 return (
                   <li key={proj.id}>
                     <AppSidebarTree
-                      treeId={`teamwork:project:${proj.id}`}
+                      treeId={`work:project:${proj.id}`}
                       expanded={projExpanded}
                       onExpandedChange={() => toggleProjectAccordion(proj.id)}
                       collapsible={projectNavMode === 'accordion'}
@@ -1043,7 +880,6 @@ export function ShellNav({
   const hasCrmSettings = current?.id === 'crm' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/sales');
   const hasFinanceSettings = current?.id === 'finance' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/accounting');
   const hasHrManagerSettings = current?.id === 'hr' && manager && currentAppItems.some((item) => item.to === '/$slug/hr/employees');
-  const hasTeamworkSettingsLink = current?.id === 'teamwork' && manager && resolvedSettingsItems.some((item) => item.to === '/$slug/settings/security');
   const marketingSocialSetupItems: ReadonlyArray<{
     key: string;
     to: '/$slug/social/channels' | '/$slug/social/snippets' | '/$slug/social/labels';
@@ -1086,7 +922,17 @@ export function ShellNav({
         .filter((group) => group.items.length > 0)
     : [];
 
-  if (mode === 'sidebar' && (secondaryCollapsed || app === 'messenger' || app === 'analytics' || isVyWorkspacePath(pathname))) return null;
+  if (
+    mode === 'sidebar' &&
+    (secondaryCollapsed ||
+      app === 'messenger' ||
+      app === 'analytics' ||
+      app === 'mail' ||
+      app === 'calendar' ||
+      app === 'meetings' ||
+      app === 'notes' ||
+      isVyWorkspacePath(pathname))
+  ) return null;
 
   return (
     // One landmark for the whole menu, the App Switcher included, so "the menu" is one place for a screen reader.
@@ -1390,39 +1236,18 @@ export function ShellNav({
             </Link>
           </div>
         )}
-        {current?.id === 'teamwork' && (showProjectsCustomize || hasTeamworkSettingsLink) && (
-          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-teamwork-settings-footer">
-            {showProjectsCustomize && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setCustomizeNavOpen(true)}
-                  data-testid="project-nav-customize-trigger"
-                  className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1"
-                >
-                  <ProjectIcon name="filters" className="size-3.5 shrink-0" />
-                  <span className="truncate">{t('projectNavCustomize.trigger')}</span>
-                </button>
-                <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
-              </>
-            )}
-            {hasTeamworkSettingsLink && (
-              <Link
-                to="/$slug/settings/security"
-                params={{ slug }}
-                hash="meeting-platforms"
-                onClick={(event) => {
-                  markPendingPath(resolveRoutePath('/$slug/settings/security'), event);
-                  onNavigate?.();
-                }}
-                data-testid="sidebar-app-settings-link"
-                data-app-settings="teamwork"
-                className={sidebarRowClass(false)}
-              >
-                <NavIcon name="settings" className="size-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{t('appSettings.teamwork')}</span>
-              </Link>
-            )}
+        {current?.id === 'work' && showProjectsCustomize && (
+          <div className="shrink-0 space-y-0.5 border-t border-border/60 pt-2" data-testid="sidebar-work-settings-footer">
+            <button
+              type="button"
+              onClick={() => setCustomizeNavOpen(true)}
+              data-testid="project-nav-customize-trigger"
+              className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1.5 text-left text-[13px] leading-5 font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-8 md:py-1"
+            >
+              <ProjectIcon name="filters" className="size-3.5 shrink-0" />
+              <span className="truncate">{t('projectNavCustomize.trigger')}</span>
+            </button>
+            <ProjectNavCustomizeDialog open={customizeNavOpen} onOpenChange={setCustomizeNavOpen} />
           </div>
         )}
         {hasSignSettingsItem && (

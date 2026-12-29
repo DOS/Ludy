@@ -25,6 +25,8 @@ import {
   zMailCrossAppSendAttachmentToFinanceResult,
   zMailCrossAppSendAttachmentToFinanceRpcInput,
   zMailDraftAttachResult,
+  zMailDraftDiscardInput,
+  zMailDraftDiscardResult,
   zMailDraftSaveInput,
   zMailDraftSaveResult,
   zMailFinishOAuthInput,
@@ -112,6 +114,9 @@ export const mailContract = {
   draftSave: oc
     .input(zMailDraftSaveInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMailDraftSaveResult),
+  draftDiscard: oc
+    .input(zMailDraftDiscardInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailDraftDiscardResult),
   messageSend: oc
     .input(zMailMessageSendInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMailMessageSendResult),

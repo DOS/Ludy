@@ -152,6 +152,51 @@ describe('6-Pair Cross-Audit evaluator (#7911)', () => {
     expect(report.pairs).toHaveLength(7);
     expect(report.pairs.find((p) => p.key === 'stock_ledger')?.status).toBe('not_applicable');
     expect(report.pairs.filter((p) => p.key !== 'stock_ledger').every((p) => p.status === 'clean')).toBe(true);
+    expect(report.hasData).toBe(true);
+  });
+
+  it('returns no_data with score 0, empty findings, and all 7 pairs not_applicable when hasData is false', () => {
+    const report = evaluateTaxRiskAudit(
+      cleanFacts({
+        hasData: false,
+        pair1InvoicesVat: {
+          portalListUploaded: false,
+          missingPortalCount: 0,
+          amountMismatchCount: 0,
+          supplementarySalesCount: 0,
+          salesNumberGapCount: 0,
+          rateSplitWarningCount: 0,
+        },
+      }),
+    );
+    expect(report.hasData).toBe(false);
+    expect(report.score).toBe(0);
+    expect(report.riskBand).toBe('no_data');
+    expect(report.findings).toEqual([]);
+    expect(report.counts).toEqual({ high: 0, medium: 0, low: 0, hardBlockers: 0 });
+    expect(report.pairs).toHaveLength(7);
+    expect(report.pairs.every((p) => p.status === 'not_applicable' && p.highestSeverity === null && p.findings.length === 0)).toBe(true);
+
+    // Defensive invariant: even if hasData is mistakenly false, any hard blocker is still evaluated.
+    const blockerGuard = evaluateTaxRiskAudit(
+      cleanFacts({
+        hasData: false,
+        pair3BankCashArAp: {
+          bankMismatchCount: 1,
+          bankMismatchTotal: '1500000',
+          negativeCashDays: 0,
+          balanceBreakCount: 0,
+          unbookedBankLines: 0,
+          duplicateLineCount: 0,
+          unallocatedArApLines: 0,
+          openStaffAdvances: 0,
+          manualBankVoucherCount: 0,
+        },
+      }),
+    );
+    expect(blockerGuard.riskBand).not.toBe('no_data');
+    expect(blockerGuard.counts.hardBlockers).toBe(1);
+    expect(blockerGuard.findings.some((f) => f.code === 'bank_112_balance_mismatch')).toBe(true);
   });
 
   it('evaluates Pair 1 (Invoices <-> VAT Return) severities accurately', () => {

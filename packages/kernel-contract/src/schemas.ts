@@ -734,6 +734,54 @@ export const zOAuthSelectResult = z.object({
   skipped: z.number().int().min(0),
 });
 
+// 1-click Facebook Page discovery & reconnect via existing OAuth Hub grant (#13678).
+// Never carries hubConnectionId, raw Hub credentials, Meta access tokens, or external avatar URLs.
+export const zFacebookHubPageCandidate = z.strictObject({
+  externalAccountId: z.string().regex(/^\d{1,32}$/),
+  displayName: z.string().min(1).max(200),
+  status: z.enum(['connected', 'expired', 'error', 'not_connected']),
+  connectionId: zId.nullable(),
+  sourceConnectionId: zId,
+  hasCommentsScope: z.boolean(),
+});
+export type FacebookHubPageCandidate = z.infer<typeof zFacebookHubPageCandidate>;
+
+export const zFacebookHubPagesInput = z.strictObject({
+  sourceConnectionId: zId.optional(),
+  hubConnectionId: zId.optional(),
+});
+
+export const zFacebookHubPagesResult = z.strictObject({
+  available: z.boolean(),
+  reason: z.enum(['ok', 'hub_not_configured', 'no_hub_grant', 'reauth_required', 'provider_error']),
+  pages: z.array(zFacebookHubPageCandidate),
+});
+export type FacebookHubPagesResult = z.infer<typeof zFacebookHubPagesResult>;
+
+export const zFacebookHubConnectInput = z.strictObject({
+  externalAccountId: z.string().regex(/^\d{1,32}$/),
+  sourceConnectionId: zId.optional(),
+  hubConnectionId: zId.optional(),
+  // true: require inbox scopes (fallback missing_scopes if missing); false: publish-only (strip inbox scopes);
+  // undefined: keep scopes granted on the existing Hub connection.
+  requireComments: z.boolean().optional(),
+});
+
+export const zFacebookHubConnectResult = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('connected'),
+    connectionId: zId,
+    displayName: z.string(),
+    reconnected: z.boolean(),
+    webhookStatus: z.enum(['subscribed', 'not_needed', 'failed']),
+  }),
+  z.strictObject({
+    status: z.literal('fallback_oauth'),
+    reason: z.enum(['hub_not_configured', 'no_hub_grant', 'reauth_required', 'page_not_in_grant', 'missing_scopes', 'provider_error']),
+  }),
+]);
+export type FacebookHubConnectResult = z.infer<typeof zFacebookHubConnectResult>;
+
 // A Supabase Auth session as Ludy tracks it (ADR-0028).
 export const zSession = z.object({
   sessionId: zId,
@@ -1317,6 +1365,11 @@ export const zEngageProposalAbout = z.object({
     'groupSession',
     'groupSessionStartsAt',
     'groupSessionCapacity',
+    'title',
+    'template',
+    'sourceEnvelope',
+    'amount',
+    'renewalBrief',
   ]),
   value: z.string(),
 });

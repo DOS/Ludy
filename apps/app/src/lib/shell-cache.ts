@@ -6,9 +6,11 @@ import { useCallback, useSyncExternalStore } from 'react';
 import {
   APP_RAIL_COLLAPSED_STORAGE_KEY,
   APP_RAIL_WIDTH_STORAGE_KEY,
+  resetAppRailB1Preset,
   resetAppRailCollapsed,
   resetAppRailHidden,
   resetAppRailOrder,
+  resetAppRailV2Migrated,
   resetAppRailWidth,
 } from './app-rail-prefs.ts';
 import { clearLastActiveVyThreadIds } from './coworker-chat-cache.ts';
@@ -210,6 +212,8 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
     resetAppRailWidth();
     resetAppRailOrder();
     resetAppRailHidden();
+    resetAppRailV2Migrated();
+    resetAppRailB1Preset();
     resetVyDockMinimized();
     resetVyWorkspaceChrome();
     clearLastActiveVyThreadIds();
@@ -226,6 +230,8 @@ export function clearShellChromeCache(storage?: ShellStorageLike | null): void {
       store?.removeItem(VY_PINNED_THREADS_STORAGE_KEY);
       resetAppRailOrder(undefined, store);
       resetAppRailHidden(undefined, store);
+      resetAppRailV2Migrated(undefined, store);
+      resetAppRailB1Preset(undefined, store);
     } catch {
       // Ignore blocked storage.
     }

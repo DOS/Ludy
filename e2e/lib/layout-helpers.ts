@@ -20,28 +20,95 @@ export async function unfoldMore(sidebar: Locator): Promise<void> {
   }
 }
 
+// Waits until Model B1 default rail preset seeding finishes for the active org so crawlers never
+// snapshot links before the rail settles (#13691).
+export async function waitForAppRailB1Preset(page: Page): Promise<void> {
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await expect(appRail.getByTestId('rail-app-link-ai')).toBeVisible();
+  const slug = new URL(page.url()).pathname.split('/').filter(Boolean)[0] ?? '';
+  if (!slug) return;
+  const presetKey = `ludy-app-rail-b1-preset:${encodeURIComponent(slug)}`;
+  await expect
+    .poll(() => page.evaluate((key) => window.localStorage.getItem(key), presetKey), {
+      timeout: 10_000,
+    })
+    .toBe('1');
+}
+
+// Collects every installed app entry path across BOTH the left AppRail AND the Apps & AI Hub
+// (/$slug/apps) so crawlers cover unpinned Business Domain Suites (CRM, Marketing, HRM, eSign,
+// Analytics) as well as daily Collaboration apps (#13691).
+export async function collectAllAppEntryPaths(page: Page): Promise<string[]> {
+  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  await waitForAppRailB1Preset(page);
+
+  const entryPaths = new Set<string>();
+  const railHrefs = await appRail
+    .getByRole('link')
+    .evaluateAll((anchors) =>
+      anchors
+        .filter((a) => (a as HTMLAnchorElement).origin === location.origin)
+        .map((a) => (a as HTMLAnchorElement).pathname),
+    );
+  expect(railHrefs.length).toBeGreaterThan(1);
+  for (const href of railHrefs) entryPaths.add(href);
+
+  const slug = new URL(page.url()).pathname.split('/').filter(Boolean)[0] ?? '';
+  const originUrl = new URL(page.url()).origin;
+  const appsHubPath = `/${encodeURIComponent(slug)}/apps`;
+  await page.goto(`${originUrl}${appsHubPath}`);
+  await page.waitForLoadState('networkidle');
+  await expect(page.getByTestId('apps-hub-search')).toBeVisible();
+
+  const hubLinks = await page
+    .locator('[data-testid^="apps-hub-open-"]')
+    .evaluateAll((anchors) =>
+      anchors
+        .map((a) => ({
+          testId: a.getAttribute('data-testid') ?? '',
+          href: a instanceof HTMLAnchorElement && a.origin === location.origin ? a.pathname : '',
+        }))
+        .filter((entry) => entry.href.length > 0),
+    );
+  expect(hubLinks.length).toBeGreaterThan(0);
+  const visitedSuiteTestIds = new Set(hubLinks.map((entry) => entry.testId));
+  // Assert all default-enabled Business Domain Suites are discovered from Apps & AI Hub;
+  // optional suites like Analytics are still crawled automatically whenever enabled in the org.
+  for (const suiteTestId of [
+    'apps-hub-open-crm',
+    'apps-hub-open-marketing',
+    'apps-hub-open-hr',
+    'apps-hub-open-sign',
+  ]) {
+    expect(visitedSuiteTestIds.has(suiteTestId), `Apps Hub should expose ${suiteTestId}`).toBe(true);
+  }
+  for (const entry of hubLinks) entryPaths.add(entry.href);
+
+  return [...entryPaths];
+}
+
 // The paths of every app's menu, gathered at desktop width where the sidebar shows: the app's own screens only, since
 // the sidebar also links out (the support address).
 export async function appScreens(page: Page): Promise<string[]> {
   const topBar = page.getByRole('banner');
   const sidebar = page.getByRole('complementary');
-  const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
+  const originUrl = new URL(page.url()).origin;
+  const entryPaths = await collectAllAppEntryPaths(page);
   const links = new Set<string>();
-  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
-  const appCount = await appRail.getByRole('link').count();
-  expect(appCount).toBeGreaterThan(1);
-  for (let i = 0; i < appCount; i++) {
-    const link = appRail.getByRole('link').nth(i);
-    const isSettingsLink = (await link.getAttribute('data-testid')) === 'rail-settings-link';
-    await link.click();
-    await expect(link).toHaveAttribute('aria-current', isSettingsLink ? 'true' : 'page');
+  for (const entryPath of entryPaths) {
+    await page.goto(`${originUrl}${entryPath}`);
     await page.waitForLoadState('networkidle');
     const urlPath = new URL(page.url()).pathname;
     if (
       urlPath.endsWith('/overview') ||
       urlPath.endsWith('/messenger') ||
       urlPath.endsWith('/vy') ||
-      urlPath.endsWith('/notifications')
+      urlPath.endsWith('/notifications') ||
+      urlPath.endsWith('/mail') ||
+      urlPath.endsWith('/calendar') ||
+      urlPath.endsWith('/meetings') ||
+      urlPath.endsWith('/notes') ||
+      urlPath.endsWith('/analytics')
     ) {
       links.add(urlPath);
       continue;

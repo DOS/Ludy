@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Desktop ProductsMenu, MobileMenu, AppCards, and 2-tone brand SVG icons (#8826, #13230):
-// verifies all 9 core apps matching kernel-contract APP_IDS, zero 404 link resolution,
+// verifies all 9 marketing suite cards mapped from kernel-contract APP_IDS (Model B1 #13691 splits
+// teamwork into mail, calendar, meetings, work, and notes on the in-app rail while ludy.vn keeps
+// its 9-card suite layout at /cong-tac and /en/teamwork), zero 404 link resolution,
 // 28x28 2-tone brand SVGs, accessible disclosure attributes, 44px mobile tap targets, and Escape/outside-click close.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,6 +20,14 @@ const LANDING = join(import.meta.dirname, '..', 'src', 'components', 'landing');
 const EXPECTED_PAGE_ORDER: AppPageKey[] = ['teamwork', 'finance', 'crm', 'marketing', 'hr', 'sign'];
 const EXPECTED_CORE_ORDER: CoreAppKey[] = ['finance', 'teamwork', 'crm', 'marketing', 'hr', 'sign', 'messenger', 'analytics', 'ai'];
 
+const MARKETING_SUITE_BY_KERNEL_APP_ID: Readonly<Record<string, string>> = {
+  mail: 'teamwork',
+  calendar: 'teamwork',
+  meetings: 'teamwork',
+  work: 'teamwork',
+  notes: 'teamwork',
+};
+
 function readKernelAppIds(): string[] {
   const src = readFileSync(join(import.meta.dirname, '..', '..', '..', 'packages', 'kernel-contract', 'src', 'apps.ts'), 'utf8');
   const match = src.match(/export const APP_IDS = \[([^\]]+)\] as const/);
@@ -26,11 +36,13 @@ function readKernelAppIds(): string[] {
 }
 
 describe('ProductsMenu, MobileMenu, and 9 core apps grid (#8826, #13230)', () => {
-  it('represents every kernel-contract APP_ID in CORE_APP_KEYS, APP_LOGOS, and all landing dictionaries', () => {
+  it('maps every kernel-contract APP_ID to a marketing suite in CORE_APP_KEYS, APP_LOGOS, and all landing dictionaries', () => {
     const kernelAppIds = readKernelAppIds();
-    expect(kernelAppIds).toHaveLength(9);
-    expect([...CORE_APP_KEYS].sort()).toEqual(kernelAppIds);
-    expect(Object.keys(APP_LOGOS).sort()).toEqual(kernelAppIds);
+    expect(kernelAppIds).toHaveLength(13);
+    const marketingSuiteIds = [...new Set(kernelAppIds.map((id) => MARKETING_SUITE_BY_KERNEL_APP_ID[id] ?? id))].sort();
+    expect(marketingSuiteIds).toHaveLength(9);
+    expect([...CORE_APP_KEYS].sort()).toEqual(marketingSuiteIds);
+    expect(Object.keys(APP_LOGOS).sort()).toEqual(marketingSuiteIds);
     expect(Object.keys(APP_PAGES)).toEqual(EXPECTED_PAGE_ORDER);
 
     for (const dict of [vi, en, globalEn]) {

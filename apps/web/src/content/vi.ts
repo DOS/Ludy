@@ -324,10 +324,10 @@ export const vi = {
       },
       {
         key: 'hr' as const, name: 'Ludy HRM', shortLabel: 'HRM', coworker: N.finance,
-        short: 'Hồ sơ nhân viên, chấm công, phép năm và bảng lương BHXH.',
+        short: 'Hồ sơ nhân viên, chấm công, phép năm và tính lương nháp.',
         bullets: [
           'Quản lý hồ sơ nhân sự, hợp đồng, chấm công và duyệt nghỉ phép nhanh gọn.',
-          'Tự tính bảng lương, BHXH, thuế TNCN và chuyển tổng chi phí sang sổ sách.'
+          'Tính nháp bảng lương, BHXH, thuế TNCN và tách quyền xem lương (chốt kỳ, chuyển sổ sắp ra mắt).'
         ]
       },
       {
@@ -410,11 +410,11 @@ export const vi = {
         depositValue: 'Khớp sao kê',
       },
       hr: {
-        header: 'Bảng công & lương kỳ 10',
+        header: 'Bảng công & lương nháp',
         period: 'T10/2026',
         items: [
           { label: 'Chấm công & tăng ca', value: 'Đạt trần giờ', tone: 'ok' },
-          { label: 'Chốt kỳ lương', value: 'Chờ kế toán', tone: 'warn' },
+          { label: 'Chốt kỳ lương', value: 'Sắp ra mắt', tone: 'warn' },
         ],
       },
       ai: {
@@ -520,7 +520,7 @@ export const vi = {
         { action: 'Đọc hóa đơn XML/PDF, đối chiếu 5 bước và soạn nháp', owner: `${N.finance}`, tier: 'autonomous' as const },
         { action: 'Gom tin nhắn, rà biến động bảng lương và điều khoản hợp đồng', owner: `${N.sales} · ${N.finance} · ${N.gm}`, tier: 'autonomous' as const },
         { action: 'Gửi phản hồi khách hàng, email và lịch đăng mạng xã hội (1 chạm)', owner: `${N.sales} · ${N.marketing}`, tier: 'approval' as const },
-        { action: 'Ghi bút toán vào sổ cái và chốt kỳ lương (xác nhận 2FA)', owner: `${N.finance}`, tier: 'approval' as const },
+        { action: 'Ghi bút toán vào sổ cái (2FA); chốt kỳ lương mở sau xác nhận quy tắc', owner: `${N.finance}`, tier: 'approval' as const },
         { action: 'Sửa hoặc xóa bút toán, hợp đồng đã niêm phong', owner: 'Kernel', tier: 'locked' as const },
         { action: 'Mời thành viên, đổi phân quyền, tăng ngân sách hay tắt nút dừng', owner: 'Kernel', tier: 'locked' as const },
       ],
@@ -710,15 +710,15 @@ export const vi = {
     },
     hr: {
       name: 'Ludy HRM',
-      body: 'Hồ sơ nhân viên mã hóa từng người, hợp đồng, chấm công, sổ phép năm, bảng lương và tuyển dụng gọn cho SME.',
+      body: 'Hồ sơ nhân viên mã hóa từng người, hợp đồng, chấm công, sổ phép năm, tính lương nháp và tuyển dụng gọn cho SME.',
       points: [
         'Hồ sơ mã hóa riêng từng nhân viên, theo dõi hợp đồng, thử việc và xuất sổ quản lý lao động',
         'Dán bảng chấm công từ Excel, cảnh báo vượt trần 40 giờ tăng ca và cộng dồn phép năm theo thâm niên',
-        'Tính lương tháng, bảo hiểm, thuế TNCN và tách biệt quyền xem lương giữa chủ doanh nghiệp và kế toán',
+        'Tính nháp lương tháng, bảo hiểm, thuế TNCN và tách biệt quyền xem lương giữa chủ doanh nghiệp và kế toán',
         `Tuyển dụng gọn, nhận việc một chạm và ${N.finance} rà biến động trên dữ liệu ẩn danh`,
       ],
       soonLabel: 'Sắp ra mắt',
-      soon: 'Chốt kỳ lương chính thức, xuất tệp khai thuế điện tử và gửi phiếu lương bảo mật qua email',
+      soon: 'Chốt kỳ lương chính thức, file ngân hàng, mã VietQR chi lương, đẩy tổng chi phí sang Finance, bảng kê thuế/BHXH và gửi phiếu lương',
     },
     sign: {
       name: 'Ludy eSign',

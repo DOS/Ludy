@@ -8,7 +8,7 @@ import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, 
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
-import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary } from '@ludy/kernel-contract';
+import { CONVERSATION_AVATARS_BATCH_MAX, CONVERSATION_DIRECT_READ_PERMISSION, CONVERSATION_DIRECT_WRITE_PERMISSION, CONVERSATION_FACEBOOK_DIRECT_MAX, CONVERSATION_INSTAGRAM_COMMENT_MAX, CONVERSATION_INSTAGRAM_DIRECT_MAX, CONVERSATION_NOTE_MAX, CONVERSATION_NOTE_MENTIONS_MAX, CONVERSATION_REPLY_MAX, CONVERSATION_SEARCH_OLDER_PAGES, CONVERSATION_SEARCH_OLDER_THREADS, CONVERSATION_SEARCH_PER_THREAD, CONVERSATION_THREADS_REPLY_MAX, CONVERSATION_WHATSAPP_REPLY_MAX, conversationCanResendUnknown, conversationRules, resolveConversationPostPermalink, type ConversationDetail, type ConversationIntent, type ConversationKind, type ConversationMessage, type ConversationPostContext, type ConversationStatus, type ConversationSummary, type DyHotLead } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Checkbox } from '@ludy/ui/components/checkbox';
@@ -46,7 +46,7 @@ import { MessageAttachment } from './conversation-attachments.tsx';
 import { PersonalDataSection } from './conversation-erase.tsx';
 import { DraftAskTrigger, DraftPanel, activeOrg, activeOrgEpoch, isSameOrgEpoch, refetchCancelledSnapshots, replyTextFor, restoreQueryCaches, snapshotQueryCaches, type QueryCacheClientOps, type QueryCacheSnapshot } from './conversation-drafts.tsx';
 import { ConversationHelpInsert } from './conversation-help-insert.tsx';
-import { DyHelpReplyCard, DyTriageBadge } from './conversation-dy-cskh.tsx';
+import { DyHelpReplyCard, DyTriageBadge, HotLeadBadge, hotLeadFits, useHotLeads } from './conversation-dy-cskh.tsx';
 import { ConversationPortalSuggest } from './conversation-portal-suggest.tsx';
 import { installedModules } from '../lib/org-modules.ts';
 import { IntentBadge, IntentBar, useCustomerAiState, useSpamSuggested } from './conversation-intent.tsx';
@@ -2000,6 +2000,7 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   });
   refetchCountsRef.current = () => counts.refetch({ cancelRefetch: false });
   const items = list.items;
+  const hotLeads = useHotLeads(items, list.loaded);
   // The thread shown: the one chosen while it is still in the list or was opened from it, else the first.
   const openId = selected ?? items[0]?.id ?? null;
   const listRef = useRef<HTMLElement>(null);
@@ -2064,7 +2065,7 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
         {list.loaded && items.length === 0 && <Empty title={empty ?? t(`empty.${status}`)} />}
         <ul className="divide-y divide-border rounded-md border border-border">
           {items.map((c) => (
-            <ConversationListItem key={c.id} conversation={c} open={c.id === openId} onOpen={() => setSelected(c.id)} />
+            <ConversationListItem key={c.id} conversation={c} open={c.id === openId} onOpen={() => setSelected(c.id)} hotLead={hotLeads.get(c.id) ?? null} />
           ))}
         </ul>
         <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
@@ -2141,6 +2142,7 @@ export function ConversationListItem({
   open,
   onOpen,
   suggested = null,
+  hotLead = null,
   overdueReplyMinutes = null,
   nowMs,
   selectable = false,
@@ -2152,6 +2154,7 @@ export function ConversationListItem({
   open: boolean;
   onOpen: () => void;
   suggested?: ConversationIntent | null;
+  hotLead?: DyHotLead | null;
   overdueReplyMinutes?: number | null;
   nowMs?: number;
   selectable?: boolean;
@@ -2165,6 +2168,7 @@ export function ConversationListItem({
   const { members } = useMe();
   const name = contactName(c.contact);
   const overdue = isConversationOverdue(c, overdueReplyMinutes, nowMs);
+  const shownLead = hotLead && hotLeadFits(c.intent ?? suggested) ? hotLead : null;
   return (
     <li
       data-conversation-id={c.id}
@@ -2252,7 +2256,8 @@ export function ConversationListItem({
                   {t('routing.overdueBadge')}
                 </Badge>
               )}
-              {c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
+              {/* One label per row: the narrow list has no room for the mark and the intent, and a hot lead already says the intent. */}
+              {shownLead ? <HotLeadBadge lead={shownLead} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : suggested ? <IntentBadge intent={suggested} applied={false} /> : null}
             </span>
             {c.composing.length > 0 && (
               <span className="shrink-0 text-primary" data-testid="conversation-composing-short">
@@ -2454,7 +2459,9 @@ export function ConversationThread({
   const streamLive = useStreamLive();
   const detailOptions = conversationDetailQueryOptions(conversationId, streamLive);
   const [denied, setDenied] = useState<{ id: string; error: Error } | null>(null);
+  const [resolveError, setResolveError] = useState<{ id: string; error: unknown } | null>(null);
   const currentDenied = denied?.id === conversationId ? denied.error : null;
+  const currentResolveError = resolveError?.id === conversationId ? resolveError.error : null;
   const active = !paused && !currentDenied;
   const refetchDetailRef = useRef<(() => Promise<unknown>) | null>(null);
   const pageVisible = useDocumentVisible(() => {
@@ -2717,58 +2724,22 @@ export function ConversationThread({
       <div className={hideThreadContent ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'} data-testid="conversation-thread">
         {showPrivateThread && (
           <>
-            <header className="shrink-0 space-y-2 border-b border-border/60 bg-card px-4 py-2.5">
-              <div className="ludy-thread-header-row flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2.5">
+            <header className="shrink-0 bg-card">
+              <div className="ludy-thread-header-row flex min-h-12 flex-wrap items-center justify-between gap-2 border-b border-border/70 px-4 py-1.5 xl:h-12 xl:flex-nowrap xl:py-0">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="sm" />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
-                      <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} data-testid="conversation-status">
-                        {t(`status.${c.status}`)}
-                      </Badge>
-                      {installedModules()?.includes('crm') && (
-                        <DyTriageBadge
-                          conversation={c}
-                          canWrite={canWriteThread}
-                          paused={paused || hideThreadContent || aiState === 'pending'}
-                        />
-                      )}
-                      {c.marketplaceOrderNo && (
-                        <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
-                          {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
-                        </Badge>
-                      )}
-                      {c.campaign && (
-                        <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-campaign-badge">
-                          {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
-                        </Badge>
-                      )}
-                    </div>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {c.channel.displayName}
-                      {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
-                    </p>
-                  </div>
+                  <h2 className="truncate text-sm font-semibold text-foreground">{name}</h2>
+                  <Badge variant={c.status === 'new' ? 'brand' : c.status === 'resolved' ? 'success' : 'outline'} className="shrink-0" data-testid="conversation-status">
+                    {t(`status.${c.status}`)}
+                  </Badge>
                 </div>
-                <div className="ludy-thread-actions flex flex-wrap items-center gap-2">
-                  {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
-                  {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
-                  {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
-                  {canWriteThread && <ResolveButton conversation={c} userId={userId} />}
-                  {canDraftFaq && c.status === 'resolved' && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      loading={draftFaq.isPending}
-                      disabled={draftFaq.isPending}
-                      onClick={() => draftFaq.mutate(c.id)}
-                      data-testid="conversation-faq-draft-button"
-                      className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
-                    >
-                      {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
-                    </Button>
+                <div className="ludy-thread-actions flex flex-wrap items-center gap-2 xl:shrink-0 xl:flex-nowrap">
+                  {canWriteThread && (
+                    <ResolveButton
+                      conversation={c}
+                      userId={userId}
+                      onErrorChange={(err) => setResolveError(err === null ? null : { id: c.id, error: err })}
+                    />
                   )}
                   {headerActions}
                   <DropdownMenu>
@@ -2809,90 +2780,135 @@ export function ConversationThread({
                   </DropdownMenu>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <SegmentedControl
-                  size="sm"
-                  value={timelineFilter}
-                  onValueChange={(next) => setTimelineFilter(next === 'notes' ? 'notes' : 'all')}
-                  aria-label={t('timelineFilterLabel')}
-                  data-testid="conversation-timeline-filter"
-                >
-                  <SegmentedControlItem
-                    value="all"
-                    data-testid="conversation-timeline-filter-all"
-                    className={TOUCH_BUTTON}
+              <div className="space-y-2 border-b border-border/60 px-4 py-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                  <p className="truncate text-xs text-muted-foreground">
+                    {c.channel.displayName}
+                    {c.contact.partyName && c.contact.displayName ? ` · ${c.contact.displayName}` : ''}
+                  </p>
+                  {installedModules()?.includes('crm') && (
+                    <DyTriageBadge
+                      conversation={c}
+                      canWrite={canWriteThread}
+                      paused={paused || hideThreadContent || aiState === 'pending'}
+                    />
+                  )}
+                  {c.marketplaceOrderNo && (
+                    <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-marketplace-order">
+                      {t('marketplaceOrderBadge', { orderNo: c.marketplaceOrderNo })}
+                    </Badge>
+                  )}
+                  {c.campaign && (
+                    <Badge variant="outline" className="max-w-full truncate" data-testid="conversation-campaign-badge">
+                      {c.campaign.name ? t('campaignReplyBadge', { name: c.campaign.name }) : t('campaignReplyBadgeGeneric')}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <SegmentedControl
+                    size="sm"
+                    value={timelineFilter}
+                    onValueChange={(next) => setTimelineFilter(next === 'notes' ? 'notes' : 'all')}
+                    aria-label={t('timelineFilterLabel')}
+                    data-testid="conversation-timeline-filter"
                   >
-                    {t('timelineFilterAll')}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem
-                    value="notes"
-                    data-testid="conversation-timeline-filter-notes"
-                    className={cn(TOUCH_BUTTON, timelineFilter === 'notes' && 'text-warning')}
-                  >
-                    <span>{t('timelineFilterNotes')}</span>
-                    {noteCount > 0 && (
-                      <span className="ml-1 rounded-full bg-warning/15 px-1.5 text-xs font-medium text-warning tabular-nums">
-                        {noteCount}
-                      </span>
+                    <SegmentedControlItem
+                      value="all"
+                      data-testid="conversation-timeline-filter-all"
+                      className={TOUCH_BUTTON}
+                    >
+                      {t('timelineFilterAll')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem
+                      value="notes"
+                      data-testid="conversation-timeline-filter-notes"
+                      className={cn(TOUCH_BUTTON, timelineFilter === 'notes' && 'text-warning')}
+                    >
+                      <span>{t('timelineFilterNotes')}</span>
+                      {noteCount > 0 && (
+                        <span className="ml-1 rounded-full bg-warning/15 px-1.5 text-xs font-medium text-warning tabular-nums">
+                          {noteCount}
+                        </span>
+                      )}
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {canWriteThread ? <IntentBar conversation={c} paused={pauseThreadEffects || aiState === 'pending'} aiOff={aiOff} /> : c.intent ? <IntentBadge intent={c.intent} applied /> : null}
+                    {/* A one-person org has no one else to hand a thread to (#3637), so the control appears with two members or more, or when the thread already has someone in charge (who can then be changed or cleared). */}
+                    {canWriteThread && (members.length >= 2 || c.assigneeUserId !== null) && <AssignSelect conversation={c} members={members} userId={userId} />}
+                    {canDraftFaq && c.status === 'resolved' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        loading={draftFaq.isPending}
+                        disabled={draftFaq.isPending}
+                        onClick={() => draftFaq.mutate(c.id)}
+                        data-testid="conversation-faq-draft-button"
+                        className={cn('h-7 rounded-lg text-xs', TOUCH_BUTTON)}
+                      >
+                        {draftFaq.isPending ? tFaq('loading') : tFaq('button')}
+                      </Button>
                     )}
-                  </SegmentedControlItem>
-                </SegmentedControl>
-              </div>
-              {((c.kind === 'email' && (c.contact.address || c.subject)) || c.senderUnverified) && (
-                <div className="space-y-0.5 pl-10.5 text-xs text-muted-foreground">
-                  {c.kind === 'email' && (
-                    <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-address">
-                      <span className="truncate">{c.contact.address}</span>
-                      {c.senderUnverified && <UnverifiedMark explain kind="email" provider={c.channel.provider} />}
-                    </p>
-                  )}
-                  {c.kind !== 'email' && c.senderUnverified && (
-                    <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-unverified">
-                      <UnverifiedMark explain kind={c.kind} provider={c.channel.provider} />
-                    </p>
-                  )}
-                  {c.kind === 'email' && c.subject && (
-                    <p className="truncate font-medium text-foreground" data-testid="conversation-subject">
-                      {c.subject}
-                    </p>
-                  )}
+                  </div>
                 </div>
-              )}
-              {!hideThreadContent && orgSlug && projectsModuleInstalled && (
-                <ConversationProjectTaskPill
-                  slug={orgSlug}
-                  conversationId={c.id}
-                  conversationKind={c.kind}
-                  channelProvider={c.channel.provider}
-                  defaultTitle={c.subject ?? name}
-                  sourceMessageId={findLatestInboundMessageId(data.messages)}
-                  canWrite={canWriteThread}
-                  paused={pauseThreadEffects}
-                />
-              )}
-              {!hideThreadContent && data.suppressionProposal && (
-                <SuppressionProposalBanner proposal={data.suppressionProposal} orgSlug={orgSlug} isAdmin={isAdmin} />
-              )}
-              {!hideThreadContent && !c.senderUnverified && c.contact.partyId !== null && (
-                <div className="pt-2">
-                  <DyActionBundleSection
+                {currentResolveError !== null && <ErrorText>{errorMessage(currentResolveError)}</ErrorText>}
+                {((c.kind === 'email' && (c.contact.address || c.subject)) || c.senderUnverified) && (
+                  <div className="space-y-0.5 text-xs text-muted-foreground">
+                    {c.kind === 'email' && (
+                      <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-address">
+                        <span className="truncate">{c.contact.address}</span>
+                        {c.senderUnverified && <UnverifiedMark explain kind="email" provider={c.channel.provider} />}
+                      </p>
+                    )}
+                    {c.kind !== 'email' && c.senderUnverified && (
+                      <p className="flex min-w-0 flex-wrap items-center gap-1.5" data-testid="conversation-unverified">
+                        <UnverifiedMark explain kind={c.kind} provider={c.channel.provider} />
+                      </p>
+                    )}
+                    {c.kind === 'email' && c.subject && (
+                      <p className="truncate font-medium text-foreground" data-testid="conversation-subject">
+                        {c.subject}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {!hideThreadContent && orgSlug && projectsModuleInstalled && (
+                  <ConversationProjectTaskPill
+                    slug={orgSlug}
                     conversationId={c.id}
-                    canEdit={canWriteThread}
-                    compact
+                    conversationKind={c.kind}
+                    channelProvider={c.channel.provider}
+                    defaultTitle={c.subject ?? name}
+                    sourceMessageId={findLatestInboundMessageId(data.messages)}
+                    canWrite={canWriteThread}
                     paused={pauseThreadEffects}
-                    onReplyDraftReady={(draft) => {
-                      window.dispatchEvent(
-                        new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
-                          detail: {
-                            conversationId: draft.conversationId ?? c.id,
-                            text: draft.body,
-                          },
-                        }),
-                      );
-                    }}
                   />
-                </div>
-              )}
+                )}
+                {!hideThreadContent && data.suppressionProposal && (
+                  <SuppressionProposalBanner proposal={data.suppressionProposal} orgSlug={orgSlug} isAdmin={isAdmin} />
+                )}
+                {!hideThreadContent && !c.senderUnverified && c.contact.partyId !== null && (
+                  <div className="pt-1">
+                    <DyActionBundleSection
+                      conversationId={c.id}
+                      canEdit={canWriteThread}
+                      compact
+                      paused={pauseThreadEffects}
+                      onReplyDraftReady={(draft) => {
+                        window.dispatchEvent(
+                          new CustomEvent<ReplyInsert>(REPLY_INSERT_EVENT, {
+                            detail: {
+                              conversationId: draft.conversationId ?? c.id,
+                              text: draft.body,
+                            },
+                          }),
+                        );
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
             </header>
             <div ref={timelineScrollRef} className="scroll-fade-y scroll-fade-6 scroll-py-6 min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-muted/20 px-4 py-4">
               {data.parentId && (
@@ -3063,23 +3079,45 @@ function AssignSelect({ conversation, members, userId = null }: { conversation: 
   );
 }
 
-function ResolveButton({ conversation, userId = null }: { conversation: ConversationSummary; userId?: string | null | undefined }) {
+function ResolveButton({
+  conversation,
+  userId = null,
+  onErrorChange,
+}: {
+  conversation: ConversationSummary;
+  userId?: string | null | undefined;
+  onErrorChange?: ((error: unknown) => void) | undefined;
+}) {
   const t = useTranslations('conversations');
   const resolve = useMutation({
     mutationFn: () => client.conversations.resolve({ conversationId: conversation.id }),
-    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) }),
-    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onMutate: async () => {
+      onErrorChange?.(null);
+      return { optimistic: await applyOptimisticConversationStatus([conversation.id], 'resolve', userId) };
+    },
+    onError: (error, _vars, context) => {
+      rollbackOptimisticConversationStatus(context?.optimistic);
+      onErrorChange?.(error);
+    },
     onSuccess: (_data, _vars, context) => {
       if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
+      onErrorChange?.(null);
       refresh();
     },
   });
   const reopen = useMutation({
     mutationFn: () => client.conversations.reopen({ conversationId: conversation.id }),
-    onMutate: async () => ({ optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) }),
-    onError: (_error, _vars, context) => rollbackOptimisticConversationStatus(context?.optimistic),
+    onMutate: async () => {
+      onErrorChange?.(null);
+      return { optimistic: await applyOptimisticConversationStatus([conversation.id], 'reopen', userId) };
+    },
+    onError: (error, _vars, context) => {
+      rollbackOptimisticConversationStatus(context?.optimistic);
+      onErrorChange?.(error);
+    },
     onSuccess: (_data, _vars, context) => {
       if (context && !isSameOrgEpoch(context.optimistic.org, context.optimistic.orgEpoch)) return;
+      onErrorChange?.(null);
       refresh();
     },
   });
@@ -3091,7 +3129,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
       <Button
         type="button"
         size="sm"
-        className={cn('h-7 rounded-md px-2.5 text-xs', TOUCH_BUTTON)}
+        className={cn('h-7 shrink-0 rounded-md px-2.5 text-xs', TOUCH_BUTTON)}
         variant={resolved ? 'outline' : 'default'}
         loading={pending}
         data-testid={resolved ? 'conversation-reopen' : 'conversation-resolve'}
@@ -3103,7 +3141,7 @@ function ResolveButton({ conversation, userId = null }: { conversation: Conversa
       >
         {resolved ? t('reopen') : t('resolve')}
       </Button>
-      {failure && <ErrorText>{errorMessage(failure)}</ErrorText>}
+      {!onErrorChange && failure && <ErrorText>{errorMessage(failure)}</ErrorText>}
     </>
   );
 }

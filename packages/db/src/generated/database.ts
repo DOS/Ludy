@@ -310,6 +310,7 @@ export interface LudyHrSchema {
   'ludy_hr.employee_asset_handover': HrEmployeeAssetHandoverTable;
   'ludy_hr.employee_certificate': HrEmployeeCertificateTable;
   'ludy_hr.employee_document': HrEmployeeDocumentTable;
+  'ludy_hr.employee_journey_item': HrEmployeeJourneyItemTable;
   'ludy_hr.employee_lifecycle_change': HrEmployeeLifecycleChangeTable;
   'ludy_hr.employee_profile_change_request': HrEmployeeProfileChangeRequestTable;
   'ludy_hr.employee_recognition_discipline': HrEmployeeRecognitionDisciplineTable;
@@ -6390,6 +6391,31 @@ export interface HrEmployeeDocumentTable {
   previous_file_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
+/** ludy_hr.employee_journey_item */
+export interface HrEmployeeJourneyItemTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  legal_entity_id: ColumnType<string, string, NotGranted>;
+  employee_id: ColumnType<string, string, NotGranted>;
+  journey_kind: ColumnType<string, string, NotGranted>;
+  milestone: ColumnType<string, string, NotGranted>;
+  category: ColumnType<string, string, NotGranted>;
+  template_key: ColumnType<string | null, string | null, NotGranted>;
+  title: string;
+  description: string | null;
+  owner_role: Generated<string>;
+  assigned_user_id: string | null;
+  due_on: string | null;
+  status: Generated<string>;
+  is_sensitive: Generated<boolean>;
+  sort_order: Generated<number>;
+  completed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  completed_by: string | null;
+  created_by: ColumnType<string | null, string | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 /** ludy_hr.employee_lifecycle_change */
 export interface HrEmployeeLifecycleChangeTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -8115,6 +8141,7 @@ export interface KernelChannelConnectionTable {
   oauth_hub_revoke_pending: Generated<boolean>;
   oauth_hub_revoke_attempts: Generated<number>;
   oauth_hub_revoke_next_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  oauth_hub_grantor_id: string | null;
 }
 
 /** ludy_kernel.contact_point */

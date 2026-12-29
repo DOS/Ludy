@@ -9,30 +9,30 @@ export const hrmEn: HrmCopy = {
   meta: {
     title: 'Ludy HR: employee records, timekeeping, payroll and hiring for SMEs',
     description:
-      'Ludy HR keeps per-person encrypted employee records, labor contracts, timekeeping, annual leave, monthly payroll, statutory sheets and lightweight recruiting in one app.',
+      'Ludy HR keeps per-person encrypted employee records, labor contracts, timekeeping, annual leave, draft monthly payroll and lightweight recruiting in one app.',
   },
   ogTitle: 'Employee records, timekeeping, payroll and hiring in one place.',
   crumbLabel: 'Breadcrumb',
   hero: {
-    title: 'Employee records, timekeeping, payroll and hiring for SMEs.',
-    lead: `Keep individual salaries private for owners, calculate payroll with fixed rules and let ${N.finance} flag anomalies on pseudonymized data.`,
+    title: 'Employee records, timekeeping, draft payroll and hiring for SMEs.',
+    lead: `Keep individual salaries private for owners, calculate draft payroll on statutory rules awaiting accountant confirmation and let ${N.finance} flag anomalies on aliases.`,
     primary: 'Start free trial',
     secondary: 'Self-host for free',
     note: 'Start free on Ludy Cloud with zero setup, or self-host open source under AGPL-3.0.',
   },
   how: {
-    title: 'Four steps from employee profile to monthly payroll',
+    title: 'Four steps from employee profile to draft payroll',
     lead: 'Ready for teams of 3 to 30 out of the box, even with AI switched off.',
     steps: [
       { name: 'Profiles & contracts', body: 'Add employees, dependents and contracts. IDs, tax codes, insurance and bank numbers encrypt per person.', outcome: 'Encrypted per person', tone: 'neutral' },
       { name: 'Time & leave', body: 'Paste from Excel or upload CSV. Fixed rules warn over the 40h monthly overtime cap and accrue leave.', outcome: 'Hours checked', tone: 'ok' },
-      { name: 'Payroll & review', body: `Fixed rules compute insurance, PIT and 13th-month pay; ${N.finance} flags pay anomalies using aliases only.`, outcome: 'Draft pay run', tone: 'accent' },
-      { name: 'Reports & handoff', body: 'Export the Labor Register, 01/PLI report and send aggregate entries to Finance without exposing pay.', outcome: 'Salaries private', tone: 'ok' },
+      { name: 'Draft payroll & review', body: `Fixed rules compute draft insurance, PIT and 13th-month pay; ${N.finance} flags pay anomalies using aliases only.`, outcome: 'Draft pay run', tone: 'accent' },
+      { name: 'Labor reports', body: 'Export the Labor Register and 01/PLI report from staff records. Pay-run approval and Finance handoff are coming soon.', outcome: 'Salaries private', tone: 'ok' },
     ],
   },
   groups: {
     title: 'What Ludy HR does today',
-    lead: 'Five focused SME workflows: encrypted records, timekeeping and leave, payroll math, recruiting and private AI.',
+    lead: 'Five focused SME workflows: encrypted records, timekeeping and leave, draft payroll, recruiting and private AI.',
     items: [
       {
         id: 'records-and-contracts',
@@ -50,18 +50,18 @@ export const hrmEn: HrmCopy = {
         lead: 'Bring monthly attendance into payroll in seconds from spreadsheets and sync approved leave automatically.',
         points: [
           'Paste from spreadsheets or upload CSV/TSV for unpaid leave, night shifts and overtime with row preview',
-          'Flag overtime above the 40-hour monthly statutory cap automatically before closing the pay run',
+          'Flag overtime above the 40-hour monthly statutory cap automatically while reviewing the draft pay run',
           'Accrue annual leave monthly, add 1 seniority day every 5 years and sync approved unpaid days in one click',
         ],
       },
       {
         id: 'payroll-and-handoff',
-        title: 'Monthly payroll, statutory funds and private handoff',
-        lead: 'Exact decimal math on fixed rules. Owners see individual payslips while accountants see aggregate totals.',
+        title: 'Draft payroll, statutory funds and salary privacy',
+        lead: 'Draft decimal math on rules awaiting accountant confirmation. Owners see pay lines; once approval opens, accountants see totals.',
         points: [
-          'Compute gross pay, 5 insurance funds, dependent deductions, progressive PIT, 13th-month pay and severance',
+          'Draft gross pay, 5 insurance funds, dependent deductions, progressive PIT, 13th-month pay and severance',
           'Enforce salary privacy at the database layer so only owners and admins can open individual pay lines',
-          'Prepare per-bank Excel templates, D02-LT, 05/KK-TNCN, 05/QTT-TNCN sheets and aggregate Finance entries',
+          'Review draft monthly runs by person; approved-run exports, bank files and Finance posting are listed under Coming soon',
         ],
       },
       {
@@ -81,18 +81,18 @@ export const hrmEn: HrmCopy = {
         points: [
           'Replace names with aliases (E1, E2, C1) and block IDs, tax codes, bank accounts and addresses before AI calls',
           'Summarize pay swings over 20%, new hires, exits, overtime warnings and interview questions',
-          'When AI is off or budget ends, payroll math, timekeeping, 01/PLI exports and recruiting keep running',
+          'When AI is off or budget ends, draft payroll math, timekeeping, 01/PLI exports and recruiting keep running',
         ],
       },
     ],
   },
   soon: {
     title: 'Coming soon',
-    lead: 'Final pay-run approval unlock and direct eSign contract sending are next.',
+    lead: 'Final pay-run approval, payout files, approved-run statutory exports and direct eSign contracts are next.',
     label: 'Coming soon',
     items: [
-      { title: 'Final pay-run approval and auto Finance posting', body: 'Freeze monthly pay runs with 2FA, export per-bank salary files and hand off aggregate entries to Finance.' },
-      { title: 'HTKK tax XML exports and secure payslip emails', body: 'Generate PIT XML filings and send private individual payslips by email.' },
+      { title: 'Final pay-run approval, bank files and Finance posting', body: 'Unlock 2FA pay-run approval once rules are confirmed, export per-bank salary files and VietQR lists, and post totals to Ludy Finance.' },
+      { title: 'D02-LT, 05/KK-TNCN, 05/QTT-TNCN, tax XML and payslips', body: 'Export approved-run BHXH and PIT sheets (D02-LT, 05/KK-TNCN, 05/QTT-TNCN), HTKK XML filings, and issue or email private payslips.' },
       { title: 'Send labor contracts via Ludy eSign', body: 'Turn employee contract terms into a Ludy eSign envelope in one click with renewal reminders.' },
     ],
   },
@@ -101,7 +101,7 @@ export const hrmEn: HrmCopy = {
     lead: `${N.finance} is your AI finance coworker coordinated by ${N.gm}. Fixed rules handle all payroll and leave math even with AI off.`,
     doesTitle: `${N.finance} does`,
     does: [
-      'Flags net pay swings over 20%, overtime warnings and explains payslips using pseudonymized figures',
+      'Flags draft net pay swings over 20%, overtime warnings and explains pay lines using pseudonymized figures',
       'Checks missing profile fields, probation dates and expiring contracts before 01/PLI exports',
       'Summarizes candidate fit and drafts practical interview questions without seeing real names',
     ],
@@ -118,11 +118,11 @@ export const hrmEn: HrmCopy = {
     items: [
       {
         title: 'Owners with 3 to 30 staff',
-        body: 'Track contracts, annual leave, monthly payroll and hiring in one place without exposing salaries to other teams.',
+        body: 'Track contracts, annual leave, draft monthly payroll and hiring in one place without exposing salaries to other teams.',
       },
       {
         title: 'Businesses with external accountants',
-        body: 'Owners keep individual pay details in Ludy HR while accountants approve only department-level Finance totals.',
+        body: 'Owners keep draft pay details in Ludy HR; once approval opens, accountants will see only department-level Finance totals.',
       },
       {
         title: 'Self-hosters',
@@ -135,11 +135,11 @@ export const hrmEn: HrmCopy = {
     items: [
       {
         q: 'Can accountants see individual employee salaries?',
-        a: 'No, unless they also hold Owner or Admin roles. Accountants see only department-level aggregate payroll totals in Ludy Finance.',
+        a: 'No, unless they also hold Owner or Admin roles. Once final pay-run approval and posting open, accountants will only see department-level totals in Ludy Finance.',
       },
       {
         q: 'What can I use in Ludy HR today?',
-        a: 'Encrypted employee profiles, contracts, timekeeping imports, leave ledgers, recruiting, 01/PLI exports and draft pay runs are ready today.',
+        a: 'Encrypted employee profiles, contracts, timekeeping imports, leave ledgers, recruiting, Labor Register, 01/PLI exports and draft pay runs are ready today.',
       },
       {
         q: 'How are IDs and bank accounts protected?',
@@ -147,16 +147,16 @@ export const hrmEn: HrmCopy = {
       },
       {
         q: 'Does Ludy transfer salaries or file tax forms automatically?',
-        a: 'No. Ludy prepares per-bank Excel templates and D02-LT, 05/KK-TNCN, 05/QTT-TNCN sheets for you to review and upload.',
+        a: 'No. Ludy never transfers funds or files returns. Today you calculate and review draft payroll; bank files, VietQR lists and D02-LT, 05/KK-TNCN, 05/QTT-TNCN sheets unlock after approval opens.',
       },
       {
         q: 'Does Ludy HR work fully with AI turned off?',
-        a: `Yes. Profiles, timekeeping, leave accrual, payroll math, exports and recruiting all run on fixed rules. ${N.finance} is optional.`,
+        a: `Yes. Profiles, timekeeping, leave accrual, draft payroll, exports and recruiting all run on fixed rules. ${N.finance} is optional.`,
       },
     ],
   },
   cta: {
-    title: 'Run simple, private HR and payroll with Ludy HR',
+    title: 'Run simple, private HR and draft payroll with Ludy HR',
     body: 'Create a free Ludy Cloud trial in a minute, or self-host the open-source stack with Docker Compose.',
     primary: 'Start free trial',
     secondary: 'See how to self-host',
@@ -164,7 +164,7 @@ export const hrmEn: HrmCopy = {
   fragments: {
     sample: 'Example data',
     hero: {
-      label: 'Draft October 2026 pay run in Ludy HR with cost breakdown chart, fixed-rule checks and private accounting handoff',
+      label: 'Draft October 2026 pay run in Ludy HR with cost breakdown chart, fixed-rule checks and preview of private accounting handoff',
       runTitle: 'October 2026 pay run',
       runState: 'Draft',
       roleBadge: 'Owners & Admins only',
@@ -182,13 +182,13 @@ export const hrmEn: HrmCopy = {
       lyBadge: 'Proposed',
       lyNote: 'Alias E1 overtime rose 24% vs Sept while staying under the 40h cap. Alias E3 probation ends in 9 days.',
       privacyBadge: 'Zero real names, IDs or bank accounts sent to AI',
-      handoffTitle: 'Handoff to Ludy Finance',
-      handoffSub: 'Aggregate voucher by department, four-eyes check',
+      handoffTitle: 'Handoff to Ludy Finance (coming soon)',
+      handoffSub: 'Preview of aggregate voucher once approval opens',
       handoffLines: [
         ['Wages & employer insurance by department', '₫222,748,000'],
         ['Net wages (₫167.1M), insurance & PIT (₫55.6M)', '₫222,748,000'],
       ],
-      gateNote: 'Accountants see department totals only, never individual pay',
+      gateNote: 'Once approval opens, accountants see department totals only, never individual pay',
     },
     records: {
       title: 'Per-person encryption & contract checks',
@@ -221,8 +221,8 @@ export const hrmEn: HrmCopy = {
       ],
     },
     payroll: {
-      title: 'Payroll math, settlements & access split',
-      sub: 'Exact decimal math, zero rounding drift',
+      title: 'Draft payroll math & access split',
+      sub: 'Rules awaiting accountant confirmation',
       calcItems: [
         { label: 'Mandatory insurance (5 funds)', value: 'Employee & employer BHXH, BHYT, BHTN shares' },
         { label: 'Personal income tax', value: 'Progressive brackets or 10% flat withholding' },
@@ -230,9 +230,9 @@ export const hrmEn: HrmCopy = {
       ],
       splitTitle: 'Visibility boundary between Owners and Accountants',
       ownerBoxTitle: 'Owners & Admins (Ludy HR)',
-      ownerBoxBody: 'See individual pay lines, payslips, bank templates and D02-LT, 05/KK-TNCN, 05/QTT-TNCN sheets.',
+      ownerBoxBody: 'See individual draft pay lines. Approval, payslips, bank files, VietQR and D02-LT, 05/KK-TNCN, 05/QTT-TNCN are coming soon.',
       accountantBoxTitle: 'Four-eyes Accountant (Ludy Finance)',
-      accountantBoxBody: 'Sees only aggregate totals by admin, sales and production accounts plus cash alerts.',
+      accountantBoxBody: 'Once posting opens, sees only aggregate totals by department and cash alerts.',
     },
     recruiting: {
       title: 'Lightweight recruiting & one-click hire',
@@ -258,7 +258,7 @@ export const hrmEn: HrmCopy = {
       briefTitle: `${N.finance} screening brief for alias C1`,
       briefBody: 'Matches 4/4 required skills; expected pay fits band. Suggests asking about distributor onboarding.',
       aiOffTitle: 'When AI is off or monthly budget ends',
-      aiOffBody: `${N.finance} pauses: payroll math, timekeeping, leave balances and 01/PLI exports keep running.`,
+      aiOffBody: `${N.finance} pauses: draft payroll math, timekeeping, leave balances and 01/PLI exports keep running.`,
     },
   },
 };

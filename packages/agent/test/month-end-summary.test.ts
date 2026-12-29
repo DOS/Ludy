@@ -127,5 +127,28 @@ describe('Ly finance.month_end_summary validator and fallback', () => {
 
     const fbCleanVi = deterministicMonthEndSummaryFallback({ ...cleanFacts, language: 'vi' });
     expect(fbCleanVi.summary).toContain('toàn bộ 7 cặp đối chiếu đều khớp');
+
+    const fbNoDataVi = deterministicMonthEndSummaryFallback({
+      ...cleanFacts,
+      language: 'vi',
+      riskBand: 'no_data',
+      riskScore: 0,
+      filingStatus: 'not_filed',
+    });
+    expect(fbNoDataVi.summary).toContain('Chưa có dữ liệu kế toán');
+    expect(fbNoDataVi.topActions.map((a) => a.actionKey)).toEqual(['bank_cash_arap', 'invoices_vat']);
+    expect(fbNoDataVi.topActions.map((a) => a.actionKey)).not.toContain('lock_period');
+    expect(fbNoDataVi.topActions.map((a) => a.actionKey)).not.toContain('file_vat_return');
+
+    const fbNoDataIntl = deterministicMonthEndSummaryFallback({
+      ...cleanFacts,
+      language: 'en',
+      regime: 'ifrs_sme',
+      riskBand: 'no_data',
+      riskScore: 0,
+      filingStatus: 'not_filed',
+    });
+    expect(fbNoDataIntl.summary).toContain('No accounting data');
+    expect(fbNoDataIntl.topActions.map((a) => a.actionKey)).toEqual(['bank_cash_arap']);
   });
 });

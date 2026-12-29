@@ -40,6 +40,8 @@ function riskBandLabelVi(band: string): string {
       return 'Cần rà soát';
     case 'high_risk':
       return 'Rủi ro cao';
+    case 'no_data':
+      return 'Chưa có dữ liệu';
     default:
       return band;
   }
@@ -168,7 +170,7 @@ export async function renderClosingDossierPdfData(input: ClosingDossierPdfInput)
   // 2. Cross-audit status
   await writeSectionTitle('2. Trạng thái đối chiếu thuế tự động');
   await writeWrapped(
-    `Điểm rủi ro: ${input.crossAudit.score}/100 | Phân loại: ${riskBandLabelVi(input.crossAudit.riskBand)}`,
+    `Điểm rủi ro: ${input.crossAudit.riskBand === 'no_data' ? '--' : input.crossAudit.score}/100 | Phân loại: ${riskBandLabelVi(input.crossAudit.riskBand)}`,
     { weight: 'bold', sizePt: 9.5 },
   );
   await writeWrapped(

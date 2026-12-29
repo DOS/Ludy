@@ -249,6 +249,8 @@ export const AI_FEATURES = {
   // The finance coworker's proposal for which standard field each column of a marketplace order report is, when no profile knows its header (#3850): told only the header texts and masked sample shapes of the
   // columns that are not buyer data; the proposal is read against the real file by code and confirmed by a person. A read.
   'finance.stock_columns': 'finance',
+  // Metered zero-PII masked-shape column-mapping suggestion for manual cash-forecast CSV/XLSX import (#13683).
+  'finance.cash_forecast_columns': 'finance',
   // The sales coworker's guess at the company a contact works at (#2438): only ranks the companies whose name matches the address a contact writes from.
   'crm.company_rank': 'crm',
   // The sales coworker's proposal for the lines of a quote (#2698): from the deal, what the customer wrote and the earlier quotes to them; a price no source holds stays empty, and a person applies each line.
@@ -573,6 +575,8 @@ export const AI_FEATURES = {
   'hr.contractor_payout_check': 'hr',
   // Ly's pseudonymized pre-boarding readiness assistant (#7796 Stage 17C S17-3): reads C1..Cn aliases, invite statuses, start dates, and missing-field flags only (0 names, 0 email/phone/CCCD/MST/bank/salary/birthdate PII).
   'hr.preboarding_readiness': 'hr',
+  // Ly's zero-PII onboarding Day 1-90 & exit journey audit (#13685 Wave 36-3): reads counts, milestone/category enums, and closed-catalog template keys only (0 names, 0 titles, 0 descriptions, 0 IDs, 0 salaries).
+  'hr.journey_audit': 'hr',
   // Ly's pseudonymized weekly shift schedule health check (#7866 Stage 18 S18-3): reads E1..En aliases, shift codes, dates, rest/night/OT counts, and open slots only (0 names, 0 IDs, 0 notes, 0 salary/PII).
   'hr.shift_schedule_check': 'hr',
   // Ly's pseudonymized monthly timesheet pre-freeze check (#8007 Stage 19 S19-3): reads E1..En aliases and deterministic numeric/status snapshot facts only (0 names, 0 IDs, 0 free-text dispute/resolution/lock notes, 0 CCCD/bank/salary PII).

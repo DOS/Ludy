@@ -384,6 +384,7 @@ function createStubRuntime() {
       usage: zeroUsage,
     }),
     marketplaceColumns: async () => ({ output: { columns: [{ column: 0, field: 'orderNo' }] }, usage: zeroUsage }),
+    cashForecastColumns: async () => ({ output: { columns: [{ column: 0, field: 'label' }, { column: 1, field: 'amount' }] }, usage: zeroUsage }),
     companyRank: async () => ({ output: { order: [1, 2] }, usage: zeroUsage }),
     quoteLines: async () => ({
       output: { lines: [{ description: 'Tu van ke toan', unit: 'Goi', quantity: '1', unitPrice: '5000000', vatRate: '10%' }] },
@@ -1964,6 +1965,13 @@ function createStubRuntime() {
         summary: 'Tính đến 2026-12-09 có 2 lời mời tiếp nhận: 1 hồ sơ sẵn sàng HR duyệt và 1 liên kết sắp hết hạn.',
         highlights: ['C1: đã đủ thông tin, sẵn sàng duyệt.', 'C2: sắp hết hạn trong 48 giờ.'],
         nextActions: ['HR mở xem thông tin C1 và duyệt tạo hồ sơ nhân viên.'],
+      },
+      usage: zeroUsage,
+    }),
+    hrJourneyAudit: async () => ({
+      output: {
+        summary: 'Đã hoàn thành 1/2 bước hội nhập, chưa có bước quá hạn, có 1 đề xuất bổ sung chờ duyệt.',
+        proposedTemplateKeys: ['onb_d30_training_basics'],
       },
       usage: zeroUsage,
     }),

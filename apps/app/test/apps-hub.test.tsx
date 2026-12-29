@@ -14,7 +14,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
-import { resetAppRailHidden, resetAppRailOrder } from '../src/lib/app-rail-prefs.ts';
+import { resetAppRailB1Preset, resetAppRailHidden, resetAppRailOrder, setAppRailHidden } from '../src/lib/app-rail-prefs.ts';
 import { setOrgModules } from '../src/lib/org-modules.ts';
 import { createScopedDomHarness, FakeDomNode } from './fake-dom.ts';
 
@@ -209,6 +209,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     state.navigate.mockReset();
     resetAppRailOrder('acme');
     resetAppRailHidden('acme');
+    resetAppRailB1Preset('acme');
   });
 
   afterEach(async () => {
@@ -235,7 +236,14 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(ownerHtml).toContain('data-testid="apps-hub-status-hr"');
     expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-finance"');
     expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-hr"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-submodules-teamwork"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-card-work"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-submodules-work"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-projects"');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-status-work"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-card-notes"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-card-meetings"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-card-calendar"');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-submodules-teamwork"');
     expect(ownerHtml).toContain('data-testid="apps-hub-submodules-marketing"');
     expect(ownerHtml).toContain('data-testid="apps-hub-setup-finance"');
     expect(ownerHtml).toContain('href="/acme/settings/accounting"');
@@ -298,6 +306,20 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(raceHtml).not.toContain('data-testid="apps-hub-org-toggle-');
     expect(raceHtml).not.toContain('data-testid="apps-hub-setup-');
     expect(raceHtml).not.toContain('data-testid="apps-hub-card-hr"');
+
+    // While org.get is still pending (member in me.orgs but org.data missing), Reset stays hidden so
+    // clicking it can never wipe Model B1 defaults via a resetAppHidden() fallback (#13691).
+    state.qc.removeQueries({ queryKey: ['org', 'get'] });
+    const pendingHtml = renderToStaticMarkup(
+      <QueryClientProvider client={state.qc}>
+        <IntlProvider locale="vi" messages={catalog('vi')}>
+          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+            <AppsPage />
+          </AppRailPinProvider>
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(pendingHtml).not.toContain('data-testid="apps-hub-reset-rail"');
   });
 
   it('supports Vietnamese diacritic-insensitive search, category filtering, pin toggle, and org-module confirm off', async () => {
@@ -383,19 +405,30 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(state.setAppMutate).toHaveBeenCalledWith({ module: 'finance', enabled: false });
     expect(body.querySelector('[data-testid="apps-hub-confirm-dialog"]')).toBeNull();
 
-    // Reset rail prefs restores hidden Finance back into pinned strip.
+    // Reset rail prefs restores Model B1 default (Finance pinned, other Business Suites unpinned).
     const resetBtn = body.querySelector('[data-testid="apps-hub-reset-rail"]')!;
     await act(async () => {
       resetBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
-    expect(store.has('ludy-app-rail-hidden:acme')).toBe(false);
+    expect(store.get('ludy-app-rail-hidden:acme')).toBe(
+      JSON.stringify(['crm', 'marketing', 'hr', 'sign', 'analytics']),
+    );
     expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-crm"]')).toBeNull();
+    // Already matching the Model B1 default preset hides the Reset button cleanly.
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).toBeNull();
+
+    // Customizing again (pinning CRM) reveals the Reset button immediately.
+    await act(async () => {
+      setAppRailHidden('acme', ['marketing', 'hr', 'sign', 'analytics']);
+    });
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).not.toBeNull();
   });
 
-  it('shows the Mail quick-pin pill only when mail is enabled and toggles /$slug/mail via AppRailPinProvider (#13679)', async () => {
+  it('exposes Mail and Calendar as standalone app cards (no duplicate quick-pin pills) (#13691)', async () => {
     const togglePin = vi.fn();
 
-    // When mail module is NOT installed/enabled, the pill is hidden cleanly.
+    // When mail module is NOT installed/enabled, no Mail card or duplicate quick-pin pill renders.
     seedQueries({ role: 'member', canChange: false });
     const withoutMailHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
@@ -407,11 +440,13 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
       </QueryClientProvider>,
     );
     expect(withoutMailHtml).not.toContain('data-testid="apps-hub-quick-pin-mail"');
+    expect(withoutMailHtml).not.toContain('data-testid="apps-hub-card-mail"');
+    expect(withoutMailHtml).toContain('data-testid="apps-hub-card-calendar"');
 
-    // When mail module IS enabled and unpinned, pill renders with aria-pressed="false" and 44px mobile touch target.
+    // When mail module IS enabled, Mail and Calendar render as standalone cards with normal app pin controls.
     const modsWithMail = ['kernel', 'finance', 'crm', 'social', 'sign', 'notes', 'projects', 'meetings', 'messenger', 'analytics', 'mail'];
     seedQueries({ role: 'member', canChange: false, activeModules: modsWithMail });
-    const unpinnedMailHtml = renderToStaticMarkup(
+    const withMailHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
         <IntlProvider locale="vi" messages={catalog('vi')}>
           <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin }}>
@@ -420,73 +455,11 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(unpinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-mail"');
-    expect(unpinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-calendar"');
-    expect(unpinnedMailHtml).toContain('Ghim nhanh Mail');
-    expect(unpinnedMailHtml).toContain('aria-pressed="false"');
-    expect(unpinnedMailHtml).toContain('min-h-11');
-
-    // When pinned in AppRail, pill shows aria-pressed="true" and English copy works in en locale.
-    const pinnedMailHtml = renderToStaticMarkup(
-      <QueryClientProvider client={state.qc}>
-        <IntlProvider locale="en" messages={catalog('en')}>
-          <AppRailPinProvider value={{ pinnedPaths: new Set(['/$slug/mail']), togglePin }}>
-            <AppsPage />
-          </AppRailPinProvider>
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
-    expect(pinnedMailHtml).toContain('data-testid="apps-hub-quick-pin-mail"');
-    expect(pinnedMailHtml).toContain('Quick-pin Mail');
-    expect(pinnedMailHtml).toContain('aria-pressed="true"');
-
-    // Clicking toggles /$slug/mail via AppRailPinProvider.
-    const body = domHarness.installScopedDom();
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container as unknown as Element);
-    domHarness.setMountedRoot(root);
-
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={state.qc}>
-          <IntlProvider locale="vi" messages={catalog('vi')}>
-            <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin }}>
-              <AppsPage />
-            </AppRailPinProvider>
-          </IntlProvider>
-        </QueryClientProvider>,
-      );
-    });
-
-    const mailPill = body.querySelector('[data-testid="apps-hub-quick-pin-mail"]')!;
-    expect(mailPill).not.toBeNull();
-    expect(mailPill.getAttribute('aria-pressed')).toBe('false');
-    expect(mailPill.getAttribute('class')).toContain('min-h-11');
-    await act(async () => {
-      mailPill.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-    });
-    expect(togglePin).toHaveBeenCalledWith('/$slug/mail');
-    expect(togglePin).toHaveBeenCalledTimes(1);
-
-    // Re-rendering with /$slug/mail pinned updates aria-pressed="true" and clicking again unpins via togglePin.
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={state.qc}>
-          <IntlProvider locale="vi" messages={catalog('vi')}>
-            <AppRailPinProvider value={{ pinnedPaths: new Set(['/$slug/mail']), togglePin }}>
-              <AppsPage />
-            </AppRailPinProvider>
-          </IntlProvider>
-        </QueryClientProvider>,
-      );
-    });
-    const mailPillPinned = body.querySelector('[data-testid="apps-hub-quick-pin-mail"]')!;
-    expect(mailPillPinned.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => {
-      mailPillPinned.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
-    });
-    expect(togglePin).toHaveBeenNthCalledWith(2, '/$slug/mail');
+    expect(withMailHtml).not.toContain('data-testid="apps-hub-quick-pin-mail"');
+    expect(withMailHtml).not.toContain('data-testid="apps-hub-quick-pin-calendar"');
+    expect(withMailHtml).toContain('data-testid="apps-hub-card-mail"');
+    expect(withMailHtml).toContain('data-testid="apps-hub-pin-mail"');
+    expect(withMailHtml).toContain('data-testid="apps-hub-pin-calendar"');
   });
 
   it('maps each workspace app to its expected Setup route and maintains VI/EN i18n parity without em dashes', () => {
@@ -495,7 +468,11 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(resolveAppSetupTarget('marketing', ['kernel', 'social'])).toEqual({ to: '/$slug/social/channels' });
     expect(resolveAppSetupTarget('hr', ['kernel', 'hr'])).toEqual({ to: '/$slug/hr/employees', search: { tab: 'settings' } });
     expect(resolveAppSetupTarget('sign', ['kernel', 'sign'])).toEqual({ to: '/$slug/sign/settings' });
-    expect(resolveAppSetupTarget('teamwork', ['kernel', 'meetings'])).toEqual({ to: '/$slug/settings/security', hash: 'meeting-platforms' });
+    expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/settings/security', hash: 'meeting-platforms' });
+    expect(resolveAppSetupTarget('work', ['kernel', 'projects'])).toEqual({ to: '/$slug/settings/apps' });
+    expect(resolveAppSetupTarget('notes', ['kernel', 'notes'])).toEqual({ to: '/$slug/settings/apps' });
+    expect(resolveAppSetupTarget('calendar', ['kernel'])).toBeNull();
+    expect(resolveAppSetupTarget('mail', ['kernel', 'mail'])).toEqual({ to: '/$slug/settings/apps' });
     expect(resolveAppSetupTarget('ai', ['kernel'])).toBeNull();
 
     expect(Object.keys(viMessages.appsHubPage).sort()).toEqual(Object.keys(en.appsHubPage).sort());

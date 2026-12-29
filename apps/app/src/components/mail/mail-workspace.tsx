@@ -130,6 +130,9 @@ export interface MailWorkspaceProps {
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  onDiscardDraft?: ((messageId: string) => void) | undefined;
+  onDiscardComposer?: (() => void) | undefined;
+  onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
@@ -325,6 +328,9 @@ export function MailWorkspace({
   onComposerFieldChange,
   onResendAmbiguous,
   onEditDraft,
+  onDiscardDraft,
+  onDiscardComposer,
+  onReopenFailed,
   onMessageExpand,
   readerOverrideSlot,
   className,
@@ -494,6 +500,17 @@ export function MailWorkspace({
     if (!activeDraft) return;
     setMobilePane('compose');
   }, [activeDraft, restoredDraftNonce]);
+
+  // The page can close the composer by itself (the email was sent, or the draft discarded): leave the phone's compose
+  // pane then, as the close button does.
+  const hadDraftRef = useRef(false);
+  useEffect(() => {
+    const hadDraft = hadDraftRef.current;
+    hadDraftRef.current = Boolean(activeDraft);
+    if (!hadDraft || activeDraft || mobilePane !== 'compose') return;
+    const openThread = addressThreadId === undefined ? selectedThreadSummary : addressThreadId;
+    setMobilePane(openThread ? 'reader' : 'list');
+  }, [activeDraft, addressThreadId, mobilePane, selectedThreadSummary]);
 
   const resolvedThreadDetail = useMemo<MailThreadDetailView | null>(() => {
     if (!effectiveMailboxId || !activeThreadId) return null;
@@ -1106,6 +1123,16 @@ export function MailWorkspace({
           onCloseComposer={handleCloseComposer}
           onResendAmbiguous={onResendAmbiguous}
           onEditDraft={onEditDraft}
+          onDiscardDraft={onDiscardDraft}
+          onDiscardComposer={onDiscardComposer}
+          onReopenFailed={
+            onReopenFailed
+              ? (messageId) => {
+                  onReopenFailed(messageId);
+                  setAnnouncement('Đã mở lại email gửi lỗi trong khung soạn thư. Email chưa được gửi.');
+                }
+              : undefined
+          }
           onMessageExpand={onMessageExpand}
           overrideContent={readerOverrideSlot}
           pendingThreadState={pendingThreadState}

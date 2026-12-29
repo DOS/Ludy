@@ -406,10 +406,12 @@ test('Phase 7 non-admin (member + Kế toán trưởng) department and wage-roll
     const journalCheck = await postRpc(memberPage.request, 'journal/list', memberToken, slug, {});
     expect(journalCheck.status).toBe(200);
 
-    await memberPage.goto(`/${slug}/overview`);
+    // Under Model B1 (#13691), members start with a lean daily rail and open HRM self-service from Apps & AI Hub.
+    await memberPage.goto(`/${slug}/apps`);
     const nav = memberPage.getByRole('navigation', { name: 'Ứng dụng' });
-    const hrNavLink = nav.getByRole('link', { name: 'HRM', exact: true });
-    await expect(hrNavLink).toHaveAttribute('href', `/${slug}/hr/my`);
+    await expect(nav.getByTestId('rail-app-link-hr')).toHaveCount(0);
+    const hrHubLink = memberPage.getByTestId('apps-hub-open-hr');
+    await expect(hrHubLink).toHaveAttribute('href', `/${slug}/hr/my`);
     for (const adminPath of ['/hr/employees', '/hr/recruiting', '/hr/payroll', '/hr/declarations']) {
       await expect(nav.locator(`a[href*="${adminPath}"]`)).toHaveCount(0);
     }

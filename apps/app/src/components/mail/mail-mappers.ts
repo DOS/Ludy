@@ -550,6 +550,20 @@ export function resolveServerDraftMode(
   return draft.ccAddresses.length > 0 ? 'reply_all' : 'reply';
 }
 
+/**
+ * A new draft with the content of an email that failed to send. The failed message itself is final on the server, so the
+ * draft starts without an id. Its text already holds the signature it was sent with.
+ */
+export function mapFailedMessageToComposer(msg: ContractMailMessageView, resetNonce: number): MailComposerDraft {
+  return {
+    ...mapServerDraftToComposer(msg, resolveServerDraftMode(msg), null, resetNonce),
+    draftId: null,
+    draftVersion: 1,
+    draftContentHash: '',
+    visibility: 'author_only',
+  };
+}
+
 export function appendSignatureToBody(
   bodyText: string,
   signatureId: string | null,
@@ -598,15 +612,26 @@ export function mergeComposerFieldChange(
   };
 }
 
+/**
+ * Conversation a draft is saved in. A new email has none before its first save, unless it is a failed one written again:
+ * that one stays where it was.
+ */
+export function resolveDraftSaveThreadId(
+  draft: Pick<MailComposerDraft, 'mode' | 'threadId'>,
+  replyContextThreadId: string | null | undefined,
+  activeThreadId: string | null | undefined,
+): string | null {
+  if (draft.threadId) return draft.threadId;
+  if (draft.mode === 'new') return null;
+  return replyContextThreadId ?? activeThreadId ?? null;
+}
+
 export function resolveDraftReloadThreadId(
   draft: Pick<MailComposerDraft, 'mode' | 'threadId'> | null | undefined,
   replyContextThreadId: string | null | undefined,
   activeThreadId: string | null | undefined,
 ): string | null {
-  if (!draft) return null;
-  if (draft.threadId) return draft.threadId;
-  if (draft.mode === 'new') return null;
-  return replyContextThreadId ?? activeThreadId ?? null;
+  return draft ? resolveDraftSaveThreadId(draft, replyContextThreadId, activeThreadId) : null;
 }
 
 export function computePreviewTicketRefreshDelayMs(
@@ -769,6 +794,28 @@ export function shouldSaveDraftBeforeClosing(input: {
   if (!draft || hasConflict || sendInFlight) return false;
   if (edits.sessionId !== sessionId || edits.revision <= edits.savedRevision) return false;
   return Boolean(draft.draftId) || hasDraftContent(draft);
+}
+
+interface SavedDraftRef {
+  draftId?: string | null | undefined;
+  draftVersion: number;
+}
+
+/**
+ * The saved draft to delete when the person discards the composer, or null when nothing was saved yet. A save that was
+ * still running when the composer closed is known only from the records kept per session and per draft chain (#13741).
+ */
+export function resolveDiscardTarget(
+  open: SavedDraftRef | null,
+  recorded: ReadonlyArray<SavedDraftRef | undefined>,
+): { messageId: string; expectedDraftVersion: number } | null {
+  const known = [open, ...recorded].filter((ref): ref is SavedDraftRef & { draftId: string } => Boolean(ref?.draftId));
+  const messageId = known[0]?.draftId;
+  if (!messageId) return null;
+  return {
+    messageId,
+    expectedDraftVersion: Math.max(...known.filter((ref) => ref.draftId === messageId).map((ref) => ref.draftVersion)),
+  };
 }
 
 export interface MailViewAddress {

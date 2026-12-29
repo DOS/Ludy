@@ -10,7 +10,6 @@ import {
   ShellNav,
   type SidebarEngageData,
   type SidebarMyWorkData,
-  type SidebarNotesData,
   type SidebarProjectItem,
   type SidebarSignData,
 } from '../components/app-nav.tsx';
@@ -37,13 +36,16 @@ import {
   readAuthSessionFingerprint,
 } from '../lib/query-cache-idb.ts';
 import { reconcileShellCacheUser } from '../lib/shell-cache.ts';
-import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type NavItem } from '../lib/apps.ts';
+import { ALL_NAV, NAV_KEYWORDS, SETTINGS_ITEMS, appOfPath, installedApps, isShellItemHidden, paletteName, visibleApps, type AppId, type NavItem } from '../lib/apps.ts';
 import {
   clearAppRailPins,
   createAppRailPinSyncController,
+  promotedPinPathsForApp,
+  readAppRailPins,
   resolvePinnedNavItems,
   useAppRailPins,
 } from '../lib/app-rail-pins.ts';
+import { ensureAppRailB1Preset, migrateAppRailPrefsV2 } from '../lib/app-rail-prefs.ts';
 import { AppRailPinProvider } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
@@ -320,13 +322,13 @@ export function OrgLayout() {
         : 'none';
   const sidebarProjectsQuery = useQuery({
     ...orpc.projects.list.queryOptions({ input: { status: ['active'] } }),
-    enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    enabled: projectsOn && Boolean(org) && (screenApp === 'work' || menuOpen),
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
   const sidebarCommsInboxQuery = useQuery({
     ...orpc.projects.comms.inbox.list.queryOptions({ input: { filter: 'unread', limit: 100 } }),
-    enabled: projectsOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    enabled: projectsOn && Boolean(org) && (screenApp === 'work' || menuOpen),
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
@@ -347,7 +349,7 @@ export function OrgLayout() {
   }, [sidebarProjectsQuery.data?.projects, sidebarCommsInboxQuery.data?.items]);
   const sidebarTodoListsQuery = useQuery({
     ...orpc.notes.todos.lists.list.queryOptions({ input: {} }),
-    enabled: notesOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
+    enabled: notesOn && Boolean(org) && (screenApp === 'work' || menuOpen),
     staleTime: 30_000,
     refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
   });
@@ -365,27 +367,6 @@ export function OrgLayout() {
           }
         : undefined,
     [notesOn, sidebarTodoListsQuery.data?.inboxCount, sidebarTodoListsQuery.data?.lists],
-  );
-  const sidebarNotesQuery = useQuery({
-    ...orpc.notes.notebooks.list.queryOptions({ input: {} }),
-    enabled: notesOn && Boolean(org) && (screenApp === 'teamwork' || menuOpen),
-    staleTime: 30_000,
-    refetchInterval: pollEvery(live, 60_000, SAFETY_POLL_MS),
-  });
-  const sidebarNotes: SidebarNotesData | undefined = useMemo(
-    () =>
-      notesOn
-        ? {
-            allCount: sidebarNotesQuery.data?.allCount,
-            notebooks: (sidebarNotesQuery.data?.notebooks ?? []).slice(0, 20).map((notebook) => ({
-              id: notebook.id,
-              name: notebook.name,
-              stackName: notebook.stackName,
-              noteCount: notebook.noteCount,
-            })),
-          }
-        : undefined,
-    [notesOn, sidebarNotesQuery.data?.allCount, sidebarNotesQuery.data?.notebooks],
   );
   const sidebarEngageQuery = useQuery({
     ...orpc.conversations.counts.queryOptions({ input: {} }),
@@ -527,9 +508,60 @@ export function OrgLayout() {
       },
     });
   }
+  const preSyncLocalPinsRef = useRef<Map<string, boolean>>(new Map());
   useEffect(() => {
     pinSyncRef.current?.setActiveScope(pinScopeKey);
-  }, [pinScopeKey]);
+    if (pinScope && pinScopeKey && !preSyncLocalPinsRef.current.has(pinScopeKey)) {
+      preSyncLocalPinsRef.current.set(pinScopeKey, readAppRailPins(pinScope).length > 0);
+    }
+  }, [pinScope, pinScopeKey]);
+  useEffect(() => {
+    if (!verifiedRailOrgKey || !pinScope || !pinScopeKey) return;
+    if (getCurrentOrg() !== slug) return;
+    if (!preSyncLocalPinsRef.current.has(pinScopeKey)) {
+      preSyncLocalPinsRef.current.set(pinScopeKey, readAppRailPins(pinScope).length > 0);
+    }
+    const hydratedAt = getHydratedQueryUpdatedAt(activeQueryClient, orpc.navPrefs.get.queryKey());
+    const hasLiveNavPrefs =
+      navPrefsQuery.isSuccess &&
+      !navPrefsQuery.isPlaceholderData &&
+      (hydratedAt === null || navPrefsQuery.dataUpdatedAt !== hydratedAt);
+    if (!hasLiveNavPrefs) return;
+    // Run BEFORE onServerData so local pins not yet cleared by server reconciliation are preserved.
+    const localPins = readAppRailPins(pinScope);
+    const legacyPaths = [...new Set([...localPins, ...navPrefsQuery.data.pinnedPaths])];
+    migrateAppRailPrefsV2(verifiedRailOrgKey, { legacyPinnedPaths: legacyPaths, notify: true });
+    if (orgMatchesSlug && roleHere !== undefined && orgApps.isSuccess && !orgApps.isPlaceholderData) {
+      // Use the pre-hydration local-pin snapshot so query arrival order (navPrefs before org.apps)
+      // never flips a fresh org into "existing user" after onServerData copies server pins locally.
+      // Server rows with updatedAt !== null are always treated as existing non-destructively on
+      // every deployment (SaaS and self-hosted); persisting preset version server-side is a follow-up.
+      const hadLocalPinsBeforeSync = preSyncLocalPinsRef.current.get(pinScopeKey) ?? false;
+      const hasExistingPinPrefs = hadLocalPinsBeforeSync || navPrefsQuery.data.updatedAt !== null;
+      ensureAppRailB1Preset(
+        verifiedRailOrgKey,
+        {
+          role: roleHere,
+          installedModules: effectiveModules(getConfig().modules, orgApps.data.apps),
+        },
+        { hasLegacyPins: hasExistingPinPrefs, notify: true },
+      );
+    }
+  }, [
+    activeQueryClient,
+    verifiedRailOrgKey,
+    pinScope,
+    slug,
+    orgMatchesSlug,
+    roleHere,
+    orgApps.isSuccess,
+    orgApps.isPlaceholderData,
+    orgApps.data,
+    navPrefsQuery.isSuccess,
+    navPrefsQuery.isPlaceholderData,
+    navPrefsQuery.data,
+    navPrefsQuery.dataUpdatedAt,
+  ]);
   useEffect(() => {
     if (!pinScope || !pinScopeKey || !navPrefsQuery.data || navPrefsQuery.isPlaceholderData) return;
     if (getCurrentOrg() !== slug) return;
@@ -555,6 +587,12 @@ export function OrgLayout() {
   const handleUnpinItem = (to: NavItem['to']) => {
     if (!pinScope || !pinScopeKey) return;
     pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'unpin', to });
+  };
+  const handleAppUnpinned = (appId: AppId) => {
+    if (!pinScope || !pinScopeKey) return;
+    for (const legacyPath of promotedPinPathsForApp(appId)) {
+      pinSyncRef.current?.applyEdit(pinScope, pinScopeKey, slug, { type: 'unpin', to: legacyPath });
+    }
   };
   const handleReorderPin = (to: NavItem['to'], direction: 'up' | 'down') => {
     if (!pinScope || !pinScopeKey) return;
@@ -1102,7 +1140,6 @@ export function OrgLayout() {
       badges={{ documents: menuBadges.inbox, social: menuBadges.social, socialNotifications: unread, alerts: workUnread, messenger: messengerUnread }}
       sidebarProjects={projectsOn ? sidebarProjects : undefined}
       sidebarMyWork={sidebarMyWork}
-      sidebarNotes={sidebarNotes}
       sidebarEngage={sidebarEngage}
       sidebarSign={sidebarSign}
       notesEnabled={notesOn}
@@ -1211,6 +1248,7 @@ export function OrgLayout() {
           onTogglePin={pinScope ? handleTogglePin : undefined}
           onUnpinItem={pinScope ? handleUnpinItem : undefined}
           onReorderPin={pinScope ? handleReorderPin : undefined}
+          onAppUnpinned={pinScope ? handleAppUnpinned : undefined}
           canUseVy={canUseVy}
           canManageOrgApps={canManageOrgApps}
           gmName={gmName}
@@ -1283,7 +1321,7 @@ export function OrgLayout() {
               ) ? (
                 <p className="text-sm text-destructive">{t('notMember')}</p>
               ) : (
-                <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined }}>
+                <AppRailPinProvider value={{ pinnedPaths: pinnedPathSet, togglePin: pinScope ? handleTogglePin : undefined, unpinItem: pinScope ? handleUnpinItem : undefined }}>
                   <RouteTabStrip
                     slug={slug}
                     pathname={pathname}
@@ -1353,6 +1391,7 @@ export function OrgLayout() {
             appDots={{ marketing: unread !== null }}
             onNavigate={() => setMenuOpen(false)}
             onTogglePin={pinScope ? handleTogglePin : undefined}
+            onAppUnpinned={pinScope ? handleAppUnpinned : undefined}
             canUseVy={canUseVy}
             canManageOrgApps={canManageOrgApps}
             gmName={gmName}

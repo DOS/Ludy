@@ -477,6 +477,9 @@ export function RiskControlView({ slug }: { slug: string }) {
   // Statutory Vietnam Decree 181/2025/ND-CP non-cash threshold is denominated in VND; never relabel as another currency.
   const formattedThreshold = formatMoney(activeThresholdVnd, locale, 'VND');
 
+  const isAuditNoData = Boolean(
+    isVnOrg && !hasAuditError && audit && (audit.hasData === false || audit.riskBand === 'no_data'),
+  );
   const combinedHighCount =
     isVnOrg && !hasSummaryError && !hasAuditError && summary && audit
       ? summary.severityCounts.high + audit.counts.high
@@ -684,7 +687,9 @@ export function RiskControlView({ slug }: { slug: string }) {
 
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-live-status">
         {scopeReady && !overallStatusPending && effectiveOverallStatus
-          ? t(`status.${effectiveOverallStatus}`)
+          ? isAuditNoData && effectiveOverallStatus === 'clean'
+            ? t('riskBand.no_data')
+            : t(`status.${effectiveOverallStatus}`)
           : ''}
       </p>
       <p className="sr-only" role="status" aria-live="polite" data-testid="risk-control-export-status">
@@ -716,6 +721,10 @@ export function RiskControlView({ slug }: { slug: string }) {
                   <Badge variant="destructive" className="accounting-status-badge">{t('kpi.errorValue')}</Badge>
                 ) : overallStatusPending ? (
                   '...'
+                ) : isAuditNoData && effectiveOverallStatus === 'clean' ? (
+                  <Badge variant="secondary" className="accounting-status-badge" data-testid="risk-control-overall-no-data">
+                    {t('riskBand.no_data')}
+                  </Badge>
                 ) : effectiveOverallStatus ? (
                   <Badge variant={statusBadgeVariant(effectiveOverallStatus)} className="accounting-status-badge">
                     {t(`status.${effectiveOverallStatus}`)}
@@ -778,23 +787,34 @@ export function RiskControlView({ slug }: { slug: string }) {
                     ) : crossAuditQuery.isPending ? (
                       '...'
                     ) : audit ? (
-                      <span className="inline-flex flex-wrap items-center gap-2">
-                        <span className="font-mono tabular-nums">
-                          {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                      audit.hasData === false || audit.riskBand === 'no_data' ? (
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          <span className="font-mono tabular-nums text-muted-foreground">
+                            {t('kpi.scoreOutOf100', { score: '--' })}
+                          </span>
+                          <Badge className="accounting-status-badge" variant="secondary">
+                            {t('riskBand.no_data')}
+                          </Badge>
                         </span>
-                        <Badge
-                          className="accounting-status-badge"
-                          variant={statusBadgeVariant(
-                            audit.riskBand === 'low_risk'
-                              ? 'clean'
-                              : audit.riskBand === 'needs_review'
-                                ? 'attention'
-                                : 'critical',
-                          )}
-                        >
-                          {t(`riskBand.${audit.riskBand}`)}
-                        </Badge>
-                      </span>
+                      ) : (
+                        <span className="inline-flex flex-wrap items-center gap-2">
+                          <span className="font-mono tabular-nums">
+                            {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                          </span>
+                          <Badge
+                            className="accounting-status-badge"
+                            variant={statusBadgeVariant(
+                              audit.riskBand === 'low_risk'
+                                ? 'clean'
+                                : audit.riskBand === 'needs_review'
+                                  ? 'attention'
+                                  : 'critical',
+                            )}
+                          >
+                            {t(`riskBand.${audit.riskBand}`)}
+                          </Badge>
+                        </span>
+                      )
                     ) : (
                       t('kpi.errorValue')
                     )
@@ -1379,17 +1399,23 @@ export function RiskControlView({ slug }: { slug: string }) {
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">{t('sections.crossAudit.title')}</h2>
                 {!hasAuditError && audit ? (
-                  <Badge
-                    variant={statusBadgeVariant(
-                      audit.riskBand === 'low_risk'
-                        ? 'clean'
-                        : audit.riskBand === 'needs_review'
-                          ? 'attention'
-                          : 'critical',
-                    )}
-                  >
-                    {t('kpi.scoreOutOf100', { score: String(audit.score) })}
-                  </Badge>
+                  audit.hasData === false || audit.riskBand === 'no_data' ? (
+                    <Badge variant="secondary" className="text-muted-foreground">
+                      {t('kpi.scoreOutOf100', { score: '--' })}
+                    </Badge>
+                  ) : (
+                    <Badge
+                      variant={statusBadgeVariant(
+                        audit.riskBand === 'low_risk'
+                          ? 'clean'
+                          : audit.riskBand === 'needs_review'
+                            ? 'attention'
+                            : 'critical',
+                      )}
+                    >
+                      {t('kpi.scoreOutOf100', { score: String(audit.score) })}
+                    </Badge>
+                  )
                 ) : null}
               </div>
               <p className="mt-0.5 text-sm text-muted-foreground">{t('sections.crossAudit.description')}</p>
@@ -1417,6 +1443,44 @@ export function RiskControlView({ slug }: { slug: string }) {
               {TAX_RISK_PAIR_KEY_VALUES.map((key) => (
                 <CardSkeleton key={key} className="min-h-[102px]" />
               ))}
+            </div>
+          ) : !hasAuditError && audit && (audit.hasData === false || audit.riskBand === 'no_data') ? (
+            <div
+              className="space-y-4 rounded-lg border border-border bg-muted/30 p-5"
+              data-testid="risk-control-cross-audit-no-data"
+            >
+              <Empty
+                title={t('sections.crossAudit.noDataTitle')}
+                hint={t('sections.crossAudit.noDataBody')}
+              />
+              <div className="flex flex-wrap justify-center gap-2">
+                <Link
+                  to="/$slug/inbox"
+                  params={{ slug }}
+                  data-testid="risk-control-cta-inbox"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  {t('sections.crossAudit.onboarding.inbox')}
+                </Link>
+                <Link
+                  to="/$slug/bank"
+                  params={{ slug }}
+                  search={{ month }}
+                  data-testid="risk-control-cta-bank"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  {t('sections.crossAudit.onboarding.bank')}
+                </Link>
+                <Link
+                  to="/$slug/portal-invoices"
+                  params={{ slug }}
+                  search={{ period: month }}
+                  data-testid="risk-control-cta-portal-invoices"
+                  className="inline-flex min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  {t('sections.crossAudit.onboarding.portalInvoices')}
+                </Link>
+              </div>
             </div>
           ) : !hasAuditError && audit ? (
             <div className="grid gap-3 md:grid-cols-2">

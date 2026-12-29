@@ -58,6 +58,7 @@ export function cfoFlashAi(
 
 function inferRiskBand(line5: string): CfoFlashPolishFacts['riskBand'] {
   const normalized = line5.toLocaleLowerCase('vi');
+  if (normalized.includes('chưa có dữ liệu')) return 'no_data';
   if (normalized.includes('rủi ro cao')) return 'high_risk';
   if (normalized.includes('cần rà soát')) return 'needs_review';
   if (normalized.includes('rủi ro thấp')) return 'low_risk';

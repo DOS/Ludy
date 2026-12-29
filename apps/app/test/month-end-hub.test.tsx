@@ -460,6 +460,21 @@ describe('month-end-hub pure helpers', () => {
     };
     const truncatedActions = buildDeterministicMonthEndActions(truncatedCleanAudit, 'receipt_stored');
     expect(truncatedActions.map((a) => a.actionKey)).toEqual(['cit_deductibility_provisional']);
+
+    const noDataAudit: TaxRiskAuditOut = {
+      ...cleanAudit,
+      hasData: false,
+      score: 0,
+      riskBand: 'no_data',
+      pairs: cleanAudit.pairs.map((p) => ({ ...p, status: 'not_applicable', highestSeverity: null, findings: [] })),
+    };
+    expect(buildDeterministicMonthEndActions(noDataAudit, 'not_filed').map((a) => a.actionKey)).toEqual([
+      'bank_cash_arap',
+      'invoices_vat',
+    ]);
+    expect(
+      buildDeterministicMonthEndActions(noDataAudit, 'not_filed', { isGlobalOrg: true }).map((a) => a.actionKey),
+    ).toEqual(['bank_cash_arap']);
   });
 
   it('sums pair finding amounts with decimal.js precision and keeps unattributed rows pinned at bottom when sorting', () => {
@@ -915,6 +930,44 @@ describe('MonthEndHubView rendering', () => {
     expect(labelledBy).toBeTruthy();
     expect(html).toContain(`id="${labelledBy}"`);
     expect(html).toMatch(/<caption[^>]*data-slot="table-caption"[^>]*class="[^"]*sr-only[^"]*"[^>]*>/);
+  });
+
+  it('shows honest no_data state in LySummaryCard, StatStrip, and CrossAuditPanel when AI is off (#13707)', async () => {
+    const noDataAudit: TaxRiskAuditOut = {
+      ...SAMPLE_AUDIT,
+      month: '2026-12',
+      hasData: false,
+      score: 0,
+      riskBand: 'no_data',
+      counts: { high: 0, medium: 0, low: 0, hardBlockers: 0 },
+      pairs: SAMPLE_AUDIT.pairs.map((p) => ({
+        ...p,
+        status: 'not_applicable' as const,
+        highestSeverity: null,
+        findings: [],
+      })),
+      findings: [],
+    };
+
+    const viHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      audit: noDataAudit,
+    });
+    expect(viHtml).toContain('--/100');
+    expect(viHtml).toContain('Chưa có dữ liệu');
+    const summaryVi = /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(viHtml)?.[0] ?? '';
+    expect(summaryVi).toContain('Chưa có dữ liệu kế toán');
+    expect(summaryVi).not.toContain('Tất cả 7 nhóm kiểm tra đều khớp');
+    expect(viHtml).toContain('data-testid="month-end-top-action-bank_cash_arap"');
+    expect(viHtml).toContain('data-testid="month-end-top-action-invoices_vat"');
+    expect(viHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
+    expect(viHtml).not.toContain('data-testid="month-end-top-action-file_vat_return"');
+    expect(viHtml).toContain('data-testid="cross-audit-no-data"');
+    expect(viHtml).toContain('data-testid="cross-audit-cta-inbox"');
+    expect(viHtml).toContain('data-testid="cross-audit-cta-bank"');
+    expect(viHtml).toContain('data-testid="cross-audit-cta-portal-invoices"');
   });
 
   it('discloses truncated Decree 441 scans on Pair 7 without rendering a green Clean badge (#12113)', async () => {

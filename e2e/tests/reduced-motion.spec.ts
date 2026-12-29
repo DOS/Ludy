@@ -6,6 +6,7 @@
 // using our shared spatial motion class (.ludy-spring-transform) shows the recorder works: with reduce it stays static
 // and nothing is noted; without reduce it animates and the recorder notes it.
 import { expect, test, type Page } from '@playwright/test';
+import { appScreens } from '../lib/layout-helpers.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
 
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -96,27 +97,8 @@ test('nothing on the sidebar screens slides, zooms, fades or pulses when the sys
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await signInNewUser(page, newEmail('reduced-motion'));
   await createOrg(page, 'Công ty Giảm chuyển động');
-  const topBar = page.getByRole('banner');
-  const sidebar = page.getByRole('complementary');
   const appRail = page.getByRole('navigation', { name: 'Ứng dụng' });
-  const links = new Set<string>();
-  await expect(appRail.getByRole('link').nth(1)).toBeVisible();
-  await expect(appRail.getByRole('button', { name: /^Tài khoản: .*@/ })).toBeVisible();
-  const appCount = await appRail.getByRole('link').count();
-  expect(appCount).toBeGreaterThan(1);
-  for (let i = 0; i < appCount; i++) {
-    
-    
-    await appRail.getByRole('link').nth(i).click();
-    await page.waitForLoadState('networkidle');
-    for (const container of [topBar, sidebar]) {
-      const paths = await container
-        .getByRole('link')
-        .evaluateAll((anchors) => anchors.filter((a) => (a as HTMLAnchorElement).origin === location.origin).map((a) => (a as HTMLAnchorElement).pathname));
-      for (const path of paths) links.add(path);
-    }
-  }
-  expect(links.size).toBeGreaterThan(5);
+  const links = new Set<string>(await appScreens(page));
 
   const problems = new Set<string>();
   const note = async (where: string) => {

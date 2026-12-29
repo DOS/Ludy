@@ -65,6 +65,7 @@ import { StepUpPrompt } from '../two-factor.tsx';
 import { DateInput, datesBlockSave, hasInvalidDate } from '../date-input.tsx';
 import { HrEmployeeLifecycleTimelinePanel } from './hr-employee-lifecycle-timeline.tsx';
 import { HrEmployeeSelfOnboardingPanel } from './hr-employee-self-onboarding-panel.tsx';
+import { HrEmployeeJourneyPanel } from './hr-employee-journey-panel.tsx';
 import { HrJobPayChangeDrawer } from './hr-job-pay-change-drawer.tsx';
 import { EmployeeDetailSkeleton } from './hr-skeletons.tsx';
 import { DataTable, ErrorText, fieldControl, FieldError, focusFirstInvalid, LoadError, PeekSheet, useFieldErrors } from '../ui.tsx';
@@ -2267,6 +2268,7 @@ export function Detail({
                   onCreatedInviteChange={setCreatedSelfOnboardingInvite}
                   ownerAliveRef={detailOwnerAliveRef}
                 />
+                <HrEmployeeJourneyPanel employeeId={e.id} defaultExitDate={e.endedOn} />
                 {renderTermsTable(true)}
                 {renderAddTermsBlock()}
                 {renderDependentsSection()}
@@ -2280,7 +2282,10 @@ export function Detail({
 
           <TabsContent value="timeline" className="space-y-5">
             {activeQuickTab === 'timeline' && (
-              <HrEmployeeLifecycleTimelinePanel employee={e} employer={employerMeta} signEnabled={signEnabled} />
+              <>
+                <HrEmployeeJourneyPanel employeeId={e.id} defaultExitDate={e.endedOn} />
+                <HrEmployeeLifecycleTimelinePanel employee={e} employer={employerMeta} signEnabled={signEnabled} />
+              </>
             )}
           </TabsContent>
 

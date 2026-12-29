@@ -18,6 +18,9 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  SIGN_FLOW_DRAFT_COMMAND,
+  SIGN_FLOW_DRAFT_PROPOSAL_KIND,
+  SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
   VOUCHER_KIND,
   hasNamePlaceholder,
   pgJsonbByteLength,
@@ -39,6 +42,7 @@ import {
   zFlowUpdateInput,
   zId,
   zPaymentReminderSend,
+  zSignFlowProposeDraftPayload,
   type CoworkerKey,
   type FlowAiAction,
   type FlowAiUnavailableMode,
@@ -184,6 +188,12 @@ export const FLOW_ACTION_REGISTRY: Readonly<Record<FlowAllowedAction, FlowAction
     risk: 'R2',
     mode: 'proposal',
     proposalKind: 'email.campaign_schedule',
+  },
+  [SIGN_FLOW_DRAFT_COMMAND]: {
+    module: 'sign',
+    risk: 'R2',
+    mode: 'proposal',
+    proposalKind: SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   },
 
   // Metered zero-tool AI steps (Slice 2 worker; deterministic fallback in Slice 1b)
@@ -1178,7 +1188,278 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
       legalEntityId,
     };
   },
+
 };
+
+async function prepareFlowSignDraftProposal(
+  ctx: CommandContext,
+  input: {
+    flowId: string;
+    flowRunId: string;
+    actingUserId: string;
+    command: FlowProposalAction;
+    title?: string | undefined;
+    payload: Record<string, unknown>;
+    legalEntityId?: string | null | undefined;
+    tainted: boolean;
+  },
+  actorCtx: AutomationActorContext,
+): Promise<FlowPreparedProposal> {
+  // Drop optional ID keys left blank after template interpolation (e.g. {{trigger.deal.id}} on standalone envelopes).
+  const normalizedPayload: Record<string, unknown> = { ...input.payload };
+  for (const idKey of [
+    'dealId',
+    'partyId',
+    'quoteId',
+    'salesOrderId',
+    'sourceId',
+    'templateId',
+    'sourceEnvelopeId',
+    'sourceFileId',
+  ]) {
+    if (typeof normalizedPayload[idKey] === 'string' && (normalizedPayload[idKey] as string).trim() === '') {
+      delete normalizedPayload[idKey];
+    }
+  }
+  const parsed = zSignFlowProposeDraftPayload.safeParse(normalizedPayload);
+  if (!parsed.success) {
+    throw new DomainError('VALIDATION', 422, 'Invalid eSign draft proposal payload');
+  }
+  if (
+    parsed.data.sourceKind === 'hr_contract' ||
+    parsed.data.sourceKind === 'meeting_minutes'
+  ) {
+    throw new DomainError(
+      'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+      403,
+      'Confidential hr_contract and meeting_minutes envelopes cannot be used in Ludy Flows draft proposals',
+    );
+  }
+  if (!ctx.command(SIGN_FLOW_PROPOSE_DRAFT_COMMAND)) {
+    throw new DomainError('MODULE_OFF', 403, 'Sign module is not installed');
+  }
+  let resolvedEntityId = input.legalEntityId ?? null;
+  let sourceEnvKind: string | null = null;
+  let sourceEnvId: string | null = null;
+  if (parsed.data.sourceEnvelopeId) {
+    const envGuard = await ctx.trx
+      .selectFrom('ludy_sign.envelope')
+      .select(['source_kind', 'source_id', 'retained_org_visible'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', parsed.data.sourceEnvelopeId)
+      .executeTakeFirst();
+    if (envGuard) {
+      if (
+        envGuard.source_kind === 'hr_contract' ||
+        envGuard.source_kind === 'meeting_minutes' ||
+        envGuard.retained_org_visible === false
+      ) {
+        throw new DomainError(
+          'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+          403,
+          'Confidential hr_contract, meeting_minutes, or private retained envelopes cannot be used in Ludy Flows draft proposals',
+        );
+      }
+      sourceEnvKind = envGuard.source_kind;
+      sourceEnvId = envGuard.source_id;
+    }
+  }
+  const effectiveSourceKind =
+    parsed.data.sourceKind !== undefined
+      ? parsed.data.sourceKind
+      : parsed.data.quoteId
+        ? 'crm_quote'
+        : parsed.data.salesOrderId
+          ? 'crm_order'
+          : 'standalone';
+  if (effectiveSourceKind === 'crm_quote') {
+    if (parsed.data.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'salesOrderId cannot be combined with crm_quote draft proposal',
+      );
+    }
+    if (parsed.data.sourceId === null && parsed.data.quoteId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with quoteId for crm_quote draft proposal',
+      );
+    }
+    if (
+      parsed.data.quoteId &&
+      parsed.data.sourceId &&
+      parsed.data.quoteId.toLowerCase() !== parsed.data.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting quoteId and sourceId for crm_quote draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'crm_order') {
+    if (parsed.data.quoteId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'quoteId cannot be combined with crm_order draft proposal',
+      );
+    }
+    if (parsed.data.sourceId === null && parsed.data.salesOrderId) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Explicit null sourceId conflicts with salesOrderId for crm_order draft proposal',
+      );
+    }
+    if (
+      parsed.data.salesOrderId &&
+      parsed.data.sourceId &&
+      parsed.data.salesOrderId.toLowerCase() !== parsed.data.sourceId.toLowerCase()
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Conflicting salesOrderId and sourceId for crm_order draft proposal',
+      );
+    }
+  } else if (effectiveSourceKind === 'standalone') {
+    if (
+      parsed.data.sourceId != null ||
+      parsed.data.quoteId != null ||
+      parsed.data.salesOrderId != null
+    ) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'Standalone draft proposals cannot specify sourceId, quoteId, or salesOrderId',
+      );
+    }
+  } else if (effectiveSourceKind === 'project_acceptance') {
+    if (parsed.data.quoteId != null || parsed.data.salesOrderId != null) {
+      throw new DomainError(
+        'SIGN_INVALID_SOURCE',
+        422,
+        'project_acceptance draft proposals cannot specify quoteId or salesOrderId',
+      );
+    }
+  }
+  const validatedSourceIdRaw =
+    effectiveSourceKind === 'crm_quote'
+      ? (parsed.data.quoteId ?? parsed.data.sourceId ?? null)
+      : effectiveSourceKind === 'crm_order'
+        ? (parsed.data.salesOrderId ?? parsed.data.sourceId ?? null)
+        : effectiveSourceKind === 'standalone'
+          ? null
+          : (parsed.data.sourceId ?? null);
+  const validatedSourceId = validatedSourceIdRaw ? validatedSourceIdRaw.toLowerCase() : null;
+  const rawQuoteId =
+    effectiveSourceKind === 'crm_quote' ? validatedSourceId : (parsed.data.quoteId ?? null);
+  const rawOrderId =
+    effectiveSourceKind === 'crm_order' ? validatedSourceId : (parsed.data.salesOrderId ?? null);
+  const validatedPayload =
+    effectiveSourceKind === 'crm_quote' || effectiveSourceKind === 'crm_order'
+      ? {
+          ...parsed.data,
+          sourceKind: effectiveSourceKind,
+          sourceId: validatedSourceId,
+        }
+      : parsed.data;
+  let partyId: string | null = parsed.data.partyId ?? null;
+  let dealAmount: string | null = null;
+  let dealCurrency: string | null = null;
+  let quoteTotal: string | null = null;
+  let quoteCurrency: string | null = null;
+  const quoteIsExplicit = Boolean(
+    parsed.data.quoteId || (effectiveSourceKind === 'crm_quote' && validatedSourceId),
+  );
+  const crmEnabledRow = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'crm') AS enabled
+  `.execute(ctx.trx);
+  if (!crmEnabledRow.rows[0]?.enabled) {
+    if (effectiveSourceKind === 'crm_quote' || effectiveSourceKind === 'crm_order') {
+      throw new DomainError(
+        'MODULE_OFF',
+        403,
+        'CRM module is required to verify crm_quote or crm_order draft proposals',
+      );
+    }
+  } else {
+    if (parsed.data.dealId) {
+      const deal = await ctx.trx
+        .selectFrom('ludy_crm.deal')
+        .select(['party_id', 'amount', 'currency'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', parsed.data.dealId)
+        .executeTakeFirst();
+      if (deal) {
+        if (!partyId) partyId = deal.party_id;
+        dealAmount = deal.amount;
+        dealCurrency = deal.currency;
+      }
+    }
+    const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
+    if (effectiveQuoteId) {
+      const q = await ctx.trx
+        .selectFrom('ludy_crm.quote')
+        .select(['id', 'party_id', 'total', 'currency', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', effectiveQuoteId)
+        .executeTakeFirst();
+      if (q) {
+        assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
+        if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
+        if (!partyId) partyId = q.party_id;
+        quoteTotal = q.total;
+        quoteCurrency = q.currency;
+      } else if (effectiveSourceKind === 'crm_quote' && rawQuoteId === effectiveQuoteId) {
+        throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
+      }
+    }
+    const effectiveOrderId = rawOrderId ?? (sourceEnvKind === 'crm_order' ? sourceEnvId : null);
+    if (effectiveOrderId) {
+      const so = await ctx.trx
+        .selectFrom('ludy_crm.sales_order')
+        .select(['id', 'party_id', 'issuer_entity_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', effectiveOrderId)
+        .executeTakeFirst();
+      if (so) {
+        assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
+        if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
+        if (!partyId) partyId = so.party_id;
+      } else if (effectiveSourceKind === 'crm_order' && rawOrderId === effectiveOrderId) {
+        throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
+      }
+    }
+  }
+  const legalEntityId = await resolveProposalLegalEntity(ctx, resolvedEntityId, actorCtx);
+  const prepared = await ctx.run<{
+    kind: string;
+    command: string;
+    title: string;
+    payload: Record<string, unknown>;
+  }>('sign.flow.propose_draft', {
+    actingUserId: input.actingUserId,
+    payload: validatedPayload,
+    ...(input.title ? { title: input.title } : {}),
+    crmContext: {
+      partyId,
+      dealAmount,
+      dealCurrency,
+      quoteTotal,
+      quoteCurrency,
+      quoteIsExplicit,
+    },
+  });
+  return {
+    kind: prepared.kind,
+    title: input.title ?? prepared.title,
+    payload: prepared.payload,
+    legalEntityId,
+  };
+}
 
 async function prepareFlowPaymentReminderProposal(
   ctx: CommandContext,
@@ -1655,6 +1936,8 @@ export const flowProposalRequest = defineCommand({
       prepared = await prepareFlowPaymentReminderProposal(ctx, input, actorCtx);
     } else if (input.command === 'ads.campaign.launch') {
       prepared = await prepareFlowAdsCampaignLaunchProposal(ctx, input, actorCtx);
+    } else if (input.command === SIGN_FLOW_DRAFT_COMMAND) {
+      prepared = await prepareFlowSignDraftProposal(ctx, input, actorCtx);
     } else {
       const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
       if (!preparer) {
@@ -4588,6 +4871,27 @@ export const flowDispatch = defineCommand({
         (runtimeCmdInfo !== null && (runtimeCmdInfo.risk === 'R2' || runtimeCmdInfo.risk === 'R3'));
 
       if (mustPropose) {
+        // Never allow confidential eSign/meeting triggers to propose drafts (even template-only steps
+        // that interpolate {{trigger.envelope.id}}).
+        if (step.actionType === SIGN_FLOW_DRAFT_COMMAND && hydrated.confidential) {
+          hasFailure = true;
+          lastErrorCode = 'SIGN_CONFIDENTIAL_FLOW_BLOCKED';
+          await insertStepRun({
+            stepIndex,
+            step,
+            stepIdempotencyKey,
+            riskTier: meta.risk,
+            executionMode: 'proposal_enqueued',
+            status: 'refused',
+            taintedOutput: true,
+            targetCommand: step.actionType,
+            proposalId: null,
+            inputSummary: { command: step.actionType },
+            outputSummary: {},
+            errorCode: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+          });
+          break;
+        }
         const rawProposalPayload = asRecord(step.config.payload ?? step.config);
         const resolved = resolveStepPayloadTemplates(rawProposalPayload, snapshot, taintedStepIds);
         const proposalPayload: Record<string, unknown> = { ...resolved.payload };
@@ -5260,6 +5564,7 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_PROJECT_LEAK',
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
+        'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -5618,6 +5923,152 @@ async function loadDryRunSamples(
           ...(c.party_kind ? { 'party.kind': c.party_kind } : {}),
         },
         summary: { conversationId: c.id, kind: c.kind },
+      }));
+    }
+
+    case 'crm.booking.scheduled': {
+      // Bookings are org-level (no legal_entity_id); fail closed when scoped to specific legal entities.
+      if (effectiveEntityIds !== null) return [];
+      const bookings = await ctx.trx
+        .selectFrom('ludy_crm.booking as b')
+        .innerJoin('ludy_crm.event_type as et', (join) =>
+          join.onRef('et.org_id', '=', 'b.org_id').onRef('et.id', '=', 'b.event_type_id'),
+        )
+        .leftJoin('ludy_kernel.party as p', (join) =>
+          join.onRef('p.org_id', '=', 'b.org_id').onRef('p.id', '=', 'b.party_id'),
+        )
+        .select([
+          'b.id',
+          'b.event_type_id',
+          'b.deal_id',
+          'b.party_id',
+          'b.status',
+          'b.starts_at',
+          'et.host_user_id',
+          'p.kind as party_kind',
+        ])
+        .where('b.org_id', '=', ctx.orgId)
+        .where('b.status', '=', 'confirmed')
+        .orderBy('b.created_at', 'desc')
+        .orderBy('b.id', 'desc')
+        .limit(limit)
+        .execute();
+      return bookings.map((b) => ({
+        recordId: b.id,
+        values: {
+          'booking.id': b.id,
+          'booking.eventTypeId': b.event_type_id,
+          'booking.hostUserId': b.host_user_id,
+          'booking.hasDeal': b.deal_id !== null,
+          ...(b.party_id && b.party_kind
+            ? { 'party.id': b.party_id, 'party.kind': b.party_kind }
+            : {}),
+        },
+        summary: {
+          bookingId: b.id,
+          eventTypeId: b.event_type_id,
+          status: b.status,
+          startsAt: toIso(b.starts_at),
+        },
+      }));
+    }
+
+    case 'finance.payment_collection.received': {
+      let q = ctx.trx
+        .selectFrom('ludy_finance.payment_collection_webhook_event')
+        .select([
+          'id',
+          'intent_id',
+          'amount',
+          'currency',
+          'provider',
+          'legal_entity_id',
+          'proposal_id',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('processing_status', '!=', 'ignored');
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const events = await q
+        .orderBy('received_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit)
+        .execute();
+      return events.map((e) => ({
+        recordId: e.id,
+        values: {
+          ...(e.intent_id ? { 'collection.intentId': e.intent_id } : {}),
+          'collection.amount': e.amount,
+          'collection.currency': e.currency,
+          'collection.provider': e.provider,
+          'collection.legalEntityId': e.legal_entity_id,
+          'collection.hasExistingProposal': e.proposal_id !== null,
+        },
+        summary: {
+          eventId: e.id,
+          amount: e.amount,
+          currency: e.currency,
+          provider: e.provider,
+        },
+      }));
+    }
+
+    case 'projects.task.created': {
+      // Join project_task and project as defense-in-depth with project_visibility and private_project_scope
+      // RLS (current callers are ADMIN_ROLES, who bypass private project restrictions under ADR-0056).
+      // Exclude sub-issues (parent_project_task_id IS NOT NULL), which emit projects.task.sub_issue.created
+      // rather than projects.task.created, and allow org-level tasks (legal_entity_id IS NULL) matching
+      // both ludy_kernel.task le_scope and runtime entityAllowed().
+      let q = ctx.trx
+        .selectFrom('ludy_kernel.task as t')
+        .innerJoin('ludy_projects.project_task as pt', (join) =>
+          join.onRef('pt.org_id', '=', 't.org_id').onRef('pt.task_id', '=', 't.id'),
+        )
+        .innerJoin('ludy_projects.project as p', (join) =>
+          join.onRef('p.org_id', '=', 'pt.org_id').onRef('p.id', '=', 'pt.project_id'),
+        )
+        .leftJoin('ludy_kernel.position as pos', (join) =>
+          join.onRef('pos.org_id', '=', 't.org_id').onRef('pos.id', '=', 't.assignee_position_id'),
+        )
+        .select([
+          't.id',
+          't.status',
+          'pt.project_id',
+          'pt.priority',
+          'pt.issue_type',
+          'pos.holder_user_id as assignee_user_id',
+        ])
+        .where('t.org_id', '=', ctx.orgId)
+        .where('p.is_template', '=', false)
+        .where('pt.parent_project_task_id', 'is', null);
+      if (effectiveEntityIds !== null) {
+        q = q.where((eb) =>
+          eb.or([
+            eb('t.legal_entity_id', 'is', null),
+            eb('t.legal_entity_id', 'in', [...effectiveEntityIds]),
+          ]),
+        );
+      }
+      const tasks = await q
+        .orderBy('pt.created_at', 'desc')
+        .orderBy('t.id', 'desc')
+        .limit(limit)
+        .execute();
+      return tasks.map((t) => ({
+        recordId: t.id,
+        values: {
+          'task.id': t.id,
+          'task.projectId': t.project_id,
+          'task.priority': t.priority,
+          'task.issueType': t.issue_type,
+          'task.status': t.status,
+          ...(t.assignee_user_id ? { 'task.assigneeUserId': t.assignee_user_id } : {}),
+        },
+        summary: {
+          taskId: t.id,
+          projectId: t.project_id,
+          priority: t.priority,
+          status: t.status,
+        },
       }));
     }
 
@@ -6006,6 +6457,23 @@ async function collectTriggerAiContext(
     sourceText = `Deal stale ${String(hydratedValues['deal.staleDays'] ?? 0)} days, amount ${String(hydratedValues['deal.amount'] ?? '0')} ${String(hydratedValues['deal.currency'] ?? 'VND')}.`;
   } else if (triggerEvent === 'projects.budget.threshold_crossed') {
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
+  } else if (
+    (triggerEvent === 'sign.envelope.completed' || triggerEvent === 'sign.envelope.expiring_soon') &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Only non-confidential contract metadata is surfaced to Vy's renewal brief (never hr_contract/meeting_minutes).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const daysLeft = hydratedValues['envelope.daysUntilExpiry'];
+    facts['envelope.sourceKind'] = sourceKind;
+    if (typeof daysLeft === 'number' && Number.isFinite(daysLeft)) {
+      facts['envelope.daysUntilExpiry'] = daysLeft;
+    }
+    sourceText =
+      triggerEvent === 'sign.envelope.expiring_soon'
+        ? `Contract envelope (${sourceKind}) expiring in ${String(daysLeft ?? 0)} days.`
+        : `Contract envelope (${sourceKind}) completed signing.`;
   }
 
   return { sourceText, facts, sourceMessageSeq };

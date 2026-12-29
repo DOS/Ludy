@@ -32,6 +32,7 @@ import {
   extractDraftConflict,
   isSameMailView,
   mapAiDraftResultToComposer,
+  mapFailedMessageToComposer,
   mapFolderToUi,
   mapMailboxToUi,
   mapMessageToUi,
@@ -46,7 +47,9 @@ import {
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
+  resolveDiscardTarget,
   resolveDraftReloadThreadId,
+  resolveDraftSaveThreadId,
   resolveMailCrossAppCapabilities,
   resolveReplyThreadingHeaders,
   resolveServerDraftMode,
@@ -577,6 +580,69 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     // A linked email can be in Sent or Archive, so it is often missing from the inbox list.
     expect(resolveActiveThreadId({ threads, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
     expect(resolveActiveThreadId({ threads: [], requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-9');
+  });
+
+  it('reopens a failed email as a new draft with everything it held (#13690)', () => {
+    const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
+    const signedBody = appendSignatureToBody('Chào anh,', sigs[0]!.id, sigs);
+    const failed: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      direction: 'outbound',
+      status: 'failed',
+      draftVersion: 5,
+      draftContentHash: 'c'.repeat(64),
+      draftVisibility: 'shared',
+      toAddresses: [{ email: 'khach@partner.example' }],
+      ccAddresses: [{ email: 'ketoan@partner.example' }],
+      bccAddresses: [{ email: 'luu@company.test' }],
+      bodyText: signedBody,
+      errorCode: 'MAILBOX_AUTH_FAILED',
+      tainted: false,
+    };
+    const draft = mapFailedMessageToComposer(failed, 7);
+    expect(draft).toMatchObject({
+      // The failed message is final on the server, so the first save must create a draft, in the same conversation.
+      draftId: null,
+      draftVersion: 1,
+      draftContentHash: '',
+      visibility: 'author_only',
+      threadId: failed.threadId,
+      mode: 'new',
+      to: ['khach@partner.example'],
+      cc: ['ketoan@partner.example'],
+      bcc: ['luu@company.test'],
+      subject: failed.subject,
+      bodyText: signedBody,
+      resetNonce: 7,
+    });
+    expect(draft.attachments).toEqual([
+      expect.objectContaining({ sha256: 'a'.repeat(64), storageKey: failed.attachments[0]!.storageKey }),
+    ]);
+    expect(resolveDraftSaveThreadId(draft, null, 'thr-open')).toBe(failed.threadId);
+    // An ordinary new email never joins the conversation that happens to be open.
+    expect(resolveDraftSaveThreadId({ mode: 'new', threadId: null }, 'thr-reply', 'thr-open')).toBeNull();
+    expect(resolveDraftSaveThreadId({ mode: 'reply', threadId: null }, 'thr-reply', 'thr-open')).toBe('thr-reply');
+    expect(resolveDraftSaveThreadId({ mode: 'reply', threadId: null }, null, 'thr-open')).toBe('thr-open');
+    // Already signed when it was first sent.
+    expect(draft.signatureId).toBeNull();
+    expect(mapFailedMessageToComposer({ ...failed, inReplyTo: '<goc@partner.example>' }, 8).mode).toBe('reply_all');
+  });
+
+  it('discards what the last save stored, never another draft (#13741)', () => {
+    expect(resolveDiscardTarget({ draftId: null, draftVersion: 1 }, [undefined, undefined])).toBeNull();
+    expect(resolveDiscardTarget(null, [])).toBeNull();
+    // The first save finished after the composer closed: only the session record knows the draft.
+    expect(resolveDiscardTarget({ draftId: null, draftVersion: 1 }, [{ draftId: 'd-1', draftVersion: 1 }])).toEqual({
+      messageId: 'd-1',
+      expectedDraftVersion: 1,
+    });
+    // A later autosave raised the version; a record of another draft is ignored.
+    expect(
+      resolveDiscardTarget({ draftId: 'd-1', draftVersion: 3 }, [
+        { draftId: 'd-1', draftVersion: 4 },
+        { draftId: 'd-2', draftVersion: 9 },
+      ]),
+    ).toEqual({ messageId: 'd-1', expectedDraftVersion: 4 });
   });
 
   it('saves unsaved edits when Back changes the mailbox under an open composer (#13657)', () => {

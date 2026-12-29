@@ -111,6 +111,7 @@ const KIND_KEYS = [
   "ads_conversion_action",
   "finance_einvoice_draft_create",
   "finance_payment_reminder_send",
+  "sign_envelope_draft_create",
 ] as const;
 const FIELD_KEYS = [
   "body",
@@ -158,6 +159,19 @@ const FIELD_KEYS = [
   "shipmentId",
   "noticeType",
   "idempotencyKey",
+  "templateId",
+  "sourceEnvelopeId",
+  "sourceFileId",
+  "sourceKind",
+  "sourceId",
+  "renewalBrief",
+  "relationshipKind",
+  "expiresAt",
+  "routingMode",
+  "allowDelegation",
+  "recipients",
+  "mergeValues",
+  "contractValue",
   "quotedFeeVnd",
   "codAmountVnd",
   "weightGrams",
@@ -373,6 +387,11 @@ const ABOUT_KEYS = [
   "conversionPlatform",
   "conversionStatus",
   "conversionFailures",
+  "title",
+  "template",
+  "sourceEnvelope",
+  "amount",
+  "renewalBrief",
 ] as const satisfies readonly EngageProposalView["about"][number]["label"][];
 // A label the contract adds and this list lacks fails the typecheck here, not on a card.
 const ABOUT_KEYS_ARE_ALL: EngageProposalView["about"][number]["label"] extends (typeof ABOUT_KEYS)[number]
@@ -521,6 +540,7 @@ const ABOUT_MONEY_LABELS = [
   "zaloBroadcastCap",
   "whatsappCost",
   "giftCardBalance",
+  "amount",
 ] as const;
 // Payload fields that hold an amount: the Vietnamese-dong ones by name, and the ads budget in the currency of the launch the about block names.
 const DONG_FIELDS = ["quotedFeeVnd", "codAmountVnd", "expectedNetPayableVnd"] as const;
@@ -827,6 +847,42 @@ export function EngageProposalCard({
             typeof row.address === "string" ? row.address.trim() : "",
           ].filter((part) => part.length > 0);
           if (parts.length > 0) return parts.join(" · ");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
+    if (f.key === "recipients" && kindKey === "sign_envelope_draft_create") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (Array.isArray(parsed)) {
+          const lines = parsed
+            .map((entry) => {
+              if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "";
+              const r = entry as Record<string, unknown>;
+              const role = typeof r.roleLabel === "string" && r.roleLabel.trim()
+                ? r.roleLabel.trim()
+                : typeof r.roleKey === "string" ? r.roleKey.trim() : "";
+              const name = typeof r.name === "string" ? r.name.trim() : "";
+              const email = typeof r.email === "string" ? r.email.trim() : "";
+              const mode = typeof r.deliveryMode === "string" ? r.deliveryMode.trim() : "";
+              return [role, name, email, mode].filter(Boolean).join(" · ");
+            })
+            .filter(Boolean);
+          if (lines.length > 0) return lines.join("\n");
+        }
+      } catch {
+        // Fall through to raw stored string when payload is not valid JSON.
+      }
+    }
+    if (f.key === "mergeValues" && kindKey === "sign_envelope_draft_create") {
+      try {
+        const parsed: unknown = JSON.parse(f.value);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const lines = Object.entries(parsed as Record<string, unknown>)
+            .filter(([, v]) => typeof v === "string")
+            .map(([k, v]) => `${k}: ${String(v)}`);
+          if (lines.length > 0) return lines.join("\n");
         }
       } catch {
         // Fall through to raw stored string when payload is not valid JSON.

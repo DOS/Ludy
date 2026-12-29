@@ -103,7 +103,7 @@ export const EXPORT_TABLES = {
   'kernel.calendar_event_attendee': { from: 'ludy_kernel.calendar_event_attendee', omit: [] },
   // Connected channel accounts (ADR-0025). Their sealed tokens (ludy_kernel.credential) are secrets and stay out.
   // The keyed hash of the Meta user who granted a connection (Meta's data deletion callback) is the deployment's, not the org's.
-  'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages', 'oauth_hub_slug', 'oauth_hub_connection_id', 'oauth_hub_revoke_pending', 'oauth_hub_revoke_attempts', 'oauth_hub_revoke_next_at'] },
+  'kernel.channel_connection': { from: 'ludy_kernel.channel_connection', omit: ['granted_by_hash', 'chat_hook', 'chat_hook_next', 'chat_hook_key_id', 'chat_displace_pending', 'chat_hook_rekey_after', 'chat_business_order', 'hide_uncertain_cursor', 'hide_uncertain_pages', 'oauth_hub_slug', 'oauth_hub_connection_id', 'oauth_hub_grantor_id', 'oauth_hub_revoke_pending', 'oauth_hub_revoke_attempts', 'oauth_hub_revoke_next_at'] },
   // Which members use which channels (#2303), and the conversation core (CV6, #2305): the customers' comments and messages, the
   // identities they wrote under, the org's internal notes on them and its retention. Read marks are per-member state and stay out.
   'kernel.channel_access': { from: 'ludy_kernel.channel_access', omit: [] },
@@ -1120,6 +1120,7 @@ export const OWNER_RUN_EXPORT_TABLES = {
   'hr.payroll_branch_allocation': { from: 'ludy_hr.payroll_branch_allocation', omit: [] },
   'hr.kpi_commission_entry': { from: 'ludy_hr.kpi_commission_entry', omit: [] },
   'hr.offboarding_task': { from: 'ludy_hr.offboarding_task', omit: [] },
+  'hr.employee_journey_item': { from: 'ludy_hr.employee_journey_item', omit: [] },
   'hr.one_on_one_note': { from: 'ludy_hr.one_on_one_note', omit: [] },
   'hr.pulse_survey': { from: 'ludy_hr.pulse_survey', omit: [] },
   'hr.review_cycle': { from: 'ludy_hr.review_cycle', omit: [] },

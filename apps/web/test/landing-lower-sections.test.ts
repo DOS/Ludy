@@ -100,6 +100,19 @@ describe('lower landing sections: ProductTour, Agents, Trust (#13233)', () => {
       expect(receiveHtml, `${label} reduced motion`).toContain('motion-reduce:transition-none');
       expect(receiveHtml, `${label} invoice filename`).toContain(dict.tour.preview.fileName);
 
+      // Keep shortcut buttons in 2 columns on desktop (lg/xl) and without truncation (#13737).
+      const groupStart = receiveHtml.indexOf(`aria-label="${dict.tour.shortcutsLabel}"`);
+      expect(groupStart, `${label} shortcuts group`).toBeGreaterThan(-1);
+      const groupEnd = receiveHtml.indexOf('</div>', groupStart);
+      const shortcutsHtml = receiveHtml.slice(groupStart, groupEnd);
+      expect(shortcutsHtml, `${label} 2 columns on desktop`).toContain('grid-cols-2 gap-2 md:grid-cols-4 lg:grid-cols-2');
+      expect(shortcutsHtml, `${label} no 4-column desktop squeeze`).not.toContain('xl:grid-cols-4');
+      expect(shortcutsHtml, `${label} no narrow sm 4-column squeeze`).not.toContain('sm:grid-cols-4');
+      expect(shortcutsHtml, `${label} no truncated shortcut labels`).not.toContain('truncate');
+      for (const item of dict.keys.items) {
+        expect(shortcutsHtml, `${label} shortcut label ${item.label}`).toContain(item.label);
+      }
+
       const draftAltHtml = renderToStaticMarkup(
         createElement(ProductTour, { dict, initialStep: 'draft', initialAltAccount: true }),
       );
