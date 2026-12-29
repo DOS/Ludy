@@ -62,9 +62,34 @@ describe('parseScheduleCsvText (#13683)', () => {
     if (!paddedBoth.ok) return;
     expect(paddedBoth.table.headers).toEqual(['label', 'date', 'amount']);
     expect(paddedBoth.table.rows).toEqual([['Rent', '2026-12-31', '1500000']]);
+    // Trailing blank optional columns must not hide an unquoted amount split.
+    expect(parseScheduleCsvText('label,date,amount,note\nRent,2026-12-31,500,000,')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    expect(parseScheduleCsvText('label,date,amount,note,ref\nRent,2026-12-31,1,500,000,,')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
+    expect(parseScheduleCsvText('label,date,amount,end date\nRent,2026-12-31,500,000,')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
     // Padded title-banner rows with fewer than 3 named cells keep their full width.
     const titleBanner = parseScheduleCsvText('Plan,,\nRent,2026-12-31,1500000');
     expect(titleBanner.ok).toBe(true);
+    // Unpadded single-cell title banner above a real header row is skipped so row 2 becomes the header.
+    const unpaddedBanner = parseScheduleCsvText('Plan 2026\nlabel,date,amount\nRent,2026-12-31,1500000');
+    expect(unpaddedBanner.ok).toBe(true);
+    if (!unpaddedBanner.ok) return;
+    expect(unpaddedBanner.table.headers).toEqual(['label', 'date', 'amount']);
+    expect(unpaddedBanner.table.rows).toEqual([['Rent', '2026-12-31', '1500000']]);
+    expect(unpaddedBanner.table.rowNumbers).toEqual([3]);
+    // Single-column header followed by an unquoted overflow data row still rejects instead of promoting data as header.
+    expect(parseScheduleCsvText('label\nRent,2026-12-31,1,500,000')).toEqual({
+      ok: false,
+      error: 'row_column_overflow',
+    });
     // Non-empty column past a 32-column header is rejected.
     const headers32 = Array.from({ length: 32 }, (_, i) => `C${i + 1}`).join(',');
     const row33 = `${Array.from({ length: 32 }, (_, i) => `v${i + 1}`).join(',')},overflow`;
@@ -93,12 +118,6 @@ describe('parseScheduleCsvText (#13683)', () => {
     );
     expect(preview.validCount).toBe(1);
     expect(preview.rows[0]?.payload?.amount).toBe('1500000');
-    // Benign trailing empty delimiter does not pad headers or fail.
-    const trailingEmpty = parseScheduleCsvText('label,date,amount\nRent,2026-12-31,1500000,');
-    expect(trailingEmpty.ok).toBe(true);
-    if (!trailingEmpty.ok) return;
-    expect(trailingEmpty.table.headers).toEqual(['label', 'date', 'amount']);
-    expect(trailingEmpty.table.rows).toEqual([['Rent', '2026-12-31', '1500000']]);
   });
 
   it('caps parsed data rows at 1,000 and marks truncated=true', () => {

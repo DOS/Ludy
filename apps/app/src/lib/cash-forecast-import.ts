@@ -180,7 +180,9 @@ export function parseScheduleCsvText(
   const rowNumbers: number[] = [];
   const cellKinds: Array<Array<'text' | 'number'>> = [];
   let headerWidth: number | null = null;
+  let rawHeaderWidth = 0;
   let sliceWidth = 0;
+  let pendingTitleRow: { cells: string[]; rowNo: number } | null = null;
   let rowColumnOverflow = false;
   let row: string[] = [];
   let value = '';
@@ -188,6 +190,42 @@ export function parseScheduleCsvText(
   let fieldStarted = false;
   let sourceRowNo = 1;
   let truncated = false;
+
+  const commitHeader = (cells: string[], rowNo: number) => {
+    const nonEmptyCount = cells.reduce((acc, cell) => acc + (cell !== '' ? 1 : 0), 0);
+    let lastNonEmpty = -1;
+    for (let k = cells.length - 1; k >= 0; k--) {
+      if (cells[k] !== '') {
+        lastNonEmpty = k;
+        break;
+      }
+    }
+    rawHeaderWidth = cells.length;
+    // Ignore trailing blank header delimiters when at least 3 columns are named so `label,date,amount,,` cannot hide unquoted amount splits.
+    headerWidth = nonEmptyCount >= 3 ? lastNonEmpty + 1 : cells.length;
+    sliceWidth = Math.min(headerWidth, CASH_FORECAST_IMPORT_COLUMNS_MAX);
+    const headerSlice = cells.slice(0, sliceWidth);
+    parsedRows.push(headerSlice);
+    rowNumbers.push(rowNo);
+    cellKinds.push(headerSlice.map(() => 'text'));
+  };
+
+  const pushDataRow = (cells: string[], rowNo: number) => {
+    if (headerWidth === null) return;
+    if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
+      // Check both total cell count against the raw header width and non-empty cells past the trimmed header width
+      // so unquoted splits cannot hide behind blank trailing optional columns (`label,date,amount,note` + `Rent,2026-12-31,500,000,`).
+      if (cells.length > rawHeaderWidth || cells.slice(headerWidth).some((cell) => cell !== '')) {
+        rowColumnOverflow = true;
+      }
+      const sliced = cells.slice(0, sliceWidth);
+      parsedRows.push(sliced);
+      rowNumbers.push(rowNo);
+      cellKinds.push(sliced.map(() => 'text'));
+    } else {
+      truncated = true;
+    }
+  };
 
   const pushCell = () => {
     row.push(stripControls(value));
@@ -199,31 +237,24 @@ export function parseScheduleCsvText(
     if (row.some((cell) => cell !== '')) {
       if (headerWidth === null) {
         const nonEmptyCount = row.reduce((acc, cell) => acc + (cell !== '' ? 1 : 0), 0);
-        let lastNonEmpty = -1;
-        for (let k = row.length - 1; k >= 0; k--) {
-          if (row[k] !== '') {
-            lastNonEmpty = k;
-            break;
+        if (pendingTitleRow === null && row.length === 1) {
+          pendingTitleRow = { cells: row, rowNo: sourceRowNo };
+        } else if (pendingTitleRow !== null) {
+          // Skip a single-cell title banner above a real multi-column header row (`Plan 2026\nlabel,date,amount\n...`).
+          if (nonEmptyCount >= 3 && !looksLikeDataHeaderRow(row)) {
+            pendingTitleRow = null;
+            commitHeader(row, sourceRowNo);
+          } else {
+            const title = pendingTitleRow;
+            pendingTitleRow = null;
+            commitHeader(title.cells, title.rowNo);
+            pushDataRow(row, sourceRowNo);
           }
+        } else {
+          commitHeader(row, sourceRowNo);
         }
-        // Ignore trailing blank header delimiters when at least 3 columns are named so `label,date,amount,,` cannot hide unquoted amount splits.
-        headerWidth = nonEmptyCount >= 3 ? lastNonEmpty + 1 : row.length;
-        sliceWidth = Math.min(headerWidth, CASH_FORECAST_IMPORT_COLUMNS_MAX);
-        const headerSlice = row.slice(0, sliceWidth);
-        parsedRows.push(headerSlice);
-        rowNumbers.push(sourceRowNo);
-        cellKinds.push(headerSlice.map(() => 'text'));
-      } else if (parsedRows.length < MAX_CASH_FORECAST_IMPORT_ROWS + 1) {
-        // Check overflow against the unclamped header width so valid >32-column CSVs keep slicing instead of reporting a bogus quote error.
-        if (row.slice(headerWidth).some((cell) => cell !== '')) {
-          rowColumnOverflow = true;
-        }
-        const sliced = row.slice(0, sliceWidth);
-        parsedRows.push(sliced);
-        rowNumbers.push(sourceRowNo);
-        cellKinds.push(sliced.map(() => 'text'));
       } else {
-        truncated = true;
+        pushDataRow(row, sourceRowNo);
       }
     }
     row = [];
