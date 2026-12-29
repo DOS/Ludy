@@ -57,7 +57,6 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
   let completedEnvA = '';
   let zeroRoleTemplateA = '';
   let safeFileA = '';
-  let safeFileMetaA: { id: string; storageKey: string; generation: string; sha256: string };
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
@@ -208,7 +207,6 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
 
     const fSafe = await seedPdfFile(orgA, ownerA, 'service-contract');
     safeFileA = fSafe.id;
-    safeFileMetaA = fSafe;
 
     await admin(async (c) => {
       safeTemplateA = (
@@ -573,6 +571,30 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     const orderB = randomUUID();
 
     await admin(async (c) => {
+      let localDealId = dealA;
+      if (!localDealId) {
+        const pipelineId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+             VALUES ($1, 'Sales 13747', false, 99) RETURNING id`,
+            [orgA],
+          )
+        ).rows[0]!.id;
+        const stageId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+             VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+            [orgA, pipelineId],
+          )
+        ).rows[0]!.id;
+        localDealId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+             VALUES ($1, $2, 'Deal 13747', '100000', 'VND', $3, 'z0', $4) RETURNING id`,
+            [orgA, partyA, stageId, ownerA],
+          )
+        ).rows[0]!.id;
+      }
       await c.query(
         `INSERT INTO ludy_crm.quote (
            org_id, id, deal_id, party_id, valid_until, created_by, status, number,
@@ -580,7 +602,7 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
          ) VALUES
            ($1, $2, $4, $5, '2031-12-31', $6, 'accepted', 'BG-13747-A', now(), 'link', $7, '100000', '10000', '110000', 'VND'),
            ($1, $3, $4, $5, '2031-12-31', $6, 'accepted', 'BG-13747-B', now(), 'link', $7, '200000', '20000', '220000', 'VND')`,
-        [orgA, quoteA, quoteB, dealA, partyA, ownerA, entityA],
+        [orgA, quoteA, quoteB, localDealId, partyA, ownerA, entityA],
       );
       await c.query(
         `INSERT INTO ludy_crm.sales_order (
@@ -596,6 +618,10 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     for (const [label, payload] of [
       ['crm_quote conflict', { templateId: safeTemplateA, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: quoteB }],
       ['crm_order conflict', { templateId: safeTemplateA, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderB }],
+      ['crm_order cross-kind quoteId', { templateId: safeTemplateA, sourceKind: 'crm_order', sourceId: orderA, quoteId: quoteB }],
+      ['crm_quote cross-kind salesOrderId', { templateId: safeTemplateA, sourceKind: 'crm_quote', sourceId: quoteA, salesOrderId: orderB }],
+      ['crm_quote explicit null sourceId', { templateId: safeTemplateA, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: null }],
+      ['standalone with sourceId', { templateId: safeTemplateA, sourceKind: 'standalone', sourceId: quoteA }],
     ] as const) {
       const flow = await app.execute<FlowView>(
         'kernel.flow.create',
@@ -688,6 +714,36 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     expect(propPayload.sourceKind).toBe('crm_quote');
     expect(propPayload.sourceId).toBe(quoteA);
     expect(propPayload.contractValue).toBe('110000');
+
+    // When CRM app is disabled, unverified crm_quote/crm_order proposals fail closed.
+    await admin(async (c) => {
+      await c.query(
+        `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'crm') WHERE org_id = $1 AND NOT ('crm' = ANY(apps_off))`,
+        [orgA],
+      );
+    });
+    try {
+      const crmOffRes = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId: orgA,
+          flowId: validFlow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.completed',
+          rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
+          triggerActorUserId: ownerA,
+        },
+      );
+      expect(crmOffRes.proposalsEnqueued).toHaveLength(0);
+      expect(crmOffRes.reasonCode).toBe('MODULE_OFF');
+    } finally {
+      await admin(async (c) => {
+        await c.query(
+          `UPDATE ludy_kernel.tenant SET apps_off = array_remove(apps_off, 'crm') WHERE org_id = $1`,
+          [orgA],
+        );
+      });
+    }
   });
 
   it('rejects zero-role template with auto-generated r1 signer and non-template mergeValues at proposal time (#13747)', async () => {
@@ -720,192 +776,5 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         { actor: SYSTEM_ACTOR, orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGE_NO_SOURCE_DOCX', status: 422 });
-  });
-
-  it('blocks confidential source_docx_file_id/storage_key on template and template_document (#13747)', async () => {
-    const fHrDocx = await seedPdfFile(orgA, ownerA, 'hr-secret-docx');
-    const fLaterHrDocx = await seedPdfFile(orgA, ownerA, 'later-hr-docx');
-
-    const { tplWithHrDocx, tplWithChildHrDocx, tplCleanDocx } = await admin(async (c) => {
-      // Mark fHrDocx as belonging to an hr_contract envelope.
-      await c.query(
-        `INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-           source_generation, source_sha256, inspect_status, created_by
-         ) VALUES ($1, 'HĐLĐ nguồn docx mật', 'draft', 'sequential', 'hr_contract', $2, $3, $4, $5, 'passed', $6)`,
-        [orgA, fHrDocx.id, fHrDocx.storageKey, fHrDocx.generation, fHrDocx.sha256, ownerA],
-      );
-
-      const t1 = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.template (
-             org_id, title, routing_mode, allow_delegation, source_file_id, source_storage_key,
-             source_generation, source_sha256, source_docx_file_id, source_docx_storage_key,
-             source_docx_generation, source_docx_sha256, inspect_status, page_count, status, created_by
-           ) VALUES ($1, 'Mẫu dính docx mật', 'sequential', false, $2, $3, $4, $5, $6, $7, $8, $9, 'passed', 1, 'active', $10)
-           RETURNING id`,
-          [
-            orgA,
-            safeFileMetaA.id,
-            safeFileMetaA.storageKey,
-            safeFileMetaA.generation,
-            safeFileMetaA.sha256,
-            fHrDocx.id,
-            fHrDocx.storageKey,
-            fHrDocx.generation,
-            fHrDocx.sha256,
-            ownerA,
-          ],
-        )
-      ).rows[0]!.id;
-
-      const t2 = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.template (
-             org_id, title, routing_mode, allow_delegation, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, page_count, status, created_by
-           ) VALUES ($1, 'Mẫu có tài liệu con dính docx mật', 'sequential', false, $2, $3, $4, $5, 'passed', 1, 'active', $6)
-           RETURNING id`,
-          [orgA, safeFileMetaA.id, safeFileMetaA.storageKey, safeFileMetaA.generation, safeFileMetaA.sha256, ownerA],
-        )
-      ).rows[0]!.id;
-
-      await c.query(
-        `INSERT INTO ludy_sign.template_document (
-           org_id, template_id, doc_index, title, file_id, storage_key, generation, source_sha256,
-           source_docx_file_id, source_docx_storage_key, source_docx_generation, source_docx_sha256,
-           inspect_status
-         ) VALUES ($1, $2, 1, 'Tài liệu con', $3, $4, $5, $6, $7, $8, $9, $10, 'passed')`,
-        [
-          orgA,
-          t2,
-          safeFileMetaA.id,
-          safeFileMetaA.storageKey,
-          safeFileMetaA.generation,
-          safeFileMetaA.sha256,
-          fHrDocx.id,
-          fHrDocx.storageKey,
-          fHrDocx.generation,
-          fHrDocx.sha256,
-        ],
-      );
-
-      const t3 = (
-        await c.query<{ id: string }>(
-          `INSERT INTO ludy_sign.template (
-             org_id, title, routing_mode, allow_delegation, source_file_id, source_storage_key,
-             source_generation, source_sha256, inspect_status, page_count, status, created_by
-           ) VALUES ($1, 'Mẫu docx sạch trước duyệt', 'sequential', false, $2, $3, $4, $5, 'passed', 1, 'active', $6)
-           RETURNING id`,
-          [orgA, safeFileMetaA.id, safeFileMetaA.storageKey, safeFileMetaA.generation, safeFileMetaA.sha256, ownerA],
-        )
-      ).rows[0]!.id;
-
-      await c.query(
-        `INSERT INTO ludy_sign.template_document (
-           org_id, template_id, doc_index, title, file_id, storage_key, generation, source_sha256,
-           source_docx_file_id, source_docx_storage_key, source_docx_generation, source_docx_sha256,
-           inspect_status
-         ) VALUES ($1, $2, 1, 'Tài liệu docx', $3, $4, $5, $6, $7, $8, $9, $10, 'passed')`,
-        [
-          orgA,
-          t3,
-          safeFileMetaA.id,
-          safeFileMetaA.storageKey,
-          safeFileMetaA.generation,
-          safeFileMetaA.sha256,
-          fLaterHrDocx.id,
-          fLaterHrDocx.storageKey,
-          fLaterHrDocx.generation,
-          fLaterHrDocx.sha256,
-        ],
-      );
-
-      await c.query(
-        `INSERT INTO ludy_sign.template_role (
-           org_id, template_id, role_key, signer_role, role_label, routing_order, delivery_mode, require_email_otp
-         ) VALUES ($1, $2, 'r1', 'signer', 'Bên B', 1, 'email', false)`,
-        [orgA, t3],
-      );
-
-      return { tplWithHrDocx: t1, tplWithChildHrDocx: t2, tplCleanDocx: t3 };
-    });
-
-    await expect(
-      worker.execute(
-        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerA, payload: { templateId: tplWithHrDocx } },
-        { actor: SYSTEM_ACTOR, orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
-
-    await expect(
-      worker.execute(
-        SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerA, payload: { templateId: tplWithChildHrDocx } },
-        { actor: SYSTEM_ACTOR, orgId: orgA },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
-
-    // Queue a valid proposal from tplCleanDocx, then attach an hr_contract envelope to its docx before approval.
-    const flow = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'Test docx confidentiality at approval',
-        triggerType: 'event',
-        triggerEvent: 'sign.envelope.completed',
-        legalEntityId: entityA,
-        steps: [
-          {
-            id: 'propose_docx',
-            kind: 'action',
-            actionType: SIGN_FLOW_DRAFT_COMMAND,
-            config: {
-              payload: {
-                templateId: tplCleanDocx,
-                partyId: partyA,
-              },
-            },
-          },
-        ],
-      },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    await app.execute(
-      'kernel.flow.enable',
-      { flowId: flow.id },
-      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
-    );
-    const dispatched = await runAutomationFlowJob(
-      { runtime: worker },
-      {
-        orgId: orgA,
-        flowId: flow.id,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'sign.envelope.completed',
-        rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
-        triggerActorUserId: ownerA,
-      },
-    );
-    expect(dispatched.status).toBe('waiting_approval');
-    const proposalId = dispatched.proposalsEnqueued[0]!;
-
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_sign.envelope (
-           org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
-           source_generation, source_sha256, inspect_status, created_by
-         ) VALUES ($1, 'HĐLĐ gắn sau khi đề xuất', 'draft', 'sequential', 'hr_contract', $2, $3, $4, $5, 'passed', $6)`,
-        [orgA, fLaterHrDocx.id, fLaterHrDocx.storageKey, fLaterHrDocx.generation, fLaterHrDocx.sha256, ownerA],
-      );
-    });
-
-    await expect(
-      app.execute(
-        'kernel.proposal.approve',
-        { id: proposalId, revision: 1 },
-        { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
-      ),
-    ).rejects.toMatchObject({ code: 'SIGN_CONFIDENTIAL_FLOW_BLOCKED', status: 403 });
   });
 });

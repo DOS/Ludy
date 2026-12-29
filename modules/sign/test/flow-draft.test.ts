@@ -245,9 +245,9 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
   });
 
   it('rejects conflicting quoteId/salesOrderId vs sourceId fail-closed (#13747)', () => {
-    const quoteA = '01900000-0000-7000-8000-000000000101';
-    const quoteB = '01900000-0000-7000-8000-000000000102';
-    const orderA = '01900000-0000-7000-8000-000000000201';
+    const quoteA = '01900000-0000-7000-8000-0000000001ab';
+    const quoteB = '01900000-0000-7000-8000-0000000001cd';
+    const orderA = '01900000-0000-7000-8000-0000000002ef';
     const orderB = '01900000-0000-7000-8000-000000000202';
     const tplId = '01900000-0000-7000-8000-000000000010';
 
@@ -265,6 +265,24 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
 
     expect(() =>
       buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_quote', quoteId: quoteA, sourceId: null },
+      }),
+    ).toThrow(/Explicit null sourceId conflicts with quoteId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_quote', sourceId: quoteA, salesOrderId: orderA },
+      }),
+    ).toThrow(/salesOrderId cannot be combined with crm_quote/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, quoteId: quoteA, salesOrderId: orderA },
+      }),
+    ).toThrow(/salesOrderId cannot be combined with crm_quote/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
         payload: { templateId: tplId, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderB },
       }),
     ).toThrow(/Conflicting salesOrderId and sourceId/);
@@ -274,6 +292,30 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
         payload: { templateId: tplId, salesOrderId: orderA, sourceId: orderB },
       }),
     ).toThrow(/Conflicting salesOrderId and sourceId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: null },
+      }),
+    ).toThrow(/Explicit null sourceId conflicts with salesOrderId/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'crm_order', sourceId: orderA, quoteId: quoteA },
+      }),
+    ).toThrow(/quoteId cannot be combined with crm_order/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'standalone', sourceId: quoteA },
+      }),
+    ).toThrow(/Standalone draft proposals cannot specify/);
+
+    expect(() =>
+      buildDeterministicSignFlowDraftPayload({
+        payload: { templateId: tplId, sourceKind: 'standalone', quoteId: quoteA },
+      }),
+    ).toThrow(/Standalone draft proposals cannot specify/);
 
     const matchedQuote = buildDeterministicSignFlowDraftPayload({
       payload: {
@@ -293,7 +335,12 @@ describe('eSign flow draft proposal helpers (#13686)', () => {
     expect(inferredQuote.sourceId).toBe(quoteA);
 
     const matchedOrder = buildDeterministicSignFlowDraftPayload({
-      payload: { templateId: tplId, sourceKind: 'crm_order', salesOrderId: orderA, sourceId: orderA },
+      payload: {
+        templateId: tplId,
+        sourceKind: 'crm_order',
+        salesOrderId: orderA,
+        sourceId: orderA.toUpperCase(),
+      },
     });
     expect(matchedOrder.sourceKind).toBe('crm_order');
     expect(matchedOrder.sourceId).toBe(orderA);
