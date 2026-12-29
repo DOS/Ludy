@@ -142,7 +142,7 @@ const TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry> = {
 const PENDING_TENANT_READABLE_MAIL_RATCHET: Record<string, TenantMailRatchetEntry & { readonly expires: string }> = {
   // #13111 (Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to TENANT_READABLE_MAIL_RATCHET above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404): ludy_mail.mailbox_account and ludy_mail.mailbox_member graduated to TENANT_READABLE_MAIL_RATCHET above.
-  // #13619 (Epic #13392 Slice 3, graduated from Step 0b #13647): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to TENANT_READABLE_MAIL_RATCHET above.
+  // #13619 (Epic #13392 Slice 3, graduated from Step 0b #13647 / main Step 0 #13689): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to TENANT_READABLE_MAIL_RATCHET above.
 };
 
 // Definer-only mail/inbound machinery tables where ludy_tenant and PUBLIC must hold zero table privileges.

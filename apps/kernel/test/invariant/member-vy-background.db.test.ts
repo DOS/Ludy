@@ -231,7 +231,7 @@ const PENDING_MCP_SEALED_CLOSED_POLICIES: readonly PendingMcpSealedClosedPolicyE
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MCP_SEALED_CLOSED_POLICIES above.
-  // #13619 (Meetings Slice 3, graduated from Step 0c #13653, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to MCP_SEALED_CLOSED_POLICIES above.
+  // #13619 (Meetings Slice 3, graduated from Step 0c #13653 / main Step 0 #13689, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to MCP_SEALED_CLOSED_POLICIES above.
   // #13685 (Wave 36-3, Step 0): pre-register mcp_sealed_closed for ludy_hr.employee_journey_item; graduate after feature PR lands.
   { t: "ludy_hr.employee_journey_item", n: "mcp_sealed_closed", cmd: "*", perm: false, expectedCount: 2, allowConversationReply: false, expires: "2027-01-31" },
 ];
@@ -438,7 +438,7 @@ const PENDING_MEMBER_VY_SEALED_CLOSED_POLICIES: readonly PendingMemberVySealedCl
   // #13111 (CRM Wave J4, graduated from Step 0 #13118): ludy_crm.rep_mailbox_connection, rep_mailbox_message, and rep_mailbox_proposal graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 8 tenant-readable ludy_mail.* tables graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495, ADR-0071): ludy_mail.hosted_domain graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
-  // #13619 (Meetings Slice 3, graduated from Step 0c #13653, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
+  // #13619 (Meetings Slice 3, graduated from Step 0c #13653 / main Step 0 #13689, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to MEMBER_VY_SEALED_CLOSED_POLICIES above.
   // #13685 (Wave 36-3, Step 0): pre-register member_vy_sealed_closed for ludy_hr.employee_journey_item; graduate after feature PR lands.
   { t: "ludy_hr.employee_journey_item", n: "member_vy_sealed_closed", cmd: "*", perm: false, roles: BRIEFING_SEALED_CLOSED_ROLES, expectedCount: 2, expires: "2027-01-31" },
 ];

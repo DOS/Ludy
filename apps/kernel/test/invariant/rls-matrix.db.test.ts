@@ -323,7 +323,7 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
+  // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 / main Step 0 #13620 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
