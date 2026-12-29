@@ -9803,6 +9803,7 @@ export interface MailHostedDomainTable {
   verified_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   failing_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   unavailable_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  ownership_lost_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claim_release_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claim_release_deleting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   next_check_at: ColumnType<Date, Date | string | undefined, Date | string>;
@@ -9838,6 +9839,7 @@ export interface MailMailboxAccountTable {
   hosted_transferred_to_mailbox_id: string | null;
   hosted_transferred_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   hosted_revoke_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hosted_revoke_requested_user_ids: Generated<string[]>;
 }
 
 /** ludy_mail.mailbox_member */

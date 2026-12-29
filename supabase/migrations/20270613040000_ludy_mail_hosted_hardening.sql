@@ -68,10 +68,11 @@ CREATE POLICY mailbox_visibility_insert ON ludy_mail.folder AS RESTRICTIVE FOR I
 -- 2. Exclusive claim-release state on ludy_mail.hosted_domain (system-only)
 -- ============================================================================
 ALTER TABLE ludy_mail.hosted_domain
+  ADD COLUMN IF NOT EXISTS ownership_lost_since timestamptz,
   ADD COLUMN IF NOT EXISTS claim_release_started_at timestamptz,
   ADD COLUMN IF NOT EXISTS claim_release_deleting_at timestamptz;
 
-GRANT UPDATE (claim_release_started_at, claim_release_deleting_at) ON TABLE ludy_mail.hosted_domain TO ludy_tenant;
+GRANT UPDATE (ownership_lost_since, claim_release_started_at, claim_release_deleting_at) ON TABLE ludy_mail.hosted_domain TO ludy_tenant;
 
 CREATE OR REPLACE FUNCTION ludy_mail.hosted_domain_guard()
 RETURNS trigger
@@ -94,6 +95,7 @@ BEGIN
        OR NEW.checked_at IS NOT NULL OR NEW.check_requested_at IS NOT NULL
        OR NEW.verified_at IS NOT NULL OR NEW.failing_since IS NOT NULL
        OR NEW.unavailable_since IS NOT NULL
+       OR NEW.ownership_lost_since IS NOT NULL
        OR NEW.claim_release_started_at IS NOT NULL
        OR NEW.claim_release_deleting_at IS NOT NULL THEN
       RAISE EXCEPTION 'HOSTED_DOMAIN_STATE' USING ERRCODE = '42501', DETAIL = 'a hosted domain starts pending and unchecked';
@@ -135,6 +137,7 @@ BEGIN
        OR NEW.verified_at IS DISTINCT FROM OLD.verified_at
        OR NEW.failing_since IS DISTINCT FROM OLD.failing_since
        OR NEW.unavailable_since IS DISTINCT FROM OLD.unavailable_since
+       OR NEW.ownership_lost_since IS DISTINCT FROM OLD.ownership_lost_since
        OR NEW.claim_release_started_at IS DISTINCT FROM OLD.claim_release_started_at
        OR NEW.claim_release_deleting_at IS DISTINCT FROM OLD.claim_release_deleting_at
      ) THEN
@@ -161,7 +164,8 @@ END $$;
 -- 3. Durable member-departure tracking on hosted mailboxes across FK CASCADE
 -- ============================================================================
 ALTER TABLE ludy_mail.mailbox_account
-  ADD COLUMN IF NOT EXISTS hosted_revoke_requested_at timestamptz;
+  ADD COLUMN IF NOT EXISTS hosted_revoke_requested_at timestamptz,
+  ADD COLUMN IF NOT EXISTS hosted_revoke_requested_user_ids uuid[] NOT NULL DEFAULT '{}'::uuid[];
 
 CREATE INDEX IF NOT EXISTS mailbox_account_hosted_revoke_due_idx
   ON ludy_mail.mailbox_account (org_id, id)
@@ -189,6 +193,10 @@ BEGIN
   END IF;
   UPDATE ludy_mail.mailbox_account m
   SET hosted_revoke_requested_at = pg_catalog.now(),
+      hosted_revoke_requested_user_ids = CASE
+        WHEN OLD.user_id = ANY(m.hosted_revoke_requested_user_ids) THEN m.hosted_revoke_requested_user_ids
+        ELSE pg_catalog.array_append(m.hosted_revoke_requested_user_ids, OLD.user_id)
+      END,
       updated_at = pg_catalog.now()
   WHERE m.org_id = OLD.org_id
     AND m.id = OLD.mailbox_id
@@ -239,6 +247,7 @@ RETURNS TABLE (
   domain text,
   domain_status text,
   failing_since timestamptz,
+  ownership_lost_since timestamptz,
   claim_release_started_at timestamptz,
   claim_release_deleting_at timestamptz,
   provisioning_provider text,
@@ -263,6 +272,7 @@ BEGIN
     d.domain,
     d.status AS domain_status,
     d.failing_since,
+    d.ownership_lost_since,
     d.claim_release_started_at,
     d.claim_release_deleting_at,
     d.provisioning_provider,
@@ -298,6 +308,7 @@ RETURNS TABLE (
   provisioning_provider text,
   domain_status text,
   failing_since timestamptz,
+  ownership_lost_since timestamptz,
   claim_release_started_at timestamptz,
   claim_release_deleting_at timestamptz
 )
@@ -310,6 +321,7 @@ DECLARE
   v_domain text;
   v_status text;
   v_failing_since timestamptz;
+  v_ownership_lost_since timestamptz;
   v_claim_release_started_at timestamptz;
   v_claim_release_deleting_at timestamptz;
   v_suffix text;
@@ -317,8 +329,8 @@ BEGIN
   IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') THEN
     RAISE EXCEPTION 'MAIL_WORKER_ONLY' USING ERRCODE = '42501';
   END IF;
-  SELECT d.domain, d.status, d.failing_since, d.claim_release_started_at, d.claim_release_deleting_at
-    INTO v_domain, v_status, v_failing_since, v_claim_release_started_at, v_claim_release_deleting_at
+  SELECT d.domain, d.status, d.failing_since, d.ownership_lost_since, d.claim_release_started_at, d.claim_release_deleting_at
+    INTO v_domain, v_status, v_failing_since, v_ownership_lost_since, v_claim_release_started_at, v_claim_release_deleting_at
   FROM ludy_mail.hosted_domain d
   WHERE d.org_id = p_org_id
     AND d.id = p_hosted_domain_id;
@@ -334,6 +346,7 @@ BEGIN
     d.provisioning_provider,
     v_status AS domain_status,
     v_failing_since AS failing_since,
+    v_ownership_lost_since AS ownership_lost_since,
     v_claim_release_started_at AS claim_release_started_at,
     v_claim_release_deleting_at AS claim_release_deleting_at
   FROM ludy_mail.mailbox_account m

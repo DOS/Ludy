@@ -83,6 +83,7 @@ export const MAIL_HOSTED_MAILBOX_RESUMED_EVENT = 'mail.hosted_mailbox.resumed';
 export const MAIL_HOSTED_MAILBOX_TRANSFERRED_EVENT = 'mail.hosted_mailbox.transferred';
 export const MAIL_HOSTED_MAILBOX_PASSWORD_RESET_EVENT = 'mail.hosted_mailbox.password_reset';
 export const MAIL_HOSTED_MAILBOX_PASSWORD_ROTATED_NOTICE = 'mail.hosted_mailbox_password_rotated';
+export const MAIL_HOSTED_DOMAIN_OWNERSHIP_FAILING_NOTICE = 'mail.hosted_domain_ownership_failing';
 
 const DEFAULT_HOSTED_FOLDERS: ReadonlyArray<{ providerFolderId: string; name: string; kind: MailFolderKind; sortOrder: number }> = [
   { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
@@ -168,6 +169,7 @@ interface HostedDomainRow {
   verified_at: Date | string | null;
   failing_since: Date | string | null;
   unavailable_since: Date | string | null;
+  ownership_lost_since: Date | string | null;
   claim_release_started_at: Date | string | null;
   claim_release_deleting_at: Date | string | null;
   created_at: Date | string;
@@ -490,6 +492,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
       'verified_at',
       'failing_since',
       'unavailable_since',
+      'ownership_lost_since',
       'claim_release_started_at',
       'next_check_at',
       'updated_at',
@@ -521,6 +524,15 @@ export const mailHostedDomainRecordCheck = defineCommand({
         await sql<{ held: boolean }>`SELECT ludy_mail.hosted_domain_held_elsewhere(${row.domain}) AS held`.execute(ctx.trx)
       ).rows[0]?.held === true;
 
+    const ownershipLostConclusively =
+      !input.unavailable &&
+      input.mxChecked !== false &&
+      input.dkimChecked !== false &&
+      !input.mxVerified &&
+      !input.dkimVerified;
+    const ownershipProven = !input.unavailable && (input.mxVerified || input.dkimVerified);
+    const existingOwnershipLostMs = row.ownership_lost_since ? new Date(row.ownership_lost_since).getTime() : null;
+
     const step = nextHostedDomainStatus(
       previous,
       {
@@ -536,18 +548,23 @@ export const mailHostedDomainRecordCheck = defineCommand({
         nowMs: ctx.now.getTime(),
         unavailableSinceMs: row.unavailable_since ? new Date(row.unavailable_since).getTime() : null,
         failingSinceMs: row.failing_since ? new Date(row.failing_since).getTime() : null,
+        ownershipLostSinceMs: existingOwnershipLostMs,
+        ownershipLostConclusively,
       },
     );
 
-    // Resolver outages (input.unavailable) must never start a claim release or delete tenant mail;
-    // if DNS conclusively verifies again BEFORE deletion begins (claim_release_deleting_at IS NULL),
-    // cancel the pending release. Once deletion has started, always finish the release (#13566).
+    // Resolver outages (input.unavailable) and DNS hygiene issues (SPF/DMARC-only while MX or DKIM verifies)
+    // must never start a destructive claim release; if DNS conclusively verifies again BEFORE deletion begins
+    // (claim_release_deleting_at IS NULL), cancel the pending release. Once deletion has started, always finish it (#13566).
     const releaseAlreadyStarted = row.claim_release_started_at !== null;
     const deletionCommitted = row.claim_release_deleting_at !== null;
-    const recoveredBeforeDelete = releaseAlreadyStarted && !deletionCommitted && !input.unavailable && step.status === 'verified';
+    const recoveredBeforeDelete =
+      releaseAlreadyStarted && !deletionCommitted && !input.unavailable && (step.status === 'verified' || ownershipProven);
     const wantsReleaseHold =
       deletionCommitted ||
-      (!input.unavailable && !recoveredBeforeDelete && (releaseAlreadyStarted || (previous === 'failing' && step.status === 'pending')));
+      (!input.unavailable &&
+        !recoveredBeforeDelete &&
+        (releaseAlreadyStarted || (previous === 'failing' && ownershipLostConclusively && step.status === 'pending')));
     let releaseQueued = deletionCommitted || (releaseAlreadyStarted && !recoveredBeforeDelete && !input.unavailable);
     if (wantsReleaseHold && !releaseQueued) {
       // Hold the global domain claim until durable worker-side Stalwart revocation removes all principals
@@ -591,6 +608,19 @@ export const mailHostedDomainRecordCheck = defineCommand({
         ? 'failing'
         : step.status;
     const releasedHold = previous === 'failing' && effectiveStatus === 'pending';
+    const nextOwnershipLostSince = deletionCommitted
+      ? row.ownership_lost_since
+        ? new Date(row.ownership_lost_since)
+        : ctx.now
+      : effectiveStatus === 'pending' || effectiveStatus === 'verified' || ownershipProven
+        ? null
+        : ownershipLostConclusively
+          ? row.ownership_lost_since
+            ? new Date(row.ownership_lost_since)
+            : ctx.now
+          : row.ownership_lost_since
+            ? new Date(row.ownership_lost_since)
+            : null;
     const nextClaimReleaseStartedAt = recoveredBeforeDelete
       ? null
       : releaseQueued
@@ -650,6 +680,7 @@ export const mailHostedDomainRecordCheck = defineCommand({
               ? new Date(row.unavailable_since)
               : ctx.now
           : null,
+        ownership_lost_since: nextOwnershipLostSince,
         claim_release_started_at: nextClaimReleaseStartedAt,
         checked_at: ctx.now,
         next_check_at: nextCheckAt,
@@ -659,6 +690,40 @@ export const mailHostedDomainRecordCheck = defineCommand({
       .where('id', '=', row.id)
       .execute()
       .catch(mapHostedDbError);
+
+    // Warn org owners and admins before destructive 7-day domain claim release whenever ownership is conclusively lost (#13566).
+    if (ownershipLostConclusively && effectiveStatus === 'failing' && nextOwnershipLostSince !== null) {
+      const orgAdmins = await ctx.trx
+        .selectFrom('ludy_kernel.tenant_member')
+        .select(['user_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('role', 'in', ['owner', 'admin'])
+        .execute();
+      if (orgAdmins.length > 0) {
+        const dedupeDay = nextOwnershipLostSince.toISOString().slice(0, 10);
+        const dedupeKey = `${MAIL_HOSTED_DOMAIN_OWNERSHIP_FAILING_NOTICE}:${row.id}:${dedupeDay}`;
+        await ctx.trx
+          .insertInto('ludy_kernel.notification')
+          .values(
+            orgAdmins.map((admin) => ({
+              org_id: ctx.orgId,
+              user_id: admin.user_id,
+              kind: MAIL_HOSTED_DOMAIN_OWNERSHIP_FAILING_NOTICE,
+              dedupe_key: dedupeKey,
+              event_id: null,
+              subject_type: 'mail.hosted_domain',
+              subject_id: row.id,
+              detail: JSON.stringify({
+                hostedDomainId: row.id,
+                domain: row.domain,
+              }),
+              created_at: ctx.now,
+            })),
+          )
+          .onConflict((oc) => oc.columns(['org_id', 'user_id', 'dedupe_key']).doNothing())
+          .execute();
+      }
+    }
 
     if (releaseQueued) {
       await ctx.emit(MAIL_HOSTED_DOMAIN_CLAIM_RELEASE_REQUESTED_EVENT, {
@@ -730,11 +795,14 @@ export const mailHostedDomainBeginClaimRelease = defineCommand({
       ctx.trx,
     );
 
-    const failingElapsedMs = row.failing_since ? Math.max(0, ctx.now.getTime() - new Date(row.failing_since).getTime()) : 0;
+    const ownershipElapsedMs = row.ownership_lost_since
+      ? Math.max(0, ctx.now.getTime() - new Date(row.ownership_lost_since).getTime())
+      : 0;
     if (
       row.status !== 'failing' ||
       row.claim_release_started_at === null ||
-      failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+      row.ownership_lost_since === null ||
+      ownershipElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
     ) {
       ctx.audit({ hostedDomainId: row.id, domain: row.domain, started: false, status: row.status });
       return zMailHostedDomainBeginClaimReleaseResult.parse({
@@ -780,6 +848,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       'verified_at',
       'failing_since',
       'unavailable_since',
+      'ownership_lost_since',
       'claim_release_started_at',
       'claim_release_deleting_at',
       'next_check_at',
@@ -789,6 +858,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       'status',
       'hosted_aliases',
       'hosted_revoke_requested_at',
+      'hosted_revoke_requested_user_ids',
       'sync_cursor',
       'updated_at',
     ]),
@@ -813,12 +883,15 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
       ctx.trx,
     );
 
-    const failingElapsedMs = row.failing_since ? Math.max(0, ctx.now.getTime() - new Date(row.failing_since).getTime()) : 0;
+    const ownershipElapsedMs = row.ownership_lost_since
+      ? Math.max(0, ctx.now.getTime() - new Date(row.ownership_lost_since).getTime())
+      : 0;
     if (
       row.status !== 'failing' ||
       row.claim_release_started_at === null ||
       row.claim_release_deleting_at === null ||
-      failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+      row.ownership_lost_since === null ||
+      ownershipElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
     ) {
       ctx.audit({
         hostedDomainId: row.id,
@@ -900,6 +973,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
           status: 'disconnected',
           hosted_aliases: [],
           hosted_revoke_requested_at: null,
+          hosted_revoke_requested_user_ids: [],
           sync_cursor: null,
           updated_at: ctx.now,
         })
@@ -936,6 +1010,7 @@ export const mailHostedDomainCompleteClaimRelease = defineCommand({
         verified_at: null,
         failing_since: null,
         unavailable_since: null,
+        ownership_lost_since: null,
         claim_release_started_at: null,
         claim_release_deleting_at: null,
         next_check_at: nextCheckAt,
@@ -1932,7 +2007,13 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
   risk: 'R2',
   sideEffect: 'external',
   access: ADMINS,
-  writes: [tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', ['hosted_revoke_requested_at', 'updated_at'])],
+  writes: [
+    tableWrite(mailManifest.tables, 'ludy_mail', 'mailbox_account', [
+      'hosted_revoke_requested_at',
+      'hosted_revoke_requested_user_ids',
+      'updated_at',
+    ]),
+  ],
   handler: async (ctx, input): Promise<MailHostedMailboxResetPasswordResult> => {
     requireHumanAdmin(ctx);
 
@@ -1973,6 +2054,7 @@ export const mailHostedMailboxRecordPasswordReset = defineCommand({
       .updateTable('ludy_mail.mailbox_account')
       .set({
         hosted_revoke_requested_at: null,
+        hosted_revoke_requested_user_ids: [],
         updated_at: ctx.now,
       })
       .where('org_id', '=', ctx.orgId)
@@ -2041,6 +2123,7 @@ export const mailHostedMailboxAckRevoke = defineCommand({
           .updateTable('ludy_mail.mailbox_account')
           .set({
             hosted_revoke_requested_at: null,
+            hosted_revoke_requested_user_ids: [],
             updated_at: ctx.now,
           })
           .where('org_id', '=', ctx.orgId)

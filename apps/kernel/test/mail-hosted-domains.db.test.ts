@@ -708,6 +708,46 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(extNotices).toEqual([{ user_id: ownerA, detail: expect.objectContaining({ mode: 'manual_required' }) }]);
     await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asMfa(ownerA), orgId: orgA });
 
+    // Self-removal RLS test: a member-role mailbox manager removing themselves must still set
+    // hosted_revoke_requested_at BEFORE deleting their membership row, and split-process sandbox worker
+    // rehydration must succeed on an empty in-memory sandbox adapter.
+    const selfMgr = await upsertIdentity(appDb, {
+      issuer: 'hosted-13566',
+      subject: 'self-mgr',
+      email: 'self-mgr@hosted-13566.test',
+      name: 'Self Manager',
+    });
+    await addMember(orgA, ownerA, 'self-mgr@hosted-13566.test', selfMgr, 'member');
+    await api.execute(
+      'mail.mailbox.member_set',
+      { mailboxId: srcBox.id, userId: selfMgr, role: 'manager' },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await api.execute(
+      'mail.mailbox.member_remove',
+      { mailboxId: srcBox.id, userId: selfMgr },
+      { actor: asUser(selfMgr), orgId: orgA },
+    );
+    const srcMarkedBySelf = await adminQuery<{ hosted_revoke_requested_at: Date | null }>(
+      'SELECT hosted_revoke_requested_at FROM ludy_mail.mailbox_account WHERE id = $1',
+      [srcBox.id],
+    );
+    expect(srcMarkedBySelf[0]?.hosted_revoke_requested_at).not.toBeNull();
+    // Separate worker process with fresh empty sandbox adapter rehydrates srcBox and rotates cleanly.
+    const splitWorkerSandbox = createSandboxProvisioningAdapter();
+    const splitOutcome = await runMailHostedRevokeJob(
+      { runtime: worker, workerDb, provisioning: splitWorkerSandbox },
+      {
+        kind: 'member_offboard',
+        orgId: orgA,
+        userId: selfMgr,
+        mailboxIds: [srcBox.id],
+        suspendMailboxIds: [],
+      },
+    );
+    expect(splitOutcome).toMatchObject({ rotatedCount: 1, suspendedCount: 0 });
+    expect(splitWorkerSandbox.getMailbox(srcBox.emailAddress)?.passwordRotationCount).toBe(1);
+
     // Stalwart transfer commit-failure compensation: if DB commit fails after Stalwart transferMailbox,
     // rollbackTransfer removes the newly added alias from target, restores source's primary email, and resumes source.
     const stalwartPrincipals = new Map<string, { emails: string[]; disabledPermissions: string[] }>([
@@ -789,15 +829,12 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
       operatorManaged: false,
     });
 
-    // Item 3a: 7-day failing domain claim release holds claim in 'failing' until durable revocation completes,
-    // detaches cross-domain alias (an@hardening-1.example.com on dstBox@hardening-2.example.com), deletes principals,
+    // Item 3a: 7-day domain claim release requires CONCLUSIVE ownership loss (both MX and DKIM failing for 7 days
+    // from ownership_lost_since), excluding DMARC/SPF hygiene issues and resolver outages, warns owners/admins,
+    // holds claim in 'failing' until durable revocation completes, detaches cross-domain alias, deletes principals,
     // and ONLY then transitions domain1 -> 'pending' so Org B can verify it.
-    localZone.mx.set(domain1.domain, []);
-    await forceDue(domain1.id);
-    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
-
-    // Age failing_since past the 7-day hold window.
-    {
+    const dom1DkimRec = domain1.records.find((r) => r.purpose === 'dkim')!;
+    const ageDomain1 = async (opts: { failingDays?: number; ownershipDays?: number }) => {
       const c = new pg.Client({ connectionString: adminUrl });
       await c.connect();
       try {
@@ -805,21 +842,47 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
         await c.query('ALTER TABLE ludy_mail.hosted_domain DISABLE TRIGGER b_hosted_domain_guard');
         await c.query(
           `UPDATE ludy_mail.hosted_domain
-           SET failing_since = now() - interval '8 days',
+           SET failing_since = COALESCE($2::timestamptz, failing_since),
+               ownership_lost_since = $3::timestamptz,
                next_check_at = now() - interval '2 minutes',
                checked_at = now() - interval '2 hours'
            WHERE id = $1`,
-          [domain1.id],
+          [
+            domain1.id,
+            opts.failingDays !== undefined ? new Date(Date.now() - opts.failingDays * 86_400_000) : null,
+            opts.ownershipDays !== undefined ? new Date(Date.now() - opts.ownershipDays * 86_400_000) : null,
+          ],
         );
         await c.query('ALTER TABLE ludy_mail.hosted_domain ENABLE ALWAYS TRIGGER b_hosted_domain_guard');
         await c.query('COMMIT');
       } finally {
         await c.end();
       }
-    }
+    };
 
-    // Resolver outage (unavailable = true) after 8 days must NOT start a claim release or delete mailboxes.
+    // Case 1: DMARC-only failure (MX + DKIM still valid) aged 8 days must NEVER start a destructive release.
+    localZone.txt.delete(`_dmarc.${domain1.domain}`);
+    await forceDue(domain1.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    await ageDomain1({ failingDays: 8 });
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    const dom1AfterDmarcOnly = await adminQuery<{
+      status: string;
+      ownership_lost_since: Date | null;
+      claim_release_started_at: Date | null;
+    }>(
+      'SELECT status, ownership_lost_since, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1AfterDmarcOnly[0]?.status).toBe('failing');
+    expect(dom1AfterDmarcOnly[0]?.ownership_lost_since).toBeNull();
+    expect(dom1AfterDmarcOnly[0]?.claim_release_started_at).toBeNull();
+
+    // Case 2: Resolver outage (unavailable = true) after 8 days of failing followed by ONE conclusive ownership
+    // failure (both MX and DKIM broken) starts the 7-day ownership_lost_since clock from NOW (no immediate delete)
+    // and notifies org owners/admins.
     localZone.unavailable = true;
+    await forceDue(domain1.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
     const dom1AfterUnavailable = await adminQuery<{ status: string; claim_release_started_at: Date | null }>(
       'SELECT status, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
@@ -827,15 +890,32 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     );
     expect(dom1AfterUnavailable[0]?.status).toBe('failing');
     expect(dom1AfterUnavailable[0]?.claim_release_started_at).toBeNull();
-    const skippedOnUnavailable = await runMailHostedRevokeJob(
-      { runtime: worker, workerDb, provisioning: localProv },
-      { kind: 'domain_claim_release', orgId: orgA, hostedDomainId: domain1.id },
-    );
-    expect(skippedOnUnavailable).toMatchObject({ deletedCount: 0, claimReleased: false });
-    localZone.unavailable = false;
-    await forceDue(domain1.id);
 
-    // Conclusive DNS failure past 7 days starts the release hold (claim_release_deleting_at is still NULL).
+    localZone.unavailable = false;
+    localZone.mx.set(domain1.domain, []);
+    localZone.txt.delete(dom1DkimRec.name.toLowerCase());
+    await forceDue(domain1.id);
+    await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
+    const dom1FirstOwnershipLoss = await adminQuery<{
+      status: string;
+      ownership_lost_since: Date | null;
+      claim_release_started_at: Date | null;
+    }>(
+      'SELECT status, ownership_lost_since, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
+      [domain1.id],
+    );
+    expect(dom1FirstOwnershipLoss[0]?.status).toBe('failing');
+    expect(dom1FirstOwnershipLoss[0]?.ownership_lost_since).not.toBeNull();
+    expect(dom1FirstOwnershipLoss[0]?.claim_release_started_at).toBeNull();
+    const ownershipNotices = await adminQuery<{ user_id: string; kind: string }>(
+      `SELECT user_id, kind FROM ludy_kernel.notification
+       WHERE org_id = $1 AND kind = 'mail.hosted_domain_ownership_failing' AND subject_id = $2`,
+      [orgA, domain1.id],
+    );
+    expect(ownershipNotices.map((n) => n.user_id).sort()).toEqual([ownerA, adminNonMember].sort());
+
+    // Case 3: Age ownership_lost_since past 7 days -> conclusive failure starts the release hold (deleting_at NULL).
+    await ageDomain1({ failingDays: 8, ownershipDays: 8 });
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
     const dom1StillFailing = await adminQuery<{
       status: string;
@@ -850,15 +930,22 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(dom1StillFailing[0]?.claim_release_deleting_at).toBeNull();
 
     // If DNS conclusively recovers BEFORE deletion begins (claim_release_deleting_at IS NULL),
-    // the domain returns to 'verified', claim_release_started_at clears, and a stale revoke job aborts safely.
+    // the domain returns to 'verified', claim_release_started_at & ownership_lost_since clear, and stale job aborts.
     localZone.mx.set(domain1.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+    localZone.txt.set(dom1DkimRec.name.toLowerCase(), [dom1DkimRec.value]);
+    localZone.txt.set(`_dmarc.${domain1.domain}`, [`v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain1.domain}`]);
     await forceDue(domain1.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
-    const dom1Recovered = await adminQuery<{ status: string; claim_release_started_at: Date | null }>(
-      'SELECT status, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
+    const dom1Recovered = await adminQuery<{
+      status: string;
+      ownership_lost_since: Date | null;
+      claim_release_started_at: Date | null;
+    }>(
+      'SELECT status, ownership_lost_since, claim_release_started_at FROM ludy_mail.hosted_domain WHERE id = $1',
       [domain1.id],
     );
     expect(dom1Recovered[0]?.status).toBe('verified');
+    expect(dom1Recovered[0]?.ownership_lost_since).toBeNull();
     expect(dom1Recovered[0]?.claim_release_started_at).toBeNull();
     const abortedAfterRecovery = await runMailHostedRevokeJob(
       { runtime: worker, workerDb, provisioning: localProv },
@@ -867,30 +954,12 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
     expect(abortedAfterRecovery).toMatchObject({ deletedCount: 0, detachedAliasCount: 0, claimReleased: false });
     expect(localProv.getMailbox(srcBox.emailAddress)).not.toBeNull();
 
-    // Break DNS conclusively again and age past 7 days to start a real deletion.
+    // Break both MX and DKIM again and age ownership_lost_since past 7 days to start a real deletion.
     localZone.mx.set(domain1.domain, []);
+    localZone.txt.delete(dom1DkimRec.name.toLowerCase());
     await forceDue(domain1.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
-    {
-      const c = new pg.Client({ connectionString: adminUrl });
-      await c.connect();
-      try {
-        await c.query('BEGIN');
-        await c.query('ALTER TABLE ludy_mail.hosted_domain DISABLE TRIGGER b_hosted_domain_guard');
-        await c.query(
-          `UPDATE ludy_mail.hosted_domain
-           SET failing_since = now() - interval '8 days',
-               next_check_at = now() - interval '2 minutes',
-               checked_at = now() - interval '2 hours'
-           WHERE id = $1`,
-          [domain1.id],
-        );
-        await c.query('ALTER TABLE ludy_mail.hosted_domain ENABLE ALWAYS TRIGGER b_hosted_domain_guard');
-        await c.query('COMMIT');
-      } finally {
-        await c.end();
-      }
-    }
+    await ageDomain1({ failingDays: 8, ownershipDays: 8 });
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
 
     // Partial-delete failure: deletes the first mailbox then fails with UNREACHABLE on the second.
@@ -931,6 +1000,7 @@ suite('Ludy Mail Phase 2 Slice 5b hosted domains & company mailbox lifecycle (#1
 
     // DNS recovers mid-deletion -> record_check MUST refuse flip-back and keep status='failing' + claim_release_deleting_at.
     localZone.mx.set(domain1.domain, [{ priority: 10, exchange: 'mx.ludy-hardening.vn' }]);
+    localZone.txt.set(dom1DkimRec.name.toLowerCase(), [dom1DkimRec.value]);
     await forceDue(domain1.id);
     await runMailDomainChecks({ runtime: worker, workerDb, dns: localDns });
     const dom1AfterMidDeleteRecovery = await adminQuery<{

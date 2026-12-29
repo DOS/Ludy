@@ -733,7 +733,14 @@ export async function transferHostedMailboxRpc(
               restoreSourceEmail: shouldUndoAlias,
               resumeSource: shouldResumeSource,
             })
-            .catch(() => undefined);
+            .catch((rollbackErr: unknown) => {
+              console.error('[mail-hosted-rpc] transfer rollback failed', {
+                orgId,
+                sourceMailboxId: preflight.source.id,
+                targetMailboxId: preflight.target.id,
+                code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+              });
+            });
         } else {
           if (shouldUndoAlias) {
             await provisioning
@@ -742,7 +749,13 @@ export async function transferHostedMailboxRpc(
                 aliasAddress: preflight.source.emailAddress,
                 idempotent: true,
               })
-              .catch(() => undefined);
+              .catch((rollbackErr: unknown) => {
+                console.error('[mail-hosted-rpc] transfer alias rollback failed', {
+                  orgId,
+                  targetMailboxId: preflight.target.id,
+                  code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+                });
+              });
           }
           if (shouldResumeSource) {
             await provisioning
@@ -750,7 +763,13 @@ export async function transferHostedMailboxRpc(
                 address: preflight.source.emailAddress,
                 reason: 'Compensating failed mailbox transfer commit',
               })
-              .catch(() => undefined);
+              .catch((rollbackErr: unknown) => {
+                console.error('[mail-hosted-rpc] transfer source resume rollback failed', {
+                  orgId,
+                  sourceMailboxId: preflight.source.id,
+                  code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+                });
+              });
           }
         }
       }

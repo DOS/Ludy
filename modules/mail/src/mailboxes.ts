@@ -688,7 +688,7 @@ export const mailMailboxRevokeForMember = defineCommand({
       .where('scope', '=', 'shared')
       .where('hosted_domain_id', 'is not', null)
       .where('status', '<>', 'disconnected')
-      .where('hosted_revoke_requested_at', 'is not', null)
+      .where(sql<boolean>`hosted_revoke_requested_user_ids @> ARRAY[${input.userId}]::uuid[]`)
       .execute();
 
     const affectedHostedIds = [...new Set([...directHostedIds, ...markedHosted.map((r) => r.id)])].sort();
@@ -726,6 +726,7 @@ export const mailMailboxRevokeForMember = defineCommand({
             .set({
               status: 'suspended',
               hosted_revoke_requested_at: ctx.now,
+              hosted_revoke_requested_user_ids: sql`pg_catalog.array_remove(hosted_revoke_requested_user_ids, ${input.userId}::uuid)`,
               updated_at: ctx.now,
             })
             .where('org_id', '=', ctx.orgId)
@@ -740,6 +741,7 @@ export const mailMailboxRevokeForMember = defineCommand({
             .updateTable('ludy_mail.mailbox_account')
             .set({
               hosted_revoke_requested_at: ctx.now,
+              hosted_revoke_requested_user_ids: sql`pg_catalog.array_remove(hosted_revoke_requested_user_ids, ${input.userId}::uuid)`,
               updated_at: ctx.now,
             })
             .where('org_id', '=', ctx.orgId)
@@ -960,6 +962,25 @@ export const mailMailboxMemberRemove = defineCommand({
       }
     }
 
+    // Mark hosted_revoke_requested_at BEFORE deleting the membership row so a member-role mailbox manager
+    // removing themselves still satisfies can_manage_shared_mailbox under RLS on mailbox_account (#13566).
+    const isLiveHosted = lockedMailbox.hosted_domain_id !== null && lockedMailbox.status !== 'disconnected';
+    if (isLiveHosted) {
+      const marked = await ctx.trx
+        .updateTable('ludy_mail.mailbox_account')
+        .set({
+          hosted_revoke_requested_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', mailbox.id)
+        .returning('id')
+        .executeTakeFirst();
+      if (!marked) {
+        throw new DomainError('FORBIDDEN', 403, 'Không thể ghi nhận yêu cầu xoay vòng mật khẩu hộp thư công ty');
+      }
+    }
+
     await ctx.trx
       .deleteFrom('ludy_mail.mailbox_member')
       .where('org_id', '=', ctx.orgId)
@@ -968,16 +989,7 @@ export const mailMailboxMemberRemove = defineCommand({
 
     // Removing a member from a hosted company mailbox must durably rotate its Stalwart password
     // so the removed member cannot retain direct IMAP/JMAP credentials (#13566).
-    if (lockedMailbox.hosted_domain_id !== null && lockedMailbox.status !== 'disconnected') {
-      await ctx.trx
-        .updateTable('ludy_mail.mailbox_account')
-        .set({
-          hosted_revoke_requested_at: ctx.now,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', mailbox.id)
-        .execute();
+    if (isLiveHosted) {
       await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
         userId: input.userId,
         mailboxIds: [mailbox.id],

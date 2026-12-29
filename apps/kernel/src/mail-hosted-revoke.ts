@@ -65,6 +65,7 @@ interface HostedRevokeTargetRow {
   domain: string;
   domain_status: string;
   failing_since: Date | string | null;
+  ownership_lost_since: Date | string | null;
   claim_release_started_at: Date | string | null;
   claim_release_deleting_at: Date | string | null;
   provisioning_provider: string;
@@ -81,6 +82,7 @@ interface HostedExternalAliasRow {
   provisioning_provider: string;
   domain_status: string;
   failing_since: Date | string | null;
+  ownership_lost_since: Date | string | null;
   claim_release_started_at: Date | string | null;
   claim_release_deleting_at: Date | string | null;
 }
@@ -109,6 +111,22 @@ function isNotFoundProvisioningError(error: unknown): boolean {
   return error instanceof ProvisioningError && error.code === 'MAILBOX_NOT_FOUND';
 }
 
+// Re-hydrates an in-memory sandbox mailbox when API and worker run as separate processes (e.g. docker-compose.split.yml, #13566).
+async function ensureSandboxMailboxForWorker(
+  adapter: MailboxProvisioningAdapter,
+  target: Pick<HostedRevokeTargetRow, 'domain' | 'email_address'>,
+): Promise<void> {
+  if (adapter.provider !== 'sandbox') return;
+  const at = target.email_address.indexOf('@');
+  const localPart = at > 0 ? target.email_address.slice(0, at) : target.email_address;
+  await adapter.provisionDomain({ domain: target.domain, idempotent: true });
+  await adapter.createMailbox({
+    domain: target.domain,
+    localPart,
+    idempotent: true,
+  });
+}
+
 async function listAllRevokeTargets(
   workerDb: Db,
   orgId: string,
@@ -119,7 +137,7 @@ async function listAllRevokeTargets(
   let afterId: string | null = null;
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
     const { rows } = await sql<HostedRevokeTargetRow>`
-      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since,
+      SELECT mailbox_id, hosted_domain_id, domain, domain_status, failing_since, ownership_lost_since,
              claim_release_started_at, claim_release_deleting_at,
              provisioning_provider, email_address, status, hosted_aliases, hosted_revoke_requested_at
       FROM ludy_mail.hosted_mailboxes_for_revoke(${orgId}::uuid, ${hostedDomainId}::uuid, ${mailboxIds}::uuid[], ${afterId}::uuid)
@@ -142,7 +160,7 @@ async function listAllExternalAliases(
   for (let page = 0; page < REVOKE_MAX_PAGES; page += 1) {
     const { rows } = await sql<HostedExternalAliasRow>`
       SELECT mailbox_id, email_address, alias_address, provisioning_provider,
-             domain_status, failing_since, claim_release_started_at, claim_release_deleting_at
+             domain_status, failing_since, ownership_lost_since, claim_release_started_at, claim_release_deleting_at
       FROM ludy_mail.hosted_domain_external_aliases(
         ${orgId}::uuid,
         ${hostedDomainId}::uuid,
@@ -173,15 +191,16 @@ export async function runMailHostedRevokeJob(
     ]);
 
     const domainStatus = targets[0]?.domain_status ?? externalAliases[0]?.domain_status ?? null;
-    const failingSinceRaw = targets[0]?.failing_since ?? externalAliases[0]?.failing_since ?? null;
+    const ownershipLostRaw = targets[0]?.ownership_lost_since ?? externalAliases[0]?.ownership_lost_since ?? null;
     const releaseStartedRaw =
       targets[0]?.claim_release_started_at ?? externalAliases[0]?.claim_release_started_at ?? null;
     if (domainStatus !== null) {
-      const failingElapsedMs = failingSinceRaw ? Math.max(0, nowMs - new Date(failingSinceRaw).getTime()) : 0;
+      const ownershipElapsedMs = ownershipLostRaw ? Math.max(0, nowMs - new Date(ownershipLostRaw).getTime()) : 0;
       if (
         domainStatus !== 'failing' ||
         releaseStartedRaw === null ||
-        failingElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
+        ownershipLostRaw === null ||
+        ownershipElapsedMs < HOSTED_FAILING_HOLD_LIMIT_SECONDS * 1000
       ) {
         return {
           kind: job.kind,
@@ -357,11 +376,25 @@ export async function runMailHostedRevokeJob(
       let operatorManaged = false;
       let ephemeral: string | null = generateEphemeralPassword();
       try {
-        const res = await adapter.rotatePassword({
-          address: fresh.email_address,
-          newPassword: ephemeral,
-          reason: 'Member offboarded',
-        });
+        let res;
+        try {
+          res = await adapter.rotatePassword({
+            address: fresh.email_address,
+            newPassword: ephemeral,
+            reason: 'Member offboarded',
+          });
+        } catch (firstErr) {
+          if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+            await ensureSandboxMailboxForWorker(adapter, fresh);
+            res = await adapter.rotatePassword({
+              address: fresh.email_address,
+              newPassword: ephemeral,
+              reason: 'Member offboarded',
+            });
+          } else {
+            throw firstErr;
+          }
+        }
         if (res.operatorManaged) {
           operatorManaged = true;
           manualActionMailboxIds.push(fresh.mailbox_id);
@@ -370,7 +403,7 @@ export async function runMailHostedRevokeJob(
           acknowledged = true;
         }
       } catch (error) {
-        // Treat MAILBOX_NOT_FOUND as already-gone ONLY for Stalwart (never for in-memory adapters).
+        // Treat MAILBOX_NOT_FOUND as already-gone ONLY for Stalwart (never for operator-managed adapters).
         if (adapter.provider === 'stalwart' && isNotFoundProvisioningError(error)) {
           acknowledged = true;
         } else {
@@ -383,10 +416,23 @@ export async function runMailHostedRevokeJob(
       // Only suspend upstream if DB still reflects suspended status (avoids re-suspending a mailbox an admin resumed).
       if (!operatorManaged && suspendSet.has(fresh.mailbox_id) && fresh.status === 'suspended') {
         try {
-          const suspendRes = await adapter.suspendMailbox({
-            address: fresh.email_address,
-            reason: 'Member offboarded',
-          });
+          let suspendRes;
+          try {
+            suspendRes = await adapter.suspendMailbox({
+              address: fresh.email_address,
+              reason: 'Member offboarded',
+            });
+          } catch (firstErr) {
+            if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+              await ensureSandboxMailboxForWorker(adapter, fresh);
+              suspendRes = await adapter.suspendMailbox({
+                address: fresh.email_address,
+                reason: 'Member offboarded',
+              });
+            } else {
+              throw firstErr;
+            }
+          }
           if (!suspendRes.operatorManaged) {
             suspendedCount += 1;
           }
@@ -461,11 +507,25 @@ export async function runMailHostedRevokeJob(
     let operatorManaged = false;
     let ephemeral: string | null = generateEphemeralPassword();
     try {
-      const res = await adapter.rotatePassword({
-        address: target.email_address,
-        newPassword: ephemeral,
-        reason: 'Organization offboarding',
-      });
+      let res;
+      try {
+        res = await adapter.rotatePassword({
+          address: target.email_address,
+          newPassword: ephemeral,
+          reason: 'Organization offboarding',
+        });
+      } catch (firstErr) {
+        if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+          await ensureSandboxMailboxForWorker(adapter, target);
+          res = await adapter.rotatePassword({
+            address: target.email_address,
+            newPassword: ephemeral,
+            reason: 'Organization offboarding',
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       if (res.operatorManaged) {
         operatorManaged = true;
       } else {
@@ -484,10 +544,23 @@ export async function runMailHostedRevokeJob(
 
     if (!operatorManaged) {
       try {
-        const suspendRes = await adapter.suspendMailbox({
-          address: target.email_address,
-          reason: 'Organization offboarding',
-        });
+        let suspendRes;
+        try {
+          suspendRes = await adapter.suspendMailbox({
+            address: target.email_address,
+            reason: 'Organization offboarding',
+          });
+        } catch (firstErr) {
+          if (adapter.provider === 'sandbox' && isNotFoundProvisioningError(firstErr)) {
+            await ensureSandboxMailboxForWorker(adapter, target);
+            suspendRes = await adapter.suspendMailbox({
+              address: target.email_address,
+              reason: 'Organization offboarding',
+            });
+          } else {
+            throw firstErr;
+          }
+        }
         if (!suspendRes.operatorManaged) {
           suspendedCount += 1;
         }

@@ -948,31 +948,52 @@ export class StalwartMailboxProvisioningAdapter implements MailboxProvisioningAd
 
   async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
     const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    // Run every compensation step independently so a failure in removeAlias or email restore never skips resumeMailbox (#13566).
+    const failures: string[] = [];
     if (parsed.removeAlias) {
-      await this.removeAlias({
-        mailboxAddress: parsed.targetAddress,
-        aliasAddress: parsed.sourceAddress,
-        idempotent: true,
-      });
+      try {
+        await this.removeAlias({
+          mailboxAddress: parsed.targetAddress,
+          aliasAddress: parsed.sourceAddress,
+          idempotent: true,
+        });
+      } catch (error) {
+        failures.push(`removeAlias:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
+      }
     }
     if (parsed.restoreSourceEmail) {
-      const res = await this.request('PATCH', ['principal', parsed.sourceAddress], [
-        { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
-      ]);
-      if (res.status !== 409 && (res.status < 200 || res.status >= 300)) {
-        throw new ProvisioningError(
-          'UNREACHABLE',
-          this.provider,
-          'Unexpected Stalwart response while restoring source email during transfer rollback',
-          { httpStatus: res.status },
-        );
+      try {
+        const res = await this.request('PATCH', ['principal', parsed.sourceAddress], [
+          { action: 'addItem', field: 'emails', value: parsed.sourceAddress },
+        ]);
+        if (res.status !== 409 && (res.status < 200 || res.status >= 300)) {
+          throw new ProvisioningError(
+            'UNREACHABLE',
+            this.provider,
+            'Unexpected Stalwart response while restoring source email during transfer rollback',
+            { httpStatus: res.status },
+          );
+        }
+      } catch (error) {
+        failures.push(`restoreSourceEmail:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
       }
     }
     if (parsed.resumeSource) {
-      await this.resumeMailbox({
-        address: parsed.sourceAddress,
-        reason: 'Compensating failed mailbox transfer commit',
-      });
+      try {
+        await this.resumeMailbox({
+          address: parsed.sourceAddress,
+          reason: 'Compensating failed mailbox transfer commit',
+        });
+      } catch (error) {
+        failures.push(`resumeSource:${error instanceof ProvisioningError ? error.code : 'FAILED'}`);
+      }
+    }
+    if (failures.length > 0) {
+      throw new ProvisioningError(
+        'UNREACHABLE',
+        this.provider,
+        `Transfer rollback had partial failures (${failures.join(', ')})`,
+      );
     }
   }
 }
