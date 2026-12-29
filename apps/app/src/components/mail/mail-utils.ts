@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Pure, deterministic helpers for Ludy Mail UI: linear-time email validation, filename sanitization,
 // preview URL safety checks, keyboard shortcut target guards, and formatting.
+import { resolveMailReplyRecipients } from '@ludy/kernel-contract';
 import type {
   MailAccountStatus,
   MailAddress,
@@ -234,6 +235,27 @@ export function formatMailAddress(entry: MailAddress): string {
     return `${name} <${entry.address}>`;
   }
   return entry.address;
+}
+
+/** The addresses answers go to when Reply-To sends them somewhere else than the sender, else an empty list. */
+export function differentReplyTo(
+  message: Pick<MailMessageView, 'direction' | 'from' | 'to' | 'replyTo'>,
+  selfEmail: string,
+): MailAddress[] {
+  const entry = (a: MailAddress) => ({ email: a.address, name: a.name ?? null });
+  const { to } = resolveMailReplyRecipients({
+    direction: message.direction,
+    from: entry(message.from),
+    to: message.to.map(entry),
+    cc: [],
+    replyTo: (message.replyTo ?? []).map(entry),
+    selfEmail,
+    replyAll: false,
+  });
+  const replyTo = new Set((message.replyTo ?? []).map((a) => a.address.trim().toLowerCase()));
+  const from = message.from.address.trim().toLowerCase();
+  if (!to.every((a) => replyTo.has(a.email)) || !to.some((a) => a.email !== from)) return [];
+  return to.map((a) => ({ address: a.email, name: a.name ?? null }));
 }
 
 export function formatParticipantLabel(participants: MailAddress[]): string {

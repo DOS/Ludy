@@ -11,6 +11,7 @@ import {
   type MailSyncImapStateView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { isValidRfc5322Email } from './drafts-send.ts';
 import {
   recomputeThreadMetadata,
   refreshFolderUnreadCounts,
@@ -419,6 +420,8 @@ export const mailSyncApply = defineCommand({
             to_addresses: JSON.stringify(msg.toAddresses),
             cc_addresses: JSON.stringify(msg.ccAddresses),
             bcc_addresses: JSON.stringify(msg.bccAddresses),
+            // Only addresses a send accepts, so an unusable Reply-To falls back to the sender (#13785).
+            reply_to_addresses: JSON.stringify(msg.replyToAddresses.filter((a) => isValidRfc5322Email(a.email))),
             subject: msg.subject.slice(0, 1000),
             body_text: msg.bodyText.slice(0, 200_000),
             sanitized_html_key: msg.sanitizedHtmlKey ?? null,

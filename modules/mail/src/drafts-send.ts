@@ -61,7 +61,7 @@ export function hasControlChar(raw: string): boolean {
   return false;
 }
 
-function isValidRfc5322Email(raw: string): boolean {
+export function isValidRfc5322Email(raw: string): boolean {
   if (raw.length < 3 || raw.length > 254 || raw !== raw.trim() || hasControlChar(raw)) return false;
   const at = raw.indexOf('@');
   if (at <= 0 || at !== raw.lastIndexOf('@') || at >= raw.length - 1) return false;

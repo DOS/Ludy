@@ -113,6 +113,8 @@ export interface MailMessageView {
   to: MailAddress[];
   cc: MailAddress[];
   bcc?: MailAddress[] | undefined;
+  /** Where the sender asks answers to go; empty or missing means the sender. */
+  replyTo?: MailAddress[] | undefined;
   subject: string;
   sentAt: string;
   bodyText: string;

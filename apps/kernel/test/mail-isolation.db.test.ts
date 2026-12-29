@@ -940,7 +940,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(exported['mail.shared_thread']![0]).toMatchObject({ id: sharedSeed.threadId, subject: 'Invoice #100', message_count: 1, ai_summary: null });
     expect(exported['mail.shared_thread_folder']).toHaveLength(1);
     expect(exported['mail.shared_message']).toHaveLength(1);
-    expect(exported['mail.shared_message']![0]).toMatchObject({ subject: 'Invoice #100' });
+    expect(exported['mail.shared_message']![0]).toMatchObject({ subject: 'Invoice #100', reply_to_addresses: [] });
     expect(exported['mail.shared_attachment']).toHaveLength(1);
     expect(exported['mail.shared_attachment']![0]).toMatchObject({ storage_key: attKey });
     expect(exported['mail.shared_thread_link']).toHaveLength(1);
