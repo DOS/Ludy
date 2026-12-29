@@ -549,6 +549,45 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       );
     });
 
+    // Seed CRM pipeline and >50 deals (50 newer open + 2 older won deals on opposite sides of the UTC vs Asia/Ho_Chi_Minh midnight boundary).
+    const party = await rt.execute<{ partyId: string }>(
+      'kernel.party.create',
+      { name: 'Delta Customer', kind: 'organization' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    const openStageId = randomUUID();
+    const wonStageId = randomUUID();
+    await withAdmin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_crm.pipeline_stage (org_id, id, name, kind, position)
+         VALUES ($1, $2, 'Open', 'open', 1), ($1, $3, 'Won', 'won', 2)`,
+        [org.orgId, openStageId, wonStageId],
+      );
+      // 2 older won deals (beyond the first 50-row page ordered by created_at DESC):
+      // - wonBoundary: 2026-11-30T22:00:00Z -> 2026-11-30 in UTC (prior window), 2026-12-01 in Asia/Ho_Chi_Minh (current window).
+      // - wonCurrent: 2026-12-03T10:00:00Z -> 2026-12-03 in both time zones (current window).
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, sort_key, title, amount, currency, created_by, created_at, closed_at)
+         VALUES ($1, $2, $4, $5, 'a0', 'Boundary Won USD', '100', 'USD', $6, '2026-10-01T00:00:00Z', '2026-11-30T22:00:00Z'),
+                ($1, $3, $4, $5, 'a1', 'Current Won USD', '250', 'USD', $6, '2026-10-02T00:00:00Z', '2026-12-03T10:00:00Z')`,
+        [org.orgId, randomUUID(), randomUUID(), party.partyId, wonStageId, owner],
+      );
+      // 50 newer open deals so page 1 alone would miss both won deals.
+      const values: string[] = [];
+      const params: unknown[] = [org.orgId, party.partyId, openStageId, owner];
+      for (let i = 0; i < 50; i += 1) {
+        const ts = new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString();
+        params.push(randomUUID(), `Open Fill ${i}`, ts, `b${String(i).padStart(3, '0')}`);
+        const baseIdx = 4 + i * 4;
+        values.push(`($1, $${baseIdx + 1}, $2, $3, $${baseIdx + 4}, $${baseIdx + 2}, '10', 'USD', $4, $${baseIdx + 3})`);
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.deal (org_id, id, party_id, stage_id, sort_key, title, amount, currency, created_by, created_at)
+         VALUES ${values.join(', ')}`,
+        params,
+      );
+    });
+
     await expect(
       rt.query(
         'analytics.overview.series',
@@ -557,32 +596,77 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 400 });
 
-    const series = await rt.query<AnalyticsOverviewSeriesView>(
+    const seriesUtc = await rt.query<AnalyticsOverviewSeriesView>(
       'analytics.overview.series',
       { from: '2026-12-01', to: '2026-12-07', timeZone: 'UTC' },
       { actor: asUser(owner), orgId: org.orgId },
     );
-    expect(series.currencyCode).toBe('USD');
-    expect(series.marketing.adSpend).toBe('125');
-    expect(series.comparison?.timeZone).toBe('UTC');
-    expect(series.comparison?.previousFrom).toBe('2026-11-24');
-    expect(series.comparison?.previousTo).toBe('2026-11-30');
-    expect(series.comparison?.marketing.adSpend).toEqual({
+    expect(seriesUtc.currencyCode).toBe('USD');
+    expect(seriesUtc.marketing.adSpend).toBe('125');
+    expect(seriesUtc.comparison?.timeZone).toBe('UTC');
+    expect(seriesUtc.comparison?.previousFrom).toBe('2026-11-24');
+    expect(seriesUtc.comparison?.previousTo).toBe('2026-11-30');
+    expect(seriesUtc.comparison?.marketing.adSpend).toEqual({
       current: '125',
       previous: '100',
       delta: '25',
       deltaPct: '25',
     });
-    // Zero-baseline finance revenue returns null deltaPct (never Infinity/NaN).
-    expect(series.comparison?.finance.revenue.deltaPct).toBeNull();
+    // Mid-month Finance months[] deltas are withheld honestly as null.
+    expect(seriesUtc.comparison?.finance.revenue.deltaPct).toBeNull();
+    expect(seriesUtc.comparison?.finance.expenses.deltaPct).toBeNull();
     // Snapshot bounds honestly match finance.overview's this_month bounds as of 2026-12-07.
-    expect(series.comparison?.finance.snapshotFrom).toBe('2026-12-01');
-    expect(series.comparison?.finance.snapshotTo).toBe('2026-12-07');
-    expect(series.comparison?.finance.snapshotPreviousFrom).toBe('2026-11-01');
-    expect(series.comparison?.finance.snapshotPreviousTo).toBe('2026-11-07');
-    expect(series.comparison?.crm.truncated).toBe(false);
+    expect(seriesUtc.comparison?.finance.snapshotFrom).toBe('2026-12-01');
+    expect(seriesUtc.comparison?.finance.snapshotTo).toBe('2026-12-07');
+    expect(seriesUtc.comparison?.finance.snapshotPreviousFrom).toBe('2026-11-01');
+    expect(seriesUtc.comparison?.finance.snapshotPreviousTo).toBe('2026-11-07');
+    // Cursor pagination reads past 50 deals; in UTC, wonBoundary falls in prior window (Nov 30).
+    expect(seriesUtc.crm.openDealsCount).toBe(50);
+    expect(seriesUtc.crm.wonDealsCount).toBe(2);
+    expect(seriesUtc.comparison?.crm.truncated).toBe(false);
+    expect(seriesUtc.comparison?.crm.wonDealsCount).toEqual({
+      current: '1',
+      previous: '1',
+      delta: '0',
+      deltaPct: '0',
+    });
+    expect(seriesUtc.comparison?.crm.wonAmount).toEqual({
+      current: '250',
+      previous: '100',
+      delta: '150',
+      deltaPct: '150',
+    });
     // 7-day marketing window does not match monthly finance window, so blendedRoas delta is omitted honestly.
-    expect(series.comparison?.marketing.blendedRoas).toBeNull();
+    expect(seriesUtc.comparison?.marketing.blendedRoas).toBeNull();
+
+    // In Asia/Ho_Chi_Minh, 2026-11-30T22:00:00Z is 2026-12-01 (current window), so both won deals land in current window.
+    const seriesVn = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-07', timeZone: 'Asia/Ho_Chi_Minh' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesVn.comparison?.timeZone).toBe('Asia/Ho_Chi_Minh');
+    expect(seriesVn.comparison?.crm.wonDealsCount).toEqual({
+      current: '2',
+      previous: '0',
+      delta: '2',
+      deltaPct: null,
+    });
+    expect(seriesVn.comparison?.crm.wonAmount).toEqual({
+      current: '350',
+      previous: '0',
+      delta: '350',
+      deltaPct: null,
+    });
+
+    // Full calendar month series selection (Dec 1..31) compares against full previous month (Nov 1..30), not Oct 31..Nov 30.
+    const seriesFullMonth = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-12-01', to: '2026-12-31', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(seriesFullMonth.comparison?.previousFrom).toBe('2026-11-01');
+    expect(seriesFullMonth.comparison?.previousTo).toBe('2026-11-30');
   });
 
   it('lists and acknowledges anomaly alerts with RBAC, tenant isolation, idempotency, safe audit, and MODULE_OFF gating (#13848)', async () => {

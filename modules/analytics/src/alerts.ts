@@ -99,9 +99,9 @@ export const analyticsAlertList = defineQuery({
 
     const limit = input.limit ?? ANALYTICS_ALERT_DEFAULT_LIMIT;
     const rows = (await query
-      .orderBy('metric_date', 'desc')
-      .orderBy('created_at', 'desc')
-      .orderBy('id', 'desc')
+      .orderBy('ludy_analytics.anomaly_alert.metric_date', 'desc')
+      .orderBy('ludy_analytics.anomaly_alert.created_at', 'desc')
+      .orderBy('ludy_analytics.anomaly_alert.id', 'desc')
       .limit(limit)
       .execute()) as AlertRow[];
 

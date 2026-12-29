@@ -84,7 +84,47 @@ export function previousMonthKey(month: string): string {
   return `${String(year).padStart(4, '0')}-${String(mon - 1).padStart(2, '0')}`;
 }
 
+export function isFullCalendarMonthRange(from: string, to: string): boolean {
+  const month = from.slice(0, 7);
+  if (month !== to.slice(0, 7)) return false;
+  const full = monthRange(month);
+  return from === full.from && to === full.to;
+}
+
+/**
+ * Resolves equal-length comparison bounds for a calendar month.
+ * If `month` is currently incomplete as of `today` (in the org/requested time zone),
+ * clamps `range.to` to `today` and `prevRange.to` to the matching day in the previous month
+ * (capped at the previous month's last day), preventing partial-month vs full-month distortion.
+ */
+export function monthToDateRanges(
+  month: string,
+  today: string,
+): { range: { from: string; to: string }; prevRange: { from: string; to: string }; isIncompleteMonth: boolean } {
+  const fullCurrent = monthRange(month);
+  const fullPrev = monthRange(previousMonthKey(month));
+  if (today >= fullCurrent.from && today < fullCurrent.to) {
+    const dayOfMonth = Number(today.slice(8, 10));
+    const prevLastDay = Number(fullPrev.to.slice(8, 10));
+    const prevMonth = fullPrev.from.slice(0, 7);
+    const prevTo = `${prevMonth}-${String(Math.min(dayOfMonth, prevLastDay)).padStart(2, '0')}`;
+    return {
+      range: { from: fullCurrent.from, to: today },
+      prevRange: { from: fullPrev.from, to: prevTo },
+      isIncompleteMonth: true,
+    };
+  }
+  return {
+    range: fullCurrent,
+    prevRange: fullPrev,
+    isIncompleteMonth: false,
+  };
+}
+
 export function previousPeriodRange(from: string, to: string): { from: string; to: string } {
+  if (isFullCalendarMonthRange(from, to)) {
+    return monthRange(previousMonthKey(from.slice(0, 7)));
+  }
   const days = inclusiveDayCount(from, to);
   const previousTo = addUtcDays(from, -1);
   return {
@@ -295,6 +335,12 @@ async function loadCrossAppKpis(
   const snapshotTo = financeRes?.to ?? range.to;
   const snapshotPrevFrom = financeRes?.previousFrom ?? prevMonthRange.from;
   const snapshotPrevTo = financeRes?.previousTo ?? prevMonthRange.to;
+  // finance.overview.months[] always holds full calendar months; withhold % deltas on incomplete months so partial activity never compares against a full prior month.
+  const isIncompleteFinanceMonth = snapshotTo < financeTo;
+  const rawRevenueDelta = computeKpiDelta(finance.revenue, prevFinanceRevenue);
+  const rawExpensesDelta = computeKpiDelta(finance.expenses, prevFinanceExpenses);
+  const financeRevenueDelta = isIncompleteFinanceMonth ? { ...rawRevenueDelta, deltaPct: null } : rawRevenueDelta;
+  const financeExpensesDelta = isIncompleteFinanceMonth ? { ...rawExpensesDelta, deltaPct: null } : rawExpensesDelta;
 
   let crmAvailable = false;
   let crmTruncated = false;
@@ -414,7 +460,7 @@ async function loadCrossAppKpis(
     financePrevFrom === prevRange.from &&
     financePrevTo === prevRange.to;
   const prevBlendedRoas =
-    finance.available && sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
+    finance.available && !isIncompleteFinanceMonth && sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
       ? money(prevFinanceRevenue).div(prevSpendDecimal).toDecimalPlaces(2).toFixed()
       : null;
 
@@ -439,8 +485,8 @@ async function loadCrossAppKpis(
       snapshotTo,
       snapshotPreviousFrom: snapshotPrevFrom,
       snapshotPreviousTo: snapshotPrevTo,
-      revenue: computeKpiDelta(finance.revenue, prevFinanceRevenue),
-      expenses: computeKpiDelta(finance.expenses, prevFinanceExpenses),
+      revenue: financeRevenueDelta,
+      expenses: financeExpensesDelta,
       profit: computeKpiDelta(finance.profit, prevFinanceProfit),
       cash: computeKpiDelta(finance.cash, prevFinanceCash),
     },
@@ -490,9 +536,9 @@ export const analyticsOverviewGet = defineCommand({
   access: ALL,
   handler: async (ctx, input): Promise<AnalyticsOverviewView> => {
     const timeZone = resolveTimeZone(input.timeZone);
-    const month = input.month ?? dateInTimeZone(timeZone, ctx.now.getTime()).slice(0, 7);
-    const range = monthRange(month);
-    const prevRange = monthRange(previousMonthKey(month));
+    const today = dateInTimeZone(timeZone, ctx.now.getTime());
+    const month = input.month ?? today.slice(0, 7);
+    const { range, prevRange } = monthToDateRanges(month, today);
     const kpis = await loadCrossAppKpis(ctx, range, month, prevRange, timeZone);
 
     return {

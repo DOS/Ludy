@@ -11,6 +11,8 @@ import {
 import {
   computeKpiDelta,
   dateInTimeZone,
+  isFullCalendarMonthRange,
+  monthToDateRanges,
   previousMonthKey,
   previousPeriodRange,
   resolveTimeZone,
@@ -99,6 +101,38 @@ describe('analytics window and timezone helpers (#13848)', () => {
     expect(previousPeriodRange('2026-12-01', '2026-12-30')).toEqual({
       from: '2026-11-01',
       to: '2026-11-30',
+    });
+    // Full calendar month selections compare against the full prior calendar month (even across unequal lengths).
+    expect(isFullCalendarMonthRange('2026-12-01', '2026-12-31')).toBe(true);
+    expect(isFullCalendarMonthRange('2026-12-01', '2026-12-30')).toBe(false);
+    expect(previousPeriodRange('2026-12-01', '2026-12-31')).toEqual({
+      from: '2026-11-01',
+      to: '2026-11-30',
+    });
+    expect(previousPeriodRange('2026-03-01', '2026-03-31')).toEqual({
+      from: '2026-02-01',
+      to: '2026-02-28',
+    });
+    // Mid-month clamp keeps partial months aligned against matching prior month-to-date bounds.
+    expect(monthToDateRanges('2026-12', '2026-12-05')).toEqual({
+      range: { from: '2026-12-01', to: '2026-12-05' },
+      prevRange: { from: '2026-11-01', to: '2026-11-05' },
+      isIncompleteMonth: true,
+    });
+    expect(monthToDateRanges('2026-03', '2026-03-31')).toEqual({
+      range: { from: '2026-03-01', to: '2026-03-31' },
+      prevRange: { from: '2026-02-01', to: '2026-02-28' },
+      isIncompleteMonth: false,
+    });
+    expect(monthToDateRanges('2026-11', '2026-12-05')).toEqual({
+      range: { from: '2026-11-01', to: '2026-11-30' },
+      prevRange: { from: '2026-10-01', to: '2026-10-31' },
+      isIncompleteMonth: false,
+    });
+    expect(monthToDateRanges('2026-03', '2026-03-30')).toEqual({
+      range: { from: '2026-03-01', to: '2026-03-30' },
+      prevRange: { from: '2026-02-01', to: '2026-02-28' },
+      isIncompleteMonth: true,
     });
     expect(previousPeriodRange('2024-03-01', '2024-03-01')).toEqual({
       from: '2024-02-29',
