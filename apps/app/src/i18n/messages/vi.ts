@@ -41774,6 +41774,7 @@ export const vi = {
     edit: 'Sửa',
     done: 'Xong',
     accountSecurity: 'Bảo mật tài khoản',
+    connectedDevices: 'Thiết bị và kết nối',
     profileAvatar: {
       title: 'Ảnh đại diện',
       hint: 'Hỗ trợ JPEG, PNG hoặc WebP tối đa 2 MB. Dữ liệu ẩn của ảnh tự động được xóa.',

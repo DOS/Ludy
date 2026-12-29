@@ -41746,6 +41746,7 @@ export const en = {
     edit: 'Edit',
     done: 'Done',
     accountSecurity: 'Account security',
+    connectedDevices: 'Devices & connections',
     profileAvatar: {
       title: 'Profile photo',
       hint: 'JPEG, PNG, or WebP up to 2 MB. Photo metadata is removed automatically.',
