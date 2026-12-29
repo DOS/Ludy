@@ -135,7 +135,7 @@ export const accountingVi = {
       },
       {
         q: 'Bảng lương và hồ sơ nhân viên nằm ở đâu?',
-        a: 'Hồ sơ nhân sự, chấm công và bảng lương nằm riêng ở Ludy HRM (/nhan-su), giữ kín lương cá nhân và chỉ chuyển bút toán tổng hợp sang Ludy Finance.',
+        a: 'Hồ sơ nhân sự, chấm công và bảng lương nháp nằm riêng ở Ludy HRM (/nhan-su), giữ kín lương cá nhân; việc chuyển bút toán tổng hợp sang Ludy Finance sẽ mở khi chốt kỳ lương chính thức ra mắt.',
       },
       {
         q: 'Đẩy dữ liệu sang MISA SME có tiện không?',

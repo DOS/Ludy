@@ -11,30 +11,30 @@ export const hrmVi = {
   meta: {
     title: 'Ludy HRM: hồ sơ nhân viên, chấm công, bảng lương và tuyển dụng cho SME',
     description:
-      'Ludy HRM gom hồ sơ mã hóa riêng từng nhân viên, hợp đồng lao động, chấm công, phép năm, bảng lương, bảng kê bảo hiểm và tuyển dụng gọn cho doanh nghiệp nhỏ.',
+      'Ludy HRM gom hồ sơ mã hóa riêng từng nhân viên, hợp đồng lao động, chấm công, phép năm, tính lương nháp và tuyển dụng gọn cho doanh nghiệp nhỏ.',
   },
   ogTitle: 'Hồ sơ nhân viên, bảng công, tính lương và tuyển dụng trong một nơi.',
   crumbLabel: 'Đường dẫn',
   hero: {
-    title: 'Hồ sơ nhân sự, bảng công, tính lương và tuyển dụng gọn cho SME.',
-    lead: `Giữ kín lương từng người cho chủ doanh nghiệp, tự tính BHXH và thuế TNCN không lệch một đồng, để ${N.finance} rà biến động trên mã ẩn danh.`,
+    title: 'Hồ sơ nhân sự, bảng công, tính lương nháp và tuyển dụng gọn cho SME.',
+    lead: `Giữ kín lương từng người cho chủ doanh nghiệp, tính nháp lương, BHXH và thuế TNCN theo quy tắc đang chờ kế toán xác nhận, để ${N.finance} rà biến động trên mã ẩn danh.`,
     primary: 'Dùng thử miễn phí',
     secondary: 'Tự host miễn phí',
     note: 'Mở tài khoản Ludy Cloud dùng ngay, hoặc tự cài mã nguồn mở AGPL-3.0 trên máy chủ riêng.',
   },
   how: {
-    title: 'Từ hồ sơ nhân sự đến kỳ lương cuối tháng',
+    title: 'Từ hồ sơ nhân sự đến kỳ lương nháp cuối tháng',
     lead: 'Vừa vặn cho công ty 3 đến 30 người, tắt AI vẫn chạy trọn vẹn.',
     steps: [
       { name: 'Lưu hồ sơ & hợp đồng', body: 'Thêm nhân viên, người phụ thuộc và hợp đồng. CCCD, MST, BHXH và số tài khoản được mã hóa riêng.', outcome: 'Mã hóa từng người', tone: 'neutral' },
       { name: 'Nhập công & phép năm', body: 'Dán bảng công từ Excel hoặc tải CSV. Tự báo khi vượt trần 40 giờ tăng ca và cộng dồn phép năm.', outcome: 'Đã kiểm giờ công', tone: 'ok' },
-      { name: 'Tính lương & rà lệch', body: `Phần mềm tự tính BHXH, thuế TNCN, lương tháng 13; ${N.finance} báo dòng biến động trên mã ẩn danh.`, outcome: 'Kỳ lương nháp', tone: 'accent' },
-      { name: 'Xuất sổ & chuyển sổ cái', body: 'Xuất Sổ quản lý lao động, báo cáo 01/PLI và gửi tổng chi phí sang Ludy Finance không lộ lương cá nhân.', outcome: 'Kín lương cá nhân', tone: 'ok' },
+      { name: 'Tính lương nháp & rà lệch', body: `Tính nháp BHXH, thuế TNCN, lương tháng 13 theo quy tắc cố định; ${N.finance} báo dòng biến động trên mã ẩn danh.`, outcome: 'Kỳ lương nháp', tone: 'accent' },
+      { name: 'Xuất sổ lao động', body: 'Xuất Sổ quản lý lao động và báo cáo 01/PLI từ hồ sơ nhân sự. Chốt lương và chuyển sang Ludy Finance sắp ra mắt.', outcome: 'Kín lương cá nhân', tone: 'ok' },
     ],
   },
   groups: {
     title: 'Năm mảng nhân sự cốt lõi cho doanh nghiệp nhỏ',
-    lead: 'Đủ việc từ lúc tuyển người mới, theo dõi công phép đến lúc chốt lương và xuất báo cáo lao động.',
+    lead: 'Đủ việc từ lúc tuyển người mới, theo dõi công phép đến lúc tính nháp lương và xuất báo cáo lao động.',
     items: [
       {
         id: 'ho-so-va-hop-dong',
@@ -52,18 +52,18 @@ export const hrmVi = {
         lead: 'Nhập bảng công tháng trong vài giây bằng cách dán thẳng từ Excel và nối ngày nghỉ sang kỳ lương.',
         points: [
           'Dán bảng chấm công hoặc tải CSV, TSV để nhập nghỉ không lương, làm đêm và tăng ca có kiểm lỗi sẵn',
-          'Cảnh báo ngay dòng vượt trần tăng ca 40 giờ/tháng theo Bộ luật Lao động trước khi chốt kỳ lương',
+          'Cảnh báo ngay dòng vượt trần tăng ca 40 giờ/tháng theo Bộ luật Lao động khi rà kỳ lương nháp',
           'Sổ phép năm tự tính theo tháng làm việc, cộng thêm 1 ngày mỗi 5 năm thâm niên và đồng bộ một chạm',
         ],
       },
       {
         id: 'bang-luong-va-hach-toan',
-        title: 'Bảng lương, bảo hiểm, thuế và phân quyền kín lương',
-        lead: 'Tính lương chuẩn từng đồng, không lệch làm tròn. Chủ doanh nghiệp xem chi tiết, kế toán chỉ thấy tổng bộ phận.',
+        title: 'Bảng lương nháp, bảo hiểm, thuế và phân quyền kín lương',
+        lead: 'Tính nháp trên quy tắc đang chờ kế toán xác nhận. Chủ doanh nghiệp xem chi tiết; khi tính năng chốt kỳ ra mắt, kế toán chỉ thấy tổng.',
         points: [
-          'Tính lương gộp, 5 quỹ BHXH/BHYT/BHTN, giảm trừ gia cảnh, thuế TNCN, lương tháng 13 và trợ cấp thôi việc',
+          'Tính nháp lương gộp, 5 quỹ BHXH/BHYT/BHTN, giảm trừ gia cảnh, thuế TNCN, lương tháng 13 và trợ cấp thôi việc',
           'Phân quyền kín lương cá nhân: chỉ chủ doanh nghiệp và quản trị viên mở được chi tiết lương từng người',
-          'Sẵn mẫu xuất file lương từng ngân hàng, bảng kê D02-LT, 05/KK-TNCN, 05/QTT-TNCN và bút toán tổng hợp',
+          'Rà soát kỳ lương nháp từng nhân viên; các bước cần kỳ đã duyệt như file ngân hàng và hạch toán nằm ở mục Sắp ra mắt',
         ],
       },
       {
@@ -83,18 +83,18 @@ export const hrmVi = {
         points: [
           'Hệ thống đổi tên thành mã tạm (E1, E2, C1) và chặn tuyệt đối họ tên, CCCD, BHXH, số tài khoản trước khi gọi AI',
           'Báo ngay khoản lương lệch trên 20%, nhân sự mới nghỉ, tăng ca vượt trần và gợi ý câu hỏi phỏng vấn',
-          'Tắt AI hoặc hết hạn mức tháng, toàn bộ tính lương, chấm công, xuất sổ 01/PLI và tuyển dụng vẫn chạy đủ',
+          'Tắt AI hoặc hết hạn mức tháng, toàn bộ tính lương nháp, chấm công, xuất sổ 01/PLI và tuyển dụng vẫn chạy đủ',
         ],
       },
     ],
   },
   soon: {
     title: 'Đang hoàn thiện tiếp',
-    lead: 'Hoàn tất chốt kỳ lương chính thức, xuất XML thuế và ký hợp đồng liền mạch với Ludy eSign.',
+    lead: 'Chốt kỳ lương chính thức, file chi lương, bảng kê từ kỳ đã duyệt và ký hợp đồng qua Ludy eSign đang hoàn thiện.',
     label: 'Sắp ra mắt',
     items: [
-      { title: 'Chốt kỳ lương chính thức & chuyển bút toán tự động', body: 'Khóa kỳ lương sau khi bạn xác nhận, xuất file chuyển khoản ngân hàng và đẩy tổng chi phí sang Ludy Finance.' },
-      { title: 'Xuất XML thuế chuẩn HTKK & gửi phiếu lương bảo mật', body: 'Tạo tệp XML khai thuế TNCN và gửi phiếu lương riêng qua email có bảo vệ quyền riêng tư.' },
+      { title: 'Chốt kỳ lương chính thức, file ngân hàng & hạch toán Finance', body: 'Mở khóa chốt lương (2FA) sau khi kế toán xác nhận quy tắc, xuất file chuyển khoản ngân hàng, mã VietQR chi lương và đẩy tổng chi phí sang Ludy Finance.' },
+      { title: 'Bảng kê D02-LT, 05/KK-TNCN, 05/QTT-TNCN, XML thuế & phiếu lương', body: 'Xuất bảng kê BHXH/TNCN từ kỳ đã duyệt (D02-LT, 05/KK-TNCN, 05/QTT-TNCN), tạo XML HTKK và phát hành/gửi phiếu lương bảo mật qua email.' },
       { title: 'Ký hợp đồng lao động trực tiếp qua Ludy eSign', body: 'Gửi hợp đồng từ hồ sơ nhân sự sang Ludy eSign chỉ trong một chạm kèm nhắc hạn gia hạn.' },
     ],
   },
@@ -103,7 +103,7 @@ export const hrmVi = {
     lead: `${N.finance} là đồng nghiệp AI tài chính do ${N.gm} điều phối. Toàn bộ phép tính lương và chấm công do phần mềm tự xử lý, tắt AI vẫn chạy đủ.`,
     doesTitle: `${N.finance} làm`,
     does: [
-      'Gắn cờ khoản lương biến động trên 20%, tăng ca vượt trần và giải thích phiếu lương từ dữ liệu ẩn danh',
+      'Gắn cờ khoản lương nháp biến động trên 20%, tăng ca vượt trần và giải thích dòng lương từ dữ liệu ẩn danh',
       'Rà hồ sơ còn thiếu, hạn thử việc và hợp đồng sắp hết hạn trước khi bạn xuất báo cáo 01/PLI',
       'Tóm tắt mức độ phù hợp của ứng viên và gợi ý câu hỏi phỏng vấn mà không đọc tên thật',
     ],
@@ -120,11 +120,11 @@ export const hrmVi = {
     items: [
       {
         title: 'Chủ doanh nghiệp 3 đến 30 nhân sự',
-        body: 'Quản lý hợp đồng, phép năm, kỳ lương và tuyển dụng tại một nơi mà không lo lộ lương cá nhân.',
+        body: 'Quản lý hợp đồng, phép năm, kỳ lương nháp và tuyển dụng tại một nơi mà không lo lộ lương cá nhân.',
       },
       {
         title: 'Công ty có kế toán nội bộ hoặc dịch vụ',
-        body: 'Chủ công ty giữ bảng lương chi tiết ở Ludy HRM; kế toán chỉ xem và duyệt tổng chi phí theo bộ phận.',
+        body: 'Chủ công ty giữ bảng lương nháp chi tiết ở Ludy HRM; khi tính năng chốt kỳ lương ra mắt, kế toán chỉ xem tổng chi phí theo bộ phận.',
       },
       {
         title: 'Đội ngũ tự cài đặt',
@@ -137,11 +137,11 @@ export const hrmVi = {
     items: [
       {
         q: 'Kế toán có xem được lương từng nhân viên không?',
-        a: 'Không, trừ khi bạn cấp quyền chủ sở hữu hoặc quản trị viên. Kế toán chỉ thấy bút toán lương tổng hợp theo bộ phận trong Ludy Finance.',
+        a: 'Không, trừ khi bạn cấp quyền chủ sở hữu hoặc quản trị viên. Khi tính năng chốt kỳ lương và hạch toán mở, kế toán cũng chỉ thấy tổng chi phí theo bộ phận trong Ludy Finance.',
       },
       {
         q: 'Hiện tôi dùng được những tính năng nào trong Ludy HRM?',
-        a: 'Bạn dùng ngay hồ sơ mã hóa, hợp đồng, chấm công, sổ phép năm, tuyển dụng, xuất Sổ quản lý lao động, báo cáo 01/PLI và chạy kỳ lương nháp.',
+        a: 'Bạn dùng ngay hồ sơ mã hóa, hợp đồng, chấm công, sổ phép năm, tuyển dụng, xuất Sổ quản lý lao động, báo cáo 01/PLI và tính, rà kỳ lương nháp.',
       },
       {
         q: 'CCCD và tài khoản ngân hàng được bảo vệ thế nào?',
@@ -149,16 +149,16 @@ export const hrmVi = {
       },
       {
         q: 'Ludy có tự chuyển tiền lương hay tự nộp BHXH không?',
-        a: 'Không. Ludy chuẩn bị sẵn file lương Excel theo mẫu ngân hàng và bảng kê D02-LT, 05/KK-TNCN, 05/QTT-TNCN để bạn rà rồi tải lên.',
+        a: 'Không. Ludy không tự chuyển tiền hay nộp tờ khai. Hiện bạn mới tính nháp và rà lương; file ngân hàng, mã VietQR chi lương và bảng kê D02-LT, 05/KK-TNCN, 05/QTT-TNCN sẽ mở khi ra mắt tính năng chốt kỳ lương.',
       },
       {
         q: 'Tắt AI thì Ludy HRM có chạy đầy đủ không?',
-        a: `Có. Toàn bộ hồ sơ, chấm công, phép năm, tính lương, xuất sổ và tuyển dụng chạy độc lập không cần AI. ${N.finance} hoàn toàn tùy chọn.`,
+        a: `Có. Toàn bộ hồ sơ, chấm công, phép năm, tính lương nháp, xuất sổ và tuyển dụng chạy độc lập không cần AI. ${N.finance} hoàn toàn tùy chọn.`,
       },
     ],
   },
   cta: {
-    title: 'Gom hồ sơ nhân sự và kỳ lương gọn lại với Ludy HRM',
+    title: 'Gom hồ sơ nhân sự và kỳ lương nháp gọn lại với Ludy HRM',
     body: 'Tạo tài khoản Ludy Cloud dùng thử miễn phí trong 1 phút, hoặc tự cài mã nguồn mở bằng Docker Compose.',
     primary: 'Dùng thử miễn phí',
     secondary: 'Xem cách tự host',
@@ -166,7 +166,7 @@ export const hrmVi = {
   fragments: {
     sample: 'Dữ liệu mẫu',
     hero: {
-      label: 'Kỳ lương nháp tháng 10/2026 trong Ludy HRM kèm biểu đồ chi phí, kiểm tra tự động và hạch toán tách biệt',
+      label: 'Kỳ lương nháp tháng 10/2026 trong Ludy HRM kèm biểu đồ chi phí, kiểm tra tự động và mô phỏng hạch toán tách biệt',
       runTitle: 'Kỳ lương tháng 10/2026',
       runState: 'Bản nháp',
       roleBadge: 'Chỉ Chủ sở hữu & Quản trị viên',
@@ -184,13 +184,13 @@ export const hrmVi = {
       lyBadge: 'Đề xuất',
       lyNote: 'Mã E1 tăng ca tăng 24% so với tháng 09 nhưng vẫn dưới trần 40 giờ. Hợp đồng thử việc mã E3 còn 9 ngày.',
       privacyBadge: 'Không gửi tên thật, CCCD hay số tài khoản cho AI',
-      handoffTitle: 'Chuyển sang Ludy Finance',
-      handoffSub: 'Bút toán tổng hợp theo bộ phận, duyệt chéo',
+      handoffTitle: 'Hạch toán sang Ludy Finance (sắp ra mắt)',
+      handoffSub: 'Minh họa bút toán tổng hợp khi tính năng chốt kỳ lương ra mắt',
       handoffLines: [
         ['Chi phí lương & bảo hiểm theo bộ phận', '222.748.000 ₫'],
         ['Phải trả lương (167,1 tr), BHXH & thuế (55,6 tr)', '222.748.000 ₫'],
       ],
-      gateNote: 'Kế toán chỉ thấy tổng bộ phận, không lộ lương cá nhân',
+      gateNote: 'Khi tính năng chốt kỳ lương ra mắt, kế toán chỉ thấy tổng bộ phận, không lộ lương cá nhân',
     },
     records: {
       title: 'Hồ sơ mã hóa riêng & theo dõi hợp đồng',
@@ -223,8 +223,8 @@ export const hrmVi = {
       ],
     },
     payroll: {
-      title: 'Tính lương, quyết toán & phân quyền kín lương',
-      sub: 'Chuẩn từng đồng, không lệch làm tròn',
+      title: 'Tính lương nháp & phân quyền kín lương',
+      sub: 'Quy tắc đang chờ kế toán xác nhận',
       calcItems: [
         { label: 'Bảo hiểm bắt buộc (5 quỹ)', value: 'BHXH, BHYT, BHTN phần nhân viên & doanh nghiệp' },
         { label: 'Thuế thu nhập cá nhân', value: 'Biểu lũy tiến từng phần hoặc khấu trừ 10%' },
@@ -232,9 +232,9 @@ export const hrmVi = {
       ],
       splitTitle: 'Tách biệt hiển thị giữa Chủ doanh nghiệp và Kế toán',
       ownerBoxTitle: 'Chủ sở hữu & Quản trị viên (Ludy HRM)',
-      ownerBoxBody: 'Xem lương từng người, phiếu lương, file ngân hàng và bảng kê D02-LT, 05/KK-TNCN, 05/QTT-TNCN.',
+      ownerBoxBody: 'Xem lương nháp từng người. Chốt lương, phiếu lương, file ngân hàng, VietQR và D02-LT, 05/KK-TNCN, 05/QTT-TNCN sắp ra mắt.',
       accountantBoxTitle: 'Kế toán duyệt chéo (Ludy Finance)',
-      accountantBoxBody: 'Chỉ thấy tổng chi phí theo tài khoản quản lý, bán hàng, sản xuất và cảnh báo chi tiền mặt.',
+      accountantBoxBody: 'Khi mở hạch toán, chỉ thấy tổng chi phí theo bộ phận và cảnh báo chi tiền mặt.',
     },
     recruiting: {
       title: 'Phễu tuyển dụng gọn & nhận việc một chạm',
@@ -260,7 +260,7 @@ export const hrmVi = {
       briefTitle: `${N.finance} tóm tắt sơ loại ứng viên C1`,
       briefBody: 'Đạt 4/4 kỹ năng bắt buộc, lương mong muốn trong khung. Gợi ý hỏi thêm kinh nghiệm mở đại lý tỉnh.',
       aiOffTitle: 'Khi tắt AI hoặc hết ngân sách tháng',
-      aiOffBody: `${N.finance} tạm nghỉ: toàn bộ tính lương, chấm công, phép năm, xuất sổ 01/PLI vẫn chạy đủ.`,
+      aiOffBody: `${N.finance} tạm nghỉ: toàn bộ tính lương nháp, chấm công, phép năm, xuất sổ 01/PLI vẫn chạy đủ.`,
     },
   },
 } satisfies AppPageCopy & { fragments: object };
