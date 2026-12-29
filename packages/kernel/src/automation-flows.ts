@@ -1189,8 +1189,6 @@ export const FLOW_PROPOSAL_PREPARERS: Readonly<Partial<Record<FlowProposalAction
     };
   },
 
-  [SIGN_FLOW_DRAFT_COMMAND]: (ctx, input, actorCtx) =>
-    prepareFlowSignDraftProposal(ctx, input, actorCtx),
 };
 
 async function prepareFlowSignDraftProposal(
@@ -1830,6 +1828,8 @@ export const flowProposalRequest = defineCommand({
       prepared = await prepareFlowPaymentReminderProposal(ctx, input, actorCtx);
     } else if (input.command === 'ads.campaign.launch') {
       prepared = await prepareFlowAdsCampaignLaunchProposal(ctx, input, actorCtx);
+    } else if (input.command === SIGN_FLOW_DRAFT_COMMAND) {
+      prepared = await prepareFlowSignDraftProposal(ctx, input, actorCtx);
     } else {
       const preparer = FLOW_PROPOSAL_PREPARERS[input.command];
       if (!preparer) {

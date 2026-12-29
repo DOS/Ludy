@@ -90,8 +90,8 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     userId: string,
     tag: string,
   ): Promise<{ id: string; storageKey: string; generation: string; sha256: string }> {
-    const storageKey = `orgs/${targetOrgId}/sign/${tag}-${randomUUID()}.pdf`;
     const sha256 = randomUUID().replaceAll('-', '').padEnd(64, 'a').slice(0, 64);
+    const storageKey = `org/${targetOrgId}/${sha256}`;
     const generation = `content:${sha256}`;
     const row = await admin(async (c) => {
       const res = await c.query<{ id: string }>(
