@@ -1426,15 +1426,17 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       category: 'money',
     });
 
-    // "Xin chào" acts as a greeting just like "Chào" and never defers an R3 transfer to a referenced coworker.
-    const xinChaoMsg = 'Xin chào @Ly, chuyển khoản 5 triệu cho ABC @Dy';
-    expect(
-      detectR2R3ActionIntent(extractCoworkerSegmentInfo(xinChaoMsg, 'finance').classificationText),
-    ).toMatchObject({
-      risk: 'R3',
-      category: 'money',
-    });
-    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(xinChaoMsg, 'sales').classificationText)).toBeNull();
+    // Greetings and non-task lead-ins ("Xin chào", "Phiền", "Hôm nay") never defer an R3 transfer across ','.
+    for (const lead of ['Xin chào', 'Phiền', 'Hôm nay']) {
+      const nonTaskLeadMsg = `${lead} @Ly, chuyển khoản 5 triệu cho ABC @Dy`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(nonTaskLeadMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(nonTaskLeadMsg, 'sales').classificationText)).toBeNull();
+    }
 
     // Commas inside decimal/thousands amounts after a mention must NOT be treated as clause breaks.
     for (const amount of ['5,5 triệu', '5,000,000']) {
@@ -1653,5 +1655,19 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
     });
     expect(extractCoworkerSegment(numberedListMsg, 'sales')).toContain('Cập nhật CRM');
     expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(numberedListMsg, 'sales').classificationText)).toBeNull();
+
+    // A third mention after the next coworker's own task must NOT retroactively defer an earlier R3 transfer.
+    for (const thirdTail of ['@Vy tóm tắt doanh thu', ', cc @Vy']) {
+      const threeMentionTaskMsg = `Kiểm tra số dư @Ly, chuyển khoản 5 triệu cho ABC @Dy cập nhật CRM ${thirdTail}`;
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(threeMentionTaskMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(threeMentionTaskMsg, 'sales').classificationText),
+      ).toBeNull();
+    }
   });
 });

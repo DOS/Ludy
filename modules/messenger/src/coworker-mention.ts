@@ -801,20 +801,22 @@ export function extractCoworkerSegmentInfo(
     let curEnd = fromEndIdx;
     let curIsAction = fromIsAction;
     let prevLinkEndedWithBreak = false;
+    let prevLinkBlockedByTask = false;
     let result = false;
     const stopNonDeferable = (curKey: number): void => {
-      // Keep earlier valid links deferable only when the link entering curEnd did not end with a clause break.
+      // Keep earlier valid links deferable only when the link entering curEnd did not end with a clause break
+      // and the text directly after curEnd is not that mention's own separate task.
       if (curEnd > fromEndIdx) {
         visited.pop();
         canDeferCache.set(curKey, false);
-        result = !prevLinkEndedWithBreak;
+        result = !prevLinkEndedWithBreak && !prevLinkBlockedByTask;
       }
     };
     while (curEnd + 1 < nSpans) {
       const curKey = curEnd * 2 + (curIsAction ? 1 : 0);
       const prior = canDeferCache.get(curKey);
       if (prior !== undefined) {
-        result = prior || (curEnd > fromEndIdx && !prevLinkEndedWithBreak);
+        result = prior || (curEnd > fromEndIdx && !prevLinkEndedWithBreak && !prevLinkBlockedByTask);
         break;
       }
       visited.push(curKey);
@@ -885,7 +887,10 @@ export function extractCoworkerSegmentInfo(
         break;
       }
       if (!nextAfter) break;
+      const rawDirectAfter = nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length);
+      const directHasNoBreak = !/^\s*(?:[;\n,]|[.!?](?:\s|$))/.test(rawDirectAfter);
       prevLinkEndedWithBreak = rawBetweenEndsWithBreak;
+      prevLinkBlockedByTask = directHasNoBreak && isSeparateTaskTail(nextTrailing);
       curEnd = nextEnd;
       curIsAction = betweenIsAction;
     }
@@ -967,9 +972,9 @@ export function extractCoworkerSegmentInfo(
       : null;
     const canDeferLeading =
       !leadingIsSharedContext &&
-      (/^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing) || detectR2R3ActionIntent(trailingText) !== null
+      (/^\s*(?:[;\n]|[.!?](?:\s|$))/.test(rawTrailing)
         ? leadingIsNonGreeting
-        : leadingIsAction);
+        : leadingIsAction || leadingIsTask);
     if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(groupEndIdx, leadingIsAction)) {
       deferredLeading = trimOuterEdges(
         softTailMatch ? rawTrailing.slice(softTailMatch[0].length) : trailingText,
