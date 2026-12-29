@@ -436,6 +436,26 @@ suite('the "minutes draft ready" notice (#3730)', () => {
       expect(attRendered).not.toBeNull();
       expect(attRendered?.text).toContain(SECRET_ANSWER);
 
+      // Muting meetings.summary_ready after queueing immediately fails closed at render time for internal attendee (null -> no email).
+      await sqlAdmin(`INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, $3)`, [orgId, users.attendee, KIND]);
+      try {
+        const attAfterMute = await summaryReadyMailTemplate.render({
+          messageId: attMail.id,
+          sourceId: meetingId,
+          subject: attMail.subject,
+          payload: attMail.payload,
+          publicUrl: 'https://ludy.test',
+          inboundAddress: null,
+          brand: 'Ludy',
+          execute: async () => undefined as never,
+          queryBriefing: <T>(name: string, arg: unknown) =>
+            memberBriefingRuntime(worker, orgId, { memberUserId: users.attendee as string, mailId: attMail.id }).query<T>(name, arg),
+        });
+        expect(attAfterMute).toBeNull();
+      } finally {
+        await sqlAdmin(`DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = $3`, [orgId, users.attendee, KIND]);
+      }
+
       // Turning opt-in OFF before render immediately fails closed for the internal attendee (null -> no email).
       await exec('recorder', 'meetings.summary_mail.set', { sendToInternalAttendees: false });
       const attAfterOptOut = await summaryReadyMailTemplate.render({
@@ -451,6 +471,26 @@ suite('the "minutes draft ready" notice (#3730)', () => {
           memberBriefingRuntime(worker, orgId, { memberUserId: users.attendee as string, mailId: attMail.id }).query<T>(name, arg),
       });
       expect(attAfterOptOut).toBeNull();
+
+      // Muting meetings.summary_ready after queueing also fails closed for the recorder (blocks both rich preview and link-only fallback).
+      await sqlAdmin(`INSERT INTO ludy_kernel.notification_mute (org_id, user_id, kind) VALUES ($1, $2, $3)`, [orgId, users.recorder, KIND]);
+      try {
+        const recAfterMute = await summaryReadyMailTemplate.render({
+          messageId: recMail.id,
+          sourceId: meetingId,
+          subject: recMail.subject,
+          payload: recMail.payload,
+          publicUrl: 'https://ludy.test',
+          inboundAddress: null,
+          brand: 'Ludy',
+          execute: async () => undefined as never,
+          queryBriefing: <T>(name: string, arg: unknown) =>
+            memberBriefingRuntime(worker, orgId, { memberUserId: users.recorder as string, mailId: recMail.id }).query<T>(name, arg),
+        });
+        expect(recAfterMute).toBeNull();
+      } finally {
+        await sqlAdmin(`DELETE FROM ludy_kernel.notification_mute WHERE org_id = $1 AND user_id = $2 AND kind = $3`, [orgId, users.recorder, KIND]);
+      }
 
       // Deleting/clearing preview degrades gracefully to link-only for the active recorder.
       await sqlAdmin('DELETE FROM ludy_meetings.summary_mail_preview WHERE org_id = $1 AND meeting_id = $2', [orgId, meetingId]);
