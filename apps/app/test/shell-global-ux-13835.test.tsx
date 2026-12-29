@@ -259,7 +259,7 @@ describe('Expanded Cmd+K palette groups and builders', () => {
     const selectEvent = vi.fn();
     const calendarEntries = buildCalendarEventPaletteEntries({
       events: [
-        { id: 'ev1', title: 'Họp giao ban tuần', startsAt: '2026-12-30T20:00:00Z', allDay: false, timeZone: 'Asia/Ho_Chi_Minh' },
+        { id: 'ev1', title: 'Họp giao ban tuần', startsAt: '2026-12-30T20:00:00Z', allDay: false, timeZone: 'America/New_York' },
         { id: 'ev2', title: 'Ký hợp đồng ABC', startsAt: '2026-12-31T00:00:00Z', allDay: true, timeZone: 'Asia/Ho_Chi_Minh' },
       ],
       query: 'giao ban',
@@ -328,5 +328,12 @@ describe('static hygiene for #13835 new files', () => {
       expect(src).not.toMatch(/\btitle=/);
       expect(src).not.toMatch(/\b(?:bg|text|border)-(?:amber|yellow|green|emerald|red|rose|blue|slate|gray|zinc|neutral)-\d{2,3}\b/);
     }
+  });
+
+  it('defers global ? open via macrotask (setTimeout 0) rather than queueMicrotask', () => {
+    const orgLayoutSrc = readFileSync(new URL('../src/routes/org-layout.tsx', import.meta.url), 'utf8');
+    expect(orgLayoutSrc).not.toContain('queueMicrotask(() => {');
+    expect(orgLayoutSrc).toContain('pendingShortcutTimer = setTimeout(');
+    expect(orgLayoutSrc).toContain('clearPendingShortcut();');
   });
 });

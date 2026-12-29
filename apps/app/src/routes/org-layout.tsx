@@ -727,6 +727,17 @@ export function OrgLayout() {
     staleTime: 30_000,
     retry: false,
   });
+  const projectsTruncated = projectsPaletteQuery.data?.truncated === true;
+  const projectsSearchBaseOpts = orpc.projects.list.queryOptions({
+    input: { search: term ?? undefined, limit: MAX_PALETTE_EXPANDED_RESULTS },
+  });
+  const projectsSearchQuery = useQuery({
+    ...projectsSearchBaseOpts,
+    queryKey: [...projectsSearchBaseOpts.queryKey, slug],
+    enabled: projectsOn && Boolean(org) && projectsTruncated && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
   const tasksBaseOpts = orpc.tasks.list.queryOptions({
     input: {
       filters: { v: 1, all: [{ field: 'search', op: 'contains', value: term ?? '' }] },
@@ -792,7 +803,7 @@ export function OrgLayout() {
             (socialOn && Boolean(org) && conversationsFound.isFetching) ||
             (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching)) ||
             (crmOn && Boolean(org) && (dealsFound.isFetching || contactsFound.isFetching)) ||
-            (projectsOn && Boolean(org) && projectsPaletteQuery.isFetching) ||
+            (projectsOn && Boolean(org) && (projectsPaletteQuery.isFetching || projectsSearchQuery.isFetching)) ||
             (Boolean(org) && (tasksFound.isFetching || calendarFound.isFetching)) ||
             (signOn && Boolean(org) && signFound.isFetching)
           ? 'searching'
@@ -806,8 +817,16 @@ export function OrgLayout() {
   // Alt+Q opens the quick capture modal when the notes module is active and focus is not in an editable field.
   // `[` toggles the desktop secondary sidebar menu when the route owns one and focus is not in an editable field.
   useEffect(() => {
+    let pendingShortcutTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPendingShortcut = () => {
+      if (pendingShortcutTimer !== null) {
+        clearTimeout(pendingShortcutTimer);
+        pendingShortcutTimer = null;
+      }
+    };
     const onKey = (event: KeyboardEvent) => {
       if (isPaletteShortcut(event)) {
+        clearPendingShortcut();
         event.preventDefault();
         setShortcutsOpen(false);
         setPaletteOpen((open) => !open);
@@ -827,6 +846,7 @@ export function OrgLayout() {
         menuOpen ||
         (vyMobileOpen ? openDialogCount > 1 : hasOpenModalDialog(doc));
       if (isVyDrawerToggleShortcut(event, { isVyWorkspace: isVyWorkspaceRef.current, modalOpen: vyModalBlocked })) {
+        clearPendingShortcut();
         event.preventDefault();
         if (vyDrawerOpen) setVyPrompt(null);
         setVyDrawerOpen((open) => !open);
@@ -840,12 +860,14 @@ export function OrgLayout() {
           activeElement,
         })
       ) {
-        // Defer one microtask so route-level `?` handlers mounted after OrgLayout (Mail, My Work, Projects, eSign)
-        // can call event.preventDefault() and take precedence regardless of listener registration order.
-        queueMicrotask(() => {
+        // Defer one macrotask (not microtask) so route-level bubble window `?` handlers mounted after OrgLayout
+        // (My Work, eSign envelopes, finance batch grids) finish running and can cancel via event.preventDefault().
+        clearPendingShortcut();
+        pendingShortcutTimer = setTimeout(() => {
+          pendingShortcutTimer = null;
           if (event.defaultPrevented) return;
           setShortcutsOpen(true);
-        });
+        }, 0);
         return;
       }
       if (
@@ -857,6 +879,7 @@ export function OrgLayout() {
           activeElement,
         })
       ) {
+        clearPendingShortcut();
         event.preventDefault();
         setMenuOpen(false);
         setPaletteOpen(false);
@@ -877,6 +900,7 @@ export function OrgLayout() {
           activeElement,
         })
       ) {
+        clearPendingShortcut();
         event.preventDefault();
         // secondarySidebarRef.current is only mounted when the desktop sidebar is expanded.
         const collapsingFromSecondary =
@@ -889,7 +913,10 @@ export function OrgLayout() {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      clearPendingShortcut();
+      window.removeEventListener('keydown', onKey);
+    };
   }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
 
   // Capture-phase `?` handler active only while GlobalShortcutsDialog is open so pressing `?` closes it
@@ -1219,7 +1246,16 @@ export function OrgLayout() {
     const projectEntries =
       settled && projectsOn && Boolean(org) && term !== null && !projectsPaletteQuery.isError && Array.isArray(projectsPaletteQuery.data?.projects)
         ? buildProjectPaletteEntries({
-            projects: projectsPaletteQuery.data.projects,
+            projects: (() => {
+              const baseProjects = projectsPaletteQuery.data.projects;
+              const extraProjects =
+                projectsTruncated && !projectsSearchQuery.isError && Array.isArray(projectsSearchQuery.data?.projects)
+                  ? projectsSearchQuery.data.projects
+                  : [];
+              if (extraProjects.length === 0) return baseProjects;
+              const seen = new Set(baseProjects.map((p) => p.id));
+              return [...baseProjects, ...extraProjects.filter((p) => !seen.has(p.id))];
+            })(),
             query: term,
             onSelect: (project) => {
               void navigate({ to: '/$slug/projects/$id', params: { slug, id: project.id } });
@@ -1354,7 +1390,7 @@ export function OrgLayout() {
       ...conversationEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, conversationsFound.data, employeesFound.data, dealsFound.data, dealsFound.isError, contactsFound.data, contactsFound.isError, projectsPaletteQuery.data, projectsPaletteQuery.isError, tasksFound.data, tasksFound.isError, signFound.data, signFound.isError, calendarFound.data, calendarFound.isError, calendarTimeZone, financeOn, crmOn, notesOn, projectsOn, signOn, messengerOn, socialOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, conversationsFound.data, employeesFound.data, dealsFound.data, dealsFound.isError, contactsFound.data, contactsFound.isError, projectsPaletteQuery.data, projectsPaletteQuery.isError, projectsTruncated, projectsSearchQuery.data, projectsSearchQuery.isError, tasksFound.data, tasksFound.isError, signFound.data, signFound.isError, calendarFound.data, calendarFound.isError, calendarTimeZone, financeOn, crmOn, notesOn, projectsOn, signOn, messengerOn, socialOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,

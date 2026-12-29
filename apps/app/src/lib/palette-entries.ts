@@ -839,7 +839,8 @@ export function buildCalendarEventPaletteEntries({
 
   matches.sort((a, b) => a.score - b.score || a.index - b.index);
   return matches.slice(0, MAX_PALETTE_EXPANDED_RESULTS).map(({ event }) => {
-    const dateYmd = localYmdFromIso(event.startsAt, event.timeZone || timeZone);
+    // Always use the viewer's timezone so both the label and `?view=day&date=` match CalendarPage layout.
+    const dateYmd = localYmdFromIso(event.startsAt, timeZone);
     const detailParts = [formatDate(dateYmd ?? event.startsAt), event.allDay ? allDayLabel : null].filter(
       (part): part is string => Boolean(part),
     );
