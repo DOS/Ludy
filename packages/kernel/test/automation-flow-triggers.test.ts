@@ -278,7 +278,7 @@ describe('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published flows (
       employeeName: 'Nguyen Van A',
       salary: '35000000',
       email: 'a@example.test',
-      cccd: '079099000123',
+      cccd: 'ID-SYNTHETIC-001',
       reason: 'Medical emergency',
     });
     expect(camel.recordId).toBe(REQUEST_ID);
@@ -289,7 +289,7 @@ describe('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published flows (
     expect(serialized).not.toContain('Nguyen Van A');
     expect(serialized).not.toContain('35000000');
     expect(serialized).not.toContain('a@example.test');
-    expect(serialized).not.toContain('079099000123');
+    expect(serialized).not.toContain('ID-SYNTHETIC-001');
     expect(serialized).not.toContain('Medical emergency');
 
     const snake = normalizeTriggerEvent('hr.approval.waiting', {
