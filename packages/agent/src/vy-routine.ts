@@ -929,7 +929,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
 
   // HR operations pulse (Vy coordinates aggregate counts-only read; never creates shared tasks)
   const hasExplicitHrCue =
-    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|offboarding(?:\s+(?:gaps?|checklist))?|exit\s+journey|journey\s+gaps?|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
+    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|offboarding(?:\s+(?:gaps?|checklist))?|exit\s+journey|journey\s+gaps?|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hop\s+dong\s+(?:nhan\s+vien|nhan\s+su)\s+(?:sap\s+)?het\s+han|employee\s+contracts?\s+expir\w*|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
       folded,
     ) ||
     /(?<!\bbang\s)(?<!\bluong\s)(?<!\bpayroll\s)\bnhan\s+su(?:\s+(?:cua|dang|trong|bi)){0,2}\s+(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)\b/.test(
@@ -943,7 +943,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
       folded,
     );
   const hasAmbiguousHrTerm =
-    /\b(?:contract\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|hoi\s+nhap)\b/.test(
+    /\b(?:contracts?\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|hoi\s+nhap)\b/.test(
       folded,
     );
   const hasHrPulse =
@@ -963,7 +963,7 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
     folded,
   );
   const hasFinanceOverview =
-    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|cash\s*flow|accounting|finance|payroll)\b/.test(
+    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|(?<!\bso\s)(?<!\bchat\s)(?<!\bkhoi\s)luong|cash\s*flow|accounting|finance|payroll)\b/.test(
       folded,
     ) ||
     (!hasHrPulse && /\bnhan\s+su\b/.test(folded));
@@ -1017,6 +1017,12 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
     } else {
       steps[steps.length - 1] = { ...DEFAULT_STEP_BY_READ.today_summary };
     }
+  }
+
+  // Any routine containing hr_operations_pulse never creates shared tasks at runtime,
+  // so normalize every step's actionKind to 'none' to keep previews truthful.
+  if (steps.some((s) => s.domainRead === 'hr_operations_pulse')) {
+    return steps.map((s) => (s.actionKind === 'none' ? s : { ...s, actionKind: 'none' }));
   }
 
   return steps;
@@ -1145,7 +1151,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (hr_operations_pulse must always use actionKind "none").',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (if any step uses hr_operations_pulse, every step must use actionKind "none").',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',
@@ -1271,12 +1277,15 @@ export function validateVyRoutineDraftAiOutput(
       stepKey,
       coworkerKey: step.coworkerKey as VyRoutineDraftCoworker,
       domainRead,
-      actionKind: domainRead === 'hr_operations_pulse' ? 'none' : (step.actionKind as VyRoutineDraftActionKind),
+      actionKind: step.actionKind as VyRoutineDraftActionKind,
     });
   }
   if (coworkerPlan.length === 0) return null;
 
-  const coworkers = deriveCoworkersFromPlan(coworkerPlan);
+  const normalizedPlan = coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')
+    ? coworkerPlan.map((s) => (s.actionKind === 'none' ? s : { ...s, actionKind: 'none' as const }))
+    : coworkerPlan;
+  const coworkers = deriveCoworkersFromPlan(normalizedPlan);
   const scheduleSummary = formatVyRoutineDraftScheduleSummary(scheduleKind, cronExpr, timezone, locale);
 
   return {
@@ -1287,7 +1296,7 @@ export function validateVyRoutineDraftAiOutput(
     scheduleSummary,
     timezone,
     coworkers,
-    coworkerPlan,
+    coworkerPlan: normalizedPlan,
     goalPrompt,
     approvalMode: 'safe_default',
     unhiredPolicy: data.unhiredPolicy ?? 'deterministic_fallback',

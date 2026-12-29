@@ -706,16 +706,54 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
     expect(esignExpiryDraft.coworkerPlan.some((s) => s.domainRead === 'sign_ops_pulse')).toBe(true);
     expect(esignExpiryDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
 
-    // AI-on output with review_task on hr_operations_pulse is normalized to actionKind: 'none'.
+    // "so luong" (count) must never falsely match payroll ("luong") and drag in finance_overview.
+    const countDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt',
+      locale: 'vi',
+    });
+    expect(countDraft.coworkers).toEqual(['gm']);
+    expect(countDraft.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+    expect(countDraft.title).toBe('Nhịp vận hành nhân sự định kỳ');
+
+    const employeeContractsEn = parseVyRoutineDraftDeterministic({
+      prompt: 'Check employee contracts expiring in 30 days',
+      locale: 'en',
+    });
+    expect(employeeContractsEn.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    const employeeContractsVi = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra hợp đồng nhân viên sắp hết hạn',
+      locale: 'vi',
+    });
+    expect(employeeContractsVi.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    // Mixed prompts with hr_operations_pulse normalize every step's actionKind to 'none'.
+    const mixedHrReceivables = parseVyRoutineDraftDeterministic({
+      prompt: 'Rà công nợ quá hạn và đề xuất nhân sự chờ duyệt',
+      locale: 'vi',
+    });
+    expect(mixedHrReceivables.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(true);
+    expect(mixedHrReceivables.coworkerPlan.some((s) => s.domainRead === 'finance_receivables')).toBe(true);
+    expect(mixedHrReceivables.coworkerPlan.every((s) => s.actionKind === 'none')).toBe(true);
+
+    // AI-on mixed plan with review_task on another step is normalized to actionKind: 'none' across all steps.
     const normalizedAi = validateVyRoutineDraftAiOutput(
       {
-        title: 'Nhịp vận hành nhân sự',
+        title: 'Nhịp vận hành nhân sự và công nợ',
         description: 'Chỉ trả về số đếm ẩn danh.',
         scheduleKind: 'weekly',
         cronExpr: '0 8 * * 1',
         timezone: 'Asia/Ho_Chi_Minh',
-        coworkers: ['gm'],
+        coworkers: ['gm', 'finance'],
         coworkerPlan: [
+          {
+            stepKey: 'ly_receivables',
+            coworkerKey: 'finance',
+            domainRead: 'finance_receivables',
+            actionKind: 'review_task',
+          },
           {
             stepKey: 'vy_hr_pulse',
             coworkerKey: 'gm',
@@ -723,12 +761,12 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
             actionKind: 'review_task',
           },
         ],
-        goalPrompt: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt.',
+        goalPrompt: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt và công nợ quá hạn.',
         unhiredPolicy: 'deterministic_fallback',
         maxProposalsPerRun: 5,
       },
-      { prompt: 'Every Monday 8am send HR operations pulse', locale: 'vi' },
+      { prompt: 'Every Monday 8am send HR operations pulse and receivables', locale: 'vi' },
     );
-    expect(normalizedAi?.coworkerPlan[0]?.actionKind).toBe('none');
+    expect(normalizedAi?.coworkerPlan.every((s) => s.actionKind === 'none')).toBe(true);
   });
 });
