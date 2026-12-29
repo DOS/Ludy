@@ -342,11 +342,16 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     );
     expect(Number(activeBytes.rows[0]?.bytes ?? 0)).toBeGreaterThanOrEqual(20 * 1024);
 
-    // Uploader who loses channel write/read access reads 0 rows.
+    // Uploader who loses channel write/read access reads 0 rows (use admin member so LAST_OWNER guard stays intact).
+    const memberStaged = await stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.member });
+    const memberBefore = await asTenant(a.orgId, { kind: 'user', userId: a.member }, (c) =>
+      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
+    );
+    expect(memberBefore.rows.map((r) => r.id)).toEqual([memberStaged.id]);
     await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [a.orgId, a.owner]);
+      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [a.orgId, a.member]);
     });
-    const lostAccessRows = await asTenant(a.orgId, { kind: 'user', userId: a.owner }, (c) =>
+    const lostAccessRows = await asTenant(a.orgId, { kind: 'user', userId: a.member }, (c) =>
       c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
     );
     expect(lostAccessRows.rows).toEqual([]);
