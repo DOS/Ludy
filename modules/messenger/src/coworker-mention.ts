@@ -305,7 +305,11 @@ export function extractCoworkerPrompt(
 const CONNECTOR_ONLY_RE = /^(?:va|and|cung|with|voi|hoac|or|[,;:/&+-])+$/i;
 const PUNCT_ONLY_RE = /^[\s.!?,;:/&+\-()]+$/;
 const TRIVIAL_PARTICLE_SET = new Set(['nhe', 'nha', 'a', 'voi', 'di', 'nao', 'please', 'pls', 'plz']);
-const GREETING_OR_PREFACE_RE = /^(?:chao|alo|hi|hello|hey|nho|team|moi nguoi)(?!\p{L})/iu;
+const GREETING_OR_PREFACE_LEAD_RE =
+  /^(?:(?:chao|alo|hi|hello|hey)(?:\s+(?:team|moi nguoi|anh|chi|em|cac ban))?|(?:nho|team|moi nguoi)(?:\s+(?:anh|chi|em|cac ban))?)[,!.:;\s]*/iu;
+const POLITE_LEAD_IN_RE =
+  /^(?:(?:hay|giup|nho|vui long|please|pls|plz|anh can|chi can|em can|toi can|minh can|anh|chi|em|toi|minh)\s+)+/i;
+const CLOSING_REMARK_RE = /^(?:cam on|thanks|thank you)(?:\s+(?:em|anh|chi|ban|moi nguoi|team))?[.!,\s]*$/i;
 const BARE_READ_VERB_RE =
   /^(?:hay\s+)?(?:tom tat|kiem tra|xem|liet ke|bao cao|phan tich|soan nhap|viet nhap|goi y|du thao|uoc tinh|tinh thu|summarize|check|review|list|report|analyze|draft|suggest|estimate)$/i;
 const IMPERATIVE_START_RE =
@@ -349,23 +353,46 @@ function isContinuationTail(text: string): boolean {
   return CONTINUATION_TAIL_NFC_RE.test(text.trim());
 }
 
+function stripGreetingPrefix(text: string): string {
+  let cur = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 3; i += 1) {
+    const next = cur.replace(GREETING_OR_PREFACE_LEAD_RE, '').trim();
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
 function isLeadingInstruction(text: string): boolean {
-  if (detectR2R3ActionIntent(text) !== null) return true;
-  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
+  const norm = stripGreetingPrefix(text);
+  if (norm.length === 0) return false;
+  if (detectR2R3ActionIntent(norm) !== null) return true;
   if (!READ_OR_DRAFT_ONLY_RE.test(norm)) return false;
   // Require an object beyond the bare verb so "Tóm tắt @Vy @Ly các giao dịch..." stays merged.
   return !isTrivialTrailingText(norm.replace(READ_OR_DRAFT_ONLY_RE, '').trim());
 }
 
 function isGreetingOrBareVerb(text: string): boolean {
-  const norm = stripDiacritics(text).replace(/\s+/g, ' ').trim();
-  return GREETING_OR_PREFACE_RE.test(norm) || BARE_READ_VERB_RE.test(norm);
+  const stripped = stripGreetingPrefix(text);
+  return stripped.length === 0 || BARE_READ_VERB_RE.test(stripped);
 }
 
-function getAdjacentRunEnd(nfc: string, allSpans: readonly MatchedSpan[], startIdx: number): number {
+function isTrivialOrClosingRemark(cleaned: string): boolean {
+  if (isTrivialTrailingText(cleaned)) return true;
+  const norm = stripDiacritics(cleaned).replace(/\s+/g, ' ').trim();
+  return CLOSING_REMARK_RE.test(norm);
+}
+
+function getAdjacentRunEnd(
+  nfc: string,
+  allSpans: readonly MatchedSpan[],
+  startIdx: number,
+  stopAtSemiOrNewline = false,
+): number {
   let runEnd = startIdx;
   while (runEnd + 1 < allSpans.length) {
     const gap = nfc.slice(allSpans[runEnd]!.end, allSpans[runEnd + 1]!.start);
+    if (stopAtSemiOrNewline && /[;\n]/.test(gap)) break;
     if (isConnectorOnlyGap(cleanSegmentText(gap))) {
       runEnd += 1;
       continue;
@@ -389,13 +416,13 @@ function canDeferSuffixChain(nfc: string, allSpans: readonly MatchedSpan[], from
     const startsWithSemiOrNl = /^\s*[;\n]/.test(rawBetween);
     const startsWithComma = /^\s*,/.test(rawBetween);
     if (!startsWithSemiOrNl && !startsWithComma) return false;
-    if (isTrivialTrailingText(cleanedBetween)) return false;
+    if (isTrivialOrClosingRemark(cleanedBetween)) return false;
     if (startsWithComma && !isLeadingInstruction(cleanedBetween)) return false;
 
-    const nextEnd = getAdjacentRunEnd(nfc, allSpans, curEnd + 1);
+    const nextEnd = getAdjacentRunEnd(nfc, allSpans, curEnd + 1, true);
     const nextAfter = allSpans[nextEnd + 1];
     const nextTrailing = cleanSegmentText(nfc.slice(allSpans[nextEnd]!.end, nextAfter ? nextAfter.start : nfc.length));
-    if (isTrivialTrailingText(nextTrailing)) return true;
+    if (isTrivialOrClosingRemark(nextTrailing)) return true;
     if (!nextAfter) return false;
     curEnd = nextEnd;
   }
@@ -475,9 +502,10 @@ export function extractCoworkerSegment(
     let trailingText = cleanSegmentText(rawTrailing);
     let hasTrailing = !isTrivialTrailingText(trailingText);
 
-    // For suffix-style instructions and 3+ coworker chains separated by ';', newline, or ',' (when the clause
-    // itself is an instruction), defer each intervening clause to the next mention group.
-    if (leadingIsAction && hasTrailing && nextSpan && canDeferSuffixChain(nfc, allSpans, groupEndIdx)) {
+    // For suffix-style instructions and 3+ coworker chains separated by ';', newline (gated on leadingIsNonGreeting
+    // so unlisted verbs like "Cập nhật CRM @Dy; chuyển khoản 5 triệu @Ly" defer cleanly), or ',' (gated on leadingIsAction).
+    const canDeferLeading = /^\s*[;\n]/.test(rawTrailing) ? leadingIsNonGreeting : leadingIsAction;
+    if (canDeferLeading && hasTrailing && nextSpan && canDeferSuffixChain(nfc, allSpans, groupEndIdx)) {
       deferredLeading = trailingText;
       trailingText = '';
       hasTrailing = false;
@@ -487,10 +515,11 @@ export function extractCoworkerSegment(
       if (hasLeading && hasTrailing) {
         const semiJoined = `${leadingText}; ${trailingText}`;
         const spaceJoined = `${leadingText} ${trailingText}`;
-        const trailingNorm = stripDiacritics(trailingText).trim();
+        const trailingNoPolite = stripDiacritics(trailingText).replace(/\s+/g, ' ').trim().replace(POLITE_LEAD_IN_RE, '');
         const isSplitReadVerbObject =
+          !/^\s*[,;:\n]/.test(rawTrailing) &&
           BARE_READ_VERB_RE.test(stripDiacritics(leadingText).trim()) &&
-          !IMPERATIVE_START_RE.test(trailingNorm);
+          !IMPERATIVE_START_RE.test(trailingNoPolite);
         const chosen =
           isSplitReadVerbObject ||
           actionIntentRank(detectR2R3ActionIntent(spaceJoined)) >

@@ -443,5 +443,49 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       'Tóm tắt giao dịch chuyển khoản tháng này',
     );
     expect(detectR2R3ActionIntent(extractCoworkerSegment(bareReadNoDeterminerMsg, 'gm'))).toBeNull();
+
+    // Greeting/preface before a substantive instruction still splits cleanly.
+    for (const msg of [
+      'Nhờ chuyển khoản 5 triệu cho ABC @Ly; @Dy gửi báo giá',
+      'Chào team, chuyển khoản 5 triệu cho ABC @Ly; @Dy gửi báo giá',
+    ]) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'finance'))).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(extractCoworkerSegment(msg, 'sales')).toBe('gửi báo giá');
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(msg, 'sales'))).toMatchObject({
+        risk: 'R2',
+        category: 'outbound',
+      });
+    }
+
+    // Suffix chain ending in a prefix clause or closing remark routes each clause to its own coworker.
+    const suffixThenPrefixMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly; @Dy gửi báo giá';
+    expect(extractCoworkerSegment(suffixThenPrefixMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixThenPrefixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(suffixThenPrefixMsg, 'sales')).toBe('gửi báo giá');
+
+    const suffixThenClosingMsg = 'Tóm tắt doanh thu @Vy\nchuyển khoản 5 triệu @Ly\nCảm ơn';
+    expect(extractCoworkerSegment(suffixThenClosingMsg, 'gm')).toBe('Tóm tắt doanh thu');
+    expect(extractCoworkerSegment(suffixThenClosingMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+
+    // Bare read verb followed by a comma/polite lead-in before an imperative stays gated as R3.
+    const commaPoliteR3Msg = 'Kiểm tra @Ly, giúp anh chuyển khoản 5 triệu cho ABC; @Dy gửi báo giá';
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(commaPoliteR3Msg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+    expect(extractCoworkerSegment(commaPoliteR3Msg, 'sales')).toBe('gửi báo giá');
+
+    // Unlisted verb in suffix style defers across ';' to the next coworker.
+    const unlistedSuffixMsg = 'Cập nhật CRM @Dy; chuyển khoản 5 triệu @Ly';
+    expect(extractCoworkerSegment(unlistedSuffixMsg, 'sales')).toBe('Cập nhật CRM');
+    expect(extractCoworkerSegment(unlistedSuffixMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedSuffixMsg, 'sales'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(unlistedSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
