@@ -1746,7 +1746,10 @@ export function MailPage() {
       discardDraftMutation.mutate(pendingDiscard);
       return;
     }
-    if (pendingDiscard.sessionId !== composerSessionIdRef.current || sendInFlightRef.current) {
+    // Only a send of this draft blocks it, not one still running for another mailbox.
+    const sendSessionId = activeSendOriginSessionRef.current;
+    const draftIsSending = sendSessionId !== null && inFlightSendSessionsRef.current.has(sendSessionId);
+    if (pendingDiscard.sessionId !== composerSessionIdRef.current || draftIsSending) {
       setPendingDiscard(null);
       return;
     }
