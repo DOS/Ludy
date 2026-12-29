@@ -422,6 +422,21 @@ describe('vnaccs-parser', () => {
       '105015,A11,2026-09-12,Công ty A,Máy,84713020,1000000',
       ',,,Công ty TNHH ABC,Máy công nghiệp,,500000',
     ].join('\n');
+    const suffixedCsv = [
+      'Số tờ khai,Loại hình,Ngày thông quan,Trị giá tính thuế (VND),Thuế NK (VND),Thuế TTĐB (VND),Thuế BVMT (đ),Thuế GTGT (VNĐ)',
+      '105016,A11,2026-09-12,100000000,5000000,1000000,200000,10620000',
+      'Tổng cộng,,,100000000,5000000,1000000,200000,10620000',
+    ].join('\n');
+    const suffixed = parseVnaccsCustomsDeclarations(
+      { kind: 'file', filename: 'suffixed.csv', content: suffixedCsv },
+      { orgId: 'org-1', period: '2026-09' },
+    );
+    expect(suffixed.declarations).toHaveLength(1);
+    expect(suffixed.declarations[0]?.importDutyVnd).toBe('5000000');
+    expect(suffixed.declarations[0]?.sctVnd).toBe('1000000');
+    expect(suffixed.declarations[0]?.envTaxVnd).toBe('200000');
+    expect(suffixed.declarations[0]?.importVatVnd).toBe('10620000');
+
     expect(() =>
       parseVnaccsCustomsDeclarations(
         { kind: 'file', filename: 'congty-orphan.csv', content: congTyOrphanCsv },

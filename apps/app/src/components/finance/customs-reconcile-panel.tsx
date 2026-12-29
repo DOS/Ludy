@@ -519,7 +519,10 @@ export function CustomsReconcilePanel({
               size="sm"
               className="min-h-11"
               onClick={() => {
+                parseSeqRef.current += 1;
+                declarationsRef.current = [];
                 setDeclarations([]);
+                setUploadError(null);
                 setParseWarnings([]);
                 setParseSkipped(0);
                 invalidatePreview();

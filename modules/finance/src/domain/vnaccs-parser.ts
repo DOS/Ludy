@@ -1167,7 +1167,7 @@ const COLUMN_SYNONYMS: Readonly<Record<CustomsTableCol, readonly string[]>> = {
 };
 
 function matchColumn(header: string): CustomsTableCol | undefined {
-  const norm = foldLabel(header);
+  const norm = foldLabel(header).replace(/(?:\s+(?:vnd|dong|d))+$/, '').trim();
   if (!norm) return undefined;
   for (const [col, aliases] of Object.entries(COLUMN_SYNONYMS) as Array<[CustomsTableCol, readonly string[]]>) {
     if (aliases.includes(norm)) return col;
@@ -1225,6 +1225,23 @@ function normalizePercentCell(cell: TabularCell | undefined): string | undefined
 
 function rowsToStructured(rows: readonly (readonly TabularCell[])[]): StructuredCustomsDeclarationInput[] {
   const { headerIndex, colMap } = findHeaderRow(rows);
+  const headerRow = rows[headerIndex] ?? [];
+  const mappedCols = new Set(colMap.values());
+  const unmatchedTaxCols: string[] = [];
+  for (let c = 0; c < headerRow.length; c += 1) {
+    if (mappedCols.has(c)) continue;
+    const rawHeader = headerRow[c]?.text.trim() ?? '';
+    const folded = foldLabel(rawHeader);
+    if (!folded || !/\b(thue|tax|duty|tri gia)\b/.test(folded)) continue;
+    const hasData = rows.slice(headerIndex + 1).some((r) => (r[c]?.text.trim() ?? '') !== '');
+    if (hasData) unmatchedTaxCols.push(sanitizeCustomsText(rawHeader, 40));
+  }
+  if (unmatchedTaxCols.length > 0) {
+    throw new CustomsParseError(
+      'MISSING_REQUIRED_FIELD',
+      `Unrecognized non-empty tax/value column(s): ${unmatchedTaxCols.join(', ')}`,
+    );
+  }
   const cellOf = (row: readonly TabularCell[], col: CustomsTableCol): TabularCell | undefined => {
     const idx = colMap.get(col);
     return idx === undefined ? undefined : row[idx];
@@ -1242,6 +1259,17 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
     const row = rows[r] ?? [];
     const hsCode = val(row, 'hsCode');
     const explicitDeclNo = val(row, 'declarationNo');
+    const clearanceVal = val(row, 'clearanceDate');
+    const supplierCol = colMap.get('supplierName');
+    const descCol = colMap.get('description');
+    const isTotalRow =
+      !hsCode &&
+      !clearanceVal &&
+      row.some((c, idx) => {
+        if (idx === supplierCol || idx === descCol) return false;
+        return /^(tong cong|tong|cong|total|grand total)$/.test(foldLabel(c.text));
+      });
+    if (isTotalRow) continue;
     let declNo = explicitDeclNo;
     if (!declNo) {
       if (hsCode) {
@@ -1260,13 +1288,7 @@ function rowsToStructured(rows: readonly (readonly TabularCell[])[]): Structured
           val(row, 'sctVnd') !== undefined ||
           val(row, 'envTaxVnd') !== undefined ||
           val(row, 'importVatVnd') !== undefined;
-        const supplierCol = colMap.get('supplierName');
-        const descCol = colMap.get('description');
-        const isTotalRow = row.some((c, idx) => {
-          if (idx === supplierCol || idx === descCol) return false;
-          return /^(tong cong|tong|cong|total|grand total)$/.test(foldLabel(c.text));
-        });
-        if (hasMoney && !isTotalRow) {
+        if (hasMoney) {
           throw new CustomsParseError(
             'MISSING_REQUIRED_FIELD',
             `Spreadsheet row ${r + 1} has monetary amounts but is missing both declarationNo and hsCode`,
@@ -1628,10 +1650,10 @@ function normalizeDeclaration(
       currencyCode !== 'VND' &&
       lineCifVnd === undefined &&
       lineCifForeignRaw &&
-      /^\d{1,3}\.\d{3}$/.test(lineCifForeignRaw)
+      /^\d{1,3}[.,]\d{3}$/.test(lineCifForeignRaw)
     ) {
       warnings.push(
-        `Declaration ${declarationNo} HS ${hsCleaned}: ambiguous ${currencyCode} amount "${lineCifForeignRaw}" parsed as decimal; choose numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
+        `Declaration ${declarationNo} HS ${hsCleaned}: ambiguous ${currencyCode} amount "${lineCifForeignRaw}" (parsed as ${canonical(lineCifForeign)}); choose numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
       );
     }
     if (lineCifVnd === undefined && lineCifForeign !== undefined) {
@@ -1714,10 +1736,10 @@ function normalizeDeclaration(
     currencyCode !== 'VND' &&
     headerCifVnd === undefined &&
     headerCifForeignRaw &&
-    /^\d{1,3}\.\d{3}$/.test(headerCifForeignRaw)
+    /^\d{1,3}[.,]\d{3}$/.test(headerCifForeignRaw)
   ) {
     warnings.push(
-      `Declaration ${declarationNo}: ambiguous ${currencyCode} amount "${headerCifForeignRaw}" parsed as decimal; specify numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
+      `Declaration ${declarationNo}: ambiguous ${currencyCode} amount "${headerCifForeignRaw}" (parsed as ${canonical(headerCifForeign)}); specify numberLocale ("vi" or "en") or supply cifVnd to confirm.`,
     );
   }
 
