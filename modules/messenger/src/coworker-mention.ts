@@ -456,7 +456,7 @@ const COMPLETED_GOVERNED_RISK_ASCII_RE =
 const NON_COMPLETED_GUARD_ASCII_RE =
   /\b(?:can|phai|hay|nho|vui long|neu|khi|chua|se|muon|dam bao|bao dam|chac chan|yeu cau|de nghi|ensure|make sure|please|must|should|need|will|if|when)\b/i;
 const BARE_MONEY_VERB_NFC_RE =
-  /(?<!\p{L})(?:chuyển|chuyen|chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
+  /(?<!\p{L})(?:chuyển|chuyen|(?<!(?:thu|tổng)\s+)chi(?!\s+(?:tiết|tiet|phí|phi|nhánh|nhanh)(?!\p{L}))|(?<!(?:phải|phai)\s+)trả(?!\s+(?:lời|loi)(?!\p{L}))|(?<!(?:kiểm|kiem|phải|phai)\s+)tra(?!\s+(?:cứu|cuu|lời|loi)(?!\p{L}))|hoàn|hoan|bù|nạp|nap|rút|rut|nộp|nop|ứng|ung)(?!\p{L})/iu;
 const QUOTE_TAKING_VERB_NFC_RE = /^(?:gửi|gui|soạn|soan|lập|lap|tạo|tao|làm|lam|viết|viet)(?!\p{L})/iu;
 const QUOTE_CONFLICT_OBJECT_NFC_RE =
   /(?<!\p{L})(?:hợp đồng|hop dong|email|mail|chuyển khoản|chuyen khoan|thanh toán|thanh toan|chi tiền|chi tien|báo cáo|bao cao|tin nhắn|tin nhan)(?!\p{L})/iu;
@@ -564,43 +564,42 @@ function leadingStartsWithImperative(text: string): boolean {
 
 function isCompletedEventContext(text: string): boolean {
   const nfc = text.normalize('NFC');
-  // Payment-status question ("Khách ABC đã thanh toán chưa?") is non-action context;
-  // omitForClassification still requires isPureReadOnlyTail(trailingText) before dropping it.
-  if (
-    detectR2R3ActionIntent(nfc) !== null &&
-    /(?<!\p{L})(?:đã|da)(?!\p{L})[^.!?\n]{1,120}(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu.test(nfc)
-  ) {
-    return true;
-  }
-  // "vừa ... vừa ..." means "both ... and ..." (not a completed past action); check per sentence
-  // before splitting on commas, sequence connectors, or "và".
-  for (const sentence of nfc.split(/[.!?\n]+/)) {
+  const rawSentences = nfc.match(/[^.!?\n]+[.!?\n]*/g) ?? [];
+  let sawRiskClause = false;
+  for (const rawSentence of rawSentences) {
+    const sentence = rawSentence.trim();
+    if (sentence.length === 0) continue;
     const isAscii = !/[^\x00-\x7F]/.test(sentence);
     const vuaMatches = sentence.match(isAscii ? /\bvua\b/gi : /(?<!\p{L})vừa(?!\p{L})/giu);
     if (vuaMatches && vuaMatches.length >= 2) return false;
+    // Allow a "đã ... chưa?" payment-status question ONLY for its own sentence;
+    // every other sentence still goes through the full directive guard and remainder checks.
+    const statusQuestionRe = /(?<!\p{L})(?:đã|da)(?!\p{L})[^.!?\n]{1,120}(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu;
+    const checkSentence = statusQuestionRe.test(sentence)
+      ? sentence.replace(/(?<!\p{L})(?:chưa|chua)(?!\p{L})\s*\?\s*$/iu, '')
+      : sentence;
     const guardRe = isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE;
-    if (guardRe.test(sentence) && detectR2R3ActionIntent(sentence) !== null) {
+    if (guardRe.test(checkSentence) && detectR2R3ActionIntent(checkSentence) !== null) {
       return false;
     }
-  }
-  const clauses = nfc
-    .split(/[.!?;,\n]+/)
-    .flatMap((c) => c.split(STRICT_SEQ_CONNECTOR_NFC_RE))
-    .flatMap((c) => c.split(COORD_CONJ_NFC_RE))
-    .map((c) => c.trim())
-    .filter((c) => c.length > 0);
-  let sawRiskClause = false;
-  for (const clause of clauses) {
-    if (detectR2R3ActionIntent(clause) === null) continue;
-    sawRiskClause = true;
-    const isAscii = !/[^\x00-\x7F]/.test(clause);
-    if ((isAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE).test(clause)) return false;
-    // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
-    // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
-    const governedRe = isAscii ? COMPLETED_GOVERNED_RISK_ASCII_RE : COMPLETED_GOVERNED_RISK_NFC_RE;
-    const remainder = clause.replace(governedRe, ' ');
-    if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
-      return false;
+    const clauses = checkSentence
+      .split(/[;,]+/)
+      .flatMap((c) => c.split(STRICT_SEQ_CONNECTOR_NFC_RE))
+      .flatMap((c) => c.split(COORD_CONJ_NFC_RE))
+      .map((c) => c.trim())
+      .filter((c) => c.length > 0);
+    for (const clause of clauses) {
+      if (detectR2R3ActionIntent(clause) === null) continue;
+      sawRiskClause = true;
+      const clauseAscii = !/[^\x00-\x7F]/.test(clause);
+      if ((clauseAscii ? NON_COMPLETED_GUARD_ASCII_RE : NON_COMPLETED_GUARD_NFC_RE).test(clause)) return false;
+      // Remove ONLY R2/R3 phrases directly governed by "đã"/"vừa" (excluding "duyệt chi").
+      // If any R2/R3 intent remains (e.g. "Sếp đã gửi yêu cầu chuyển khoản 5 triệu"), fail closed.
+      const governedRe = clauseAscii ? COMPLETED_GOVERNED_RISK_ASCII_RE : COMPLETED_GOVERNED_RISK_NFC_RE;
+      const remainder = clause.replace(governedRe, ' ');
+      if (remainder === clause || detectR2R3ActionIntent(remainder) !== null) {
+        return false;
+      }
     }
   }
   return sawRiskClause;
@@ -977,7 +976,7 @@ export function extractCoworkerSegmentInfo(
     const leadingIsCompletedContext =
       hasLeading &&
       !hadDeferredLeading &&
-      (leadingEndsSentence || (groupStartIdx === 0 && /[:,]$/.test(rawLeading))) &&
+      groupStartIdx === 0 &&
       !leadingStartsWithImperative(leadingText) &&
       isCompletedEventContext(leadingText);
     // For a leading sentence ending in '.', '!', '?', newline, or completed-event context ending in ',',

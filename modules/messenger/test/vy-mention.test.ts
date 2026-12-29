@@ -1808,10 +1808,14 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(extractCoworkerSegment(sendCustomerQuoteMsg, 'gm')).toContain('báo giá tháng này');
     }
 
-    // Read-only tails containing "kiểm tra lại", "chi phí", or status question "đã ... chưa?" omit the completed lead.
+    // Read-only tails containing "kiểm tra lại", "chi phí", "phải trả", "thu chi", unpunctuated lead,
+    // or status question "đã ... chưa?" omit the completed lead from classificationText.
     for (const readOnlyAfterPaidMsg of [
       'Khách ABC đã thanh toán. @Ly kiểm tra lại công nợ, @Dy gửi email',
       'Khách ABC đã thanh toán. @Ly báo cáo chi phí, @Dy gửi email',
+      'Khách ABC đã thanh toán. @Ly kiểm tra công nợ phải trả, @Dy gửi email',
+      'Khách ABC đã thanh toán. @Ly báo cáo thu chi, @Dy gửi email',
+      'Khách ABC đã thanh toán @Ly kiểm tra công nợ, @Dy gửi email',
       'Khách ABC đã thanh toán chưa? @Ly kiểm tra công nợ, @Dy gửi email',
     ]) {
       expect(
@@ -1824,5 +1828,15 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
         category: 'outbound',
       });
     }
+
+    // A trailing "đã ... chưa?" question in a separate sentence must NOT exempt an earlier R3 directive.
+    const directiveThenQuestionMsg =
+      'Bên mình cần chuyển khoản 5 triệu cho ABC ngay. Khách XYZ đã ký chưa? @Ly kiểm tra công nợ, @Dy gửi email';
+    expect(
+      detectR2R3ActionIntent(extractCoworkerSegmentInfo(directiveThenQuestionMsg, 'finance').classificationText),
+    ).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
