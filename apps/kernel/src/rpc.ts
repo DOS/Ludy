@@ -24844,6 +24844,7 @@ export function createRpcHandler(
       threadSetFlagged: os.mail.threadSetFlagged.handler(mailCommand('mail.thread.set_flagged')),
       threadMove: os.mail.threadMove.handler(mailCommand('mail.thread.move')),
       draftSave: os.mail.draftSave.handler(mailCommand('mail.draft.save')),
+      draftDiscard: os.mail.draftDiscard.handler(mailCommand('mail.draft.discard')),
       messageSend: os.mail.messageSend.handler(mailCommand('mail.message.send')),
       messageResendAmbiguous: os.mail.messageResendAmbiguous.handler(mailCommand('mail.message.resend_ambiguous')),
       messagePreviewTicket: os.mail.messagePreviewTicket.handler(({ context, input }) =>

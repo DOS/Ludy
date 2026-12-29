@@ -60,6 +60,7 @@ import {
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
+  resolveDiscardTarget,
   resolveDraftReloadThreadId,
   resolveDraftSaveThreadId,
   resolveMailCrossAppCapabilities,
@@ -174,6 +175,10 @@ export function MailPage() {
     sessionId: number;
     uploadFailuresBefore: number;
   } | null>(null);
+  // A draft the person asked to discard: one saved in the open conversation, or the one in the composer.
+  const [pendingDiscard, setPendingDiscard] = useState<
+    { kind: 'saved'; messageId: string; draftVersion: number } | { kind: 'composer'; sessionId: number } | null
+  >(null);
   const [syncBanner, setSyncBanner] = useState<MailSyncStatus | undefined>(undefined);
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingAttachmentId, setDownloadingAttachmentId] = useState<string | null>(null);
@@ -1701,6 +1706,78 @@ export function MailPage() {
     },
   });
 
+  const discardDraftMutation = useMutation({
+    mutationFn: async (
+      target:
+        | { kind: 'saved'; messageId: string; draftVersion: number }
+        | { kind: 'composer'; sessionId: number; draft: MailComposerDraft | null; chainToken: number | null },
+    ) => {
+      if (target.kind === 'saved') {
+        return client.mail.draftDiscard({ messageId: target.messageId, expectedDraftVersion: target.draftVersion });
+      }
+      // A save already running creates or updates the draft first; what it stored is then deleted.
+      await draftOpQueueRef.current.catch(() => undefined);
+      const saved = resolveDiscardTarget(target.draft, [
+        draftStateBySessionRef.current.get(target.sessionId),
+        target.chainToken !== null ? draftStateByTokenRef.current.get(target.chainToken) : undefined,
+      ]);
+      return saved ? client.mail.draftDiscard(saved) : null;
+    },
+    onSuccess: (res) => {
+      setActionError(null);
+      setSyncBanner({ state: 'synced', message: t('draftDiscarded') });
+      const draftsFolderOpen = rawFolders.some((f) => f.id === activeFolderId && f.kind === 'drafts');
+      if (res && (res.threadEmptied || (draftsFolderOpen && !res.stillInDrafts))) {
+        // Rows held on the client are not refetched.
+        setExtraThreads((prev) => prev.filter((item) => item.id !== res.threadId));
+        setKeptThreads((prev) => prev.filter((item) => item.id !== res.threadId));
+      }
+      if (res?.threadEmptied && search.thread === res.threadId && !search.view) closeOpened();
+      invalidateMailQueries();
+    },
+    onError: (err) => {
+      setActionError(t('draftDiscardFailed', { reason: errorMessage(err) }));
+      invalidateMailQueries();
+    },
+    onSettled: () => setPendingDiscard(null),
+  });
+
+  const handleConfirmDiscard = () => {
+    if (!pendingDiscard || discardDraftMutation.isPending) return;
+    if (pendingDiscard.kind === 'saved') {
+      discardDraftMutation.mutate(pendingDiscard);
+      return;
+    }
+    // Only a send of this draft blocks it, not one still running for another mailbox.
+    const sendSessionId = activeSendOriginSessionRef.current;
+    const draftIsSending = sendSessionId !== null && inFlightSendSessionsRef.current.has(sendSessionId);
+    if (pendingDiscard.sessionId !== composerSessionIdRef.current || draftIsSending) {
+      setPendingDiscard(null);
+      return;
+    }
+    const target = {
+      ...pendingDiscard,
+      draft: latestDraftRef.current,
+      chainToken: activeChainTokenRef.current,
+    };
+    // End the composer session first, so no autosave or upload still waiting can write the draft again.
+    if (autosaveTimerRef.current) {
+      clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+    pendingAutosaveSessionAfterUploadRef.current = null;
+    composerSessionIdRef.current += 1;
+    composerReplyContextRef.current = null;
+    activeDraftTokenRef.current = null;
+    activeChainTokenRef.current = null;
+    activeSendOriginSessionRef.current = null;
+    if (activeMailboxId) parkedDraftsRef.current.delete(activeMailboxId);
+    setComposerDraft(null);
+    latestDraftRef.current = null;
+    setComposerConflict(null);
+    discardDraftMutation.mutate(target);
+  };
+
   const flushComposerDraftEdits = useCallback(() => {
     const latest = latestDraftRef.current;
     if (!latest) return;
@@ -1774,6 +1851,7 @@ export function MailPage() {
     const nextSessionId = oldSessionId + 1;
     composerSessionIdRef.current = nextSessionId;
     setPendingSend(null);
+    setPendingDiscard(null);
     setForwardChatThreadId(null);
     setCreateTaskModal(null);
     setLinkCrmThreadId(null);
@@ -2561,6 +2639,13 @@ export function MailPage() {
               ),
             );
           }}
+          onDiscardDraft={(messageId) => {
+            const saved = threadDetailQuery.data?.messages.find((m) => m.id === messageId && m.status === 'draft');
+            if (saved) setPendingDiscard({ kind: 'saved', messageId, draftVersion: saved.draftVersion });
+          }}
+          onDiscardComposer={() =>
+            setPendingDiscard({ kind: 'composer', sessionId: composerSessionIdRef.current })
+          }
           onReopenFailed={(messageId) => {
             if (!threadDetailQuery.data || threadDetailQuery.data.thread.mailboxId !== activeMailboxId) {
               return;
@@ -2778,6 +2863,42 @@ export function MailPage() {
         }}
         onLinked={(msg) => setSyncBanner({ state: 'synced', message: msg })}
       />
+
+      <Dialog
+        open={Boolean(pendingDiscard)}
+        onOpenChange={(open) => {
+          if (!open && !discardDraftMutation.isPending) setPendingDiscard(null);
+        }}
+      >
+        <DialogContent closeLabel={t('draftDiscardCancel')} data-testid="mail-discard-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('draftDiscardTitle')}</DialogTitle>
+            <DialogDescription>{t('draftDiscardDescription')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={discardDraftMutation.isPending}
+              onClick={() => setPendingDiscard(null)}
+              data-testid="mail-discard-cancel-btn"
+              className="max-md:min-h-11"
+            >
+              {t('draftDiscardCancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              loading={discardDraftMutation.isPending}
+              onClick={handleConfirmDiscard}
+              data-testid="mail-discard-confirm-btn"
+              className="max-md:min-h-11"
+            >
+              {t('draftDiscardSubmit')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Explicit human R2 outbound email confirmation dialog */}
       <Dialog

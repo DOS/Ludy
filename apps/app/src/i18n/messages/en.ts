@@ -62943,6 +62943,7 @@ export const en = {
       draft: {
         save: 'Save an email draft in Mail',
         attach: 'Attach a file to an email draft in Mail',
+        discard: 'Discard an email draft in Mail',
       },
       attachment: {
         list: 'List mailbox attachments in Mail',
@@ -84600,6 +84601,12 @@ export const en = {
     sendQueuedAnnouncement: 'Email queued for delivery.',
     sendFailedAnnouncement: 'Failed to send email.',
     draftSavedAnnouncement: 'Draft saved.',
+    draftDiscardTitle: 'Discard this draft?',
+    draftDiscardDescription: 'The draft and the files attached to it will be deleted and cannot be restored. Other emails in the conversation stay.',
+    draftDiscardCancel: 'Keep draft',
+    draftDiscardSubmit: 'Discard draft',
+    draftDiscarded: 'Draft discarded.',
+    draftDiscardFailed: 'Could not discard the draft. {reason} If it still exists, it is in Drafts.',
     draftConflictReloaded: 'Reloaded the latest draft from the server.',
     draftConflictNotFound: 'Draft was not found on the server (it may have been sent or deleted in another session).',
     draftConflictOverwritten: 'Overwrote the draft with your changes.',

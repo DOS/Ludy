@@ -47,6 +47,7 @@ import {
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
+  resolveDiscardTarget,
   resolveDraftReloadThreadId,
   resolveDraftSaveThreadId,
   resolveMailCrossAppCapabilities,
@@ -625,6 +626,23 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     // Already signed when it was first sent.
     expect(draft.signatureId).toBeNull();
     expect(mapFailedMessageToComposer({ ...failed, inReplyTo: '<goc@partner.example>' }, 8).mode).toBe('reply_all');
+  });
+
+  it('discards what the last save stored, never another draft (#13741)', () => {
+    expect(resolveDiscardTarget({ draftId: null, draftVersion: 1 }, [undefined, undefined])).toBeNull();
+    expect(resolveDiscardTarget(null, [])).toBeNull();
+    // The first save finished after the composer closed: only the session record knows the draft.
+    expect(resolveDiscardTarget({ draftId: null, draftVersion: 1 }, [{ draftId: 'd-1', draftVersion: 1 }])).toEqual({
+      messageId: 'd-1',
+      expectedDraftVersion: 1,
+    });
+    // A later autosave raised the version; a record of another draft is ignored.
+    expect(
+      resolveDiscardTarget({ draftId: 'd-1', draftVersion: 3 }, [
+        { draftId: 'd-1', draftVersion: 4 },
+        { draftId: 'd-2', draftVersion: 9 },
+      ]),
+    ).toEqual({ messageId: 'd-1', expectedDraftVersion: 4 });
   });
 
   it('saves unsaved edits when Back changes the mailbox under an open composer (#13657)', () => {

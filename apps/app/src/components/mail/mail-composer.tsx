@@ -13,7 +13,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { Textarea } from '@ludy/ui/components/textarea';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { cn } from '@ludy/ui/lib/utils';
-import { MailAlertIcon, MailPaperclipIcon, MailSendIcon } from './mail-icons.tsx';
+import { MailAlertIcon, MailPaperclipIcon, MailSendIcon, MailTrashIcon } from './mail-icons.tsx';
 import {
   MAIL_MAX_RECIPIENTS,
   formatAttachmentSize,
@@ -47,6 +47,8 @@ export interface MailComposerProps {
   onAttachFiles?: (() => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
+  /** Asks to delete this draft. Closing the composer keeps it. */
+  onDiscard?: (() => void) | undefined;
   onClose?: (() => void) | undefined;
   className?: string | undefined;
 }
@@ -164,6 +166,7 @@ export function MailComposer({
   onAttachFiles,
   onRemoveAttachment,
   onRequestAiDraft,
+  onDiscard,
   onClose,
   className,
 }: MailComposerProps) {
@@ -650,6 +653,20 @@ export function MailComposer({
               data-testid="mail-composer-save-draft-btn"
             >
               Lưu nháp
+            </Button>
+          )}
+          {onDiscard && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={readOnly || sending || Boolean(conflict)}
+              onClick={onDiscard}
+              data-testid="mail-composer-discard-btn"
+              className="max-md:min-h-11"
+            >
+              <MailTrashIcon />
+              <span>Bỏ nháp</span>
             </Button>
           )}
         </div>

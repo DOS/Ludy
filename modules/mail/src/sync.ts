@@ -654,6 +654,27 @@ export const mailSyncApply = defineCommand({
       }
     }
 
+    // A draft discarded in a shared mailbox can leave its thread behind (mail.draft.discard). Only the system sees every
+    // draft, so it removes the ones that are really empty. They all keep their Drafts placement.
+    const emptied = await sql<{ id: string }>`
+      SELECT t.id
+      FROM ludy_mail.folder f
+      JOIN ludy_mail.thread_folder tf
+        ON tf.org_id = f.org_id AND tf.mailbox_id = f.mailbox_id AND tf.folder_id = f.id
+      JOIN ludy_mail.thread t
+        ON t.org_id = tf.org_id AND t.mailbox_id = tf.mailbox_id AND t.id = tf.thread_id
+      WHERE f.org_id = ${ctx.orgId}::uuid
+        AND f.mailbox_id = ${mailbox.id}::uuid
+        AND f.kind = 'drafts'
+        AND t.message_count = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+        )
+      LIMIT 50
+      FOR UPDATE OF t SKIP LOCKED`.execute(ctx.trx);
+    for (const row of emptied.rows) affectedThreads.add(row.id);
+
     for (const threadId of affectedThreads) {
       await recomputeThreadMetadata(ctx, mailbox.id, threadId);
     }
