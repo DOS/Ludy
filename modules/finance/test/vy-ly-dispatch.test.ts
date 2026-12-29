@@ -28,11 +28,13 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 3 draft-only dispatch kinds', () => {
+  it('supports strictly the 5 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
       'ap_payout_batch_draft',
+      'tax_risk_audit_brief',
+      'recurring_expense_draft_pack',
     ]);
   });
 
@@ -132,6 +134,139 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       ledgerPostAllowed: false,
     });
     expect(badAr.success).toBe(false);
+
+    const validTaxRisk = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'tax_risk_audit_brief',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-tax-01',
+      dispatchRequestHash: 'b'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-10-31',
+      currency: 'VND',
+      hasData: true,
+      score: 75,
+      riskBand: 'needs_review',
+      highCount: 1,
+      mediumCount: 1,
+      lowCount: 0,
+      hardBlockers: 1,
+      totalAmount: '1000000',
+      itemCount: 1,
+      items: [
+        {
+          pair: 'invoices_vat',
+          code: 'portal_invoice_mismatch',
+          severity: 'high',
+          hardBlocker: true,
+          count: 2,
+          amount: '1000000',
+          explanationDraft: 'Gợi ý giải trình mẫu.',
+          checklist: ['Bảng kê hóa đơn đối chiếu'],
+        },
+      ],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+    });
+    expect(validTaxRisk.success).toBe(true);
+
+    const badTaxRisk = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'tax_risk_audit_brief',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-tax-01',
+      dispatchRequestHash: 'b'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-10-31',
+      currency: 'VND',
+      hasData: true,
+      score: 75,
+      riskBand: 'needs_review',
+      highCount: 1,
+      mediumCount: 1,
+      lowCount: 0,
+      hardBlockers: 1,
+      totalAmount: '1000000',
+      itemCount: 0,
+      items: [],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: true,
+      ledgerPostAllowed: false,
+    });
+    expect(badTaxRisk.success).toBe(false);
+
+    const validRecurring = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'recurring_expense_draft_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-rec-01',
+      dispatchRequestHash: 'c'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-10-31',
+      currency: 'VND',
+      totalAmount: '5000000',
+      itemCount: 1,
+      missingBillCount: 1,
+      priceSpikeCount: 0,
+      items: [
+        {
+          templateId: PARTY_A,
+          expenseAccount: '6422',
+          cashAccount: '1121',
+          voucherType: 'bank_debit',
+          voucherDate: '2026-10-05',
+          expectedAmount: '5000000',
+          postedAmount: '0',
+          varianceAmount: '-5000000',
+          varianceStatus: 'missing_bill',
+          generationStatus: 'not_generated',
+          currency: 'VND',
+        },
+      ],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      bankTransferAllowed: false,
+      ledgerPostAllowed: false,
+    });
+    expect(validRecurring.success).toBe(true);
+
+    const badRecurring = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'recurring_expense_draft_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-rec-01',
+      dispatchRequestHash: 'c'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-10-31',
+      currency: 'VND',
+      totalAmount: '5000000',
+      itemCount: 1,
+      missingBillCount: 1,
+      priceSpikeCount: 0,
+      items: [
+        {
+          templateId: PARTY_A,
+          expenseAccount: '6422',
+          cashAccount: '1121',
+          voucherType: 'bank_debit',
+          voucherDate: '2026-10-05',
+          expectedAmount: '5000000',
+          postedAmount: '0',
+          varianceAmount: '-5000000',
+          varianceStatus: 'missing_bill',
+          generationStatus: 'not_generated',
+          currency: 'VND',
+        },
+      ],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      bankTransferAllowed: true,
+      ledgerPostAllowed: false,
+    });
+    expect(badRecurring.success).toBe(false);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
@@ -168,6 +303,38 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
     );
     expect(computeVyLyDispatchRequestHash(ENTITY_ID, a)).not.toBe(
       computeVyLyDispatchRequestHash(ENTITY_ID, c),
+    );
+
+    const taxVi = zVyLyDispatchInput.parse({
+      kind: 'tax_risk_audit_brief',
+      month: '2026-10',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-tax-hash-01',
+    });
+    const taxEn = zVyLyDispatchInput.parse({
+      kind: 'tax_risk_audit_brief',
+      month: '2026-10',
+      lang: 'en',
+      idempotencyKey: 'dispatch-tax-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, taxVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, taxEn),
+    );
+
+    const rec10 = zVyLyDispatchInput.parse({
+      kind: 'recurring_expense_draft_pack',
+      month: '2026-10',
+      maxTemplates: 10,
+      idempotencyKey: 'dispatch-rec-hash-01',
+    });
+    const rec20 = zVyLyDispatchInput.parse({
+      kind: 'recurring_expense_draft_pack',
+      month: '2026-10',
+      maxTemplates: 20,
+      idempotencyKey: 'dispatch-rec-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, rec10)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, rec20),
     );
   });
 

@@ -65,6 +65,7 @@ import {
   type FlowTriggerEvent,
   type FlowTriggerType,
   type FlowView,
+  type HrFlowLifecycleCandidate,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -380,6 +381,40 @@ function daysBetweenIsoDates(fromIso: string, toIsoDate: string): number {
   const toMs = Date.parse(`${toIsoDate.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(fromMs) || Number.isNaN(toMs)) return 0;
   return Math.floor((toMs - fromMs) / 86_400_000);
+}
+
+function probationDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd14' | 'd30' | 'd60' {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 14) return 'd14';
+  if (daysLeft <= 30) return 'd30';
+  return 'd60';
+}
+
+function contractDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd15' | 'd30' {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 15) return 'd15';
+  return 'd30';
+}
+
+interface HrLifecycleSnapshotRow {
+  employee_id: string;
+  employment_id: string;
+  legal_entity_id: string;
+  effective_from: string | Date;
+  due_date: string | Date;
+  days_left: number;
+  contract_type: string;
+  term_months: number | null;
+  fixed_term_sequence: number | null;
+  consecutive_fixed_term_count: number;
+  latest_probation_decision: string | null;
+  art20_cap_reached: boolean;
+}
+
+function normalizeSqlDateIso(val: string | Date): string {
+  return typeof val === 'string' ? val.slice(0, 10) : new Date(val).toISOString().slice(0, 10);
 }
 
 // Deterministic RFC 4122 v5 UUID from a flow scheduling key so scheduled sweeps deduplicate cleanly.
@@ -3088,6 +3123,73 @@ async function hydrateTriggerSnapshot(
       values['payroll.period'] = run.month;
       values['payroll.legalEntityId'] = run.legal_entity_id;
       return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: false };
+    }
+
+    case 'hr.probation.ending_soon':
+    case 'hr.contract.expiring_soon': {
+      const employeeId = ref.ids.employeeId ?? ref.recordId;
+      if (!employeeId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
+      const asOfDate = vietnamDateIso(new Date());
+      // Strictly non-PII worker snapshot (zero names, salary, CCCD, BHXH, or bank accounts).
+      const { rows } = await sql<HrLifecycleSnapshotRow>`
+        SELECT
+          employee_id,
+          employment_id,
+          legal_entity_id,
+          effective_from,
+          due_date,
+          days_left,
+          contract_type,
+          term_months,
+          fixed_term_sequence,
+          consecutive_fixed_term_count,
+          latest_probation_decision,
+          art20_cap_reached
+        FROM ludy_hr.flow_lifecycle_candidates_snapshot(
+          ${kind}::text,
+          ${asOfDate}::date,
+          ${flowLegalEntityId}::uuid,
+          ${kind === 'probation' ? 60 : 30}::integer,
+          1::integer,
+          ${employeeId}::uuid,
+          NULL::text[]
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dueDate = normalizeSqlDateIso(row.due_date);
+      // Reject stale queued/resumed runs if the employee's due date changed (renewed/converted/extended).
+      if (typeof ref.scalars.dueDate === 'string' && ref.scalars.dueDate !== dueDate) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (kind === 'probation') {
+        const daysLeft = Number(row.days_left);
+        values['probation.employeeId'] = row.employee_id;
+        values['probation.employmentId'] = row.employment_id;
+        values['probation.legalEntityId'] = row.legal_entity_id;
+        values['probation.dueDate'] = dueDate;
+        values['probation.daysLeft'] = daysLeft;
+        values['probation.daysLeftBucket'] = probationDaysLeftBucketOf(daysLeft);
+        values['probation.latestDecision'] = row.latest_probation_decision;
+      } else {
+        const daysLeft = Number(row.days_left);
+        values['contract.employeeId'] = row.employee_id;
+        values['contract.employmentId'] = row.employment_id;
+        values['contract.legalEntityId'] = row.legal_entity_id;
+        values['contract.contractType'] = row.contract_type;
+        values['contract.termMonths'] = row.term_months;
+        values['contract.dueDate'] = dueDate;
+        values['contract.daysLeft'] = daysLeft;
+        values['contract.daysLeftBucket'] = contractDaysLeftBucketOf(daysLeft);
+        values['contract.fixedTermSequence'] = row.fixed_term_sequence;
+        values['contract.consecutiveFixedTermCount'] = Number(row.consecutive_fixed_term_count);
+        values['contract.art20CapReached'] = row.art20_cap_reached === true;
+      }
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: false };
     }
 
     case 'kernel.conversation.inbound_recorded': {
@@ -5829,6 +5931,7 @@ async function loadDryRunSamples(
   limit: number,
   legalEntityId: string | null,
   allowedEntityIds: readonly string[] | '*',
+  triggerConfig?: Readonly<Record<string, unknown>>,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -5947,6 +6050,70 @@ async function loadDryRunSamples(
         },
         summary: { leaveId: l.id, kind: l.kind, days: Number(l.days) },
       }));
+    }
+
+    case 'hr.probation.ending_soon':
+    case 'hr.contract.expiring_soon': {
+      const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
+      const defaultHorizon = kind === 'probation' ? 60 : 30;
+      const horizonDays =
+        typeof triggerConfig?.horizonDays === 'number' &&
+        Number.isFinite(triggerConfig.horizonDays) &&
+        triggerConfig.horizonDays >= 0
+          ? Math.min(Math.floor(triggerConfig.horizonDays), 180)
+          : defaultHorizon;
+      const res = await ctx.query<HrFlowLifecycleCandidate[]>('hr.flow.lifecycle_candidates', {
+        kind,
+        ...(legalEntityId !== null ? { legalEntityId } : {}),
+        horizonDays,
+        limit,
+      });
+      if (res.status !== 'ok') return [];
+      return res.value.map((row) =>
+        kind === 'probation'
+          ? {
+              recordId: row.employeeId,
+              values: {
+                'probation.employeeId': row.employeeId,
+                'probation.employmentId': row.employmentId,
+                'probation.legalEntityId': row.legalEntityId,
+                'probation.dueDate': row.dueDate,
+                'probation.daysLeft': row.daysLeft,
+                'probation.daysLeftBucket': row.daysLeftBucket,
+                'probation.latestDecision': row.latestProbationDecision,
+              },
+              summary: {
+                employeeId: row.employeeId,
+                dueDate: row.dueDate,
+                daysLeft: row.daysLeft,
+                daysLeftBucket: row.daysLeftBucket,
+              },
+            }
+          : {
+              recordId: row.employeeId,
+              values: {
+                'contract.employeeId': row.employeeId,
+                'contract.employmentId': row.employmentId,
+                'contract.legalEntityId': row.legalEntityId,
+                'contract.contractType': row.contractType,
+                'contract.termMonths': row.termMonths,
+                'contract.dueDate': row.dueDate,
+                'contract.daysLeft': row.daysLeft,
+                'contract.daysLeftBucket': row.daysLeftBucket,
+                'contract.fixedTermSequence': row.fixedTermSequence,
+                'contract.consecutiveFixedTermCount': row.consecutiveFixedTermCount,
+                'contract.art20CapReached': row.art20CapReached,
+              },
+              summary: {
+                employeeId: row.employeeId,
+                dueDate: row.dueDate,
+                daysLeft: row.daysLeft,
+                daysLeftBucket: row.daysLeftBucket,
+                fixedTermSequence: row.fixedTermSequence,
+                art20CapReached: row.art20CapReached,
+              },
+            },
+      );
     }
 
     case 'finance.voucher.recorded': {
@@ -6241,18 +6408,20 @@ export const flowDryRun = defineQuery({
   access: ADMIN_ROLES,
   handler: async (ctx, input): Promise<FlowDryRunResult> => {
     let triggerEvent: FlowTriggerEvent;
+    let triggerConfig: Readonly<Record<string, unknown>> | undefined;
     let conditions: FlowConditions;
     let legalEntityId: string | null = input.legalEntityId ?? null;
 
     if (input.flowId) {
       const flow = await ctx.trx
         .selectFrom('ludy_kernel.automation_flow')
-        .select(['trigger_event', 'conditions', 'legal_entity_id'])
+        .select(['trigger_event', 'trigger_config', 'conditions', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.flowId)
         .executeTakeFirst();
       if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
       triggerEvent = flow.trigger_event as FlowTriggerEvent;
+      triggerConfig = asRecord(flow.trigger_config);
       const parsed = zFlowConditions.safeParse(flow.conditions);
       conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
       if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
@@ -6287,7 +6456,14 @@ export const flowDryRun = defineQuery({
       }
     }
     const limit = Math.min(input.limit ?? FLOW_LIMITS.DRY_RUN_LIMIT, FLOW_LIMITS.DRY_RUN_LIMIT);
-    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId, allowedEntityIds);
+    const rows = await loadDryRunSamples(
+      ctx,
+      triggerEvent,
+      limit,
+      legalEntityId,
+      allowedEntityIds,
+      triggerConfig,
+    );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
     let matched = 0;
@@ -6616,6 +6792,12 @@ async function collectTriggerAiContext(
     sourceText = `Deal stale ${String(hydratedValues['deal.staleDays'] ?? 0)} days, amount ${String(hydratedValues['deal.amount'] ?? '0')} ${String(hydratedValues['deal.currency'] ?? 'VND')}.`;
   } else if (triggerEvent === 'projects.budget.threshold_crossed') {
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
+  } else if (triggerEvent === 'hr.probation.ending_soon') {
+    // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
+    sourceText = `Probation review due in ${String(hydratedValues['probation.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['probation.daysLeftBucket'] ?? 'd60')}, due date ${String(hydratedValues['probation.dueDate'] ?? '')}). Human decides in Ludy HR.`;
+  } else if (triggerEvent === 'hr.contract.expiring_soon') {
+    // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
+    sourceText = `Fixed-term contract expiring in ${String(hydratedValues['contract.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['contract.daysLeftBucket'] ?? 'd30')}, due date ${String(hydratedValues['contract.dueDate'] ?? '')}, sequence ${String(hydratedValues['contract.fixedTermSequence'] ?? 1)}, Art. 20(2) 2-term cap reached: ${String(hydratedValues['contract.art20CapReached'] === true)}). Human renews in Ludy HR.`;
   } else if (
     (triggerEvent === 'sign.envelope.completed' || triggerEvent === 'sign.envelope.expiring_soon') &&
     hydratedValues['envelope.confidential'] !== true &&
@@ -7428,7 +7610,7 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
@@ -7593,6 +7775,134 @@ export const flowScheduleCandidates = defineCommand({
             idempotencyKey,
             rawPayload: { envelopeId: env.id, daysUntilExpiry },
           });
+        }
+        break;
+      }
+
+      case 'hr.probation.ending_soon':
+      case 'hr.contract.expiring_soon': {
+        const isProbation = triggerEvent === 'hr.probation.ending_soon';
+        const defaultHorizon = isProbation ? 60 : 30;
+        const horizonDays =
+          typeof cfg.horizonDays === 'number' && Number.isFinite(cfg.horizonDays) && cfg.horizonDays >= 0
+            ? Math.min(Math.floor(cfg.horizonDays), 180)
+            : defaultHorizon;
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = isProbation ? `sched:${flow.id}:prob:` : `sched:${flow.id}:ctr:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const excludeSet = new Set(excludeRunKeys);
+        // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
+        // so large backlogs of overdue employees can never starve newer eligible candidates.
+        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const maxPages = 20;
+        let afterDueDate: string | null = null;
+        let afterEmployeeId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const snapshotResult: { rows: HrLifecycleSnapshotRow[] } = await sql<HrLifecycleSnapshotRow>`
+            SELECT
+              employee_id,
+              employment_id,
+              legal_entity_id,
+              effective_from,
+              due_date,
+              days_left,
+              contract_type,
+              term_months,
+              fixed_term_sequence,
+              consecutive_fixed_term_count,
+              latest_probation_decision,
+              art20_cap_reached
+            FROM ludy_hr.flow_lifecycle_candidates_snapshot(
+              ${isProbation ? 'probation' : 'contract'}::text,
+              ${clock.date}::date,
+              ${flow.legal_entity_id}::uuid,
+              ${horizonDays}::integer,
+              ${pageSize}::integer,
+              NULL::uuid,
+              ${excludeRunKeys.length > 0 ? sql.val(excludeRunKeys) : null}::text[],
+              ${afterDueDate}::date,
+              ${afterEmployeeId}::uuid
+            )`.execute(ctx.trx);
+          const lifecycleRows = snapshotResult.rows;
+          if (lifecycleRows.length === 0) break;
+
+          const pageEntries = lifecycleRows.map((row) => {
+            const dueDate = normalizeSqlDateIso(row.due_date);
+            const daysLeft = Number(row.days_left);
+            const bucket = isProbation
+              ? probationDaysLeftBucketOf(daysLeft)
+              : contractDaysLeftBucketOf(daysLeft);
+            const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
+            return { row, dueDate, daysLeft, bucket, idempotencyKey };
+          });
+
+          const checkKeys = pageEntries
+            .map((e) => e.idempotencyKey)
+            .filter((k) => !excludeSet.has(k.slice(keyPrefix.length).toLowerCase()));
+          const existingOnPage = new Set<string>();
+          if (checkKeys.length > 0) {
+            const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+              SELECT r.idempotency_key
+              FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+            for (const f of foundRuns) existingOnPage.add(f.idempotency_key);
+          }
+
+          for (const entry of pageEntries) {
+            if (candidates.length >= effectiveLimit) break;
+            if (
+              excludeSet.has(entry.idempotencyKey.slice(keyPrefix.length).toLowerCase()) ||
+              existingOnPage.has(entry.idempotencyKey)
+            ) {
+              continue;
+            }
+            const { row, dueDate, daysLeft, bucket, idempotencyKey } = entry;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: triggerEvent,
+              idempotencyKey,
+              rawPayload: isProbation
+                ? {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                  }
+                : {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                    fixedTermSequence: row.fixed_term_sequence,
+                    consecutiveFixedTermCount: Number(row.consecutive_fixed_term_count),
+                    art20CapReached: row.art20_cap_reached === true,
+                  },
+            });
+          }
+
+          if (lifecycleRows.length < pageSize) break;
+          const last = lifecycleRows[lifecycleRows.length - 1]!;
+          afterDueDate = normalizeSqlDateIso(last.due_date);
+          afterEmployeeId = last.employee_id;
         }
         break;
       }

@@ -208,6 +208,27 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)',
     { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
   ],
+  // #13753 (Wave 37-3 Step 0b): 4 PDPL-safe read-only HR definers for company-grant MCP tools and Vy Routines hr_operations_pulse; Step 1 PR #13765 graduates to EXEMPT below.
+  [
+    'ludy_hr.mcp_pending_approvals_counts(uuid,uuid)',
+    'sealed-context read-only definer returning integer pending approval counts only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL on profile-change and employment-letter requests); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, contact PII, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP pending approvals count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.mcp_lifecycle_alerts(uuid,uuid,date,integer)',
+    'sealed-context read-only definer returning ephemeral masked aliases (E1..En), alert kinds, and day buckets only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP lifecycle alerts reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.mcp_journey_gaps(uuid,uuid,date,text)',
+    'sealed-context read-only definer returning aggregate integer missing-step counts grouped by milestone and owner role only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, j.is_sensitive = false, exit pre-disclosure gate j.journey_kind <> exit OR e.ended_on IS NOT NULL, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, aliases, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP journey gaps reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.vy_routine_hr_pulse_counts(uuid,uuid[],date)',
+    'sealed-context read-only definer returning aggregate integer HR pulse counts only for Vy Routines hr_operations_pulse (enforces ctx_verified org match, legal_entity_id array scope, and either owner/admin member_vy or system worker context; excludes erased employees, sensitive journey items, and undisclosed exit items); reachable only after TS MODULE_OFF/apps_off check; zero names, UUIDs, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: Vy Routines HR operations pulse count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
