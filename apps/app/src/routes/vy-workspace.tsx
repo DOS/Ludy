@@ -5,6 +5,7 @@
 // (Mode A) swapping cleanly into the non-blocking Lifecycle Progress Drawer (Mode B) with embedded proposal approval
 // and inline Reply-to-task. Core rail, drawer, proposal approval, and task notes work 100% deterministically with AI off.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useTranslations } from 'use-intl';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -501,6 +502,10 @@ export function VyWorkspacePage() {
     },
     [activeQueryClient],
   );
+
+  const handleAttachmentsMutated = useCallback(() => {
+    void activeQueryClient.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
+  }, [activeQueryClient]);
 
   const handleNewThread = useCallback(() => {
     handleChatActivity();
@@ -1278,7 +1283,14 @@ export function VyWorkspacePage() {
           (detail.taskId && th.taskId === detail.taskId) ||
           (!detail.taskId && detail.proposalId && th.proposalId === detail.proposalId),
       );
-      if (existing) return { threadId: existing.id, isNew: false, channelId: existing.channelId ?? null };
+      if (existing) {
+        activeQueryClient.setQueryData<{ threads: CoworkerThreadView[] } | undefined>(threadsKey, (cur) =>
+          cur
+            ? { threads: [existing, ...cur.threads.filter((th) => th.id !== existing.id)] }
+            : cur,
+        );
+        return { threadId: existing.id, isNew: false, channelId: existing.channelId ?? null };
+      }
 
       const { thread: created } = await createThread({
         orgId: requestOrgId,
@@ -1353,17 +1365,23 @@ export function VyWorkspacePage() {
       if (!ensured || activeOrgIdRef.current !== requestOrgId || activeSlugRef.current !== requestSlug) {
         return false;
       }
+      const needsClearChannel = selectedChannelId !== null && ensured.channelId !== selectedChannelId;
+      // Clear the active channel filter synchronously before starting the stream so CoworkerChatPanel
+      // switches to the unfiltered thread list containing the bound thread rather than aborting it.
+      if (needsClearChannel) {
+        flushSync(() => {
+          setSelectedChannelId(null);
+          setDraftNewThread(false);
+          setActiveThreadId(ensured.threadId);
+        });
+      }
       const messageText = ensured.isNew ? `[${detail.title}]\n${text}` : text;
       const sent = (await chatPanelRef.current?.sendToThread(ensured.threadId, messageText)) ?? false;
       if (sent && activeOrgIdRef.current === requestOrgId && activeSlugRef.current === requestSlug) {
-        const clearedChannel = selectedChannelId !== null && ensured.channelId !== selectedChannelId;
-        if (clearedChannel) {
-          setSelectedChannelId(null);
-        }
         handleChatActivity();
         setCenterView('chat');
         setHighlightedRoutineId(null);
-        if (!selectedChannelId || clearedChannel) {
+        if (!selectedChannelId || needsClearChannel) {
           writeLastActiveVyThreadId(requestOrgId, ensured.threadId);
         }
         setDraftNewThread(false);
@@ -1591,6 +1609,7 @@ export function VyWorkspacePage() {
               newThreadNonce={newThreadNonce}
               onSelectThread={handleSelectThread}
               onThreadCreated={handleThreadCreated}
+              onAttachmentsMutated={handleAttachmentsMutated}
               onNewThread={handleNewThread}
               onThreadsChange={handleThreadsChange}
               onChatActivity={handleChatActivity}

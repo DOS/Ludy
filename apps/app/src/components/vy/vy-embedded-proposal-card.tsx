@@ -356,6 +356,7 @@ export function VyEmbeddedProposalCard({
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.today.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.tasks.list.key() });

@@ -267,6 +267,8 @@ export interface CoworkerChatPanelProps {
   onSelectThread?: ((threadId: string | null) => void) | undefined;
   /** Notified when a new thread is created by this panel. */
   onThreadCreated?: ((thread: CoworkerThreadView) => void) | undefined;
+  /** Notified when an attachment upload, extraction, or removal settles so Outputs can refresh. */
+  onAttachmentsMutated?: (() => void) | undefined;
   /** Notified when the user starts a new conversation from inside the panel. */
   onNewThread?: (() => void) | undefined;
   /** Notified when the panel's thread list or loading/error state changes (for external sidebars). */
@@ -307,6 +309,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   newThreadNonce = 0,
   onSelectThread,
   onThreadCreated,
+  onAttachmentsMutated,
   onNewThread,
   onThreadsChange,
   hideThreadBar = false,
@@ -409,6 +412,8 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   onSelectThreadRef.current = onSelectThread;
   const onThreadCreatedRef = useRef(onThreadCreated);
   onThreadCreatedRef.current = onThreadCreated;
+  const onAttachmentsMutatedRef = useRef(onAttachmentsMutated);
+  onAttachmentsMutatedRef.current = onAttachmentsMutated;
   const activeChannelIdRef = useRef<string | null>(channelId ?? null);
   activeChannelIdRef.current = channelId ?? null;
   const onNewThreadRef = useRef(onNewThread);
@@ -657,7 +662,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
   activeThreadIdRef.current = effectiveActiveThreadId;
 
   useEffect(() => {
-    if (!open || !orgId || !canQueryChatData || draftNewThread) return;
+    if (!open || !orgId || !canQueryChatData || draftNewThread || isStreaming) return;
     // Wait for threadsQuery to resolve (or cached threads to exist) before overwriting a remembered thread ID.
     if (!threadsQuery.isSuccess && threads.length === 0) return;
     if (activeThreadId && threads.some((th) => th.id === activeThreadId)) {
@@ -685,7 +690,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     } else {
       setInternalActiveThreadId(fallbackId);
     }
-  }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isControlledThread, activeChannelId]);
+  }, [open, orgId, canQueryChatData, threads, threadsQuery.isSuccess, activeThreadId, draftNewThread, isStreaming, isControlledThread, activeChannelId]);
 
   // Synchronize external controlled thread selection / new-thread triggers from VyLeftSidebar.
   useEffect(() => {
@@ -792,7 +797,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     if (!isNotFound) return;
     if (threads.some((th) => th.id === effectiveActiveThreadId)) return;
     const fallbackId = threads[0]?.id ?? null;
-    writeLastActiveVyThreadId(orgId, fallbackId);
+    if (!activeChannelIdRef.current) {
+      writeLastActiveVyThreadId(orgId, fallbackId);
+    }
     if (fallbackId === effectiveActiveThreadId) return;
     lastSyncedThreadIdRef.current = fallbackId;
     if (isControlledThread) {
@@ -944,6 +951,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
 
         let minRemainingAttempt = Number.POSITIVE_INFINITY;
         let timedOutAny = false;
+        let settledAny = false;
         for (const item of pendingBefore) {
           const latest = byId.get(item.serverId);
           const itemAttempt = nextAttempts.get(item.serverId) ?? 1;
@@ -953,18 +961,24 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
             } else {
               pollAttemptsByIdRef.current.delete(item.serverId);
+              settledAny = true;
               if (listSaturated) timedOutAny = true;
             }
           } else if (latest.extractionStatus === 'pending') {
             if (reachedLimit) {
               pollAttemptsByIdRef.current.delete(item.serverId);
+              settledAny = true;
               timedOutAny = true;
             } else {
               minRemainingAttempt = Math.min(minRemainingAttempt, itemAttempt);
             }
           } else {
             pollAttemptsByIdRef.current.delete(item.serverId);
+            settledAny = true;
           }
+        }
+        if (settledAny) {
+          onAttachmentsMutatedRef.current?.();
         }
 
         setPendingAttachments((prev) =>
@@ -1180,7 +1194,9 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
     setActivePromptSnippet(null);
     lastSyncedThreadIdRef.current = threadId;
     lastSyncedDraftNewRef.current = false;
-    writeLastActiveVyThreadId(orgId, threadId);
+    if (!activeChannelIdRef.current) {
+      writeLastActiveVyThreadId(orgId, threadId);
+    }
     if (!isControlledThread) {
       setInternalDraftNewThread(false);
       setInternalActiveThreadId(threadId);
@@ -1401,6 +1417,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             );
             setAttachmentLiveAnnouncement(t('attachments.announceUploaded', { name: attachment.filename }));
             void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', uploadOrgId, threadId] });
+            onAttachmentsMutatedRef.current?.();
           } catch (err) {
             if (
               removedLocalIdsRef.current.has(localId) ||
@@ -1480,6 +1497,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             attachmentId: target.serverId,
           });
           void queryClient.invalidateQueries({ queryKey: ['coworker-chat', 'attachments', orgId, threadId] });
+          onAttachmentsMutatedRef.current?.();
         } catch (err) {
           if (!isAbortError(err)) {
             setAttachmentErrorText(errorMessage(err));

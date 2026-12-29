@@ -57,6 +57,8 @@ const state = vi.hoisted(() => ({
   channelUpdateCalls: [] as unknown[],
   channelArchiveCalls: [] as unknown[],
   channelAssignThreadCalls: [] as unknown[],
+  streamMessageCalls: [] as Array<{ threadId: string; text: string; aborted: boolean }>,
+  activityDetailLinkedThreadId: null as string | null,
 }));
 
 vi.mock('../src/lib/permissions.ts', () => ({
@@ -223,7 +225,17 @@ vi.mock('../src/lib/coworker-chat.ts', async (importOriginal) => {
         updatedAt: '2026-12-29T00:00:00Z',
       },
     })),
-    streamMessage: vi.fn(async function* () {
+    streamMessage: vi.fn(async function* (opts: { threadId: string; text: string; signal?: AbortSignal }) {
+      const record = { threadId: opts.threadId, text: opts.text, aborted: false };
+      state.streamMessageCalls.push(record);
+      opts.signal?.addEventListener('abort', () => {
+        record.aborted = true;
+      });
+      await Promise.resolve();
+      if (opts.signal?.aborted) {
+        record.aborted = true;
+        throw new DOMException('Aborted', 'AbortError');
+      }
       yield {
         type: 'agent.message' as const,
         sessionId: 'sess-new',
@@ -358,10 +370,10 @@ vi.mock('../src/lib/api.ts', async () => {
                     dueAt: null,
                     createdAt: '2026-12-29T00:00:00Z',
                     updatedAt: '2026-12-29T00:00:00Z',
-                    taskId: null,
-                    taskStatus: null,
-                    proposalId: req.subjectId,
-                    linkedThreadId: null,
+                    taskId: req.subjectType === 'task' ? req.subjectId : null,
+                    taskStatus: req.subjectType === 'task' ? 'in_progress' : null,
+                    proposalId: req.subjectType === 'proposal' ? req.subjectId : null,
+                    linkedThreadId: state.activityDetailLinkedThreadId,
                     deepLink: `/inbox/${req.subjectId}`,
                     steps: [],
                     embeddedProposal: null,
@@ -655,6 +667,8 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     state.channelUpdateCalls = [];
     state.channelArchiveCalls = [];
     state.channelAssignThreadCalls = [];
+    state.streamMessageCalls = [];
+    state.activityDetailLinkedThreadId = null;
     clearShellChromeCache();
     setActiveLocale('vi');
   });
@@ -1003,5 +1017,51 @@ describe('VyWorkspacePage Slice 4 - Topic Channels & Outputs Tab (#13588)', () =
     expect(desktop.container.querySelector('[data-testid="vy-right-panel-tab-activity"]')?.getAttribute('aria-checked')).toBe('true');
     // Keep unused rerender reference clean for mobile mount.
     expect(typeof rerender).toBe('function');
+  });
+
+  it('clears active channel filter before streaming when replying to a linked thread outside the selected channel', async () => {
+    state.activityDetailLinkedThreadId = THREAD_GENERAL_ID;
+    const { container } = await mountPage('vi', 1440);
+
+    // Select Finance channel (whose thread list only contains THREAD_FINANCE_ID, not THREAD_GENERAL_ID).
+    await act(async () => {
+      clickNode(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)!);
+    });
+    await flushTicks(20);
+    expect(container.querySelector(`[data-testid="vy-sidebar-channel-${CHANNEL_FINANCE_ID}"]`)?.getAttribute('aria-pressed')).toBe('true');
+
+    // Open the Finance-scoped activity item whose linkedThreadId is THREAD_GENERAL_ID (outside the channel).
+    const taskBtn = container.querySelector(`[data-vy-rail-item-id="task:${CHANNEL_FINANCE_ID}:1"]`)!;
+    expect(taskBtn).not.toBeNull();
+    await act(async () => {
+      clickNode(taskBtn);
+    });
+    await flushTicks(20);
+    expect(container.querySelector('[data-testid="vy-activity-drawer"]')).not.toBeNull();
+
+    // Submit a Reply-to-task message via Vy.
+    const replyInput = container.querySelector('[data-testid="vy-activity-reply-input"]')!;
+    expect(replyInput).not.toBeNull();
+    await act(async () => {
+      typeInput(replyInput, 'Kiem tra lai chung tu giup anh');
+    });
+    await act(async () => {
+      container.querySelector('[data-testid="vy-activity-reply-form"]')!.dispatchEvent({
+        type: 'submit',
+        bubbles: true,
+        cancelable: true,
+      });
+    });
+    await flushTicks(25);
+
+    // Channel filter cleared cleanly before streaming, stream completed without abort, and no error shown.
+    expect(state.streamMessageCalls).toHaveLength(1);
+    expect(state.streamMessageCalls[0]).toMatchObject({
+      threadId: THREAD_GENERAL_ID,
+      aborted: false,
+    });
+    expect(container.querySelector('[data-testid="vy-activity-reply-error"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-channel-reset-all"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector(`[data-testid="vy-sidebar-thread-${THREAD_GENERAL_ID}"]`)?.getAttribute('aria-current')).toBe('true');
   });
 });

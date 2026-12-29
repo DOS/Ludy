@@ -149,6 +149,7 @@ export function VyActivityDrawer({
   const invalidateActivity = () => {
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.detail.key() });
     void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
+    void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
     void qc.invalidateQueries({ queryKey: orpc.tasks.list.key() });
   };
 
