@@ -668,7 +668,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     await press(workspace, 's');
     expect(onToggleStar).toHaveBeenCalledWith('th-1', true);
 
-    // Ticked threads win over the open one.
+    // Ticked threads win over the open one while the list is on screen.
     await act(async () => {
       const box = container.querySelector('[data-testid="mail-thread-check-th-2"]')!;
       const input = box.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
@@ -676,7 +676,23 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       clickNode(input);
     });
     await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-1']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const retick = container
+      .querySelector('[data-testid="mail-thread-check-th-2"]')!
+      .parentNode!.querySelectorAll('input')
+      .find((el) => el.type === 'checkbox')!;
+    await act(async () => {
+      retick.checked = true;
+      clickNode(retick);
+    });
+    await press(workspace, '#');
     expect(onTrashThreads).toHaveBeenLastCalledWith(['th-2']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]')!);
+    });
 
     await press(workspace, 'a');
     expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'reply_all' }));
@@ -702,7 +718,7 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     );
     for (const key of ['e', '#', 's']) await press(workspace, key);
     expect(onArchiveThreads).toHaveBeenCalledTimes(1);
-    expect(onTrashThreads).toHaveBeenCalledTimes(2);
+    expect(onTrashThreads).toHaveBeenCalledTimes(3);
     expect(onToggleStar).toHaveBeenCalledTimes(1);
   });
 
@@ -740,6 +756,27 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(onArchiveThreads).not.toHaveBeenCalled();
     expect(onTrashThreads).not.toHaveBeenCalled();
+  });
+
+  it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      quickFilter: 'unread',
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    // Archiving in a filtered view closes the thread and opens no other one.
+    await rerender(<MailWorkspace {...props} selectedThreadId={null} activeThreadDetail={null} />);
+    expect(container.querySelector('[data-testid="mail-reader-empty"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
   });
 
   it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {

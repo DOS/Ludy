@@ -682,16 +682,18 @@ export function MailWorkspace({
 
       // Move and star keys act only on a thread the user can see: open in the reader (hidden behind the list on a
       // narrow screen) and still listed (an archived thread can stay open after its row has gone).
-      const readerVisible =
-        mobilePane === 'reader' ||
-        (typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches);
+      const allPanesVisible =
+        typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 1024px)').matches;
       const openThread =
-        (readerVisible ? filteredThreads.find((t) => t.id === selectedThreadSummary?.id) : undefined) ?? null;
+        (allPanesVisible || mobilePane === 'reader'
+          ? filteredThreads.find((t) => t.id === selectedThreadSummary?.id)
+          : undefined) ?? null;
+      const tickedIds = allPanesVisible || mobilePane === 'list' ? visibleSelectedBulkIds : [];
 
       if ((event.key === 'e' || event.key === '#') && canSend && !activeDraft) {
         const targetIds =
-          visibleSelectedBulkIds.length > 0
-            ? visibleSelectedBulkIds
+          tickedIds.length > 0
+            ? tickedIds
             : openThread
               ? [openThread.id]
               : [];

@@ -386,6 +386,14 @@ export function MailPage() {
     refetchInterval: 10_000,
   });
 
+  // A kept row is a copy: refresh it from the open thread, so a row taken from a cached page does not stay unread.
+  const openThreadRow = threadDetailQuery.data?.thread;
+  const openThreadKept = keptThreads.some((item) => item.id === openThreadRow?.id);
+  useEffect(() => {
+    if (!openThreadRow || !openThreadKept) return;
+    setKeptThreads((prev) => prev.map((item) => (item.id === openThreadRow.id ? openThreadRow : item)));
+  }, [openThreadKept, openThreadRow]);
+
   const threadLinksQuery = useQuery({
     ...orpc.mail.threadLinks.queryOptions({
       input: { threadId: activeThreadId ?? '00000000-0000-0000-0000-000000000000' },
