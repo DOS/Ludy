@@ -53,6 +53,7 @@ export interface MessengerThreadPanelProps {
   highlightedMessageId?: string | null | undefined;
   highlightSeq?: number | undefined;
   onHighlightTargetRendered?: ((messageId: string) => void) | undefined;
+  onHighlightTargetMissing?: ((messageId: string) => void) | undefined;
   onClose: () => void;
   onOpenProfile?: ((subject: MessengerProfileSubject) => void) | undefined;
   onStartDm?: ((userId: string) => void) | undefined;
@@ -96,6 +97,7 @@ export function MessengerThreadPanel({
   highlightedMessageId = null,
   highlightSeq = 0,
   onHighlightTargetRendered,
+  onHighlightTargetMissing,
   onClose,
   onOpenProfile,
   onStartDm,
@@ -122,6 +124,7 @@ export function MessengerThreadPanel({
   } | null>(null);
   const threadScrollRef = useRef<HTMLDivElement>(null);
   const handledHighlightKeyRef = useRef<string | null>(null);
+  const reportedMissingKeyRef = useRef<string | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -211,6 +214,7 @@ export function MessengerThreadPanel({
   useEffect(() => {
     if (!highlightedMessageId || !/^[a-zA-Z0-9_-]+$/.test(highlightedMessageId)) {
       handledHighlightKeyRef.current = null;
+      reportedMissingKeyRef.current = null;
       return;
     }
     const scrollKey = `${parentMessage.id}:${highlightedMessageId}:${highlightSeq}`;
@@ -226,8 +230,30 @@ export function MessengerThreadPanel({
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
       onHighlightTargetRendered?.(highlightedMessageId);
+      return;
     }
-  }, [highlightedMessageId, highlightSeq, parentMessage.id, replies, onHighlightTargetRendered]);
+    if (
+      !repliesQuery.isPending &&
+      !repliesQuery.isFetching &&
+      !repliesQuery.isError &&
+      highlightedMessageId !== parentMessage.id &&
+      !replies.some((r) => r.id === highlightedMessageId) &&
+      reportedMissingKeyRef.current !== scrollKey
+    ) {
+      reportedMissingKeyRef.current = scrollKey;
+      onHighlightTargetMissing?.(highlightedMessageId);
+    }
+  }, [
+    highlightedMessageId,
+    highlightSeq,
+    parentMessage.id,
+    replies,
+    repliesQuery.isPending,
+    repliesQuery.isFetching,
+    repliesQuery.isError,
+    onHighlightTargetRendered,
+    onHighlightTargetMissing,
+  ]);
 
   const Container = embedded ? 'div' : 'aside';
   return (

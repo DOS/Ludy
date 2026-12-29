@@ -292,6 +292,10 @@ function ChannelSettingsPanelBody({
   const [addSearch, setAddSearch] = useState('');
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [editSnapshot, setEditSnapshot] = useState<{ name: string; description: string }>({
+    name: channel.name,
+    description: channel.description,
+  });
   const [draftName, setDraftName] = useState(channel.name);
   const [draftDescription, setDraftDescription] = useState(channel.description);
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -478,8 +482,9 @@ function ChannelSettingsPanelBody({
   );
 
   const trimmedDraftName = draftName.trim();
-  const hasChannelChanges =
-    trimmedDraftName !== channel.name || draftDescription !== channel.description;
+  const nameChanged = trimmedDraftName !== editSnapshot.name;
+  const descriptionChanged = draftDescription !== editSnapshot.description;
+  const hasChannelChanges = nameChanged || descriptionChanged;
   const canSaveChannelEdit =
     trimmedDraftName.length >= 1 &&
     trimmedDraftName.length <= 120 &&
@@ -607,6 +612,7 @@ function ChannelSettingsPanelBody({
               variant="ghost"
               size="sm"
               onClick={() => {
+                setEditSnapshot({ name: channel.name, description: channel.description });
                 setDraftName(channel.name);
                 setDraftDescription(channel.description);
                 setEditing(true);
@@ -635,8 +641,8 @@ function ChannelSettingsPanelBody({
               if (!canSaveChannelEdit) return;
               updateChannel.mutate({
                 channelId: channel.id,
-                ...(trimmedDraftName !== channel.name ? { name: trimmedDraftName } : {}),
-                ...(draftDescription !== channel.description ? { description: draftDescription } : {}),
+                ...(nameChanged ? { name: trimmedDraftName } : {}),
+                ...(descriptionChanged ? { description: draftDescription } : {}),
               });
             }}
           >
@@ -1418,6 +1424,7 @@ export interface MessengerChatRightPanelProps {
   highlightedMessageId?: string | null | undefined;
   highlightSeq?: number | undefined;
   onHighlightTargetRendered?: ((messageId: string) => void) | undefined;
+  onHighlightTargetMissing?: ((messageId: string) => void) | undefined;
   onClose: () => void;
   onOpenProfile: (subject: MessengerProfileSubject) => void;
   onStartDm: (userId: string) => void;
@@ -1472,6 +1479,7 @@ export function MessengerChatRightPanel({
   highlightedMessageId = null,
   highlightSeq = 0,
   onHighlightTargetRendered,
+  onHighlightTargetMissing,
   onClose,
   onOpenProfile,
   onStartDm,
@@ -1629,6 +1637,7 @@ export function MessengerChatRightPanel({
             highlightedMessageId={highlightedMessageId}
             highlightSeq={highlightSeq}
             onHighlightTargetRendered={onHighlightTargetRendered}
+            onHighlightTargetMissing={onHighlightTargetMissing}
             onClose={onClose}
             onOpenProfile={onOpenProfile}
             onStartDm={onStartDm}

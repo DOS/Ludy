@@ -184,7 +184,7 @@ export function MessengerPage() {
         : 'channels',
   );
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
-  const [jumpTarget, setJumpTarget] = useState<{ messageId: string; seq: number } | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<{ channelId: string; messageId: string; seq: number } | null>(null);
   const [highlightState, setHighlightState] = useState<{ messageId: string | null; seq: number }>({
     messageId: null,
     seq: 0,
@@ -233,6 +233,18 @@ export function MessengerPage() {
       scheduleHighlightClear(messageId, 3500);
     },
     [scheduleHighlightClear],
+  );
+
+  const handleHighlightTargetMissing = useCallback(
+    (messageId: string) => {
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+      setHighlightState((prev) => (prev.messageId === messageId ? { ...prev, messageId: null } : prev));
+      toast(t('search.messageTooOld'), 'error');
+    },
+    [t],
   );
 
   useEffect(
@@ -655,15 +667,30 @@ export function MessengerPage() {
     }
   }, [activeChannel?.id]);
 
-  // Keep jumpTarget alive until router commits matching search.message so clicking hit #2 never flashes back to hit #1.
+  // Keep jumpTarget alive until router commits matching search.channel + search.message so clicking hit #2 never flashes back to hit #1.
   useEffect(() => {
-    if (jumpTarget && search.message === jumpTarget.messageId) {
+    if (
+      jumpTarget &&
+      search.channel === jumpTarget.channelId &&
+      search.message === jumpTarget.messageId
+    ) {
       setJumpTarget(null);
     }
-  }, [jumpTarget, search.message]);
+  }, [jumpTarget, search.channel, search.message]);
 
   // Auto-load older pages (bounded to 10 pages) when a root message jump target sits beyond the initial 50 messages.
-  const activeJumpMessageId = jumpTarget?.messageId ?? (!search.thread ? search.message : undefined);
+  // Strictly scoped to activeChannel so channel switches never trigger false "too old" toasts or stale fetches.
+  const urlJumpMessageId =
+    activeChannel &&
+    !search.thread &&
+    search.message &&
+    (!search.channel || search.channel === activeChannel.id)
+      ? search.message
+      : undefined;
+  const activeJumpMessageId =
+    jumpTarget && activeChannel && jumpTarget.channelId === activeChannel.id
+      ? jumpTarget.messageId
+      : urlJumpMessageId;
   const autoFetchTargetRef = useRef<{ key: string; pages: number }>({ key: '', pages: 0 });
   useEffect(() => {
     if (!activeJumpMessageId || search.thread || !activeChannel) return;
@@ -677,7 +704,7 @@ export function MessengerPage() {
     }
     if (!messagesQuery.hasNextPage || autoFetchTargetRef.current.pages >= 10) {
       handledJumpKeyRef.current = jumpKey;
-      if (jumpTarget?.messageId === activeJumpMessageId) {
+      if (jumpTarget?.channelId === activeChannel.id && jumpTarget.messageId === activeJumpMessageId) {
         setJumpTarget(null);
       }
       toast(t('search.messageTooOld'), 'error');
@@ -701,12 +728,13 @@ export function MessengerPage() {
   // Trigger thread-reply highlight for URL deep links (?thread=...&message=...) such as Cmd+K hits and copied permalinks.
   useEffect(() => {
     if (!activeChannel || !search.thread || !search.message) return;
+    if (search.channel && search.channel !== activeChannel.id) return;
     if (!/^[a-zA-Z0-9_-]+$/.test(search.message)) return;
     const threadJumpKey = `${activeChannel.id}:${search.thread}:${search.message}`;
     if (handledThreadJumpKeyRef.current === threadJumpKey) return;
     handledThreadJumpKeyRef.current = threadJumpKey;
     triggerHighlight(search.message, { deferClear: true });
-  }, [activeChannel, search.thread, search.message, triggerHighlight]);
+  }, [activeChannel, search.channel, search.thread, search.message, triggerHighlight]);
 
   // Scroll deep-linked ?message=<id> or in-channel search jump target into view once rendered (exactly once per jump key).
   useEffect(() => {
@@ -1031,6 +1059,7 @@ export function MessengerPage() {
     setSelectedChannelId(channelId);
     setActiveThreadId(null);
     setRightPanelMode(null);
+    setJumpTarget(null);
     setComposerPrefill(null);
     setMentionQueryText('');
     setDebouncedMentionQuery('');
@@ -1095,7 +1124,7 @@ export function MessengerPage() {
     prevSearchMessageRef.current = hit.messageId;
     setJumpTarget((prev) => {
       const nextSeq = (prev?.seq ?? 0) + 1;
-      return { messageId: hit.messageId, seq: nextSeq };
+      return { channelId: hit.channelId, messageId: hit.messageId, seq: nextSeq };
     });
     triggerHighlight(hit.messageId);
     void navigate({
@@ -1703,6 +1732,7 @@ export function MessengerPage() {
             highlightedMessageId={highlightedMessageId}
             highlightSeq={highlightState.seq}
             onHighlightTargetRendered={handleHighlightTargetRendered}
+            onHighlightTargetMissing={handleHighlightTargetMissing}
             onClose={handleCloseRightPanel}
             onOpenProfile={handleOpenProfile}
             onStartDm={handleStartDm}

@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
   search: {} as Record<string, string | undefined>,
   channelsList: [] as MessengerChannelView[],
   messagesList: [] as MessengerMessageView[],
+  messagesByChannel: new Map<string, MessengerMessageView[]>(),
   threadReplies: [] as MessengerMessageView[],
   scrolledTestIds: [] as string[],
   readMarkCalls: [] as unknown[],
@@ -186,8 +187,13 @@ vi.mock('../src/lib/api.ts', async () => {
       return { humans: [], coworkers: [] };
     }
     if (joined === 'messenger.messageList') {
-      const payload = input as { parentMessageId?: string } | undefined;
-      const items = payload?.parentMessageId ? state.threadReplies : state.messagesList;
+      const payload = input as { channelId?: string; parentMessageId?: string } | undefined;
+      if (payload?.parentMessageId) {
+        return { items: state.threadReplies, nextCursor: null, hasMore: false };
+      }
+      const items =
+        (payload?.channelId ? state.messagesByChannel.get(payload.channelId) : undefined) ??
+        state.messagesList;
       return { items, nextCursor: null, hasMore: false };
     }
     if (joined === 'messenger.messageGet') {
@@ -398,6 +404,7 @@ beforeEach(() => {
   state.search = {};
   state.channelsList = [];
   state.messagesList = [];
+  state.messagesByChannel = new Map<string, MessengerMessageView[]>();
   state.threadReplies = [];
   state.scrolledTestIds = [];
   state.readMarkCalls = [];
@@ -731,5 +738,105 @@ describe('Mounted MessengerPage deep links and unread divider (#13802)', () => {
       'messages rendered with reply-only unreads',
     );
     expect(container2.querySelector('[data-testid="messenger-unread-divider"]')).toBeNull();
+  });
+
+  it('switches A -> B by URL with A fully loaded without firing a false messageTooOld toast', async () => {
+    const CHANNEL_B = '01950000-0000-7000-8000-000000000011';
+    const MSG_B1 = '01950000-0000-7000-8000-000000000041';
+    const chA = makeChannel({ id: CHANNEL_ID, name: 'alpha', isDefault: true });
+    const chB = makeChannel({ id: CHANNEL_B, name: 'beta', isDefault: false });
+    const msgA = makeMessage({ id: MSG_1, channelId: CHANNEL_ID, body: 'Alpha msg' });
+    const msgB = makeMessage({ id: MSG_B1, channelId: CHANNEL_B, body: 'Beta target' });
+
+    state.channelsList = [chA, chB];
+    state.messagesByChannel.set(CHANNEL_ID, [msgA]);
+    state.messagesByChannel.set(CHANNEL_B, [msgB]);
+    state.search = { channel: CHANNEL_ID };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`) !== null,
+      'channel A mounted and fully loaded',
+    );
+
+    // URL navigates to a message in channel B while A is still active on the first commit.
+    state.search = { channel: CHANNEL_B, message: MSG_B1 };
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_B1}"]`)?.getAttribute('data-highlighted') === 'true',
+      'channel B target highlighted after URL switch',
+    );
+    expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
+    expect(state.scrolledTestIds).toContain(`messenger-message-${MSG_B1}`);
+  });
+
+  it('sidebar switch to cached channel B with stale ?message= scrolls B to bottom with zero error toast', async () => {
+    const CHANNEL_B = '01950000-0000-7000-8000-000000000011';
+    const MSG_B1 = '01950000-0000-7000-8000-000000000041';
+    const chA = makeChannel({ id: CHANNEL_ID, name: 'alpha', isDefault: true });
+    const chB = makeChannel({ id: CHANNEL_B, name: 'beta', isDefault: false });
+    const msgA = makeMessage({ id: MSG_1, channelId: CHANNEL_ID, body: 'Alpha hit' });
+    const msgB = makeMessage({ id: MSG_B1, channelId: CHANNEL_B, body: 'Beta msg' });
+
+    state.channelsList = [chA, chB];
+    state.messagesByChannel.set(CHANNEL_ID, [msgA]);
+    state.messagesByChannel.set(CHANNEL_B, [msgB]);
+    state.search = { channel: CHANNEL_ID, message: MSG_1 };
+
+    // Pre-seed cached channel B.
+    state.queryClient.setQueryData(
+      [['messenger', 'messageList'], { type: 'infinite', input: { channelId: CHANNEL_B, limit: 50 } }],
+      {
+        pages: [{ items: [msgB], nextCursor: null, hasMore: false }],
+        pageParams: [undefined],
+      },
+    );
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(wrapI18n('vi', <MessengerPage />));
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_1}"]`) !== null,
+      'channel A mounted with ?message=',
+    );
+
+    const timeline = container.querySelector('[data-testid="messenger-timeline"]') as FakeDomNode | null;
+    if (timeline) {
+      timeline.scrollHeight = 1200;
+      timeline.scrollTop = 0;
+    }
+
+    const chBBtn = container.querySelector(`[data-testid="messenger-channel-item-${CHANNEL_B}"]`);
+    expect(chBBtn).not.toBeNull();
+    // Simulate sidebar click while URL still holds stale ?channel=A&message=MSG_1.
+    await act(async () => {
+      chBBtn?.click();
+      await flushAsync();
+    });
+    await waitUntil(
+      () => container.querySelector(`[data-testid="messenger-message-${MSG_B1}"]`) !== null,
+      'cached channel B mounted after sidebar switch',
+    );
+    expect(state.toastCalls.filter((t) => t.tone === 'error')).toEqual([]);
+    expect(timeline?.scrollTop).toBe(1200);
   });
 });
