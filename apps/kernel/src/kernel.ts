@@ -2385,20 +2385,23 @@ export function defaultAdapters(config: Config): KernelAdapters {
           triageMail: createMailAiPort(aiConfig).triageThread,
         }
       : null,
-    flowAiRunner: aiConfig
-      ? (() => {
-          const base = createFlowAiWriter(aiConfig);
-          const inbox = new InboxReader(aiConfig);
-          return {
-            executeStep: base.executeStep.bind(base),
-            budgetAlertSentence: inbox.budgetAlertSentence.bind(inbox),
-          };
-        })()
-      : null,
+    ...(() => {
+      const inboxReader = aiConfig ? new InboxReader(aiConfig) : null;
+      const baseFlowAi = aiConfig ? createFlowAiWriter(aiConfig) : null;
+      return {
+        inboxReader,
+        flowAiRunner:
+          baseFlowAi && inboxReader
+            ? {
+                executeStep: baseFlowAi.executeStep.bind(baseFlowAi),
+                budgetAlertSentence: inboxReader.budgetAlertSentence.bind(inboxReader),
+              }
+            : null,
+      };
+    })(),
     adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,
-    inboxReader: aiConfig ? new InboxReader(aiConfig) : null,
     summaryModel: aiConfig ? summaryModelPort(aiConfig) : null,
     signAi: aiConfig ? new SignAiReader(aiConfig) : null,
     // API and worker build the same store from config; with STORAGE=s3 they share no volume (T7).

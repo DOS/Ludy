@@ -5704,9 +5704,13 @@ export const flowDispatch = defineCommand({
             if (typeof threshold === 'number' && Number.isFinite(threshold)) {
               detail.threshold = String(threshold);
             }
-            // Surface the guarded AI output or a custom fallback text in the owner's notice.
-            // Default deterministic fallback stays omitted because the localized base notice already states the threshold.
+            // Surface only the dedicated budget-alert step's guarded AI output or custom fallback text
+            // so unrelated earlier AI steps never overwrite the budget alert notice.
             for (const priorStep of steps) {
+              const isBudgetAlertStep =
+                priorStep.config.purpose === 'finance.budget_alert' ||
+                priorStep.id === 'summarize_budget_alert';
+              if (!isBudgetAlertStep) continue;
               const mode = priorStepModes.get(priorStep.id);
               const hasCustomFallback =
                 typeof priorStep.config.fallbackText === 'string' &&

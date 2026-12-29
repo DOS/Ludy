@@ -75,8 +75,8 @@ function makePreflight(overrides: Partial<Extract<FlowAiPreflightResult, { proce
 }
 
 const STUB_METER: AiMeter = {
-  checkBudget: async () => undefined,
-  record: async () => '01900000-0000-7000-8000-000000000999',
+  admit: async () => undefined,
+  record: async () => undefined,
 };
 
 describe('runAutomationFlowAiJob finance.expense_budget.threshold_crossed (#13751)', () => {
@@ -163,7 +163,7 @@ describe('runAutomationFlowAiJob finance.expense_budget.threshold_crossed (#1375
         preflight: makePreflight(),
         reader: {
           budgetAlertSentence: vi.fn(async () => {
-            throw new AiBudgetExhaustedError('org', 'monthly', '100', '100');
+            throw new AiBudgetExhaustedError('org', null);
           }),
         },
         expectedCode: 'AI_BUDGET_EXHAUSTED',
