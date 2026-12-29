@@ -111,6 +111,7 @@ import {
 import { emailManifest } from './manifest.ts';
 import { mcpLatestDecisions } from './mcp-decisions.ts';
 import { readOrgEmailLocale } from './org-locale.ts';
+import { EMAIL_MARKETING_GUARD_SOURCES } from './senders.ts';
 import { complaintsSupported, defaultMonthlySendCap, deploymentBrandName, deploymentPublicUrl, deploymentSender } from './settings.ts';
 
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -671,7 +672,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
        AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}`.execute(ctx.trx);
 
@@ -683,7 +684,7 @@ async function computeGuardMetrics(
       JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
      WHERE e.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
        AND COALESCE(m.sent_at, m.created_at) >= ${windowStart}
        AND e.occurred_at >= ${windowStart}
        AND e.kind IN ('complaint', 'bounce_hard')`.execute(ctx.trx);
@@ -695,7 +696,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${todayStart}
        AND m.created_at < ${todayEnd}`.execute(ctx.trx);
@@ -707,7 +708,7 @@ async function computeGuardMetrics(
       FROM ludy_kernel.mail_message m
      WHERE m.org_id = ${ctx.orgId}::uuid
        AND m.stream = 'marketing'
-       AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
        AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
        AND m.created_at >= ${monthStart}
        AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
@@ -797,7 +798,7 @@ export async function progressWarmupIfDueInTx(
          AND e.kind IN ('complaint', 'bounce_hard')
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence', 'email.journey', 'email.campaign_test_external')
+         AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
          AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
          AND COALESCE(m.sent_at, m.created_at) >= ${yesterdayStart}
          AND COALESCE(m.sent_at, m.created_at) < ${todayStart}`.execute(ctx.trx);

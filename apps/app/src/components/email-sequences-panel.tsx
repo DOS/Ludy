@@ -378,6 +378,7 @@ export function EmailSequencesPanel({
   const [aiDrafted, setAiDrafted] = useState(false);
   const [steps, setSteps] = useState<StepDraft[]>(() => defaultSequenceSteps(effectivePack));
   const [activeStepIdx, setActiveStepIdx] = useState(0);
+  const [stepTemplateGen, setStepTemplateGen] = useState(0);
   const [stepPreviewViewport, setStepPreviewViewport] = useState<PreviewViewport>('desktop');
   const [templateLengthWarning, setTemplateLengthWarning] = useState(false);
   const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
@@ -1408,6 +1409,7 @@ export function EmailSequencesPanel({
                       onApplyTemplate={(seed) => {
                         const cleanSubject = qcLabelEnabled ? stripQcPrefix(seed.subject) : seed.subject;
                         setTemplateLengthWarning(cleanSubject.length > 200 || seed.preheader.length > 200);
+                        setStepTemplateGen((g) => g + 1);
                         updateActiveStep({
                           locale: seed.locale,
                           subject: cleanSubject,
@@ -1467,7 +1469,7 @@ export function EmailSequencesPanel({
                     </div>
 
                     <EmailBlockComposer
-                      key={activeStep.id}
+                      key={`${activeStep.id}-${stepTemplateGen}`}
                       kind="campaign"
                       locale={activeStep.locale}
                       localizationPack={effectivePack}

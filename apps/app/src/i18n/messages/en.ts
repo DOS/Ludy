@@ -34588,7 +34588,7 @@ export const en = {
       resumedToast: 'Campaign resumed',
       cancelledToast: 'Campaign cancelled',
       testSentToast: 'Queued test email to {count} recipient(s)',
-      testSentWithSkippedToast: 'Queued test email to {count} recipient(s) ({skipped} suppressed skipped)',
+      testSentWithSkippedToast: 'Queued test email to {count} recipient(s) ({skipped} skipped: suppressed or over 3-in-24h limit)',
       settingsSavedToast: 'Marketing settings saved',
       guardResumedToast: 'Marketing guard resumed',
       aiToggleButton: 'Ask {name} to draft',

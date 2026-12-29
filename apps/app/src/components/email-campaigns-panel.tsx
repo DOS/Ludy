@@ -259,6 +259,7 @@ export function EmailCampaignsPanel({
   activeRef.current = active;
   const editingIdRef = useRef<string | null>(null);
   editingIdRef.current = editingId;
+  const [composerContentGen, setComposerContentGen] = useState(0);
   const composerEpochRef = useRef(0);
   const mergeTrackerRef = useRef<EmailHeaderMergeTracker | null>(null);
   const activeSessionRef = useRef({ slug: orgSlug, mounted: true });
@@ -654,6 +655,7 @@ export function EmailCampaignsPanel({
 
   const resetComposer = () => {
     composerEpochRef.current += 1;
+    setComposerContentGen((g) => g + 1);
     setEditingId(null);
     setEditingRevision(null);
     setName('');
@@ -722,6 +724,7 @@ export function EmailCampaignsPanel({
 
   const applyTemplateSeed = (seed: EmailTemplateSeed, options?: { setNameIfEmpty?: boolean }) => {
     composerEpochRef.current += 1;
+    setComposerContentGen((g) => g + 1);
     if (options?.setNameIfEmpty) {
       setName((prev) => (prev.trim() ? prev : seed.name));
     }
@@ -2010,6 +2013,7 @@ export function EmailCampaignsPanel({
               </Card>
 
               <EmailBlockComposer
+                key={`${editingId ?? 'new'}-${composerContentGen}`}
                 kind="campaign"
                 locale={locale}
                 localizationPack={effectivePack}

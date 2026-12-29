@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_CAMPAIGN_MERGE_FIELDS,
@@ -118,9 +118,20 @@ export function EmailTemplatesPanel({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [seedingTemplateId, setSeedingTemplateId] = useState<string | null>(null);
   const [seedError, setSeedError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seedEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seedEpochRef.current += 1;
+    };
+  }, []);
 
   const handleCreateCampaignFromTemplate = async (tpl: EmailTemplateSummary) => {
     if (!onCreateCampaignFromTemplate || tpl.publishedVersion === null || seedingTemplateId !== null) return;
+    const myEpoch = seedEpochRef.current + 1;
+    seedEpochRef.current = myEpoch;
     setSeedError(null);
     setSeedingTemplateId(tpl.id);
     try {
@@ -128,6 +139,7 @@ export function EmailTemplatesPanel({
       const tplDetail = await queryClient.fetchQuery(
         orpc.email.template.queryOptions({ input: { id: tpl.id } }),
       );
+      if (!mountedRef.current || seedEpochRef.current !== myEpoch) return;
       const published = tplDetail.versions.find((v) => v.version === tpl.publishedVersion);
       if (!published) {
         setSeedError(t('pickerLoadError'));
@@ -142,9 +154,13 @@ export function EmailTemplatesPanel({
         aiDrafted: tpl.aiDrafted,
       });
     } catch {
-      setSeedError(t('pickerLoadError'));
+      if (mountedRef.current && seedEpochRef.current === myEpoch) {
+        setSeedError(t('pickerLoadError'));
+      }
     } finally {
-      setSeedingTemplateId(null);
+      if (mountedRef.current && seedEpochRef.current === myEpoch) {
+        setSeedingTemplateId(null);
+      }
     }
   };
 

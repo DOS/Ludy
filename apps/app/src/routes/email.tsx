@@ -1483,6 +1483,8 @@ export function EmailPage() {
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
   const [watchUntil, setWatchUntil] = useState(0);
   const [pendingCampaignSeed, setPendingCampaignSeed] = useState<(EmailTemplateSeed & { key: string }) | null>(null);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
   useEffect(() => {
     setPendingCampaignSeed(null);
   }, [slug]);
@@ -1718,8 +1720,10 @@ export function EmailPage() {
           </p>
         ) : (
           <EmailTemplatesPanel
+            key={slug ?? 'no-org'}
             localizationPack={orgLocalizationPack}
             onCreateCampaignFromTemplate={(seed) => {
+              if (activeSlugRef.current !== slug) return;
               setPendingCampaignSeed({ ...seed, key: crypto.randomUUID() });
               setTab('campaigns');
             }}

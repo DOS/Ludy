@@ -34617,7 +34617,7 @@ export const vi = {
       resumedToast: 'Đã tiếp tục chiến dịch',
       cancelledToast: 'Đã hủy chiến dịch',
       testSentToast: 'Đã xếp hàng gửi thử tới {count} địa chỉ',
-      testSentWithSkippedToast: 'Đã xếp hàng gửi thử tới {count} địa chỉ (bỏ qua {skipped} địa chỉ bị chặn)',
+      testSentWithSkippedToast: 'Đã xếp hàng gửi thử tới {count} địa chỉ (bỏ qua {skipped} địa chỉ bị chặn hoặc vượt giới hạn 3 thư/24h)',
       settingsSavedToast: 'Đã lưu cài đặt tiếp thị',
       guardResumedToast: 'Đã mở lại bộ bảo vệ tiếp thị',
       aiToggleButton: 'Nhờ {name} soạn nháp',

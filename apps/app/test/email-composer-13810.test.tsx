@@ -546,4 +546,103 @@ describe('Email composer, template picker, preview toggle, and external test-sen
       client.current.clear();
     }
   });
+
+  it('drops stale Create campaign from template callback if EmailTemplatesPanel unmounts before fetch resolves', async () => {
+    const publishedId = '00000000-0000-7000-8000-000000000099';
+    const templatesData: EmailTemplateList = {
+      templates: [
+        {
+          id: publishedId,
+          kind: 'campaign',
+          slot: null,
+          apiSlug: null,
+          locale: 'en',
+          name: 'Published Sale',
+          subject: 'Draft Subject',
+          preheader: '',
+          blocks: [{ type: 'text', text: 'Draft Body' }],
+          publishedVersion: 1,
+          archivedAt: null,
+          aiDrafted: false,
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+          lintIssues: [],
+        },
+      ],
+      builtins: [],
+    };
+    let resolveDetail!: (value: unknown) => void;
+    const onCreate = vi.fn();
+    const domHarness = createScopedDomHarness();
+    try {
+      client.onQuery = (path) => {
+        if (path[1] === 'templates') return Promise.resolve(templatesData);
+        if (path[1] === 'templateStarters') return Promise.resolve({ starters: [] });
+        if (path[1] === 'template') {
+          return new Promise((resolve) => {
+            resolveDetail = resolve;
+          });
+        }
+        return Promise.resolve({});
+      };
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      setActiveLocale('en');
+
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <QueryClientProvider client={client.current}>
+              <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
+                <EmailTemplatesPanel localizationPack="global" onCreateCampaignFromTemplate={onCreate} />
+              </IntlProvider>
+            </QueryClientProvider>
+          </I18nProvider>,
+        );
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+
+      const createBtn = container.querySelector(`[data-testid="create-campaign-from-template-${publishedId}"]`)!;
+      expect(createBtn).not.toBeNull();
+      await act(async () => {
+        createBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+        await Promise.resolve();
+      });
+
+      // Unmount before template detail fetch resolves.
+      await act(async () => {
+        root.unmount();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        resolveDetail({
+          template: templatesData.templates[0],
+          versions: [
+            {
+              id: '00000000-0000-7000-8000-000000000100',
+              templateId: publishedId,
+              version: 1,
+              subject: 'Published Subject',
+              preheader: 'Published Preheader',
+              blocks: [{ type: 'text', text: 'Published Body' }],
+              textBody: 'Published Body',
+              contentSha256: 'a'.repeat(64),
+              publishedBy: '00000000-0000-7000-8000-000000000099',
+              publishedAt: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+        });
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+
+      expect(onCreate).not.toHaveBeenCalled();
+    } finally {
+      client.onQuery = null;
+      await domHarness.teardownScopedDom();
+      client.current.clear();
+    }
+  });
 });
