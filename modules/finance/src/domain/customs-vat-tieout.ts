@@ -221,6 +221,75 @@ export function computeCustomsVat01Defaults(params: {
   };
 }
 
+export function collectMatchedGntVatByDate(params: {
+  readonly periodFrom: string;
+  readonly periodTo: string;
+  readonly declarations: readonly VnaccsDeclaration[];
+  readonly gntReceipts: readonly CustomsGntReceipt[];
+}): Map<string, DecimalValue> {
+  const knownImportDeclNos = new Set(
+    params.declarations
+      .filter((d) => d.direction === 'import' && d.clearanceDate >= params.periodFrom && d.clearanceDate <= params.periodTo)
+      .map((d) => d.declarationNo.trim()),
+  );
+  const byDate = new Map<string, DecimalValue>();
+  for (const receipt of params.gntReceipts) {
+    if (receipt.paymentDate < params.periodFrom || receipt.paymentDate > params.periodTo) continue;
+    if (classifyCustomsGntReceipt(receipt, knownImportDeclNos) !== 'import_vat') continue;
+    if (receipt.declarationNo && !knownImportDeclNos.has(receipt.declarationNo.trim())) continue;
+    byDate.set(receipt.paymentDate, (byDate.get(receipt.paymentDate) ?? new Decimal(0)).plus(receipt.amount));
+  }
+  return byDate;
+}
+
+/**
+ * Matches posted period Dr 33312 debits to GNT 1702 receipt dates by exact date first,
+ * then allocates any remaining unmatched period Dr 33312 debits FIFO across remaining
+ * receipt dates so a payment booked on a different bank-statement date is never drafted twice.
+ */
+export function allocateCustomsPaymentDrafts(params: {
+  readonly matchedVatByDate: ReadonlyMap<string, DecimalValue>;
+  readonly tb33312PeriodDebit: string;
+  readonly tb33312DebitByDate?: Readonly<Record<string, string>> | undefined;
+}): Array<{ date: string; amount: string }> {
+  const sortedDates = [...params.matchedVatByDate.keys()].sort(cmpCodeUnits);
+  if (sortedDates.length === 0) return [];
+
+  const remainingByDate = new Map<string, DecimalValue>();
+  let leftoverPeriodDebit = new Decimal(0);
+
+  if (params.tb33312DebitByDate) {
+    let matchedDebitTotal = new Decimal(0);
+    for (const date of sortedDates) {
+      const dayTotal = roundVnd(params.matchedVatByDate.get(date)!);
+      const dayPosted = Decimal.max(0, new Decimal(params.tb33312DebitByDate[date] ?? '0'));
+      const applied = Decimal.min(dayTotal, dayPosted);
+      remainingByDate.set(date, dayTotal.minus(applied));
+      matchedDebitTotal = matchedDebitTotal.plus(applied);
+    }
+    leftoverPeriodDebit = Decimal.max(0, new Decimal(params.tb33312PeriodDebit).minus(matchedDebitTotal));
+  } else {
+    for (const date of sortedDates) {
+      remainingByDate.set(date, roundVnd(params.matchedVatByDate.get(date)!));
+    }
+    leftoverPeriodDebit = Decimal.max(0, new Decimal(params.tb33312PeriodDebit));
+  }
+
+  const out: Array<{ date: string; amount: string }> = [];
+  for (const date of sortedDates) {
+    let dayRem = remainingByDate.get(date)!;
+    if (leftoverPeriodDebit.greaterThan(0) && dayRem.greaterThan(0)) {
+      const applied = Decimal.min(dayRem, leftoverPeriodDebit);
+      dayRem = dayRem.minus(applied);
+      leftoverPeriodDebit = leftoverPeriodDebit.minus(applied);
+    }
+    if (dayRem.greaterThan(0)) {
+      out.push({ date, amount: canonical(dayRem) });
+    }
+  }
+  return out;
+}
+
 export function buildCustomsDraftVouchers(params: {
   readonly period: string;
   readonly entryDate: string;
@@ -858,29 +927,12 @@ export function reconcileCustomsImportVat(input: {
   const remImportVat = Decimal.max(0, roundVnd(vnaccsVat).minus(tb33312Credit));
   const remImportDuty = Decimal.max(0, roundVnd(vnaccsDuty).minus(tb3333Credit));
   const remPaidVat = Decimal.max(0, roundVnd(gntVat).minus(tb33312Debit));
-  // Emit one GNT 1702 payment draft per payment date using per-date posted 33312 debits when available
-  // (or FIFO allocation across sorted dates for pure aggregate snapshots) so multi-date payments stay accurate.
   const distinctPaymentDates = [...matchedVatByDate.keys()].sort(cmpCodeUnits);
-  const paymentDrafts: Array<{ date: string; amount: string }> = [];
-  if (distinctPaymentDates.length > 0) {
-    if (input.ledger.tb33312DebitByDate) {
-      for (const date of distinctPaymentDates) {
-        const dayTotal = roundVnd(matchedVatByDate.get(date)!);
-        const dayPosted = new Decimal(input.ledger.tb33312DebitByDate[date] ?? '0');
-        const dayRem = Decimal.max(0, dayTotal.minus(dayPosted));
-        if (dayRem.greaterThan(0)) paymentDrafts.push({ date, amount: canonical(dayRem) });
-      }
-    } else {
-      let remainingCredit = Decimal.max(0, tb33312Debit);
-      for (const date of distinctPaymentDates) {
-        const dayTotal = roundVnd(matchedVatByDate.get(date)!);
-        const applied = Decimal.min(dayTotal, remainingCredit);
-        remainingCredit = remainingCredit.minus(applied);
-        const dayRem = dayTotal.minus(applied);
-        if (dayRem.greaterThan(0)) paymentDrafts.push({ date, amount: canonical(dayRem) });
-      }
-    }
-  }
+  const paymentDrafts = allocateCustomsPaymentDrafts({
+    matchedVatByDate,
+    tb33312PeriodDebit: canonical(tb33312Debit),
+    ...(input.ledger.tb33312DebitByDate ? { tb33312DebitByDate: input.ledger.tb33312DebitByDate } : {}),
+  });
   const singlePaymentDate = distinctPaymentDates.length === 1 ? distinctPaymentDates[0] : undefined;
   const draftVouchers = buildCustomsDraftVouchers({
     period: input.period,

@@ -221,6 +221,23 @@ describe('customs-vat-tieout', () => {
     expect(payDrafts[0]?.total).toBe('5500000');
     expect(payDrafts[0]?.description).toContain('[CUSTOMS:GNT1702:2026-09:2026-09-20]');
 
+    // A manual Dr 33312 posted on a different bank-statement date still absorbs the receipt shortfall.
+    const diffDateBooked = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt99',
+      declarations: [decl({ importVatVnd: '10000000' })],
+      gntReceipts: [gnt({ id: 'g3', receiptNo: 'GNT-3', paymentDate: '2026-09-19', amount: '10000000' })],
+      ledger: {
+        ...ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        tb33312PeriodDebit: '10000000',
+        tb33312DebitByDate: { '2026-09-20': '10000000' },
+      },
+      hasLedgerActivity: true,
+    });
+    expect(diffDateBooked.draftVouchers.filter((d) => d.kind === 'import_vat_payment')).toHaveLength(0);
+
     expect(() =>
       reconcileCustomsImportVat({
         orgId: ORG,

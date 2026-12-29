@@ -414,5 +414,102 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
       idempotencyKey: randomUUID(),
     });
     expect(staleApprove.status).toBe(409);
+
+    // 2026-11: manual Dr 33312 posted on a different bank-statement date BEFORE staging refuses duplicate draft (409).
+    const novXml = xml.replace('105008887770', '105008887772').replace('2026-09-18', '2026-11-08');
+    const novParsed = await rpc('financeCustoms/parse', token, {
+      period: '2026-11',
+      file: { filename: 'vnaccs-2026-11.xml', contentBase64: Buffer.from(novXml, 'utf8').toString('base64') },
+    });
+    expect(novParsed.status).toBe(200);
+    const novManualPay = await rpc('inbox/request', token, {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: '2026-11-15',
+        description: 'Manual bank statement import VAT payment',
+        legalEntityId: novParsed.body.legalEntityId,
+        lines: [
+          { account: '33312', partyId: null, debit: '10500000', credit: '0' },
+          { account: '1121', partyId: null, debit: '0', credit: '10500000' },
+        ],
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(novManualPay.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: novManualPay.body.proposalId, revision: 1, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+    const novAlreadyBooked = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-11',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-11-10',
+      declarations: novParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-nov',
+          orgId: org.orgId,
+          legalEntityId: novParsed.body.legalEntityId,
+          period: '2026-11',
+          receiptNo: 'GNT-NOV-1',
+          paymentDate: '2026-11-10',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          amount: '10500000',
+        },
+      ],
+    });
+    expect(novAlreadyBooked.status).toBe(409);
+
+    // 2026-12: manual Dr 33312 posted on a different bank-statement date AFTER staging triggers 409 STALE_CUSTOMS_PROPOSAL.
+    const decXml = xml.replace('105008887770', '105008887773').replace('2026-09-18', '2026-12-08');
+    const decParsed = await rpc('financeCustoms/parse', token, {
+      period: '2026-12',
+      file: { filename: 'vnaccs-2026-12.xml', contentBase64: Buffer.from(decXml, 'utf8').toString('base64') },
+    });
+    expect(decParsed.status).toBe(200);
+    const decStagePay = await rpc('financeCustoms/stageProposal', token, {
+      period: '2026-12',
+      draftKind: 'import_vat_payment',
+      entryDate: '2026-12-10',
+      declarations: decParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-dec',
+          orgId: org.orgId,
+          legalEntityId: decParsed.body.legalEntityId,
+          period: '2026-12',
+          receiptNo: 'GNT-DEC-1',
+          paymentDate: '2026-12-10',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          amount: '10500000',
+        },
+      ],
+    });
+    expect(decStagePay.status).toBe(200);
+    const decManualPay = await rpc('inbox/request', token, {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: '2026-12-15',
+        description: 'Manual bank statement import VAT payment',
+        legalEntityId: decParsed.body.legalEntityId,
+        lines: [
+          { account: '33312', partyId: null, debit: '10500000', credit: '0' },
+          { account: '1121', partyId: null, debit: '0', credit: '10500000' },
+        ],
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(decManualPay.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: decManualPay.body.proposalId, revision: 1, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+    const decStaleApprove = await rpc('inbox/approve', mfaToken, {
+      id: decStagePay.body.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(decStaleApprove.status).toBe(409);
   });
 });

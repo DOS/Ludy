@@ -28,8 +28,9 @@ import { orgBookCurrency } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import {
   CustomsTieOutError,
+  allocateCustomsPaymentDrafts,
   buildCustomsDraftVouchers,
-  classifyCustomsGntReceipt,
+  collectMatchedGntVatByDate,
   computeCustomsVat01Defaults,
   reconcileCustomsImportVat,
   selectCustomsDraftByKind,
@@ -354,23 +355,28 @@ export async function refuseSecondCustomsEntry(
     if (own?.created_at) {
       const p = vatPeriod(periodText);
       const acctPrefix = tagPrefix === '3333' ? '3333' : '33312';
-      // Filter by the exact side (and exact paymentDate for GNT1702 dated drafts) so accrual
-      // (Cr 33312) and separate payment dates (Dr 33312) never falsely mark each other stale.
+      // Filter by the exact side each draft's shortfall uses across the whole period.
+      // For dated GNT 1702 drafts, exclude sibling [CUSTOMS:GNT1702:...] entries for other
+      // payment dates so multi-date drafts never falsely block each other while manual entries
+      // posted on any date in the period still trigger staleness.
       const sideCondition = tagPrefix === 'GNT1702' ? sql`l.debit > 0` : sql`l.credit > 0`;
-      const dateCondition = paymentDate
-        ? sql`e.entry_date = ${paymentDate}::date`
-        : sql`e.entry_date >= ${p.from}::date AND e.entry_date <= ${p.to}::date`;
+      const ownDatedTag = paymentDate ? `[CUSTOMS:GNT1702:${periodText}:${paymentDate}]` : null;
+      const siblingExclusion = ownDatedTag
+        ? sql`AND (pg_catalog.strpos(COALESCE(e.description, ''), '[CUSTOMS:GNT1702:') = 0 OR pg_catalog.strpos(COALESCE(e.description, ''), ${ownDatedTag}) > 0)`
+        : sql``;
       const { rows } = await sql<{ cnt: string }>`
         SELECT pg_catalog.count(*)::text AS cnt
         FROM ludy_finance.journal_line l
         JOIN ludy_finance.journal_entry e ON e.org_id = l.org_id AND e.id = l.entry_id
         WHERE l.org_id = ${ctx.orgId}::uuid
           AND l.legal_entity_id = ${legalEntityId}::uuid
-          AND ${dateCondition}
+          AND e.entry_date >= ${p.from}::date
+          AND e.entry_date <= ${p.to}::date
           AND e.created_at > ${own.created_at}
           AND e.reverses_entry_id IS NULL
           AND ${prefixConditionSql(sql.ref('l.account_code'), acctPrefix)}
           AND ${sideCondition}
+          ${siblingExclusion}
           AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(
         ctx.trx,
       );
@@ -738,26 +744,12 @@ export const customsStageProposalCommand = defineCommand({
     let paymentDrafts: Array<{ date: string; amount: string }> | undefined;
 
     if (input.draftKind === 'import_vat_payment' && input.gntReceipts && input.gntReceipts.length > 0) {
-      const importDeclNos = new Set(
-        input.declarations
-          .filter(
-            (d) =>
-              d.direction === 'import' &&
-              d.clearanceDate >= period.from &&
-              d.clearanceDate <= period.to,
-          )
-          .map((d) => d.declarationNo.trim()),
-      );
-      const matchedVatByDate = new Map<string, InstanceType<typeof Decimal>>();
-      for (const r of input.gntReceipts) {
-        if (r.paymentDate < period.from || r.paymentDate > period.to) continue;
-        if (classifyCustomsGntReceipt(r, importDeclNos) !== 'import_vat') continue;
-        if (r.declarationNo && !importDeclNos.has(r.declarationNo.trim())) continue;
-        matchedVatByDate.set(
-          r.paymentDate,
-          (matchedVatByDate.get(r.paymentDate) ?? new Decimal(0)).plus(r.amount),
-        );
-      }
+      const matchedVatByDate = collectMatchedGntVatByDate({
+        periodFrom: period.from,
+        periodTo: period.to,
+        declarations: input.declarations,
+        gntReceipts: input.gntReceipts,
+      });
       if (matchedVatByDate.size > 0) {
         if (!matchedVatByDate.has(input.entryDate)) {
           const available = [...matchedVatByDate.keys()].sort().join(', ');
@@ -767,10 +759,18 @@ export const customsStageProposalCommand = defineCommand({
             `GNT 1702 payment draft entryDate (${input.entryDate}) must match a verified receipt paymentDate (${available}).`,
           );
         }
-        const dayTotal = matchedVatByDate.get(input.entryDate)!.toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
-        const dayPosted = new Decimal(ledger.tb33312DebitByDate?.[input.entryDate] ?? '0');
-        remPaidVat = Decimal.max(0, dayTotal.minus(dayPosted));
-        paymentDrafts = [{ date: input.entryDate, amount: remPaidVat.isZero() ? '0' : remPaidVat.toFixed() }];
+        const allocated = allocateCustomsPaymentDrafts({
+          matchedVatByDate,
+          tb33312PeriodDebit: ledger.tb33312PeriodDebit,
+          ...(ledger.tb33312DebitByDate ? { tb33312DebitByDate: ledger.tb33312DebitByDate } : {}),
+        });
+        const dayDraft = allocated.find((d) => d.date === input.entryDate);
+        if (dayDraft) {
+          remPaidVat = new Decimal(dayDraft.amount);
+          paymentDrafts = [dayDraft];
+        } else {
+          paymentDrafts = [{ date: input.entryDate, amount: '0' }];
+        }
       }
     }
 
