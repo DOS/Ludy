@@ -335,16 +335,18 @@ export function needsSpaceBeforeMentionTrigger(before: string, after: string): b
  * Detects an immediately-following closing format marker (`***`, `**`, `~~`, `*`, or backtick run)
  * when the caret sits inside an unclosed matching opener on the current line.
  */
-export function detectClosingFormatMarker(before: string, after: string): string | null {
+function detectClosingFormatMarkerWithSkip(
+  lineBefore: string,
+  after: string,
+  consumed: ReadonlyMap<string, number>,
+): string | null {
   if (after.length === 0) return null;
-  const lineStart = before.lastIndexOf('\n') + 1;
-  // Strip any leading list/quote prefix so a `* ` bullet marker is never counted as an italic opener.
-  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
 
   if (after[0] === '`') {
     const leadLen = countLeadingChar(after, '`');
     const marker = '`'.repeat(leadLen);
-    return countStandaloneMarkerOnLine(lineBefore, marker) % 2 === 1 ? marker : null;
+    const remaining = countStandaloneMarkerOnLine(lineBefore, marker) - (consumed.get(marker) ?? 0);
+    return remaining > 0 && remaining % 2 === 1 ? marker : null;
   }
 
   for (const marker of FORMAT_MARKER_RUNS) {
@@ -352,17 +354,27 @@ export function detectClosingFormatMarker(before: string, after: string): string
     const ch = marker[0]!;
     if (after[0] !== ch) continue;
     if (countLeadingChar(after, ch) !== marker.length) continue;
-    if (countStandaloneMarkerOnLine(lineBefore, marker) % 2 === 1) {
+    const remaining = countStandaloneMarkerOnLine(lineBefore, marker) - (consumed.get(marker) ?? 0);
+    if (remaining > 0 && remaining % 2 === 1) {
       return marker;
     }
   }
   return null;
 }
 
+export function detectClosingFormatMarker(before: string, after: string): string | null {
+  if (after.length === 0) return null;
+  const lineStart = before.lastIndexOf('\n') + 1;
+  // Strip any leading list/quote prefix so a `* ` bullet marker is never counted as an italic opener.
+  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
+  return detectClosingFormatMarkerWithSkip(lineBefore, after, new Map());
+}
+
 /**
- * Inserts a picked `@mention` cleanly when sitting directly before a closing inline format marker
- * (e.g. `**@|**`, `** @|**`, `~~@|~~`, `*@|*`, `` `@|` ``) by placing the trailing space outside the
- * closing marker and trimming any stray space immediately after an empty opener.
+ * Inserts a picked `@mention` cleanly when sitting directly before one or more closing inline format
+ * markers (e.g. `**@|**`, `** @|**`, `**~~@|~~**`, `` **`@|`** ``, `~~@|~~`, `*@|*`, `` `@|` ``) by
+ * placing the trailing space outside all matched closing markers and trimming any stray space
+ * immediately after an empty innermost opener.
  * Returns null if no closing marker applies so callers can fall back to standard `insertMentionToken`.
  */
 export function insertMentionInsideFormatMarkers(
@@ -374,25 +386,37 @@ export function insertMentionInsideFormatMarkers(
 ): { nextText: string; nextCursor: number; token: string } | null {
   const before = text.slice(0, start);
   const after = text.slice(end);
-  const closingMarker = detectClosingFormatMarker(before, after);
-  if (!closingMarker) return null;
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
+  const consumed = new Map<string, number>();
+  const closingMarkers: string[] = [];
+  let afterRest = after;
+
+  while (afterRest.length > 0) {
+    const marker = detectClosingFormatMarkerWithSkip(lineBefore, afterRest, consumed);
+    if (!marker) break;
+    closingMarkers.push(marker);
+    consumed.set(marker, (consumed.get(marker) ?? 0) + 1);
+    afterRest = afterRest.slice(marker.length);
+  }
+  if (closingMarkers.length === 0) return null;
+
+  const firstMarker = closingMarkers[0]!;
+  const closingSuffix = closingMarkers.join('');
   const cleanName = displayName.normalize('NFC').trim().replace(/\s+/g, ' ');
   if (cleanName.length === 0) return null;
   const token = `@${cleanName}`;
-  const lineStart = before.lastIndexOf('\n') + 1;
-  const lineBefore = before.slice(lineStart).replace(INLINE_LINE_PREFIX_RE, '');
   const safeBefore =
-    lineBefore.endsWith(`${closingMarker} `) &&
-    countStandaloneMarkerOnLine(lineBefore, closingMarker) % 2 === 1
+    lineBefore.endsWith(`${firstMarker} `) &&
+    countStandaloneMarkerOnLine(lineBefore, firstMarker) % 2 === 1
       ? before.slice(0, -1)
       : before;
-  const afterRest = after.slice(closingMarker.length);
   const trailing = afterRest.length > 0 && /^\s/.test(afterRest) ? '' : ' ';
-  const nextText = `${safeBefore}${token}${closingMarker}${trailing}${afterRest}`;
+  const nextText = `${safeBefore}${token}${closingSuffix}${trailing}${afterRest}`;
   if (nextText.length > maxLength) return null;
   const cursorAdvance =
     trailing.length > 0 ? 1 : afterRest[0] === ' ' || afterRest[0] === '\t' ? 1 : 0;
-  const nextCursor = safeBefore.length + token.length + closingMarker.length + cursorAdvance;
+  const nextCursor = safeBefore.length + token.length + closingSuffix.length + cursorAdvance;
   return { nextText, nextCursor, token };
 }
 
@@ -785,9 +809,11 @@ function hasWordBoundaryAfter(text: string, endIndex: number): boolean {
   return !WORD_CHAR_RE.test(text[endIndex] ?? '');
 }
 
-function canAttemptInlineOpen(text: string, openIndex: number): boolean {
+function canAttemptInlineOpen(text: string, openIndex: number, runEnd: number): boolean {
   if (hasWordBoundaryBefore(text, openIndex)) return true;
-  return LETTER_CHAR_RE.test(text[openIndex - 1] ?? '');
+  // Intraword openers require a preceding letter AND a following word character so footnote/required
+  // markers (`Họ tên*, SĐT*, email*`) and math punctuation (`a*(b)*(c)`) never open emphasis.
+  return LETTER_CHAR_RE.test(text[openIndex - 1] ?? '') && WORD_CHAR_RE.test(text[runEnd] ?? '');
 }
 
 function isInlineBoundaryPairAllowed(text: string, openIndex: number, closeRunEnd: number): boolean {
@@ -799,9 +825,23 @@ function isInlineBoundaryPairAllowed(text: string, openIndex: number, closeRunEn
   return LETTER_CHAR_RE.test(text[closeRunEnd] ?? '');
 }
 
-function skipInlineCodeSpan(text: string, start: number): number {
-  let tickLen = 1;
-  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1;
+function isRangeCodeMaskedInWholeBody(
+  text: string,
+  from: number,
+  to: number,
+  wholeMasked: string,
+  maskBaseOffset: number,
+): boolean {
+  for (let k = from; k < to; k += 1) {
+    const ch = text[k];
+    if (ch !== ' ' && ch !== '\n' && wholeMasked[maskBaseOffset + k] === ch) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findMatchingBacktickClose(text: string, start: number, tickLen: number): number {
   const needle = '`'.repeat(tickLen);
   let close = text.indexOf(needle, start + tickLen);
   while (close !== -1) {
@@ -810,7 +850,27 @@ function skipInlineCodeSpan(text: string, start: number): number {
     if (!beforeTick && !afterTick) break;
     close = text.indexOf(needle, close + tickLen);
   }
-  return close !== -1 ? close + tickLen : start + tickLen;
+  return close;
+}
+
+function skipInlineCodeSpan(
+  text: string,
+  start: number,
+  wholeMasked: string | null,
+  maskBaseOffset: number,
+): number {
+  let tickLen = 1;
+  while (start + tickLen < text.length && text[start + tickLen] === '`') tickLen += 1;
+  const close = findMatchingBacktickClose(text, start, tickLen);
+  if (close === -1) return start + tickLen;
+  if (
+    wholeMasked !== null &&
+    !isRangeCodeMaskedInWholeBody(text, start, close + tickLen, wholeMasked, maskBaseOffset)
+  ) {
+    // Backtick closed a span opened in an earlier block; skip only this run so later code/mentions stay aligned.
+    return start + tickLen;
+  }
+  return close + tickLen;
 }
 
 /**
@@ -818,14 +878,19 @@ function skipInlineCodeSpan(text: string, start: number): number {
  * so nested spans (`****a** and **b****`), partial-word spans (`hel**lo**`), and unbalanced/intraword
  * noise (`**Lưu ý: **quan trọng** và **gấp**`, `foo**bar**baz and **x**`) never suppress later spans.
  */
-function computeDoubleDelimiterMatches(text: string, ch: '*' | '~'): Map<number, number> {
+function computeDoubleDelimiterMatches(
+  text: string,
+  ch: '*' | '~',
+  wholeMasked: string | null = null,
+  maskBaseOffset = 0,
+): Map<number, number> {
   const matches = new Map<number, number>();
   const stack: number[] = [];
   let i = 0;
 
   while (i < text.length) {
     if (text[i] === '`') {
-      i = skipInlineCodeSpan(text, i);
+      i = skipInlineCodeSpan(text, i, wholeMasked, maskBaseOffset);
       continue;
     }
     if (text[i] === ch && text[i + 1] === ch) {
@@ -861,7 +926,7 @@ function computeDoubleDelimiterMatches(text: string, ch: '*' | '~'): Map<number,
         }
       }
 
-      if (canOpen && !rejectedClose && remainingPairs > 0 && canAttemptInlineOpen(text, i)) {
+      if (canOpen && !rejectedClose && remainingPairs > 0 && canAttemptInlineOpen(text, i, runEnd)) {
         const pushStart = runEnd - remainingPairs * 2 - offsetOdd;
         for (let p = 0; p < remainingPairs; p += 1) {
           stack.push(pushStart + p * 2);
@@ -882,14 +947,18 @@ function computeDoubleDelimiterMatches(text: string, ch: '*' | '~'): Map<number,
  * Even `*` runs (`**`, `****`) are skipped as bold markers; odd runs contribute one italic `*`.
  * Guarantees strictly linear time even on repeated rejected candidates (e.g. ` *a*1`).
  */
-function computeItalicMatches(text: string): Map<number, number> {
+function computeItalicMatches(
+  text: string,
+  wholeMasked: string | null = null,
+  maskBaseOffset = 0,
+): Map<number, number> {
   const matches = new Map<number, number>();
   const stack: number[] = [];
   let i = 0;
 
   while (i < text.length) {
     if (text[i] === '`') {
-      i = skipInlineCodeSpan(text, i);
+      i = skipInlineCodeSpan(text, i, wholeMasked, maskBaseOffset);
       continue;
     }
     if (text[i] === '*') {
@@ -916,7 +985,7 @@ function computeItalicMatches(text: string): Map<number, number> {
           }
         }
 
-        if (canOpen && !closed && !rejectedClose && canAttemptInlineOpen(text, i)) {
+        if (canOpen && !closed && !rejectedClose && canAttemptInlineOpen(text, i, runEnd)) {
           stack.push(i);
         }
       }
@@ -1006,16 +1075,18 @@ function parseInlineWithOptions(
     if (ch === '`' && !noMoreBacktick) {
       let tickLen = 1;
       while (i + tickLen < text.length && text[i + tickLen] === '`') tickLen += 1;
-      const needle = '`'.repeat(tickLen);
-      let close = text.indexOf(needle, i + tickLen);
-      while (close !== -1) {
-        const beforeTick = close > 0 && text[close - 1] === '`';
-        const afterTick = close + tickLen < text.length && text[close + tickLen] === '`';
-        if (!beforeTick && !afterTick) break;
-        close = text.indexOf(needle, close + tickLen);
-      }
+      const close = findMatchingBacktickClose(text, i, tickLen);
       if (close === -1) {
         if (tickLen === 1) noMoreBacktick = true;
+        i += tickLen;
+        continue;
+      }
+      if (
+        wholeMasked !== null &&
+        !isRangeCodeMaskedInWholeBody(text, i, close + tickLen, wholeMasked, maskBaseOffset)
+      ) {
+        // Closing backtick from a cross-block code span: never pair it with a later backtick in this item
+        // (e.g. `` - `a\n- b` @Ly `c` `` must keep `@Ly` outside code and render `c` as code).
         i += tickLen;
         continue;
       }
@@ -1033,7 +1104,12 @@ function parseInlineWithOptions(
     if (ch === '~' && text[i + 1] === '~') {
       if (allowStrike && i + 2 < text.length && !isSpace(text[i + 2])) {
         if (tables.strikeMatches === null) {
-          tables.strikeMatches = computeDoubleDelimiterMatches(rootText, '~');
+          tables.strikeMatches = computeDoubleDelimiterMatches(
+            rootText,
+            '~',
+            wholeMasked,
+            maskBaseOffset - matchBaseOffset,
+          );
         }
         const absClose = tables.strikeMatches.get(matchBaseOffset + i);
         if (absClose !== undefined) {
@@ -1068,7 +1144,12 @@ function parseInlineWithOptions(
     if (ch === '*' && text[i + 1] === '*') {
       if (allowBold && i + 2 < text.length && !isSpace(text[i + 2])) {
         if (tables.boldMatches === null) {
-          tables.boldMatches = computeDoubleDelimiterMatches(rootText, '*');
+          tables.boldMatches = computeDoubleDelimiterMatches(
+            rootText,
+            '*',
+            wholeMasked,
+            maskBaseOffset - matchBaseOffset,
+          );
         }
         const absClose = tables.boldMatches.get(matchBaseOffset + i);
         if (absClose !== undefined) {
@@ -1103,7 +1184,7 @@ function parseInlineWithOptions(
     if (ch === '*' && text[i + 1] !== '*') {
       if (allowItalic && i + 1 < text.length && !isSpace(text[i + 1])) {
         if (localItalicMatches === null) {
-          localItalicMatches = computeItalicMatches(text);
+          localItalicMatches = computeItalicMatches(text, wholeMasked, maskBaseOffset);
         }
         const close = localItalicMatches.get(i);
         if (close !== undefined && close > i + 1 && close <= text.length - 1) {

@@ -389,6 +389,17 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       token: '@Vy',
     });
     expect(insertMentionInsideFormatMarkers('* @*b*', 2, 3, 'Vy')).toBeNull();
+    // Nested empty format markers consume all consecutive matched closing markers before adding space.
+    expect(insertMentionInsideFormatMarkers('**~~@~~**', 4, 5, 'Vy')).toEqual({
+      nextText: '**~~@Vy~~** ',
+      nextCursor: 12,
+      token: '@Vy',
+    });
+    expect(insertMentionInsideFormatMarkers('**`@`**', 3, 4, 'Vy')).toEqual({
+      nextText: '**`@Vy`** ',
+      nextCursor: 10,
+      token: '@Vy',
+    });
     // Respects maxLength.
     expect(insertMentionInsideFormatMarkers('**@**', 2, 3, 'Vy', 6)).toBeNull();
   });
@@ -411,7 +422,11 @@ describe('messenger-markdown pure helpers (#13701)', () => {
       { kind: 'strike', children: [{ kind: 'text', text: 'lo' }] },
     ]);
 
-    // Dimensions/math remain verbatim (digits never open partial-word emphasis).
+    // Dimensions/math/footnotes remain verbatim (digits and punctuation never open partial-word emphasis).
+    expect(parseMessengerInlineNodes('Họ tên*, SĐT*, email*')).toEqual([
+      { kind: 'text', text: 'Họ tên*, SĐT*, email*' },
+    ]);
+    expect(parseMessengerInlineNodes('a*(b)*(c)')).toEqual([{ kind: 'text', text: 'a*(b)*(c)' }]);
     expect(parseMessengerInlineNodes('2**3**')).toEqual([{ kind: 'text', text: '2**3**' }]);
     expect(parseMessengerInlineNodes('30*40*')).toEqual([{ kind: 'text', text: '30*40*' }]);
     expect(parseMessengerInlineNodes('2**3**4')).toEqual([{ kind: 'text', text: '2**3**4' }]);
@@ -526,6 +541,17 @@ describe('messenger-markdown pure helpers (#13701)', () => {
     const inline = parseMessengerInlineNodesWithCodeMask(secondItem ?? '', secondMask);
     expect(inline.some((n) => n.kind === 'text' && n.text === '@Vy' && n.codeMasked === true)).toBe(true);
     expect(inline.some((n) => n.kind === 'text' && n.text.includes('@Ly') && !n.codeMasked)).toBe(true);
+
+    // Cross-block closing backtick followed by another inline code span must keep `@Ly` outside code.
+    const mixed = parseMessengerMarkdownBlocksWithCodeMask(
+      '- `a\n- b` @Ly `c`',
+      stripMarkdownCodePreservingOffsets,
+    );
+    const mixedItem = mixed[0]?.block.kind === 'ul' ? mixed[0].block.items[1] : '';
+    const mixedMask = mixed[0]?.masks[1];
+    const mixedInline = parseMessengerInlineNodesWithCodeMask(mixedItem ?? '', mixedMask);
+    expect(mixedInline.some((n) => n.kind === 'text' && n.text.includes('@Ly') && !n.codeMasked)).toBe(true);
+    expect(mixedInline.some((n) => n.kind === 'code' && n.code === 'c')).toBe(true);
   });
 });
 
