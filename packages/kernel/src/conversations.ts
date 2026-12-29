@@ -2437,33 +2437,6 @@ async function staleDrafts(ctx: CommandContext, conversationId: string | readonl
     .execute();
 }
 
-// Clears cached Dy triage when an inbound customer message is edited, removed, or hidden so hot-lead marks recompute (#13721).
-async function clearDyTriage(ctx: CommandContext, conversationId: string): Promise<void> {
-  await ctx.trx
-    .updateTable('ludy_kernel.conversation')
-    .set({ dy_triage: null })
-    .where('org_id', '=', ctx.orgId)
-    .where('id', '=', conversationId)
-    .where('dy_triage', 'is not', null)
-    .execute();
-}
-
-async function clearDyTriageForInboundMessage(ctx: CommandContext, messageId: string): Promise<void> {
-  await sql`
-    UPDATE ludy_kernel.conversation c
-    SET dy_triage = NULL
-    WHERE c.org_id = ${ctx.orgId}::uuid
-      AND c.dy_triage IS NOT NULL
-      AND c.id IN (
-        SELECT m.conversation_id
-        FROM ludy_kernel.conversation_message m
-        WHERE m.org_id = ${ctx.orgId}::uuid
-          AND m.id = ${messageId}::uuid
-          AND m.direction = 'in'
-      )
-  `.execute(ctx.trx);
-}
-
 // The pending rows of a message's images (CV5c, #2357), each with a blob key of its own reserved now. An image is named by the platform's address
 // (`source_url`) or, where its bytes need the connection's token, by a provider-scoped reference (`source_ref`, #3131): one of the two, both personal data
 // in the same life (cleared when the bytes are stored, deleted at six days).
@@ -3176,7 +3149,6 @@ async function syncObservedHideState(
       if (requireUncertain !== null) q = q.where('hide_uncertain', '=', requireUncertain);
       const res = await q.executeTakeFirst();
       if (res.numUpdatedRows === 0n) return 'retry';
-      if (setHidden) await clearDyTriageForInboundMessage(ctx, row.id);
       observedInBatch.add(row.id);
       return 'done';
     };
@@ -3362,7 +3334,6 @@ async function ingestEvent(
       await ctx.trx.deleteFrom('ludy_kernel.conversation_attachment').where('org_id', '=', ctx.orgId).where('message_id', '=', existing.id).execute();
       // A draft Vy wrote from what the person has now removed goes stale with its text.
       await staleDrafts(ctx, existing.conversation_id);
-      if (existing.direction === 'in') await clearDyTriage(ctx, existing.conversation_id);
       await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
       await scrubCommentSuggestionsForConversations(ctx, [existing.conversation_id]);
       if (bundleScrubQueue) {
@@ -3482,7 +3453,6 @@ async function ingestEvent(
           .where('id', '=', existing.id)
           .execute();
         await staleDrafts(ctx, existing.conversation_id);
-        if (existing.direction === 'in') await clearDyTriage(ctx, existing.conversation_id);
         await scrubFaqSuggestionsForConversations(ctx, [existing.conversation_id]);
         await scrubCommentSuggestionsForConversations(ctx, [existing.conversation_id]);
         if (bundleScrubQueue) {
@@ -6984,9 +6954,6 @@ export const conversationHideRecord = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
-      if (!keepObservedState && (message.hidden_at !== null) !== hide) {
-        await clearDyTriageForInboundMessage(ctx, message.id);
-      }
       await settle({ state: 'succeeded' });
       if (hide && finalHidden) {
         await ctx.trx

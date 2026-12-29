@@ -6,6 +6,7 @@
 // - Safe internal lead triage persistence (`crm.dy_cskh.triage_save`) via Runtime.execute() storing
 //   strictly non-PII intent/score/tier/rationale/tags in `ludy_kernel.conversation.dy_triage` (Owner
 //   Decision A2: automatic safe internal write; zero outbound customer sends).
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
@@ -85,6 +86,8 @@ export interface DyTriageSource {
   readonly hasMatchedHelpArticle: boolean;
   readonly existingTriage: DyConversationTriage | null;
   readonly inboundMessages: readonly string[];
+  /** SHA-256 fingerprint of the newest visible inbound messages read for triage; omitted on short-circuit cache hit. */
+  readonly inboundHash?: string;
 }
 
 function requireHumanAppUser(
@@ -275,10 +278,47 @@ export async function retrieveOrgPublishedHelpArticles(
   return rankOrgPublishedHelpArticles(rows, tokens, orgSlug, limit);
 }
 
+const INBOUND_HASH_RE = /^[0-9a-f]{64}$/;
+
+function computeInboundHash(messages: readonly { id: string; seq: number; body: string }[]): string {
+  const ordered = [...messages].sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return createHash('sha256')
+    .update(JSON.stringify(ordered.map((m) => [m.id, m.seq, m.body])))
+    .digest('hex');
+}
+
+function splitStoredTriage(raw: unknown): { triage: DyConversationTriage; inboundHash: string | null } | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { inboundHash, ...rest } = raw as Record<string, unknown>;
+  const parsed = zDyConversationTriage.safeParse(rest);
+  if (!parsed.success) return null;
+  return {
+    triage: parsed.data,
+    inboundHash: typeof inboundHash === 'string' && INBOUND_HASH_RE.test(inboundHash) ? inboundHash : null,
+  };
+}
+
 function parseStoredTriage(raw: unknown): DyConversationTriage | null {
-  if (raw === null || raw === undefined) return null;
-  const parsed = zDyConversationTriage.safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return splitStoredTriage(raw)?.triage ?? null;
+}
+
+async function readVisibleInboundMessages(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  conversationId: string,
+): Promise<Array<{ id: string; seq: number; body: string }>> {
+  const res = await sql<{ id: string; seq: number; body: string }>`
+    SELECT m.id, m.seq, pg_catalog.left(m.body, 600) AS body
+    FROM ludy_kernel.conversation_message m
+    WHERE m.org_id = ${ctx.orgId}::uuid
+      AND m.conversation_id = ${conversationId}::uuid
+      AND m.direction = 'in'
+      AND m.platform_removed_at IS NULL
+      AND m.hidden_at IS NULL
+      AND pg_catalog.btrim(m.body) <> ''
+    ORDER BY m.seq DESC, m.id DESC
+    LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
+  `.execute(ctx.trx);
+  return res.rows;
 }
 
 async function readAiGates(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<{
@@ -461,29 +501,19 @@ export const dyCskhTriageSource = defineQuery({
       };
     }
 
-    const [tenant, gates, msgRows] = await Promise.all([
+    const [tenant, gates, newestRows] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['slug', 'localization_pack'])
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirstOrThrow(),
       readAiGates(ctx),
-      sql<{ body: string }>`
-        SELECT pg_catalog.left(m.body, 600) AS body
-        FROM ludy_kernel.conversation_message m
-        WHERE m.org_id = ${ctx.orgId}::uuid
-          AND m.conversation_id = ${conv.id}::uuid
-          AND m.direction = 'in'
-          AND m.platform_removed_at IS NULL
-          AND m.hidden_at IS NULL
-          AND pg_catalog.btrim(m.body) <> ''
-        ORDER BY m.seq DESC, m.id DESC
-        LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
-      `.execute(ctx.trx),
+      readVisibleInboundMessages(ctx, conv.id),
     ]);
 
-    const newestInbound = msgRows.rows.map((r) => r.body);
+    const newestInbound = newestRows.map((r) => r.body);
     const inboundMessages = [...newestInbound].reverse();
+    const inboundHash = computeInboundHash(newestRows);
     const matchedArticles =
       newestInbound.length > 0
         ? await retrieveOrgPublishedHelpArticles(ctx, newestInbound, tenant.slug, 1)
@@ -501,6 +531,7 @@ export const dyCskhTriageSource = defineQuery({
       hasMatchedHelpArticle: matchedArticles.length > 0,
       existingTriage,
       inboundMessages,
+      inboundHash,
     };
   },
 });
@@ -545,6 +576,8 @@ export const dyCskhHotLeadsSource = defineQuery({
       dy_triage: unknown;
       provider: string | null;
       last_inbound_seq: number;
+      message_ids: string[];
+      seqs: number[];
       bodies: string[];
     }>`
       SELECT
@@ -554,6 +587,8 @@ export const dyCskhHotLeadsSource = defineQuery({
         c.dy_triage,
         cc.provider,
         inbound.last_inbound_seq,
+        inbound.message_ids,
+        inbound.seqs,
         inbound.bodies
       FROM ludy_kernel.conversation c
       LEFT JOIN ludy_kernel.channel_connection cc
@@ -562,9 +597,11 @@ export const dyCskhHotLeadsSource = defineQuery({
       CROSS JOIN LATERAL (
         SELECT
           pg_catalog.max(newest.seq)::integer AS last_inbound_seq,
-          pg_catalog.array_agg(newest.body ORDER BY newest.seq) AS bodies
+          pg_catalog.array_agg(newest.id ORDER BY newest.seq, newest.id) AS message_ids,
+          pg_catalog.array_agg(newest.seq ORDER BY newest.seq, newest.id) AS seqs,
+          pg_catalog.array_agg(newest.body ORDER BY newest.seq, newest.id) AS bodies
         FROM (
-          SELECT m.seq, pg_catalog.left(m.body, 600) AS body
+          SELECT m.id, m.seq, pg_catalog.left(m.body, 600) AS body
           FROM ludy_kernel.conversation_message m
           WHERE m.org_id = c.org_id
             AND m.conversation_id = c.id
@@ -572,7 +609,7 @@ export const dyCskhHotLeadsSource = defineQuery({
             AND m.platform_removed_at IS NULL
             AND m.hidden_at IS NULL
             AND pg_catalog.btrim(m.body) <> ''
-          ORDER BY m.seq DESC
+          ORDER BY m.seq DESC, m.id DESC
           LIMIT ${DY_CSKH_TRIAGE_MESSAGES_MAX}
         ) newest
       ) inbound
@@ -585,8 +622,19 @@ export const dyCskhHotLeadsSource = defineQuery({
     `.execute(ctx.trx);
 
     return rows.map((row) => {
-      const stored = parseStoredTriage(row.dy_triage);
-      const savedTriage = stored !== null && stored.lastSeq >= row.last_inbound_seq ? stored : null;
+      const messages = row.bodies.map((body, i) => ({
+        id: row.message_ids[i] as string,
+        seq: row.seqs[i] as number,
+        body,
+      }));
+      const currentHash = computeInboundHash(messages);
+      const stored = splitStoredTriage(row.dy_triage);
+      const savedTriage =
+        stored !== null &&
+        stored.triage.lastSeq >= row.last_inbound_seq &&
+        stored.inboundHash === currentHash
+          ? stored.triage
+          : null;
       return {
         conversationId: row.id,
         channelProvider: row.provider ?? 'unknown',
@@ -618,34 +666,49 @@ export const dyCskhTriageSave = defineCommand({
       tier: expectedTier,
     };
 
-    // Guard against stale concurrent triage writes overwriting a newer conversation lastSeq.
-    const updatedRows = await sql<{ id: string }>`
-      UPDATE ludy_kernel.conversation
-      SET dy_triage = ${JSON.stringify(normalizedTriage)}::jsonb
+    // Lock conversation first (matches the documented conversation -> conversation_message lock order),
+    // then verify last_seq and the inbound message fingerprint before storing dy_triage.
+    const lockedRes = await sql<{ id: string; last_seq: number; dy_triage: unknown }>`
+      SELECT id, last_seq, dy_triage
+      FROM ludy_kernel.conversation
       WHERE org_id = ${ctx.orgId}::uuid
         AND id = ${input.conversationId}::uuid
-        AND last_seq <= ${normalizedTriage.lastSeq}
-        AND (
-          dy_triage IS NULL
-          OR COALESCE((dy_triage->>'lastSeq')::integer, 0) <= ${normalizedTriage.lastSeq}
-        )
-      RETURNING id
+      FOR UPDATE
     `.execute(ctx.trx);
 
-    if (updatedRows.rows.length === 0) {
-      const existing = await ctx.trx
-        .selectFrom('ludy_kernel.conversation')
-        .select(['id', 'dy_triage'])
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', input.conversationId)
-        .executeTakeFirst();
-      if (!existing) {
-        throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
-      }
-      const newer = parseStoredTriage(existing.dy_triage);
-      if (newer) return newer;
-      return normalizedTriage;
+    const existing = lockedRes.rows[0];
+    if (!existing) {
+      throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
     }
+
+    const stored = splitStoredTriage(existing.dy_triage);
+    if (
+      existing.last_seq > normalizedTriage.lastSeq ||
+      (stored !== null && stored.triage.lastSeq > normalizedTriage.lastSeq)
+    ) {
+      return stored?.triage ?? normalizedTriage;
+    }
+
+    const currentInbound = await readVisibleInboundMessages(ctx, input.conversationId);
+    const currentInboundHash = computeInboundHash(currentInbound);
+    if (
+      input.expectedInboundHash !== undefined &&
+      input.expectedInboundHash !== currentInboundHash
+    ) {
+      return stored?.triage ?? normalizedTriage;
+    }
+
+    const storedPayload = {
+      ...normalizedTriage,
+      inboundHash: currentInboundHash,
+    };
+
+    await sql`
+      UPDATE ludy_kernel.conversation
+      SET dy_triage = ${JSON.stringify(storedPayload)}::jsonb
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.conversationId}::uuid
+    `.execute(ctx.trx);
 
     ctx.audit({
       conversationId: input.conversationId,

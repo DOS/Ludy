@@ -258,6 +258,7 @@ export async function triageConversationForInbox(
     {
       conversationId: source.conversationId,
       triage,
+      ...(source.inboundHash ? { expectedInboundHash: source.inboundHash } : {}),
     },
     { actor, orgId },
   );

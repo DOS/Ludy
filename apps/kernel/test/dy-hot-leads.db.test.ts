@@ -145,7 +145,7 @@ suite('hot leads of the Inbox list (#13721)', () => {
     expect(saved[0]?.n).toBe('0');
   });
 
-  it("uses Dy's saved score until the customer writes again", async () => {
+  it("uses Dy's saved score until the customer writes again, edits, removes, or hides a message", async () => {
     const o = await setupOrg();
     const id = await o.thread(['Shop báo giá giúp mình']);
     await o.save(id, { intent: 'support', score: 30, tier: 'cold' });
@@ -153,6 +153,40 @@ suite('hot leads of the Inbox list (#13721)', () => {
 
     await o.save(id, { intent: 'sales_lead', score: 91, tier: 'hot' });
     expect(await o.hot(o.owner, [id])).toEqual([{ conversationId: id, intent: 'sales_lead', score: 91 }]);
+
+    // Editing the inbound body in place (same seq) invalidates the saved score via inboundHash mismatch.
+    await rows(
+      "UPDATE ludy_kernel.conversation_message SET body = 'Hàng bị lỗi rồi, mình muốn khiếu nại' WHERE org_id = $1 AND conversation_id = $2 AND seq = 1",
+      [o.orgId, id],
+    );
+    expect(await o.hot(o.owner, [id])).toEqual([]);
+
+    // Restoring a hot quote message and saving a score, then hiding a second inbound message with the first still visible.
+    const secondId = await o.thread(['Shop hướng dẫn cách dùng với']);
+    await rows(
+      "INSERT INTO ludy_kernel.conversation_message (org_id, id, conversation_id, channel_connection_id, kind, seq, direction, sent_at, received_at, author_kind, author_user_id, author_identity_id, body, sender_verified, tainted, send_state, hidden_at) SELECT org_id, $3, conversation_id, channel_connection_id, kind, 2, 'in', now(), now(), 'contact', NULL, author_identity_id, 'Shop báo giá giúp mình 30 bộ nhé', true, true, NULL, NULL FROM ludy_kernel.conversation_message WHERE org_id = $1 AND conversation_id = $2 AND seq = 1",
+      [o.orgId, secondId, randomUUID()],
+    );
+    await rows('UPDATE ludy_kernel.conversation SET last_seq = 2 WHERE org_id = $1 AND id = $2', [o.orgId, secondId]);
+    await o.save(secondId, { intent: 'pricing_quote', score: 88, tier: 'hot', lastSeq: 2 });
+    expect(await o.hot(o.owner, [secondId])).toEqual([{ conversationId: secondId, intent: 'pricing_quote', score: 88 }]);
+    await rows(
+      'UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND conversation_id = $2 AND seq = 2',
+      [o.orgId, secondId],
+    );
+    expect(await o.hot(o.owner, [secondId])).toEqual([]);
+
+    // A stale expectedInboundHash cannot overwrite or restore dy_triage after messages changed.
+    await rt.execute(
+      'crm.dy_cskh.triage_save',
+      {
+        conversationId: secondId,
+        triage: { intent: 'sales_lead', score: 95, tier: 'hot', rationale: 'Stale.', tags: ['sales-lead'], source: 'ai', lastSeq: 2, triagedAt: new Date().toISOString() },
+        expectedInboundHash: '0'.repeat(64),
+      },
+      { actor: asUser(o.owner), orgId: o.orgId },
+    );
+    expect(await o.hot(o.owner, [secondId])).toEqual([]);
 
     await o.next(id, 2, 'Hàng giao bị lỗi, mình muốn khiếu nại');
     expect(await o.hot(o.owner, [id])).toEqual([]);

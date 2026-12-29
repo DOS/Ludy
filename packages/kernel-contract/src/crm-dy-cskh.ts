@@ -172,6 +172,7 @@ export type DyHotLeadsResult = z.infer<typeof zDyHotLeadsResult>;
 export const zDyConversationTriageSaveInput = z.strictObject({
   conversationId: zId,
   triage: zDyConversationTriage,
+  expectedInboundHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
 });
 export type DyConversationTriageSaveInput = z.infer<typeof zDyConversationTriageSaveInput>;
 
