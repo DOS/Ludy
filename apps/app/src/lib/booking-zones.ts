@@ -57,10 +57,11 @@ export function zoneSearchIndex(choices: readonly ZoneChoice[], locale: Locale):
   return new Map(choices.map((c) => [c.zone, foldVietnameseText(`${c.label} ${c.zone.replaceAll(/[/_]/g, ' ')} ${otherName(c.zone)} ${longName(c.zone, locale)}`)]));
 }
 
-// "gmt+1" is that offset, not the start of "gmt+10"; people also write it "UTC+1" or "GMT+01".
+// "gmt+1" is that offset, not the start of "gmt+10"; people also write it "UTC+1" or "GMT+01", and "UTC" or "GMT+0" for the label's "(GMT)".
 function holds(text: string, word: string): boolean {
-  if (!/^(gmt|utc)?[+-]\d{1,2}$/.test(word)) return text.includes(word);
-  const offset = word.replace('utc', 'gmt').replace(/([+-])0(?=\d)/, '$1');
+  if (/^(utc|(gmt|utc)?[+-]00?(:00)?)$/.test(word)) return text.includes('(gmt)');
+  const offset = word.replace(/^utc(?=[+-])/, 'gmt').replace(/([+-])0(?=\d)/, '$1');
+  if (!/^(gmt)?[+-]\d{1,2}$/.test(offset)) return text.includes(offset);
   return text.includes(`${offset})`) || text.includes(`${offset}:`);
 }
 

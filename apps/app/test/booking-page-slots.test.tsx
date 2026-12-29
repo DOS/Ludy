@@ -29,7 +29,8 @@ afterEach(() => vi.useRealTimers());
 
 function render(zone: string, seed: 'slots' | 'error', locale: 'vi' | 'en' = 'vi', zoneShown = false): string {
   const qc = new QueryClient({ defaultOptions: { queries: { retryOnMount: false } } });
-  const key = ['booking-page', PATH, weekRange(NOW, 0, zone).from];
+  const range = weekRange(NOW, 0, zone);
+  const key = ['booking-page', PATH, range.from, range.to];
   if (seed === 'slots') qc.setQueryData(key, { orgName: 'Tiệm Bánh', eventType: { slug: 'goi-y', title: 'Tư vấn', description: null, durationMin: 30, locationKind: 'video' }, slots });
   else qc.getQueryCache().build(qc, { queryKey: key }).setState({ status: 'error', error: new Error('Không tải được'), fetchStatus: 'idle', data: undefined });
   return renderToStaticMarkup(

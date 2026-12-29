@@ -423,7 +423,7 @@ export function SlotPicker({ path, zone, zoneShown = false, onPick }: { path: st
   const [now] = useState(() => Date.now());
   const range = weekRange(now, week, zone);
   const page = useQuery({
-    queryKey: ['booking-page', path, range.from],
+    queryKey: ['booking-page', path, range.from, range.to],
     queryFn: () => call<Page>(`${path}?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
   });
   if (page.isLoading) return <SlotsSkeleton />;
@@ -799,7 +799,7 @@ function Book({ path, zone, named, zonePicker }: { path: string; zone: string; n
   const [check, setCheck] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const page = useQuery({
-    queryKey: ['booking-page', path, range.from],
+    queryKey: ['booking-page', path, range.from, range.to],
     queryFn: () => call<Page>(`${path}?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
   });
   const request = useMutation({

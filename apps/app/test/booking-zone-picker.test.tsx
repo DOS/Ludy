@@ -53,6 +53,15 @@ describe('the zones to pick from', () => {
     }
   });
 
+  it('finds the zones on Greenwich time and the half-hour offsets', () => {
+    for (const query of ['utc', 'gmt+0', 'UTC+00:00']) {
+      expect(found(query)).toContain('London (GMT)');
+      expect(found(query).every((l) => l.endsWith('(GMT)'))).toBe(true);
+    }
+    expect(found('utc+5:30')).toEqual(found('gmt+5:30'));
+    expect(found('utc+5:30').length).toBeGreaterThan(0);
+  });
+
   it('offers a short list where the browser cannot list its zones', () => {
     const original = Intl.supportedValuesOf;
     Object.defineProperty(Intl, 'supportedValuesOf', { value: undefined, configurable: true, writable: true });
