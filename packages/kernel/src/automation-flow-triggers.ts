@@ -160,6 +160,46 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'party.hasZaloConsent': { kind: 'boolean' },
     },
   },
+  'finance.expense_budget.threshold_crossed': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'budget.legalEntityId': { kind: 'string' },
+      'budget.month': { kind: 'string' },
+      'budget.regime': { kind: 'string' },
+      'budget.currency': { kind: 'string' },
+      'budget.category': { kind: 'string' },
+      'budget.status': { kind: 'string' },
+      'budget.threshold': { kind: 'number' },
+      'budget.warningPct': { kind: 'number' },
+      'budget.percentUsed': { kind: 'number' },
+      'budget.budgetAmount': { kind: 'decimal' },
+      'budget.actualAmount': { kind: 'decimal' },
+      'budget.remainingAmount': { kind: 'decimal' },
+      'budget.totalBudget': { kind: 'decimal' },
+      'budget.totalActual': { kind: 'decimal' },
+    },
+  },
+  'finance.recurring_expense.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'recurring.templateId': { kind: 'string' },
+      'recurring.legalEntityId': { kind: 'string' },
+      'recurring.month': { kind: 'string' },
+      'recurring.category': { kind: 'string' },
+      'recurring.voucherType': { kind: 'string' },
+      'recurring.voucherDate': { kind: 'string' },
+      'recurring.dayOfMonth': { kind: 'number' },
+      'recurring.amount': { kind: 'decimal' },
+      'recurring.currency': { kind: 'string' },
+      'recurring.expenseAccount': { kind: 'string' },
+      'recurring.cashAccount': { kind: 'string' },
+      'recurring.hasParty': { kind: 'boolean' },
+      'recurring.partyId': { kind: 'string' },
+      'recurring.description': { kind: 'string' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -432,6 +472,57 @@ export function normalizeTriggerEvent(
         recordId: invoiceId,
         ids: { invoiceId },
         scalars: { overdueDays, amountDue, currency, invoiceSource },
+      };
+    }
+    case 'finance.expense_budget.threshold_crossed': {
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
+      const regime = readStr(rawPayload, 'regime');
+      const currency = readStr(rawPayload, 'currency');
+      const category = readStr(rawPayload, 'category');
+      const status = readStr(rawPayload, 'status');
+      const threshold = readNum(rawPayload, 'threshold');
+      const warningPct = readNum(rawPayload, 'warningPct', 'warning_pct');
+      const rawPercentUsedStr = readStr(rawPayload, 'percentUsed', 'percent_used');
+      const rawPercentUsedNum = readNum(rawPayload, 'percentUsed', 'percent_used');
+      const percentUsed =
+        rawPercentUsedStr ?? (rawPercentUsedNum !== null ? String(rawPercentUsedNum) : null);
+      const budgetAmount = readStr(rawPayload, 'budgetAmount', 'budget_amount');
+      const actualAmount = readStr(rawPayload, 'actualAmount', 'actual_amount');
+      const remainingAmount = readStr(rawPayload, 'remainingAmount', 'remaining_amount');
+      const totalBudget = readStr(rawPayload, 'totalBudget', 'total_budget');
+      const totalActual = readStr(rawPayload, 'totalActual', 'total_actual');
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          month,
+          regime,
+          currency,
+          category,
+          status,
+          threshold,
+          warningPct,
+          percentUsed,
+          budgetAmount,
+          actualAmount,
+          remainingAmount,
+          totalBudget,
+          totalActual,
+        },
+      };
+    }
+    case 'finance.recurring_expense.due': {
+      const templateId = readUuid(rawPayload, 'templateId', 'template_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
+      const voucherDate = readStr(rawPayload, 'voucherDate', 'voucher_date');
+      return {
+        eventType,
+        recordId: templateId,
+        ids: { templateId, legalEntityId },
+        scalars: { month, voucherDate },
       };
     }
     case 'projects.task.created': {
