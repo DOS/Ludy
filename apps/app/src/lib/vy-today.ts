@@ -106,6 +106,10 @@ function channelUnansweredTitleKey(provider: string): string {
   return `conversations.channelUnanswered.${key}`;
 }
 
+function isTimestampedTodayTitleKey(titleKey: string | undefined): boolean {
+  return titleKey?.startsWith('conversations.') === true || titleKey?.startsWith('wake.') === true;
+}
+
 function dedupeAndGroupTodayEntries(
   entries: readonly PendingTodayRailEntry[],
   slug: string,
@@ -149,17 +153,9 @@ function dedupeAndGroupTodayEntries(
         groupKey = `conv-provider:${item.section}:${provider}`;
       } else if (item.id.startsWith('today:conversations:conversation:')) {
         groupKey = `conv-title:${item.section}:${item.title}`;
-      } else if (titleKey) {
-        const paramsKey = titleParams
-          ? JSON.stringify(
-              Object.keys(titleParams)
-                .sort()
-                .map((k) => [k, titleParams[k]]),
-            )
-          : '';
-        // Include href for non-conversation signals so distinct deep links (e.g. two overdue tasks) are never collapsed.
-        groupKey = `today-key:${item.section}:${titleKey}:${paramsKey}:${item.amountLabel ?? ''}:${item.href ?? ''}`;
       }
+      // Non-conversation signals (e.g. wonDealNoInvoice, supplierBankChanged) may share list-level hrefs and amounts
+      // while representing distinct records, so never collapse them by title key.
     }
 
     if (groupKey === null) {
@@ -394,7 +390,13 @@ export function buildVyRailItems(input: BuildVyRailItemsInput): VyRailItem[] {
     const { section, status } = todayItemSection({ kind: item.kind, severity: effectiveSeverity });
     const coworkerName = input.coworkers[todayCoworkerKey(item.app)];
     const timestamp = item.dueAt
-      ? formatDueTimestamp(item.dueAt, item.kind === 'message', input.formatDate, input.formatDateTime, input.dueLabel)
+      ? formatDueTimestamp(
+          item.dueAt,
+          item.kind === 'message' || isTimestampedTodayTitleKey(item.title.key),
+          input.formatDate,
+          input.formatDateTime,
+          input.dueLabel,
+        )
       : input.todayLabel;
     const formattedAmount =
       item.amount !== undefined && !isZeroDecimalAmount(item.amount)
@@ -548,9 +550,7 @@ export function vyActivityItemsToVyRailItems(input: MapVyActivityItemsInput): Vy
                 ? 'routineRun'
                 : 'task';
 
-    const isMessageTimestamp =
-      item.subjectType === 'today_signal' &&
-      (item.titleKey?.startsWith('conversations.') === true || item.titleKey?.startsWith('wake.') === true);
+    const isMessageTimestamp = item.subjectType === 'today_signal' && isTimestampedTodayTitleKey(item.titleKey);
     const timestamp = item.dueAt
       ? formatDueTimestamp(item.dueAt, isMessageTimestamp, input.formatDate, input.formatDateTime, input.dueLabel)
       : item.updatedAt

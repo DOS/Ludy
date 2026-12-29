@@ -552,6 +552,33 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
           href: '/social/inbox?status=new',
           dueAt: '2026-12-29T08:34:00Z',
         }),
+        makeTodayItem({
+          id: 'wake-reply-window',
+          app: 'conversations',
+          kind: 'deadline',
+          title: { key: 'wake.replyWindow', params: { count: 2, plus: '', hours: 3 } },
+          href: '/social/inbox?status=new',
+          dueAt: '2026-12-29T10:15:00Z',
+        }),
+        // Two distinct non-conversation signals sharing key, params, amount, and list-level href stay separate.
+        makeTodayItem({
+          id: 'signal-bank-a',
+          app: 'finance',
+          kind: 'flag',
+          severity: 'warn',
+          title: { key: 'signals.supplierBankChanged', params: { days: 1 } },
+          amount: '5000000',
+          href: '/inbox',
+        }),
+        makeTodayItem({
+          id: 'signal-bank-b',
+          app: 'finance',
+          kind: 'flag',
+          severity: 'warn',
+          title: { key: 'signals.supplierBankChanged', params: { days: 1 } },
+          amount: '5000000',
+          href: '/inbox',
+        }),
       ],
       coworkers: COWORKERS,
       tasks: [],
@@ -565,6 +592,8 @@ describe('VyTodayBriefCard SSR (#10889)', () => {
     });
     expect(unified.find((i) => i.id === 'today:finance:deadline-1')?.timestamp).toBe('Due DATE:2026-12-29');
     expect(unified.find((i) => i.id === 'today:conversations:channel:facebook_page')?.timestamp).toBe('Due DT:2026-12-29T08:34:00Z');
+    expect(unified.find((i) => i.id === 'today:conversations:wake-reply-window')?.timestamp).toBe('Due DT:2026-12-29T10:15:00Z');
+    expect(unified.filter((i) => i.id.startsWith('today:finance:signal-bank-'))).toHaveLength(2);
 
     const fromActivity = vyActivityItemsToVyRailItems({
       slug: 'acme',
