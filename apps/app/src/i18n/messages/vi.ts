@@ -22495,6 +22495,8 @@ export const vi = {
       showFullPreview: 'Xem toàn bộ nội dung email sẽ gửi',
       hideFullPreview: 'Thu gọn nội dung email',
       confirmUnpublished: 'Tôi xác nhận gửi từ bản nháp chưa xuất bản cho khách ngoài.',
+      staleRefreshed: 'Biên bản vừa được cập nhật. Đã tải lại nội dung mới nhất, hãy xem lại rồi bấm duyệt gửi.',
+      reloadDraft: 'Tải lại nội dung mới nhất',
       limitReached: 'Cuộc họp đã hết lượt gửi email hôm nay.',
       approveButton: 'Duyệt và gửi cho {count, plural, other {# khách ngoài}}',
       sending: 'Đang gửi...',

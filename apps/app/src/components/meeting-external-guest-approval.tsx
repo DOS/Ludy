@@ -5,7 +5,7 @@
 // summary, decisions, action items, closing), and requires an explicit human tap (plus an explicit unpublished-draft tick
 // when stage === 'draft') to execute meetings.followup.send via Runtime.execute().
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { FOLLOWUP_RECIPIENTS_MAX, type FollowupDraft } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -39,6 +39,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   const [sentCount, setSentCount] = useState<number | null>(null);
   const [confirmUnpublished, setConfirmUnpublished] = useState(false);
   const [showFullPreview, setShowFullPreview] = useState(false);
+  const [staleRefreshed, setStaleRefreshed] = useState(false);
 
   const draftQuery = useQuery({
     ...orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }),
@@ -49,6 +50,11 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   });
 
   const draft: FollowupDraft | undefined = draftQuery.data;
+  // Require fresh confirmation whenever the underlying draft content or stage changes.
+  useEffect(() => {
+    setConfirmUnpublished(false);
+  }, [draft?.factsKey, draft?.stage]);
+
   // Restrict 1-tap approval to linked external party contacts (kind === 'party'), which meetings.followup.send
   // does not require per-outsider ticks for; external-domain attendee readers stay in the full follow-up dialog
   // so per-address outsider confirmation is never bypassed.
@@ -98,10 +104,20 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
       if (!res) return;
       // Rotate key after a completed send so a later retry after a delivery failure creates a fresh mail.
       attemptRef.current = null;
+      setStaleRefreshed(false);
       setSentCount(res.queued);
       toast(t('sentToast', { count: res.queued }), 'success');
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.draft.queryOptions({ input: { meetingId } }).queryKey });
       void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.replies.queryOptions({ input: { meetingId } }).queryKey });
+    },
+    onError: (err) => {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === 'STALE_FOLLOWUP') {
+        attemptRef.current = null;
+        setConfirmUnpublished(false);
+        setStaleRefreshed(true);
+        void draftQuery.refetch();
+      }
     },
   });
 
@@ -114,6 +130,7 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
   const closingPreview = sanitizeFollowupDisplayInline(draft.words.closing);
   const summaryPreview = sanitizeFollowupDisplayInline(draft.facts.summary);
   const clippedSummary = summaryPreview.length > 180 ? `${summaryPreview.slice(0, 177).trimEnd()}...` : summaryPreview;
+  const sendCode = (send.error as { code?: string } | null)?.code;
 
   return (
     <Card className="block space-y-3 border-amber-200 bg-amber-50/40 p-4 dark:border-amber-900/60 dark:bg-amber-950/20" data-testid="meeting-external-guest-approval">
@@ -216,23 +233,45 @@ export function MeetingExternalGuestApproval({ meetingId }: { meetingId: string 
             </label>
           )}
 
+          {staleRefreshed && (
+            <p role="status" className="text-xs font-medium text-amber-800 dark:text-amber-300" data-testid="external-guest-stale-notice">
+              {t('staleRefreshed')}
+            </p>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               size="sm"
               className="min-h-11 px-4"
-              disabled={send.isPending || externalGuests.length === 0 || draft.sendsLeft <= 0 || (needsUnpublishedTick && !confirmUnpublished)}
-              onClick={() => send.mutate()}
+              disabled={send.isPending || draftQuery.isFetching || externalGuests.length === 0 || draft.sendsLeft <= 0 || (needsUnpublishedTick && !confirmUnpublished)}
+              onClick={() => {
+                setStaleRefreshed(false);
+                send.mutate();
+              }}
               data-testid="external-guest-approve-send"
             >
               {send.isPending ? t('sending') : t('approveButton', { count: externalGuests.length })}
             </Button>
+            {sendCode === 'STALE_FOLLOWUP' && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="min-h-11 px-3"
+                disabled={draftQuery.isFetching}
+                onClick={() => void draftQuery.refetch()}
+                data-testid="external-guest-reload-draft"
+              >
+                {t('reloadDraft')}
+              </Button>
+            )}
             {draft.sendsLeft <= 0 && <span className="text-xs text-muted-foreground">{t('limitReached')}</span>}
           </div>
         </>
       )}
 
-      {send.error && <ErrorText>{errorMessage(send.error)}</ErrorText>}
+      {send.error && sendCode !== 'STALE_FOLLOWUP' && <ErrorText>{errorMessage(send.error)}</ErrorText>}
     </Card>
   );
 }

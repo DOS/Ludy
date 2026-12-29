@@ -367,6 +367,20 @@ suite('the "minutes draft ready" notice (#3730)', () => {
         )
       ).rows[0]?.n;
       expect(afterReplayCount).toBe(2);
+
+      // Regenerating the summary on the same meeting notifies/emails the recorder for the new run,
+      // but NEVER spams internal attendees with a second automatic summary email for the same meeting.
+      const rerun = await runMeetingSummary(deps(), orgId, asUser('recorder'), meetingId);
+      expect(rerun.state).toBe('ready');
+      await dispatchAll(meetingId);
+      const attendeeMailCount = (
+        await sqlAdmin<{ n: number }>(
+          `SELECT count(*)::int AS n FROM ludy_kernel.mail_message
+           WHERE org_id = $1 AND source = 'meetings.summary_ready' AND source_id = $2 AND to_address = 'attendee@summary-run.test'`,
+          [orgId, meetingId],
+        )
+      ).rows[0]?.n;
+      expect(attendeeMailCount).toBe(1);
       noCanary(JSON.stringify(queuedMails));
       expect(JSON.stringify(queuedMails)).not.toContain('Họp tuần');
 

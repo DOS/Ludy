@@ -22466,6 +22466,8 @@ export const en = {
       showFullPreview: 'View full email content to be sent',
       hideFullPreview: 'Hide full email content',
       confirmUnpublished: 'I confirm sending this unpublished draft to external guests.',
+      staleRefreshed: 'The minutes changed. Loaded the latest version; please review and tap approve again.',
+      reloadDraft: 'Reload latest content',
       limitReached: 'This meeting has reached its daily email limit.',
       approveButton: 'Approve and send to {count, plural, one {# external guest} other {# external guests}}',
       sending: 'Sending...',

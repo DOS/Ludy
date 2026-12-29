@@ -350,7 +350,7 @@ export const summaryReadyNotice = defineCommand({
         if (internalEligibleIds.length > 0) {
           // Queue summary emails ONLY for internal attendees (never send them the recorder's "your draft is ready to edit"
           // in-app/push notice while minutes are unpublished), respecting each attendee's meetings.summary_ready mute and
-          // deduplicating per (org, meeting, run, recipientUserId).
+          // deduplicating per (org, meeting, recipientUserId) so regenerating a summary never spams attendees twice.
           const { rows: toMailRows } = await sql<{ user_id: string }>`
             SELECT m.user_id
               FROM ludy_kernel.tenant_member m
@@ -365,7 +365,6 @@ export const summaryReadyNotice = defineCommand({
                   WHERE mm.org_id = ${ctx.orgId}::uuid
                     AND mm.source = ${SUMMARY_READY_MAIL_SOURCE}
                     AND mm.source_id = ${readyMeetingId}::uuid
-                    AND mm.payload ->> 'runId' = ${readyRunId}
                     AND mm.payload ->> 'recipientUserId' = m.user_id::text
                )`.execute(ctx.trx);
           const toMailIds = toMailRows.map((r) => r.user_id.trim().toLowerCase()).filter((id) => id !== '');

@@ -410,7 +410,7 @@ export const transcriptRedactCandidates = defineQuery({
   input: zMeetingRef,
   access: ROLES,
   sensitive: true,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: canonicalId(input.meetingId) }),
   handler: async (ctx, rawInput): Promise<TranscriptRedactCandidates> => {
     const input = { ...rawInput, meetingId: canonicalId(rawInput.meetingId) };
     const userId = userOf(ctx.actor);
@@ -650,7 +650,7 @@ export function createRedactCommands(dropDraftTranslations: DropDraftTranslation
   risk: 'R1',
   sideEffect: 'internal',
   access: ROLES,
-  target: (input) => ({ type: 'meetings.meeting', id: input.meetingId }),
+  target: (input) => ({ type: 'meetings.meeting', id: canonicalId(input.meetingId) }),
   handler: async (ctx, rawInput): Promise<TranscriptRedacted> => {
     const input = {
       ...rawInput,

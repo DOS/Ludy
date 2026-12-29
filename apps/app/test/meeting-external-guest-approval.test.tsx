@@ -1,25 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // 1-tap human approval card for sending post-meeting summary emails to linked external guests (#13619).
-import { QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { zFollowupDraft, type FollowupDraft } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
-const state = vi.hoisted(() => ({ qc: null as unknown as import('@tanstack/react-query').QueryClient }));
+const state = vi.hoisted(() => ({
+  qc: null as unknown as QueryClient,
+  draftFetcher: null as (() => Promise<FollowupDraft>) | null,
+  sendCalls: [] as Array<Record<string, unknown>>,
+  sendImpl: null as ((input: Record<string, unknown>) => Promise<{ queued: number }>) | null,
+}));
 
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
-  state.qc = new QC();
+  state.qc = new QC({ defaultOptions: { queries: { retry: false } } });
   const node = (path: string[]): unknown =>
     new Proxy(() => undefined, {
       get: (_t, prop: string) => {
-        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'queryOptions') {
+          return () => ({
+            queryKey: path,
+            queryFn: () => (state.draftFetcher ? state.draftFetcher() : Promise.reject(new Error('not fetched'))),
+          });
+        }
         return node([...path, prop]);
       },
     });
-  return { orpc: node([]), client: {}, queryClient: state.qc, errorMessage: (e: unknown) => String(e) };
+  return {
+    orpc: node([]),
+    client: {
+      meetings: {
+        followup: {
+          send: async (input: Record<string, unknown>) => {
+            state.sendCalls.push(input);
+            if (!state.sendImpl) throw new Error('no sendImpl');
+            return state.sendImpl(input);
+          },
+        },
+      },
+    },
+    queryClient: state.qc,
+    errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+  };
 });
 
 const { MeetingExternalGuestApproval } = await import('../src/components/meeting-external-guest-approval.tsx');
@@ -32,16 +60,16 @@ const ID_4 = '44444444-4444-4444-8444-444444444444';
 
 function makeDraft(
   recipients: FollowupDraft['recipients'],
-  opts: { stage?: 'published' | 'draft'; sendsLeft?: number } = {},
+  opts: { stage?: 'published' | 'draft'; sendsLeft?: number; factsKey?: string; summary?: string } = {},
 ): FollowupDraft {
   return zFollowupDraft.parse({
     meetingId: MEETING_ID,
     lang: 'vi',
     org: 'Công ty Mẫu',
     stage: opts.stage ?? 'published',
-    factsKey: 'f'.repeat(64),
+    factsKey: opts.factsKey ?? 'f'.repeat(64),
     facts: {
-      summary: 'Tóm tắt ngắn gọn về tiến độ bàn giao.',
+      summary: opts.summary ?? 'Tóm tắt ngắn gọn về tiến độ bàn giao.',
       decisions: ['Chốt tiến độ tuần sau'],
       items: [{ title: 'Gửi hợp đồng', who: 'Hà', when: 'thứ sáu' }],
     },
@@ -68,6 +96,28 @@ function render(draft: FollowupDraft, locale: 'vi' | 'en' = 'vi'): string {
     </QueryClientProvider>,
   );
 }
+
+function byTestId(container: FakeDomNode, testId: string): FakeDomNode | null {
+  return container.querySelector(`[data-testid="${testId}"]`);
+}
+
+async function clickNode(node: FakeDomNode | null): Promise<void> {
+  expect(node).not.toBeNull();
+  await act(async () => {
+    node?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+const domHarness = createScopedDomHarness();
+
+afterEach(async () => {
+  state.draftFetcher = null;
+  state.sendCalls.length = 0;
+  state.sendImpl = null;
+  await domHarness.teardownScopedDom();
+});
 
 describe('MeetingExternalGuestApproval (#13619)', () => {
   it('renders nothing when there are no unsent linked external party contacts', () => {
@@ -119,5 +169,69 @@ describe('MeetingExternalGuestApproval (#13619)', () => {
     const html = render(exhausted, 'vi');
     expect(html).toMatch(/disabled=""[^>]*data-testid="external-guest-approve-send"/);
     expect(html).toContain('hết lượt gửi email');
+  });
+
+  it('recovers cleanly from STALE_FOLLOWUP (draft -> publish) by refetching the published draft and sending on the next tap', async () => {
+    const draftGuest = [{ id: ID_3, email: 'client@example.net', name: 'Anh Minh', kind: 'party' as const, external: true, alreadySent: false }];
+    let currentDraft = makeDraft(draftGuest, { stage: 'draft', factsKey: 'a'.repeat(64), summary: 'Bản nháp cũ' });
+    state.qc.clear();
+    state.draftFetcher = async () => currentDraft;
+    state.sendImpl = async (input) => {
+      if (input.stage === 'draft') {
+        currentDraft = makeDraft(draftGuest, { stage: 'published', factsKey: 'b'.repeat(64), summary: 'Biên bản đã xuất bản' });
+        const err = new Error('Stale') as Error & { code: string };
+        err.code = 'STALE_FOLLOWUP';
+        throw err;
+      }
+      currentDraft = makeDraft(
+        [{ ...draftGuest[0]!, alreadySent: true }],
+        { stage: 'published', factsKey: 'b'.repeat(64), summary: 'Biên bản đã xuất bản' },
+      );
+      return { queued: 1 };
+    };
+
+    const body = domHarness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="UTC">
+            <MeetingExternalGuestApproval meetingId={MEETING_ID} />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Initially draft stage: confirm checkbox present, send button disabled until checked.
+    const checkbox = byTestId(container, 'external-guest-confirm-unpublished');
+    expect(checkbox).not.toBeNull();
+    const sendBtn1 = byTestId(container, 'external-guest-approve-send');
+    expect(sendBtn1?.disabled).toBe(true);
+
+    // Tick confirmUnpublished, then click Approve -> hits STALE_FOLLOWUP and automatically refetches published draft.
+    await clickNode(checkbox);
+    expect(byTestId(container, 'external-guest-approve-send')?.disabled).toBe(false);
+
+    await clickNode(byTestId(container, 'external-guest-approve-send'));
+
+    expect(state.sendCalls).toHaveLength(1);
+    expect(state.sendCalls[0]).toMatchObject({ stage: 'draft', factsKey: 'a'.repeat(64), confirmUnpublished: true, confirmedOutsiders: [] });
+    // After STALE_FOLLOWUP refetch, published draft is active (no unpublished checkbox) and stale notice is shown.
+    expect(byTestId(container, 'external-guest-confirm-unpublished')).toBeNull();
+    expect(byTestId(container, 'external-guest-stale-notice')).not.toBeNull();
+
+    // Second tap approves the published version with a rotated idempotencyKey and confirmUnpublished: false.
+    await clickNode(byTestId(container, 'external-guest-approve-send'));
+
+    expect(state.sendCalls).toHaveLength(2);
+    expect(state.sendCalls[1]).toMatchObject({ stage: 'published', factsKey: 'b'.repeat(64), confirmUnpublished: false, confirmedOutsiders: [] });
+    expect(state.sendCalls[1]?.idempotencyKey).not.toBe(state.sendCalls[0]?.idempotencyKey);
+    expect(byTestId(container, 'external-guest-sent-status')).not.toBeNull();
   });
 });

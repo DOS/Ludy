@@ -129,6 +129,7 @@ const EMPTY_ACTION_ITEMS: readonly ActionItemView[] = [];
 const refreshMeeting = (meetingId: string): Promise<void> => {
   const input = { meetingId };
   void queryClient.invalidateQueries({ queryKey: orpc.meetings.transcript.redactCandidates.key({ input }) });
+  void queryClient.invalidateQueries({ queryKey: orpc.meetings.followup.draft.key({ input }) });
   return queryClient.invalidateQueries({ queryKey: orpc.meetings.results.get.key({ input }) });
 };
 // Sharing and reviewing reach the chapters too, which are read on their own.
