@@ -794,11 +794,19 @@ export function extractCoworkerSegmentInfo(
     let curIsAction = fromIsAction;
     let prevLinkEndedWithBreak = false;
     let result = false;
+    const stopNonDeferable = (curKey: number): void => {
+      // Keep earlier valid links deferable only when the link entering curEnd did not end with a clause break.
+      if (curEnd > fromEndIdx) {
+        visited.pop();
+        canDeferCache.set(curKey, false);
+        result = !prevLinkEndedWithBreak;
+      }
+    };
     while (curEnd + 1 < nSpans) {
       const curKey = curEnd * 2 + (curIsAction ? 1 : 0);
       const prior = canDeferCache.get(curKey);
       if (prior !== undefined) {
-        result = prior;
+        result = prior || (curEnd > fromEndIdx && !prevLinkEndedWithBreak);
         break;
       }
       visited.push(curKey);
@@ -815,19 +823,21 @@ export function extractCoworkerSegmentInfo(
       )
         .replace(/^[.!?,:\s]+/, '')
         .trim();
-      if (!startsWithHardBreak && !startsWithComma && !softConnMatch) break;
-      if (isTrivialOrClosingRemark(cleanedBetween)) break;
+      if (!startsWithHardBreak && !startsWithComma && !softConnMatch) {
+        stopNonDeferable(curKey);
+        break;
+      }
+      if (isTrivialOrClosingRemark(cleanedBetween)) {
+        stopNonDeferable(curKey);
+        break;
+      }
       if ((startsWithComma || softConnMatch) && !isLeadingInstruction(cleanedBetween) && !isTaskWithObject(cleanedBetween)) {
+        stopNonDeferable(curKey);
         break;
       }
       // Do not defer a clause ending in a cc/recipient marker or non-instruction tail (e.g. "rồi báo cáo @Vy", ", cảm ơn @Vy").
       if (endsWithNonInstructionClause(cleanedBetween)) {
-        // Keep earlier valid links deferable only when the link entering curEnd did not end with a clause break.
-        if (curEnd > fromEndIdx) {
-          visited.pop();
-          canDeferCache.set(curKey, false);
-          result = !prevLinkEndedWithBreak;
-        }
+        stopNonDeferable(curKey);
         break;
       }
 

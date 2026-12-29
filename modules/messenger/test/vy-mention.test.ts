@@ -1606,5 +1606,29 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       expect(info.prompt).toContain('Khách ABC đã thanh toán.');
       expect(detectR2R3ActionIntent(info.classificationText)).toBeNull();
     }
+
+    // Direct trailing cc (", cc @Dy" and " cc @Dy") after the acting mention must NOT cancel deferral of earlier links.
+    for (const ccTail of [', cc @Dy', ' cc @Dy']) {
+      const directCcMsg = `Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly${ccTail}`;
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(directCcMsg, 'gm').classificationText)).toBeNull();
+      expect(
+        detectR2R3ActionIntent(extractCoworkerSegmentInfo(directCcMsg, 'finance').classificationText),
+      ).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(directCcMsg, 'sales').classificationText)).toBeNull();
+    }
+
+    // Multi-mention acting clause followed by "; cc @Dy" yields the same result regardless of cache fill order.
+    const pairThenCcMsg = 'Tóm tắt doanh thu @Vy; chuyển khoản 5 triệu @Ly @Uy; cc @Dy';
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(pairThenCcMsg, 'gm').classificationText)).toBeNull();
+    for (const key of ['finance', 'marketing'] as const) {
+      expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(pairThenCcMsg, key).classificationText)).toMatchObject({
+        risk: 'R3',
+        category: 'money',
+      });
+    }
+    expect(detectR2R3ActionIntent(extractCoworkerSegmentInfo(pairThenCcMsg, 'sales').classificationText)).toBeNull();
   });
 });
