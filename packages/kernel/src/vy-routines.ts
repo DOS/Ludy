@@ -1003,6 +1003,14 @@ export const vyRoutineRunNow = defineCommand({
     if (!routine) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy lịch chạy định kỳ');
     }
+    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
+    if (hrPrivate && routine.owner_user_id !== null && routine.owner_user_id.toLowerCase() !== userId.toLowerCase()) {
+      throw new DomainError(
+        'FORBIDDEN',
+        403,
+        'Chỉ người phụ trách lịch chạy mới có thể chạy thủ công lịch chạy nhân sự riêng tư này',
+      );
+    }
     if (routine.status === 'archived') {
       throw new DomainError('ROUTINE_ARCHIVED', 409, 'Lịch chạy đã lưu trữ không thể chạy thủ công');
     }
@@ -1020,7 +1028,6 @@ export const vyRoutineRunNow = defineCommand({
     }
 
     const triggerKind: VyRoutineRunTriggerKind = input.dryRun ? 'manual_test' : 'manual_run';
-    const hrPrivate = parseCoworkerPlan(routine.coworker_plan).some((step) => step.domainRead === 'hr_operations_pulse');
     let inserted: RawRoutineRunRow;
     try {
       inserted = await ctx.trx

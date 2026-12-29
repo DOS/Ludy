@@ -34,6 +34,7 @@ import {
   DEFAULT_ROUTINE_TIMEZONE,
   findUnhiredAddOnCoworkers,
   formatRoutineDateTimeInTimezone,
+  isPrivateHrPulseStarter,
   resolveCoworkerDisplayName,
   resolveCoworkerReadiness,
 } from '../../lib/vy-routines.ts';
@@ -144,8 +145,10 @@ export function VyRoutineDraftCard({
     });
   };
 
+  const blockedForNonAdminHr = draft !== null && isPrivateHrPulseStarter(draft) && !canManageCoworkers;
+
   const handleSaveDraft = () => {
-    if (!draft || !canCreateOrgWideRoutines || createMutation.isPending) return;
+    if (!draft || !canCreateOrgWideRoutines || blockedForNonAdminHr || createMutation.isPending) return;
     setSaveError(null);
     const trimmedTitle = editedTitle.trim();
     const trimmedGoal = editedGoalPrompt.trim();
@@ -444,6 +447,16 @@ export function VyRoutineDraftCard({
               <p className="text-xs text-muted-foreground">{t('draft.readOnlyPreviewNotice')}</p>
             ) : null}
 
+            {blockedForNonAdminHr ? (
+              <p
+                id={`${idBase}-draft-hr-admin-only`}
+                data-testid="vy-routine-draft-hr-admin-only"
+                className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
+              >
+                {t('starters.weekly_hr_operations_pulse.adminOnlyNote')}
+              </p>
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-3">
               <Button
                 type="button"
@@ -459,7 +472,8 @@ export function VyRoutineDraftCard({
               <Button
                 type="button"
                 size="sm"
-                disabled={!canCreateOrgWideRoutines || createMutation.isPending}
+                disabled={!canCreateOrgWideRoutines || blockedForNonAdminHr || createMutation.isPending}
+                aria-describedby={blockedForNonAdminHr ? `${idBase}-draft-hr-admin-only` : undefined}
                 onClick={handleSaveDraft}
                 data-testid="vy-routine-draft-save"
                 className={cn(PHONE_TARGET)}

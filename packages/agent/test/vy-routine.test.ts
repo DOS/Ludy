@@ -18,6 +18,7 @@ import {
   vyRoutineDraftParsePrompt,
   type VyRoutineDraftParseGenerator,
 } from '../src/index.ts';
+import { VY_ROUTINE_DRAFT_DOMAIN_READS } from '../src/vy-routine.ts';
 
 const ACCEPTANCE_PROMPT =
   'Mỗi sáng thứ Hai 8h, nhờ Ly rà công nợ quá hạn + Dy rà deal kẹt trên 7 ngày, tổng hợp bảng đề xuất cho anh duyệt';
@@ -559,5 +560,234 @@ describe('vy.routine_synthesize guardrails sanity check', () => {
       },
     };
     expect(validateVyRoutineSummary('Điểm thấp nhất 2000000 vào ngày 2026-12-30.', negInput)).toBeNull();
+  });
+
+  it('registers hr_operations_pulse and resolves VI/EN HR operations prompts with AI on and AI off (#13794)', async () => {
+    expect(VY_ROUTINE_DRAFT_DOMAIN_READS).toContain('hr_operations_pulse');
+
+    // AI-off deterministic fallback: Vietnamese prompts (pending approvals, probation/contract, onboarding/exit).
+    const viApprovals = await parseVyRoutineDraft(
+      {
+        prompt: 'Mỗi sáng thứ Hai 8h tổng hợp đề xuất nhân sự chờ duyệt',
+        locale: 'vi',
+      },
+      { aiEnabled: false },
+    );
+    expect(viApprovals.source).toBe('deterministic');
+    expect(viApprovals.aiState).toBe('off');
+    expect(viApprovals.coworkers).toEqual(['gm']);
+    expect(viApprovals.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+    expect(viApprovals.title).toBe('Nhịp vận hành nhân sự định kỳ');
+
+    const viProbation = parseVyRoutineDraftDeterministic({
+      prompt: 'Thứ Tư 9h cảnh báo thử việc sắp hết hạn và hợp đồng sắp hết hạn',
+      locale: 'vi',
+    });
+    expect(viProbation.coworkers).toEqual(['gm']);
+    expect(viProbation.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    const hrAndSignals = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Monday check HR pulse and open signals',
+      locale: 'en',
+    });
+    expect(hrAndSignals.coworkerPlan.map((s) => s.domainRead)).toEqual(['signals_open', 'hr_operations_pulse']);
+
+    const partnerContractDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra hợp đồng sắp hết hạn với đối tác',
+      locale: 'vi',
+    });
+    expect(partnerContractDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const supplierContractDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Monday review supplier contract expiry',
+      locale: 'en',
+    });
+    expect(supplierContractDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const viJourney = parseVyRoutineDraftDeterministic({
+      prompt: 'Hàng tuần rà soát bước hội nhập và nghỉ việc bàn giao còn thiếu',
+      locale: 'vi',
+    });
+    expect(viJourney.coworkers).toEqual(['gm']);
+    expect(viJourney.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    // AI-off deterministic fallback: English prompts.
+    const enPulse = await parseVyRoutineDraft(
+      {
+        prompt: 'Every Monday at 8am summarize pending HR approvals, probation alerts, and exit journey gaps',
+        locale: 'en',
+      },
+      { aiEnabled: false },
+    );
+    expect(enPulse.source).toBe('deterministic');
+    expect(enPulse.aiState).toBe('off');
+    expect(enPulse.coworkers).toEqual(['gm']);
+    expect(enPulse.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+    expect(enPulse.title).toBe('HR operations pulse review');
+
+    // AI-on path with valid structured output containing hr_operations_pulse.
+    const aiGenerator: VyRoutineDraftParseGenerator = async () => ({
+      output: {
+        title: 'Nhịp vận hành nhân sự thứ Hai',
+        description: 'Chỉ trả về số đếm tổng hợp ẩn danh.',
+        scheduleKind: 'weekly',
+        cronExpr: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkers: ['gm'],
+        coworkerPlan: [
+          {
+            stepKey: 'vy_hr_pulse',
+            coworkerKey: 'gm',
+            domainRead: 'hr_operations_pulse',
+            actionKind: 'none',
+          },
+        ],
+        goalPrompt: 'Tổng hợp đề xuất nhân sự chờ duyệt và cảnh báo hợp đồng sắp hết hạn.',
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 5,
+      },
+      usage: { inputTokens: 120, outputTokens: 80 },
+    });
+    const aiParsed = await parseVyRoutineDraft(
+      { prompt: 'Every Monday 8am send HR operations pulse', locale: 'vi' },
+      { generator: aiGenerator },
+    );
+    expect(aiParsed.source).toBe('ai');
+    expect(aiParsed.aiState).toBe('used');
+    expect(aiParsed.coworkers).toEqual(['gm']);
+    expect(aiParsed.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+
+    // Negative checks: payroll stays finance, eSign renewals stay sign_ops_pulse, invoice approvals stay finance.
+    const payrollDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Hàng tháng tổng hợp bảng lương nhân sự',
+      locale: 'vi',
+    });
+    expect(payrollDraft.coworkerPlan.some((s) => s.domainRead === 'finance_overview')).toBe(true);
+    expect(payrollDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const esignDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Thứ Hai 8h sáng kiểm tra gia hạn hợp đồng eSign và hồ sơ sau niêm phong',
+      locale: 'vi',
+    });
+    expect(esignDraft.coworkerPlan.some((s) => s.domainRead === 'sign_ops_pulse')).toBe(true);
+    expect(esignDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const invoiceApprovalDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Every Friday check pending approvals for overdue invoices',
+      locale: 'en',
+    });
+    expect(invoiceApprovalDraft.coworkerPlan.some((s) => s.domainRead === 'finance_receivables')).toBe(true);
+    expect(invoiceApprovalDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const mixedInvoicePayrollDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Mỗi sáng thứ Hai kiểm tra hóa đơn quá hạn và bảng lương nhân sự',
+      locale: 'vi',
+    });
+    expect(mixedInvoicePayrollDraft.coworkerPlan.some((s) => s.domainRead === 'finance_receivables')).toBe(true);
+    expect(mixedInvoicePayrollDraft.coworkerPlan.some((s) => s.domainRead === 'finance_overview')).toBe(true);
+    expect(mixedInvoicePayrollDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const clientContractDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Check customer contract expiry and client onboarding checklist every Monday',
+      locale: 'en',
+    });
+    expect(clientContractDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const esignExpiryDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Thứ Hai 8h kiểm tra hợp đồng sắp hết hạn trên eSign',
+      locale: 'vi',
+    });
+    expect(esignExpiryDraft.coworkerPlan.some((s) => s.domainRead === 'sign_ops_pulse')).toBe(true);
+    expect(esignExpiryDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    // "so luong" (count) must never falsely match payroll ("luong") and drag in finance_overview.
+    const countDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt',
+      locale: 'vi',
+    });
+    expect(countDraft.coworkers).toEqual(['gm']);
+    expect(countDraft.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+    expect(countDraft.title).toBe('Nhịp vận hành nhân sự định kỳ');
+
+    const employeeContractsEn = parseVyRoutineDraftDeterministic({
+      prompt: 'Check employee contracts expiring in 30 days',
+      locale: 'en',
+    });
+    expect(employeeContractsEn.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    const employeeContractsVi = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra hợp đồng nhân viên sắp hết hạn',
+      locale: 'vi',
+    });
+    expect(employeeContractsVi.coworkerPlan.map((s) => s.domainRead)).toEqual(['hr_operations_pulse']);
+
+    // Accented payroll homographs ("sổ lương") still match finance_overview.
+    const payrollLedgerDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Kiểm tra sổ lương hàng tháng',
+      locale: 'vi',
+    });
+    expect(payrollLedgerDraft.coworkerPlan.some((s) => s.domainRead === 'finance_overview')).toBe(true);
+    expect(payrollLedgerDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    // Customer journey gaps and client offboarding stay outside HR pulse.
+    const customerJourneyDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Review customer journey gaps every Monday',
+      locale: 'en',
+    });
+    expect(customerJourneyDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    const clientOffboardingDraft = parseVyRoutineDraftDeterministic({
+      prompt: 'Check client offboarding checklist every Friday',
+      locale: 'en',
+    });
+    expect(clientOffboardingDraft.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(false);
+
+    // Mixed prompts with hr_operations_pulse normalize every step's actionKind to 'none'.
+    const mixedHrReceivables = parseVyRoutineDraftDeterministic({
+      prompt: 'Rà công nợ quá hạn và đề xuất nhân sự chờ duyệt',
+      locale: 'vi',
+    });
+    expect(mixedHrReceivables.coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')).toBe(true);
+    expect(mixedHrReceivables.coworkerPlan.some((s) => s.domainRead === 'finance_receivables')).toBe(true);
+    expect(mixedHrReceivables.coworkerPlan.every((s) => s.actionKind === 'none')).toBe(true);
+
+    // AI-on mixed plan with review_task on another step is normalized to actionKind: 'none' across all steps.
+    const normalizedAi = validateVyRoutineDraftAiOutput(
+      {
+        title: 'Nhịp vận hành nhân sự và công nợ',
+        description: 'Chỉ trả về số đếm ẩn danh.',
+        scheduleKind: 'weekly',
+        cronExpr: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkers: ['gm', 'finance'],
+        coworkerPlan: [
+          {
+            stepKey: 'ly_receivables',
+            coworkerKey: 'finance',
+            domainRead: 'finance_receivables',
+            actionKind: 'review_task',
+          },
+          {
+            stepKey: 'vy_hr_pulse',
+            coworkerKey: 'gm',
+            domainRead: 'hr_operations_pulse',
+            actionKind: 'review_task',
+          },
+        ],
+        goalPrompt: 'Tổng hợp số lượng đề xuất nhân sự chờ duyệt và công nợ quá hạn.',
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 5,
+      },
+      { prompt: 'Every Monday 8am send HR operations pulse and receivables', locale: 'vi' },
+    );
+    expect(normalizedAi?.coworkerPlan.every((s) => s.actionKind === 'none')).toBe(true);
   });
 });

@@ -81978,7 +81978,7 @@ export const en = {
         delete: 'Delete',
         confirmDelete: 'Confirm delete',
       },
-      startersHeading: '5 curated starter routines (zero setup)',
+      startersHeading: '6 curated starter routines (zero setup)',
       startersHint: 'Activate in 1 click with Asia/Ho_Chi_Minh defaults. Customize the schedule or test-run immediately.',
       starterActivatedBadge: 'Enabled',
       activateStarter: 'Activate in 1 click',
@@ -82016,6 +82016,13 @@ export const en = {
           description: '{gm} summarizes overdue project tasks and team blockers every Friday morning.',
           instruction: 'List overdue tasks, project bottlenecks, and create a prioritized follow-up review task.',
           scheduleLabel: 'Friday, 09:00',
+        },
+        weekly_hr_operations_pulse: {
+          name: 'Weekly HR operations pulse',
+          description: '{gm} summarizes pending HR approvals, expiring probation/contracts, and journey gaps (anonymized counts only, private).',
+          instruction: 'Summarize pending HR approvals, probation/contracts expiring in 30 days, and journey gaps. Counts only, no names or PII.',
+          scheduleLabel: 'Monday, 08:00',
+          adminOnlyNote: 'Only owners or admins can enable and run this private summary.',
         },
       },
       runStatuses: {
