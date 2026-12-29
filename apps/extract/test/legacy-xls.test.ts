@@ -217,9 +217,9 @@ describe('an HTML page named .xls', () => {
 
   it.each(['colspan="2"', 'colspan = "2"', "COLSPAN='2'", 'colspan=2', 'data-colspan="3" colspan="2"', 'title="colspan=5" colspan=2 colspan=4'])('keeps debit and credit in their columns under a header with %s', (span) => {
     const statement = readBankStatement(
-      bytesOf(`<table><tr><td>Ngày</td><td ${span}>Nội dung</td><td>Ghi nợ</td><td>Ghi có</td><td>Số dư</td></tr><tr><td>01/09/2026</td><td>Tra tien dien</td><td>&nbsp</td><td>850000</td><td>&nbsp</td><td>9150000</td></tr></table>`),
+      bytesOf(`<table><tr><td>Ngày</td><td ${span}>Nội dung</td><td>Ghi nợ</td><td>Ghi có</td><td>Số dư</td></tr><tr><td>01/09/2026</td><td>Tra tien dien</td><td>&nbsp</td><td>&nbsp1500000</td><td>&nbsp</td><td>9150000</td></tr></table>`),
     );
-    expect(statement.rows[0]).toMatchObject({ moneyIn: null, moneyOut: { value: '850000' }, balance: { value: '9150000' } });
+    expect(statement.rows[0]).toMatchObject({ moneyIn: null, moneyOut: { value: '1500000' }, balance: { value: '9150000' } });
   });
 
   it('goes on with the row a table in a cell is in, and with the cells that span rows', () => {
@@ -256,7 +256,7 @@ describe('a SpreadsheetML 2003 workbook', () => {
   it('reads types, skipped rows and cells, merged cells, and not the comments', () => {
     const file = bytesOf(
       workbook(
-        `<Worksheet ss:Name="Tháng 9"><Table><Row><Cell ss:MergeAcross="1">${data('String', 'Gộp')}</Cell><Cell>${data('String', 'A &amp; B')}<Comment>${data('String', 'ghi chú')}</Comment></Cell></Row>
+        `<Worksheet ss:Name="Tháng 9"><Table><Row><Cell ss:MergeAcross="1">${data('String', 'Gộp')}</Cell><Cell>${data('String', 'A &amp; B')}<Comment>${data('String', 'ghi chú')}</Comment></Cell><Cell><Comment>${data('String', 'ghi chú 500000')}</Comment></Cell></Row>
          <Row ss:Index="4"><Cell ss:Index="2">${data('Number', '1500000.50')}</Cell><Cell>${data('DateTime', '2026-09-01T00:00:00.000')}</Cell><Cell/><Cell ss:StyleID="pad">${data('Number', '123')}</Cell><Cell>${data('Boolean', '1')}</Cell></Row></Table></Worksheet>
          <Worksheet ss:Name="Hai"><Table><Row><Cell>${data('String', 'x')}</Cell></Row></Table></Worksheet>`,
       ),

@@ -645,6 +645,10 @@ function readSpreadsheetMl(xml: string, index: number, limits: XlsxLimits): Shee
         }
         open = !ends;
         break;
+      case 'Comment':
+        // A cell may have a comment and no value.
+        open = false;
+        break;
       case 'Data':
         if (!ends && open) {
           data = { type: attributes(tag.attrs).get('Type') ?? 'String', text: '' };
@@ -698,16 +702,12 @@ const HTML_ENTITIES: ReadonlyMap<string, string> = new Map([
   ['rdquo', '\u201d'],
   ['hellip', '\u2026'],
 ]);
+// Browsers take the Latin-1 names without their semicolon too, whatever follows: "&nbsp1500000".
+const BARE_ENTITY = new RegExp(`&(${LATIN1_NAMES.split(' ').sort((a, b) => b.length - a.length).join('|')})`, 'g');
 // The predefined XML entities and character references are decoded last, so "&amp;nbsp;" stays the text "&nbsp;".
 const htmlText = (text: string): string =>
   text.includes('&')
-    ? decodeXmlText(
-        text.replace(/&([A-Za-z]{2,8}[1-4]{0,2})(;?)/g, (whole, entity: string, end: string) => {
-          const ch = HTML_ENTITIES.get(entity);
-          // Browsers take the Latin-1 names without their semicolon too.
-          return ch !== undefined && (end !== '' || ch < '\u0100') ? ch : whole;
-        }),
-      )
+    ? decodeXmlText(text.replace(/&([A-Za-z]{2,8}[1-4]{0,2});/g, (whole, entity: string) => HTML_ENTITIES.get(entity) ?? whole).replace(BARE_ENTITY, (whole, entity: string) => HTML_ENTITIES.get(entity) ?? whole))
     : text;
 
 // The attributes of an HTML tag by lower-case name: quoted, bare or without a value, spaces around the "=" allowed. One
