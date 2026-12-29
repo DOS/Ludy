@@ -30,7 +30,7 @@ import { contextToken } from './invariant/fixtures/context-token.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
-const SEARCH_BACKFILL_MIGRATION = '20270613160000_ludy_mail_search_backfill.sql';
+const SEARCH_BACKFILL_MIGRATION = '20270613170000_ludy_mail_search_backfill.sql';
 const suite = ADMIN ? describe : describe.skip;
 
 const MAIL_TENANT_TABLES = [
