@@ -553,8 +553,11 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'crm.deal.stage_changed',
   'crm.deal.stale',
   'crm.quote.accepted',
+  'crm.booking.scheduled',
   'hr.leave.approved',
+  'finance.payment_collection.received',
   'finance.voucher.recorded',
+  'projects.task.created',
   'kernel.conversation.inbound_recorded',
 ]);
 

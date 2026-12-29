@@ -1028,6 +1028,9 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
 
     // Unsupported dry-run triggers show honest unsupported-preview copy rather than misleading zero-records error.
     expect(DRY_RUN_SUPPORTED_TRIGGERS.has('crm.deal.won')).toBe(true);
+    expect(DRY_RUN_SUPPORTED_TRIGGERS.has('projects.task.created')).toBe(true);
+    expect(DRY_RUN_SUPPORTED_TRIGGERS.has('crm.booking.scheduled')).toBe(true);
+    expect(DRY_RUN_SUPPORTED_TRIGGERS.has('finance.payment_collection.received')).toBe(true);
     expect(DRY_RUN_SUPPORTED_TRIGGERS.has('sign.envelope.completed')).toBe(false);
     const unsupportedDryRunHtml = renderNode(
       <FlowDryRunPanel
