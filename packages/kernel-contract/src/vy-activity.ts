@@ -74,6 +74,7 @@ const zActivityCoworkerKey = z.enum(COWORKER_KEYS);
 
 export const zVyActivityListInput = z.object({
   filter: zVyActivityFilter.optional(),
+  channelId: zId.optional(),
   limit: z.number().int().min(1).max(100).optional(),
 });
 export type VyActivityListInput = z.infer<typeof zVyActivityListInput>;

@@ -253,6 +253,7 @@ const zCreateThreadBody = z
     title: z.string().max(1000).nullable().optional(),
     taskId: zId.nullable().optional(),
     proposalId: zId.nullable().optional(),
+    channelId: zId.nullable().optional(),
   })
   .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
 
@@ -263,6 +264,7 @@ const zUpdateThreadBody = z
     pinned: z.boolean().optional(),
     taskId: zId.nullable().optional(),
     proposalId: zId.nullable().optional(),
+    channelId: zId.nullable().optional(),
   })
   .refine(
     (val) =>
@@ -270,7 +272,8 @@ const zUpdateThreadBody = z
       val.archived !== undefined ||
       val.pinned !== undefined ||
       val.taskId !== undefined ||
-      val.proposalId !== undefined,
+      val.proposalId !== undefined ||
+      val.channelId !== undefined,
     'at least one field is required',
   )
   .refine((val) => !(val.taskId && val.proposalId), 'cannot bind both taskId and proposalId');
@@ -1162,13 +1165,19 @@ export function mountCoworkerChatRoutes(
       }
       const taskIdRaw = c.req.query('taskId');
       const proposalIdRaw = c.req.query('proposalId');
+      const channelIdRaw = c.req.query('channelId');
       if (taskIdRaw && proposalIdRaw) {
         throw new DomainError('INVALID', 422, 'Chỉ có thể lọc theo một công việc hoặc một đề xuất');
       }
       const taskIdParsed = taskIdRaw !== undefined ? zId.safeParse(taskIdRaw) : null;
       const proposalIdParsed = proposalIdRaw !== undefined ? zId.safeParse(proposalIdRaw) : null;
-      if ((taskIdParsed && !taskIdParsed.success) || (proposalIdParsed && !proposalIdParsed.success)) {
-        throw new DomainError('INVALID', 422, 'Mã công việc hoặc đề xuất không hợp lệ');
+      const channelIdParsed = channelIdRaw !== undefined ? zId.safeParse(channelIdRaw) : null;
+      if (
+        (taskIdParsed && !taskIdParsed.success) ||
+        (proposalIdParsed && !proposalIdParsed.success) ||
+        (channelIdParsed && !channelIdParsed.success)
+      ) {
+        throw new DomainError('INVALID', 422, 'Mã công việc, đề xuất hoặc kênh không hợp lệ');
       }
       const { threads } = await runtime.query<{ threads: CoworkerThreadView[] }>(
         'kernel.coworker.thread.list',
@@ -1178,6 +1187,7 @@ export function mountCoworkerChatRoutes(
           ...(limit !== undefined ? { limit } : {}),
           ...(taskIdParsed?.success ? { taskId: taskIdParsed.data } : {}),
           ...(proposalIdParsed?.success ? { proposalId: proposalIdParsed.data } : {}),
+          ...(channelIdParsed?.success ? { channelId: channelIdParsed.data } : {}),
         },
         { actor: actorOf(user), orgId },
       );
@@ -1203,6 +1213,7 @@ export function mountCoworkerChatRoutes(
       const actor = actorOf(user);
       const taskId = parsed.data.taskId ?? undefined;
       const proposalId = parsed.data.proposalId ?? undefined;
+      const channelId = parsed.data.channelId ?? undefined;
       const preflight = await runtime.query<CoworkerChatPreflightResult>(
         'kernel.coworker.chat.preflight',
         {
@@ -1211,6 +1222,7 @@ export function mountCoworkerChatRoutes(
           requireConfigured: externalAgentEnabled,
           ...(taskId !== undefined ? { taskId } : {}),
           ...(proposalId !== undefined ? { proposalId } : {}),
+          ...(channelId !== undefined ? { channelId } : {}),
         },
         { actor, orgId },
       );
@@ -1258,6 +1270,7 @@ export function mountCoworkerChatRoutes(
           ...(title !== null ? { title } : {}),
           ...(taskId !== undefined ? { taskId } : {}),
           ...(proposalId !== undefined ? { proposalId } : {}),
+          ...(channelId !== undefined ? { channelId } : {}),
         },
         { actor, orgId },
       );
@@ -1293,6 +1306,7 @@ export function mountCoworkerChatRoutes(
           ...(parsed.data.pinned !== undefined ? { pinned: parsed.data.pinned } : {}),
           ...(parsed.data.taskId !== undefined ? { taskId: parsed.data.taskId } : {}),
           ...(parsed.data.proposalId !== undefined ? { proposalId: parsed.data.proposalId } : {}),
+          ...(parsed.data.channelId !== undefined ? { channelId: parsed.data.channelId } : {}),
         },
         { actor: actorOf(user), orgId },
       );

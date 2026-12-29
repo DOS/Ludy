@@ -60,6 +60,7 @@ import { buildConversationCommands, conversationCommands } from './conversations
 import { engageWakeCommands } from './engage-wake.ts';
 import { mcpEngageWriteCommands } from './mcp-write.ts';
 import { haltMemberVyRoutines, settleRoutineRunForProposal, vyRoutineCommands } from './vy-routines.ts';
+import { vyChannelCommands } from './vy-channels.ts';
 import { zaloBroadcastCommands } from './zalo-broadcast.ts';
 import { zaloShareInfoCommands } from './zalo-share-info.ts';
 import {
@@ -2011,6 +2012,7 @@ const otherKernelCommands = [
   ...engageWakeCommands,
   ...mcpEngageWriteCommands,
   ...vyRoutineCommands,
+  ...vyChannelCommands,
   ...zaloBroadcastCommands,
   setTaxCode,
   setVatFilingPeriod,

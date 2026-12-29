@@ -1302,6 +1302,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A Vy workspace activity timeline step's summary, which may quote a person's email or phone; the value is replaced inside it (#13278)",
   },
+  // Personal Vy topic channels (#13588): name is bounded free text private to its member (own_member_vy_channel), redacted in place for caller-visible channels on PDPL erasure and removed with the member or org.
+  'ludy_kernel.member_vy_channel.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A member's own Vy topic channel name, which may quote a person's email or phone; the value is replaced inside caller-visible rows on PDPL erasure and rows go with the member or org (#13588)",
+  },
   // Recurring Vy routines (#13418): free-text name, description, instruction, and non-private run summaries may quote a person's email or phone and are redacted in place; member email erasure also halts routines owned by that member and clears triggered_by_user_id.
   'ludy_kernel.vy_routine.name': {
     kind: 'free_text',
@@ -6813,6 +6819,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
   'ludy_kernel.vy_activity_step.summary',
+  'ludy_kernel.member_vy_channel.name',
   'ludy_kernel.vy_routine.name',
   'ludy_kernel.vy_routine.description',
   'ludy_kernel.vy_routine.instruction',
@@ -10445,6 +10452,20 @@ export const personalDataErase = defineCommand({
            AND ${vyStepSummary}
          RETURNING s.id`.execute(ctx.trx);
       add('ludy_kernel.vy_activity_step.summary', vySteps.length);
+
+      const vyChannelNameMatch = freeTextMatch(probe, sql.ref('c.name'));
+      const vyChannelNameRedact = sql`coalesce(
+        nullif(pg_catalog.btrim(pg_catalog.left(${freeTextRedact(probe, sql.ref('c.name'), REDACTED_MARK)}, 80)), ''),
+        ${REDACTED_MARK}
+      )`;
+      const { rows: vyChannelsErased } = await sql<{ id: string }>`
+        UPDATE ludy_kernel.member_vy_channel c
+           SET name = ${vyChannelNameRedact},
+               updated_at = ${ctx.now}
+         WHERE c.org_id = ${ctx.orgId}::uuid
+           AND ${vyChannelNameMatch}
+         RETURNING c.id`.execute(ctx.trx);
+      add('ludy_kernel.member_vy_channel.name', vyChannelsErased.length);
 
       const routineNameMatch = freeTextMatch(probe, sql.ref('r.name'));
       const routineDescMatch = freeTextMatch(probe, sql.ref('r.description'));

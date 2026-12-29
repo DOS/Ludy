@@ -45,6 +45,7 @@ import type {
 import { DomainError, defineQuery, type CommandContext, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
 import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { proposalOfApp } from './org-apps.ts';
+import { proposalMatchesScopeApp, resolveVyChannelScope, type ResolvedVyChannelScope } from './vy-channels.ts';
 
 export const VY_ACTIVITY_SUMMARY_MAX = 300;
 export const VY_ACTIVITY_DETAIL_MAX_KEYS = 16;
@@ -603,6 +604,18 @@ export const vyActivityList = defineQuery({
     const offApps = tenant?.apps_off ?? [];
     const orgBookCurrency = normalizeBookCurrency(tenant?.base_currency);
 
+    // 0b. If channelId is given, verify ownership under caller RLS and resolve channel scope upfront (fail closed).
+    let channelScope: ResolvedVyChannelScope | null = null;
+    if (input.channelId !== undefined) {
+      channelScope = await resolveVyChannelScope(ctx, userId, input.channelId, offApps);
+      if (!channelScope) {
+        return {
+          items: [],
+          counts: { all: 0, active: 0, suggested: 0, completed: 0 },
+        };
+      }
+    }
+
     // 1. Read deterministic Today brief items & coworker roster under caller RLS.
     let todayData: TodayList | null = null;
     try {
@@ -727,7 +740,7 @@ export const vyActivityList = defineQuery({
 
     let decidedQuery = ctx.trx
       .selectFrom('ludy_kernel.proposal')
-      .select(['id', 'kind', 'title', 'status', 'created_at', 'decided_at'])
+      .select(['id', 'kind', 'command', 'title', 'status', 'source_task_id', 'created_at', 'decided_at'])
       .where('org_id', '=', ctx.orgId)
       .where('status', 'in', ['executed', 'rejected', 'expired'])
       .where(sql<boolean>`COALESCE(decided_at, created_at) >= pg_catalog.now() - interval '7 days'`)
@@ -821,8 +834,28 @@ export const vyActivityList = defineQuery({
 
     const coveredProposalIds = new Set<string>();
     const items: VyActivityItem[] = [];
+    const taskModuleById = new Map<string, string | null>();
+    const proposalMetaById = new Map<string, { kind: string; command: string; sourceTaskId: string | null }>();
+    const todayAppByItemId = new Map<string, string>();
+    for (const p of pendingProposals) {
+      proposalMetaById.set(p.id, { kind: p.kind, command: p.kind, sourceTaskId: null });
+    }
+    for (const p of decidedProposals) {
+      proposalMetaById.set(p.id, { kind: p.kind, command: p.command, sourceTaskId: p.source_task_id });
+    }
+    if (channelScope && pendingProposals.length > 0) {
+      const { rows: pendingMetaRows } = await sql<{ id: string; kind: string; command: string; source_task_id: string | null }>`
+        SELECT id, kind, command, source_task_id
+          FROM ludy_kernel.proposal
+         WHERE org_id = ${ctx.orgId}::uuid
+           AND id = ANY(${pendingProposals.map((p) => p.id)}::uuid[])`.execute(ctx.trx);
+      for (const pm of pendingMetaRows) {
+        proposalMetaById.set(pm.id, { kind: pm.kind, command: pm.command, sourceTaskId: pm.source_task_id });
+      }
+    }
 
     for (const row of taskRows) {
+      taskModuleById.set(row.id, row.position_module);
       const rawProposalRefId = parseTaskProposalRef(row.source_ref);
       const linkedPendingProposal = rawProposalRefId ? pendingProposalById.get(rawProposalRefId) ?? null : null;
       const verifiedProposalId =
@@ -1031,8 +1064,10 @@ export const vyActivityList = defineQuery({
       const severity = signal.severity ?? null;
       const isSuggested = signal.kind === 'flag' && (severity === null || severity === 'info');
       const coworkerKey = todayCoworkerKey(signal.app);
+      const itemId = `today:${signal.app}:${signal.id}`;
+      todayAppByItemId.set(itemId, signal.app);
       items.push({
-        id: `today:${signal.app}:${signal.id}`,
+        id: itemId,
         subjectType: 'today_signal',
         subjectId: signal.id,
         group: isSuggested ? 'suggested' : 'active',
@@ -1092,16 +1127,49 @@ export const vyActivityList = defineQuery({
       }
     }
 
-    items.sort(compareActivityItems);
+    const scopedItems = channelScope
+      ? items.filter((item) => {
+          if (item.linkedThreadId && channelScope.threadIds.has(item.linkedThreadId)) return true;
+          if (item.taskId && channelScope.taskIds.has(item.taskId)) return true;
+          if (item.proposalId && channelScope.proposalIds.has(item.proposalId)) return true;
+          if (channelScope.scopeProjectId !== null) {
+            if (item.taskId && channelScope.projectTaskIds.has(item.taskId)) return true;
+            if (item.proposalId) {
+              const pMeta = proposalMetaById.get(item.proposalId);
+              if (pMeta?.sourceTaskId && channelScope.projectTaskIds.has(pMeta.sourceTaskId)) return true;
+            }
+          }
+          if (channelScope.scopeApp !== null) {
+            const scopeApp = channelScope.scopeApp;
+            if (item.subjectType === 'today_signal') {
+              return todayAppByItemId.get(item.id) === scopeApp;
+            }
+            if (item.subjectType === 'hr_watch') {
+              return scopeApp === 'hr';
+            }
+            if (item.proposalId) {
+              const pMeta = proposalMetaById.get(item.proposalId);
+              if (pMeta && proposalMatchesScopeApp(pMeta.kind, pMeta.command, scopeApp)) return true;
+            }
+            if (item.taskId) {
+              const taskMod = taskModuleById.get(item.taskId);
+              if (taskMod === scopeApp) return true;
+            }
+          }
+          return false;
+        })
+      : items;
+
+    scopedItems.sort(compareActivityItems);
 
     const counts = {
-      all: items.length,
-      active: items.filter((item) => item.group === 'active').length,
-      suggested: items.filter((item) => item.group === 'suggested').length,
-      completed: items.filter((item) => item.group === 'completed').length,
+      all: scopedItems.length,
+      active: scopedItems.filter((item) => item.group === 'active').length,
+      suggested: scopedItems.filter((item) => item.group === 'suggested').length,
+      completed: scopedItems.filter((item) => item.group === 'completed').length,
     };
 
-    const filtered = filter === 'all' ? items : items.filter((item) => item.group === filter);
+    const filtered = filter === 'all' ? scopedItems : scopedItems.filter((item) => item.group === filter);
     return {
       items: filtered.slice(0, limit),
       counts,
