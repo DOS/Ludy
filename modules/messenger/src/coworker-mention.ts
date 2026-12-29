@@ -322,13 +322,13 @@ const ENDS_WITH_REFERENCE_RE =
   /\b(?:roi bao|bao cho|gui cho|bao lai|nhan|gui|nhac|hoi|bao|cho|voi|tell|ask|cc|notify|inform)\s*$/i;
 const CONDITIONAL_PREFIX_RE =
   /^(?:nhung|chi sau khi|sau khi|truoc khi|neu|khi|voi dieu kien|tru khi|chi khi|but|only|after|before|if|unless|provided|except|however)\b/;
-const RAW_CONDITIONAL_NEU_RE = /^nêu\b/iu;
+const RAW_CONDITIONAL_EXCLUDE_RE = /^(?:nêu|những)(?!\p{L})/iu;
 const COND_MARKER_RE = /(?<!\p{L})(?:thì|thi|then)(?!\p{L})|,/iu;
 
 function isConditionalPrefix(text: string): boolean {
   const trimmed = text.trim();
-  // Distinguish Vietnamese "nêu" (state/list) from "nếu" (if).
-  if (RAW_CONDITIONAL_NEU_RE.test(trimmed)) return false;
+  // Distinguish Vietnamese "nêu" (state/list) from "nếu" (if), and "những" (plural) from "nhưng" (but).
+  if (RAW_CONDITIONAL_EXCLUDE_RE.test(trimmed)) return false;
   return CONDITIONAL_PREFIX_RE.test(stripDiacritics(trimmed).toLowerCase());
 }
 const LEADING_SUFFIX_SEP_RE = /^\s*(?:[.,]|(?:va|and|roi|sau do|then)(?=[\s,:]|$))/;
@@ -767,15 +767,24 @@ export function extractCoworkerSegment(
         if (commaIndices.length >= 1) thanksCommaIdx = commaIndices[commaIndices.length - 1]!;
       }
 
-      const condParts = gLeading.split(COND_MARKER_RE);
+      const condParts = gLeadingRaw.split(COND_MARKER_RE);
       const hasCompletedCondMarker = condParts.length > 1;
       const condAfterMarker = condParts.slice(1).join(' ').trim();
+      // Only treat a condition as owning its own action when an action appears AFTER a completed marker
+      // (so "nhưng chỉ sau khi gửi báo giá @Dy" stays attached as a restriction on the preceding payment).
       const hasCondOwnedAction =
-        detectR2R3ActionIntent(gLeading) !== null ||
-        (condAfterMarker.length > 0 && isTrailingSplitAction(condAfterMarker));
-      if (gStart === 0 && gHasUnclaimedLeading && isConditionalPrefix(gLeading) && !hasCondOwnedAction) {
+        hasCompletedCondMarker && condAfterMarker.length > 0 && isTrailingSplitAction(condAfterMarker);
+      const currentOwnsCondAction = hasCompletedCondMarker && isIndependentActionClause(gTrailing);
+      if (
+        gStart === 0 &&
+        gHasUnclaimedLeading &&
+        isConditionalPrefix(gLeading) &&
+        !hasCondOwnedAction &&
+        !currentOwnsCondAction
+      ) {
         if (gNext) {
-          // Check if a later group after a completed condition marker (e.g. "thì"/"then"/',') owns an independent action.
+          // Check if a later group after a completed condition marker (e.g. "thì"/"then"/',') owns an independent
+          // action (either after the target mention or between the marker and the target mention).
           let targetStart = gEnd + 1;
           let foundDeferredAction = false;
           while (targetStart < clauseSpans.length) {
@@ -792,7 +801,12 @@ export function extractCoworkerSegment(
             const tAfter = clauseSpans[targetEnd + 1];
             const tTrailing = cleanSegmentText(nfc.slice(tLast.end, tAfter ? tAfter.start : clause.end));
             const prefixBeforeTarget = nfc.slice(clause.start, clauseSpans[targetStart]!.start);
-            if (COND_MARKER_RE.test(prefixBeforeTarget) && isIndependentActionClause(tTrailing)) {
+            const prefixParts = prefixBeforeTarget.split(COND_MARKER_RE);
+            const prefixAfterMarker = prefixParts.slice(1).join(' ').trim();
+            if (
+              prefixParts.length > 1 &&
+              (isIndependentActionClause(tTrailing) || isIndependentActionClause(prefixAfterMarker))
+            ) {
               foundDeferredAction = true;
               break;
             }
@@ -815,7 +829,7 @@ export function extractCoworkerSegment(
             continue;
           }
         }
-        if (lastActiveKeys.size > 0 && !(hasCompletedCondMarker && isIndependentActionClause(gTrailing))) {
+        if (lastActiveKeys.size > 0) {
           // Keep a conditional restriction on a new line or after ';' attached to the payment/task it restricts
           // (including two-approver conditions like "...\nnhưng chỉ sau khi @Vy duyệt và @Dy xác nhận" and read
           // verification steps like "...\nnhưng chỉ sau khi @Vy kiểm tra số dư").

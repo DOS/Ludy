@@ -1135,5 +1135,56 @@ describe('Unified AI coworker @mention detection (#13387)', () => {
       risk: 'R3',
       category: 'money',
     });
+
+    // Current group owning a post-condition action keeps its own action even when another coworker follows a comma.
+    const condOwnedPlusNextMsg = 'Nếu khách đồng ý thì @Dy gửi báo giá, @Ly xuất hóa đơn';
+    expect(extractCoworkerSegment(condOwnedPlusNextMsg, 'sales')).toBe('Nếu khách đồng ý thì; gửi báo giá');
+    expect(extractCoworkerSegment(condOwnedPlusNextMsg, 'finance')).toBe('xuất hóa đơn');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condOwnedPlusNextMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condOwnedPlusNextMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
+
+    // Comma marker directly before a mention keeps the trailing action with that mention.
+    const condCommaBeforeMentionMsg = '@Ly chuyển khoản 5 triệu\nSau khi khách duyệt, @Dy gửi báo giá';
+    expect(extractCoworkerSegment(condCommaBeforeMentionMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(condCommaBeforeMentionMsg, 'sales')).toBe('Sau khi khách duyệt; gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(condCommaBeforeMentionMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Condition containing an action phrase on a new line or after ';' stays attached to the restricted payment.
+    for (const sep of ['\n', '; ']) {
+      const condWithActionRestrictionMsg = `@Ly chuyển khoản 5 triệu cho ABC${sep}nhưng chỉ sau khi gửi báo giá @Dy`;
+      expect(extractCoworkerSegment(condWithActionRestrictionMsg, 'finance')).toContain(
+        'nhưng chỉ sau khi gửi báo giá @Dy',
+      );
+      expect(detectR2R3ActionIntent(extractCoworkerSegment(condWithActionRestrictionMsg, 'sales'))).toBeNull();
+    }
+
+    // "Những" (plural marker) is not confused with "nhưng" (but).
+    const nhungPluralMsg = '@Ly chuyển khoản 5 triệu\nNhững khách cũ @Dy gửi báo giá';
+    expect(extractCoworkerSegment(nhungPluralMsg, 'finance')).toBe('chuyển khoản 5 triệu');
+    expect(extractCoworkerSegment(nhungPluralMsg, 'sales')).toBe('Những khách cũ; gửi báo giá');
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(nhungPluralMsg, 'sales'))).toMatchObject({
+      risk: 'R2',
+      category: 'outbound',
+    });
+
+    // Leading condition followed by a suffix-style action routes the condition and action to the acting coworker.
+    const leadingCondSuffixMsg = 'Nếu @Vy duyệt thì chuyển khoản 5 triệu @Ly';
+    expect(extractCoworkerSegment(leadingCondSuffixMsg, 'finance')).toBe(
+      'Nếu @Vy duyệt thì chuyển khoản 5 triệu',
+    );
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingCondSuffixMsg, 'gm'))).toBeNull();
+    expect(detectR2R3ActionIntent(extractCoworkerSegment(leadingCondSuffixMsg, 'finance'))).toMatchObject({
+      risk: 'R3',
+      category: 'money',
+    });
   });
 });
