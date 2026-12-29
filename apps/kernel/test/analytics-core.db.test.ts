@@ -524,19 +524,21 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     // Switch org base currency to USD to verify non-VND orgs are never hardcoded to VND.
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [org.orgId]);
-      const conn = randomUUID();
+      const connUsd = randomUUID();
+      const connVnd = randomUUID();
       const adAccountUsd = randomUUID();
       const adAccountVnd = randomUUID();
       await c.query(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
-         VALUES ($1, $2, 'sandbox_ads', 'delta-ext-1', 'Meta USD', $3)`,
-        [org.orgId, conn, owner],
+         VALUES ($1, $2, 'sandbox_ads', 'delta-ext-usd', 'Meta USD', $4),
+                ($1, $3, 'sandbox_ads', 'delta-ext-vnd', 'Meta VND', $4)`,
+        [org.orgId, connUsd, connVnd, owner],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
          VALUES ($1, $2, $4, 'sandbox_ads', 'delta-act-usd', 'Meta USD', '2026-01-01', 'USD', 'UTC'),
-                ($1, $3, $4, 'sandbox_ads', 'delta-act-vnd', 'Meta VND', '2026-01-01', 'VND', 'UTC')`,
-        [org.orgId, adAccountUsd, adAccountVnd, conn],
+                ($1, $3, $5, 'sandbox_ads', 'delta-act-vnd', 'Meta VND', '2026-01-01', 'VND', 'UTC')`,
+        [org.orgId, adAccountUsd, adAccountVnd, connUsd, connVnd],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
@@ -573,6 +575,12 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
     });
     // Zero-baseline finance revenue returns null deltaPct (never Infinity/NaN).
     expect(series.comparison?.finance.revenue.deltaPct).toBeNull();
+    // Snapshot bounds honestly match finance.overview's this_month bounds as of 2026-12-07.
+    expect(series.comparison?.finance.snapshotFrom).toBe('2026-12-01');
+    expect(series.comparison?.finance.snapshotTo).toBe('2026-12-07');
+    expect(series.comparison?.finance.snapshotPreviousFrom).toBe('2026-11-01');
+    expect(series.comparison?.finance.snapshotPreviousTo).toBe('2026-11-07');
+    expect(series.comparison?.crm.truncated).toBe(false);
     // 7-day marketing window does not match monthly finance window, so blendedRoas delta is omitted honestly.
     expect(series.comparison?.marketing.blendedRoas).toBeNull();
   });

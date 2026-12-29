@@ -5,6 +5,7 @@
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  ADS_SUMMARY_MAX_DAYS,
   ANALYTICS_SERIES_MAX_DAYS,
   zAnalyticsOverviewGetInput,
   zAnalyticsOverviewSeriesInput,
@@ -23,23 +24,35 @@ const DEFAULT_CURRENCY = 'VND';
 const DEFAULT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 const DEFAULT_SERIES_WINDOW_DAYS = 30;
 const MAX_ADS_ACCOUNTS_SAMPLE = 25;
+const MAX_CRM_DEAL_PAGES = 10;
+const MAX_TZ_CACHE = 64;
 const MAX_SERIES_POINTS = ANALYTICS_SERIES_MAX_DAYS * 20;
 
 const tzFormatters = new Map<string, Intl.DateTimeFormat>();
 
-function getTzFormatter(timeZone: string): Intl.DateTimeFormat {
-  let formatter = tzFormatters.get(timeZone);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    tzFormatters.set(timeZone, formatter);
+function canonicalizeTimeZone(raw: string): string {
+  return raw === 'Asia/Saigon' ? DEFAULT_TIME_ZONE : raw;
+}
+
+function getTzFormatter(timeZone: string): { canonical: string; formatter: Intl.DateTimeFormat } {
+  const direct = tzFormatters.get(timeZone);
+  if (direct) return { canonical: timeZone, formatter: direct };
+  const probe = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const canonical = canonicalizeTimeZone(probe.resolvedOptions().timeZone);
+  const cached = tzFormatters.get(canonical);
+  if (cached) return { canonical, formatter: cached };
+  if (tzFormatters.size >= MAX_TZ_CACHE) {
+    const oldest = tzFormatters.keys().next().value;
+    if (oldest !== undefined) tzFormatters.delete(oldest);
   }
-  return formatter;
+  tzFormatters.set(canonical, probe);
+  return { canonical, formatter: probe };
 }
 
 export function resolveTimeZone(raw?: string): string {
@@ -48,15 +61,16 @@ export function resolveTimeZone(raw?: string): string {
     throw new DomainError('VALIDATION', 400, 'Invalid IANA time zone');
   }
   try {
-    getTzFormatter(tz);
+    return getTzFormatter(tz).canonical;
   } catch {
     throw new DomainError('VALIDATION', 400, `Invalid IANA time zone: ${tz}`);
   }
-  return tz;
 }
 
 export function dateInTimeZone(timeZone: string, atMs: number): string {
-  const parts = Object.fromEntries(getTzFormatter(timeZone).formatToParts(new Date(atMs)).map((p) => [p.type, p.value]));
+  const parts = Object.fromEntries(
+    getTzFormatter(timeZone).formatter.formatToParts(new Date(atMs)).map((p) => [p.type, p.value]),
+  );
   return `${parts.year}-${parts.month}-${parts.day}`;
 }
 
@@ -114,6 +128,10 @@ async function loadOrgCurrency(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promis
 }
 
 interface FinanceOverviewShape {
+  from?: string;
+  to?: string;
+  previousFrom?: string;
+  previousTo?: string;
   cash?: { amount?: string; previous?: string };
   profit?: { amount?: string; previous?: string };
   months?: Array<{
@@ -124,6 +142,11 @@ interface FinanceOverviewShape {
   }>;
 }
 
+interface CrmDealCursorShape {
+  createdAt: string;
+  id: string;
+}
+
 interface CrmDealPageShape {
   items?: Array<{
     stageKind?: string;
@@ -131,6 +154,7 @@ interface CrmDealPageShape {
     currency?: string | null;
     closedAt?: string | null;
   }>;
+  next?: CrmDealCursorShape | null;
 }
 
 interface AdsAccountItemShape {
@@ -142,6 +166,10 @@ interface AdsSpendSummaryShape {
   total?: {
     spend?: string;
   };
+  days?: Array<{
+    day: string;
+    spend?: string;
+  }>;
 }
 
 interface CrossAppKpis {
@@ -263,8 +291,14 @@ async function loadCrossAppKpis(
   const financeTo = currentMonthRange.to;
   const financePrevFrom = prevMonthRange.from;
   const financePrevTo = prevMonthRange.to;
+  const snapshotFrom = financeRes?.from ?? currentMonthRange.from;
+  const snapshotTo = financeRes?.to ?? range.to;
+  const snapshotPrevFrom = financeRes?.previousFrom ?? prevMonthRange.from;
+  const snapshotPrevTo = financeRes?.previousTo ?? prevMonthRange.to;
 
-  const crmRes = await safeQuery<CrmDealPageShape>(ctx, 'crm.deal.list', {});
+  let crmAvailable = false;
+  let crmTruncated = false;
+  let crmCursor: CrmDealCursorShape | null = null;
   let openDealsCount = 0;
   let wonDealsCount = 0;
   let wonInPeriodCount = 0;
@@ -273,8 +307,15 @@ async function loadCrossAppKpis(
   const wonAmounts: string[] = [];
   const wonInPeriodAmounts: string[] = [];
   const wonInPrevPeriodAmounts: string[] = [];
-  if (crmRes?.items) {
-    for (const deal of crmRes.items) {
+  for (let page = 0; page < MAX_CRM_DEAL_PAGES; page += 1) {
+    const crmRes: CrmDealPageShape | null = await safeQuery<CrmDealPageShape>(
+      ctx,
+      'crm.deal.list',
+      crmCursor ? { cursor: crmCursor } : {},
+    );
+    if (crmRes === null) break;
+    crmAvailable = true;
+    for (const deal of crmRes.items ?? []) {
       // Deal counts are currency-independent; only monetary sums filter to orgCurrency so currencies are never mixed (#11193).
       const dealCurrency = (deal.currency ?? orgCurrency).trim().toUpperCase();
       const amount = deal.amount ?? '0';
@@ -299,9 +340,17 @@ async function loadCrossAppKpis(
         }
       }
     }
+    if (!crmRes.next) {
+      crmCursor = null;
+      break;
+    }
+    crmCursor = crmRes.next;
+    if (page === MAX_CRM_DEAL_PAGES - 1) {
+      crmTruncated = true;
+    }
   }
   const crm = {
-    available: crmRes !== null,
+    available: crmAvailable,
     openDealsCount,
     wonDealsCount,
     pipelineAmount: toMoney(sum(pipelineAmounts)),
@@ -310,44 +359,62 @@ async function loadCrossAppKpis(
 
   const adsAccountsRes = await safeQuery<AdsAccountItemShape[]>(ctx, 'ads.account.list', {});
   const allAdAccounts = Array.isArray(adsAccountsRes) ? adsAccountsRes : [];
-  const adAccounts = allAdAccounts.slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
+  // Filter to orgCurrency before slicing so mixed-currency orgs do not silently lose matching-currency accounts.
+  const matchingAdAccounts = allAdAccounts
+    .filter((account) => (account.currency ?? orgCurrency).trim().toUpperCase() === orgCurrency)
+    .slice(0, MAX_ADS_ACCOUNTS_SAMPLE);
   const adSpendParts: string[] = [];
   const prevAdSpendParts: string[] = [];
-  for (const account of adAccounts) {
-    // Overview reports totals in orgCurrency; skip accounts in other currencies rather than mixing raw values.
-    const accountCurrency = (account.currency ?? orgCurrency).trim().toUpperCase();
-    if (accountCurrency !== orgCurrency) continue;
-    const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
-      adAccountId: account.id,
-      from: range.from,
-      to: range.to,
-    });
-    if (spendRes?.total?.spend) {
-      adSpendParts.push(spendRes.total.spend);
-    }
-    const prevSpendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
-      adAccountId: account.id,
-      from: prevRange.from,
-      to: prevRange.to,
-    });
-    if (prevSpendRes?.total?.spend) {
-      prevAdSpendParts.push(prevSpendRes.total.spend);
+  const canFetchCombinedAdsRange = inclusiveDayCount(prevRange.from, range.to) <= ADS_SUMMARY_MAX_DAYS;
+  for (const account of matchingAdAccounts) {
+    if (canFetchCombinedAdsRange) {
+      const combinedRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+        adAccountId: account.id,
+        from: prevRange.from,
+        to: range.to,
+      });
+      for (const entry of combinedRes?.days ?? []) {
+        if (!entry.spend) continue;
+        if (entry.day >= range.from && entry.day <= range.to) {
+          adSpendParts.push(entry.spend);
+        } else if (entry.day >= prevRange.from && entry.day <= prevRange.to) {
+          prevAdSpendParts.push(entry.spend);
+        }
+      }
+    } else {
+      const spendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+        adAccountId: account.id,
+        from: range.from,
+        to: range.to,
+      });
+      if (spendRes?.total?.spend) {
+        adSpendParts.push(spendRes.total.spend);
+      }
+      const prevSpendRes = await safeQuery<AdsSpendSummaryShape>(ctx, 'ads.spend.summary', {
+        adAccountId: account.id,
+        from: prevRange.from,
+        to: prevRange.to,
+      });
+      if (prevSpendRes?.total?.spend) {
+        prevAdSpendParts.push(prevSpendRes.total.spend);
+      }
     }
   }
   const adSpend = toMoney(sum(adSpendParts));
   const prevAdSpend = toMoney(sum(prevAdSpendParts));
   const spendDecimal = money(adSpend);
   const prevSpendDecimal = money(prevAdSpend);
-  const blendedRoas = spendDecimal.gt(0)
-    ? money(finance.revenue).div(spendDecimal).toDecimalPlaces(2).toFixed()
-    : null;
+  const blendedRoas =
+    finance.available && spendDecimal.gt(0)
+      ? money(finance.revenue).div(spendDecimal).toDecimalPlaces(2).toFixed()
+      : null;
   const sameFinanceMarketingWindow =
     financeFrom === range.from &&
     financeTo === range.to &&
     financePrevFrom === prevRange.from &&
     financePrevTo === prevRange.to;
   const prevBlendedRoas =
-    sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
+    finance.available && sameFinanceMarketingWindow && prevSpendDecimal.gt(0)
       ? money(prevFinanceRevenue).div(prevSpendDecimal).toDecimalPlaces(2).toFixed()
       : null;
 
@@ -368,6 +435,10 @@ async function loadCrossAppKpis(
       to: financeTo,
       previousFrom: financePrevFrom,
       previousTo: financePrevTo,
+      snapshotFrom,
+      snapshotTo,
+      snapshotPreviousFrom: snapshotPrevFrom,
+      snapshotPreviousTo: snapshotPrevTo,
       revenue: computeKpiDelta(finance.revenue, prevFinanceRevenue),
       expenses: computeKpiDelta(finance.expenses, prevFinanceExpenses),
       profit: computeKpiDelta(finance.profit, prevFinanceProfit),
@@ -391,6 +462,7 @@ async function loadCrossAppKpis(
       previousTo: prevRange.to,
       wonDealsCount: computeKpiDelta(String(wonInPeriodCount), String(wonInPrevPeriodCount), 0),
       wonAmount: computeKpiDelta(toMoney(sum(wonInPeriodAmounts)), toMoney(sum(wonInPrevPeriodAmounts))),
+      truncated: crmTruncated,
     },
   };
 

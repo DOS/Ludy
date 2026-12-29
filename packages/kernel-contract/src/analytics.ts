@@ -75,7 +75,7 @@ export const zAnalyticsSourceCreateInput = z.strictObject({
 export type AnalyticsSourceCreateInput = z.infer<typeof zAnalyticsSourceCreateInput>;
 
 export const zAnalyticsOverviewGetInput = z.strictObject({
-  month: z.string().regex(/^\d{4}-\d{2}$/).optional(),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
   timeZone: zTimeZone.optional(),
 });
 export type AnalyticsOverviewGetInput = z.infer<typeof zAnalyticsOverviewGetInput>;
@@ -114,6 +114,10 @@ export const zAnalyticsOverviewComparison = z.object({
     to: z.string(),
     previousFrom: z.string(),
     previousTo: z.string(),
+    snapshotFrom: z.string(),
+    snapshotTo: z.string(),
+    snapshotPreviousFrom: z.string(),
+    snapshotPreviousTo: z.string(),
     revenue: zAnalyticsKpiDelta,
     expenses: zAnalyticsKpiDelta,
     profit: zAnalyticsKpiDelta,
@@ -136,6 +140,7 @@ export const zAnalyticsOverviewComparison = z.object({
     previousTo: z.string(),
     wonDealsCount: zAnalyticsKpiDelta,
     wonAmount: zAnalyticsKpiDelta,
+    truncated: z.boolean().optional(),
   }),
 });
 export type AnalyticsOverviewComparison = z.infer<typeof zAnalyticsOverviewComparison>;

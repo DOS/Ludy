@@ -111,6 +111,7 @@ describe('analytics window and timezone helpers (#13848)', () => {
   it('resolves valid IANA time zones and rejects invalid ones with VALIDATION 400', () => {
     expect(resolveTimeZone(undefined)).toBe('Asia/Ho_Chi_Minh');
     expect(resolveTimeZone('UTC')).toBe('UTC');
+    expect(resolveTimeZone('utc')).toBe('UTC');
     expect(resolveTimeZone('America/New_York')).toBe('America/New_York');
     expect(() => resolveTimeZone('Mars/Olympus_Mons')).toThrowError(/Invalid IANA time zone/);
     expect(() => resolveTimeZone('   ')).toThrowError(/Invalid IANA time zone/);
@@ -136,6 +137,8 @@ describe('analytics alert and overview contract validation (#13848)', () => {
     expect(zAnalyticsAlertAcknowledgeInput.safeParse({ alertId: '01950000-0000-7000-8000-000000000001' }).success).toBe(true);
     expect(zAnalyticsAlertAcknowledgeInput.safeParse({ alertId: 'not-a-uuid' }).success).toBe(false);
     expect(zAnalyticsOverviewGetInput.safeParse({ month: '2026-12', timeZone: 'UTC' }).success).toBe(true);
+    expect(zAnalyticsOverviewGetInput.safeParse({ month: '2026-00' }).success).toBe(false);
+    expect(zAnalyticsOverviewGetInput.safeParse({ month: '2026-13' }).success).toBe(false);
     expect(zAnalyticsOverviewSeriesInput.safeParse({ from: '2026-12-01', to: '2026-12-07', timeZone: 'UTC' }).success).toBe(true);
   });
 });

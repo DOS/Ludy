@@ -36,7 +36,7 @@ const zAnalyticsMetricImportCsvRpcInput = z.strictObject({
 
 const zAnalyticsAlertAcknowledgeRpcInput = z.strictObject({
   ...zAnalyticsAlertAcknowledgeInput.shape,
-  idempotencyKey: z.string().min(1).max(128).optional(),
+  idempotencyKey: z.string().trim().min(1).max(128).optional(),
 });
 
 export const analyticsContract = {
