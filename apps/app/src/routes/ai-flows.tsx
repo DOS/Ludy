@@ -233,8 +233,7 @@ export function AiFlowsPage() {
     const capturedOrgId = activeOrgIdRef.current;
     const capturedSlug = activeSlugRef.current;
     const capturedCurrentOrg = getCurrentOrg();
-    const isSameOrgSession = () =>
-      mountedRef.current &&
+    const isSameOrg = () =>
       getCacheEpoch(queryClient) === capturedEpoch &&
       activeOrgIdRef.current === capturedOrgId &&
       activeSlugRef.current === capturedSlug &&
@@ -254,38 +253,42 @@ export function AiFlowsPage() {
     try {
       const flow = await client.flows.installTemplate({ ...request, idempotencyKey });
       installKeysRef.current.delete(requestKey);
-      if (!isSameOrgSession()) return;
-      // Mark it as added at once: the refetch below runs only while the gallery is open.
-      queryClient.setQueryData(
-        orpc.flows.templatesList.queryOptions({ input: {} }).queryKey,
-        (cached: FlowTemplateView[] | undefined) =>
-          cached?.map((row) =>
-            row.templateKey === template.templateKey
-              ? {
-                  ...row,
-                  installedFlowIds: row.installedFlowIds.includes(flow.id)
-                    ? row.installedFlowIds
-                    : [...row.installedFlowIds, flow.id],
-                }
-              : row,
-          ),
-      );
-      const navUnchanged = customizeSeqRef.current === installNavSeq;
-      if (navUnchanged) setTab('flows');
-      if (flow.status === 'enabled') {
-        toast(t('toast.templateEnabled'));
-      } else if (request.enable) {
-        // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
-        toast(t('toast.templateNeedsTarget'));
-        if (navUnchanged) openEditBuilder(flow);
-      } else {
-        toast(t('toast.templateDraft'));
-        if (customize && navUnchanged) openEditBuilder(flow);
+      if (!isSameOrg()) return;
+      if (mountedRef.current) {
+        // Mark it as added at once: the refetch below runs only while the gallery is open.
+        queryClient.setQueryData(
+          orpc.flows.templatesList.queryOptions({ input: {} }).queryKey,
+          (cached: FlowTemplateView[] | undefined) =>
+            cached?.map((row) =>
+              row.templateKey === template.templateKey
+                ? {
+                    ...row,
+                    installedFlowIds: row.installedFlowIds.includes(flow.id)
+                      ? row.installedFlowIds
+                      : [...row.installedFlowIds, flow.id],
+                  }
+                : row,
+            ),
+        );
+        const navUnchanged = customizeSeqRef.current === installNavSeq;
+        if (navUnchanged) setTab('flows');
+        if (flow.status === 'enabled') {
+          toast(t('toast.templateEnabled'));
+        } else if (request.enable) {
+          // Every app is on, yet the server kept a draft: a step has no channel, project or deal stage to act on.
+          toast(t('toast.templateNeedsTarget'));
+          if (navUnchanged) openEditBuilder(flow);
+        } else {
+          toast(t('toast.templateDraft'));
+          if (customize && navUnchanged) openEditBuilder(flow);
+        }
       }
       await invalidateFlows().catch(() => undefined);
     } catch (err) {
-      if (!isSameOrgSession()) return;
-      toast(errorMessage(err), 'error');
+      if (!isSameOrg()) return;
+      if (mountedRef.current) {
+        toast(errorMessage(err), 'error');
+      }
       // The answer may be lost and not the install: read again what is there.
       await invalidateFlows().catch(() => undefined);
     } finally {

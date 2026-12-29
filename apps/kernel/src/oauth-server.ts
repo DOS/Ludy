@@ -570,8 +570,9 @@ export async function createOauthServer(config: Config, run: RunDb, options?: Oa
       if (activeRotation(entry, flight)) continue;
       return { kind: 'ok', status: 200, body: { ...entry.body, expires_in: remainingExpiresIn(entry.expiresIn, entry.createdAt) } };
     }
-    deleteGraceEntry(entry);
-    return { kind: 'bypass' };
+    // Retry contention stayed active across all attempts: fail closed with 503 and keep the grace entry
+    // so the client can retry instead of forwarding a consumed token to oidc-provider and revoking the grant.
+    return { kind: 'unavailable' };
   };
 
   const refreshGrace: RefreshGraceController = {

@@ -491,4 +491,123 @@ suite('MCP OAuth 30s refresh grace security invariants (#13664)', () => {
     }
     expect(await aboutStatus(String(body3.access_token))).toBe(200);
   });
+
+  it('returns unavailable and preserves the grace entry when contention exhausts retry attempts (#13693)', async () => {
+    const queue: Array<() => Promise<void>> = [];
+    const isStandingQuery = (res: unknown): boolean => {
+      const rows = (res as { rows?: unknown[] } | null)?.rows;
+      const first = Array.isArray(rows) ? rows[0] : null;
+      return Boolean(first && typeof first === 'object' && 'refresh_present' in first && 'refresh_consumed_at' in first);
+    };
+    const isolatedOauth = await createOauthServer(
+      oauthConfig,
+      async (fn) => {
+        const result = await runtime.orgless(fn);
+        if (isStandingQuery(result)) {
+          const hook = queue.shift();
+          if (hook) await hook();
+        }
+        return result;
+      },
+      { now: () => clockMs },
+    );
+
+    let currentToken = '';
+    const runTokenRotation = async (clientId: string, refreshToken: string, leader: RefreshGraceLeader) => {
+      const rawBody = Buffer.from(
+        new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: clientId,
+          resource,
+        }).toString(),
+        'utf8',
+      );
+      const fakeReq = Readable.from([rawBody], { objectMode: false }) as unknown as IncomingMessage;
+      Object.defineProperties(fakeReq, {
+        method: { value: 'POST', configurable: true },
+        url: { value: '/oauth/token', configurable: true },
+        httpVersion: { value: '1.1', configurable: true },
+        httpVersionMajor: { value: 1, configurable: true },
+        httpVersionMinor: { value: 1, configurable: true },
+        headers: { value: { host: new URL(base).host, 'content-type': 'application/x-www-form-urlencoded', 'content-length': String(rawBody.byteLength) }, configurable: true },
+        rawHeaders: { value: ['host', new URL(base).host, 'content-type', 'application/x-www-form-urlencoded', 'content-length', String(rawBody.byteLength)], configurable: true },
+        socket: { value: { encrypted: false, remoteAddress: '127.0.0.1', writable: false, destroyed: true }, configurable: true },
+        complete: { value: true, configurable: true },
+      });
+      const fakeRes = new ServerResponse(fakeReq);
+      fakeRes.on('error', () => undefined);
+      fakeRes.destroy();
+      const captured: { body: Record<string, unknown> | null } = { body: null };
+      const origOnSuccess = leader.capture.onSuccess;
+      leader.capture.onSuccess = (grant, body, expiresIn) => {
+        captured.body = body;
+        currentToken = String(body.refresh_token);
+        return origOnSuccess ? origOnSuccess(grant, body, expiresIn) : true;
+      };
+      isolatedOauth.refreshGrace.bindRequest(fakeReq, leader.capture);
+      try {
+        await isolatedOauth.provider.callback()(fakeReq, fakeRes);
+      } finally {
+        isolatedOauth.refreshGrace.unbindRequest(fakeReq);
+        leader.release();
+      }
+      if (!captured.body) throw new Error('expected rotated token body');
+      return captured.body;
+    };
+
+    const c = await connectClient('Inv Contention Client');
+    const r0 = c.refresh;
+    const graceResource = `\x01${resource}`;
+
+    // Warm the grace cache with R0 -> R1.
+    const claim0 = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' });
+    expect(claim0.kind).toBe('leader');
+    if (claim0.kind !== 'leader') return;
+    currentToken = String((await runTokenRotation(c.clientId, r0, claim0.leader)).refresh_token);
+
+    // Three consecutive rotations start during the standing check across all three attempts.
+    const rotationHolders: Array<{ token: string; leader: RefreshGraceLeader }> = [];
+    const claimedEvents: Array<Promise<void>> = [];
+    for (let i = 0; i < 3; i += 1) {
+      let resolveClaimed!: () => void;
+      claimedEvents.push(new Promise<void>((resolve) => {
+        resolveClaimed = resolve;
+      }));
+      queue.push(async () => {
+        const claim = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: currentToken, requestedResource: graceResource, requestedScope: '' });
+        if (claim.kind !== 'leader') throw new Error(`expected leader claim on step ${i}, got ${claim.kind}`);
+        rotationHolders.push({ token: currentToken, leader: claim.leader });
+        resolveClaimed();
+      });
+    }
+
+    const retryPromise = isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' });
+
+    // Step through attempts 0 -> 1 -> 2, advancing each rotation after the next flight is claimed.
+    await claimedEvents[0];
+    currentToken = String((await runTokenRotation(c.clientId, rotationHolders[0]!.token, rotationHolders[0]!.leader)).refresh_token);
+    await claimedEvents[1];
+    currentToken = String((await runTokenRotation(c.clientId, rotationHolders[1]!.token, rotationHolders[1]!.leader)).refresh_token);
+    await claimedEvents[2];
+
+    const exhausted = await retryPromise;
+    expect(exhausted.kind).toBe('hit');
+    if (exhausted.kind === 'hit') {
+      expect(exhausted.outcome.kind).toBe('unavailable');
+    }
+
+    // Complete the 3rd rotation and confirm the grace entry was kept (returns latest token instead of bypassing to reuse detection).
+    const finalBody = await runTokenRotation(c.clientId, rotationHolders[2]!.token, rotationHolders[2]!.leader);
+    const finalToken = String(finalBody.refresh_token);
+    const followUp = await isolatedOauth.refreshGrace.claim({ clientId: c.clientId, refreshToken: r0, requestedResource: graceResource, requestedScope: '' });
+    expect(followUp.kind).toBe('hit');
+    if (followUp.kind === 'hit') {
+      expect(followUp.outcome.kind).toBe('ok');
+      if (followUp.outcome.kind === 'ok') {
+        expect(String(followUp.outcome.body.refresh_token)).toBe(finalToken);
+      }
+    }
+    expect(await aboutStatus(String(finalBody.access_token))).toBe(200);
+  });
 });

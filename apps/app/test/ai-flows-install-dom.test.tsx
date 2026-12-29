@@ -506,73 +506,125 @@ describe('one-click template install (#13613)', () => {
     const orgBTemplates = [template({ installedFlowIds: [] })];
 
     const container = await openTemplates();
-    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
-    await act(async () => {
-      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    expect(state.installCalls).toHaveLength(1);
+    const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
+    try {
+      const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+      await act(async () => {
+        installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(state.installCalls).toHaveLength(1);
+      invalidateSpy.mockClear();
 
-    // Simulate switching from Org A to Org B mid-install: bump cache epoch, switch active org, and seed Org B's gallery cache.
-    bumpCacheEpoch(state.queryClient);
-    state.slug = 'org-b';
-    state.currentOrg = 'org-b';
-    state.orgId = '01900000-0000-7000-8000-00000000000b';
-    const templatesKey = ['flows', 'templatesList', {}];
-    state.queryClient.setQueryData(templatesKey, orgBTemplates);
+      // Simulate switching from Org A to Org B mid-install: bump cache epoch, switch active org, and seed Org B's gallery cache.
+      bumpCacheEpoch(state.queryClient);
+      state.slug = 'org-b';
+      state.currentOrg = 'org-b';
+      state.orgId = '01900000-0000-7000-8000-00000000000b';
+      const templatesKey = ['flows', 'templatesList', {}];
+      state.queryClient.setQueryData(templatesKey, orgBTemplates);
 
-    await act(async () => resolveInstall(flow('enabled')));
-    await settle();
+      await act(async () => resolveInstall(flow('enabled')));
+      await settle();
 
-    const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
-    expect(cached?.[0]?.installedFlowIds).toEqual([]);
-    expect(state.toasts).toEqual([]);
+      const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
+      expect(cached?.[0]?.installedFlowIds).toEqual([]);
+      expect(state.toasts).toEqual([]);
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 
-  it('does not mutate templates cache or show toast when install resolves after unmount (#13693)', async () => {
+  it('skips setQueryData and toast after unmount in the same org while still invalidating flows (#13693)', async () => {
     let resolveInstall: (value: unknown) => void = () => undefined;
     state.install = () => new Promise((resolve) => (resolveInstall = resolve));
     const templatesKey = ['flows', 'templatesList', {}];
 
     const container = await openTemplates();
-    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
-    await act(async () => {
-      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    expect(state.installCalls).toHaveLength(1);
+    const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
+    try {
+      const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+      await act(async () => {
+        installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(state.installCalls).toHaveLength(1);
+      invalidateSpy.mockClear();
 
-    await dom.teardownScopedDom();
-    state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
-    resolveInstall(flow('enabled'));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+      await dom.teardownScopedDom();
+      state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
+      resolveInstall(flow('enabled'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
 
-    const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
-    expect(cached?.[0]?.installedFlowIds).toEqual([]);
-    expect(state.toasts).toEqual([]);
+      const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
+      expect(cached?.[0]?.installedFlowIds).toEqual([]);
+      expect(state.toasts).toEqual([]);
+      expect(invalidateSpy).toHaveBeenCalled();
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 
-  it('does not mutate Org B cache when Org A install fails mid-switch (#13693)', async () => {
+  it('skips cache mutation, invalidation, and toast after unmount plus org switch (#13693)', async () => {
+    let resolveInstall: (value: unknown) => void = () => undefined;
+    state.install = () => new Promise((resolve) => (resolveInstall = resolve));
+    const templatesKey = ['flows', 'templatesList', {}];
+
+    const container = await openTemplates();
+    const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
+    try {
+      const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+      await act(async () => {
+        installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(state.installCalls).toHaveLength(1);
+      invalidateSpy.mockClear();
+
+      await dom.teardownScopedDom();
+      bumpCacheEpoch(state.queryClient);
+      state.slug = 'org-b';
+      state.currentOrg = 'org-b';
+      state.orgId = '01900000-0000-7000-8000-00000000000b';
+      state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
+      resolveInstall(flow('enabled'));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const cached = state.queryClient.getQueryData<FlowTemplateView[]>(templatesKey);
+      expect(cached?.[0]?.installedFlowIds).toEqual([]);
+      expect(state.toasts).toEqual([]);
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    } finally {
+      invalidateSpy.mockRestore();
+    }
+  });
+
+  it('does not mutate or invalidate Org B cache when Org A install fails mid-switch (#13693)', async () => {
     let rejectInstall: (error: Error) => void = () => undefined;
     state.install = () => new Promise((_resolve, reject) => (rejectInstall = reject));
     const templatesKey = ['flows', 'templatesList', {}];
 
     const container = await openTemplates();
-    const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
-    await act(async () => {
-      installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
-    });
-    expect(state.installCalls).toHaveLength(1);
+    const invalidateSpy = vi.spyOn(state.queryClient, 'invalidateQueries');
+    try {
+      const installBtn = await waitFor(container, `template-install-btn-${KEY}`);
+      await act(async () => {
+        installBtn.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      expect(state.installCalls).toHaveLength(1);
+      invalidateSpy.mockClear();
 
-    bumpCacheEpoch(state.queryClient);
-    state.slug = 'org-b';
-    state.currentOrg = 'org-b';
-    state.orgId = '01900000-0000-7000-8000-00000000000b';
-    state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
-    const orgBCacheStateBefore = state.queryClient.getQueryState(templatesKey);
+      bumpCacheEpoch(state.queryClient);
+      state.slug = 'org-b';
+      state.currentOrg = 'org-b';
+      state.orgId = '01900000-0000-7000-8000-00000000000b';
+      state.queryClient.setQueryData(templatesKey, [template({ installedFlowIds: [] })]);
 
-    await act(async () => rejectInstall(new Error('Org A install failed')));
-    await settle();
+      await act(async () => rejectInstall(new Error('Org A install failed')));
+      await settle();
 
-    expect(state.toasts).toEqual([]);
-    expect(state.queryClient.getQueryState(templatesKey)?.isInvalidated).toBe(orgBCacheStateBefore?.isInvalidated);
+      expect(state.toasts).toEqual([]);
+      expect(invalidateSpy).not.toHaveBeenCalled();
+    } finally {
+      invalidateSpy.mockRestore();
+    }
   });
 });
