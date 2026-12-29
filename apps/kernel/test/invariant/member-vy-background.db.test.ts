@@ -6631,5 +6631,183 @@ suite("Vy in member mode, stage B invariants (ADR-0049, #2756)", () => {
         expect(remainingResults).toEqual([]);
       }
     });
+
+    it("pins meeting_post_call_lock worker-only/cross-org access and source_result_id immutability & liveness (#13488)", async () => {
+      const hasLockFn = Boolean(
+        (await admin((c) => c.query<{ ok: string | null }>("SELECT to_regprocedure('ludy_meetings.meeting_post_call_lock(uuid,uuid,uuid)')::text AS ok"))).rows[0]?.ok,
+      );
+      expect(hasLockFn, "ludy_meetings.meeting_post_call_lock exists").toBe(true);
+
+      // 1. ludy_app is refused EXECUTE on ludy_meetings.meeting_post_call_lock (42501).
+      const appLock = await inContext(appUrl, userEnter(users.vyUser), (c) =>
+        outcome(c.query("SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid)", [orgId, randomUUID(), users.vyUser])),
+      );
+      expect(appLock, "ludy_app cannot execute meeting_post_call_lock").toMatchObject({ ok: false, code: "42501" });
+
+      // 2. Worker system context cannot probe another org's meeting (42501).
+      const crossOrgLock = await inContext(workerUrl, systemEnter, (c) =>
+        outcome(c.query("SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid)", [randomUUID(), randomUUID(), users.vyUser])),
+      );
+      expect(crossOrgLock, "cross-org meeting_post_call_lock is refused").toMatchObject({ ok: false, code: "42501" });
+
+      // 3. Member-vy agent context cannot execute meeting_post_call_lock (worker system context only).
+      const live = await liveRun("vyUser");
+      const agentLock = await inContext(workerUrl, memberEnter(live.agentId, live.runId), (c) =>
+        outcome(c.query("SELECT ludy_meetings.meeting_post_call_lock($1::uuid, $2::uuid, $3::uuid)", [orgId, randomUUID(), users.vyUser])),
+      );
+      expect(agentLock, "member_vy agent context cannot execute meeting_post_call_lock").toMatchObject({ ok: false, code: "42501" });
+
+      // 4. source_result_id liveness and immutability enforced by member_vy_result_bind() trigger.
+      const vyAgentId = await ensureAgent("vyUser");
+      const otherAgentId = await ensureAgent("other");
+      const subjectId = randomUUID();
+      const srcRunId = randomUUID();
+      const srcResultId = randomUUID();
+      const otherSrcRunId = randomUUID();
+      const otherSrcResultId = randomUUID();
+      const sumRunId = randomUUID();
+      const sumResultId = randomUUID();
+
+      await admin(async (c) => {
+        await c.query(
+          `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now()
+           WHERE org_id = $1 AND agent_id = ANY($2::uuid[]) AND status = 'running' AND feature = ANY(ARRAY['meetings.transcribe', 'meetings.summary'])`,
+          [orgId, [vyAgentId, otherAgentId]],
+        );
+      });
+      await inContext(
+        workerUrl,
+        systemEnter,
+        async (c) => {
+          await c.query(
+            `INSERT INTO ludy_kernel.ai_run (org_id, id, agent_id, module, status, tainted, started_at, expires_at, feature)
+             VALUES
+               ($1, $2, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.transcribe'),
+               ($1, $4, $5, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.transcribe'),
+               ($1, $6, $3, 'meetings', 'running', true, now(), now() + interval '30 minutes', 'meetings.summary')`,
+            [orgId, srcRunId, vyAgentId, otherSrcRunId, otherAgentId, sumRunId],
+          );
+          await c.query(
+            `INSERT INTO ludy_kernel.member_vy_result
+             (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at)
+             VALUES
+               ($1, $2, $3, $4, 'meetings.transcribe', 'meeting', $5, 'running', NULL, true, true, now() + interval '30 minutes'),
+               ($1, $6, $7, $8, 'meetings.transcribe', 'meeting', $5, 'running', NULL, true, true, now() + interval '30 minutes')`,
+            [orgId, srcResultId, users.vyUser, srcRunId, subjectId, otherSrcResultId, users.other, otherSrcRunId],
+          );
+        },
+        true,
+      );
+      await inContext(
+        workerUrl,
+        memberEnter(otherAgentId, otherSrcRunId),
+        async (c) => {
+          await c.query(
+            `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = '[]' WHERE org_id = $1 AND id = $2`,
+            [orgId, otherSrcResultId],
+          );
+        },
+        true,
+      );
+      await admin((c) =>
+        c.query(`UPDATE ludy_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = $1 AND id = $2`, [orgId, otherSrcRunId]),
+      );
+
+      try {
+        // Missing, non-ready (running), and other-member source_result_id inserts are all refused with 23514.
+        for (const [label, badSource] of [
+          ["missing source", randomUUID()],
+          ["non-ready running source", srcResultId],
+          ["other member ready source", otherSrcResultId],
+        ] as const) {
+          const refused = await inContext(workerUrl, systemEnter, (c) =>
+            outcome(
+              c.query(
+                `INSERT INTO ludy_kernel.member_vy_result
+                 (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at, source_result_id)
+                 VALUES ($1, $2, $3, $4, 'meetings.summary', 'meeting', $5, 'running', NULL, true, true, now() + interval '30 minutes', $6)`,
+                [orgId, randomUUID(), users.vyUser, sumRunId, subjectId, badSource],
+              ),
+            ),
+          );
+          expect(refused, `bound meetings.summary rejects ${label}`).toMatchObject({ ok: false, code: "23514" });
+        }
+
+        // Once the recorder's own transcribe result is ready, inserting the bound meetings.summary row succeeds.
+        await inContext(
+          workerUrl,
+          memberEnter(vyAgentId, srcRunId),
+          async (c) => {
+            await c.query(
+              `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = '[]' WHERE org_id = $1 AND id = $2`,
+              [orgId, srcResultId],
+            );
+          },
+          true,
+        );
+        await admin((c) =>
+          c.query(`UPDATE ludy_kernel.ai_run SET status = 'succeeded', finished_at = now() WHERE org_id = $1 AND id = $2`, [orgId, srcRunId]),
+        );
+        await inContext(
+          workerUrl,
+          systemEnter,
+          async (c) => {
+            const ins = await c.query(
+              `INSERT INTO ludy_kernel.member_vy_result
+               (org_id, id, member_user_id, run_id, feature, subject_type, subject_id, status, body, tainted, private_read, expires_at, source_result_id)
+               VALUES ($1, $2, $3, $4, 'meetings.summary', 'meeting', $5, 'running', NULL, true, true, now() + interval '30 minutes', $6)`,
+              [orgId, sumResultId, users.vyUser, sumRunId, subjectId, srcResultId],
+            );
+            expect(ins.rowCount, "bound meetings.summary insert succeeds when source is ready").toBe(1);
+          },
+          true,
+        );
+
+        // Mutating source_result_id via UPDATE is refused with 42501.
+        const mutateSource = await admin((c) =>
+          outcome(
+            c.query(
+              `UPDATE ludy_kernel.member_vy_result SET source_result_id = $3 WHERE org_id = $1 AND id = $2`,
+              [orgId, sumResultId, randomUUID()],
+            ),
+          ),
+        );
+        expect(mutateSource, "UPDATE mutating source_result_id is refused").toMatchObject({ ok: false, code: "42501" });
+
+        // Deleting the bound source result blocks marking the summary result ready (23514), while failing remains allowed.
+        await admin((c) => c.query(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = $2`, [orgId, srcResultId]));
+        const readyAfterDelete = await inContext(workerUrl, memberEnter(vyAgentId, sumRunId), (c) =>
+          outcome(
+            c.query(
+              `UPDATE ludy_kernel.member_vy_result SET status = 'ready', body = '{"summary":"x"}' WHERE org_id = $1 AND id = $2`,
+              [orgId, sumResultId],
+            ),
+          ),
+        );
+        expect(readyAfterDelete, "marking bound summary ready after source deletion is refused").toMatchObject({ ok: false, code: "23514" });
+        const failAfterDelete = await inContext(
+          workerUrl,
+          memberEnter(vyAgentId, sumRunId),
+          (c) =>
+            outcome(
+              c.query(
+                `UPDATE ludy_kernel.member_vy_result SET status = 'failed', body = NULL, error_code = 'RUN_CANCELLED' WHERE org_id = $1 AND id = $2`,
+                [orgId, sumResultId],
+              ),
+            ),
+          true,
+        );
+        expect(failAfterDelete, "failing bound summary after source deletion remains allowed").toMatchObject({ ok: true });
+      } finally {
+        await admin(async (c) => {
+          await c.query(`DELETE FROM ludy_kernel.member_vy_result WHERE org_id = $1 AND id = ANY($2::uuid[])`, [orgId, [srcResultId, otherSrcResultId, sumResultId]]);
+          await c.query(
+            `UPDATE ludy_kernel.ai_run SET status = 'cancelled', finished_at = now()
+             WHERE org_id = $1 AND id = ANY($2::uuid[]) AND status = 'running'`,
+            [orgId, [srcRunId, sumRunId]],
+          );
+        });
+      }
+    });
   });
 });

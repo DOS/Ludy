@@ -514,6 +514,7 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       userId: zId,
       feature: z.enum(FEATURE_KEYS),
       subjectId: zId.optional(),
+      sourceResultId: zId.optional(),
     }),
     risk: 'R1',
     sideEffect: 'internal',
@@ -527,6 +528,9 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       const isMeetingSubject = MEETING_SUBJECT_SYSTEM_FEATURES.has(input.feature);
       if (isMeetingSubject && input.subjectId === undefined) {
         throw new DomainError('VALIDATION', 422, 'subjectId is required for meeting system runs');
+      }
+      if (input.sourceResultId !== undefined && input.feature !== 'meetings.summary') {
+        throw new DomainError('VALIDATION', 422, 'sourceResultId is only valid for meetings.summary');
       }
       const catalog = await ctx.trx
         .selectFrom('ludy_kernel.member_vy_system_feature')
@@ -580,6 +584,15 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
       if (activeRows[0]?.active !== true) {
         throw new DomainError('VY_NOT_ALLOWED', 403, 'Thành viên chưa được phép làm việc với Vy');
       }
+      if (input.sourceResultId !== undefined) {
+        // Acquire FOR SHARE on ludy_meetings.meeting (same meeting lock as meetings.transcript.redact, personal_erase, and delete)
+        // before opening the chained meetings.summary run so source_result_id validation sees committed redactions/deletions.
+        const { rows: lockRows } = await sql<{ ok: boolean }>`
+          SELECT ludy_meetings.meeting_post_call_lock(${ctx.orgId}::uuid, ${input.subjectId!}::uuid, ${input.userId}::uuid) AS ok`.execute(ctx.trx);
+        if (lockRows[0]?.ok !== true) {
+          throw new DomainError('MEETING_NOT_FOUND', 404, 'Cuộc họp không còn tồn tại hoặc đã hết hạn');
+        }
+      }
       if (dailySnapshot.kind === 'fresh' && commercialBudget !== null) {
         await ctx.trx
           .updateTable('ludy_kernel.budget_policy')
@@ -632,35 +645,47 @@ const buildMemberVyRunStartDaily = (billingSnapshot?: BillingSnapshotPort) =>
           expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(mins => ${feature.expiryMinutes}::int)`,
         })
         .execute();
+      // System context has no SELECT privilege on member_vy_result (member_read uses ctx_acting_user_id()), so use the client-generated id without RETURNING.
+      await ctx.trx
+        .insertInto('ludy_kernel.member_vy_result')
+        .values({
+          id: resultId,
+          org_id: ctx.orgId,
+          member_user_id: input.userId,
+          run_id: runId,
+          feature: input.feature,
+          subject_type: subjectType,
+          subject_id: subjectId,
+          status: 'running',
+          body: null,
+          tainted: true,
+          private_read: true,
+          created_at: runClock,
+          expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
+          source_result_id: input.sourceResultId ?? null,
+        })
+        .execute();
       await sql`RELEASE SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
     } catch (error: unknown) {
-      const e = error as { code?: string; constraint?: string };
+      const e = error as { code?: string; constraint?: string; message?: string };
       if (e.code === '23505' && (e.constraint === 'ai_run_one_running_feature_uq' || e.constraint === 'ai_run_one_running_agent_uq')) {
         await sql`ROLLBACK TO SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
         throw new DomainError('VY_RUN_BUSY', 409, 'Vy đang làm việc này cho bạn; hãy thử lại sau ít giây');
       }
+      if (e.code === '23514' && e.message?.includes('MEMBER_VY_SOURCE_RESULT_GONE')) {
+        await sql`ROLLBACK TO SAVEPOINT member_vy_run_start_daily`.execute(ctx.trx);
+        throw new DomainError('SOURCE_RESULT_GONE', 409, 'Bản chép lời nguồn không còn tồn tại hoặc đã thay đổi');
+      }
       throw error;
     }
-    // System context has no SELECT privilege on member_vy_result (member_read uses ctx_acting_user_id()), so use the client-generated id without RETURNING.
-    await ctx.trx
-      .insertInto('ludy_kernel.member_vy_result')
-      .values({
-        id: resultId,
-        org_id: ctx.orgId,
-        member_user_id: input.userId,
-        run_id: runId,
-        feature: input.feature,
-        subject_type: subjectType,
-        subject_id: subjectId,
-        status: 'running',
-        body: null,
-        tainted: true,
-        private_read: true,
-        created_at: runClock,
-        expires_at: sql<Date>`${runClock}::timestamptz + pg_catalog.make_interval(days => ${RESULT_DAYS}::int)`,
-      })
-      .execute();
-    ctx.audit({ run_id: runId, result_id: resultId, feature: input.feature, module: feature.module, user_id: input.userId });
+    ctx.audit({
+      run_id: runId,
+      result_id: resultId,
+      feature: input.feature,
+      module: feature.module,
+      user_id: input.userId,
+      ...(input.sourceResultId ? { source_result_id: input.sourceResultId } : {}),
+    });
     return { agentId: agent.id, runId, resultId, expiresAt: expiresAt.toISOString() };
   },
   });
@@ -795,17 +820,29 @@ export const memberVyResultStore = defineCommand({
     const privateRead = true;
     // Each update is guarded by the status it expects and must touch exactly one row: a cancel that committed between the checks above and here
     // (the run row is locked FOR UPDATE, in the order the cancel definer takes its locks: run, then result) leaves nothing to write.
-    const wrote = await ctx.trx
-      .updateTable('ludy_kernel.member_vy_result')
-      .set(
-        outcome.status === 'ready'
-          ? { status: 'ready', body: outcome.body, error_code: null, source_revision: outcome.sourceRevision ?? null, private_read: privateRead }
-          : { status: 'failed', body: null, error_code: outcome.errorCode, private_read: privateRead },
-      )
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', result.id)
-      .where('status', '=', 'running')
-      .executeTakeFirst();
+    await sql`SAVEPOINT member_vy_result_store`.execute(ctx.trx);
+    let wrote: { numUpdatedRows: bigint };
+    try {
+      wrote = await ctx.trx
+        .updateTable('ludy_kernel.member_vy_result')
+        .set(
+          outcome.status === 'ready'
+            ? { status: 'ready', body: outcome.body, error_code: null, source_revision: outcome.sourceRevision ?? null, private_read: privateRead }
+            : { status: 'failed', body: null, error_code: outcome.errorCode, private_read: privateRead },
+        )
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', result.id)
+        .where('status', '=', 'running')
+        .executeTakeFirst();
+      await sql`RELEASE SAVEPOINT member_vy_result_store`.execute(ctx.trx);
+    } catch (error: unknown) {
+      const e = error as { code?: string; message?: string };
+      if (e.code === '23514' && e.message?.includes('MEMBER_VY_SOURCE_RESULT_GONE')) {
+        await sql`ROLLBACK TO SAVEPOINT member_vy_result_store`.execute(ctx.trx);
+        throw new DomainError('SOURCE_RESULT_GONE', 409, 'Bản chép lời nguồn không còn tồn tại hoặc đã thay đổi');
+      }
+      throw error;
+    }
     // In the background the run is closed by the worker afterwards, never here: a member-mode context writes no ai_run row.
     const closed = background
       ? null

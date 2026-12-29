@@ -125,10 +125,11 @@ const NOT_SHOWN: Record<string, string> = {
   TASK_CLOSED: 'agents',
   OUTSIDE_SUBTREE: 'agents',
   DEPTH_LIMIT: 'agents',
-  // System-started daily member-Vy runs (#5073): internal worker-only command, never called from the SPA.
+  // System-started daily member-Vy runs (#5073, #13488): internal worker-only commands, never called from the SPA.
   TENANT_NOT_ACTIVE: 'worker',
   BRIEF_LINES_NOT_ELIGIBLE: 'worker',
   BRIEF_SOURCE_STALE: 'worker',
+  SOURCE_RESULT_GONE: 'worker',
   // The operator's org-purge command (#1024, #13566) runs in the worker's container, never from a browser.
   ORG_PURGE_REFUSED: 'operator',
   ORG_PURGE_BLOB_FAILED: 'operator',
