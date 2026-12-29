@@ -312,7 +312,13 @@ export class LudyMailGmailConnector {
     );
     if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
     if (res.status < 200 || res.status >= 300 || !res.data?.id) {
-      throw new DomainError('MAILBOX_SEND_FAILED', 503, `Gmail send failed (HTTP ${res.status})`);
+      // HTTP 4xx (except 408 Request Timeout) is a definite pre-delivery rejection by Gmail API;
+      // 5xx, 408, or a 2xx response missing an id may have been accepted upstream and must stay ambiguous.
+      const definite = res.status >= 400 && res.status < 500 && res.status !== 408;
+      throw new DomainError('MAILBOX_SEND_FAILED', 503, `Gmail send failed (HTTP ${res.status})`, {
+        definite,
+        httpStatus: res.status,
+      });
     }
     return {
       providerMessageId: res.data.id,

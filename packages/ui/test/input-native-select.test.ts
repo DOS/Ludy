@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Input and NativeSelect primitives (DESIGN.md 4.2, 7): compact desktop heights (h-8 / h-7) and >= 44px touch targets
 // under the phone breakpoint (max-md:min-h-11) built into the primitives themselves.
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Input } from '../src/components/input.tsx';
 import { NativeSelect, NativeSelectOption } from '../src/components/native-select.tsx';
+
+const globalsCss = readFileSync(fileURLToPath(new URL('../src/styles/globals.css', import.meta.url)), 'utf8');
 
 describe('Input and NativeSelect mobile touch parity', () => {
   it('enforces max-md:min-h-11 on Input while keeping desktop h-8', () => {
@@ -28,6 +33,20 @@ describe('Input and NativeSelect mobile touch parity', () => {
       expect(selectTag, size).toContain('h-8');
       expect(selectTag, size).toContain('max-md:min-h-11');
       expect(selectTag, size).toContain('data-[size=sm]:h-7');
+      expect(selectTag, size).toContain('appearance-none');
+      expect(selectTag, size).toContain('[-webkit-appearance:none]');
+      expect(selectTag, size).toContain('[&amp;::picker-icon]:hidden');
+      expect(selectTag, size).toContain('[&amp;::-ms-expand]:hidden');
+      expect(selectTag, size).toContain('whitespace-nowrap');
+      expect(selectTag, size).toContain('overflow-hidden');
+      expect(selectTag, size).toContain('text-ellipsis');
     }
+  });
+
+  it('suppresses browser native select carets in globals.css so only the custom chevron renders', () => {
+    expect(globalsCss).toMatch(/select\[data-slot='native-select'\]\s*\{[^}]*?appearance:\s*none;/);
+    expect(globalsCss).toMatch(/select\[data-slot='native-select'\]\s*\{[^}]*?-webkit-appearance:\s*none;/);
+    expect(globalsCss).toMatch(/select\[data-slot='native-select'\]\s*\{[^}]*?-moz-appearance:\s*none;/);
+    expect(globalsCss).toMatch(/select\[data-slot='native-select'\]\s*\{[^}]*?background-image:\s*none;/);
   });
 });

@@ -33,6 +33,8 @@ export interface MailComposerProps {
   signatures?: MailSignatureOption[] | undefined;
   conflict?: MailDraftConflict | null | undefined;
   aiEnabled?: boolean | undefined;
+  aiDraftLoading?: boolean | undefined;
+  aiDraftLabel?: string | undefined;
   sending?: boolean | undefined;
   saving?: boolean | undefined;
   readOnly?: boolean | undefined;
@@ -148,6 +150,8 @@ export function MailComposer({
   signatures = [],
   conflict = null,
   aiEnabled = false,
+  aiDraftLoading = false,
+  aiDraftLabel = 'Vy gợi ý trả lời',
   sending = false,
   saving = false,
   readOnly = false,
@@ -204,6 +208,7 @@ export function MailComposer({
 
   const currentDraftState = (): MailComposerDraft => ({
     draftId: initialDraft.draftId ?? null,
+    threadId: initialDraft.threadId ?? null,
     mode: initialDraft.mode,
     replyToMessageId: initialDraft.replyToMessageId ?? null,
     to: toList,
@@ -217,6 +222,7 @@ export function MailComposer({
     draftContentHash: initialDraft.draftContentHash,
     visibility: initialDraft.visibility,
     tainted: initialDraft.tainted,
+    cautionNote: initialDraft.cautionNote,
     resetNonce: initialDraft.resetNonce,
   });
 
@@ -226,6 +232,7 @@ export function MailComposer({
     lastNotifiedFieldsRef.current = serialized;
     onDraftChange?.({
       draftId: initialDraft.draftId ?? null,
+      threadId: initialDraft.threadId ?? null,
       mode: initialDraft.mode,
       replyToMessageId: initialDraft.replyToMessageId ?? null,
       to: toList,
@@ -239,6 +246,7 @@ export function MailComposer({
       draftContentHash: initialDraft.draftContentHash,
       visibility: initialDraft.visibility,
       tainted: initialDraft.tainted,
+      cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,
     });
   }, [toList, ccList, bccList, subject, bodyText, signatureId]);
@@ -411,6 +419,7 @@ export function MailComposer({
           <Badge variant="proposal">Gợi ý AI</Badge>
           <span>
             Bản nháp do AI đề xuất (chỉ mình bạn thấy). Hãy kiểm tra kỹ nội dung và người nhận trước khi bấm Gửi email.
+            {initialDraft.cautionNote ? ` (${initialDraft.cautionNote})` : ''}
           </span>
         </div>
       )}
@@ -620,12 +629,14 @@ export function MailComposer({
               type="button"
               size="sm"
               variant="outline"
-              disabled={readOnly || sending}
+              loading={aiDraftLoading}
+              disabled={readOnly || sending || aiDraftLoading}
               onClick={onRequestAiDraft}
               data-testid="mail-composer-ai-draft-btn"
+              className="max-md:min-h-11"
             >
               <NavIcon name="appAi" className="text-proposal" />
-              <span>Gợi ý bản nháp</span>
+              <span>{aiDraftLabel}</span>
             </Button>
           )}
           {onSaveDraft && (

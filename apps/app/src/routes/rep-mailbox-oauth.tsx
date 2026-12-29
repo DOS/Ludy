@@ -9,11 +9,12 @@ import { useTranslations } from 'use-intl';
 import type { RepMailboxProvider } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { ErrorText, ScreenTitle, Spinner } from '../components/ui.tsx';
-import { client, errorMessage, queryClient, setCurrentOrg } from '../lib/api.ts';
-import { takeOAuthAttempt } from '../lib/oauth.ts';
+import { clientForOrg, errorMessage, orglessClient, queryClient } from '../lib/api.ts';
+import { isValidOAuthState, takeOAuthAttempt } from '../lib/oauth.ts';
 
 type CallbackState =
   | { kind: 'finish'; slug: string; state: string; code: string }
+  | { kind: 'recover'; state: string; code: string }
   | { kind: 'cancelled'; slug: string | null }
   | { kind: 'lost' };
 
@@ -26,7 +27,10 @@ function readMailboxCallback(): CallbackState {
     return { kind: 'cancelled', slug };
   }
   const code = params.get('code');
-  if (!slug || !code) return { kind: 'lost' };
+  if (!code) return { kind: 'lost' };
+  if (!slug) {
+    return isValidOAuthState(state) ? { kind: 'recover', state, code } : { kind: 'lost' };
+  }
   return { kind: 'finish', slug, state, code };
 }
 
@@ -46,12 +50,18 @@ export function RepMailboxOAuthCallbackPage() {
     setCallback(readRef.current);
   }, [validProvider]);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const started = useRef(false);
   const finish = useMutation({
     mutationFn: (c: Extract<CallbackState, { kind: 'finish' }>) => {
       if (!validProvider) throw new Error('Invalid mailbox provider');
-      setCurrentOrg(c.slug);
-      return client.crm.repMailbox.finishOAuth({
+      return clientForOrg(c.slug).crm.repMailbox.finishOAuth({
         provider: validProvider,
         state: c.state,
         code: c.code,
@@ -59,26 +69,62 @@ export function RepMailboxOAuthCallbackPage() {
     },
     onSuccess: () => void queryClient.invalidateQueries(),
   });
+  const recover = useMutation({
+    mutationFn: (c: Extract<CallbackState, { kind: 'recover' }>) => {
+      if (!validProvider) throw new Error('Invalid mailbox provider');
+      return orglessClient.channels.oauthResolveAttempt({
+        provider: validProvider === 'gmail' ? 'rep_mailbox_gmail' : 'rep_mailbox_outlook',
+        state: c.state,
+      });
+    },
+    onSuccess: (res, c) => {
+      if (!mountedRef.current) return;
+      if (!res.orgSlug) {
+        setCallback({ kind: 'lost' });
+        return;
+      }
+      const next: Extract<CallbackState, { kind: 'finish' }> = {
+        kind: 'finish',
+        slug: res.orgSlug,
+        state: c.state,
+        code: c.code,
+      };
+      setCallback(next);
+      finish.mutate(next);
+    },
+    onError: () => {
+      if (!mountedRef.current) return;
+      setCallback({ kind: 'lost' });
+    },
+  });
 
   useEffect(() => {
-    if (callback?.kind !== 'finish' || started.current) return;
-    started.current = true;
-    finish.mutate(callback);
-  }, [callback, finish]);
+    if (!callback || started.current) return;
+    if (callback.kind === 'finish') {
+      started.current = true;
+      finish.mutate(callback);
+    } else if (callback.kind === 'recover') {
+      started.current = true;
+      recover.mutate(callback);
+    }
+  }, [callback, finish, recover]);
 
-  const slug = !callback || callback.kind === 'lost' ? null : callback.slug;
-  const busy = !callback || (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
+  const slug = !callback || callback.kind === 'lost' || callback.kind === 'recover' ? null : callback.slug;
+  const busy =
+    !callback ||
+    callback.kind === 'recover' ||
+    (callback.kind === 'finish' && (finish.isPending || finish.isIdle));
   const backLink = slug ? (
     <Link
       to="/$slug/settings/sales"
       params={{ slug }}
       hash="rep-mailbox"
-      className="text-sm font-medium text-primary hover:underline"
+      className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline"
     >
       {t('oauthBack')}
     </Link>
   ) : (
-    <Link to="/" className="text-sm font-medium text-primary hover:underline">
+    <Link to="/" className="inline-flex min-h-11 items-center text-sm font-medium text-primary hover:underline">
       {t('oauthBack')}
     </Link>
   );
@@ -93,7 +139,7 @@ export function RepMailboxOAuthCallbackPage() {
         )}
         {callback?.kind === 'lost' && <ErrorText>{t('oauthLost')}</ErrorText>}
         {busy && (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <div role="status" aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
             <Spinner /> {t('oauthFinishing')}
           </div>
         )}

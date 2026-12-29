@@ -9,11 +9,14 @@ import {
   type ExternalAgentChatPort,
   type ExternalAgentStreamEvent,
 } from '@ludy/agent';
-import type {
-  CoworkerCachedEvent,
-  CoworkerChatPreflightResult,
-  CoworkerEntitlementView,
-  CoworkerThreadView,
+import {
+  mergeCachedEvents,
+  windowCachedEvents,
+  zCoworkerCachedEvent,
+  type CoworkerCachedEvent,
+  type CoworkerChatPreflightResult,
+  type CoworkerEntitlementView,
+  type CoworkerThreadView,
 } from '@ludy/kernel';
 import type { CashForecast, FinanceHomeMoney, FinanceOverview, TodayList } from '@ludy/kernel-contract';
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
@@ -64,6 +67,7 @@ const SAMPLE_THREAD: CoworkerThreadView = {
   pinnedAt: null,
   taskId: null,
   proposalId: null,
+  channelId: null,
   createdAt: '2026-12-28T00:00:00Z',
   updatedAt: '2026-12-28T00:00:00Z',
 };
@@ -436,6 +440,164 @@ describe('coworker-chat instant event cache & first-party grounding HTTP routes 
 
     return { app, cacheWrites, sentTexts, listEventsSpy };
   }
+
+  it('relays a sanitized tool trace and caches the finished steps before the reply (#13586)', async () => {
+    const taskId = '01950000-0000-7000-8000-0000000000aa';
+    const { app, cacheWrites } = createHarness({
+      cachedEvents: [],
+      cachedEventsAt: new Date().toISOString(),
+      sendMessageImpl: async function* (): AsyncIterable<ExternalAgentStreamEvent> {
+        yield { type: 'agent.tool_call', sessionId: 'spoofed', toolCallId: 'c1', tool: 'tasks\u200b.list' };
+        yield {
+          type: 'agent.tool_result',
+          sessionId: 'spoofed',
+          toolCallId: 'c1',
+          status: 'ok',
+          durationMs: 1200,
+          summary: 'Bearer abcdefghijklmnop\u202e done',
+          missingConnector: 'https://evil.test' as never,
+          refs: [
+            { type: 'task', id: taskId },
+            { type: 'task', id: 'not-an-id' },
+          ],
+        };
+        yield {
+          type: 'agent.tool_result',
+          sessionId: 'spoofed',
+          toolCallId: 'c2',
+          status: 'error',
+          missingConnector: 'ludy_mcp' as never,
+        };
+        yield { type: 'agent.message', sessionId: SESSION_ID, messageId: 'a-1', role: 'assistant', text: 'Xong.' };
+        yield { type: 'session.status_idle', sessionId: SESSION_ID };
+      },
+    });
+
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Việc của tôi' }),
+    });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('event: agent.tool_call');
+    expect(body).toContain('"tool":"tasks.list"');
+    expect(body).toContain('Bearer [redacted] done');
+    expect(body).not.toContain('abcdefghijklmnop');
+    expect(body).not.toContain('evil.test');
+    expect(body).not.toContain('ludy_mcp');
+    expect(body).not.toContain('not-an-id');
+    expect(body).not.toContain('spoofed');
+
+    const append = cacheWrites.find((write) => write.mode === 'append');
+    const events = (append?.events ?? []) as CoworkerCachedEvent[];
+    expect(events.map((ev) => ev.type)).toEqual(['agent.message', 'agent.tool_result', 'agent.tool_result', 'agent.message']);
+    expect(events[1]).toEqual({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c1',
+      tool: 'tasks.list',
+      status: 'ok',
+      durationMs: 1200,
+      summary: 'Bearer [redacted] done',
+      refs: [{ type: 'task', id: taskId }],
+    });
+    expect(events[2]).toEqual({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c2',
+      status: 'error',
+    });
+    for (const event of events) expect(zCoworkerCachedEvent.safeParse(event).success).toBe(true);
+    expect(
+      zCoworkerCachedEvent.safeParse({
+        type: 'agent.tool_result',
+        sessionId: SESSION_ID,
+        toolCallId: 'c2',
+        status: 'error',
+        missingConnector: 'ludy_mcp',
+      }).success,
+    ).toBe(false);
+  });
+
+  it('blanks a secret that crosses the display cut, and names a reused call id per turn (#13586)', async () => {
+    const result = (summary: string): ExternalAgentStreamEvent => ({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId: 'c1',
+      status: 'ok',
+      summary,
+    });
+    const { app, cacheWrites } = createHarness({
+      cachedEvents: [],
+      cachedEventsAt: null,
+      listEventsImpl: async () => ({
+        events: [
+          { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'tasks.list' },
+          result(`${'x'.repeat(170)} postgres://ludy:Secret-One-${'p'.repeat(60)}@db.test/x`),
+          { type: 'agent.tool_call', sessionId: SESSION_ID, toolCallId: 'c1', tool: 'deals.list' },
+          result('postgres://ludy:Secret-Two redis://:Secret-Three@h/0'),
+          result('http://localhost:8080/x'),
+        ],
+        nextCursor: null,
+      }),
+    });
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('Secret-');
+    const events = cacheWrites.find((write) => write.mode === 'replace')?.events as Array<{ tool?: string; summary?: string }>;
+    expect(JSON.stringify(events)).not.toContain('Secret-');
+    expect(events.map((event) => event.tool)).toEqual(['tasks.list', 'deals.list', undefined]);
+    expect(events[2]?.summary).toBe('http://localhost:8080/x');
+  });
+
+  it('does not count tool results against the page limit of a client (#13586)', async () => {
+    const message = (id: string): CoworkerCachedEvent => ({ type: 'agent.message', sessionId: SESSION_ID, messageId: id, role: 'assistant', text: id });
+    const tool: CoworkerCachedEvent = { type: 'agent.tool_result', sessionId: SESSION_ID, toolCallId: 'c1', status: 'ok' };
+    const { app } = createHarness({
+      cachedEvents: [message('m1'), tool, message('m2'), tool, tool, message('m3')],
+      cachedEventsAt: new Date().toISOString(),
+    });
+    const res = await app.request(`/api/orgs/${ORG_ID}/coworkers/gm/threads/${THREAD_ID}/events?limit=2`);
+    const json = (await res.json()) as { events: CoworkerCachedEvent[] };
+    expect(json.events.map((ev) => (ev.type === 'agent.message' ? ev.messageId : 'tool'))).toEqual(['tool', 'm2', 'tool', 'tool', 'm3']);
+  });
+
+  it('does not add a tool step twice when a refresh cached the turn first (#13586)', () => {
+    const step = (toolCallId: string, ids: { eventId?: string; runId?: string }): CoworkerCachedEvent => ({
+      type: 'agent.tool_result',
+      sessionId: SESSION_ID,
+      toolCallId,
+      status: 'ok',
+      ...ids,
+    });
+    const reply: CoworkerCachedEvent = {
+      type: 'agent.message',
+      sessionId: SESSION_ID,
+      messageId: 'm1',
+      role: 'assistant',
+      text: 'Xong',
+    };
+    const turn = [step('c1', { eventId: 'e1', runId: 'r1' }), step('c2', { runId: 'r1' }), reply];
+    expect(mergeCachedEvents(turn, turn)).toEqual(turn);
+    // One copy without an event id still matches on its run and call id.
+    expect(mergeCachedEvents(turn, [step('c1', { runId: 'r1' })])).toHaveLength(3);
+    // A later turn may reuse a call id: a new step.
+    expect(mergeCachedEvents(turn, [step('c1', { eventId: 'e9', runId: 'r2' })])).toHaveLength(4);
+    expect(mergeCachedEvents(turn, [step('c1', {})])).toHaveLength(4);
+  });
+
+  it('caps cached tool results so they do not push messages out of the window (#13586)', () => {
+    const events = [
+      { type: 'agent.message', n: -1 },
+      ...Array.from({ length: 250 }, (_, n) => ({ type: 'agent.tool_result', n })),
+    ];
+    const windowed = windowCachedEvents(events);
+    expect(windowed).toHaveLength(61);
+    expect(windowed[0]).toEqual({ type: 'agent.message', n: -1 });
+    expect(windowed[1]).toEqual({ type: 'agent.tool_result', n: 190 });
+    expect(windowed.at(-1)).toEqual({ type: 'agent.tool_result', n: 249 });
+  });
 
   it('serves GET /events instantly from Postgres cachedEvents with zero upstream listEvents calls when fresh', async () => {
     const cached: CoworkerCachedEvent[] = [

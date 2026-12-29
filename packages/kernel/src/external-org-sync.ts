@@ -487,6 +487,7 @@ async function runRevokeMemberInContext(
           .execute();
         await sql`RELEASE SAVEPOINT ext_org_sync_revoke`.execute(ctx.trx);
         revoked = true;
+        await ctx.emit('kernel.member.removed', { userId: params.userId, oldRole: target.role });
       } catch (error) {
         await sql`ROLLBACK TO SAVEPOINT ext_org_sync_revoke`.execute(ctx.trx);
         await sql`RELEASE SAVEPOINT ext_org_sync_revoke`.execute(ctx.trx);
@@ -687,6 +688,7 @@ export const syncExternalOrgSystemCommand = defineCommand({
         await sql`RELEASE SAVEPOINT ext_org_sync_suspend_member`.execute(ctx.trx);
         suspendedMembers += 1;
         if (member.role === 'owner') remainingOwners -= 1;
+        await ctx.emit('kernel.member.removed', { userId: member.user_id, oldRole: member.role });
       } catch (error) {
         await sql`ROLLBACK TO SAVEPOINT ext_org_sync_suspend_member`.execute(ctx.trx);
         await sql`RELEASE SAVEPOINT ext_org_sync_suspend_member`.execute(ctx.trx);

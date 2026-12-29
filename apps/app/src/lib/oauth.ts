@@ -5,6 +5,7 @@
 // which org (and optional project setup options) it belongs to under the random state.
 import type { OAuthSelectionCandidate } from '@ludy/kernel-contract';
 import { apiUrl } from './api-base.ts';
+import { readMarketplaceReturn } from './marketplace-return.ts';
 import { takeMigratedItem, writeMigratedItem } from './storage-migrate.ts';
 
 const PREFIX = 'ludy.oauth.';
@@ -350,7 +351,56 @@ export interface BounceOAuthCallbackDeps {
   endpointUrl?: string;
 }
 
-// Called on /channels/oauth/:provider/callback BEFORE requireAuth() (#13286).
+const OAUTH_BOUNCE_CALLBACK_PATH_RE =
+  /^\/(?:channels|calendar|mail|crm\/mailbox|bank-feed|meetings|marketplace)\/oauth\/[^/]+\/callback\/?$/;
+
+export type OAuthBounceSurface =
+  | 'channels'
+  | 'calendar'
+  | 'mail'
+  | 'crm_mailbox'
+  | 'bank_feed'
+  | 'meetings'
+  | 'marketplace';
+
+// Maps a callback route surface and its URL :provider segment to the canonical server OAuth attempt provider id (#13595).
+export function oauthBounceProviderForSurface(surface: OAuthBounceSurface, routeProvider: string): string | null {
+  switch (surface) {
+    case 'channels':
+      return routeProvider ? routeProvider : null;
+    case 'calendar':
+      return routeProvider === 'google_calendar' || routeProvider === 'microsoft_calendar' ? routeProvider : null;
+    case 'mail':
+      return routeProvider === 'gmail' ? 'mail_gmail' : routeProvider === 'outlook' ? 'mail_outlook' : null;
+    case 'crm_mailbox':
+      return routeProvider === 'gmail' ? 'rep_mailbox_gmail' : routeProvider === 'outlook' ? 'rep_mailbox_outlook' : null;
+    case 'bank_feed':
+      return routeProvider === 'bank_gocardless' ? 'bank_gocardless' : null;
+    case 'meetings':
+      return routeProvider === 'google_meet' || routeProvider === 'zoom' || routeProvider === 'microsoft_teams'
+        ? routeProvider
+        : null;
+    case 'marketplace':
+      return routeProvider === 'lazada' || routeProvider === 'tiktok_shop' || routeProvider === 'shopee'
+        ? `marketplace_${routeProvider}`
+        : null;
+  }
+}
+
+// Extracts the raw 43-char CSRF state from an OAuth callback query string across all surfaces, including
+// GoCardless `ref` fallbacks and Shopee's double-question-mark `?state=<state>?code=...` return shape (#13595).
+export function extractOAuthBounceState(pathname: string, search: string): string {
+  if (pathname.startsWith('/marketplace/oauth/')) {
+    return readMarketplaceReturn(search).state;
+  }
+  const params = new URLSearchParams(search);
+  if (pathname.startsWith('/bank-feed/oauth/')) {
+    return params.get('state') || params.get('ref') || '';
+  }
+  return params.get('state') ?? '';
+}
+
+// Called on third-party OAuth callback routes BEFORE requireAuth() (#13286, #13595).
 // Reads `state` from the URL without stripping query params; if the server reports an allowlisted alias
 // returnOrigin (e.g. app.ludy.so when the provider redirected to canonical app.ludy.vn), replaces the
 // browser location to <returnOrigin><pathname><search> and returns true so the caller halts requireAuth().
@@ -359,8 +409,8 @@ export async function maybeBounceOAuthCallbackOrigin(
   deps: BounceOAuthCallbackDeps = {},
 ): Promise<boolean> {
   const loc = deps.location ?? (typeof window !== 'undefined' ? window.location : undefined);
-  if (!loc || !loc.pathname.startsWith('/channels/oauth/') || !provider) return false;
-  const state = new URLSearchParams(loc.search).get('state') ?? '';
+  if (!loc || !OAUTH_BOUNCE_CALLBACK_PATH_RE.test(loc.pathname) || !provider) return false;
+  const state = extractOAuthBounceState(loc.pathname, loc.search);
   if (!isValidOAuthState(state)) return false;
 
   const fetchImpl = deps.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined);

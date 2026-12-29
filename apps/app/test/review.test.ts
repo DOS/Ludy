@@ -31,6 +31,11 @@ describe('bulk approval', () => {
     expect(bulkSelectable({ ...row, kind: REVERSAL }, REVERSAL)).toBe(false);
     // A pending cash or bank voucher (#327) has no checks and no duplicate, and goes in a bulk approval too.
     expect(bulkSelectable({ ...row, kind: 'finance.cash_voucher' }, REVERSAL)).toBe(true);
+    // Flow finance draft/reminder proposals (#13534) render via EngageProposalCard yet remain batch-eligible.
+    expect(bulkExclusion({ ...row, kind: 'finance.einvoice_draft_create' }, REVERSAL)).toBeNull();
+    expect(bulkExclusion({ ...row, kind: 'finance.payment_reminder_send' }, REVERSAL)).toBeNull();
+    expect(bulkSelectable({ ...row, kind: 'finance.einvoice_draft_create' }, REVERSAL)).toBe(true);
+    expect(bulkSelectable({ ...row, kind: 'finance.payment_reminder_send' }, REVERSAL)).toBe(true);
   });
 
   // #2091: a line no rule matched has no account to approve, so its proposal is reviewed on its own page.

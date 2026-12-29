@@ -13,6 +13,7 @@ import {
   isValidVyRoutineDraftCron,
   parseVyRoutineDraft,
   parseVyRoutineDraftDeterministic,
+  validateVyRoutineDraftAiOutput,
   validateVyRoutineSummary,
   vyRoutineDraftParsePrompt,
   type VyRoutineDraftParseGenerator,
@@ -335,6 +336,158 @@ describe('parseVyRoutineDraft metered AI parsing & security guards (#13556)', ()
     await expect(parseVyRoutineDraft({ prompt: ACCEPTANCE_PROMPT, locale: 'vi' }, { generator })).rejects.toThrow(
       AiMeterMissingError,
     );
+  });
+});
+
+describe('vy.routine_draft_parse scheduleKind vs cronExpr cross-check (#13565)', () => {
+  const validAiBase = {
+    title: 'Rà soát định kỳ cùng Vy',
+    description: 'Kiểm tra công nợ và đầu việc trọng yếu.',
+    timezone: 'Asia/Ho_Chi_Minh',
+    coworkers: ['gm', 'finance'],
+    coworkerPlan: [
+      { stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' },
+      {
+        stepKey: 'ly_receivables',
+        coworkerKey: 'finance',
+        domainRead: 'finance_receivables',
+        actionKind: 'review_task',
+      },
+    ],
+    goalPrompt: 'Tổng hợp công nợ quá hạn và đề xuất ưu tiên chờ duyệt.',
+    unhiredPolicy: 'deterministic_fallback' as const,
+    maxProposalsPerRun: 12,
+  };
+
+  it('renders preset summaries when scheduleKind matches daily, weekdays, weekly, and monthly cron fields', () => {
+    expect(formatVyRoutineDraftScheduleSummary('daily', '0 8 * * *', 'Asia/Ho_Chi_Minh', 'vi')).toBe(
+      'Hàng ngày lúc 08:00 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('daily', '0 8 * * *', 'Asia/Ho_Chi_Minh', 'en')).toBe(
+      'Daily at 08:00 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('weekdays', '30 8 * * 1-5', 'Asia/Ho_Chi_Minh', 'vi')).toBe(
+      'Thứ 2 - Thứ 6 lúc 08:30 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('weekdays', '30 8 * * 1,2,3,4,5', 'Asia/Ho_Chi_Minh', 'en')).toBe(
+      'Mon - Fri at 08:30 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('weekly', '0 8 * * 1', 'Asia/Ho_Chi_Minh', 'vi')).toBe(
+      'Thứ Hai hàng tuần lúc 08:00 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('weekly', '0 8 * * 7', 'Asia/Ho_Chi_Minh', 'en')).toBe(
+      'Every Sunday at 08:00 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('monthly', '15 9 15 * *', 'Asia/Ho_Chi_Minh', 'vi')).toBe(
+      'Ngày 15 hàng tháng lúc 09:15 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('monthly', '15 9 15 * *', 'Asia/Ho_Chi_Minh', 'en')).toBe(
+      'Day 15 every month at 09:15 (Asia/Ho_Chi_Minh)',
+    );
+    expect(formatVyRoutineDraftScheduleSummary('custom_cron', '0 8 * * 1,3,5', 'Asia/Ho_Chi_Minh', 'vi')).toBe(
+      'Thứ Hai, Thứ Tư, Thứ Sáu lúc 08:00 (Asia/Ho_Chi_Minh)',
+    );
+  });
+
+  it('falls back to custom schedule text when preset scheduleKind contradicts dom/month/dow/hour fields', () => {
+    const mismatchedCases: readonly [
+      'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom_cron',
+      string,
+    ][] = [
+      // Codex P2 case: daily label with Monday-only cron
+      ['daily', '0 8 * * 1'],
+      ['daily', '0 8 * * 1-5'],
+      ['daily', '0 8 15 * *'],
+      ['daily', '0 8 * 1 *'],
+      ['daily', '0 9,17 * * *'],
+      // weekdays mismatches
+      ['weekdays', '0 8 * * *'],
+      ['weekdays', '0 8 * * 1-6'],
+      ['weekdays', '0 8 15 * 1-5'],
+      ['weekdays', '0 8 * 6 1-5'],
+      // weekly mismatches
+      ['weekly', '0 8 * * *'],
+      ['weekly', '0 8 * * 1,3'],
+      ['weekly', '0 8 15 * 1'],
+      ['weekly', '0 8 * 1 1'],
+      // monthly mismatches
+      ['monthly', '0 9 * * *'],
+      ['monthly', '0 9 1,15 * *'],
+      ['monthly', '0 9 15 * 1'],
+      ['monthly', '0 9 15 1 *'],
+      ['monthly', '0 9 99 * *'],
+      // custom_cron with constrained dom or month must not print plain weekday list
+      ['custom_cron', '0 8 15 * 1,3'],
+      ['custom_cron', '0 8 * 1 1,3'],
+    ];
+
+    for (const [kind, cron] of mismatchedCases) {
+      const viSummary = formatVyRoutineDraftScheduleSummary(kind, cron, 'Asia/Ho_Chi_Minh', 'vi');
+      expect(viSummary, `vi ${kind} ${cron}`).toBe(`Lịch tùy chỉnh (${cron}, Asia/Ho_Chi_Minh)`);
+
+      const enSummary = formatVyRoutineDraftScheduleSummary(kind, cron, 'Asia/Ho_Chi_Minh', 'en');
+      expect(enSummary, `en ${kind} ${cron}`).toBe(`Custom schedule (${cron}, Asia/Ho_Chi_Minh)`);
+    }
+  });
+
+  it('normalizes mismatched AI scheduleKind to custom_cron in validateVyRoutineDraftAiOutput while keeping valid presets intact', () => {
+    // Valid presets keep their scheduleKind and human preset summary.
+    const validDaily = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'daily', cronExpr: '0 8 * * *' },
+      { prompt: 'Mỗi ngày 8h sáng', locale: 'vi' },
+    );
+    expect(validDaily?.scheduleKind).toBe('daily');
+    expect(validDaily?.scheduleSummary).toBe('Hàng ngày lúc 08:00 (Asia/Ho_Chi_Minh)');
+
+    const validWeekly = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'weekly', cronExpr: '0 8 * * 1' },
+      { prompt: ACCEPTANCE_PROMPT, locale: 'vi' },
+    );
+    expect(validWeekly?.scheduleKind).toBe('weekly');
+    expect(validWeekly?.scheduleSummary).toBe('Thứ Hai hàng tuần lúc 08:00 (Asia/Ho_Chi_Minh)');
+
+    const validMonthly = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'monthly', cronExpr: '0 9 15 * *' },
+      { prompt: 'Ngày 15 hàng tháng lúc 9h', locale: 'vi' },
+    );
+    expect(validMonthly?.scheduleKind).toBe('monthly');
+    expect(validMonthly?.scheduleSummary).toBe('Ngày 15 hàng tháng lúc 09:00 (Asia/Ho_Chi_Minh)');
+
+    // Mismatched AI presets downgrade to custom_cron and never display a contradictory preset summary.
+    const dailyWithMondayCron = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'daily', cronExpr: '0 8 * * 1' },
+      { prompt: ACCEPTANCE_PROMPT, locale: 'vi' },
+    );
+    expect(dailyWithMondayCron).not.toBeNull();
+    expect(dailyWithMondayCron?.scheduleKind).toBe('custom_cron');
+    expect(dailyWithMondayCron?.cronExpr).toBe('0 8 * * 1');
+    expect(dailyWithMondayCron?.scheduleSummary).toBe('Lịch tùy chỉnh (0 8 * * 1, Asia/Ho_Chi_Minh)');
+    expect(dailyWithMondayCron?.scheduleSummary).not.toContain('Hàng ngày');
+
+    const weeklyWithDailyCron = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'weekly', cronExpr: '0 8 * * *' },
+      { prompt: 'Every day at 8am', locale: 'en' },
+    );
+    expect(weeklyWithDailyCron).not.toBeNull();
+    expect(weeklyWithDailyCron?.scheduleKind).toBe('custom_cron');
+    expect(weeklyWithDailyCron?.scheduleSummary).toBe('Custom schedule (0 8 * * *, Asia/Ho_Chi_Minh)');
+    expect(weeklyWithDailyCron?.scheduleSummary).not.toContain('Every');
+
+    const monthlyWithDowConstraint = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'monthly', cronExpr: '0 9 15 * 1' },
+      { prompt: 'Ngày 15 hàng tháng 9h', locale: 'vi' },
+    );
+    expect(monthlyWithDowConstraint).not.toBeNull();
+    expect(monthlyWithDowConstraint?.scheduleKind).toBe('custom_cron');
+    expect(monthlyWithDowConstraint?.scheduleSummary).toBe('Lịch tùy chỉnh (0 9 15 * 1, Asia/Ho_Chi_Minh)');
+
+    const weekdaysWithMonthRestriction = validateVyRoutineDraftAiOutput(
+      { ...validAiBase, scheduleKind: 'weekdays', cronExpr: '0 8 * 1 1-5' },
+      { prompt: 'Mon-Fri in January', locale: 'en' },
+    );
+    expect(weekdaysWithMonthRestriction).not.toBeNull();
+    expect(weekdaysWithMonthRestriction?.scheduleKind).toBe('custom_cron');
+    expect(weekdaysWithMonthRestriction?.scheduleSummary).toBe('Custom schedule (0 8 * 1 1-5, Asia/Ho_Chi_Minh)');
   });
 });
 

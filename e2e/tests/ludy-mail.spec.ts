@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Ludy Mail Slice 3b (#13558, Refs #13355) Playwright E2E:
+// Ludy Mail Slice 3b & 4c (#13558, #13579, Refs #13355) Playwright E2E:
 // - Opens /$slug/mail, verifies 1-click AppRail pin
 // - Connects a local Sandbox mailbox with seeded HTML + remote image + XML invoice attachment
 // - Verifies synced thread renders inside <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer">
 //   pointing at /api/mail/message-preview?ticket=..., with remote images blocked by default and explicit per-message opt-in
+// - Verifies AI-off parity (zero Vy AI summary/draft triggers when AI is off)
+// - Executes Pane 3 cross-app superpowers: Send Invoice Attachment to Finance (stamped badge + persisted Finance chip),
+//   Create Teamwork Task (persisted Task chip), and Link CRM dialog
+// - Verifies Hosted Domains tab in MailSettingsDialog mounts MailHostedDomainsCard for org owners
 // - Checks Attachment Finder view
 // - Composes & sends a reply with AI off through explicit human R2 confirmation dialog
 // - Checks responsive layout (zero horizontal overflow) & axe WCAG AA in Light and Dark modes at 1440px and 375px
@@ -94,6 +98,52 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
     expect(nextSrc).toContain('/api/mail/message-preview?ticket=');
     expect(nextSrc).not.toBe(initialSrc);
   }).toPass({ timeout: 10_000 });
+
+  // 3b. Verify AI-off parity in Pane 3 (zero Vy AI summary/draft triggers rendered when AI is off).
+  await expect(page.getByTestId('mail-ai-summarize-btn')).toHaveCount(0);
+  await expect(page.getByTestId('mail-reader-ai-draft-btn')).toHaveCount(0);
+  await expect(page.getByTestId('mail-ai-summary-card')).toHaveCount(0);
+
+  // 3c. Execute Cross-App Superpowers in Pane 3:
+  // (a) 1-click Send Invoice Attachment to Finance on hoa-don-mau.xml -> stamps badge + persisted Finance link chip.
+  const sendFinanceBtn = page
+    .getByTestId('mail-attachments-strip')
+    .locator('button[data-testid^="mail-attachment-finance-"]')
+    .first();
+  await expect(sendFinanceBtn).toBeVisible({ timeout: 10_000 });
+  await sendFinanceBtn.click();
+  await expect(
+    page.getByTestId('mail-attachments-strip').locator('[data-testid^="mail-attachment-finance-sent-"]').first(),
+  ).toBeVisible({ timeout: 15_000 });
+  await expect(sendFinanceBtn).toHaveCount(0);
+  await expect(
+    page.getByTestId('mail-thread-links-strip').locator('[data-testid^="mail-thread-link-finance_document-"]').first(),
+  ).toBeVisible({ timeout: 15_000 });
+
+  // (b) Create Teamwork Task from thread -> persists Task link chip on thread.
+  await page.getByTestId('mail-action-create-task-btn').click();
+  await expect(page.getByTestId('mail-create-task-dialog')).toBeVisible();
+  await page.getByTestId('mail-create-task-title-input').fill('Đối chiếu hóa đơn Q1 từ email');
+  await page.getByTestId('mail-create-task-submit-btn').click();
+  await expect(page.getByTestId('mail-create-task-dialog')).toBeHidden({ timeout: 15_000 });
+  await expect(
+    page.getByTestId('mail-thread-links-strip').locator('[data-testid^="mail-thread-link-task-"]').first(),
+  ).toBeVisible({ timeout: 15_000 });
+
+  // (c) Open Link CRM dialog and confirm deterministic match lookup renders cleanly.
+  await page.getByTestId('mail-action-link-crm-btn').click();
+  await expect(page.getByTestId('mail-link-crm-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('mail-link-crm-dialog')).toBeHidden({ timeout: 10_000 });
+
+  // 3d. Verify Hosted Domains tab in MailSettingsDialog mounts MailHostedDomainsCard for org owners.
+  await page.getByTestId('mail-settings-btn').click();
+  await expect(page.getByTestId('mail-settings-dialog')).toBeVisible();
+  await page.getByTestId('mail-settings-tab-domains').click();
+  await expect(page.getByTestId('mail-hosted-domains-root')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('mail-hosted-register-form')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('mail-settings-dialog')).toBeHidden({ timeout: 10_000 });
 
   // 4. Verify Attachment Finder displays the synced XML invoice attachment.
   await page.getByTestId('mail-attachments-nav-btn').click();

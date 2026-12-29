@@ -317,6 +317,7 @@ export function VyDrawerBody({
                 canUseVy={canUseVy}
                 permissionsLoaded={permissionsLoaded}
                 aiMeter={aiMeter}
+                role={role}
                 initialPrompt={null}
                 onClose={onClose}
                 embedded

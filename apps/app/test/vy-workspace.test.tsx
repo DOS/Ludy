@@ -7,6 +7,7 @@ import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   canUseVy: true,
+  orgRole: undefined as 'owner' | 'admin' | 'member' | 'viewer' | undefined,
   aiOn: true,
   holdMePending: false,
   mcpEnabled: true,
@@ -24,13 +25,7 @@ const state = vi.hoisted(() => ({
   }>,
   eventsByThread: {} as Record<
     string,
-    Array<{
-      type: 'agent.message';
-      sessionId: string;
-      messageId: string;
-      role: 'user' | 'coworker';
-      text: string;
-    }>
+    Array<Record<string, unknown>>
   >,
 }));
 
@@ -214,7 +209,7 @@ vi.mock('../src/lib/api.ts', async () => {
                     ? new Promise(() => {})
                     : Promise.resolve({
                         displayName: 'Lan',
-                        orgs: [{ slug: 'test-org', orgId: 'org-1', name: 'Test Org' }],
+                        orgs: [{ slug: 'test-org', orgId: 'org-1', name: 'Test Org', ...(state.orgRole ? { role: state.orgRole } : {}) }],
                       }),
               };
             }
@@ -312,6 +307,7 @@ describe('VyWorkspacePage', () => {
   beforeEach(() => {
     state.qc.clear();
     state.canUseVy = true;
+    state.orgRole = undefined;
     state.aiOn = true;
     state.holdMePending = false;
     state.mcpEnabled = true;
@@ -959,5 +955,121 @@ describe('VyWorkspacePage', () => {
     });
     expect(container.querySelector('[data-testid="vy-tasks-rail"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-activity-drawer"]')).toBeNull();
+  });
+
+  it('shows the tool trace and opens the lifecycle drawer from a task chip in the chat (#13586)', async () => {
+    const taskId = '01950000-0000-7000-8000-0000000000aa';
+    state.orgRole = 'member';
+    state.threads = [
+      {
+        id: 'th-1',
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-1',
+        title: 'Thread 1',
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    ];
+    state.eventsByThread = {
+      'th-1': [
+        {
+          type: 'agent.tool_result',
+          sessionId: 'sess-1',
+          toolCallId: 'c1',
+          tool: 'tasks.create',
+          status: 'ok',
+          missingConnector: 'google_calendar',
+          refs: [{ type: 'task', id: taskId }],
+        },
+        {
+          type: 'agent.tool_result',
+          sessionId: 'sess-1',
+          toolCallId: 'c2',
+          tool: 'org.read',
+          status: 'error',
+          missingConnector: 'ludy_mcp',
+        },
+        { type: 'agent.message', sessionId: 'sess-1', messageId: 'a1', role: 'coworker', text: 'Da tao viec.' },
+      ],
+    };
+    const container = await mountPage('vi');
+    const settle = async (selector: string) => {
+      for (let i = 0; i < 30 && container.querySelector(selector) === null; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      return container.querySelector(selector);
+    };
+
+    const toggle = await settle('[data-testid="vy-tool-trace-toggle"]');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      clickNode(toggle!);
+    });
+    expect(container.querySelector('[data-testid="vy-tool-trace-toggle"]')?.getAttribute('aria-expanded')).toBe('true');
+    const connectCards = container.querySelectorAll('[data-testid="vy-connect-card"]');
+    expect(connectCards).toHaveLength(1);
+    expect(connectCards[0]?.getAttribute('data-connector')).toBe('google_calendar');
+
+    const chip = container.querySelector('[data-testid="vy-entity-chip"]')!;
+    expect(chip.getAttribute('data-vy-entity-ref')).toBe(`task:${taskId}`);
+    await act(async () => {
+      clickNode(chip);
+    });
+    expect(await settle('[data-testid="vy-activity-drawer"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-tasks-rail"]')).toBeNull();
+    expect(container.querySelector('[data-testid="coworker-chat-input"]')).not.toBeNull();
+  });
+
+  it('hides personal connect cards for a viewer or when role is still loading (#13586)', async () => {
+    state.threads = [
+      {
+        id: 'th-1',
+        coworkerKey: 'gm',
+        externalAgentId: 'ext-gm',
+        externalSessionId: 'sess-1',
+        title: 'Thread 1',
+        archivedAt: null,
+        createdAt: '2026-12-27T00:00:00Z',
+        updatedAt: '2026-12-27T00:00:00Z',
+      },
+    ];
+    state.eventsByThread = {
+      'th-1': [
+        {
+          type: 'agent.tool_result',
+          sessionId: 'sess-1',
+          toolCallId: 'c1',
+          tool: 'mail.search',
+          status: 'error',
+          missingConnector: 'gmail',
+        },
+        {
+          type: 'agent.tool_result',
+          sessionId: 'sess-1',
+          toolCallId: 'c2',
+          tool: 'calendar.list',
+          status: 'error',
+          missingConnector: 'google_calendar',
+        },
+        { type: 'agent.message', sessionId: 'sess-1', messageId: 'a1', role: 'coworker', text: 'Chua ket noi.' },
+      ],
+    };
+    for (const role of ['viewer', undefined] as const) {
+      state.qc.clear();
+      state.orgRole = role;
+      const container = await mountPage('vi');
+      for (let i = 0; i < 30 && container.querySelector('[data-testid="vy-tool-trace-toggle"]') === null; i += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+      expect(container.querySelector('[data-testid="vy-tool-trace-toggle"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="vy-connect-card"]')).toBeNull();
+      await domHarness.teardownScopedDom();
+    }
   });
 });

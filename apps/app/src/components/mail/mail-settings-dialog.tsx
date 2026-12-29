@@ -30,6 +30,7 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { client, errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { rememberOAuthAttempt } from '../../lib/oauth.ts';
+import { canDisconnectMailbox } from './mail-mappers.ts';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
 export type MailSettingsTab = 'connect' | 'mailboxes' | 'domains';
@@ -414,7 +415,7 @@ export function MailSettingsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         closeLabel={t('settingsClose')}
-        className="sm:max-w-2xl"
+        className={cn(tab === 'domains' ? 'sm:max-w-4xl' : 'sm:max-w-2xl')}
         data-testid="mail-settings-dialog"
       >
         <DialogHeader>
@@ -749,10 +750,7 @@ export function MailSettingsDialog({
                 {mailboxes.map((mailbox) => {
                   const statusKey =
                     mailbox.status === 'disconnecting' ? 'disconnected' : mailbox.status;
-                  const canDisconnect =
-                    mailbox.scope === 'private'
-                      ? mailbox.callerRole === 'owner' || mailbox.callerRole === 'manager'
-                      : canManageShared;
+                  const canDisconnect = canDisconnectMailbox(mailbox, canManageShared, canConnect);
                   return (
                     <li
                       key={mailbox.id}

@@ -4,7 +4,7 @@
 // - Renders pre-sanitized preview URL strictly inside <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer">.
 // - Blocks remote images by default with explicit per-message user opt-in banner.
 // - Safe plain-text fallback and sanitized attachment strip.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -13,6 +13,7 @@ import { MailImageOffIcon, MailPaperclipIcon } from './mail-icons.tsx';
 import {
   MAIL_SANDBOX_POLICY,
   formatAttachmentSize,
+  isSafePreviewUrl,
   resolvePreviewUrl,
   sanitizeAttachmentFilename,
 } from './mail-utils.ts';
@@ -21,6 +22,7 @@ import type { MailAttachmentView, MailMessageView } from './types.ts';
 export interface MailMessageFrameProps {
   message: MailMessageView;
   allowRemoteImages?: boolean | undefined;
+  sendingFinanceAttachmentId?: string | null | undefined;
   onAllowRemoteImagesChange?: ((messageId: string, allow: boolean) => void) | undefined;
   onDownloadAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
   onPreviewAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
@@ -31,6 +33,7 @@ export interface MailMessageFrameProps {
 export function MailMessageFrame({
   message,
   allowRemoteImages,
+  sendingFinanceAttachmentId = null,
   onAllowRemoteImagesChange,
   onDownloadAttachment,
   onPreviewAttachment,
@@ -42,6 +45,19 @@ export function MailMessageFrame({
   const showRemoteImages = isControlled ? allowRemoteImages : Boolean(allowedMessageIds[message.id]);
 
   const previewUrl = resolvePreviewUrl(message, showRemoteImages);
+  const hasDedicatedImagesUrl =
+    showRemoteImages && isSafePreviewUrl(message.htmlPreviewWithImagesUrl);
+  const frameCacheKey = `${message.id}:${showRemoteImages ? (hasDedicatedImagesUrl ? '1:signed' : '1:fallback') : '0'}`;
+  const [loadedFrame, setLoadedFrame] = useState<{ cacheKey: string; url: string } | null>(null);
+  useEffect(() => {
+    if (!previewUrl) {
+      setLoadedFrame(null);
+    }
+  }, [previewUrl]);
+  const iframeSrc =
+    previewUrl && loadedFrame && loadedFrame.cacheKey === frameCacheKey
+      ? loadedFrame.url
+      : previewUrl;
   const visibleAttachments = message.attachments.filter((att) => !att.isInline);
 
   const toggleRemoteImages = (nextAllow: boolean) => {
@@ -92,14 +108,21 @@ export function MailMessageFrame({
         </div>
       )}
 
-      {previewUrl ? (
+      {iframeSrc ? (
         <iframe
           data-testid="mail-message-iframe"
           aria-label={`Nội dung email: ${message.subject.trim() || 'Không có tiêu đề'}`}
-          src={previewUrl}
+          src={iframeSrc}
           sandbox={MAIL_SANDBOX_POLICY}
           referrerPolicy="no-referrer"
           loading="lazy"
+          onLoad={() => {
+            setLoadedFrame((prev) =>
+              prev && prev.cacheKey === frameCacheKey && prev.url === iframeSrc
+                ? prev
+                : { cacheKey: frameCacheKey, url: iframeSrc },
+            );
+          }}
           className="min-h-72 w-full rounded-lg border border-border bg-image-surface"
         />
       ) : (
@@ -145,7 +168,7 @@ export function MailMessageFrame({
                       Đã gửi sang Tài chính
                     </Badge>
                   )}
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {onPreviewAttachment && (
                       <Button
                         type="button"
@@ -153,6 +176,7 @@ export function MailMessageFrame({
                         variant="ghost"
                         onClick={() => onPreviewAttachment(att)}
                         data-testid={`mail-attachment-preview-${att.id}`}
+                        className="max-md:min-h-11"
                       >
                         Xem
                       </Button>
@@ -164,19 +188,23 @@ export function MailMessageFrame({
                         variant="outline"
                         onClick={() => onDownloadAttachment(att)}
                         data-testid={`mail-attachment-download-${att.id}`}
+                        className="max-md:min-h-11"
                       >
                         Tải xuống
                       </Button>
                     )}
-                    {att.invoiceCandidate && !att.financeFileId && onSendAttachmentToFinance && (
+                    {!att.financeFileId && onSendAttachmentToFinance && (
                       <Button
                         type="button"
                         size="xs"
-                        variant="secondary"
+                        variant={att.invoiceCandidate ? 'secondary' : 'ghost'}
+                        loading={sendingFinanceAttachmentId === att.id}
+                        disabled={sendingFinanceAttachmentId === att.id}
                         onClick={() => onSendAttachmentToFinance(att)}
                         data-testid={`mail-attachment-finance-${att.id}`}
+                        className="max-md:min-h-11"
                       >
-                        Đưa vào Tài chính
+                        {att.invoiceCandidate ? 'Gửi hóa đơn sang Tài chính' : 'Gửi sang Tài chính'}
                       </Button>
                     )}
                   </div>

@@ -1260,7 +1260,7 @@ export function CrossAuditPanel({
                       aria-expanded={isOpen}
                       data-testid={`pair-toggle-${pair.key}`}
                     >
-                      <span>{t('findingsCount', { count: String(pair.findings.length) })}</span>
+                      <span>{t('findingsCount', { count: pair.findings.length })}</span>
                       <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} />
                     </Button>
                   )}
@@ -1537,7 +1537,7 @@ function ManagerialPnlPanel({ pnl }: { pnl: ManagerialPnlOut }) {
                 id="pnl-sort-select"
                 value={sortKey}
                 onChange={(e) => setSortKey(e.target.value as ManagerialPnlSortKey)}
-                className="w-40 [&_select]:min-h-11"
+                className="w-auto min-w-44 [&_select]:min-h-11"
                 data-testid="managerial-pnl-sort"
               >
                 {MANAGERIAL_PNL_SORT_KEYS.map((key) => (
@@ -2144,7 +2144,7 @@ export function TaxFilingReceiptsPanel({
                 <NativeSelect
                   value={archivePeriod ?? month}
                   onChange={(e) => onArchivePeriodChange(e.target.value)}
-                  className="w-36 [&_select]:min-h-11"
+                  className="w-auto min-w-40 [&_select]:min-h-11"
                   data-testid="receipt-archive-period-filter"
                 >
                   {(() => {
@@ -2361,7 +2361,7 @@ export function InternationalMonthEndHubView({
                 </Label>
                 <NativeSelect
                   id={periodSelectId}
-                  className="w-40 [&_select]:min-h-11"
+                  className="w-auto min-w-44 [&_select]:min-h-11"
                   value={month}
                   onChange={(e) => onMonthChange(e.target.value)}
                   data-testid="intl-month-end-period-select"
@@ -3082,7 +3082,7 @@ export function MonthEndHubView({
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <span className="whitespace-nowrap">{t('monthLabel')}</span>
               <NativeSelect
-                className="w-40 [&_select]:min-h-11"
+                className="w-auto min-w-44 [&_select]:min-h-11"
                 value={month}
                 onChange={(e) => setMonth(e.target.value)}
                 data-testid="month-end-period-select"
@@ -3334,7 +3334,7 @@ export function MonthEndHubView({
         period={month}
         legalEntityId={entity.legalEntityId}
         ready={entity.ready && orgMatchesSlug && Boolean(orgQuery.data)}
-        isOwner={orgQuery.data ? orgMatchesSlug && orgQuery.data.role === 'owner' : true}
+        isOwner={orgMatchesSlug && orgQuery.data ? orgQuery.data.role === 'owner' : true}
         className="mb-4"
       />
 

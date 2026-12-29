@@ -42,6 +42,7 @@ import {
   zLocalDate,
   zLocalizationPack,
   zMe,
+  zOAuthAttemptProvider,
   zOAuthFinishResult,
   zOAuthProvider,
   zOAuthSelectInput,
@@ -77,6 +78,18 @@ import {
 } from './today.ts';
 import { zHomeLayoutSaveInput, zHomeLayoutView } from './home-layout.ts';
 import { zMemberNavPrefsSetInput, zMemberNavPrefsView } from './member-nav-prefs.ts';
+import {
+  zVyChannelArchiveInput,
+  zVyChannelAssignThreadInput,
+  zVyChannelAssignThreadResult,
+  zVyChannelCreateInput,
+  zVyChannelListInput,
+  zVyChannelListResult,
+  zVyChannelUpdateInput,
+  zVyChannelView,
+  zVyOutputsListInput,
+  zVyOutputsListResult,
+} from './vy-channels.ts';
 import { zLegalEntity, zLegalEntityInput } from './legal-entity.ts';
 import { zBuiltinRoleKey, zMemberRoles, zRoleAssignInput } from './roles.ts';
 import {
@@ -527,11 +540,11 @@ export const coreContractParts = {
     oauthStart: oc
       .input(z.object({ provider: zOAuthProvider, comments: z.boolean().optional() }))
       .output(z.object({ authorizeUrl: z.url({ protocol: /^https$/ }), state: zOAuthState, expiresAt: z.iso.datetime({ offset: true }) })),
-    // Authenticated orgless cross-tab recovery (#13286): resolves the orgSlug of an active unexpired OAuth attempt
-    // strictly for the signed-in owner/admin who started it, when browser sessionStorage is missing on callback.
+    // Authenticated orgless cross-tab recovery (#13286, #13595): resolves the orgSlug (and mailScope for Ludy Mail)
+    // of an active unexpired OAuth attempt strictly for the signed-in user who started it, when browser sessionStorage is missing on callback.
     oauthResolveAttempt: oc
-      .input(z.object({ provider: zOAuthProvider, state: zOAuthState }))
-      .output(z.object({ orgSlug: z.string().nullable() })),
+      .input(z.object({ provider: zOAuthAttemptProvider, state: zOAuthState }))
+      .output(z.object({ orgSlug: z.string().nullable(), mailScope: z.enum(['private', 'shared']).optional() })),
     oauthFinish: oc
       .input(z.object({ provider: zOAuthProvider, state: zOAuthState, code: z.string().min(1).max(2048) }))
       .output(zOAuthFinishResult),
@@ -567,6 +580,16 @@ export const coreContractParts = {
     activity: {
       list: oc.input(zVyActivityListInput.optional()).output(zVyActivityListResult),
       detail: oc.input(zVyActivityDetailInput).output(zVyActivityDetailResult),
+    },
+    channels: {
+      list: oc.input(zVyChannelListInput.optional()).output(zVyChannelListResult),
+      create: oc.input(zVyChannelCreateInput).output(zVyChannelView),
+      update: oc.input(zVyChannelUpdateInput).output(zVyChannelView),
+      archive: oc.input(zVyChannelArchiveInput).output(zVyChannelView),
+      assignThread: oc.input(zVyChannelAssignThreadInput).output(zVyChannelAssignThreadResult),
+    },
+    outputs: {
+      list: oc.input(zVyOutputsListInput.optional()).output(zVyOutputsListResult),
     },
     routines: {
       list: oc.input(zVyRoutineListInput.optional()).output(z.array(zVyRoutineView)),

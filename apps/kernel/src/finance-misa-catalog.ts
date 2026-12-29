@@ -45,6 +45,7 @@ export interface StoredMisaCatalogSlotView {
   readonly legalEntityId: string;
   readonly catalogSlot: MisaCatalogSlot;
   readonly entryCount: number;
+  readonly skippedCount: number;
   readonly syncMode: MisaCatalogSyncMode;
   readonly sourceSha256: string | null;
   readonly entries: ReadonlyArray<MisaCatalogEntryView>;
@@ -77,6 +78,7 @@ export function misaCatalogSummaryOf(view: StoredMisaCatalogSlotView): MisaCatal
     legalEntityId: view.legalEntityId,
     catalogSlot: view.catalogSlot,
     entryCount: view.entryCount,
+    skippedCount: view.skippedCount,
     syncMode: view.syncMode,
     sourceSha256: view.sourceSha256,
     updatedAt: view.updatedAt,
@@ -278,6 +280,7 @@ export async function runMisaCatalogSyncJob(params: {
       detectedSlot: extracted.detectedSlot,
       mode: source.mode,
       truncated: extracted.truncated,
+      skippedCount: extracted.skippedCount,
       sourceSha256: source.file.sha256.toLowerCase(),
       entries,
     },

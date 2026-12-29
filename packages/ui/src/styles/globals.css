@@ -374,6 +374,16 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /* Suppress native browser dropdown arrows on NativeSelect so only the single custom chevron renders (#13565). */
+  select[data-slot='native-select'] {
+    appearance: none;
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    background-image: none;
+  }
+  select[data-slot='native-select']::-ms-expand {
+    display: none;
+  }
   /* Reduced motion (DESIGN.md §7, #1605, #9198): never use a global 0.01ms !important reset. Spatial motion is opted
      into per-rule inside @media (prefers-reduced-motion: no-preference) below, while non-motion color/background
      hover transitions stay enabled. Smooth scrolling disables under reduce, and essential spinners keep turning
@@ -964,6 +974,24 @@
     --scroll-fade-b: var(--scroll-fade-b-size, var(--scroll-fade-size, min(12%, 2.5rem)));
   }
 }
+/* Prevent Chromium UA/base-select duplicate caret icons and multi-line wrapping inside NativeSelect (#13621). */
+[data-slot='native-select'] {
+  -webkit-appearance: none;
+  appearance: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Keep ::picker-icon and ::-ms-expand in separate rules so an unrecognized pseudo-element cannot drop the other. */
+[data-slot='native-select']::picker-icon {
+  display: none;
+}
+
+[data-slot='native-select']::-ms-expand {
+  display: none;
+}
+
 ::view-transition-group(.ludy-list-item) {
   animation-duration: 220ms;
   animation-timing-function: var(--ease-out-expo);

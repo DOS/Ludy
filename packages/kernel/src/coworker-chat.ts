@@ -41,7 +41,7 @@ import { offAppsOf } from './org-apps.ts';
 const COWORKER_TABLES = {
   ludy_kernel: {
     org_coworker_entitlement: columns(['org_id', 'id', 'coworker_key', 'status', 'billing_entitled', 'billing_disabled', 'external_agent_id', 'external_grant_id', 'external_grant_mode', 'removal_pending', 'updated_at', 'updated_by']),
-    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id', 'cached_events_at'], { title: 'pii', cached_events: 'pii' }),
+    member_coworker_thread: columns(['org_id', 'id', 'member_user_id', 'coworker_key', 'external_agent_id', 'external_session_id', 'archived_at', 'created_at', 'updated_at', 'pinned_at', 'task_id', 'proposal_id', 'cached_events_at', 'channel_id'], { title: 'pii', cached_events: 'pii' }),
     member_coworker_attachment: columns(
       [
         'org_id',
@@ -130,6 +130,8 @@ export type CoworkerExternalGrantMode = (typeof COWORKER_EXTERNAL_GRANT_MODES)[n
 export const COWORKER_EXTERNAL_ID_MAX_LEN = 128;
 export const COWORKER_THREAD_TITLE_MAX_LEN = 200;
 export const COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT = 200;
+// Of those, at most this many are tool results (#13586), so a tool-heavy thread does not push its messages out of the window.
+export const COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT = 60;
 // Keep compact JSON strictly below Postgres CHECK octet_length(cached_events::text) <= 524288
 // with comfortable margin for PostgreSQL jsonb::text whitespace formatting.
 export const COWORKER_THREAD_CACHED_EVENTS_MAX_BYTES = 480_000;
@@ -255,6 +257,7 @@ export interface CoworkerThreadView {
   pinnedAt: string | null;
   taskId: string | null;
   proposalId: string | null;
+  channelId: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -269,6 +272,7 @@ const THREAD_SELECT_COLUMNS = [
   'pinned_at',
   'task_id',
   'proposal_id',
+  'channel_id',
   'created_at',
   'updated_at',
 ] as const;
@@ -337,6 +341,21 @@ export const zCoworkerCachedEvent = z.discriminatedUnion('type', [
     eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
     usage: zCachedEventUsage.optional(),
   }),
+  // Finished tool steps of a turn (#13586): labels only, never a tool's arguments or output.
+  z.strictObject({
+    type: z.literal('agent.tool_result'),
+    sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    toolCallId: z.string().min(1).max(COWORKER_EXTERNAL_ID_MAX_LEN),
+    // Twice the relay's cut in characters: an astral character counts as two here.
+    tool: z.string().max(160).optional(),
+    status: z.enum(['ok', 'error']),
+    durationMs: z.number().int().min(0).optional(),
+    summary: z.string().max(400).optional(),
+    missingConnector: z.enum(['google_calendar', 'gmail']).optional(),
+    refs: z.array(z.strictObject({ type: z.enum(['task', 'proposal']), id: zId })).max(5).optional(),
+    runId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+    eventId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN).optional(),
+  }),
   z.strictObject({
     type: z.literal('session.status_idle'),
     sessionId: z.string().max(COWORKER_EXTERNAL_ID_MAX_LEN),
@@ -369,7 +388,16 @@ function parseStoredCachedEvents(raw: unknown): CoworkerCachedEvent[] {
   return out;
 }
 
-function mergeCachedEvents(
+type CachedToolResult = Extract<CoworkerCachedEvent, { type: 'agent.tool_result' }>;
+
+/** Same finished step: by event id, else by run and call id. A call id alone may be reused by a later turn. */
+function isSameToolResult(a: CachedToolResult, b: CachedToolResult): boolean {
+  if (a.eventId && b.eventId) return a.eventId === b.eventId;
+  return Boolean(a.runId) && a.runId === b.runId && a.toolCallId === b.toolCallId;
+}
+
+/** Adds a turn to the cache; a message or tool step a background refresh already stored is replaced in place. */
+export function mergeCachedEvents(
   existing: readonly CoworkerCachedEvent[],
   incoming: readonly CoworkerCachedEvent[],
 ): CoworkerCachedEvent[] {
@@ -390,6 +418,10 @@ function mergeCachedEvents(
         messageIndexById.set(ev.messageId, merged.length);
         merged.push(ev);
       }
+    } else if (ev.type === 'agent.tool_result') {
+      const existingIdx = merged.findIndex((m) => m.type === 'agent.tool_result' && isSameToolResult(m, ev));
+      if (existingIdx >= 0) merged[existingIdx] = ev;
+      else merged.push(ev);
     } else {
       merged.push(ev);
     }
@@ -397,14 +429,21 @@ function mergeCachedEvents(
   return merged;
 }
 
+/** Drops the oldest tool results past the cap, then the oldest events past the window. */
+export function windowCachedEvents<T extends { type: string }>(events: readonly T[]): readonly T[] {
+  let extraTools =
+    events.filter((ev) => ev.type === 'agent.tool_result').length - COWORKER_THREAD_CACHED_TOOL_RESULTS_MAX_COUNT;
+  const capped = extraTools > 0 ? events.filter((ev) => ev.type !== 'agent.tool_result' || extraTools-- <= 0) : events;
+  return capped.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
+    ? capped.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
+    : capped;
+}
+
 function trimCachedEventsToBudget(events: readonly CoworkerCachedEvent[]): {
   events: CoworkerCachedEvent[];
   serialized: string;
 } {
-  const windowed =
-    events.length > COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT
-      ? events.slice(-COWORKER_THREAD_CACHED_EVENTS_MAX_COUNT)
-      : events;
+  const windowed = windowCachedEvents(events);
   if (windowed.length === 0) {
     return { events: [], serialized: '[]' };
   }
@@ -493,6 +532,7 @@ function toThreadView(row: {
   pinned_at: Date | null;
   task_id: string | null;
   proposal_id: string | null;
+  channel_id: string | null;
   created_at: Date;
   updated_at: Date;
 }): CoworkerThreadView {
@@ -506,6 +546,7 @@ function toThreadView(row: {
     pinnedAt: row.pinned_at ? row.pinned_at.toISOString() : null,
     taskId: row.task_id,
     proposalId: row.proposal_id,
+    channelId: row.channel_id,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
   };
@@ -1555,6 +1596,7 @@ export const coworkerThreadList = defineQuery({
       includeArchived: z.boolean().optional(),
       taskId: zId.optional(),
       proposalId: zId.optional(),
+      channelId: zId.optional(),
       limit: z.number().int().min(1).max(100).optional(),
     })
     .refine((val) => !(val.taskId && val.proposalId), 'cannot filter by both taskId and proposalId'),
@@ -1577,6 +1619,9 @@ export const coworkerThreadList = defineQuery({
     }
     if (input.proposalId !== undefined) {
       query = query.where('proposal_id', '=', input.proposalId);
+    }
+    if (input.channelId !== undefined) {
+      query = query.where('channel_id', '=', input.channelId);
     }
     const rows = await query
       .orderBy(sql`pinned_at DESC NULLS LAST`)
@@ -1624,6 +1669,7 @@ export const coworkerThreadCreate = defineCommand({
       title: zOptionalTitle.nullable().optional(),
       taskId: zId.nullable().optional(),
       proposalId: zId.nullable().optional(),
+      channelId: zId.nullable().optional(),
     })
     .refine(
       (val) => !(val.taskId && val.proposalId),
@@ -1642,6 +1688,7 @@ export const coworkerThreadCreate = defineCommand({
       'title',
       'task_id',
       'proposal_id',
+      'channel_id',
       'updated_at',
     ]),
   ],
@@ -1649,6 +1696,18 @@ export const coworkerThreadCreate = defineCommand({
     const userId = requireUser(ctx);
     await requireVyUse(ctx);
     const title = sanitizeCoworkerThreadTitle(input.title);
+    if (input.channelId !== undefined && input.channelId !== null) {
+      const ownedChannel = await ctx.trx
+        .selectFrom('ludy_kernel.member_vy_channel')
+        .select(['id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('member_user_id', '=', userId)
+        .where('id', '=', input.channelId)
+        .executeTakeFirst();
+      if (!ownedChannel || ownedChannel.archived_at !== null) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh công việc này');
+      }
+    }
     let row;
     try {
       row = await ctx.trx
@@ -1662,12 +1721,13 @@ export const coworkerThreadCreate = defineCommand({
           title,
           task_id: input.taskId ?? null,
           proposal_id: input.proposalId ?? null,
+          channel_id: input.channelId ?? null,
           updated_at: sql<Date>`pg_catalog.now()`,
         })
         .returning(THREAD_SELECT_COLUMNS)
         .executeTakeFirstOrThrow();
     } catch (error) {
-      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId || input.channelId));
     }
     ctx.audit({
       thread_id: row.id,
@@ -1676,6 +1736,7 @@ export const coworkerThreadCreate = defineCommand({
       external_session_id: row.external_session_id,
       ...(row.task_id ? { task_id: row.task_id } : {}),
       ...(row.proposal_id ? { proposal_id: row.proposal_id } : {}),
+      ...(row.channel_id ? { channel_id: row.channel_id } : {}),
     });
     return toThreadView(row);
   },
@@ -1692,6 +1753,7 @@ export const coworkerThreadUpdate = defineCommand({
       pinned: z.boolean().optional(),
       taskId: zId.nullable().optional(),
       proposalId: zId.nullable().optional(),
+      channelId: zId.nullable().optional(),
       touch: z.boolean().optional(),
     })
     .refine(
@@ -1701,8 +1763,9 @@ export const coworkerThreadUpdate = defineCommand({
         val.pinned !== undefined ||
         val.taskId !== undefined ||
         val.proposalId !== undefined ||
+        val.channelId !== undefined ||
         val.touch === true,
-      'at least one field (title, archived, pinned, taskId, proposalId, or touch) is required',
+      'at least one field (title, archived, pinned, taskId, proposalId, channelId, or touch) is required',
     )
     .refine(
       (val) => !(val.taskId && val.proposalId),
@@ -1718,16 +1781,31 @@ export const coworkerThreadUpdate = defineCommand({
       'pinned_at',
       'task_id',
       'proposal_id',
+      'channel_id',
       'updated_at',
     ]),
   ],
   handler: async (ctx, input): Promise<CoworkerThreadView> => {
     const userId = requireUser(ctx);
+    if (input.channelId !== undefined && input.channelId !== null) {
+      await requireVyUse(ctx);
+      const ownedChannel = await ctx.trx
+        .selectFrom('ludy_kernel.member_vy_channel')
+        .select(['id', 'archived_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('member_user_id', '=', userId)
+        .where('id', '=', input.channelId)
+        .executeTakeFirst();
+      if (!ownedChannel || ownedChannel.archived_at !== null) {
+        throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh công việc này');
+      }
+    }
     const shouldBumpUpdatedAt =
       input.title !== undefined ||
       input.archived !== undefined ||
       input.taskId !== undefined ||
       input.proposalId !== undefined ||
+      input.channelId !== undefined ||
       input.touch === true;
     const setValues: UpdateObject<Database, 'ludy_kernel.member_coworker_thread'> = {
       ...(input.title !== undefined ? { title: sanitizeCoworkerThreadTitle(input.title) } : {}),
@@ -1743,6 +1821,7 @@ export const coworkerThreadUpdate = defineCommand({
       ...(input.proposalId !== undefined
         ? { proposal_id: input.proposalId, ...(input.proposalId !== null && input.taskId === undefined ? { task_id: null } : {}) }
         : {}),
+      ...(input.channelId !== undefined ? { channel_id: input.channelId } : {}),
       ...(shouldBumpUpdatedAt ? { updated_at: sql<Date>`pg_catalog.now()` } : {}),
     };
     let updateQuery = ctx.trx
@@ -1758,7 +1837,7 @@ export const coworkerThreadUpdate = defineCommand({
     try {
       row = await updateQuery.returning(THREAD_SELECT_COLUMNS).executeTakeFirst();
     } catch (error) {
-      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId));
+      mapThreadSubjectWriteError(error, Boolean(input.taskId || input.proposalId || input.channelId));
     }
     if (!row) {
       throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện này');
@@ -1771,6 +1850,7 @@ export const coworkerThreadUpdate = defineCommand({
       ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
       ...(input.taskId !== undefined ? { task_id: row.task_id } : {}),
       ...(input.proposalId !== undefined ? { proposal_id: row.proposal_id } : {}),
+      ...(input.channelId !== undefined ? { channel_id: row.channel_id } : {}),
     });
     return toThreadView(row);
   },
@@ -1926,6 +2006,7 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       threadId: zId.optional(),
       taskId: zId.optional(),
       proposalId: zId.optional(),
+      channelId: zId.optional(),
       mode: z.enum(['create_thread', 'send_message', 'list_events', 'interrupt']),
       requireConfigured: z.boolean(),
     }),
@@ -1955,6 +2036,7 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
       pinned_at: Date | null;
       task_id: string | null;
       proposal_id: string | null;
+      channel_id: string | null;
       created_at: Date;
       updated_at: Date;
       cached_events?: unknown;
@@ -1985,6 +2067,18 @@ const buildCoworkerChatPreflight = (billingSnapshot?: BillingSnapshotPort) =>
           .executeTakeFirst();
         if (!visibleProposal) {
           throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy công việc hoặc đề xuất liên kết');
+        }
+      }
+      if (input.channelId !== undefined) {
+        const ownedChannel = await ctx.trx
+          .selectFrom('ludy_kernel.member_vy_channel')
+          .select(['id', 'archived_at'])
+          .where('org_id', '=', ctx.orgId)
+          .where('member_user_id', '=', userId)
+          .where('id', '=', input.channelId)
+          .executeTakeFirst();
+        if (!ownedChannel || ownedChannel.archived_at !== null) {
+          throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy kênh công việc này');
         }
       }
     }

@@ -9,6 +9,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@ludy/ui/components/empty';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
+import { Skeleton } from '@ludy/ui/components/skeleton';
 import { cn } from '@ludy/ui/lib/utils';
 import {
   MailArchiveIcon,
@@ -45,6 +46,7 @@ export interface MailThreadListProps {
   onBulkMarkRead?: ((threadIds: string[]) => void) | undefined;
   onOpenFolders?: (() => void) | undefined;
   onCompose?: (() => void) | undefined;
+  loading?: boolean | undefined;
   hasMore?: boolean | undefined;
   loadingMore?: boolean | undefined;
   onLoadMore?: (() => void) | undefined;
@@ -55,6 +57,7 @@ const QUICK_FILTERS: ReadonlyArray<{ id: MailQuickFilter; label: string }> = [
   { id: 'all', label: 'Tất cả' },
   { id: 'unread', label: 'Chưa đọc' },
   { id: 'flagged', label: 'Gắn sao' },
+  { id: 'important', label: 'Quan trọng' },
   { id: 'attachments', label: 'Có tệp' },
 ];
 
@@ -113,6 +116,11 @@ function ThreadRowSummary({
             AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
           </Badge>
         )}
+        {aiEnabled && thread.isImportant && thread.aiTainted && (
+          <Badge variant="warning" data-testid={`mail-thread-ai-priority-${thread.id}`}>
+            Ưu tiên cao
+          </Badge>
+        )}
         {thread.labels.map((label) => (
           <Badge key={label} variant="outline">
             {label}
@@ -149,6 +157,7 @@ export function MailThreadList({
   onBulkMarkRead,
   onOpenFolders,
   onCompose,
+  loading = false,
   hasMore = false,
   loadingMore = false,
   onLoadMore,
@@ -312,12 +321,19 @@ export function MailThreadList({
       </header>
 
       <div className="flex-1 overflow-y-auto">
-        {threads.length === 0 ? (
+        {loading && threads.length === 0 ? (
+          <div role="status" data-testid="mail-thread-list-loading" className="flex flex-col gap-3 p-3">
+            <span className="sr-only">Đang tải hội thoại...</span>
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-16 w-full" />
+          </div>
+        ) : threads.length === 0 ? (
           <Empty data-testid="mail-thread-list-empty">
             <EmptyHeader>
               <EmptyTitle>Không có hội thoại nào</EmptyTitle>
               <EmptyDescription>
-                {searchQuery.trim()
+                {searchQuery.trim() || quickFilter !== 'all'
                   ? 'Thử đổi từ khóa tìm kiếm hoặc bỏ bộ lọc nhanh.'
                   : 'Thư mục này hiện đang trống.'}
               </EmptyDescription>

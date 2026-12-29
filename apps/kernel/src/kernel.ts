@@ -29,6 +29,7 @@ import {
   TodayWriter,
   WeeklyWriter,
   createAgentProvisioningHttpClient,
+  createFlowAiWriter,
   createProjectTriageThreadAi,
   createVyRoutineWriter,
   generateMessengerVyReplyText,
@@ -38,6 +39,7 @@ import {
   type AgentProvisioningPort,
   type ExternalAgentChatPort,
   type ExternalAgentConnectorsPort,
+  type FlowAiRunner,
   type InvoiceReader,
   type VyRoutineWriter,
 } from '@ludy/agent';
@@ -328,6 +330,8 @@ export interface KernelAdapters {
   adsAutopilotNoteWriter?: Pick<AdsAutopilotNoteWriter, 'comment'> | null;
   // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366); null falls back deterministically with zero model calls.
   vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
+  // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero model calls.
+  flowAiRunner?: FlowAiRunner | null;
   // Creative Asset Studio generator (Wave K2, #13207): generates visuals and 3 copy variants via AI; null falls back deterministically to branded templates.
   adsCreativeWriter?: Pick<AdsCreativeWriter, 'generate'> | null;
   // The Inbox's suggested intent and likely contacts (CV3, #2306) through the same endpoint; null: no suggestion, the inbox as it is.
@@ -1614,6 +1618,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     adsCampaignWriter: adapters.adsCampaignWriter ?? null,
     adsAutopilotNoteWriter: adapters.adsAutopilotNoteWriter ?? null,
     vyRoutineWriter: adapters.vyRoutineWriter ?? null,
+    flowAiRunner: adapters.flowAiRunner ?? null,
     adsCreativeWriter: adapters.adsCreativeWriter ?? null,
     dyBundleWriter: adapters.dyBundleWriter ?? null,
     emailReplyOptOutWriter: adapters.emailReplyOptOutWriter ?? null,
@@ -1723,6 +1728,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     }
     const stops: Array<() => Promise<void>> = [];
     // Shared Ludy Mail provider bundle so API connect/sandbox-seeding and worker sync share the same sandbox instance in `all` mode (#13558).
+    const sharedMailProvisioning = buildMailProvisioningFromConfig(config);
     const sharedMailProviders: MailProvidersBundle = {
       imapSmtp: new LudyMailImapSmtpConnector(),
       sandbox: new LudyMailSandboxConnector(),
@@ -2021,30 +2027,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
               config.AI_BASE_URL && config.AI_MODEL
                 ? { baseURL: config.AI_BASE_URL, apiKey: config.AI_API_KEY ?? null, model: config.AI_MODEL, supportsStructuredOutputs: config.AI_STRUCTURED_OUTPUTS === 'true', maxRetries: config.AI_MAX_RETRIES }
                 : null;
-            const mailProvisioning: MailboxProvisioningAdapter = (() => {
-              const prov = config.MAIL_PROVISION_PROVIDER;
-              if (prov === 'stalwart') {
-                if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
-                  throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
-                }
-                return createMailboxProvisioningAdapter({
-                  provider: 'stalwart',
-                  adminUrl: config.MAIL_PROVISION_ADMIN_URL,
-                  auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
-                  allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
-                  allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
-                });
-              }
-              if (prov === 'external_imap') {
-                return createMailboxProvisioningAdapter({ provider: 'external_imap' });
-              }
-              if (prov === 'sandbox') {
-                return createMailboxProvisioningAdapter({ provider: 'sandbox' });
-              }
-              return createMailboxProvisioningAdapter({
-                provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
-              });
-            })();
+            const mailProvisioning = sharedMailProvisioning;
             return { broker: resolved.broker, sandbox: config.CHANNEL_SANDBOX === 'true', bankFeedSandbox: config.BANK_FEED_SANDBOX === 'true', bankFeedHosted: bankFeedHostedOf(config), einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWritebackProviders: Object.keys(marketplaceStockWritersOf(config)), marketplaceAppPush: Object.keys(marketplacePartnerAppsOf(config)), misaAmis: Boolean(config.MISA_AMIS_CLIENT_ID), misaAsp: Boolean(config.MISA_ASP_CLIENT_ID), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmisProbeClient: misaAmisClientOf(config, probeAmisTransport()) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAspProbeClient: misaAspClientOf(config, probeAmisTransport()) } : {}), misaAmisPush: Boolean(config.MISA_AMIS_CLIENT_ID) && config.MISA_AMIS_PUSH === 'on', misaAspPush: Boolean(config.MISA_ASP_CLIENT_ID) && config.MISA_ASP_PUSH === 'on', emailSenderCheck: Boolean(config.INBOUND_AUTHSERV_ID), mailProvisioning, mailDns: createDnsRecordReader(), mailProvisioningDefaults: { mxTarget: config.MAIL_PROVISION_MX_TARGET, spfInclude: config.MAIL_PROVISION_SPF_INCLUDE }, adsLaunchProviders: Object.keys(adWritersOf(config)), adsPlatforms: adPlatformsOf(config), adsWriteAppShared: adsWriteAppsShared(config), bluesky: config.CHANNEL_BLUESKY === 'true', telegram: config.CHANNEL_TELEGRAM === 'true', mastodon: config.CHANNEL_MASTODON === 'true', discord: config.CHANNEL_DISCORD === 'true', wordpress: config.CHANNEL_WORDPRESS === 'true', ...(whatsappApp(config) && config.CHANNEL_WHATSAPP_VERIFY_TOKEN ? { whatsapp: whatsappApp(config) } : {}), connectors: channelConnectors(config), ...(oauthHubClient ? { oauthHub: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), ...(worker && workerUrl && resolved.broker.id !== 'none' ? { meetingHubCreator: { create: (req) => requireMeetingHubCreator().create(req), update: (req) => requireMeetingHubCreator().update(req), cancel: (req) => requireMeetingHubCreator().cancel(req) } } : {}), github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}), ...(config.GITHUB_APP_CLIENT_ID && config.GITHUB_APP_CLIENT_SECRET ? { appOAuth: { clientId: config.GITHUB_APP_CLIENT_ID, clientSecret: config.GITHUB_APP_CLIENT_SECRET } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders: sharedMailProviders, publicUrl: appUrl(config), apiUrl: config.PUBLIC_URL, ...(config.MEDIA_PEXELS_API_KEY ? { stockPhotos: createPexels({ apiKey: config.MEDIA_PEXELS_API_KEY, store }) } : {}), mediaUrls: createMediaUrls({ store }), ...(vapid ? { push: { publicKey: vapid.publicKey } } : {}), ...(resolved.nativePush ? { nativePush: true } : {}), ...(resolved.emailWriter ? { emailWriter: resolved.emailWriter } : {}), ...(messengerAiConfig ? { messengerVyResponder: (prompt: Readonly<{ system: string; user: string }>, signal: AbortSignal) => generateMessengerVyReplyText(messengerAiConfig, prompt, signal), projectTriageThreadAi: createProjectTriageThreadAi(messengerAiConfig), mailAi: createMailAiPort(messengerAiConfig) } : {}) };
           })(),
           ...(stream ? { stream } : {}),
@@ -2117,6 +2100,7 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             retainerRenewalWriter: resolved.inboxReader?.retainerRenewalWords ? { retainerRenewalWords: resolved.inboxReader.retainerRenewalWords.bind(resolved.inboxReader) } : null,
             meetingsBriefWriter: resolved.summaryModel ? createMeetingsBriefWriter(resolved.summaryModel) : null,
             vyRoutineWriter: resolved.vyRoutineWriter,
+            flowAiRunner: resolved.flowAiRunner,
             meetingsSummaryWriter: summaryEnabled(config) && resolved.summaryModel ? createMeetingsSummaryWriter(resolved.summaryModel) : null,
             extract: createExtractClient({ url: extractUrl, concurrency: extractConcurrency(config) }),
             inboundDomain: config.INBOUND_DOMAIN ?? null,
@@ -2133,7 +2117,8 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
             channels: (() => {
               const oauthHubClient = buildOAuthHubHttpClient(config);
               const mailProviders = sharedMailProviders;
-              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders, bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
+              const mailProvisioning = sharedMailProvisioning;
+              return { broker: resolved.broker, einvoiceProviders: einvoiceProvidersOf(config), marketplaceProviders: marketplaceProvidersOf(config), marketplaceStockWriters: marketplaceStockWritersOf(config), marketplacePartnerApps: marketplacePartnerAppsOf(config), ...(config.MISA_AMIS_CLIENT_ID ? { misaAmis: misaAmisClientOf(config) as AmisClient, ...(config.MISA_AMIS_PUSH === 'on' ? { misaAmisPush: true } : {}) } : {}), ...(config.MISA_ASP_CLIENT_ID ? { misaAsp: misaAspClientOf(config) as AmisClient, ...(config.MISA_ASP_PUSH === 'on' ? { misaAspPush: true } : {}) } : {}), conversationHistory: config.CHANNEL_ZALO_HISTORY === 'true', facebookHistory: config.CHANNEL_FACEBOOK_HISTORY === 'true', threadsHistory: config.CHANNEL_THREADS_HISTORY === 'true', youtubeHistory: config.CHANNEL_YOUTUBE_HISTORY === 'true', googleBusinessHistory: config.CHANNEL_GOOGLE_BUSINESS_HISTORY === 'true', tiktokShopHistory: config.CHANNEL_TIKTOK_SHOP_HISTORY === 'true', conversationMediaHosts: zaloMediaHostsOf(config.CHANNEL_ZALO_MEDIA_HOSTS), conversationMediaHostsBy: { whatsapp: zaloMediaHostsOf(config.CHANNEL_WHATSAPP_MEDIA_HOSTS) }, conversationAdapters: channelConversationAdapters(config), publishers: channelPublishers(config), refreshers: channelRefreshers(config), ...(oauthHubClient ? { oauthHubRevoker: oauthHubClient } : {}), calendars: calendarAdapters(config, resolved.broker.id !== 'none'), meetingPlatforms: meetingPlatformsOf(config), shippingCarriers: { ghn: createGhnShippingAdapter(), ghtk: createGhtkShippingAdapter(), viettel_post: createViettelPostShippingAdapter() }, github: createGithubClient({ transport: githubTransport(), ...(config.GITHUB_APP_ID && config.GITHUB_APP_PRIVATE_KEY ? { app: { appId: config.GITHUB_APP_ID, privateKeyPem: config.GITHUB_APP_PRIVATE_KEY } } : {}) }), gitlab: createGitlabClient({ transport: createGitlabTransport() }), bitbucket: createBitbucketClient({ transport: createBitbucketTransport() }), mailProviders, mailProvisioning, bankFeeds: bankFeedProviders({ sandbox: config.BANK_FEED_SANDBOX === 'true', sandboxWebhookSecret: config.BANK_FEED_SANDBOX_WEBHOOK_SECRET }), bankFeedHosted: bankFeedHostedOf(config), paymentCollectionHosted: paymentCollectionHostedOf(config), ...(process.env.TINGEE_DISBURSEMENT_SANDBOX_ENABLED === 'true' ? { paymentDisbursementSandbox: createSandboxDisbursementProvider() } : {}), ...(process.env.TINGEE_DISBURSEMENT_ENABLED === 'true' ? { paymentDisbursement: createTingeeDisbursementProvider({ allowlistedFetch: hostBoundFetch(TINGEE_DISBURSEMENT_HOSTS), ...(process.env.TINGEE_DISBURSEMENT_UAT === 'true' ? { host: TINGEE_DISBURSEMENT_UAT_HOST } : {}) }) } : {}), adPlatforms: adPlatformsOf(config), adRevokers: adRevokersOf(config), adWriters: adWritersOf(config), adPausers: adPausersOf(config), adActivators: adActivatorsOf(config), adManagers: adManagersOf(config), adStateReaders: adStateReadersOf(config) };
             })(),
             publicUrl: config.PUBLIC_URL,
             appUrl: appUrl(config),
@@ -2215,12 +2200,14 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
   }
 
   // The operator's org-purge role (#1024): the worker login is the only role that may execute ludy_kernel.org_purge
-  // and enter the system context the purge runs in. Its command deletes blobs, so only this runtime registers it.
+  // and enter the system context the purge runs in. Its command deletes blobs and revokes hosted mail principals,
+  // so only this runtime registers it.
   async function purgeOrg(argv: readonly string[]): Promise<number> {
     const workerUrl = config.WORKER_DATABASE_URL;
     if (!workerUrl) throw new Error('WORKER_DATABASE_URL is required for org-purge; run it in the worker container');
     const { pool, runtime } = buildRuntime(workerUrl, 'crove-operator', config.WORKER_DATABASE_POOL_MAX);
-    runtime.register({ commands: [orgPurgeCommand({ store: resolved.storage })] });
+    const mailProvisioning = buildMailProvisioningFromConfig(config);
+    runtime.register({ commands: [orgPurgeCommand({ store: resolved.storage, mailProvisioning })] });
     try {
       await assertRlsEnforced(pool);
       await assertSystemContextAccess(pool, 'granted');
@@ -2398,6 +2385,7 @@ export function defaultAdapters(config: Config): KernelAdapters {
           triageMail: createMailAiPort(aiConfig).triageThread,
         }
       : null,
+    flowAiRunner: aiConfig ? createFlowAiWriter(aiConfig) : null,
     adsCreativeWriter: aiConfig ? new AdsCreativeWriter({ ...aiConfig, ...(config.AI_IMAGE_MODEL ? { imageModel: config.AI_IMAGE_MODEL } : {}) }) : null,
     dyBundleWriter: aiConfig ? new DyBundleWriter(aiConfig) : null,
     emailReplyOptOutWriter: aiConfig ? new EmailReplyOptOutWriter(aiConfig) : null,
@@ -2435,6 +2423,33 @@ export function defaultAdapters(config: Config): KernelAdapters {
     agentProvisioning: config.externalAgentGateway ? createAgentProvisioningHttpClient(config.externalAgentGateway) : NOOP_AGENT_PROVISIONING_PORT,
     signHashAnchor: resolveHashAnchorProviderFromConfig(config),
   };
+}
+
+// Builds the hosted company mailbox provisioning adapter from deployment configuration so API, worker,
+// and org-purge share identical provider resolution (#13566).
+function buildMailProvisioningFromConfig(config: Config): MailboxProvisioningAdapter {
+  const prov = config.MAIL_PROVISION_PROVIDER;
+  if (prov === 'stalwart') {
+    if (!config.MAIL_PROVISION_ADMIN_URL || !config.MAIL_PROVISION_ADMIN_TOKEN) {
+      throw new Error('MAIL_PROVISION_PROVIDER=stalwart requires MAIL_PROVISION_ADMIN_URL and MAIL_PROVISION_ADMIN_TOKEN');
+    }
+    return createMailboxProvisioningAdapter({
+      provider: 'stalwart',
+      adminUrl: config.MAIL_PROVISION_ADMIN_URL,
+      auth: { type: 'bearer', token: config.MAIL_PROVISION_ADMIN_TOKEN },
+      allowInsecureLocalHttp: isLocalUrl(config.PUBLIC_URL),
+      allowPrivateHosts: isLocalUrl(config.PUBLIC_URL),
+    });
+  }
+  if (prov === 'external_imap') {
+    return createMailboxProvisioningAdapter({ provider: 'external_imap' });
+  }
+  if (prov === 'sandbox') {
+    return createMailboxProvisioningAdapter({ provider: 'sandbox' });
+  }
+  return createMailboxProvisioningAdapter({
+    provider: isLocalUrl(config.PUBLIC_URL) ? 'sandbox' : 'external_imap',
+  });
 }
 
 // The worker's detective security alerts (#996): the thresholds, and the prober's webhook when it is set. A webhook the

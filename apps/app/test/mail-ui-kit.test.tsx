@@ -347,7 +347,7 @@ describe('Ludy Mail Slice 3a utilities and static security invariants', () => {
     expect(MAIL_FOLDER_LABELS.inbox).toBe('Hộp thư đến');
     expect(MAIL_AI_CATEGORY_LABELS.invoice).toBe('Hóa đơn');
     expect(MAIL_ACCOUNT_STATUS_LABELS.needs_reauth).toBe('Cần kết nối lại');
-    expect(MAIL_SHORTCUTS.map((s) => s.key)).toEqual(expect.arrayContaining(['j', 'k', 'r', 'c', 'Escape']));
+    expect(MAIL_SHORTCUTS.map((s) => s.key)).toEqual(expect.arrayContaining(['j', 'k', 'r', 'a', 'f', 'e', 's', '#', 'c', 'Escape']));
   });
 
   it('has zero raw HTML injection sinks and zero coworker chatbot triggers across apps/app/src/components/mail', () => {
@@ -623,6 +623,226 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
       pressKey(workspace, 'c');
     });
     expect(container.querySelector('[data-testid="mail-composer"]')).not.toBeNull();
+  });
+
+  it('archives, trashes, stars, replies to all and forwards from the keyboard (#13617)', async () => {
+    const onArchiveThreads = vi.fn();
+    const onTrashThreads = vi.fn();
+    const onToggleStar = vi.fn();
+    const onComposerDraftChange = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+      onArchiveThreads,
+      onTrashThreads,
+      onToggleStar,
+      onComposerDraftChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    const searchInput = container.querySelector('[data-testid="mail-search-input"]')!;
+    const press = async (node: FakeDomNode, key: string, extra: Record<string, unknown> = {}) => {
+      await act(async () => {
+        pressKey(node, key, extra);
+      });
+    };
+
+    // Typing in search and holding a key move nothing.
+    for (const key of ['e', '#', 's', 'a', 'f']) {
+      await press(searchInput, key);
+      await press(workspace, key, { repeat: true });
+    }
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+    expect(onToggleStar).not.toHaveBeenCalled();
+    expect(onComposerDraftChange).not.toHaveBeenCalled();
+
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledWith(['th-1']);
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenCalledWith(['th-1']);
+    await press(workspace, 's');
+    expect(onToggleStar).toHaveBeenCalledWith('th-1', true);
+
+    // Ticked threads win over the open one while the list is on screen.
+    await act(async () => {
+      const box = container.querySelector('[data-testid="mail-thread-check-th-2"]')!;
+      const input = box.parentNode!.querySelectorAll('input').find((el) => el.type === 'checkbox')!;
+      input.checked = true;
+      clickNode(input);
+    });
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-1']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const retick = container
+      .querySelector('[data-testid="mail-thread-check-th-2"]')!
+      .parentNode!.querySelectorAll('input')
+      .find((el) => el.type === 'checkbox')!;
+    await act(async () => {
+      retick.checked = true;
+      clickNode(retick);
+    });
+    await press(workspace, '#');
+    expect(onTrashThreads).toHaveBeenLastCalledWith(['th-2']);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]')!);
+    });
+
+    await press(workspace, 'a');
+    expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'reply_all' }));
+    // An open composer blocks the list shortcuts.
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    await press(workspace, 'Escape');
+    await press(workspace, 'f');
+    expect(onComposerDraftChange).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'forward' }));
+    await press(workspace, 'Escape');
+
+    // An open dialog owns the keyboard.
+    const dialog = new FakeDomNode(1, 'div');
+    dialog.setAttribute('role', 'dialog');
+    container.appendChild(dialog);
+    await press(workspace, 'e');
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    container.removeChild(dialog);
+
+    // A viewer cannot move or star.
+    await rerender(
+      <MailWorkspace {...props} mailboxes={SAMPLE_MAILBOXES.map((mb) => ({ ...mb, role: 'viewer' as const }))} />,
+    );
+    for (const key of ['e', '#', 's']) await press(workspace, key);
+    expect(onArchiveThreads).toHaveBeenCalledTimes(1);
+    expect(onTrashThreads).toHaveBeenCalledTimes(3);
+    expect(onToggleStar).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the latest message with its files, and only once it has loaded (#13633)', async () => {
+    const onComposerDraftChange = vi.fn();
+    const withFiles: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        ...SAMPLE_THREAD_DETAIL.messages.map((message) => ({
+          ...message,
+          attachments: message.attachments.map((att) => ({ ...att, sha256: 'a'.repeat(64), storageKey: `mail/org/${att.id}` })),
+        })),
+        // A reply that never went out is not the message to pass on.
+        { ...SAMPLE_MESSAGE_HTML, id: 'msg-failed', direction: 'outbound', status: 'failed', bodyText: 'Chưa gửi được', attachments: [] },
+      ],
+    };
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: null,
+      initialMobilePane: 'reader',
+      onComposerDraftChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    await act(async () => {
+      pressKey(workspace, 'f');
+    });
+    expect(onComposerDraftChange).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="mail-live-region"]')!.textContent).toContain('Chưa có nội dung thư');
+
+    await rerender(<MailWorkspace {...props} activeThreadDetail={withFiles} />);
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-forward-btn"]')!);
+    });
+    const draft = onComposerDraftChange.mock.lastCall![0] as MailComposerDraft;
+    expect(draft).toMatchObject({ mode: 'forward', to: [], cc: [], subject: 'Fwd: Báo giá Q1 và hóa đơn điện tử' });
+    expect(draft.bodyText).toContain(SAMPLE_MESSAGE_HTML.bodyText);
+    expect(draft.bodyText).not.toContain('Chưa gửi được');
+    expect(draft.attachments.map((att) => att.id)).toEqual(['att-1', 'att-2']);
+    expect(container.querySelector('[data-testid="mail-composer-attachment-att-2"]')).not.toBeNull();
+  });
+
+  it('moves nothing from the keyboard when the open thread is hidden or no longer listed (#13617)', async () => {
+    const onArchiveThreads = vi.fn();
+    const onTrashThreads = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      onArchiveThreads,
+      onTrashThreads,
+    };
+    // Narrow screen on the list pane: the first thread is preselected but the user has not opened it.
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+
+    // Reader open, but the thread has left the list (already archived).
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-thread-select-th-1"]') ??
+        container.querySelector('[data-testid="mail-thread-item-th-1"]')!);
+    });
+    await rerender(<MailWorkspace {...props} threads={SAMPLE_THREADS.slice(1)} />);
+    await act(async () => {
+      pressKey(workspace, 'e');
+      pressKey(workspace, '#');
+    });
+    expect(onArchiveThreads).not.toHaveBeenCalled();
+    expect(onTrashThreads).not.toHaveBeenCalled();
+  });
+
+  it('leaves a way back to the list when the open thread is closed on a phone (#13617)', async () => {
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      quickFilter: 'unread',
+      selectedThreadId: 'th-1',
+      activeThreadDetail: SAMPLE_THREAD_DETAIL,
+      initialMobilePane: 'reader',
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    // Archiving in a filtered view closes the thread and opens no other one.
+    await rerender(<MailWorkspace {...props} selectedThreadId={null} activeThreadDetail={null} />);
+    expect(container.querySelector('[data-testid="mail-reader-empty"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-reader-back-btn"]')!);
+    });
+    const workspace = container.querySelector('[data-testid="mail-workspace"]')!;
+    expect(workspace.getAttribute('data-mobile-pane')).toBe('list');
+  });
+
+  it('shows threads as given when the parent filters on the server, and a loading state instead of the empty one (#13617)', async () => {
+    const onQuickFilterChange = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      quickFilter: 'unread',
+      onQuickFilterChange,
+    };
+    const { container, rerender } = await mountNode(<MailWorkspace {...props} />);
+    // th-2 is read: the parent kept the opened row, so it is not filtered out again here.
+    expect(container.querySelector('[data-testid="mail-thread-item-th-2"]')).not.toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-filter-important"]')!);
+    });
+    expect(onQuickFilterChange).toHaveBeenCalledWith('important');
+
+    await rerender(<MailWorkspace {...props} threads={[]} threadsLoading />);
+    expect(container.querySelector('[data-testid="mail-thread-list-loading"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="mail-thread-list-empty"]')).toBeNull();
+    await rerender(<MailWorkspace {...props} threads={[]} />);
+    expect(container.querySelector('[data-testid="mail-thread-list-empty"]')).not.toBeNull();
   });
 
   it('enforces cross-mailbox tenancy isolation and read-only viewer role when switching mailboxes', async () => {
@@ -994,5 +1214,216 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(outContainer.querySelector('[data-testid="mail-chip-to-an@company.test"]')).toBeNull();
     expect(outContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
     expect(outContainer.querySelector('[data-testid="mail-chip-cc-an@company.test"]')).toBeNull();
+
+    // 5. Reply-all skips trailing saved drafts so original inbound Cc recipients are preserved.
+    await domHarness.teardownScopedDom();
+    const threadWithTrailingDraft: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        SAMPLE_MESSAGE_HTML,
+        {
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-vy-draft-last',
+          direction: 'outbound',
+          status: 'draft',
+          from: { address: 'an@company.test', name: 'Nguyễn An' },
+          to: [{ address: 'khach@partner.example', name: 'Trần Bình' }],
+          cc: [],
+          tainted: true,
+          sentAt: '2026-12-28T05:00:00.000Z',
+        },
+      ],
+    };
+    const { container: draftSkipContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={threadWithTrailingDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      clickNode(draftSkipContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
+    expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+
+    // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
+    await domHarness.teardownScopedDom();
+    const sharedSessionDraft: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      draftId: null,
+      threadId: SAMPLE_THREAD_DETAIL.id,
+      mode: 'reply',
+      replyToMessageId: 'msg-1',
+      to: ['khach@partner.example'],
+      subject: 'Re: Báo giá Q1 và hóa đơn điện tử',
+      bodyText: 'Ban dau',
+      draftVersion: 1,
+      resetNonce: 42,
+    };
+    const { container: persistContainer, rerender: rerenderPersist } = await mountNode(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInput = persistContainer.querySelector('textarea[data-testid="mail-composer-body-input"]')!;
+    await act(async () => {
+      setInputValue(bodyInput, 'Noi dung dang soan chua kip luu');
+    });
+    await rerenderPersist(
+      <MailThreadReader
+        thread={threadBDetail}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputAfterSwitch = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputAfterSwitch.value).toBe('Noi dung dang soan chua kip luu');
+
+    // Transitioning thread -> null (e.g. search empties list) -> thread also keeps unsaved edits intact.
+    await rerenderPersist(
+      <MailThreadReader
+        thread={null}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputWhenNull = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputWhenNull.value).toBe('Noi dung dang soan chua kip luu');
+
+    await rerenderPersist(
+      <MailThreadReader
+        thread={SAMPLE_THREAD_DETAIL}
+        composerDraft={sharedSessionDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    const bodyInputRestored = persistContainer.querySelector(
+      'textarea[data-testid="mail-composer-body-input"]',
+    ) as unknown as { value: string };
+    expect(bodyInputRestored.value).toBe('Noi dung dang soan chua kip luu');
+
+    // 7. Expanding a collapsed message invokes onMessageExpand so expired preview tickets can re-mint (#13569).
+    await domHarness.teardownScopedDom();
+    const onMessageExpand = vi.fn();
+    const twoMsgThread: MailThreadDetailView = {
+      ...SAMPLE_THREAD_DETAIL,
+      messages: [
+        SAMPLE_MESSAGE_HTML,
+        {
+          ...SAMPLE_MESSAGE_HTML,
+          id: 'msg-2-latest',
+          sentAt: '2026-12-28T06:00:00.000Z',
+        },
+      ],
+    };
+    const { container: expandContainer } = await mountNode(
+      <MailThreadReader
+        thread={twoMsgThread}
+        onMessageExpand={onMessageExpand}
+      />,
+    );
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
+    expect(onMessageExpand).toHaveBeenCalledWith(SAMPLE_MESSAGE_HTML.id);
+    // Collapsing again does not re-trigger onMessageExpand.
+    await act(async () => {
+      clickNode(expandContainer.querySelector(`button[data-testid="mail-message-toggle-${SAMPLE_MESSAGE_HTML.id}"]`)!);
+    });
+    expect(onMessageExpand).toHaveBeenCalledTimes(1);
+
+    // 8. Before iframe onLoad (lazy offscreen or expired ticket re-mint), newer URLs are adopted;
+    // once loaded, proactive background refreshes keep src stable without mid-read reload,
+    // while pruning expired URLs or toggling remote images updates src immediately (#13569).
+    await domHarness.teardownScopedDom();
+    const { container: frameContainer, rerender: rerenderFrame } = await mountNode(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t1-expired',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    const frameEl = frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')!;
+    expect(frameEl.getAttribute('src')).toBe('/api/mail/message-preview?ticket=t1-expired');
+    // Before load fires (lazy/expired), re-minted URL replaces the expired one immediately.
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t2-fresh',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Once iframe finishes loading, proactive background refresh keeps mounted src pinned.
+    await act(async () => {
+      frameContainer
+        .querySelector('iframe[data-testid="mail-message-iframe"]')!
+        .dispatchEvent({ type: 'load', bubbles: false, cancelable: false });
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t3-bg-refresh',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t2-fresh');
+    // Pruning an expired URL (null) and re-minting adopts the new ticket.
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: null,
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t4-reminted');
+    await act(async () => {
+      clickNode(frameContainer.querySelector('button[data-testid="mail-show-remote-images-btn"]')!);
+    });
+    await rerenderFrame(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: '/api/mail/message-preview?ticket=t4-reminted',
+          htmlPreviewWithImagesUrl: '/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1',
+        }}
+      />,
+    );
+    expect(
+      frameContainer.querySelector('iframe[data-testid="mail-message-iframe"]')?.getAttribute('src'),
+    ).toBe('/api/mail/message-preview?ticket=t4-img&allowRemoteImages=1');
   });
 });

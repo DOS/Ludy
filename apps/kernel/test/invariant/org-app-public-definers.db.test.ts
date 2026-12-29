@@ -200,15 +200,42 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
   // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
+  // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608 / main Step 0 #13620): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
+  // #13619 (Epic #13392 Slice 3, Step 0, ADR-0049): sealed-context definers for short-lived post-meeting summary email previews (graduated to EXEMPT in Step 1).
   [
-    'ludy_kernel.personal_data_redact_vy_channels(text,text)',
-    'ludy_kernel owner-only sealed-context PDPL erasure definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = user, ctx_verified role = owner, text_mention_pattern validation, and >=10-digit guard) redacting matching member_vy_channel.name rows across the org in place and returning only the integer row count without exposing private channel text or IDs (#13588)',
-    { reason: '#13588 (Vy Workspace v2 Slice 4 Step 0b: owner-only PDPL cross-member channel redaction definer; Batch 106 promotion graduates to EXEMPT)', expires: '2027-07-31' },
+    'ludy_meetings.is_briefing_morning_mail(uuid,uuid)',
+    'sealed-context boolean RLS helper restricting calendar_agenda member_briefing reads strictly to live meetings.morning mails (so meetings.summary_ready mail renders read zero calendar_agenda rows); returns boolean only (#13619)',
+    { reason: '#13619 (Slice 3 morning-mail guard on calendar_agenda_read RLS, Step 1 PR pending)', expires: '2027-07-31' },
   ],
   [
-    'ludy_kernel.personal_data_count_vy_channels(text,text)',
-    'ludy_kernel owner-only sealed-context PDPL count definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = user, ctx_verified role = owner, and text_mention_pattern validation) returning only the integer count of other members matching member_vy_channel.name rows for short-number kept disclosure without exposing private channel text or IDs (#13588)',
-    { reason: '#13588 (Vy Workspace v2 Slice 4 Step 0b: owner-only PDPL cross-member channel count definer; Batch 106 promotion graduates to EXEMPT)', expires: '2027-07-31' },
+    'ludy_meetings.is_briefing_summary_preview_reader(uuid,uuid,uuid,uuid,boolean,uuid)',
+    'sealed-context boolean RLS helper for ludy_meetings.summary_mail_preview inside member_briefing (verifies ludy_worker, active org/member, live meetings.summary_ready mail_message bound to meeting/run/recipient, and recorder or opted-in internal meeting_reader membership); returns boolean only (#13619)',
+    { reason: '#13619 (Slice 3 sealed post-meeting summary mail preview RLS helper, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_meetings.summary_mail_preview_clear(uuid)',
+    'ADR-0053 keeping duty clearing ludy_meetings.summary_mail_preview rows for ctx_org_id on redaction, draft purge, or delete (requires ctx_org_id and system actor or meeting recorder); returns integer count only (#13619)',
+    { reason: '#13619 (Slice 3 post-meeting summary mail preview clear definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_meetings.summary_mail_preview_counts()',
+    'sealed-context PDPL personal-data finder count definer for ludy_meetings.summary_mail_preview (requires ctx_org_id, ctx_user_id, owner/admin); returns per-member counts only, never text (#13619)',
+    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL counts definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_meetings.summary_mail_preview_erase(text,text)',
+    'ADR-0053 keeping duty erasing matching ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619)',
+    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL erase definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_meetings.summary_mail_preview_erase_for(text,text,uuid[],boolean,uuid[])',
+    'ADR-0053 keeping duty erasing scoped ludy_meetings.summary_mail_preview rows on owner PDPL erasure (requires ctx_org_id, ctx_user_id, owner); returns integer count only (#13619)',
+    { reason: '#13619 (Slice 3 post-meeting summary mail preview PDPL scoped erase definer, Step 1 PR pending)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_meetings.summary_mail_preview_upsert(uuid,uuid,uuid,uuid,text,boolean,text,jsonb,jsonb,timestamp with time zone)',
+    'sealed-context definer writing bounded 36h post-meeting summary preview rows for active org/meetings app and active non-viewer meeting recorder (refuses member_briefing; requires worker system actor or recorder user actor); returns void (#13619)',
+    { reason: '#13619 (Slice 3 post-meeting summary mail preview upsert definer, Step 1 PR pending)', expires: '2027-07-31' },
   ],
 ];
 
@@ -1000,6 +1027,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.vy_routine_has_ledger_proposal(uuid,uuid)', 'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)'],
   ['ludy_kernel.vy_routine_run_has_ledger_proposal(uuid,uuid)', 'non-recursive sealed-context RLS boolean helper checking p_org_id = ctx_org_id() and whether an org-scoped non-private vy_routine_run has a linked ledger proposal for chief_accountant read-only visibility; returns boolean only (#13531)'],
   ['ludy_kernel.vy_routine_run_settle_proposal(uuid,text,text,uuid)', 'sealed-context settlement definer (requires ctx_org_id, ctx_actor_type IN (user, system) bound to p_actor_type/p_actor_id, system-only expiry, and matching terminal proposal status/decided_by); appends human_decision/completed vy_activity_step and settles waiting_approval runs once zero pending proposals remain without widening user write RLS on vy_routine tables (#13531)'],
+  // Vy Workspace v2 Slice 4 (#13588, graduated from Step 0b #13608, Refs #13271): owner-only PDPL cross-member channel redaction and count definers.
+  ['ludy_kernel.personal_data_redact_vy_channels(text,text)', 'ludy_kernel owner-only sealed-context PDPL erasure definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = user, ctx_verified role = owner, text_mention_pattern validation, and >=10-digit guard) redacting matching member_vy_channel.name rows across the org in place (clamped to 1..80 chars) and returning only the integer row count without exposing private channel text or IDs (#13588)'],
+  ['ludy_kernel.personal_data_count_vy_channels(text,text)', 'ludy_kernel owner-only sealed-context PDPL count definer (requires ctx_org_id, ctx_user_id, ctx_actor_type() = user, ctx_verified role = owner, and text_mention_pattern validation) returning only the integer count of other members matching member_vy_channel.name rows for owner-only disclosure without exposing private channel text or IDs (#13588)'],
 ];
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

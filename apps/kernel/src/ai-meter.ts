@@ -160,15 +160,16 @@ class RuntimeMeter implements AiMeter {
     );
   }
 
-  async step(call: AiCall, step: AiStep): Promise<void> {
+  async step(call: AiCall, step: AiStep): Promise<string | null> {
     if (step.outcome === 'refused' && !this.refusedStepLimiter.take(call.orgId).allowed) {
-      return;
+      return null;
     }
-    await this.runtime.execute(
+    const result = await this.runtime.execute<{ recorded: boolean; stepId?: string }>(
       this.authority.kind === 'system' ? 'kernel.ai.step.record' : 'kernel.ai.step.record_member',
       stepInput(call, step, this.options.price, call.agentId),
       this.as(call.orgId),
     );
+    return typeof result?.stepId === 'string' ? result.stepId : null;
   }
 
   async release(call: AiCall, reservationId: string): Promise<void> {
@@ -239,11 +240,16 @@ export function memberVyRunMeter(params: {
       );
     },
     // The actor is the system's (its type says so): the system command is the right door, and the member-owned run is named by the call, which the member's own meters write through record_member.
-    step: async (call: AiCall, step: AiStep): Promise<void> => {
+    step: async (call: AiCall, step: AiStep): Promise<string | null> => {
       if (step.outcome === 'refused' && !refusedStepLimiter.take(params.orgId).allowed) {
-        return;
+        return null;
       }
-      await params.runtime.execute('kernel.ai.step.record', stepInput(call, step, params.price, params.agentId), { actor: params.actor, orgId: params.orgId });
+      const result = await params.runtime.execute<{ recorded: boolean; stepId?: string }>(
+        'kernel.ai.step.record',
+        stepInput(call, step, params.price, params.agentId),
+        { actor: params.actor, orgId: params.orgId },
+      );
+      return typeof result?.stepId === 'string' ? result.stepId : null;
     },
     release: async (_call: AiCall, reservationId: string): Promise<void> => {
       await params.runtime.execute(

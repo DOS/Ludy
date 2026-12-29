@@ -292,6 +292,13 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         if (reason === 'consecutive_failures') return t('text.flow_paused_consecutive_failures');
         return t('text.flow_paused_other');
       }
+      case 'kernel.flow_rate_limited': {
+        const cap = n.detail.cap;
+        if (cap === 'org_active') return t('text.flow_rate_limited_concurrency');
+        if (cap === 'flow_hour' || cap === 'flow_day') return t('text.flow_rate_limited_flow_quota');
+        if (cap === 'org_hour' || cap === 'org_day') return t('text.flow_rate_limited_org_quota');
+        return t('text.flow_rate_limited_other');
+      }
       case 'email.guard_paused':
         return t('text.email_guard_paused');
       case 'email.api_guard_paused':
@@ -307,6 +314,19 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         const reason = emailDomainFailingReason(n.detail.reason);
         return t(`text.email_domain_failing_${reason}`, { domain });
       }
+      case 'mail.hosted_mailbox_password_rotated':
+        return t(
+          n.detail.mode === 'manual_required'
+            ? 'text.mail_hosted_mailbox_password_manual_required'
+            : 'text.mail_hosted_mailbox_password_rotated',
+          {
+            email: n.detail.emailAddress ?? '',
+          },
+        );
+      case 'mail.hosted_domain_ownership_failing':
+        return t('text.mail_hosted_domain_ownership_failing', {
+          domain: n.detail.domain ?? '',
+        });
       case 'sign.approval_requested':
         return t('text.sign_approval_requested', { round: n.detail.round ?? '1' });
       case 'sign.approval_approved':
@@ -395,6 +415,8 @@ export function useNotificationTitle() {
         return titles('kernel_flow_notice');
       case 'kernel.flow_paused':
         return titles('kernel_flow_paused');
+      case 'kernel.flow_rate_limited':
+        return titles('kernel_flow_rate_limited');
       case 'email.guard_paused':
         return titles('email_guard_paused');
       case 'email.api_guard_paused':
@@ -403,6 +425,10 @@ export function useNotificationTitle() {
         return titles('crm_zns_cap_reached');
       case 'email.domain_failing':
         return titles('email_domain_failing');
+      case 'mail.hosted_mailbox_password_rotated':
+        return titles('mail_hosted_mailbox_password_rotated');
+      case 'mail.hosted_domain_ownership_failing':
+        return titles('mail_hosted_domain_ownership_failing');
       case 'kernel.personal_data_notice':
         return titles('kernel_personal_data_notice');
       case 'finance.bank_attention':

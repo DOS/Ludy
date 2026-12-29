@@ -21,6 +21,8 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
   const RECORDS = [
     'email.hook.record',
     'finance.einvoice.notice_mail_settle',
+    'mail.hosted_domain.complete_claim_release',
+    'mail.hosted_mailbox.ack_revoke',
     'mail.message.record_send',
     'meetings.hook.record',
     'messenger.hook.record',
@@ -77,6 +79,7 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'hr.chat.reseal',
       'hr.payroll.employee.erase',
       'hr.recruiting.candidate.erase',
+      'mail.hosted_domain.begin_claim_release',
       'mail.mailbox.disconnect',
       'mail.mailbox.finish_disconnect',
       'mail.mailbox.revoke_for_member',
@@ -105,14 +108,10 @@ describe('definitions that run while their app is off for an org (ADR-0053)', ()
       'social.review_link.revoke',
     ].sort();
     // Step 1 of 2 (Refs #5914, ADR-0063 section 7): hr.minutes_copy.delete and meetings.minutes.detach_hr remove an attached HR copy of meeting minutes while HR or Teamwork is off. notes.share_link.revoke (#8344), notes.notebook_share_link.revoke (#10619), projects.intake_form.revoke (#8342), projects.calendar_feed.revoke (#9409), sign.anchor.record (#9180 -> #9230), email.hook.record (#10370), messenger.hook.record (#11757), and crm.rep_mailbox.{disconnect,finish_disconnect} (#13111, Step 0b #13158) graduated.
-    // Ludy Mail Slice 1 (#13414) graduated mail.mailbox.{disconnect,finish_disconnect,revoke_for_member}; Slice 2b (#13487) graduated mail.message.record_send into RECORDS.
-    // Step 0 of 2 for Ludy Mail Phase 2 Slice 5b P2 hardening (#13566, Refs #13355): hosted domain claim release lock/completion and hosted mailbox credential rotation ack must still record outcomes while Mail is off.
+    // Ludy Mail Slice 1 (#13414) graduated mail.mailbox.{disconnect,finish_disconnect,revoke_for_member}; Slice 2b (#13487) graduated mail.message.record_send into RECORDS; Slice 5b hardening (#13566, Step 0 #13605 / main Step 0 #13620) graduated mail.hosted_domain.{begin_claim_release,complete_claim_release} and mail.hosted_mailbox.ack_revoke.
     const pending = new Set([
       'hr.minutes_copy.delete',
       'meetings.minutes.detach_hr',
-      'mail.hosted_domain.begin_claim_release',
-      'mail.hosted_domain.complete_claim_release',
-      'mail.hosted_mailbox.ack_revoke',
     ]);
     expect(named(commands).filter((name) => !pending.has(name))).toEqual([...current, ...RECORDS, ...SIGN_KEEPING, ...TAKEDOWN, ...TAKEDOWN_NOTICE].sort());
   });

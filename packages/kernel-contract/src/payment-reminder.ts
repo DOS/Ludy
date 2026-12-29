@@ -233,6 +233,9 @@ export const zPaymentReminderSend = z.object({
   // 3-stage and multi-channel delivery selectors (#7985, Wave 63b; defaults to overdue + email when omitted).
   stage: zReminderStage.optional(),
   channel: zReminderChannel.optional(),
+  // Pinned normalized recipient email at proposal/draft time (anti-BEC four-eyes guard, #13631):
+  // when set, execution rejects fail-closed if the customer's current email differs.
+  expectedRecipientEmail: z.string().trim().toLowerCase().pipe(z.email().max(320)).optional(),
 });
 export type PaymentReminderSend = z.infer<typeof zPaymentReminderSend>;
 

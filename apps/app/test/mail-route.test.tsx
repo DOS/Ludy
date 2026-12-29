@@ -12,6 +12,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it } from 'vitest';
 import type {
+  MailAiDraftReplyResult,
   MailAttachmentFinderItem,
   MailFolderView,
   MailMailboxView,
@@ -22,14 +23,32 @@ import type {
 import { MailAttachmentsPanel } from '../src/components/mail/mail-attachments-panel.tsx';
 import {
   appendSignatureToBody,
+  buildAutoMarkReadKey,
+  buildForwardContent,
   buildMailboxSignatures,
+  canDisconnectMailbox,
+  computePreviewTicketRefreshDelayMs,
+  computePreviewTicketRetryDelayMs,
   extractDraftConflict,
+  mapAiDraftResultToComposer,
   mapFolderToUi,
   mapMailboxToUi,
+  mapMessageToUi,
   mapServerDraftToComposer,
   mapThreadDetailToUi,
   mapThreadSummaryToUi,
+  mergeComposerFieldChange,
+  mergeThreadPages,
+  quickFilterToThreadListInput,
+  resolveActiveThreadId,
+  resolveDraftReloadThreadId,
+  resolveMailCrossAppCapabilities,
+  resolveReplyThreadingHeaders,
+  resolveServerDraftMode,
+  shouldAbortSendAfterUploadWait,
+  shouldApplyAiDraftToComposer,
 } from '../src/components/mail/mail-mappers.ts';
+import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { catalog } from '../src/i18n/runtime.ts';
@@ -250,10 +269,305 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     };
     const composer = mapServerDraftToComposer(draftMsg, 'reply', sigs[0]!.id, 2);
     expect(composer.draftId).toBe(draftMsg.id);
+    expect(composer.threadId).toBe(draftMsg.threadId);
     expect(composer.draftVersion).toBe(4);
     expect(composer.draftContentHash).toBe('b'.repeat(64));
     expect(composer.resetNonce).toBe(2);
     expect(composer.attachments).toHaveLength(1);
+  });
+
+  it('handles #13569 Slice 3b P2 follow-up helpers (composer merge, reload threadId, ticket refresh, manager disconnect, auto-mark read)', () => {
+    // 1. Composer field merge keeps newer server draftId/version/attachments while preserving user edits.
+    const serverUpdatedDraft = {
+      draftId: 'draft-1',
+      threadId: 'thr-draft-own',
+      mode: 'new' as const,
+      replyToMessageId: null,
+      to: ['khach@partner.example'],
+      cc: [],
+      bcc: [],
+      subject: 'Bao gia',
+      bodyText: 'Ban goc',
+      attachments: [
+        { id: 'att-1', filename: 'bao-gia.pdf', sizeBytes: 1024, contentType: 'application/pdf' },
+      ],
+      signatureId: null,
+      draftVersion: 3,
+      draftContentHash: 'c'.repeat(64),
+      visibility: 'author_only' as const,
+      cautionNote: 'Kiem tra so tien truoc khi gui.',
+      resetNonce: 1,
+    };
+    const staleChildFieldEdit = {
+      ...serverUpdatedDraft,
+      draftVersion: 2,
+      draftContentHash: 'b'.repeat(64),
+      attachments: [],
+      cautionNote: undefined,
+      bodyText: 'Ban goc + sua them',
+    };
+    const merged = mergeComposerFieldChange(serverUpdatedDraft, staleChildFieldEdit);
+    expect(merged.bodyText).toBe('Ban goc + sua them');
+    expect(merged.draftId).toBe('draft-1');
+    expect(merged.threadId).toBe('thr-draft-own');
+    expect(merged.draftVersion).toBe(3);
+    expect(merged.draftContentHash).toBe('c'.repeat(64));
+    expect(merged.attachments).toHaveLength(1);
+    expect(merged.cautionNote).toBe('Kiem tra so tien truoc khi gui.');
+
+    // 2. 409 DRAFT_CONFLICT reload uses the draft's own threadId (never falls back to unrelated Inbox thread on new compose).
+    expect(
+      resolveDraftReloadThreadId({ mode: 'new', threadId: 'thr-draft-own' }, null, 'thr-inbox-other'),
+    ).toBe('thr-draft-own');
+    expect(
+      resolveDraftReloadThreadId({ mode: 'new', threadId: null }, 'thr-reply-ctx', 'thr-inbox-other'),
+    ).toBeNull();
+    expect(
+      resolveDraftReloadThreadId({ mode: 'reply', threadId: 'thr-reply-own' }, 'thr-reply-ctx', 'thr-other'),
+    ).toBe('thr-reply-own');
+    expect(
+      resolveDraftReloadThreadId({ mode: 'reply', threadId: null }, 'thr-reply-ctx', 'thr-other'),
+    ).toBe('thr-reply-ctx');
+    expect(viMessages.ludyMail.draftConflictNotFound).toBeTruthy();
+    expect(en.ludyMail.draftConflictNotFound).toBeTruthy();
+
+    // 3. Proactive HTML preview ticket refresh schedules before expiry, clamps safely, and retries with bounded backoff.
+    expect(computePreviewTicketRefreshDelayMs(600)).toBe(570_000);
+    expect(computePreviewTicketRefreshDelayMs(60)).toBe(30_000);
+    expect(computePreviewTicketRefreshDelayMs(15)).toBe(10_000);
+    expect(computePreviewTicketRefreshDelayMs(Number.NaN)).toBe(10_000);
+    expect(computePreviewTicketRetryDelayMs(0)).toBe(15_000);
+    expect(computePreviewTicketRetryDelayMs(1)).toBe(30_000);
+    expect(computePreviewTicketRetryDelayMs(3)).toBe(120_000);
+    expect(computePreviewTicketRetryDelayMs(4)).toBe(120_000);
+    expect(computePreviewTicketRetryDelayMs(5)).toBeNull();
+
+    // 3b. Send aborts when an awaited attachment upload fails or when composer session changes.
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 3,
+        uploadFailuresBefore: 0,
+        uploadFailuresAfter: 1,
+      }),
+    ).toBe('upload_failed');
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 4,
+        uploadFailuresBefore: 0,
+        uploadFailuresAfter: 0,
+      }),
+    ).toBe('session_changed');
+    expect(
+      shouldAbortSendAfterUploadWait({
+        expectedSessionId: 3,
+        currentSessionId: 3,
+        uploadFailuresBefore: 1,
+        uploadFailuresAfter: 1,
+      }),
+    ).toBeNull();
+
+    // 4. Shared-mailbox manager can disconnect even when org-level canManageShared is false,
+    // while downgraded org viewers (canConnect = false) remain fail-closed.
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'manager' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'org_admin' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'manager' }, false, false)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'sender' }, true, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'sender' }, false, true)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'shared', callerRole: 'viewer' }, false, true)).toBe(false);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'owner' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'manager' }, false, true)).toBe(true);
+    expect(canDisconnectMailbox({ scope: 'private', callerRole: 'viewer' }, true, true)).toBe(false);
+
+    // 5. Auto-mark read key changes whenever new unread messages arrive on a previously read thread.
+    const keyInitial = buildAutoMarkReadKey(SAMPLE_CONTRACT_THREAD);
+    const keySame = buildAutoMarkReadKey({ ...SAMPLE_CONTRACT_THREAD });
+    const keyNewReply = buildAutoMarkReadKey({
+      ...SAMPLE_CONTRACT_THREAD,
+      lastMessageAt: '2026-12-28T11:00:00.000Z',
+      messageCount: 2,
+      unreadCount: 1,
+    });
+    expect(keyInitial).toBe(keySame);
+    expect(keyNewReply).not.toBe(keyInitial);
+
+    // 6. Reply threading headers never leak In-Reply-To / References from another viewed thread.
+    const threadBLoaded = {
+      thread: { id: 'thr-b' },
+      messages: [
+        {
+          id: 'msg-b-1',
+          status: 'received' as const,
+          rfcMessageId: '<secret-thread-b@partner.example>',
+          referencesIds: ['<secret-root-b@partner.example>'],
+        },
+      ],
+    };
+    expect(
+      resolveReplyThreadingHeaders({
+        mode: 'reply',
+        draftId: null,
+        replyToMessageId: null,
+        resolvedThreadId: 'thr-a',
+        capturedReply: { threadId: 'thr-a', inReplyTo: undefined, referencesIds: undefined },
+        loadedThreadDetail: threadBLoaded,
+      }),
+    ).toEqual({ inReplyTo: undefined, referencesIds: undefined });
+    expect(
+      resolveReplyThreadingHeaders({
+        mode: 'reply',
+        draftId: null,
+        replyToMessageId: 'msg-b-1',
+        resolvedThreadId: 'thr-b',
+        capturedReply: null,
+        loadedThreadDetail: threadBLoaded,
+      }),
+    ).toEqual({
+      inReplyTo: '<secret-thread-b@partner.example>',
+      referencesIds: ['<secret-root-b@partner.example>', '<secret-thread-b@partner.example>'],
+    });
+  });
+
+  it('sends each quick filter to the server and merges filtered pages without losing the opened row (#13617)', () => {
+    expect(quickFilterToThreadListInput('all')).toEqual({});
+    expect(quickFilterToThreadListInput('unread')).toEqual({ unreadOnly: true });
+    expect(quickFilterToThreadListInput('flagged')).toEqual({ flaggedOnly: true });
+    expect(quickFilterToThreadListInput('important')).toEqual({ importantOnly: true });
+    expect(quickFilterToThreadListInput('attachments')).toEqual({ attachmentsOnly: true });
+
+    const row = (id: string, hour: string, unreadCount = 1): MailThreadSummaryView => ({
+      ...SAMPLE_CONTRACT_THREAD,
+      id,
+      lastMessageAt: `2026-12-28T${hour}:00:00.000Z`,
+      unreadCount,
+    });
+    const ids = (rows: MailThreadSummaryView[]) => rows.map((item) => item.id);
+    const firstPage = [row('t-10', '10'), row('t-08', '08')];
+
+    // Later pages: duplicates go, and rows read since they were loaded leave the Unread view.
+    const laterPages = [row('t-08', '08'), row('t-07', '07'), row('t-06', '06', 0)];
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'unread', keptThreads: [] }))).toEqual([
+      't-10',
+      't-08',
+      't-07',
+    ]);
+    expect(ids(mergeThreadPages({ firstPage, laterPages, quickFilter: 'all', keptThreads: [] }))).toEqual([
+      't-10',
+      't-08',
+      't-07',
+      't-06',
+    ]);
+
+    // The opened row is read now, so the server left it out: it keeps its place, and is never listed twice.
+    const kept = row('t-09', '09', 0);
+    expect(ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [kept] }))).toEqual([
+      't-10',
+      't-09',
+      't-08',
+    ]);
+    expect(
+      ids(mergeThreadPages({ firstPage, laterPages: [], quickFilter: 'unread', keptThreads: [row('t-08', '08', 0)] })),
+    ).toEqual(['t-10', 't-08']);
+    expect(
+      ids(mergeThreadPages({ firstPage: [], laterPages: [], quickFilter: 'unread', keptThreads: [kept] })),
+    ).toEqual(['t-09']);
+    // Every row opened in this view stays, whatever the order they were opened in.
+    expect(
+      ids(
+        mergeThreadPages({
+          firstPage,
+          laterPages: [],
+          quickFilter: 'unread',
+          keptThreads: [row('t-05', '05', 0), kept],
+        }),
+      ),
+    ).toEqual(['t-10', 't-09', 't-08', 't-05']);
+  });
+
+  it('forwards the original text and files, never Bcc, and signs above the forwarded message (#13633)', () => {
+    const file = SAMPLE_CONTRACT_MESSAGE.attachments[0]!;
+    const message = mapMessageToUi(
+      {
+        ...SAMPLE_CONTRACT_MESSAGE,
+        fromName: 'Đối tác\nBcc: x@evil.example',
+        ccAddresses: [{ email: 'ketoan@company.test', name: null }],
+        bccAddresses: [{ email: 'hidden@company.test', name: 'Hidden' }],
+        attachments: [
+          { ...file, id: 'photo', filename: 'photo.png', contentType: 'image/png', isInline: true, contentId: 'photo' },
+          file,
+          { ...file, id: 'scan', filename: 'scan.pdf', contentType: 'application/pdf', isInline: true, contentId: 'scan' },
+        ],
+      },
+      {},
+    );
+    const forward = buildForwardContent(message, 'vi');
+    expect(forward.bodyText.startsWith('\n\n---------- Thư được chuyển tiếp ----------\nTừ: ')).toBe(true);
+    expect(forward.bodyText).toContain('Từ: Đối tác Bcc: x@evil.example <partner@sandbox.example>\n');
+    expect(forward.bodyText).toContain('\nTiêu đề: Báo giá Q1\n');
+    expect(forward.bodyText).toContain('\nĐến: Phòng Kinh doanh <sales@company.test>\nCc: ketoan@company.test\n\nNội dung mẫu.');
+    expect(forward.bodyText).not.toContain('hidden@company.test');
+    expect(forward.attachments.map((a) => a.filename)).toEqual(['hoa-don-mau.xml', 'photo.png', 'scan.pdf']);
+    expect(forward.attachments[0]).toMatchObject({ sha256: file.sha256, storageKey: file.storageKey });
+
+    const english = buildForwardContent(message, 'en');
+    expect(english.bodyText).toContain('---------- Forwarded message ----------\nFrom: ');
+
+    // The draft limits of mail.draft.save: 200,000 characters, 20 files and 25 MB. Every cut is written in the text.
+    const big = buildForwardContent(
+      {
+        ...message,
+        bodyText: 'x'.repeat(200_000),
+        attachments: Array.from({ length: 23 }, (_, i) => ({ ...message.attachments[0]!, id: `f-${i}` })),
+      },
+      'vi',
+    );
+    expect(big.bodyText.length).toBeLessThan(190_000);
+    expect(big.bodyText.endsWith('[Nội dung thư gốc quá dài nên đã được cắt bớt]')).toBe(true);
+    expect(big.attachments).toHaveLength(20);
+    expect(big.bodyText).toContain('[Không đính kèm được 3 tệp vì vượt giới hạn 20 tệp hoặc 25 MB mỗi thư]');
+    const heavy = buildForwardContent(
+      {
+        ...message,
+        attachments: [20, 10, 5].map((mb) => ({ ...message.attachments[0]!, id: `${mb}`, sizeBytes: mb * 1024 * 1024 })),
+      },
+      'en',
+    );
+    expect(heavy.attachments.map((a) => a.id)).toEqual(['20', '5']);
+    expect(heavy.bodyText).toContain('[1 file(s) not attached');
+
+    // The forwarded text already holds the signature: the sender's note is still signed, once, above it.
+    const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
+    const signature = sigs[0]!.markdown.trim();
+    const own = buildForwardContent({ ...message, bodyText: `Chào anh,\n\n--\n${signature}` }, 'vi');
+    const signed = appendSignatureToBody(`Nhờ em xem giúp.${own.bodyText}`, sigs[0]!.id, sigs);
+    expect(signed.startsWith(`Nhờ em xem giúp.\n\n--\n${signature}\n\n---------- Thư được chuyển tiếp`)).toBe(true);
+    expect(signed.split(signature)).toHaveLength(3);
+    expect(appendSignatureToBody(signed, sigs[0]!.id, sigs)).toBe(signed);
+
+    const draft = { inReplyTo: '<msg-1@sandbox.example>', ccAddresses: [] };
+    expect(resolveServerDraftMode({ ...draft, bodyText: signed })).toBe('forward');
+    expect(resolveServerDraftMode({ ...draft, bodyText: 'Chào anh' })).toBe('reply');
+    expect(resolveServerDraftMode({ ...draft, bodyText: '', ccAddresses: [{ email: 'a@b.test' }] })).toBe('reply_all');
+    expect(resolveServerDraftMode({ ...draft, bodyText: '', inReplyTo: null })).toBe('new');
+  });
+
+  it('never opens a thread by itself in a filtered list, so Unread is not marked read one by one (#13617)', () => {
+    const threads = [{ id: 't-1' }, { id: 't-2' }];
+    const base = { directOpenThreadId: null, threads, listSettled: true };
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'all' })).toBe('t-1');
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: undefined, quickFilter: 'unread' })).toBeNull();
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-2', quickFilter: 'unread' })).toBe('t-2');
+    // The open thread stays open when the filter hides its row.
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'unread' })).toBe('t-9');
+    // Unfiltered: an unknown id falls back to the first thread once the list has settled.
+    expect(resolveActiveThreadId({ ...base, requestedThreadId: 't-9', quickFilter: 'all' })).toBe('t-1');
+    expect(
+      resolveActiveThreadId({ ...base, listSettled: false, requestedThreadId: 't-9', quickFilter: 'all' }),
+    ).toBe('t-9');
+    expect(
+      resolveActiveThreadId({ ...base, directOpenThreadId: 't-9', requestedThreadId: 't-9', quickFilter: 'all' }),
+    ).toBe('t-9');
   });
 
   it('maintains full VI and EN i18n parity for ludyMail and workplace mail quick pin', () => {
@@ -322,6 +636,343 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(htmlEn).toContain('Download');
   });
 
+  it('maps Slice 4c AI triage/summary/action items, attachment financeFileId, Vy draft replies, and cross-app capability gating', () => {
+    const triagedThread: MailThreadSummaryView = {
+      ...SAMPLE_CONTRACT_THREAD,
+      isImportant: true,
+      aiCategory: 'invoice',
+      aiSummary: 'Khách hàng gửi hóa đơn Q1 cần đối chiếu.',
+      aiActionItems: [
+        { title: 'Đối chiếu hóa đơn Q1', dueDate: '2026-12-30', ownerHint: 'Kế toán' },
+      ],
+      aiTainted: true,
+    };
+    const mappedSummary = mapThreadSummaryToUi(triagedThread);
+    expect(mappedSummary.aiCategory).toBe('invoice');
+    expect(mappedSummary.aiSummary).toBe('Khách hàng gửi hóa đơn Q1 cần đối chiếu.');
+    expect(mappedSummary.aiTainted).toBe(true);
+    expect(mappedSummary.aiActionItems).toEqual([
+      {
+        id: `${triagedThread.id}-ai-action-0`,
+        title: 'Đối chiếu hóa đơn Q1',
+        dueHint: '2026-12-30',
+        assigneeHint: 'Kế toán',
+      },
+    ]);
+
+    // Unknown AI category strings normalize safely to null.
+    expect(mapThreadSummaryToUi({ ...triagedThread, aiCategory: 'unknown_cat' }).aiCategory).toBeNull();
+
+    // Attachment financeFileId is preserved from contract DTO.
+    const stampedAttachmentMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      attachments: [
+        {
+          ...SAMPLE_CONTRACT_MESSAGE.attachments[0]!,
+          financeFileId: '66666666-6666-4666-8666-666666666666',
+        },
+      ],
+    };
+    const detail = mapThreadDetailToUi(
+      { thread: triagedThread, messages: [stampedAttachmentMsg] },
+      {},
+    );
+    expect(detail.messages[0]?.attachments[0]?.financeFileId).toBe(
+      '66666666-6666-4666-8666-666666666666',
+    );
+
+    // Vy reply draft result maps into author_only tainted composer draft (never auto-sent).
+    const aiDraftResult: MailAiDraftReplyResult = {
+      draft: {
+        message: {
+          ...SAMPLE_CONTRACT_MESSAGE,
+          id: '77777777-7777-4777-8777-777777777777',
+          status: 'draft',
+          direction: 'outbound',
+          draftVisibility: 'author_only',
+          draftVersion: 1,
+          draftContentHash: 'c'.repeat(64),
+          subject: 'Re: Báo giá Q1',
+          bodyText: 'Chào anh/chị, bên mình đã nhận được hóa đơn Q1.',
+          tainted: true,
+          attachments: [],
+        },
+        threadId: SAMPLE_CONTRACT_THREAD.id,
+        draftVersion: 1,
+        draftContentHash: 'c'.repeat(64),
+        draftVisibility: 'author_only',
+      },
+      cautionNote: 'Kiểm tra kỹ số tiền trước khi gửi.',
+      aiState: 'used',
+      source: 'ai',
+      tainted: true,
+      draftVisibility: 'author_only',
+      humanApprovalRequired: true,
+    };
+    const composerDraft = mapAiDraftResultToComposer(aiDraftResult, 'reply', 5);
+    expect(composerDraft.draftId).toBe('77777777-7777-4777-8777-777777777777');
+    expect(composerDraft.visibility).toBe('author_only');
+    expect(composerDraft.tainted).toBe(true);
+    expect(composerDraft.signatureId).toBeNull();
+    expect(composerDraft.cautionNote).toBe('Kiểm tra kỹ số tiền trước khi gửi.');
+    expect(composerDraft.draftContentHash).toBe('c'.repeat(64));
+
+    // Vy draft with server-sanitized signature (blank lines stripped) never gets a duplicate signature appended.
+    const blankLineSig = buildMailboxSignatures({
+      ...SAMPLE_CONTRACT_MAILBOX,
+      signatureMarkdown: 'Trân trọng,\n\nPhòng Kinh doanh',
+    });
+    const vyBodyWithSanitizedSig = 'Chào anh/chị,\n\nTrân trọng,\nPhòng Kinh doanh';
+    expect(
+      appendSignatureToBody(vyBodyWithSanitizedSig, composerDraft.signatureId, blankLineSig),
+    ).toBe(vyBodyWithSanitizedSig);
+
+    // Reopening a saved Vy draft preserves To, Cc, Bcc, inReplyTo, and attachments verbatim.
+    const savedVyDraftMsg: MailMessageView = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      id: '88888888-8888-4888-8888-888888888888',
+      status: 'draft',
+      direction: 'outbound',
+      inReplyTo: '<msg-1@sandbox.example>',
+      toAddresses: [{ email: 'partner@sandbox.example', name: 'Đối tác Mẫu' }],
+      ccAddresses: [{ email: 'ketoan@company.test', name: 'Kế toán' }],
+      bccAddresses: [{ email: 'audit@company.test', name: 'Kiểm soát' }],
+      draftVisibility: 'author_only',
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      tainted: true,
+    };
+    const detailWithSavedVyDraft = mapThreadDetailToUi(
+      { thread: triagedThread, messages: [stampedAttachmentMsg, savedVyDraftMsg] },
+      {},
+    );
+    expect(detailWithSavedVyDraft.aiReplyDraft).toMatchObject({
+      id: savedVyDraftMsg.id,
+      mode: 'reply_all',
+      replyToMessageId: '<msg-1@sandbox.example>',
+      to: ['partner@sandbox.example'],
+      cc: ['ketoan@company.test'],
+      bcc: ['audit@company.test'],
+      draftVersion: 2,
+      draftContentHash: 'd'.repeat(64),
+      visibility: 'author_only',
+      tainted: true,
+    });
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments).toHaveLength(1);
+    expect(detailWithSavedVyDraft.aiReplyDraft?.attachments?.[0]?.filename).toBe('hoa-don-mau.xml');
+
+    // Stale/in-flight Vy draft guard protects bodyText, attachments, Bcc, extra Cc, and saved drafts.
+    const emptyUnsavedReply = {
+      ...composerDraft,
+      draftId: null,
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      bodyText: '',
+      attachments: [],
+    };
+    const emptySnapshot = {
+      to: ['partner@sandbox.example'],
+      cc: [],
+      bcc: [],
+      subject: emptyUnsavedReply.subject,
+      bodyText: '',
+      attachmentIds: [],
+    };
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(true);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(true);
+    // Typing body text during pending request blocks overwrite.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: emptySnapshot,
+        currentDraft: { ...emptyUnsavedReply, bodyText: 'Nội dung người dùng vừa gõ' },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with an attachment blocks overwrite so file is never orphaned.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, attachmentIds: ['att-1'] },
+        currentDraft: {
+          ...emptyUnsavedReply,
+          attachments: [
+            { id: 'att-1', filename: 'bao-gia.pdf', sizeBytes: 1024, contentType: 'application/pdf' },
+          ],
+        },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Empty body with user-added Bcc or extra Cc blocks overwrite so recipients are never lost.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, bcc: ['boss@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, bcc: ['boss@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: { ...emptySnapshot, cc: ['ketoan@company.test'] },
+        currentDraft: { ...emptyUnsavedReply, cc: ['ketoan@company.test'] },
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    // Session change or composer opened while in-flight blocks overwrite.
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 1,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: emptyUnsavedReply,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+    expect(
+      shouldApplyAiDraftToComposer({
+        requestedSessionId: 1,
+        currentSessionId: 2,
+        requestedThreadId: SAMPLE_CONTRACT_THREAD.id,
+        currentThreadId: SAMPLE_CONTRACT_THREAD.id,
+        requestedDraftSnapshot: null,
+        currentDraft: null,
+        generatedTo: ['partner@sandbox.example'],
+        generatedCc: [],
+      }),
+    ).toBe(false);
+
+    // Cross-app capabilities gate cleanly on org modules and caller roles.
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'member',
+        mailboxRole: 'sender',
+        messengerEnabled: true,
+        projectsEnabled: false,
+        crmEnabled: true,
+        financeEnabled: false,
+      }),
+    ).toEqual({
+      canForwardToChat: true,
+      canCreateTask: false,
+      canLinkCrm: true,
+      canSendToFinance: false,
+    });
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'viewer',
+        mailboxRole: 'manager',
+        messengerEnabled: true,
+        projectsEnabled: true,
+        crmEnabled: true,
+        financeEnabled: true,
+      }),
+    ).toEqual({
+      canForwardToChat: false,
+      canCreateTask: false,
+      canLinkCrm: false,
+      canSendToFinance: false,
+    });
+    expect(
+      resolveMailCrossAppCapabilities({
+        orgRole: 'owner',
+        mailboxRole: 'viewer',
+        messengerEnabled: true,
+        projectsEnabled: true,
+        crmEnabled: true,
+        financeEnabled: true,
+      }),
+    ).toEqual({
+      canForwardToChat: false,
+      canCreateTask: false,
+      canLinkCrm: false,
+      canSendToFinance: false,
+    });
+
+    // MailThreadReader hides all Vy AI triggers when AI is off and surfaces them when AI is on.
+    const aiOffHtml = renderToStaticMarkup(
+      <MailThreadReader
+        thread={detail}
+        aiEnabled={false}
+        onRequestAiSummary={() => undefined}
+        onRequestAiDraft={() => undefined}
+      />,
+    );
+    expect(aiOffHtml).not.toContain('mail-ai-summarize-btn');
+    expect(aiOffHtml).not.toContain('mail-reader-ai-draft-btn');
+    expect(aiOffHtml).not.toContain('mail-ai-summary-card');
+    expect(aiOffHtml).not.toContain('mail-reader-ai-priority');
+    expect(aiOffHtml).toContain('Đã gửi sang Tài chính');
+
+    const aiOnHtml = renderToStaticMarkup(
+      <MailThreadReader
+        thread={detail}
+        aiEnabled
+        aiSummaryDetail={{
+          threadId: detail.id,
+          summary: 'Tóm tắt ngắn gọn từ Vy.',
+          bullets: ['Đã kèm hóa đơn XML'],
+          keyDecisions: ['Chốt báo giá Q1'],
+          openQuestions: ['Xác nhận ngày thanh toán?'],
+          nextSteps: ['Gửi sang Tài chính'],
+          aiState: 'used',
+          source: 'ai',
+          persisted: true,
+        }}
+        onRequestAiSummary={() => undefined}
+        onRequestAiDraft={() => undefined}
+      />,
+    );
+    expect(aiOnHtml).toContain('mail-ai-summarize-btn');
+    expect(aiOnHtml).toContain('mail-reader-ai-draft-btn');
+    expect(aiOnHtml).toContain('mail-ai-summary-card');
+    expect(aiOnHtml).toContain('mail-reader-ai-priority');
+    expect(aiOnHtml).toContain('Tóm tắt ngắn gọn từ Vy.');
+  });
+
   it('enforces SPDX, zero em dashes, zero dangerouslySetInnerHTML, and strict Vy-only boundary across new mail routes', () => {
     const routeFiles = [
       fileURLToPath(new URL('../src/routes/mail.tsx', import.meta.url)),
@@ -329,6 +980,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       fileURLToPath(new URL('../src/components/mail/mail-mappers.ts', import.meta.url)),
       fileURLToPath(new URL('../src/components/mail/mail-settings-dialog.tsx', import.meta.url)),
       fileURLToPath(new URL('../src/components/mail/mail-attachments-panel.tsx', import.meta.url)),
+      fileURLToPath(new URL('../src/components/mail/mail-cross-app-dialogs.tsx', import.meta.url)),
     ];
     for (const filePath of routeFiles) {
       const source = readFileSync(filePath, 'utf8');

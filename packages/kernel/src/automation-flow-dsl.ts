@@ -305,6 +305,13 @@ export function interpolateFlowTemplate(
       const stepMap = context.steps.get(stepId);
       if (stepMap) {
         resolved = stepMap.get(fieldKey);
+        if (resolved === undefined && parts.length === 4) {
+          const parent = stepMap.get(parts[2]!);
+          const childKey = parts[3]!;
+          if (parent && typeof parent === 'object' && !Array.isArray(parent) && Object.hasOwn(parent, childKey)) {
+            resolved = (parent as Record<string, unknown>)[childKey];
+          }
+        }
         if (resolved !== undefined && taintedStepIds.has(stepId)) {
           usedTainted = true;
         }

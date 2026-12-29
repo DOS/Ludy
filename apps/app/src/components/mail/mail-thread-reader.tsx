@@ -26,9 +26,11 @@ import {
   formatMailAddress,
   formatMailTimestamp,
 } from './mail-utils.ts';
+import { latestForwardableMessage } from './mail-mappers.ts';
 import type {
   MailAiActionItem,
   MailAiReplyDraftProposal,
+  MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
   MailComposerMode,
@@ -41,6 +43,12 @@ import type {
 export interface MailThreadReaderProps {
   thread: MailThreadDetailView | null;
   aiEnabled?: boolean | undefined;
+  aiSummaryDetail?: MailAiSummaryDetail | null | undefined;
+  aiSummaryLoading?: boolean | undefined;
+  aiDraftLoading?: boolean | undefined;
+  aiSummarizeLabel?: string | undefined;
+  aiSummarizeRefreshLabel?: string | undefined;
+  aiDraftLabel?: string | undefined;
   canSend?: boolean | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
   composerConflict?: MailDraftConflict | null | undefined;
@@ -48,9 +56,12 @@ export interface MailThreadReaderProps {
   composerSaving?: boolean | undefined;
   signatures?: MailSignatureOption[] | undefined;
   attachmentSlot?: ReactNode | undefined;
+  threadLinksSlot?: ReactNode | undefined;
+  sendingFinanceAttachmentId?: string | null | undefined;
   onBack?: (() => void) | undefined;
   onStartReply?: ((mode: Exclude<MailComposerMode, 'new'>) => void) | undefined;
   onOpenAiDraft?: ((proposal: MailAiReplyDraftProposal) => void) | undefined;
+  onRequestAiSummary?: ((threadId: string) => void) | undefined;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onArchiveThread?: ((threadId: string) => void) | undefined;
   onTrashThread?: ((threadId: string) => void) | undefined;
@@ -72,6 +83,7 @@ export interface MailThreadReaderProps {
   onCloseComposer?: (() => void) | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
+  onMessageExpand?: ((messageId: string) => void) | undefined;
   overrideContent?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -79,6 +91,12 @@ export interface MailThreadReaderProps {
 export function MailThreadReader({
   thread,
   aiEnabled = false,
+  aiSummaryDetail = null,
+  aiSummaryLoading = false,
+  aiDraftLoading = false,
+  aiSummarizeLabel = 'Tóm tắt với Vy',
+  aiSummarizeRefreshLabel = 'Tóm tắt lại với Vy',
+  aiDraftLabel = 'Vy gợi ý trả lời',
   canSend = true,
   composerDraft = null,
   composerConflict = null,
@@ -86,9 +104,12 @@ export function MailThreadReader({
   composerSaving = false,
   signatures = [],
   attachmentSlot,
+  threadLinksSlot,
+  sendingFinanceAttachmentId = null,
   onBack,
   onStartReply,
   onOpenAiDraft,
+  onRequestAiSummary,
   onToggleStar,
   onArchiveThread,
   onTrashThread,
@@ -110,6 +131,7 @@ export function MailThreadReader({
   onCloseComposer,
   onResendAmbiguous,
   onEditDraft,
+  onMessageExpand,
   overrideContent,
   className,
 }: MailThreadReaderProps) {
@@ -128,62 +150,28 @@ export function MailThreadReader({
     );
   }
 
-  if (!thread) {
-    if (composerDraft && onSendEmail) {
-      return (
-        <main
-          aria-label="Soạn thư mới"
-          data-testid="mail-thread-reader-pane"
-          className={cn(
-            'flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background p-4 text-foreground',
-            className,
-          )}
-        >
-          {onBack && (
-            <div className="mb-3 lg:hidden">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="max-md:min-h-11"
-                onClick={onBack}
-                data-testid="mail-reader-back-btn"
-              >
-                <MailArrowLeftIcon />
-                <span>Quay lại</span>
-              </Button>
-            </div>
-          )}
-          <MailComposer
-            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
-            initialDraft={composerDraft}
-            signatures={signatures}
-            conflict={composerConflict}
-            aiEnabled={aiEnabled}
-            sending={composerSending}
-            saving={composerSaving}
-            readOnly={!canSend}
-            attachmentSlot={attachmentSlot}
-            onSend={onSendEmail}
-            onSaveDraft={onSaveDraft}
-            onDraftChange={onDraftChange}
-            onReloadDraft={onReloadDraft}
-            onOverwriteDraft={onOverwriteDraft}
-            onAttachFiles={onAttachFiles}
-            onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={onRequestAiDraft}
-            onClose={onCloseComposer}
-          />
-        </main>
-      );
-    }
-
+  if (!thread && !(composerDraft && onSendEmail)) {
     return (
       <main
         aria-label="Nội dung hội thoại email"
         data-testid="mail-thread-reader-pane"
         className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
       >
+        {onBack && (
+          <div className="px-4 pt-4 lg:hidden">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="max-md:min-h-11"
+              onClick={onBack}
+              data-testid="mail-reader-back-btn"
+            >
+              <MailArrowLeftIcon />
+              <span>Quay lại</span>
+            </Button>
+          </div>
+        )}
         <Empty data-testid="mail-reader-empty">
           <EmptyHeader>
             <EmptyTitle>Chọn một hội thoại để đọc</EmptyTitle>
@@ -196,13 +184,16 @@ export function MailThreadReader({
     );
   }
 
-  const latestMessageId = thread.messages[thread.messages.length - 1]?.id ?? null;
+  const latestMessageId = thread?.messages[thread.messages.length - 1]?.id ?? null;
+  const activeSummaryDetail =
+    thread && aiSummaryDetail && aiSummaryDetail.threadId === thread.id ? aiSummaryDetail : null;
+  const summaryText = activeSummaryDetail?.summary || thread?.aiSummary || null;
   const hasAiCard =
+    Boolean(thread) &&
     aiEnabled &&
-    Boolean(thread.aiSummary || (thread.aiActionItems && thread.aiActionItems.length > 0));
-  const ambiguousOrFailedMessages = thread.messages.filter(
-    (msg) => msg.status === 'ambiguous' || msg.status === 'failed',
-  );
+    Boolean(summaryText || (thread?.aiActionItems && thread.aiActionItems.length > 0));
+  const ambiguousOrFailedMessages =
+    thread?.messages.filter((msg) => msg.status === 'ambiguous' || msg.status === 'failed') ?? [];
 
   const isMessageExpanded = (messageId: string) => {
     if (messageId in expandedMap) return Boolean(expandedMap[messageId]);
@@ -210,19 +201,24 @@ export function MailThreadReader({
   };
 
   const toggleMessageExpanded = (messageId: string) => {
+    const nextExpanded = !isMessageExpanded(messageId);
     setExpandedMap((prev) => ({
       ...prev,
-      [messageId]: !(messageId in prev ? prev[messageId] : messageId === latestMessageId),
+      [messageId]: nextExpanded,
     }));
+    if (nextExpanded) {
+      onMessageExpand?.(messageId);
+    }
   };
 
   return (
     <main
-      aria-label="Nội dung hội thoại email"
+      aria-label={thread ? 'Nội dung hội thoại email' : 'Soạn thư mới'}
       data-testid="mail-thread-reader-pane"
       className={cn('flex h-full min-h-0 flex-1 flex-col bg-background text-foreground', className)}
     >
-      <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
+      {thread ? (
+        <header className="flex flex-col gap-2 border-b border-border bg-card px-4 py-3 text-card-foreground">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {onBack && (
@@ -300,6 +296,11 @@ export function MailThreadReader({
                 AI: {MAIL_AI_CATEGORY_LABELS[thread.aiCategory]}
               </Badge>
             )}
+            {aiEnabled && thread.isImportant && thread.aiTainted && (
+              <Badge variant="warning" data-testid="mail-reader-ai-priority">
+                Ưu tiên cao
+              </Badge>
+            )}
             {thread.labels.map((label) => (
               <Badge key={label} variant="outline">
                 {label}
@@ -316,6 +317,7 @@ export function MailThreadReader({
                   variant="secondary"
                   onClick={() => onStartReply('reply')}
                   data-testid="mail-reader-reply-btn"
+                  className="max-md:min-h-11"
                 >
                   <MailReplyIcon />
                   <span>Trả lời</span>
@@ -326,6 +328,7 @@ export function MailThreadReader({
                   variant="ghost"
                   onClick={() => onStartReply('reply_all')}
                   data-testid="mail-reader-reply-all-btn"
+                  className="max-md:min-h-11"
                 >
                   <span>Trả lời tất cả</span>
                 </Button>
@@ -333,13 +336,45 @@ export function MailThreadReader({
                   type="button"
                   size="sm"
                   variant="ghost"
+                  disabled={!latestForwardableMessage(thread)}
                   onClick={() => onStartReply('forward')}
                   data-testid="mail-reader-forward-btn"
+                  className="max-md:min-h-11"
                 >
                   <MailForwardIcon />
                   <span>Chuyển tiếp</span>
                 </Button>
               </>
+            )}
+            {aiEnabled && onRequestAiSummary && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={aiSummaryLoading}
+                disabled={aiSummaryLoading}
+                onClick={() => onRequestAiSummary(thread.id)}
+                data-testid="mail-ai-summarize-btn"
+                className="max-md:min-h-11"
+              >
+                <NavIcon name="appAi" className="size-3.5 text-proposal" />
+                <span>{summaryText ? aiSummarizeRefreshLabel : aiSummarizeLabel}</span>
+              </Button>
+            )}
+            {aiEnabled && canSend && onRequestAiDraft && !composerDraft && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={aiDraftLoading}
+                disabled={aiDraftLoading}
+                onClick={onRequestAiDraft}
+                data-testid="mail-reader-ai-draft-btn"
+                className="max-md:min-h-11"
+              >
+                <NavIcon name="appAi" className="size-3.5 text-proposal" />
+                <span>{aiDraftLabel}</span>
+              </Button>
             )}
             {onForwardToChat && (
               <Button
@@ -348,9 +383,10 @@ export function MailThreadReader({
                 variant="outline"
                 onClick={() => onForwardToChat(thread.id)}
                 data-testid="mail-action-forward-chat-btn"
+                className="max-md:min-h-11"
               >
                 <NavIcon name="messenger" className="size-3.5" />
-                <span>Chuyển sang Chat</span>
+                <span>Chuyển tiếp sang Chat</span>
               </Button>
             )}
             {onCreateTask && (
@@ -360,9 +396,10 @@ export function MailThreadReader({
                 variant="outline"
                 onClick={() => onCreateTask(thread.id)}
                 data-testid="mail-action-create-task-btn"
+                className="max-md:min-h-11"
               >
                 <NavIcon name="tasks" className="size-3.5" />
-                <span>Tạo công việc</span>
+                <span>Tạo việc Teamwork</span>
               </Button>
             )}
             {onLinkCrm && (
@@ -372,6 +409,7 @@ export function MailThreadReader({
                 variant="outline"
                 onClick={() => onLinkCrm(thread.id)}
                 data-testid="mail-action-link-crm-btn"
+                className="max-md:min-h-11"
               >
                 <NavIcon name="contacts" className="size-3.5" />
                 <span>Gắn CRM</span>
@@ -379,9 +417,27 @@ export function MailThreadReader({
             )}
           </div>
         </div>
+        {threadLinksSlot}
       </header>
+      ) : onBack ? (
+        <div className="px-4 pt-4 lg:hidden">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="max-md:min-h-11"
+            onClick={onBack}
+            data-testid="mail-reader-back-btn"
+          >
+            <MailArrowLeftIcon />
+            <span>Quay lại</span>
+          </Button>
+        </div>
+      ) : null}
 
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        {thread && (
+          <>
         {ambiguousOrFailedMessages.map((msg) => (
           <Alert
             key={`status-${msg.id}`}
@@ -420,13 +476,18 @@ export function MailThreadReader({
 
         {hasAiCard && (
           <section
-            aria-label="Tóm tắt AI"
+            aria-label="Tóm tắt với Vy"
             data-testid="mail-ai-summary-card"
             className="rounded-xl border border-dashed border-proposal/50 bg-proposal/5 p-3 text-sm"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="proposal">Tóm tắt AI</Badge>
+                <Badge variant="proposal">Tóm tắt với Vy</Badge>
+                {activeSummaryDetail?.source === 'deterministic' && (
+                  <Badge variant="outline" data-testid="mail-ai-summary-fallback-badge">
+                    Tóm tắt nhanh
+                  </Badge>
+                )}
                 <span className="text-xs text-muted-foreground">
                   Dữ liệu gợi ý chưa xác thực - hãy đối chiếu với nội dung thư gốc.
                 </span>
@@ -438,16 +499,75 @@ export function MailThreadReader({
                 aria-expanded={aiSummaryOpen}
                 onClick={() => setAiSummaryOpen((prev) => !prev)}
                 data-testid="mail-ai-summary-toggle"
+                className="max-md:min-h-11"
               >
                 {aiSummaryOpen ? 'Thu gọn' : 'Mở rộng'}
               </Button>
             </div>
             {aiSummaryOpen && (
-              <div className="mt-2.5 space-y-2">
-                {thread.aiSummary && (
+              <div className="mt-2.5 space-y-2.5">
+                {summaryText && (
                   <p className="text-sm leading-relaxed text-foreground" data-testid="mail-ai-summary-text">
-                    {thread.aiSummary}
+                    {summaryText}
                   </p>
+                )}
+                {activeSummaryDetail && activeSummaryDetail.bullets.length > 0 && (
+                  <div className="space-y-1 border-t border-border/70 pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">Điểm chính</div>
+                    <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
+                      {activeSummaryDetail.bullets.map((bullet, idx) => (
+                        <li key={`bullet-${idx}`}>{bullet}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {activeSummaryDetail && activeSummaryDetail.keyDecisions.length > 0 && (
+                  <div className="space-y-1 border-t border-border/70 pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">Quyết định chính</div>
+                    <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
+                      {activeSummaryDetail.keyDecisions.map((item, idx) => (
+                        <li key={`decision-${idx}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {activeSummaryDetail && activeSummaryDetail.openQuestions.length > 0 && (
+                  <div className="space-y-1 border-t border-border/70 pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">Câu hỏi mở</div>
+                    <ul className="list-disc space-y-1 pl-4 text-xs text-foreground">
+                      {activeSummaryDetail.openQuestions.map((item, idx) => (
+                        <li key={`question-${idx}`}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {activeSummaryDetail && activeSummaryDetail.nextSteps.length > 0 && (
+                  <div className="space-y-1.5 border-t border-border/70 pt-2">
+                    <div className="text-xs font-medium text-muted-foreground">Bước tiếp theo</div>
+                    <ul className="space-y-1">
+                      {activeSummaryDetail.nextSteps.map((step, idx) => (
+                        <li
+                          key={`next-step-${idx}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card/80 px-2.5 py-1.5 text-xs"
+                        >
+                          <span className="text-foreground">{step}</span>
+                          {onCreateTask && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="max-md:min-h-11"
+                              onClick={() =>
+                                onCreateTask(thread.id, { id: `next-step-${idx}`, title: step })
+                              }
+                            >
+                              Tạo việc
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
                 {thread.aiActionItems && thread.aiActionItems.length > 0 && (
                   <div className="space-y-1.5 border-t border-border/70 pt-2">
@@ -467,6 +587,7 @@ export function MailThreadReader({
                               type="button"
                               size="xs"
                               variant="outline"
+                              className="max-md:min-h-11"
                               onClick={() => onCreateTask(thread.id, item)}
                             >
                               Tạo việc
@@ -585,10 +706,13 @@ export function MailThreadReader({
                       )}
                     <MailMessageFrame
                       message={message}
+                      sendingFinanceAttachmentId={sendingFinanceAttachmentId}
                       onAllowRemoteImagesChange={onAllowRemoteImagesChange}
                       onDownloadAttachment={onDownloadAttachment}
                       onPreviewAttachment={onPreviewAttachment}
-                      onSendAttachmentToFinance={onSendAttachmentToFinance}
+                      onSendAttachmentToFinance={
+                        message.status === 'draft' ? undefined : onSendAttachmentToFinance
+                      }
                     />
                   </div>
                 )}
@@ -596,14 +720,18 @@ export function MailThreadReader({
             );
           })}
         </div>
+          </>
+        )}
 
         {composerDraft && onSendEmail && (
           <MailComposer
-            key={`${thread.id}-${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
+            key={`${composerDraft.mode}-${composerDraft.replyToMessageId ?? 'none'}-${composerDraft.resetNonce ?? 0}`}
             initialDraft={composerDraft}
             signatures={signatures}
             conflict={composerConflict}
             aiEnabled={aiEnabled}
+            aiDraftLoading={aiDraftLoading}
+            aiDraftLabel={aiDraftLabel}
             sending={composerSending}
             saving={composerSaving}
             readOnly={!canSend}
@@ -615,7 +743,11 @@ export function MailThreadReader({
             onOverwriteDraft={onOverwriteDraft}
             onAttachFiles={onAttachFiles}
             onRemoveAttachment={onRemoveAttachment}
-            onRequestAiDraft={onRequestAiDraft}
+            onRequestAiDraft={
+              thread && (composerDraft.mode === 'reply' || composerDraft.mode === 'reply_all')
+                ? onRequestAiDraft
+                : undefined
+            }
             onClose={onCloseComposer}
           />
         )}

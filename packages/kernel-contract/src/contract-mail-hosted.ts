@@ -16,6 +16,8 @@ import {
   zMailHostedMailboxCreateRpcInput,
   zMailHostedMailboxListInput,
   zMailHostedMailboxListResult,
+  zMailHostedMailboxResetPasswordResult,
+  zMailHostedMailboxResetPasswordRpcInput,
   zMailHostedMailboxStatusActionInput,
   zMailHostedMailboxTransferRpcInput,
   zMailHostedMailboxTransferResult,
@@ -47,4 +49,7 @@ export const mailHostedContract = {
   transferMailbox: oc
     .input(zMailHostedMailboxTransferRpcInput)
     .output(zMailHostedMailboxTransferResult),
+  resetPassword: oc
+    .input(zMailHostedMailboxResetPasswordRpcInput)
+    .output(zMailHostedMailboxResetPasswordResult),
 };

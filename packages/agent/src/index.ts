@@ -80,6 +80,7 @@ export * from './inbox.ts';
 export * from './reminder.ts';
 export * from './calendar-schedule.ts';
 export * from './vy-routine.ts';
+export * from './automation-flows.ts';
 export * from './followup.ts';
 export * from './meeting-reminder-words.ts';
 export * from './month-close.ts';

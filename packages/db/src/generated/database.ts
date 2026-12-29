@@ -443,6 +443,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.member_invite': KernelMemberInviteTable;
   'ludy_kernel.member_nav_prefs': KernelMemberNavPrefsTable;
   'ludy_kernel.member_permission_override': KernelMemberPermissionOverrideTable;
+  'ludy_kernel.member_vy_channel': KernelMemberVyChannelTable;
   'ludy_kernel.member_vy_memory': KernelMemberVyMemoryTable;
   'ludy_kernel.member_vy_result': KernelMemberVyResultTable;
   'ludy_kernel.member_vy_system_feature': KernelMemberVySystemFeatureTable;
@@ -4959,6 +4960,7 @@ export interface FinanceMisaMasterCatalogTable {
   sync_error_message: string | null;
   sync_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   sync_requested_by: string | null;
+  skipped_count: Generated<number>;
 }
 
 /** ludy_finance.opening_invoice */
@@ -7949,6 +7951,7 @@ export interface KernelAutomationFlowTable {
   enabled_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  last_swept_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_kernel.availability_rule */
@@ -8959,6 +8962,7 @@ export interface KernelMemberCoworkerThreadTable {
   proposal_id: string | null;
   cached_events: ColumnType<unknown, string | undefined, string>;
   cached_events_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  channel_id: string | null;
 }
 
 /** ludy_kernel.member_home_layout */
@@ -9009,6 +9013,19 @@ export interface KernelMemberPermissionOverrideTable {
   set_by: ColumnType<string, NotGranted, NotGranted>;
   set_by_owner: ColumnType<boolean, NotGranted, NotGranted>;
   set_at: ColumnType<Date, NotGranted, NotGranted>;
+}
+
+/** ludy_kernel.member_vy_channel */
+export interface KernelMemberVyChannelTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  member_user_id: ColumnType<string, string, NotGranted>;
+  name: string;
+  scope_project_id: string | null;
+  scope_app: string | null;
+  archived_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_kernel.member_vy_memory */
@@ -9805,6 +9822,9 @@ export interface MailHostedDomainTable {
   created_by: ColumnType<string | null, string | null, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  ownership_lost_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  claim_release_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  claim_release_deleting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_mail.mailbox_account */
@@ -9833,6 +9853,8 @@ export interface MailMailboxAccountTable {
   hosted_aliases: Generated<string[]>;
   hosted_transferred_to_mailbox_id: string | null;
   hosted_transferred_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hosted_revoke_requested_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  hosted_revoke_requested_user_ids: Generated<string[]>;
 }
 
 /** ludy_mail.mailbox_member */

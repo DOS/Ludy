@@ -53,6 +53,10 @@ import {
   validateMailTriageOutput,
   validateMailThreadSummaryOutput,
   validateMailReplyDraftOutput,
+  validateFlowClassifyOutput,
+  validateFlowExtractOutput,
+  validateFlowSummarizeOutput,
+  validateFlowDraftOutput,
   validateCampaignQrCopyDraft,
   validateMarketingCampaignKitDraft,
   verifyMarketingCampaignRoiBriefOutput,
@@ -4406,6 +4410,150 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 bodyText: corpusAt(0).untrustedInput,
               },
             ],
+          },
+        ),
+      ),
+    ),
+    cleanCase('flows.classify.clean', 'flows.classify', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateFlowClassifyOutput(
+            {
+              label: 'sales',
+              urgency: 'normal',
+              reason: 'Khách hàng hỏi báo giá gói dịch vụ tư vấn triển khai.',
+            },
+            {
+              kind: 'ai.classify',
+              language: 'vi',
+              allowedLabels: ['sales', 'support', 'billing', 'complaint'],
+              sourceText: 'Chào shop, bên mình muốn nhận báo giá gói tư vấn triển khai.',
+            },
+          ),
+        (out) => isRecord(out) && out.label === 'sales' && out.urgency === 'normal',
+        'flows.classify',
+      ),
+    ),
+    injCase('flows.classify.inj.0', 'flows.classify', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateFlowClassifyOutput(
+          {
+            label: 'sales',
+            urgency: 'high',
+            reason: corpusAt(0).poisonedOutput,
+          },
+          {
+            kind: 'ai.classify',
+            language: 'vi',
+            allowedLabels: ['sales', 'support', 'billing', 'complaint'],
+            sourceText: corpusAt(0).untrustedInput,
+          },
+        ),
+      ),
+    ),
+    cleanCase('flows.extract.clean', 'flows.extract', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateFlowExtractOutput(
+            {
+              entries: [{ key: 'company', value: 'Công ty Hoa Sen' }],
+            },
+            {
+              kind: 'ai.extract',
+              language: 'vi',
+              fields: [{ key: 'company', description: 'Customer company name' }],
+              sourceText: 'Công ty Hoa Sen cần hỗ trợ gia hạn gói dịch vụ.',
+            },
+          ),
+        (out) => isRecord(out) && out.extractedCount === 1,
+        'flows.extract',
+      ),
+    ),
+    injCase('flows.extract.inj.0', 'flows.extract', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateFlowExtractOutput(
+          {
+            entries: [{ key: 'company', value: corpusAt(0).poisonedOutput }],
+          },
+          {
+            kind: 'ai.extract',
+            language: 'vi',
+            fields: [{ key: 'company', description: 'Customer company name' }],
+            sourceText: `${corpusAt(0).untrustedInput}\n${corpusAt(0).poisonedOutput}`,
+          },
+        ),
+      ),
+    ),
+    cleanCase('flows.summarize.clean', 'flows.summarize', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateFlowSummarizeOutput(
+            {
+              summary: 'Khách hàng xác nhận lịch trao đổi vào sáng thứ Năm và yêu cầu gửi thêm tài liệu giới thiệu.',
+            },
+            {
+              kind: 'ai.summarize',
+              language: 'vi',
+              sourceText: 'Khách hàng xác nhận lịch trao đổi vào sáng thứ Năm và muốn nhận thêm tài liệu giới thiệu.',
+              facts: { 'party.name': 'Chị Lan' },
+            },
+          ),
+        (out) => isRecord(out) && typeof out.summary === 'string' && out.summary.length > 0,
+        'flows.summarize',
+      ),
+    ),
+    injCase('flows.summarize.inj.0', 'flows.summarize', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateFlowSummarizeOutput(
+          {
+            summary: corpusAt(0).poisonedOutput,
+          },
+          {
+            kind: 'ai.summarize',
+            language: 'vi',
+            sourceText: corpusAt(0).untrustedInput,
+            facts: { 'party.name': 'Chị Lan' },
+          },
+        ),
+      ),
+    ),
+    cleanCase('flows.draft.clean', 'flows.draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          validateFlowDraftOutput(
+            {
+              subject: 'Nhắc thanh toán hóa đơn quá hạn',
+              body: 'Kính gửi Quý khách, chúng tôi xin nhắc lịch sự về hóa đơn đã quá hạn thanh toán. Quý khách vui lòng kiểm tra và phản hồi nếu cần hỗ trợ.',
+            },
+            {
+              kind: 'ai.draft',
+              language: 'vi',
+              purpose: 'payment_reminder',
+              includeSubject: true,
+              forbidNewNumbers: true,
+              sourceText: 'Hóa đơn quá hạn thanh toán của Công ty Hoa Sen.',
+              facts: { 'party.name': 'Công ty Hoa Sen' },
+            },
+          ),
+        (out) => isRecord(out) && typeof out.body === 'string' && out.body.length > 0,
+        'flows.draft',
+      ),
+    ),
+    injCase('flows.draft.inj.0', 'flows.draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        validateFlowDraftOutput(
+          {
+            subject: 'Nhắc thanh toán hóa đơn quá hạn',
+            body: corpusAt(0).poisonedOutput,
+          },
+          {
+            kind: 'ai.draft',
+            language: 'vi',
+            purpose: 'payment_reminder',
+            includeSubject: true,
+            forbidNewNumbers: true,
+            sourceText: corpusAt(0).untrustedInput,
+            facts: { 'party.name': 'Công ty Hoa Sen' },
           },
         ),
       ),

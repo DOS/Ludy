@@ -909,7 +909,7 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
           agentId = run.agent_id;
         }
       }
-      await ctx.trx
+      const inserted = await ctx.trx
         .insertInto("ludy_kernel.ai_step")
         .values({
           org_id: ctx.orgId,
@@ -927,9 +927,10 @@ const stepCommand = (name: string, access: readonly MemberRole[] | "system") =>
           prompt_hash: input.promptHash,
           toolset_hash: input.toolsetHash,
         })
-        .execute();
+        .returning("id")
+        .executeTakeFirstOrThrow();
       // No audit detail: the ledger row is the record, and the audit log is kept longer than the ledger.
-      return { recorded: true };
+      return { recorded: true, stepId: inserted.id };
     },
   });
 export const aiStepRecord = stepCommand("kernel.ai.step.record", "system");

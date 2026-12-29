@@ -14,6 +14,8 @@ import {
   zDeleteMailboxInput,
   zMailboxRefInput,
   zProvisionDomainInput,
+  zRollbackTransferInput,
+  zRotateMailboxPasswordInput,
   zTransferMailboxInput,
   type AliasInput,
   type AliasResult,
@@ -27,6 +29,9 @@ import {
   type ProvisionDomainInput,
   type ProvisionDomainResult,
   type RemoveAliasResult,
+  type RollbackTransferInput,
+  type RotateMailboxPasswordInput,
+  type RotateMailboxPasswordResult,
   type TransferMailboxInput,
   type TransferMailboxResult,
 } from './types.ts';
@@ -253,6 +258,23 @@ export class ExternalImapMailboxProvisioningAdapter implements MailboxProvisioni
     };
   }
 
+  async rotatePassword(input: RotateMailboxPasswordInput): Promise<RotateMailboxPasswordResult> {
+    const parsed = parseProvisioningInput(zRotateMailboxPasswordInput, input, this.provider);
+    const mailbox = this.mailboxes.get(parsed.address);
+    if (!mailbox) {
+      throw new ProvisioningError('MAILBOX_NOT_FOUND', this.provider, `Mailbox ${parsed.address} not found`, {
+        secrets: [parsed.newPassword],
+      });
+    }
+    return {
+      provider: this.provider,
+      address: mailbox.address,
+      status: 'rotated',
+      operatorManaged: true,
+      operatorActionHint: 'external_imap.rotate_password',
+    };
+  }
+
   async deleteMailbox(input: DeleteMailboxInput): Promise<DeleteMailboxResult> {
     const parsed = parseProvisioningInput(zDeleteMailboxInput, input, this.provider);
     const idempotent = parsed.idempotent ?? true;
@@ -326,6 +348,23 @@ export class ExternalImapMailboxProvisioningAdapter implements MailboxProvisioni
       operatorManaged: true,
       operatorActionHint: 'external_imap.transfer_mailbox',
     };
+  }
+
+  async rollbackTransfer(input: RollbackTransferInput): Promise<void> {
+    const parsed = parseProvisioningInput(zRollbackTransferInput, input, this.provider);
+    if (parsed.removeAlias) {
+      await this.removeAlias({
+        mailboxAddress: parsed.targetAddress,
+        aliasAddress: parsed.sourceAddress,
+        idempotent: true,
+      });
+    }
+    if (parsed.resumeSource) {
+      await this.resumeMailbox({
+        address: parsed.sourceAddress,
+        reason: 'Compensating failed mailbox transfer commit',
+      });
+    }
   }
 }
 

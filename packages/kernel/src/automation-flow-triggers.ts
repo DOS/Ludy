@@ -83,6 +83,8 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'deal.amount': { kind: 'decimal' },
       'deal.stageId': { kind: 'string' },
       'deal.ownerUserId': { kind: 'string' },
+      'party.id': { kind: 'string' },
+      'conversation.id': { kind: 'string' },
     },
   },
   'sign.envelope.completed': {
@@ -94,6 +96,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.confidential': { kind: 'boolean' },
       'envelope.hasDeal': { kind: 'boolean' },
       'envelope.hasDeposit': { kind: 'boolean' },
+      'deal.id': { kind: 'string' },
     },
   },
   'sign.envelope.expiring_soon': {
@@ -137,6 +140,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'invoice.amountDue': { kind: 'decimal' },
       'invoice.currency': { kind: 'string' },
       'invoice.legalEntityId': { kind: 'string' },
+      'party.id': { kind: 'string' },
       'party.hasZaloConsent': { kind: 'boolean' },
     },
   },
@@ -361,7 +365,15 @@ export function normalizeTriggerEvent(
     case 'finance.invoice.overdue': {
       const invoiceId = readUuid(rawPayload, 'invoiceId', 'invoice_id');
       const overdueDays = readNum(rawPayload, 'overdueDays', 'overdue_days');
-      return { eventType, recordId: invoiceId, ids: { invoiceId }, scalars: { overdueDays } };
+      const amountDue = readStr(rawPayload, 'amountDue', 'amount_due');
+      const currency = readStr(rawPayload, 'currency');
+      const invoiceSource = readStr(rawPayload, 'invoiceSource', 'invoice_source');
+      return {
+        eventType,
+        recordId: invoiceId,
+        ids: { invoiceId },
+        scalars: { overdueDays, amountDue, currency, invoiceSource },
+      };
     }
     case 'projects.task.created': {
       const taskId = readUuid(rawPayload, 'taskId', 'task_id');

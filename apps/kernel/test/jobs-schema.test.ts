@@ -93,10 +93,16 @@ describe('vendored pg-boss schema (External-tenant gate T6)', () => {
   });
 
   // ludy_kernel.health() takes a queue's module from its name up to the first '-' (#1877).
-  // Exception: 'vy-routine-sweep' (#13397/#13418) belongs to kernel and is always monitored by health()
-  // because 'vy' is not in health()'s optional-module skip list.
+  // Exceptions: 'vy-routine-sweep' (#13397/#13418) and 'automation-flow-*' (#13534) belong to kernel
+  // and are always monitored by health() because neither prefix is in health()'s optional-module skip list.
   it('names every queue after the module that works it', () => {
-    const queueModule = (queue: string): string => (queue === QUEUES.vyRoutineSweep ? 'kernel' : (queue.split('-')[0] ?? ''));
+    const KERNEL_QUEUES = new Set<string>([
+      QUEUES.vyRoutineSweep,
+      QUEUES.automationFlowAi,
+      QUEUES.automationFlowSchedule,
+      QUEUES.automationFlowRetention,
+    ]);
+    const queueModule = (queue: string): string => (KERNEL_QUEUES.has(queue) ? 'kernel' : (queue.split('-')[0] ?? ''));
     for (const queue of [...Object.values(QUEUES), ...SOCIAL_PUBLISH_QUEUES, ...MAIL_QUEUES]) {
       expect(AVAILABLE_MODULES as readonly string[], queue).toContain(queueModule(queue));
     }

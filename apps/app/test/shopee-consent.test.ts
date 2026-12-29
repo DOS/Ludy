@@ -71,4 +71,28 @@ describe('shopeeConsentState', () => {
     expect(shopeeConsentState('nonsense', ORIGIN)).toBeNull();
     expect(shopeeConsentState('https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1&redirect=https%3A%2F%2Fapp.example.test%2Fmarketplace%2Foauth%2Fshopee%2Fcallback', ORIGIN)).toBeNull();
   });
+
+  it('signs when started from an APP_URL_ALIASES origin using the server-supplied canonical callbackOrigin while still rejecting foreign origins (#13595)', async () => {
+    const canonicalOrigin = 'https://app.ludy.vn';
+    const canonicalRedirect = `${canonicalOrigin}/marketplace/oauth/shopee/callback?state=STATE-alias-0123456789`;
+    const canonicalAddress = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012&redirect=${encodeURIComponent(canonicalRedirect)}`;
+
+    // Using window.location.origin (alias https://app.ludy.so) rejects the canonical redirect; using server callbackOrigin succeeds.
+    expect(shopeeConsentState(canonicalAddress, 'https://app.ludy.so')).toBeNull();
+    expect(shopeeConsentState(canonicalAddress, canonicalOrigin)).toBe('STATE-alias-0123456789');
+    const signed = await signShopeeConsentUrl({
+      origin: canonicalOrigin,
+      address: canonicalAddress,
+      partnerKey: KEY,
+      nowSeconds: 1795000000,
+    });
+    expect(new URL(signed).searchParams.get('redirect')).toBe(canonicalRedirect);
+
+    // Foreign redirect origin is still rejected even when canonicalOrigin is passed.
+    const foreignAddress = `https://partner.shopeemobile.com/api/v2/shop/auth_partner?partner_id=1000012&redirect=${encodeURIComponent('https://evil.example/marketplace/oauth/shopee/callback?state=STATE-evil')}`;
+    expect(shopeeConsentState(foreignAddress, canonicalOrigin)).toBeNull();
+    await expect(
+      signShopeeConsentUrl({ origin: canonicalOrigin, address: foreignAddress, partnerKey: KEY, nowSeconds: 1795000000 }),
+    ).rejects.toThrow('SHOPEE_CONSENT_ADDRESS');
+  });
 });

@@ -15,10 +15,13 @@ import {
   type MailHostedDomainVerifyResult,
   type MailHostedDomainView,
   type MailHostedMailboxAliasSetInput,
+  type MailHostedMailboxBeginPasswordResetResult,
   type MailHostedMailboxCreateRpcInput,
   type MailHostedMailboxGetResult,
   type MailHostedMailboxListInput,
   type MailHostedMailboxListResult,
+  type MailHostedMailboxResetPasswordResult,
+  type MailHostedMailboxResetPasswordRpcInput,
   type MailHostedMailboxStatusActionInput,
   type MailHostedMailboxTransferPreflightResult,
   type MailHostedMailboxTransferResult,
@@ -471,7 +474,7 @@ export async function setHostedMailboxAliasesRpc(
   actor: UserActor,
   input: MailHostedMailboxAliasSetInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  return withMailboxLock(`${orgId}:${input.mailboxId}`, async () => {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
     const provisioning = requireProvisioning(deps);
     const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
       'mail.hosted_mailbox.get',
@@ -568,41 +571,43 @@ export async function suspendHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  const provisioning = requireProvisioning(deps);
-  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
-    'mail.hosted_mailbox.get',
-    { mailboxId: input.mailboxId },
-    { actor, orgId },
-  );
-  if (domainStatus === 'pending') {
-    throw new DomainError(
-      'HOSTED_DOMAIN_NOT_VERIFIED',
-      409,
-      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
+    const provisioning = requireProvisioning(deps);
+    const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+      'mail.hosted_mailbox.get',
+      { mailboxId: input.mailboxId },
+      { actor, orgId },
     );
-  }
+    if (domainStatus === 'pending') {
+      throw new DomainError(
+        'HOSTED_DOMAIN_NOT_VERIFIED',
+        409,
+        'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+      );
+    }
 
-  let result;
-  try {
-    await ensureAdapterMailbox(provisioning, mailbox);
-    result = await provisioning.suspendMailbox({
-      address: mailbox.emailAddress,
-      ...(input.reason ? { reason: input.reason } : {}),
-    });
-  } catch (error) {
-    throw mapProvisioningError(error);
-  }
+    let result;
+    try {
+      await ensureAdapterMailbox(provisioning, mailbox);
+      result = await provisioning.suspendMailbox({
+        address: mailbox.emailAddress,
+        ...(input.reason ? { reason: input.reason } : {}),
+      });
+    } catch (error) {
+      throw mapProvisioningError(error);
+    }
 
-  return deps.runtime.execute<MailHostedMailboxView>(
-    'mail.hosted_mailbox.suspend',
-    {
-      mailboxId: mailbox.id,
-      ...(input.reason ? { reason: input.reason } : {}),
-      operatorManaged: result.operatorManaged,
-      operatorActionHint: result.operatorActionHint ?? null,
-    },
-    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-  );
+    return deps.runtime.execute<MailHostedMailboxView>(
+      'mail.hosted_mailbox.suspend',
+      {
+        mailboxId: mailbox.id,
+        ...(input.reason ? { reason: input.reason } : {}),
+        operatorManaged: result.operatorManaged,
+        operatorActionHint: result.operatorActionHint ?? null,
+      },
+      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    );
+  });
 }
 
 export async function resumeHostedMailboxRpc(
@@ -611,44 +616,46 @@ export async function resumeHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxStatusActionInput & { idempotencyKey?: string | undefined },
 ): Promise<MailHostedMailboxView> {
-  const provisioning = requireProvisioning(deps);
-  const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
-    'mail.hosted_mailbox.get',
-    { mailboxId: input.mailboxId },
-    { actor, orgId },
-  );
-  if (domainStatus === 'pending') {
-    throw new DomainError(
-      'HOSTED_DOMAIN_NOT_VERIFIED',
-      409,
-      'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
+    const provisioning = requireProvisioning(deps);
+    const { mailbox, domainStatus } = await deps.runtime.query<MailHostedMailboxGetResult>(
+      'mail.hosted_mailbox.get',
+      { mailboxId: input.mailboxId },
+      { actor, orgId },
     );
-  }
-  if (mailbox.status !== 'suspended') {
-    throw new DomainError('MAILBOX_NOT_SUSPENDED', 409, 'Hộp thư hiện không ở trạng thái tạm khóa');
-  }
+    if (domainStatus === 'pending') {
+      throw new DomainError(
+        'HOSTED_DOMAIN_NOT_VERIFIED',
+        409,
+        'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+      );
+    }
+    if (mailbox.status !== 'suspended') {
+      throw new DomainError('MAILBOX_NOT_SUSPENDED', 409, 'Hộp thư hiện không ở trạng thái tạm khóa');
+    }
 
-  let result;
-  try {
-    await ensureAdapterMailbox(provisioning, mailbox);
-    result = await provisioning.resumeMailbox({
-      address: mailbox.emailAddress,
-      ...(input.reason ? { reason: input.reason } : {}),
-    });
-  } catch (error) {
-    throw mapProvisioningError(error);
-  }
+    let result;
+    try {
+      await ensureAdapterMailbox(provisioning, mailbox);
+      result = await provisioning.resumeMailbox({
+        address: mailbox.emailAddress,
+        ...(input.reason ? { reason: input.reason } : {}),
+      });
+    } catch (error) {
+      throw mapProvisioningError(error);
+    }
 
-  return deps.runtime.execute<MailHostedMailboxView>(
-    'mail.hosted_mailbox.resume',
-    {
-      mailboxId: mailbox.id,
-      ...(input.reason ? { reason: input.reason } : {}),
-      operatorManaged: result.operatorManaged,
-      operatorActionHint: result.operatorActionHint ?? null,
-    },
-    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
-  );
+    return deps.runtime.execute<MailHostedMailboxView>(
+      'mail.hosted_mailbox.resume',
+      {
+        mailboxId: mailbox.id,
+        ...(input.reason ? { reason: input.reason } : {}),
+        operatorManaged: result.operatorManaged,
+        operatorActionHint: result.operatorActionHint ?? null,
+      },
+      { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    );
+  });
 }
 
 export async function transferHostedMailboxRpc(
@@ -657,51 +664,184 @@ export async function transferHostedMailboxRpc(
   actor: UserActor,
   input: MailHostedMailboxTransferRpcInput,
 ): Promise<MailHostedMailboxTransferResult> {
-  // Run R3 preflight through Runtime BEFORE any external provisioning call:
-  // enforces live session verification (Supabase Auth in jwt mode), fresh 5-min MFA, human admin,
-  // active domain ownership, target mailbox status, and targetManagerUserId membership.
-  const preflight = await deps.runtime.execute<MailHostedMailboxTransferPreflightResult>(
-    'mail.hosted_mailbox.transfer_preflight',
-    {
-      sourceMailboxId: input.sourceMailboxId,
-      targetMailboxId: input.targetMailboxId,
-      addSourceAsAlias: input.addSourceAsAlias,
-      ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
-      ...(input.departingUserId ? { departingUserId: input.departingUserId } : {}),
-    },
-    { actor, orgId },
-  );
+  // Serialize concurrent mutations on source & target in deterministic order so a mid-flight suspend
+  // cannot interleave between preflight and external provisioning (#13566).
+  const [firstId, secondId] = [input.sourceMailboxId.toLowerCase(), input.targetMailboxId.toLowerCase()].sort();
+  const runTransfer = async (): Promise<MailHostedMailboxTransferResult> => {
+    // Run R3 preflight through Runtime BEFORE any external provisioning call:
+    // enforces live session verification (Supabase Auth in jwt mode), fresh 5-min MFA, human admin,
+    // active domain ownership, target mailbox status, and targetManagerUserId membership.
+    const preflight = await deps.runtime.execute<MailHostedMailboxTransferPreflightResult>(
+      'mail.hosted_mailbox.transfer_preflight',
+      {
+        sourceMailboxId: input.sourceMailboxId,
+        targetMailboxId: input.targetMailboxId,
+        addSourceAsAlias: input.addSourceAsAlias,
+        ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
+        ...(input.departingUserId ? { departingUserId: input.departingUserId } : {}),
+      },
+      { actor, orgId },
+    );
 
-  const provisioning = requireProvisioning(deps);
-  let transferResult;
-  try {
-    await ensureAdapterMailbox(provisioning, preflight.source);
-    await ensureAdapterMailbox(provisioning, preflight.target);
-    transferResult = await provisioning.transferMailbox({
-      sourceAddress: preflight.source.emailAddress,
-      targetAddress: preflight.target.emailAddress,
-      mode: input.mode,
-      suspendSource: input.suspendSource,
-      addSourceAsAlias: input.addSourceAsAlias,
-    });
-  } catch (error) {
-    throw mapProvisioningError(error);
-  }
+    const provisioning = requireProvisioning(deps);
+    const targetAlreadyHadSourceAlias = preflight.target.aliases.some(
+      (a) => a.toLowerCase() === preflight.source.emailAddress.toLowerCase(),
+    );
+    let transferResult;
+    try {
+      await ensureAdapterMailbox(provisioning, preflight.source);
+      await ensureAdapterMailbox(provisioning, preflight.target);
+      transferResult = await provisioning.transferMailbox({
+        sourceAddress: preflight.source.emailAddress,
+        targetAddress: preflight.target.emailAddress,
+        mode: input.mode,
+        suspendSource: input.suspendSource,
+        addSourceAsAlias: input.addSourceAsAlias,
+      });
+    } catch (error) {
+      throw mapProvisioningError(error);
+    }
 
-  return deps.runtime.execute<MailHostedMailboxTransferResult>(
-    'mail.hosted_mailbox.transfer',
-    {
-      sourceMailboxId: preflight.source.id,
-      targetMailboxId: preflight.target.id,
-      mode: transferResult.mode,
-      suspendSource: transferResult.sourceSuspended,
-      addSourceAsAlias: transferResult.aliasAdded,
-      ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
-      ...(input.departingUserId ? { departingUserId: input.departingUserId } : {}),
-      archiveFolderName: transferResult.archiveFolderName,
-      operatorManaged: transferResult.operatorManaged,
-      operatorActionHint: transferResult.operatorActionHint ?? null,
-    },
-    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+    try {
+      return await deps.runtime.execute<MailHostedMailboxTransferResult>(
+        'mail.hosted_mailbox.transfer',
+        {
+          sourceMailboxId: preflight.source.id,
+          targetMailboxId: preflight.target.id,
+          mode: transferResult.mode,
+          suspendSource: transferResult.sourceSuspended,
+          addSourceAsAlias: transferResult.aliasAdded,
+          ...(input.targetManagerUserId ? { targetManagerUserId: input.targetManagerUserId } : {}),
+          ...(input.departingUserId ? { departingUserId: input.departingUserId } : {}),
+          archiveFolderName: transferResult.archiveFolderName,
+          operatorManaged: transferResult.operatorManaged,
+          operatorActionHint: transferResult.operatorActionHint ?? null,
+        },
+        { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+      );
+    } catch (commitError) {
+      // Best-effort upstream compensation ONLY for changes made by this call:
+      // never strip a pre-existing target alias, and restore sourceAddress onto the source principal's emails on Stalwart (#13566).
+      const shouldUndoAlias = input.addSourceAsAlias && !targetAlreadyHadSourceAlias && transferResult.aliasAdded;
+      const shouldResumeSource = transferResult.sourceSuspended && preflight.source.status === 'active';
+      if (shouldUndoAlias || shouldResumeSource) {
+        if (provisioning.rollbackTransfer) {
+          await provisioning
+            .rollbackTransfer({
+              sourceAddress: preflight.source.emailAddress,
+              targetAddress: preflight.target.emailAddress,
+              removeAlias: shouldUndoAlias,
+              restoreSourceEmail: shouldUndoAlias,
+              resumeSource: shouldResumeSource,
+            })
+            .catch((rollbackErr: unknown) => {
+              console.error('[mail-hosted-rpc] transfer rollback failed', {
+                orgId,
+                sourceMailboxId: preflight.source.id,
+                targetMailboxId: preflight.target.id,
+                code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+              });
+            });
+        } else {
+          if (shouldUndoAlias) {
+            await provisioning
+              .removeAlias({
+                mailboxAddress: preflight.target.emailAddress,
+                aliasAddress: preflight.source.emailAddress,
+                idempotent: true,
+              })
+              .catch((rollbackErr: unknown) => {
+                console.error('[mail-hosted-rpc] transfer alias rollback failed', {
+                  orgId,
+                  targetMailboxId: preflight.target.id,
+                  code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+                });
+              });
+          }
+          if (shouldResumeSource) {
+            await provisioning
+              .resumeMailbox({
+                address: preflight.source.emailAddress,
+                reason: 'Compensating failed mailbox transfer commit',
+              })
+              .catch((rollbackErr: unknown) => {
+                console.error('[mail-hosted-rpc] transfer source resume rollback failed', {
+                  orgId,
+                  sourceMailboxId: preflight.source.id,
+                  code: rollbackErr instanceof ProvisioningError ? rollbackErr.code : 'UNKNOWN',
+                });
+              });
+          }
+        }
+      }
+      throw commitError;
+    }
+  };
+
+  return withMailboxLock(`${orgId}:${firstId}`, () =>
+    firstId === secondId ? runTransfer() : withMailboxLock(`${orgId}:${secondId}`, runTransfer),
   );
+}
+
+export async function resetHostedMailboxPasswordRpc(
+  deps: MailHostedRpcDeps,
+  orgId: string,
+  actor: UserActor,
+  input: MailHostedMailboxResetPasswordRpcInput,
+): Promise<MailHostedMailboxResetPasswordResult> {
+  return withMailboxLock(`${orgId}:${input.mailboxId.toLowerCase()}`, async () => {
+    const provisioning = requireProvisioning(deps);
+    let mailbox: MailHostedMailboxView;
+    if (input.idempotencyKey) {
+      // Atomically claim or replay idempotencyKey BEFORE calling external provisioning.rotatePassword
+      // so a replayed older request can never silently roll back a newer Stalwart password (#13632).
+      const begin = await deps.runtime.execute<MailHostedMailboxBeginPasswordResetResult>(
+        'mail.hosted_mailbox.begin_password_reset',
+        { mailboxId: input.mailboxId, idempotencyKey: input.idempotencyKey },
+        { actor, orgId },
+      );
+      if (begin.replayed) {
+        return begin.result;
+      }
+      mailbox = begin.mailbox;
+    } else {
+      const loaded = await deps.runtime.query<MailHostedMailboxGetResult>(
+        'mail.hosted_mailbox.get',
+        { mailboxId: input.mailboxId },
+        { actor, orgId },
+      );
+      if (loaded.domainStatus === 'pending') {
+        throw new DomainError(
+          'HOSTED_DOMAIN_NOT_VERIFIED',
+          409,
+          'Tổ chức hiện không giữ quyền xác minh cho tên miền của hộp thư này',
+        );
+      }
+      mailbox = loaded.mailbox;
+    }
+
+    let result;
+    try {
+      await ensureAdapterMailbox(provisioning, mailbox);
+      result = await provisioning.rotatePassword({
+        address: mailbox.emailAddress,
+        newPassword: input.newPassword,
+        reason: input.reason ?? 'Admin password reset',
+      });
+    } catch (error) {
+      throw mapProvisioningError(error, [input.newPassword]);
+    }
+
+    // Never pass newPassword into Runtime, DB, audit, outbox, or response payloads.
+    return deps.runtime.execute<MailHostedMailboxResetPasswordResult>(
+      'mail.hosted_mailbox.record_password_reset',
+      {
+        mailboxId: mailbox.id,
+        operatorManaged: result.operatorManaged,
+        operatorActionHint: result.operatorActionHint ?? null,
+        ...(input.idempotencyKey ? { claimedIdempotencyKey: input.idempotencyKey } : {}),
+      },
+      { actor, orgId },
+    );
+  });
 }

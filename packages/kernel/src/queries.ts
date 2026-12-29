@@ -61,7 +61,7 @@ import {
   type RuleOverrideStats,
 } from '@ludy/l10n-vn';
 import { DomainError, defineQuery, type QueryContext, type QueryDef } from '@ludy/kernel-runtime';
-import { engageAboutOf, engageViewOf } from './engage-view.ts';
+import { engageAboutOf, engageExtraFieldsOf, engageViewOf } from './engage-view.ts';
 import { EDITOR_ROLES, decideApproval, proposalEditable } from './approval.ts';
 import { MAX_EXTRACTION_VERSIONS, executedButVoided, extractionCreatedAtIso, latestExtraction, voidedProposals } from './extraction.ts';
 import { archiveQueries } from './archives.ts';
@@ -122,6 +122,7 @@ import { externalConnectorQueries } from './external-connectors.ts';
 import { externalMcpQueries } from './external-mcp.ts';
 import { automationFlowQueries } from './automation-flows.ts';
 import { vyActivityQueries } from './vy-activity.ts';
+import { vyChannelQueries } from './vy-channels.ts';
 import { vyRoutineQueries } from './vy-routines.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -646,7 +647,12 @@ function agentFields(
 
 export const inboxList = defineQuery({
   name: 'kernel.inbox.list',
-  input: z.object({ status: zProposalStatus.optional(), sourceFlowId: zId.optional(), fromFlowOnly: z.boolean().optional() }),
+  input: z.object({
+    status: zProposalStatus.optional(),
+    sourceFlowId: zId.optional(),
+    fromFlowOnly: z.boolean().optional(),
+    ids: z.array(zId).max(200).optional(),
+  }),
   access: ALL,
   handler: async (ctx, input) => {
     const countChecksSql = (status: 'fail' | 'warn') =>
@@ -707,6 +713,10 @@ export const inboxList = defineQuery({
     const orgBookCurrency = normalizeCurrencyCode(tenant?.base_currency) ?? 'VND';
     if (off.length > 0) query = query.where(sql<boolean>`NOT (${proposalOfApp(off)})`);
     if (input.status) query = query.where('status', '=', input.status);
+    if (input.ids !== undefined) {
+      if (input.ids.length === 0) return [];
+      query = query.where('id', 'in', input.ids);
+    }
     if (input.sourceFlowId) query = query.where('source_flow_id', '=', input.sourceFlowId);
     else if (input.fromFlowOnly) query = query.where('source_flow_id', 'is not', null);
     const rows = await query.execute();
@@ -952,7 +962,16 @@ export const inboxGet = defineQuery({
             .limit(20)
             .execute()
         : [];
-    const engage = (ctx.role === 'owner' || ctx.role === 'admin') && isEngageCardKind(row.kind) ? engageViewOf(row.kind, row.command, row.payload, await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload, ctx.query, row.status)) : null;
+    const engage =
+      (ctx.role === 'owner' || ctx.role === 'admin') && isEngageCardKind(row.kind)
+        ? engageViewOf(
+            row.kind,
+            row.command,
+            row.payload,
+            await engageAboutOf(ctx.trx, ctx.orgId, row.command, row.payload, ctx.query, row.status),
+            await engageExtraFieldsOf(ctx.trx, ctx.orgId, row.command, row.payload),
+          )
+        : null;
     const journalVoucher = parseJournalVoucher(row.kind, row.command, row.payload);
     // Supplier bank account metadata is strictly owner/admin only (matching engage), never exposed to member or viewer roles.
     const parsedSupplierPayment = ctx.role === 'owner' || ctx.role === 'admin' ? parseSupplierPayment(row.kind, row.payload) : null;
@@ -1512,5 +1531,5 @@ export function kernelQueries(
   });
   const vyQueries = buildMemberVyQueries({ billingSnapshot: options.billingSnapshot });
   const cwQueries = buildCoworkerChatQueries({ billingSnapshot: options.billingSnapshot });
-  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyRoutineQueries];
+  return [orgDetailQuery(options), orgAppsQuery(options.apps ?? { shipped: [], deployment: [], entitlements: async () => ['full'] }), orgOverviewQuery({ contributions: options.overview ?? [] }), todayQuery(), todayWeeklyQuery(), sinceYesterdayQuery(), dealWithoutInvoiceQuery(), receivableWithOpenDealQuery(), supplierBankChangedQuery(), conversationUnansweredQuery(), contactAttentionQuery(), ...conversationSignalsQueries, streamCheck, inboxList, inboxGet, filesRecent, filesStaged, inboundRecent, inboundText, fileGet, ...archiveQueries, sessionsList, ...inviteQueries, ...offboardingQueries, ...agentQs, ...agentProfileQs, ...channelQueries, ...extensionQueries, ...mcpQueries, ...partnerConnectQueries, ...convQueries, ...engageWakeQueries, ...zaloBroadcastQueries, ...zaloShareInfoQueries, ...mailQueries, ...proposalReminderQueries, ...taxCalendarQueries, ...legalEntityQueries, ...numberingQueries, ...roleQueries, ...calQueries, ...meetingPlatformQueries, ...timelineQueries, ...auditLogQueries, ...partyQueries, ...taxLookupQueries, ...notificationQueries, ...pushQueries, ...nativePushQueries, ...inboxItemQueries, ...savedViewQueries, ...todayMailQueries, ...homeLayoutQueries(options.apps ? { apps: options.apps } : {}), ...memberNavPrefsQueries, ...usageQueries, ...aiQueries, ...vyQueries, ...hrMinutesAttachQueries, ...orgApiKeyQueries, ...cwQueries, ...externalConnectorQueries, ...externalMcpQueries, ...automationFlowQueries, ...vyActivityQueries, ...vyChannelQueries, ...vyRoutineQueries];
 }

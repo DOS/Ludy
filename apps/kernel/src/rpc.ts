@@ -8,6 +8,7 @@ import {
   type FinanceBooksHealthResult,
   type FlowDryRunResult,
   type FlowRunView,
+  type FlowTemplateView,
   type FlowView,
   type MailAttachmentView,
   type MailDraftAttachResult,
@@ -139,6 +140,7 @@ import {
   listHostedMailboxesRpc,
   registerHostedDomainRpc,
   removeHostedDomainRpc,
+  resetHostedMailboxPasswordRpc,
   resumeHostedMailboxRpc,
   setHostedMailboxAliasesRpc,
   suspendHostedMailboxRpc,
@@ -172,7 +174,9 @@ import {
 import { handleSignDriveImportStart, handleSignDriveImportStatus } from './sign-drive-rpc.ts';
 import { signDealBookingToken, type DealBookingKeyBroker } from './deal-booking-token.ts';
 import {
+  canResolveOAuthAttemptRole,
   destroyChannelOAuthAttemptMeta,
+  destroyChannelOAuthAttemptMetaByHash,
   findChannelOAuthAttemptMeta,
   resolveAllowedReturnOrigin,
   saveChannelOAuthAttemptMeta,
@@ -8841,15 +8845,23 @@ export function createRpcHandler(
             if (!attempt.codeVerifier || !attempt.codeChallenge) {
               throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo khóa PKCE cho phiên kết nối');
             }
+            const oauthProvider = repMailboxOAuthProviderOf(input.provider);
             await runtime.execute(
               'crm.rep_mailbox.oauth_begin',
               {
-                provider: repMailboxOAuthProviderOf(input.provider),
+                provider: oauthProvider,
                 stateHash: attempt.stateHash,
                 codeVerifier: attempt.codeVerifier,
               },
               { actor, orgId },
             );
+            await saveChannelOAuthAttemptMeta(runtime, {
+              state: attempt.state,
+              provider: oauthProvider,
+              orgId,
+              userId: actor.userId,
+              returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+            });
             const redirectUri = repMailboxRedirectUri(channels.publicUrl, input.provider);
             const authorizeUrl = adapter.authorizeUrl({
               state: attempt.state,
@@ -8880,6 +8892,7 @@ export function createRpcHandler(
               },
               { actor, orgId },
             );
+            await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
             const redirectUri = repMailboxRedirectUri(channels.publicUrl, input.provider);
             const account = await adapter.exchangeCode({
               code: input.code,
@@ -10845,8 +10858,7 @@ export function createRpcHandler(
           const orgs = await runtime.forUser(actorOf(context.user), (db) =>
             sessionOrgs(db, context.user.userId, context.user.sessionId ?? null),
           );
-          const needsOwner = isAdWriteProviderId(input.provider);
-          const eligibleOrgs = orgs.filter((o) => (needsOwner ? o.role === 'owner' : o.role === 'owner' || o.role === 'admin'));
+          const eligibleOrgs = orgs.filter((o) => canResolveOAuthAttemptRole(input.provider, o.role));
           if (eligibleOrgs.length === 0) return { orgSlug: null };
           const meta = await findChannelOAuthAttemptMeta(runtime, input.state);
           if (!meta || meta.consumedAt !== null || meta.provider !== input.provider || meta.userId !== context.user.userId) {
@@ -10854,7 +10866,10 @@ export function createRpcHandler(
           }
           const org = eligibleOrgs.find((o) => o.orgId === meta.orgId);
           if (!org) return { orgSlug: null };
-          return { orgSlug: org.slug };
+          const isMailProvider = input.provider === 'mail_gmail' || input.provider === 'mail_outlook';
+          return isMailProvider && meta.mailScope !== undefined
+            ? { orgSlug: org.slug, mailScope: meta.mailScope }
+            : { orgSlug: org.slug };
         }),
       ),
       // The attempt is consumed before the code is exchanged, so a code and state work once even if the exchange
@@ -11099,6 +11114,28 @@ export function createRpcHandler(
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.activity.detail', input, { actor, orgId })),
         ),
       },
+      channels: {
+        list: os.vy.channels.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.channel.list', input ?? {}, { actor, orgId })),
+        ),
+        create: os.vy.channels.create.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.create', input, { actor, orgId })),
+        ),
+        update: os.vy.channels.update.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.update', input, { actor, orgId })),
+        ),
+        archive: os.vy.channels.archive.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.archive', input, { actor, orgId })),
+        ),
+        assignThread: os.vy.channels.assignThread.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.execute('kernel.vy.channel.assign_thread', input, { actor, orgId })),
+        ),
+      },
+      outputs: {
+        list: os.vy.outputs.list.handler(({ context, input }) =>
+          inOrg(context, (orgId, actor) => runtime.query('kernel.vy.outputs.list', input ?? {}, { actor, orgId })),
+        ),
+      },
       routines: {
         list: os.vy.routines.list.handler(({ context, input }) =>
           inOrg(context, (orgId, actor) => runtime.query('kernel.vy.routine.list', input ?? {}, { actor, orgId })),
@@ -11231,6 +11268,13 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: attempt.stateHash, codeVerifier: attempt.codeVerifier },
             { actor, orgId },
           );
+          await saveChannelOAuthAttemptMeta(runtime, {
+            state: attempt.state,
+            provider: input.provider,
+            orgId,
+            userId: actor.userId,
+            returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+          });
           const authorizeUrl = adapter.authorizeUrl({ state: attempt.state, redirectUri: calendarRedirectUri(input.provider), codeChallenge: attempt.codeChallenge, ...(input.writeBack ? { writeBack: true } : {}), ...(input.readEvents ? { readEvents: true } : {}) });
           return { authorizeUrl, state: attempt.state, expiresAt: begun.expiresAt };
         }),
@@ -11245,6 +11289,7 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: oauthStateHash(input.state) },
             { actor, orgId },
           );
+          await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           if (adapter.pkce && !codeVerifier) throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối này không hợp lệ hoặc không phải của bạn, hãy bắt đầu lại');
           const account = await adapter.exchange({ code: input.code, redirectUri: calendarRedirectUri(input.provider), codeVerifier }).catch((error: unknown) => {
             throw connectorFailure(error);
@@ -11367,6 +11412,13 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: attempt.stateHash, codeVerifier: attempt.codeVerifier },
             { actor, orgId },
           );
+          await saveChannelOAuthAttemptMeta(runtime, {
+            state: attempt.state,
+            provider: input.provider,
+            orgId,
+            userId: actor.userId,
+            returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+          });
           const authorizeUrl = adapter.authorizeUrl({
             state: attempt.state,
             redirectUri: meetingPlatformRedirectUri(input.provider),
@@ -11386,6 +11438,7 @@ export function createRpcHandler(
             { provider: input.provider, stateHash: oauthStateHash(input.state) },
             { actor, orgId },
           );
+          await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           if (adapter.pkce && !codeVerifier) throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối này không hợp lệ hoặc không phải của bạn, hãy bắt đầu lại');
           const account = await adapter.exchange({ code: input.code, redirectUri: meetingPlatformRedirectUri(input.provider), codeVerifier }).catch((error: unknown) => {
             throw meetingPlatformConnectFailure(error);
@@ -12159,6 +12212,21 @@ export function createRpcHandler(
       ),
       dryRun: os.flows.dryRun.handler(({ context, input }) =>
         inOrg(context, (orgId, actor) => runtime.query<FlowDryRunResult>('kernel.flow.dry_run', input, { actor, orgId })),
+      ),
+      templatesList: os.flows.templatesList.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) =>
+          runtime.query<FlowTemplateView[]>('kernel.flow.templates.list', input, { actor, orgId }),
+        ),
+      ),
+      installTemplate: os.flows.installTemplate.handler(({ context, input }) =>
+        inOrg(context, (orgId, actor) => {
+          const { idempotencyKey, ...rest } = input;
+          return runtime.execute<FlowView>('kernel.flow.install_template', rest, {
+            actor,
+            orgId,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+          });
+        }),
       ),
     },
     search: {
@@ -14644,9 +14712,23 @@ export function createRpcHandler(
             // Without the public address the return address would be a relative one that the platform refuses.
             if (!channels?.publicUrl) throw new DomainError('MARKETPLACE_DISABLED', 404, 'Bộ kết nối sàn này chưa được bật');
             const attempt = newOAuthAttempt(false);
-            const begun = await runtime.execute<{ appKey: string; expiresAt: string }>('finance.marketplace_connection.authorize_begin', { id: row.id, stateHash: attempt.stateHash }, { actor, orgId });
+            const begun = await runtime.execute<{ appKey: string; expiresAt: string; previousStateHash?: string | null }>('finance.marketplace_connection.authorize_begin', { id: row.id, stateHash: attempt.stateHash }, { actor, orgId });
+            if (begun.previousStateHash) {
+              await destroyChannelOAuthAttemptMetaByHash(runtime, begun.previousStateHash).catch(() => undefined);
+            }
+            await saveChannelOAuthAttemptMeta(runtime, {
+              state: attempt.state,
+              provider: row.provider,
+              orgId,
+              userId: actor.userId,
+              returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+            });
             const redirectUri = `${(channels?.publicUrl ?? '').replace(/\/$/, '')}/marketplace/oauth/${row.provider.slice('marketplace_'.length)}/callback`;
-            return { authorizeUrl: provider.authorizeUrl({ appKey: begun.appKey, redirectUri, state: attempt.state }), expiresAt: begun.expiresAt };
+            return {
+              authorizeUrl: provider.authorizeUrl({ appKey: begun.appKey, redirectUri, state: attempt.state }),
+              expiresAt: begun.expiresAt,
+              ...(canonicalOAuthAppOrigin ? { callbackOrigin: canonicalOAuthAppOrigin } : {}),
+            };
           }),
         ),
         authorizeFinish: os.marketplace.connections.authorizeFinish.handler(({ context, input }) =>
@@ -14659,7 +14741,9 @@ export function createRpcHandler(
             // The code is sealed under a binding of its own and never opened here; the worker opens it.
             // With the shop id Shopee's return names (#5491, slice 3), when it did: sealed with the code, so only the worker reads it. Without one the text is the bare code, as for every other platform.
             const sealed = channels.broker.seal(authorizeReturnText(input.code, input.shopId), { orgId, provider: found.provider, externalAccountId: found.externalAccountId });
-            return runtime.execute<{ id: string }>('finance.marketplace_connection.authorize_finish', { stateHash, codeKeyId: sealed.keyId, codeEnvelope: sealed.envelope.toString('base64') }, { actor, orgId });
+            const done = await runtime.execute<{ id: string }>('finance.marketplace_connection.authorize_finish', { stateHash, codeKeyId: sealed.keyId, codeEnvelope: sealed.envelope.toString('base64') }, { actor, orgId });
+            await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
+            return done;
           }),
         ),
         // The push address of a connection (#4348, S3b of #4315). The command makes the key and answers it once; the address is built here from the API's public URL and the key is dropped, so only the address leaves, in this
@@ -16054,6 +16138,13 @@ export function createRpcHandler(
             { provider: 'bank_gocardless', stateHash: attempt.stateHash, codeVerifier: encodeGocardlessVerifier(created.requisitionId) },
             { actor, orgId },
           );
+          await saveChannelOAuthAttemptMeta(runtime, {
+            state: attempt.state,
+            provider: 'bank_gocardless',
+            orgId,
+            userId: actor.userId,
+            returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+          });
           return { authorizeUrl: created.link, state: attempt.state, requisitionId: created.requisitionId, expiresAt: begun.expiresAt };
         }),
       ),
@@ -16076,6 +16167,7 @@ export function createRpcHandler(
             { provider: 'bank_gocardless', stateHash: oauthStateHash(input.state) },
             { actor, orgId },
           );
+          await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           const requisitionId = decodeGocardlessVerifier(consumed.codeVerifier);
           if (!requisitionId) {
             throw new DomainError('OAUTH_STATE_INVALID', 400, 'Lượt kết nối GoCardless không hợp lệ hoặc đã hết hạn, hãy bắt đầu lại');
@@ -24129,15 +24221,24 @@ export function createRpcHandler(
           if (!attempt.codeVerifier || !attempt.codeChallenge) {
             throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo khóa PKCE cho phiên kết nối');
           }
+          const mailOAuthProvider = input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook';
           await runtime.execute(
             'kernel.channel.oauth_begin',
             {
-              provider: input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook',
+              provider: mailOAuthProvider,
               stateHash: attempt.stateHash,
               codeVerifier: attempt.codeVerifier,
             },
             { actor, orgId },
           );
+          await saveChannelOAuthAttemptMeta(runtime, {
+            state: attempt.state,
+            provider: mailOAuthProvider,
+            orgId,
+            userId: actor.userId,
+            returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
+            mailScope: input.scope,
+          });
           const redirectUri = `${channels.publicUrl.replace(/\/$/, '')}/mail/oauth/${input.provider}/callback`;
           const authorizeUrl = connector.authorizeUrl({
             state: attempt.state,
@@ -24167,6 +24268,7 @@ export function createRpcHandler(
             },
             { actor, orgId },
           );
+          await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           if (!codeVerifier) {
             throw new DomainError('OAUTH_STATE_INVALID', 400, 'Thiếu khóa PKCE cho phiên kết nối');
           }
@@ -24453,6 +24555,12 @@ export function createRpcHandler(
         inMail(context, async (orgId, actor) => {
           await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới bàn giao được hộp thư công ty');
           return transferHostedMailboxRpc(mailHostedDeps(), orgId, actor, input);
+        }),
+      ),
+      resetPassword: os.mailHosted.resetPassword.handler(({ context, input }) =>
+        inMail(context, async (orgId, actor) => {
+          await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới đặt lại được mật khẩu hộp thư công ty');
+          return resetHostedMailboxPasswordRpc(mailHostedDeps(), orgId, actor, input);
         }),
       ),
     },

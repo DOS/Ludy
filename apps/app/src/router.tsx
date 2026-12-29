@@ -29,7 +29,12 @@ import { landingFor } from './lib/clients.ts';
 import { parseHouseholdSearch, type HouseholdSearch } from './lib/household-search.ts';
 import { parseAccountingOverviewSearch } from './lib/finance-overview.ts';
 import { effectiveModules, outsideInstalled, screenInstalled, type OrgAppRow } from './lib/modules.ts';
-import { maybeBounceOAuthCallbackOrigin, peekOAuthHandoff, type OAuthSurface } from './lib/oauth.ts';
+import {
+  maybeBounceOAuthCallbackOrigin,
+  oauthBounceProviderForSurface,
+  peekOAuthHandoff,
+  type OAuthSurface,
+} from './lib/oauth.ts';
 import { isReservedNonOrgSlug } from './lib/org-path.ts';
 import { installedModules, setOrgModules } from './lib/org-modules.ts';
 import { pendingInvite, rememberInvite, takeTokenFromHash } from './lib/invite.ts';
@@ -159,7 +164,7 @@ function withOAuthResult(Page: RouteComponent, surface: OAuthSurface): RouteComp
 
 const AdsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads.tsx'), 'AdsPage');
 const EmailPage = lazyPage(['core', 'email-ads', 'social'], () => import('./routes/email.tsx'), 'EmailPage');
-const MailPage = lazyPage(['core', 'email-ads'], () => import('./routes/mail.tsx'), 'MailPage');
+const MailPage = lazyPage(['core', 'email-ads', 'settings'], () => import('./routes/mail.tsx'), 'MailPage');
 const MessengerPage = lazyPage(['core', 'crm'], () => import('./routes/messenger.tsx'), 'MessengerPage');
 const AnalyticsPage = lazyPage(['core'], () => import('./routes/analytics.tsx'), 'AnalyticsPage');
 const AdsCampaignsPage = lazyPage(['core', 'email-ads', 'finance'], () => import('./routes/ads-campaigns.tsx'), 'AdsCampaignsPage');
@@ -901,8 +906,12 @@ const oauthCallbackRoute = createRoute({
 const calendarOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/calendar/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('calendar', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: CalendarOAuthCallbackPage,
@@ -912,8 +921,12 @@ const calendarOAuthCallbackRoute = createRoute({
 const repMailboxOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/crm/mailbox/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('crm_mailbox', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: RepMailboxOAuthCallbackPage,
@@ -923,8 +936,12 @@ const repMailboxOAuthCallbackRoute = createRoute({
 const mailOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/mail/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('mail', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: MailOAuthCallbackPage,
@@ -934,8 +951,12 @@ const mailOAuthCallbackRoute = createRoute({
 const bankFeedOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/bank-feed/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('bank_feed', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: lazyPage(['core', 'finance'], () => import('./routes/bank-feed-oauth.tsx'), 'BankFeedOAuthCallbackPage'),
@@ -945,8 +966,12 @@ const bankFeedOAuthCallbackRoute = createRoute({
 const meetingPlatformOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/meetings/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('meetings', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: lazyPage(['core', 'meetings'], () => import('./routes/meeting-platform-oauth.tsx'), 'MeetingPlatformOAuthCallbackPage'),
@@ -956,8 +981,12 @@ const meetingPlatformOAuthCallbackRoute = createRoute({
 const marketplaceOAuthCallbackRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/marketplace/oauth/$provider/callback',
-  beforeLoad: async ({ matches }) => {
+  beforeLoad: async ({ matches, params }) => {
     requireInstalledOutside(matches);
+    const bounceProvider = oauthBounceProviderForSurface('marketplace', params.provider);
+    if (bounceProvider && (await maybeBounceOAuthCallbackOrigin(bounceProvider))) {
+      await new Promise<never>(() => {});
+    }
     await requireAuth();
   },
   component: MarketplaceOAuthCallbackPage,
@@ -2204,7 +2233,13 @@ const mailRoute = createRoute({
   path: 'mail',
   validateSearch: (
     search: Record<string, unknown>,
-  ): { mailbox?: string; folder?: string; thread?: string; view?: 'attachments' } => ({
+  ): {
+    mailbox?: string;
+    folder?: string;
+    thread?: string;
+    filter?: 'unread' | 'flagged' | 'important' | 'attachments';
+    view?: 'attachments';
+  } => ({
     ...(typeof search.mailbox === 'string' && UUID.test(search.mailbox.trim())
       ? { mailbox: search.mailbox.trim().toLowerCase() }
       : {}),
@@ -2213,6 +2248,12 @@ const mailRoute = createRoute({
       : {}),
     ...(typeof search.thread === 'string' && UUID.test(search.thread.trim())
       ? { thread: search.thread.trim().toLowerCase() }
+      : {}),
+    ...(search.filter === 'unread' ||
+    search.filter === 'flagged' ||
+    search.filter === 'important' ||
+    search.filter === 'attachments'
+      ? { filter: search.filter }
       : {}),
     ...(search.view === 'attachments' ? { view: 'attachments' as const } : {}),
   }),

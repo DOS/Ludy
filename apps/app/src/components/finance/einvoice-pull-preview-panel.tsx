@@ -158,13 +158,13 @@ export function EinvoicePullPreviewView({
       aria-label={t('title')}
       data-testid="einvoice-pull-preview-panel"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-foreground">{t('title')}</h2>
             <Badge
               variant="outline"
-              className="h-auto gap-1 whitespace-normal py-0.5 text-xs"
+              className="h-auto shrink-0 self-start gap-1 whitespace-nowrap py-0.5 text-xs"
               data-testid="einvoice-pull-readonly-badge"
             >
               <NavIcon name="info" className="size-3 shrink-0" />
@@ -175,7 +175,7 @@ export function EinvoicePullPreviewView({
         </div>
         <Badge
           variant={providerStatusVariant(selectedMeta)}
-          className="h-auto gap-1 whitespace-normal py-0.5 text-xs"
+          className="h-auto shrink-0 self-start gap-1 whitespace-nowrap py-0.5 text-xs"
           data-testid="einvoice-pull-selected-provider-status"
         >
           {providerStatusIcon(selectedMeta)}
@@ -190,7 +190,7 @@ export function EinvoicePullPreviewView({
       <div
         role="group"
         aria-label={t('controlsLabel')}
-        className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,1.6fr)_minmax(9.5rem,1fr)_minmax(8.5rem,1fr)_minmax(8.5rem,1fr)_auto] xl:items-end"
       >
         <div className="flex min-w-0 flex-col gap-1">
           <Label htmlFor={providerSelectId} className="text-xs font-normal text-muted-foreground">

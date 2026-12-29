@@ -22,6 +22,7 @@ import {
 import type { CfoFlashReportDraft } from '@ludy/mod-finance';
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import {
+  CLOSING_DOSSIER_POLL_INTERVAL_MS,
   buildCfoFlashPolishFacts,
   buildClosingDossierPreview,
   cfoFlashAi,
@@ -160,6 +161,38 @@ describe('finance-cfo-dossier helpers', () => {
       hasHardBlockers: true,
     });
     expect(JSON.stringify(facts)).not.toContain('120000000');
+  });
+
+  it('infers CFO Flash risk band and hard blockers case-insensitively and uses 400ms relay poll interval', () => {
+    expect(CLOSING_DOSSIER_POLL_INTERVAL_MS).toBe(400);
+
+    const makeWithLine5 = (line5: string) =>
+      makeDraft({
+        lines: [
+          '1. Doanh thu kỳ 2026-11: 1 VND.',
+          '2. Lợi nhuận ước tính: 1 VND.',
+          '3. Tiền mặt & ngân hàng: 1 VND.',
+          '4. Công nợ: 1 VND.',
+          line5,
+        ],
+      });
+
+    expect(buildCfoFlashPolishFacts(makeWithLine5('5. Trạng thái: RỦI RO CAO (2 CẢNH BÁO CHẶN).'))).toMatchObject({
+      riskBand: 'high_risk',
+      hasHardBlockers: true,
+    });
+    expect(buildCfoFlashPolishFacts(makeWithLine5('5. Trạng thái: Cần Rà Soát (0 lỗi).'))).toMatchObject({
+      riskBand: 'needs_review',
+      hasHardBlockers: false,
+    });
+    expect(buildCfoFlashPolishFacts(makeWithLine5('5. Trạng thái: Rủi Ro Thấp.'))).toMatchObject({
+      riskBand: 'low_risk',
+      hasHardBlockers: false,
+    });
+    expect(buildCfoFlashPolishFacts(makeWithLine5('5. Chưa có đánh giá.'))).toMatchObject({
+      riskBand: 'unknown',
+      hasHardBlockers: false,
+    });
   });
 
   it('skips AI note when includeAiNote is false', async () => {

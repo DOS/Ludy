@@ -976,7 +976,7 @@ describe('MonthEndHubView rendering', () => {
       // LySummaryCard never contradicts Pair 7 by claiming all pairs are clean or recommending lock_period
       const summaryVi = /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(viHtml)?.[0] ?? '';
       expect(summaryVi).toContain('Quét NĐ 441 chạm giới hạn 10.000 chứng từ');
-      expect(summaryVi).not.toContain('Tất cả 6 nhóm kiểm tra đều khớp');
+      expect(summaryVi).not.toContain('Tất cả 7 nhóm kiểm tra đều khớp');
       expect(viHtml).toContain('data-testid="month-end-top-action-cit_deductibility_provisional"');
       expect(viHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
       expect(viHtml).not.toContain('data-testid="cross-audit-decree441-export-csv"');
@@ -988,7 +988,7 @@ describe('MonthEndHubView rendering', () => {
         aiMeter: { aiOn: true, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
         summary: {
           ai: 'used',
-          summary: 'All 6 cross-audit pairs are clean.',
+          summary: 'All 7 cross-audit pairs are clean.',
           topActions: [{ actionKey: 'lock_period', reason: 'Lock period now.' }],
           fallback: false,
         },
@@ -1003,7 +1003,7 @@ describe('MonthEndHubView rendering', () => {
       expect(statBandEn).toContain('Partial scan');
       const summaryEn = /<p[^>]*data-testid="month-end-ly-summary-text"[^>]*>[\s\S]*?<\/p>/.exec(enHtml)?.[0] ?? '';
       expect(summaryEn).toContain('Decree 441 scan hit the 10,000-record cap');
-      expect(summaryEn).not.toContain('All 6 cross-audit pairs are clean');
+      expect(summaryEn).not.toContain('All 7 cross-audit pairs are clean');
       expect(enHtml).toContain('data-testid="month-end-top-action-cit_deductibility_provisional"');
       expect(enHtml).not.toContain('data-testid="month-end-top-action-lock_period"');
       expect(enHtml).not.toMatch(/Hỏi\s+Ly|Hoi\s+Ly|Ask\s+Ly/i);
@@ -1350,5 +1350,79 @@ describe('CrossAuditPanel Pair 7 Decree 441 checklist drawer & CSV export parity
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
     }
+  });
+
+  it('uses 7-pair copy across finance namespaces and pluralizes EN crossAudit.findingsCount (#13621)', async () => {
+    const enCat = catalog('en');
+    const viCat = catalog('vi');
+    const enSlices = [
+      JSON.stringify(enCat.financeMonthEndHub),
+      JSON.stringify(enCat.riskControl),
+      enCat.commands.finance.tax_risk_audit.period,
+    ];
+    const viSlices = [
+      JSON.stringify(viCat.financeMonthEndHub),
+      JSON.stringify(viCat.riskControl),
+      viCat.commands.finance.tax_risk_audit.period,
+    ];
+    for (const slice of enSlices) {
+      expect(slice).not.toMatch(/6-pair|All 6 cross-audit pairs/i);
+    }
+    for (const slice of viSlices) {
+      expect(slice).not.toMatch(/6 cặp|Tất cả 6 nhóm kiểm tra/i);
+    }
+    expect(enCat.financeMonthEndHub.tabs.crossAudit).toContain('7-pair');
+    expect(enCat.riskControl.sections.crossAudit.title).toContain('7-pair');
+    expect(viCat.riskControl.sections.crossAudit.title).toContain('7 cặp');
+
+    const twoFindingAudit: TaxRiskAuditOut = {
+      ...SAMPLE_AUDIT,
+      pairs: SAMPLE_AUDIT.pairs.map((p) =>
+        p.key === 'invoices_vat'
+          ? {
+              ...p,
+              findings: [
+                ...p.findings,
+                {
+                  pair: 'invoices_vat',
+                  code: 'sales_number_gaps',
+                  severity: 'high',
+                  hardBlocker: true,
+                  count: 1,
+                  amount: '1000000',
+                },
+              ],
+            }
+          : p,
+      ),
+    };
+
+    const oneEnHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: null,
+      audit: SAMPLE_AUDIT,
+    });
+    expect(oneEnHtml).toContain('1 finding');
+    expect(oneEnHtml).not.toContain('1 findings');
+
+    const twoEnHtml = await renderHub({
+      locale: 'en',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: null,
+      audit: twoFindingAudit,
+    });
+    expect(twoEnHtml).toContain('2 findings');
+
+    const oneViHtml = await renderHub({
+      locale: 'vi',
+      initialTab: 'cross_audit',
+      aiMeter: { aiOn: false, state: 'ok', resetAt: '2026-12-01T00:00:00Z' },
+      summary: null,
+      audit: SAMPLE_AUDIT,
+    });
+    expect(oneViHtml).toContain('1 phát hiện');
   });
 });

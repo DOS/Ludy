@@ -7,7 +7,7 @@ import type { Database, Db } from '@ludy/db';
 import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE_SELF_ACCEPTED_EVENT, FLOW_EVENT_TRIGGER_EVENTS, HR_NOTIFYING_EVENTS, isBankFeedProviderId, MINUTES_PUBLISHED_EVENT, PAYMENT_COLLECTION_RECEIVED_EVENT, PROJECT_AUTOMATION_GOAL_FANOUT_MAX, PROJECT_AUTOMATION_WAKE_EVENT, PROPOSAL_DECIDED_EVENT, SOCIAL_CATALOG_ITEM_RESTOCKED_EVENT, SUMMARY_READY_EVENT, TRACKER_ALERT_EVENT, vietnamToday, zConversationCampaignReplyRecordedEvent, zConversationInboundRecordedEvent, zDyBundleGenerateRequestedEvent, zEmailReplyAiClassifyRequestedEvent, type FlowEventTriggerEvent } from '@ludy/kernel-contract';
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
-import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
+import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type FlowAiRunner, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
 import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
@@ -77,9 +77,18 @@ import {
   type ProjectsAutomationWebhookJob,
 } from './projects-automations-worker.ts';
 import {
+  AUTOMATION_FLOW_SCHEDULE_CRON,
+  AUTOMATION_FLOW_SCHEDULE_TZ,
+  nextAutomationFlowDeferral,
   runAutomationFlowJob,
+  sweepAutomationFlowRetention,
+  sweepAutomationFlowSchedules,
   type AutomationFlowRunJob,
 } from './automation-flows-worker.ts';
+import {
+  runAutomationFlowAiJob,
+  type AutomationFlowAiJob,
+} from './automation-flows-ai-worker.ts';
 import {
   PROJECTS_GITHUB_OUTBOUND_RETRY_LIMIT,
   PROJECTS_GITHUB_OUTBOUND_SWEEP_CRON,
@@ -340,6 +349,8 @@ import { enqueueAdsAutoboostOrgs, runAdsAutoboostForOrg, type AdsAutoboostJob } 
 import { enqueueAdsAutopilotOrgs, runAdsAutopilotForOrg, type AdsAutopilotJob } from './ads-autopilot.ts';
 import { runEmailDomainChecks } from './email-domain-check.ts';
 import { runMailDomainChecks } from './mail-domain-check.ts';
+import { runMailHostedRevokeJob, type MailHostedRevokeJob } from './mail-hosted-revoke.ts';
+import type { MailboxProvisioningAdapter } from '@ludy/mail';
 import { HELD_SWEEP_MS, holdEvents, planHolds, releaseHeld, releaseHeldOfOrg, type SweepCursor } from './outbox-hold.ts';
 import { failUnaskable, runAdsCampaignDraft, sweepAdsCampaignRequests, type AdsCampaignDraftJob } from './ads-worker.ts';
 import { runAdsCreative, sweepAdsCreativeRequests, type AdsCreativeJob } from './ads-creative-worker.ts';
@@ -1708,6 +1719,8 @@ export interface WorkerDeps {
   meetingsBriefWriter?: MeetingsBriefWriter | null;
   // Vy Routines Mode A metered Vietnamese synthesis writer (#13418, Refs #13366) & Ludy Mail Slice 4b AI triage (#13559); null falls back deterministically with zero AI calls.
   vyRoutineWriter?: (VyRoutineWriter & { triageMail?: MailAiTriageFn | undefined }) | null;
+  // Ludy Flows zero-tool structured AI step runner (#13534, Refs #13365); null falls back deterministically with zero AI calls.
+  flowAiRunner?: FlowAiRunner | null;
   // Post-call private Vy meeting summary writer (#13450): wraps summarizeMeeting behind member-vy-ports.ts;
   // null skips automated post-call summary chaining while keeping transcription active.
   meetingsSummaryWriter?: MeetingsSummaryWriter | null;
@@ -1819,6 +1832,8 @@ export interface WorkerDeps {
     bitbucket?: BitbucketClient;
     // Ludy Mail provider adapters (#13487, Refs #13355, ADR-0071): Gmail, Outlook, DNS-pinned IMAP/SMTP, and local sandbox.
     mailProviders?: MailProvidersBundle;
+    // Ludy Mail Phase 2 hosted mailbox provisioning adapter (#13566, Refs #13355, ADR-0071): Stalwart / external_imap / sandbox.
+    mailProvisioning?: MailboxProvisioningAdapter;
   };
   // PUBLIC_URL, where Social short links (#706) point.
   publicUrl?: string;
@@ -2118,7 +2133,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // The queues whose job runs a keeping duty (stop spend, revoke, retention, an AI agent's approval) are not ended quietly on MODULE_OFF: a refusal there
   // is a defect and fails loudly, retried and dead-lettered as before.
   withJobLogContext(boss, {
-    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke]),
+    loudQueues: new Set<string>([QUEUES.adsPause, QUEUES.adsRevoke, QUEUES.notesMemberPurge, QUEUES.notesTodoFeedRevoke, QUEUES.notesTrash, QUEUES.crmImportExpire, QUEUES.agentProposal, QUEUES.mailRevoke, QUEUES.mailHostedRevoke]),
     // The queues whose job makes a call at a platform or a provider and then records it (recordAfterCall): the first attempt may fail loudly on a refused record, and
     // its retries then end loudly too, so the job reaches the dead letter queue and a person learns of it. Their work() asks for the job's metadata (retryCount).
     loudOnRetryQueues: new Set<string>([QUEUES.adsLaunch, QUEUES.adsActivate, QUEUES.adsManage, QUEUES.einvoiceIssue, QUEUES.mailSend]),
@@ -4409,15 +4424,131 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await dropCron(QUEUES.projectsGithubSweep);
   }
 
-  // Ludy Flows deterministic event-driven runner (#13408, Refs #13365): zero-egress execution via kernel.flow.dispatch.
+  // Ludy Flows deterministic event-driven runner (#13408, #13534, Refs #13365): zero-egress execution via kernel.flow.dispatch,
+  // handing off AI steps to QUEUES.automationFlowAi (provider:ai).
   await boss.work<AutomationFlowRunJob>(
     QUEUES.automationFlowRun,
     { batchSize: 1 },
     async ([job]) => {
       if (!job) return;
-      await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+      const res = await runAutomationFlowJob({ runtime: deps.runtime }, job.data);
+      const deferral = nextAutomationFlowDeferral(job.data, res);
+      if (deferral) {
+        // Round-specific singletonKey: pg-boss drops sends reusing the active job's singletonKey (#13610).
+        await boss.send(QUEUES.automationFlowRun, deferral.data satisfies AutomationFlowRunJob, {
+          singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowRun, deferral.keyTail),
+          startAfter: deferral.startAfterSeconds,
+          retryLimit: AGENT_RETRY_LIMIT,
+          retryDelay: 10,
+          retryBackoff: true,
+        });
+        return;
+      }
+      if (res.status === 'waiting_ai' && res.pendingAiStep) {
+        const pending = res.pendingAiStep;
+        await boss.send(
+          QUEUES.automationFlowAi,
+          {
+            orgId: job.data.orgId,
+            flowId: pending.flowId,
+            runId: pending.runId,
+            stepIndex: pending.stepIndex,
+            idempotencyKey: pending.idempotencyKey,
+            triggerEventId: pending.triggerEventId,
+            triggerEventType: pending.triggerEventType,
+            rawPayload: pending.rawPayload,
+            triggerActorUserId: pending.triggerActorUserId,
+          } satisfies AutomationFlowAiJob,
+          {
+            singletonKey: jobKey(job.data.orgId, QUEUES.automationFlowAi, `${pending.runId}:${pending.stepIndex}`),
+            // automation-flow-ai uses pg-boss 'standard' queue policy: pair singletonSeconds with singletonKey
+            // so duplicate waiting_ai re-emits coalesce inside the 120s claim lease window (#13631).
+            // retryLimit: 4 with 30s exponential backoff (30+60+120+240s) outlasts the 120s claim lease on worker restart/DB errors.
+            singletonSeconds: 120,
+            retryLimit: 4,
+            retryDelay: 30,
+            retryBackoff: true,
+          },
+        );
+      }
     },
   );
+  // Ludy Flows metered AI step worker (#13534, Refs #13365): isolated provider:ai queue with 4-level kill switches,
+  // AI budget metering, deterministic AI-off fallback, and resumption back to QUEUES.automationFlowRun.
+  await boss.work<AutomationFlowAiJob>(
+    QUEUES.automationFlowAi,
+    { batchSize: 1 },
+    async ([job]) => {
+      if (!job) return;
+      const res = await runAutomationFlowAiJob(
+        {
+          runtime: deps.runtime,
+          flowAiRunner: deps.flowAiRunner ?? null,
+          aiMeter,
+        },
+        job.data,
+      );
+      if (!res.resume && res.reasonCode === 'AI_STEP_CLAIM_ACTIVE') {
+        // Throw so pg-boss retries with exponential backoff past the 120s claim lease if the active owner
+        // crashed or hit a transient DB error before committing record_ai_step (#13631).
+        // True duplicates remain harmless: once the first worker commits, the retry gets RUN_NOT_WAITING_AI / ALREADY_RECORDED.
+        throw new Error(`AUTOMATION_FLOW_AI_CLAIM_ACTIVE:${job.data.runId}:${job.data.stepIndex}`);
+      }
+      if (res.resume && res.dispatchJob) {
+        await boss.send(QUEUES.automationFlowRun, res.dispatchJob, {
+          singletonKey: jobKey(
+            job.data.orgId,
+            QUEUES.automationFlowRun,
+            `resume:${job.data.runId}:${job.data.stepIndex + 1}`,
+          ),
+          retryLimit: 2,
+          retryDelay: 30,
+          retryBackoff: true,
+        });
+      }
+    },
+  );
+  // Ludy Flows bounded cross-org schedule sweep (#13534, Refs #13365): every 15m evaluates due scheduled flows
+  // with bounded concurrency and time budget, enqueuing deterministic runs on QUEUES.automationFlowRun.
+  await boss.work(QUEUES.automationFlowSchedule, { batchSize: 1 }, async () => {
+    const done = await sweepAutomationFlowSchedules({
+      workerDb: deps.workerDb,
+      runtime: deps.runtime,
+      enqueueRun: async (runJob) => {
+        await boss.send(QUEUES.automationFlowRun, runJob, {
+          singletonKey: jobKey(
+            runJob.orgId,
+            QUEUES.automationFlowRun,
+            `${runJob.flowId}:${runJob.idempotencyKey ?? runJob.triggerEventId}`,
+          ),
+          retryLimit: 2,
+          retryDelay: 30,
+          retryBackoff: true,
+        });
+      },
+    });
+    if (done.candidatesEnqueued + done.failures > 0 || done.budgetExceeded) {
+      console.log(
+        `[automation-flow-schedule] checked=${done.flowsChecked} enqueued=${done.candidatesEnqueued} failures=${done.failures} budgetExceeded=${done.budgetExceeded}`,
+      );
+    }
+  });
+  await boss.schedule(QUEUES.automationFlowSchedule, AUTOMATION_FLOW_SCHEDULE_CRON, null, {
+    tz: AUTOMATION_FLOW_SCHEDULE_TZ,
+    missed: 'once',
+  });
+  // Ludy Flows 90-day retention sweep (#13534, Refs #13365): prunes terminal flow runs in bounded batches
+  // without touching immutable ludy_kernel.proposal rows.
+  await boss.work(QUEUES.automationFlowRetention, { batchSize: 1 }, async () => {
+    const done = await sweepAutomationFlowRetention({ workerDb: deps.workerDb });
+    if (done.deleted > 0) {
+      console.log(`[automation-flow-retention] pruned=${done.deleted} batches=${done.batches}`);
+    }
+  });
+  await boss.schedule(QUEUES.automationFlowRetention, RETENTION_CRON, null, {
+    tz: RETENTION_TZ,
+    missed: 'once',
+  });
 
   // Projects 2-Tier Automation Engine (#6621, ADR-0066 D-3):
   // - projects-automation-dispatch (egress: 'none'): executes deterministic Tier 1 rules via Runtime.
@@ -5049,6 +5180,17 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     await boss.work<MailRevokeJob>(QUEUES.mailRevoke, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
       await runMailRevokeJob({ runtime: deps.runtime }, job.data);
+    });
+    await boss.work<MailHostedRevokeJob>(QUEUES.mailHostedRevoke, { batchSize: 1 }, async ([job]) => {
+      if (!job) return;
+      await runMailHostedRevokeJob(
+        {
+          runtime: deps.runtime,
+          workerDb: deps.workerDb,
+          provisioning: deps.channels?.mailProvisioning,
+        },
+        job.data,
+      );
     });
     await boss.work<MailAiTriageJob>(QUEUES.mailAiTriage, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -6989,13 +7131,26 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 return sendExtractJob(boss, row, priorities.get(row) ?? 0);
               }
               if (row.type === 'kernel.org.export_requested') {
-                return boss.send(QUEUES.orgExport, { orgId: row.org_id } satisfies OrgExportJob, {
+                const exportJob = await boss.send(QUEUES.orgExport, { orgId: row.org_id } satisfies OrgExportJob, {
                   // One export per org queued or running at a time; a request while one runs is not queued twice.
                   singletonKey: jobKey(row.org_id, QUEUES.orgExport, 'org'),
                   retryLimit: ORG_EXPORT_RETRY_LIMIT,
                   retryDelay: 60,
                   retryBackoff: true,
                 });
+                if (ludyMail) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    { kind: 'org_offboard_suspend', orgId: row.org_id } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, 'org-offboard'),
+                      retryLimit: 12,
+                      retryDelay: 60,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+                return exportJob;
               }
               // A person asked for a first comment again (#587): on the channel's publish queue, keyed apart from its
               // publish job.
@@ -7097,7 +7252,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryBackoff: true,
                 });
               }
-              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes even while Mail is off.
+              // A member who left (#13487, Refs #13355): revoke their private Ludy Mail mailboxes and shared memberships even while Mail is off.
               if (ludyMail && row.type === 'kernel.member.removed') {
                 const userId = String(row.payload.userId ?? row.payload.user_id ?? '');
                 if (userId) {
@@ -7108,6 +7263,50 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       singletonKey: jobKey(row.org_id, QUEUES.mailRevoke, userId),
                       retryLimit: 3,
                       retryDelay: 5,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              // Durable Stalwart principal revocation before releasing a 7-day failing hosted domain claim (#13566, Refs #13355).
+              if (ludyMail && row.type === 'mail.hosted_domain.claim_release_requested') {
+                const hostedDomainId = String(row.payload.hostedDomainId ?? '');
+                if (hostedDomainId) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    { kind: 'domain_claim_release', orgId: row.org_id, hostedDomainId } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `domain:${hostedDomainId}`),
+                      retryLimit: 12,
+                      retryDelay: 60,
+                      retryBackoff: true,
+                    },
+                  );
+                }
+              }
+              // Durable Stalwart credential rotation (and zero-member suspension) when a member leaves (#13566, Refs #13355).
+              if (ludyMail && row.type === 'mail.hosted_mailbox.member_offboard_revoke_requested') {
+                const userId = String(row.payload.userId ?? '');
+                const mailboxIds = Array.isArray(row.payload.mailboxIds)
+                  ? row.payload.mailboxIds.filter((id): id is string => typeof id === 'string')
+                  : [];
+                const suspendMailboxIds = Array.isArray(row.payload.suspendMailboxIds)
+                  ? row.payload.suspendMailboxIds.filter((id): id is string => typeof id === 'string')
+                  : [];
+                if (userId && mailboxIds.length > 0) {
+                  await boss.send(
+                    QUEUES.mailHostedRevoke,
+                    {
+                      kind: 'member_offboard',
+                      orgId: row.org_id,
+                      userId,
+                      mailboxIds,
+                      suspendMailboxIds,
+                    } satisfies MailHostedRevokeJob,
+                    {
+                      singletonKey: jobKey(row.org_id, QUEUES.mailHostedRevoke, `member:${row.event_id}`),
+                      retryLimit: 12,
+                      retryDelay: 60,
                       retryBackoff: true,
                     },
                   );

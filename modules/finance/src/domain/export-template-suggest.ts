@@ -158,6 +158,23 @@ export const EXPORT_FIELD_CATALOG: readonly CatalogEntry[] = [
     ],
   },
   {
+    fieldKey: 'party.code',
+    defaultHeader: 'Mã đối tượng',
+    aliases: [
+      'ma nha cung cap',
+      'ma ncc',
+      'ma khach hang',
+      'ma kh',
+      'ma doi tuong',
+      'vendor code',
+      'supplier code',
+      'customer code',
+      'party code',
+      'ma_dt',
+      'ma_kh',
+    ],
+  },
+  {
     fieldKey: 'party.name',
     defaultHeader: 'Tên đối tượng',
     aliases: [
@@ -312,6 +329,23 @@ export const EXPORT_FIELD_CATALOG: readonly CatalogEntry[] = [
       'line no',
       'lineno',
       'row no',
+    ],
+  },
+  {
+    fieldKey: 'line.itemCode',
+    defaultHeader: 'Mã hàng hóa/dịch vụ',
+    aliases: [
+      'ma hang hoa dich vu',
+      'ma hang hoa dv',
+      'ma hang hoa',
+      'ma dich vu',
+      'ma vat tu',
+      'ma hang',
+      'ma sp',
+      'item code',
+      'itemcode',
+      'sku',
+      'ma_hh',
     ],
   },
   {

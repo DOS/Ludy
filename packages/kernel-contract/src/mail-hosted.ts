@@ -179,6 +179,41 @@ export const zMailHostedDomainRemoveResult = z.strictObject({
 });
 export type MailHostedDomainRemoveResult = z.infer<typeof zMailHostedDomainRemoveResult>;
 
+export const zMailHostedDomainBeginClaimReleaseInput = z.strictObject({
+  id: zId,
+});
+export type MailHostedDomainBeginClaimReleaseInput = z.infer<typeof zMailHostedDomainBeginClaimReleaseInput>;
+
+export const zMailHostedDomainBeginClaimReleaseResult = z.strictObject({
+  id: zId,
+  started: z.boolean(),
+  status: zMailHostedDomainStatus,
+});
+export type MailHostedDomainBeginClaimReleaseResult = z.infer<typeof zMailHostedDomainBeginClaimReleaseResult>;
+
+export const zMailHostedDomainCompleteClaimReleaseInput = z.strictObject({
+  id: zId,
+  revokedMailboxIds: z.array(zId).max(10_000),
+  detachedExternalAliases: z
+    .array(
+      z.strictObject({
+        mailboxId: zId,
+        aliasAddress: z.string().trim().email().max(254),
+      }),
+    )
+    .max(10_000)
+    .default([]),
+});
+export type MailHostedDomainCompleteClaimReleaseInput = z.infer<typeof zMailHostedDomainCompleteClaimReleaseInput>;
+
+export const zMailHostedDomainCompleteClaimReleaseResult = z.strictObject({
+  id: zId,
+  status: zMailHostedDomainStatus,
+  disconnectedCount: z.number().int().min(0),
+  detachedAliasCount: z.number().int().min(0),
+});
+export type MailHostedDomainCompleteClaimReleaseResult = z.infer<typeof zMailHostedDomainCompleteClaimReleaseResult>;
+
 // ============================================================================
 // Hosted Company Mailbox lifecycle DTOs & inputs
 // ============================================================================
@@ -339,3 +374,79 @@ export const zMailHostedMailboxTransferResult = z.strictObject({
   transferredAt: z.iso.datetime(),
 });
 export type MailHostedMailboxTransferResult = z.infer<typeof zMailHostedMailboxTransferResult>;
+
+// Admin-only RPC input to reset a hosted company mailbox password on the provisioning server (Stalwart).
+// The secret never enters Runtime, DB, audit, outbox, or response payloads (#13566).
+export const zMailHostedMailboxResetPasswordRpcInput = z.strictObject({
+  mailboxId: zId,
+  newPassword: z
+    .string()
+    .min(12)
+    .max(256)
+    .refine((v) => {
+      for (let i = 0; i < v.length; i += 1) {
+        const code = v.charCodeAt(i);
+        if (code <= 0x1f || code === 0x7f) return false;
+      }
+      return true;
+    }, 'Password must not contain control characters'),
+  reason: z.string().trim().min(1).max(120).optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type MailHostedMailboxResetPasswordRpcInput = z.infer<typeof zMailHostedMailboxResetPasswordRpcInput>;
+
+export const zMailHostedMailboxRecordPasswordResetInput = z.strictObject({
+  mailboxId: zId,
+  operatorManaged: z.boolean().default(false),
+  operatorActionHint: z.string().max(120).nullable().optional(),
+  claimedIdempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type MailHostedMailboxRecordPasswordResetInput = z.infer<typeof zMailHostedMailboxRecordPasswordResetInput>;
+
+export const zMailHostedMailboxResetPasswordResult = z.strictObject({
+  mailboxId: zId,
+  emailAddress: z.string(),
+  rotatedAt: z.iso.datetime(),
+  operatorManaged: z.boolean(),
+  operatorActionHint: z.string().nullable(),
+});
+export type MailHostedMailboxResetPasswordResult = z.infer<typeof zMailHostedMailboxResetPasswordResult>;
+
+export const zMailHostedMailboxBeginPasswordResetInput = z.strictObject({
+  mailboxId: zId,
+  idempotencyKey: z.string().min(1).max(128),
+});
+export type MailHostedMailboxBeginPasswordResetInput = z.infer<typeof zMailHostedMailboxBeginPasswordResetInput>;
+
+export const zMailHostedMailboxBeginPasswordResetResult = z.discriminatedUnion('replayed', [
+  z.strictObject({
+    replayed: z.literal(true),
+    result: zMailHostedMailboxResetPasswordResult,
+  }),
+  z.strictObject({
+    replayed: z.literal(false),
+    mailbox: zMailHostedMailboxView,
+    domainStatus: zMailHostedDomainStatus,
+  }),
+]);
+export type MailHostedMailboxBeginPasswordResetResult = z.infer<typeof zMailHostedMailboxBeginPasswordResetResult>;
+
+export const zMailHostedMailboxAckRevokeInput = z
+  .strictObject({
+    mailboxIds: z.array(zId).max(10_000).default([]),
+    manualActionMailboxIds: z.array(zId).max(10_000).default([]),
+    suspendMailboxIds: z.array(zId).max(10_000).default([]),
+    upstreamSuspendedMailboxIds: z.array(zId).max(10_000).default([]),
+    rotatedAt: z.iso.datetime(),
+    notifyManagers: z.boolean().default(false),
+  })
+  .refine((v) => v.mailboxIds.length > 0 || v.manualActionMailboxIds.length > 0 || v.suspendMailboxIds.length > 0, {
+    message: 'At least one mailbox id must be supplied',
+  });
+export type MailHostedMailboxAckRevokeInput = z.infer<typeof zMailHostedMailboxAckRevokeInput>;
+
+export const zMailHostedMailboxAckRevokeResult = z.strictObject({
+  acknowledgedCount: z.number().int().min(0),
+  notifiedCount: z.number().int().min(0),
+});
+export type MailHostedMailboxAckRevokeResult = z.infer<typeof zMailHostedMailboxAckRevokeResult>;

@@ -19,7 +19,8 @@ import {
 } from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
-import { catalog } from '../src/i18n/runtime.ts';
+import { catalog, translatorFor } from '../src/i18n/runtime.ts';
+import { describeError } from '../src/lib/errors.ts';
 import {
   BUILDER_EXECUTABLE_PROPOSAL_ACTIONS,
   DRY_RUN_SUPPORTED_TRIGGERS,
@@ -156,7 +157,13 @@ vi.mock('../src/components/two-factor.tsx', () => ({
 }));
 
 const { AiFlowsPage } = await import('../src/routes/ai-flows.tsx');
-const { normalizeStepsForSubmit, validateStepConfig } = await import('../src/components/flows/flow-builder-sheet.tsx');
+const {
+  FlowBuilderSheet,
+  StepConfigFields,
+  buildEmptyInitialState,
+  normalizeStepsForSubmit,
+  validateStepConfig,
+} = await import('../src/components/flows/flow-builder-sheet.tsx');
 const { FlowTemplatesGallery } = await import('../src/components/flows/flow-templates.tsx');
 const { FlowDryRunPanel } = await import('../src/components/flows/flow-dry-run-panel.tsx');
 const { FlowRunsDrawer } = await import('../src/components/flows/flow-runs-drawer.tsx');
@@ -851,7 +858,7 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(normalized[1]?.config.legalEntityId).toBe(FLOW_A_ID);
     expect((normalized[1]?.config.payload as Record<string, unknown> | undefined)?.quoteId).toBe('{{trigger.quote.id}}');
 
-    // Flow notifications (kernel.flow_notice and kernel.flow_paused) render cleanly and link to /$slug/ai-flows.
+    // Flow notifications (kernel.flow_notice, kernel.flow_paused, and kernel.flow_rate_limited) render cleanly and link to /$slug/ai-flows.
     const noticeHtml = renderNode(
       <NotificationDetailPane
         slug="demo"
@@ -904,6 +911,32 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
     expect(pausedHtml).toContain(en.notifications.text.flow_paused_consecutive_failures);
     expect(pausedHtml).toContain('href="/demo/ai-flows"');
 
+    const rateLimitedHtml = renderNode(
+      <NotificationDetailPane
+        slug="demo"
+        row={{
+          type: 'one',
+          item: {
+            id: '01900000-0000-7000-8000-000000000703',
+            kind: 'kernel.flow_rate_limited',
+            subjectType: 'kernel.automation_flow',
+            subjectId: FLOW_C_ID,
+            detail: { cap: 'org_active' },
+            read: false,
+            tainted: false,
+            createdAt: '2026-12-28T09:10:00Z',
+          },
+        }}
+        onMarkSingleRead={vi.fn()}
+        onMarkGroupRead={vi.fn()}
+        markPending={false}
+      />,
+      'vi',
+    );
+    expect(rateLimitedHtml).toContain(viMessages.notifications.detail.titles.kernel_flow_rate_limited);
+    expect(rateLimitedHtml).toContain(viMessages.notifications.text.flow_rate_limited_concurrency);
+    expect(rateLimitedHtml).toContain('href="/demo/ai-flows"');
+
     // Deep-linked flow filter remains clearable even when Finance is uninstalled and zero flow items match.
     state.modules = ['kernel', 'crm'];
     state.search = { flow: FLOW_C_ID };
@@ -925,5 +958,202 @@ describe('Ludy Flows Slice 3 UI (#13542)', () => {
       'vi',
     );
     expect(unsupportedDryRunHtml).toContain(viMessages.aiFlowsPage.dryRun.previewUnsupported);
+  });
+
+  it('renders friendly select pickers for channel, project, deal stage, and org member in the step builder (#13615)', () => {
+    const channelId = '01900000-0000-7000-8000-000000000601';
+    const projectId = '01900000-0000-7000-8000-000000000602';
+    const stageId = '01900000-0000-7000-8000-000000000603';
+    const memberId = '01900000-0000-7000-8000-000000000604';
+    const customId = '01900000-0000-7000-8000-000000000699';
+
+    const pickers = {
+      channels: {
+        options: [
+          { id: channelId, label: '#Chung' },
+          { id: '01900000-0000-7000-8000-000000000611', label: '#Ban hang (Riêng tư)' },
+        ],
+        loading: false,
+        moduleOff: false,
+      },
+      projects: {
+        options: [{ id: projectId, label: 'Triển khai Q1' }],
+        loading: false,
+        moduleOff: false,
+      },
+      stages: {
+        options: [{ id: stageId, label: 'Chốt thắng' }],
+        loading: false,
+        moduleOff: false,
+      },
+      members: {
+        options: [{ id: memberId, label: 'An Nguyễn (an@example.test)' }],
+        loading: false,
+      },
+    };
+
+    // 1. Messenger channel picker
+    const channelHtml = renderNode(
+      <StepConfigFields
+        step={{
+          id: 's_ch',
+          kind: 'action',
+          actionType: 'messenger.message.system_post',
+          config: { channelId, body: 'Hello' },
+        }}
+        index={0}
+        pickers={pickers}
+        onConfigChange={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(channelHtml).toContain('data-testid="step-0-channel-picker"');
+    expect(channelHtml).toContain('<select');
+    expect(channelHtml).toContain('appearance-none');
+    expect(channelHtml).toContain('max-md:min-h-11');
+    expect(channelHtml).toContain(`value="${channelId}"`);
+    expect(channelHtml).toContain('#Chung');
+    expect(channelHtml).not.toContain('(UUID)');
+
+    // 2. Project picker (with trigger-event token option and truncation hint)
+    const projectHtml = renderNode(
+      <StepConfigFields
+        step={{
+          id: 's_proj',
+          kind: 'action',
+          actionType: 'projects.flow.create_task',
+          config: { projectId, title: 'Kickoff' },
+        }}
+        index={1}
+        triggerEvent="projects.budget.threshold_crossed"
+        pickers={{
+          ...pickers,
+          projects: { ...pickers.projects, truncated: true },
+        }}
+        onConfigChange={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(projectHtml).toContain('data-testid="step-1-project-picker"');
+    expect(projectHtml).toContain(`value="${projectId}"`);
+    expect(projectHtml).toContain('Triển khai Q1');
+    expect(projectHtml).toContain('value="{{trigger.budget.projectId}}"');
+    expect(projectHtml).toContain(viMessages.aiFlowsPage.builder.pickers.triggerTokens.budgetProject);
+    expect(projectHtml).toContain('data-testid="step-1-project-picker-truncated"');
+
+    // 3. Deal stage picker with unknown/custom ID preservation
+    const stageHtml = renderNode(
+      <StepConfigFields
+        step={{
+          id: 's_stage',
+          kind: 'action',
+          actionType: 'crm.flow.move_deal',
+          config: { dealId: '{{trigger.deal.id}}', stageId: customId },
+        }}
+        index={2}
+        pickers={pickers}
+        onConfigChange={vi.fn()}
+      />,
+      'en',
+    );
+    expect(stageHtml).toContain('data-testid="step-2-stage-picker"');
+    expect(stageHtml).toContain('Chốt thắng');
+    expect(stageHtml).toContain(`Current value (${customId})`);
+
+    // 4. Org member picker
+    const memberHtml = renderNode(
+      <StepConfigFields
+        step={{
+          id: 's_member',
+          kind: 'action',
+          actionType: 'kernel.flow.assign_conversation',
+          config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: memberId },
+        }}
+        index={3}
+        pickers={pickers}
+        onConfigChange={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(memberHtml).toContain('data-testid="step-3-member-picker"');
+    expect(memberHtml).toContain(`value="${memberId}"`);
+    expect(memberHtml).toContain('An Nguyễn (an@example.test)');
+
+    // 5. Module-off and loading states render clear empty/status placeholders
+    const moduleOffHtml = renderNode(
+      <StepConfigFields
+        step={{
+          id: 's_off',
+          kind: 'action',
+          actionType: 'messenger.message.system_post',
+          config: { channelId: '', body: 'Notice' },
+        }}
+        index={0}
+        pickers={{
+          ...pickers,
+          channels: { options: [], loading: false, moduleOff: true },
+        }}
+        onConfigChange={vi.fn()}
+      />,
+      'en',
+    );
+    expect(moduleOffHtml).toContain(en.aiFlowsPage.builder.pickers.messengerOff);
+
+    // 6. FlowBuilderSheet mounts cleanly in SSR with all 4 picker queries enabled
+    const pipelineId = '01900000-0000-7000-8000-000000000620';
+    state.qc.setQueryData(['messenger', 'channelList', { kind: 'public', limit: 100 }], [
+      { id: channelId, name: 'Chung', kind: 'public', archivedAt: null, isMember: true },
+    ]);
+    state.qc.setQueryData(['messenger', 'channelList', { kind: 'private', limit: 100 }], []);
+    state.qc.setQueryData(['projects', 'list', { status: ['active', 'on_hold'], limit: 200 }], {
+      projects: [{ id: projectId, name: 'Triển khai Q1' }],
+      canWrite: true,
+      truncated: false,
+    });
+    state.qc.setQueryData(['crm', 'pipeline', 'list', {}], [
+      { id: pipelineId, name: 'Bán hàng', isDefault: true, position: 1, archivedAt: null, openDealCount: 0, stageCount: 1 },
+    ]);
+    state.qc.setQueryData(['crm', 'pipeline', 'stages', {}], [
+      { id: stageId, pipelineId, name: 'Chốt thắng', kind: 'won', position: 1, winProbability: 100 },
+    ]);
+    state.qc.setQueryData(['org', 'get'], {
+      role: 'owner',
+      members: [{ userId: memberId, email: 'an@example.test', displayName: 'An Nguyễn', role: 'member' }],
+      permissions: [],
+    });
+    const sheetHtml = renderNode(
+      <FlowBuilderSheet
+        open
+        initial={{
+          ...buildEmptyInitialState(),
+          steps: [
+            { id: 's1', kind: 'action', actionType: 'messenger.message.system_post', config: { channelId, body: 'Hi' } },
+            { id: 's2', kind: 'action', actionType: 'projects.flow.create_task', config: { projectId, title: 'T' } },
+            { id: 's3', kind: 'action', actionType: 'crm.flow.move_deal', config: { dealId: '{{trigger.deal.id}}', stageId } },
+            { id: 's4', kind: 'action', actionType: 'kernel.flow.assign_conversation', config: { conversationId: '{{trigger.conversation.id}}', assigneeUserId: memberId } },
+          ],
+        }}
+        entities={[{ id: 'le1', name: 'Cong ty Demo' }]}
+        saving={false}
+        saveError={null}
+        onOpenChange={vi.fn()}
+        onSaveCreate={vi.fn()}
+        onSaveUpdate={vi.fn()}
+      />,
+      'vi',
+    );
+    expect(typeof sheetHtml).toBe('string');
+
+    // 7. New flow kernel error codes translate cleanly in both Vietnamese and English (never raw English in VI)
+    const tVi = translatorFor('vi');
+    const tEn = translatorFor('en');
+    for (const code of ['FLOW_TARGETS_INCOMPLETE', 'FLOW_TEMPLATE_ALREADY_INSTALLED'] as const) {
+      const viMsg = describeError({ code, message: `Raw English ${code}` }, tVi, 'vi');
+      expect(viMsg, code).toBe(viMessages.kernelErrors.codes[code]);
+      expect(viMsg, code).not.toContain('Raw English');
+
+      const enMsg = describeError({ code, message: `Raw English ${code}` }, tEn, 'en');
+      expect(enMsg, code).toBe(en.kernelErrors.codes[code]);
+    }
   });
 });

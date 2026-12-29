@@ -213,7 +213,7 @@ export function RouteTabStrip({
         className,
       )}
     >
-      <div className="scroll-fade-x flex items-center gap-1 overflow-x-auto">
+      <div className="scroll-fade-x scroll-fade-6 flex min-w-0 items-center gap-1 overflow-x-auto pe-6 [scroll-padding-inline:1.5rem]">
         {primaryTabs.map((tab) => {
           const active = tab.path === activeScreen;
           const badge = badgeForTab(tab.path, badges);

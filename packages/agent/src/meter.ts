@@ -86,6 +86,11 @@ export const AI_FEATURES = {
   'vy.routine_synthesize': 'kernel',
   // Vy Routines Slice 3 (#13556, Refs #13366): bounded zero-tool natural-language routine draft parser with deterministic Vietnamese/English AI-off fallback; pure preview, zero DB writes, always tainted=true.
   'vy.routine_draft_parse': 'kernel',
+  // Ludy Flows Slice 2 (#13534, Refs #13365): zero-tool structured AI step runners (classify, extract, summarize, draft) with ADR-0018 nonce fencing, 4-level kill switches, and deterministic AI-off fallback; always tainted.
+  'flows.classify': 'kernel',
+  'flows.extract': 'kernel',
+  'flows.summarize': 'kernel',
+  'flows.draft': 'kernel',
   // The AI coworker's campaign drafts for running ads (W1b, #2295): the creative part only, never money.
   'ads.campaign_draft': 'ads',
   // Uy AI Ads Autopilot Slice 1 (#13370, Epic #13363): brief-to-campaign draft and 3-5 multi-variant copy engine with deterministic AI-off fallback; zero DB writes, human approval required before spend.
@@ -722,6 +727,12 @@ export interface AiScope {
   // the kernel's (the member's own Vy), never a value of the call.
   memberRunId?: string | undefined;
   meter: AiMeter;
+  // Optional module override so cross-module orchestrators such as Ludy Flows charge AI spend
+  // against the triggering domain module's budget rather than 'kernel' (#13534).
+  moduleOverride?: string | undefined;
+  // Optional observer invoked after meter.step() settles, receiving the persisted ludy_kernel.ai_step.id (or null if skipped/failed)
+  // so orchestration tables such as automation_flow_step_run can link directly to the metered AI step (#13534).
+  onStepRecorded?: ((stepId: string | null, info: { feature: AiFeature; outcome: AiStepOutcome; usage: AiUsage }) => void) | undefined;
 }
 
 export interface AiCall {
@@ -744,8 +755,8 @@ export interface AiMeter {
   // Best-effort release of an admitted reservation when the call failed before recording usage.
   release?(call: AiCall, reservationId: string): Promise<void>;
   // The call's row in the per-call ledger (ludy_kernel.ai_step, #7279), told once per metered call whatever its outcome, after record() or release() (or, for a refused call, instead of them). Best-effort: a failure
-  // is logged by metered() and never fails the call. Ids, counts and fixed codes only.
-  step?(call: AiCall, step: AiStep): Promise<void>;
+  // is logged by metered() and never fails the call. Returns the persisted ai_step.id when available (#13534). Ids, counts and fixed codes only.
+  step?(call: AiCall, step: AiStep): Promise<string | null | void>;
 }
 
 // How a metered call ended: succeeded; unusable (paid, the answer was not usable); cut_off (an abort or a deadline ended it, settled at the usage the budget counted, zero when it counted nothing); failed (released, counted nothing, and not a cut-off of a sent request); refused (the budget refused it).
@@ -931,16 +942,27 @@ export async function metered<R extends { usage: { inputTokens: number | undefin
   const scope = scopes.getStore();
   if (!scope) throw new AiMeterMissingError(feature);
   const { meter } = scope;
-  const info: AiCall = { feature, module: AI_FEATURES[feature], orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
+  const effectiveModule =
+    typeof scope.moduleOverride === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(scope.moduleOverride)
+      ? scope.moduleOverride
+      : AI_FEATURES[feature];
+  const info: AiCall = { feature, module: effectiveModule, orgId: scope.orgId, agentId: scope.agentId ?? null, memberRunId: scope.memberRunId ?? null };
   if (expected) info.expected = expected;
   const promptHash = safeHash(hashes?.promptHash);
   const toolsetHash = safeHash(hashes?.toolsetHash);
   const noteStep = async (outcome: AiStepOutcome, used: AiUsage, source?: unknown) => {
     if (!meter.step) return;
+    let recordedStepId: string | null = null;
     try {
-      await meter.step(info, { outcome, usage: used, ...responseInfo(source), promptHash, toolsetHash });
+      const res = await meter.step(info, { outcome, usage: used, ...responseInfo(source), promptHash, toolsetHash });
+      if (typeof res === 'string' && res.length > 0) recordedStepId = res;
     } catch (error: unknown) {
       console.error(`[ai-meter] could not record the ${feature} step`, error instanceof Error ? error.name : typeof error);
+    }
+    try {
+      scope.onStepRecorded?.(recordedStepId, { feature, outcome, usage: used });
+    } catch (error: unknown) {
+      console.error(`[ai-meter] onStepRecorded failed for the ${feature} step`, error instanceof Error ? error.name : typeof error);
     }
   };
   let admitted: string | void;

@@ -177,18 +177,42 @@ export function validateRecipientLists(input: {
 }
 
 /**
+ * Returns a canonical `<local@domain>` RFC 5322 Message-ID token when `raw` is conforming,
+ * or `null` when `raw` is empty, oversized (>512), contains control chars/whitespace/nested angle brackets,
+ * or lacks an `id-left@id-right` shape. Never throws.
+ */
+export function sanitizeRfcMessageId(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  if (hasControlChar(raw)) return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) {
+    return null;
+  }
+  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
+  const at = inner.indexOf('@');
+  if (
+    inner.length < 3 ||
+    inner.length > 510 ||
+    inner.includes('<') ||
+    inner.includes('>') ||
+    /\s/.test(inner) ||
+    at <= 0 ||
+    at >= inner.length - 1
+  ) {
+    return null;
+  }
+  return `<${inner}>`;
+}
+
+/**
  * Validates an RFC 5322 Message-ID angle-bracket token (`<local@domain>`), rejecting CR/LF injection.
  */
 export function normalizeRfcMessageId(raw: string): string {
-  const trimmed = raw.trim();
-  if (hasControlChar(trimmed) || trimmed.length === 0 || trimmed.length > 512) {
+  const sanitized = sanitizeRfcMessageId(raw);
+  if (!sanitized) {
     throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Header Message-ID không hợp lệ');
   }
-  const inner = trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1) : trimmed;
-  if (inner.length < 3 || inner.includes('<') || inner.includes('>') || /\s/.test(inner) || !inner.includes('@')) {
-    throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Header Message-ID không hợp lệ');
-  }
-  return `<${inner}>`;
+  return sanitized;
 }
 
 export function generateRfcMessageId(fromAddress: string, messageId: string): string {
@@ -378,11 +402,30 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
   headers.push(`Subject: ${encodeHeaderWords(input.subject)}`);
   headers.push(`Message-ID: ${rfcMessageId}`);
   if (input.inReplyTo) {
-    headers.push(`In-Reply-To: ${normalizeRfcMessageId(input.inReplyTo)}`);
+    if (hasControlChar(input.inReplyTo)) {
+      throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Header Message-ID không hợp lệ');
+    }
+    const safeInReplyTo = sanitizeRfcMessageId(input.inReplyTo);
+    if (safeInReplyTo) {
+      headers.push(`In-Reply-To: ${safeInReplyTo}`);
+    }
   }
   if (input.references && input.references.length > 0) {
-    const refs = input.references.slice(-50).map(normalizeRfcMessageId);
-    headers.push(foldHeaderTokens('References', refs, ' '));
+    const seenRefs = new Set<string>();
+    const refs: string[] = [];
+    for (const rawRef of input.references.slice(-50)) {
+      if (hasControlChar(rawRef)) {
+        throw new DomainError('MAIL_HEADER_INJECTION', 422, 'Header Message-ID không hợp lệ');
+      }
+      const safeRef = sanitizeRfcMessageId(rawRef);
+      if (safeRef && !seenRefs.has(safeRef)) {
+        seenRefs.add(safeRef);
+        refs.push(safeRef);
+      }
+    }
+    if (refs.length > 0) {
+      headers.push(foldHeaderTokens('References', refs, ' '));
+    }
   }
   headers.push('MIME-Version: 1.0');
 

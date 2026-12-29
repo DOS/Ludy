@@ -265,10 +265,12 @@ export function columnsOf(plan: AdsCampaignPlanDraft) {
 }
 
 // The plan fields the AI coworker drafted and a person has since changed are no longer "drafted": compared as the canonical text of what was
-// stored and what is stored now.
+// stored and what is stored now. The ad texts are compared without their pictures: choosing a picture does not change who wrote the words (#13638).
 function stillDrafted(aiFields: readonly string[], before: AdsCampaignPlanDraft, after: AdsCampaignPlanDraft): string[] {
+  const adTexts = (plan: AdsCampaignPlanDraft) => (plan.variants ?? []).map(({ headline, primaryText, callToAction }) => ({ headline, primaryText, callToAction }));
   return aiFields.filter((field) => {
     const key = field as keyof AdsCampaignPlanDraft;
+    if (key === 'variants') return canonicalJson(adTexts(before)) === canonicalJson(adTexts(after));
     return canonicalJson(before[key] ?? null) === canonicalJson(after[key] ?? null);
   });
 }
@@ -547,6 +549,17 @@ export const adsCampaignPrepareLaunch = defineCommand({
   handler: async (ctx, input) => prepareLaunchOf(ctx, input.draftId),
 });
 
+// System-only helper invoked by Ludy Flows proposal preparer to build a valid launch proposal
+// for an existing human-authored ad campaign draft under the exact same cap and validation rules.
+export const adsCampaignFlowPrepareLaunch = defineCommand({
+  name: 'ads.campaign.flow_prepare_launch',
+  input: z.strictObject({ draftId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input) => prepareLaunchOf(ctx, input.draftId),
+});
+
 // What an approval runs (access 'proposal': only through kernel.proposal.approve, as the approver, in the approving transaction). It marks the plan
 // approved, holds its amount against the caps and queues the launch (W2-2, W2-3, W2-4b). It re-checks everything the request was made under, because the proposal may be old.
 export const adsCampaignLaunch = defineCommand({
@@ -766,5 +779,5 @@ export const adsCampaignAutopilotDraftSource = defineQuery({
   },
 });
 
-export const campaignCommands = [adsCampaignDraftSave, adsCampaignDraftDiscard, adsCampaignPrepareLaunch, adsCampaignLaunch, adsLaunchCancel];
+export const campaignCommands = [adsCampaignDraftSave, adsCampaignDraftDiscard, adsCampaignPrepareLaunch, adsCampaignFlowPrepareLaunch, adsCampaignLaunch, adsLaunchCancel];
 export const campaignQueries = [adsCampaignDrafts, adsCampaignDraft, adsCampaignAutopilotDraftSource];

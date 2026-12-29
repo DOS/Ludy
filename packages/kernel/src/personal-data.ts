@@ -1302,6 +1302,15 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: "A Vy workspace activity timeline step's summary, which may quote a person's email or phone; the value is replaced inside it (#13278)",
   },
+  // Personal Vy topic channels (#13588): name is bounded free text private to its member (own_member_vy_channel).
+  // Org-wide PDPL erasure redacts matching names across all members in place via the owner-only
+  // ludy_kernel.personal_data_redact_vy_channels definer without exposing other members' channel text, and
+  // reports other members' matches by count only via ludy_kernel.personal_data_count_vy_channels.
+  'ludy_kernel.member_vy_channel.name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: "A member's own Vy topic channel name, which may quote a person's email or phone; org-wide PDPL erasure redacts matching rows across all members in place via an owner-only definer without disclosing other members' channel text, and rows go with the member or org (#13588)",
+  },
   // Recurring Vy routines (#13418): free-text name, description, instruction, and non-private run summaries may quote a person's email or phone and are redacted in place; member email erasure also halts routines owned by that member and clears triggered_by_user_id.
   'ludy_kernel.vy_routine.name': {
     kind: 'free_text',
@@ -6681,6 +6690,14 @@ async function findPersonalData(
         SELECT author_user_id, notes, todos FROM ludy_notes.private_matches(${probe.kind}, ${probeValue(probe)})`.execute(trx)
     ).rows.map((p) => ({ authorUserId: p.author_user_id, notes: Number(p.notes), todos: Number(p.todos) }));
   }
+  const privateVyChannels = privateCounts
+    ? Number(
+        (
+          await sql<{ rows: number }>`
+            SELECT ludy_kernel.personal_data_count_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(trx)
+        ).rows[0]?.rows ?? 0,
+      )
+    : 0;
   const hasPendingNoteAttachments =
     pendingSharedAttachments > 0 || (pendingPrivateAttachments !== null && pendingPrivateAttachments > 0);
   const documentReads = await invoiceReadCounts(trx, orgId, probe);
@@ -6694,6 +6711,7 @@ async function findPersonalData(
     ...(hasPendingNoteAttachments
       ? { pendingNoteAttachments: { shared: pendingSharedAttachments, private: pendingPrivateAttachments } }
       : {}),
+    ...(privateVyChannels > 0 ? { privateVyChannels } : {}),
     truncated,
   };
 }
@@ -6813,6 +6831,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_kernel.task.description',
   'ludy_kernel.task.checklist',
   'ludy_kernel.vy_activity_step.summary',
+  'ludy_kernel.member_vy_channel.name',
   'ludy_kernel.vy_routine.name',
   'ludy_kernel.vy_routine.description',
   'ludy_kernel.vy_routine.instruction',
@@ -10285,6 +10304,7 @@ export const personalDataErase = defineCommand({
       add('ludy_projects.portal_notification.zns_params_json', portalNotifStructuredRows.filter((r) => r.zns_params_json).length);
     }
 
+    let otherVyChannelErasedCount = 0;
     // A number of 8 or 9 digits may as well be an amount or a voucher number in a line, and a redaction cannot be
     // undone: those lines are left as they are and listed with ACTIVITY_SHORT_NUMBER_REASON (the definer refuses them
     // too).
@@ -10445,6 +10465,16 @@ export const personalDataErase = defineCommand({
            AND ${vyStepSummary}
          RETURNING s.id`.execute(ctx.trx);
       add('ludy_kernel.vy_activity_step.summary', vySteps.length);
+
+      otherVyChannelErasedCount = Number(
+        (
+          await sql<{ rows: number }>`
+            SELECT ludy_kernel.personal_data_count_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx)
+        ).rows[0]?.rows ?? 0,
+      );
+      const { rows: vyChannelsErased } = await sql<{ rows: number }>`
+        SELECT ludy_kernel.personal_data_redact_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx);
+      add('ludy_kernel.member_vy_channel.name', Number(vyChannelsErased[0]?.rows ?? 0));
 
       const routineNameMatch = freeTextMatch(probe, sql.ref('r.name'));
       const routineDescMatch = freeTextMatch(probe, sql.ref('r.description'));
@@ -14682,6 +14712,22 @@ export const personalDataErase = defineCommand({
       k.rows += 1;
       kept.set(group, k);
     }
+    let otherVyChannelShortCount = 0;
+    if (shortNumber) {
+      otherVyChannelShortCount = Number(
+        (
+          await sql<{ rows: number }>`
+            SELECT ludy_kernel.personal_data_count_vy_channels(${probe.kind}, ${probeValue(probe)}) AS rows`.execute(ctx.trx)
+        ).rows[0]?.rows ?? 0,
+      );
+      if (otherVyChannelShortCount > 0) {
+        const column = 'ludy_kernel.member_vy_channel.name';
+        const group = `${column}\n${ACTIVITY_SHORT_NUMBER_REASON}`;
+        const existing = kept.get(group) ?? { column, rows: 0, reason: ACTIVITY_SHORT_NUMBER_REASON };
+        existing.rows += otherVyChannelShortCount;
+        kept.set(group, existing);
+      }
+    }
     if (shortQuoteExcerptCount > 0) {
       const column = 'ludy_projects.roadmap_signal.quote_excerpt';
       kept.set(`${column}\n${ACTIVITY_SHORT_NUMBER_REASON}`, {
@@ -14818,9 +14864,14 @@ export const personalDataErase = defineCommand({
     }
     const keptRows = new Map<string, number>();
     for (const k of kept.values()) {
-      // Never write private attachment counts (ludy_notes.attachment) to audit_event, which admins can list/export (#5127).
+      // Never write private attachment counts (ludy_notes.attachment) or other members' private Vy channel counts
+      // to audit_event, which admins can list/export (#5127, #13588).
       if (k.column === 'ludy_notes.attachment') continue;
-      keptRows.set(k.column, (keptRows.get(k.column) ?? 0) + k.rows);
+      const auditedRows =
+        k.column === 'ludy_kernel.member_vy_channel.name' && k.reason === ACTIVITY_SHORT_NUMBER_REASON
+          ? Math.max(0, k.rows - otherVyChannelShortCount)
+          : k.rows;
+      if (auditedRows > 0) keptRows.set(k.column, (keptRows.get(k.column) ?? 0) + auditedRows);
     }
     // Unexpired sealed org exports (#6048): kept intact until expires_at (+1 day retention) so archive verification
     // and audit trail integrity hold; report count and latest expiry to the owner without exposing manifest keys or PII.
@@ -14859,10 +14910,17 @@ export const personalDataErase = defineCommand({
       kept: [...kept.values()].map((k) => ({ column: k.column, rows: k.rows, reason: k.reason })),
       ...(sealedExports ? { sealedExports } : {}),
     };
-    // Counts and ids only: the value and the text never reach the audit log.
+    const auditedErased = new Map(erased);
+    if (otherVyChannelErasedCount > 0) {
+      const col = 'ludy_kernel.member_vy_channel.name';
+      const remaining = Math.max(0, (auditedErased.get(col) ?? 0) - otherVyChannelErasedCount);
+      if (remaining > 0) auditedErased.set(col, remaining);
+      else auditedErased.delete(col);
+    }
+    // Counts and ids only: the value and the text never reach the audit log, nor do other members' private Vy channel counts (#13588).
     ctx.audit({
       kind: probe.kind,
-      erased: Object.fromEntries(erased),
+      erased: Object.fromEntries(auditedErased),
       kept: Object.fromEntries(keptRows),
       kept_parties: keptParties,
       follow_up_mails: followupMails,

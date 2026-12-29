@@ -40,6 +40,8 @@ const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 export const MAIL_MAILBOX_CONNECTED_EVENT = 'mail.mailbox.connected';
 export const MAIL_MAILBOX_DISCONNECT_REQUESTED_EVENT = 'mail.mailbox.disconnect_requested';
 export const MAIL_MAILBOX_DISCONNECTED_EVENT = 'mail.mailbox.disconnected';
+export const MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT =
+  'mail.hosted_mailbox.member_offboard_revoke_requested';
 
 const DEFAULT_SANDBOX_FOLDERS: ReadonlyArray<{ providerFolderId: string; name: string; kind: MailFolderKind; sortOrder: number }> = [
   { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
@@ -586,7 +588,16 @@ export const mailMailboxRevokeForMember = defineCommand({
   sideEffect: 'external',
   access: 'system',
   runsWhenOff: 'Revoking a departed member private mailboxes must succeed while Mail is off.',
-  handler: async (ctx, input): Promise<{ userId: string; disconnectedCount: number; disconnectingCount: number }> => {
+  handler: async (
+    ctx,
+    input,
+  ): Promise<{
+    userId: string;
+    disconnectedCount: number;
+    disconnectingCount: number;
+    hostedRevokeCount?: number;
+    hostedSuspendedCount?: number;
+  }> => {
     requireSystem(ctx);
 
     const rows = await ctx.trx
@@ -644,8 +655,139 @@ export const mailMailboxRevokeForMember = defineCommand({
       }
     }
 
-    ctx.audit({ userId: input.userId, disconnectedCount, disconnectingCount });
-    return { userId: input.userId, disconnectedCount, disconnectingCount };
+    // Only delete remaining mailbox_member rows when the user is NOT currently an active org member
+    // (protects a rejoined member from a delayed/retried revoke_for_member job), while still processing
+    // hosted mailboxes marked by z_mailbox_member_mark_hosted_revoke from their prior departure (#13566).
+    const activeMember = await ctx.trx
+      .selectFrom('ludy_kernel.tenant_member')
+      .select('user_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('user_id', '=', input.userId)
+      .executeTakeFirst();
+
+    const departedMemberships = activeMember
+      ? []
+      : await ctx.trx
+          .selectFrom('ludy_mail.mailbox_member as mm')
+          .innerJoin('ludy_mail.mailbox_account as m', (join) =>
+            join.onRef('m.org_id', '=', 'mm.org_id').onRef('m.id', '=', 'mm.mailbox_id'),
+          )
+          .select(['m.id', 'm.hosted_domain_id', 'm.status'])
+          .where('mm.org_id', '=', ctx.orgId)
+          .where('mm.user_id', '=', input.userId)
+          .where('m.scope', '=', 'shared')
+          .execute();
+
+    if (departedMemberships.length > 0) {
+      await ctx.trx
+        .deleteFrom('ludy_mail.mailbox_member')
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', input.userId)
+        .execute();
+    }
+
+    const directHostedIds = departedMemberships
+      .filter((r) => r.hosted_domain_id !== null && r.status !== 'disconnected')
+      .map((r) => r.id);
+
+    const markedHosted = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('scope', '=', 'shared')
+      .where('hosted_domain_id', 'is not', null)
+      .where('status', '<>', 'disconnected')
+      .where(sql<boolean>`hosted_revoke_requested_user_ids @> ARRAY[${input.userId}]::uuid[]`)
+      .execute();
+
+    const affectedHostedIds = [...new Set([...directHostedIds, ...markedHosted.map((r) => r.id)])].sort();
+
+    const hostedMailboxIds: string[] = [];
+    const suspendMailboxIds: string[] = [];
+    let hostedSuspendedCount = 0;
+
+    if (affectedHostedIds.length > 0) {
+      const lockedHosted = await ctx.trx
+        .selectFrom('ludy_mail.mailbox_account')
+        .select(['id', 'status'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', affectedHostedIds)
+        .where('scope', '=', 'shared')
+        .where('hosted_domain_id', 'is not', null)
+        .where('status', '<>', 'disconnected')
+        .orderBy('id', 'asc')
+        .forUpdate()
+        .execute();
+
+      for (const hosted of lockedHosted) {
+        hostedMailboxIds.push(hosted.id);
+        const remaining = await ctx.trx
+          .selectFrom('ludy_mail.mailbox_member')
+          .select('user_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', hosted.id)
+          .limit(1)
+          .executeTakeFirst();
+        if (!remaining) {
+          suspendMailboxIds.push(hosted.id);
+          await ctx.trx
+            .updateTable('ludy_mail.mailbox_account')
+            .set({
+              status: 'suspended',
+              hosted_revoke_requested_at: ctx.now,
+              hosted_revoke_requested_user_ids: sql`pg_catalog.array_remove(hosted_revoke_requested_user_ids, ${input.userId}::uuid)`,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', hosted.id)
+            .execute();
+          if (hosted.status !== 'suspended') {
+            hostedSuspendedCount += 1;
+          }
+        } else {
+          // Keep hosted_revoke_requested_at set until the worker acknowledges upstream credential rotation (#13566).
+          await ctx.trx
+            .updateTable('ludy_mail.mailbox_account')
+            .set({
+              hosted_revoke_requested_at: ctx.now,
+              hosted_revoke_requested_user_ids: sql`pg_catalog.array_remove(hosted_revoke_requested_user_ids, ${input.userId}::uuid)`,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', hosted.id)
+            .execute();
+        }
+      }
+
+      if (hostedMailboxIds.length > 0) {
+        await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+          userId: input.userId,
+          mailboxIds: hostedMailboxIds,
+          suspendMailboxIds,
+        });
+      }
+    }
+
+    ctx.audit({
+      userId: input.userId,
+      disconnectedCount,
+      disconnectingCount,
+      hostedRevokeCount: hostedMailboxIds.length,
+      hostedSuspendedCount,
+    });
+    return hostedMailboxIds.length > 0
+      ? {
+          userId: input.userId,
+          disconnectedCount,
+          disconnectingCount,
+          hostedRevokeCount: hostedMailboxIds.length,
+          hostedSuspendedCount,
+        }
+      : {
+          userId: input.userId,
+          disconnectedCount,
+          disconnectingCount,
+        };
   },
 });
 
@@ -768,7 +910,7 @@ export const mailMailboxMemberRemove = defineCommand({
   name: 'mail.mailbox.member_remove',
   input: zMailMailboxMemberRemoveInput,
   risk: 'R2',
-  sideEffect: 'internal',
+  sideEffect: 'external',
   access: MEMBERS,
   handler: async (ctx, input): Promise<{ mailboxId: string; userId: string; removed: boolean }> => {
     const { userId, orgRole } = requireHumanUser(ctx);
@@ -793,7 +935,7 @@ export const mailMailboxMemberRemove = defineCommand({
 
     const lockedMailbox = await ctx.trx
       .selectFrom('ludy_mail.mailbox_account')
-      .select(['id'])
+      .select(['id', 'hosted_domain_id', 'status'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', mailbox.id)
       .forUpdate()
@@ -829,11 +971,40 @@ export const mailMailboxMemberRemove = defineCommand({
       }
     }
 
+    // Mark hosted_revoke_requested_at BEFORE deleting the membership row so a member-role mailbox manager
+    // removing themselves still satisfies can_manage_shared_mailbox under RLS on mailbox_account (#13566).
+    const isLiveHosted = lockedMailbox.hosted_domain_id !== null && lockedMailbox.status !== 'disconnected';
+    if (isLiveHosted) {
+      const marked = await ctx.trx
+        .updateTable('ludy_mail.mailbox_account')
+        .set({
+          hosted_revoke_requested_at: ctx.now,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', mailbox.id)
+        .returning('id')
+        .executeTakeFirst();
+      if (!marked) {
+        throw new DomainError('FORBIDDEN', 403, 'Không thể ghi nhận yêu cầu xoay vòng mật khẩu hộp thư công ty');
+      }
+    }
+
     await ctx.trx
       .deleteFrom('ludy_mail.mailbox_member')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', existing.id)
       .execute();
+
+    // Removing a member from a hosted company mailbox must durably rotate its Stalwart password
+    // so the removed member cannot retain direct IMAP/JMAP credentials (#13566).
+    if (isLiveHosted) {
+      await ctx.emit(MAIL_HOSTED_MAILBOX_MEMBER_OFFBOARD_REVOKE_REQUESTED_EVENT, {
+        userId: input.userId,
+        mailboxIds: [mailbox.id],
+        suspendMailboxIds: [],
+      });
+    }
 
     ctx.audit({ mailboxId: mailbox.id, targetUserId: input.userId, removed: true });
     return { mailboxId: mailbox.id, userId: input.userId, removed: true };

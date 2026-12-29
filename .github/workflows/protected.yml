@@ -14,6 +14,15 @@ concurrency:
   group: protected-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Force HTTP/1.1 and abort stalled transfers after 60s; every checkout step also has a hard timeout, cleanup, and retry (#13592).
+# Low-speed timers alone do not fire during TCP connect, TLS handshake, or HTTP/2 stalls; called workflows do not inherit caller env.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: 'http.version'
+  GIT_CONFIG_VALUE_0: 'HTTP/1.1'
+
 jobs:
   detect:
     name: Detect protected paths (from base)
@@ -25,7 +34,32 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Clean up timed-out checkout
+        if: steps.checkout.outcome != 'success'
+        run: |
+          if [ -n "${GITHUB_WORKSPACE:-}" ]; then
+            for p in /proc/[0-9]*; do
+              cwd="$(readlink "$p/cwd" 2>/dev/null || true)"
+              case "$cwd" in "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*) ;; *) continue ;; esac
+              comm="$(cat "$p/comm" 2>/dev/null || true)"
+              case "$comm" in git|git-remote-http*) kill -9 "${p#/proc/}" 2>/dev/null || true ;; esac
+            done
+          fi
+          if [ -n "${RUNNER_TEMP:-}" ]; then rm -f "$RUNNER_TEMP"/git-credentials-*.config; fi
+
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -93,7 +127,32 @@ jobs:
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Clean up timed-out checkout
+        if: steps.checkout.outcome != 'success'
+        run: |
+          if [ -n "${GITHUB_WORKSPACE:-}" ]; then
+            for p in /proc/[0-9]*; do
+              cwd="$(readlink "$p/cwd" 2>/dev/null || true)"
+              case "$cwd" in "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*) ;; *) continue ;; esac
+              comm="$(cat "$p/comm" 2>/dev/null || true)"
+              case "$comm" in git|git-remote-http*) kill -9 "${p#/proc/}" 2>/dev/null || true ;; esac
+            done
+          fi
+          if [ -n "${RUNNER_TEMP:-}" ]; then rm -f "$RUNNER_TEMP"/git-credentials-*.config; fi
+
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -551,7 +610,32 @@ jobs:
       HAS_REVIEW_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
       IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Clean up timed-out checkout
+        if: steps.checkout.outcome != 'success'
+        run: |
+          if [ -n "${GITHUB_WORKSPACE:-}" ]; then
+            for p in /proc/[0-9]*; do
+              cwd="$(readlink "$p/cwd" 2>/dev/null || true)"
+              case "$cwd" in "$GITHUB_WORKSPACE"|"$GITHUB_WORKSPACE"/*) ;; *) continue ;; esac
+              comm="$(cat "$p/comm" 2>/dev/null || true)"
+              case "$comm" in git|git-remote-http*) kill -9 "${p#/proc/}" 2>/dev/null || true ;; esac
+            done
+          fi
+          if [ -n "${RUNNER_TEMP:-}" ]; then rm -f "$RUNNER_TEMP"/git-credentials-*.config; fi
+
+      - name: Retry checkout
+        if: steps.checkout.outcome != 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 2
         with:
           fetch-depth: 0
           persist-credentials: false

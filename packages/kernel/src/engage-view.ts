@@ -41,7 +41,13 @@ const textOf = (value: unknown): string => {
   return markHiddenText(raw.slice(0, VALUE_MAX)).slice(0, VALUE_MAX);
 };
 
-export function engageViewOf(kind: string, command: string, payload: unknown, about: EngageProposalView['about'] = []): EngageProposalView | null {
+export function engageViewOf(
+  kind: string,
+  command: string,
+  payload: unknown,
+  about: EngageProposalView['about'] = [],
+  extraFields: EngageProposalView['fields'] = [],
+): EngageProposalView | null {
   if (!isEngageCardKind(kind) || typeof payload !== 'object' || payload === null || Array.isArray(payload)) return null;
   const fields = Object.entries(payload as Record<string, unknown>)
     .filter(([key]) => /^[A-Za-z][A-Za-z0-9]{0,39}$/.test(key))
@@ -50,7 +56,42 @@ export function engageViewOf(kind: string, command: string, payload: unknown, ab
       const text = textOf(value);
       return { key, value: text, long: text.length > LONG_FROM || text.includes('\n') };
     });
+  if (extraFields.length > 0) {
+    const existingKeys = new Set(fields.map((f) => f.key));
+    for (const extra of extraFields) {
+      if (fields.length >= MAX_FIELDS) break;
+      if (existingKeys.has(extra.key) || !/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(extra.key)) continue;
+      const text = textOf(extra.value);
+      fields.push({ key: extra.key, value: text, long: text.length > LONG_FROM || text.includes('\n') });
+      existingKeys.add(extra.key);
+    }
+  }
   return { command, fields, about };
+}
+
+// Server-resolved display fields that are not stored in the proposal payload itself (for example,
+// the org's book currency on finance.einvoice_draft.create_approved so Global orgs see their actual
+// book currency instead of defaulting to VND).
+export async function engageExtraFieldsOf(
+  trx: Transaction<Database>,
+  orgId: string,
+  command: string,
+  payload: unknown,
+): Promise<EngageProposalView['fields']> {
+  if (command !== 'finance.einvoice_draft.create_approved') return [];
+  if (typeof payload === 'object' && payload !== null && !Array.isArray(payload) && 'currency' in payload) {
+    return [];
+  }
+  const tenantRow = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack', 'base_currency'])
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  const bookCurrency =
+    tenantRow?.localization_pack && tenantRow.localization_pack !== 'vn' && tenantRow.base_currency
+      ? tenantRow.base_currency.toUpperCase()
+      : 'VND';
+  return [{ key: 'currency', value: textOf(bookCurrency), long: false }];
 }
 
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -161,6 +202,10 @@ export async function engageAboutOf(
       return changeAbout(trx, orgId, p);
     case 'ads.conversion.destination_action_approved':
       return conversionDestinationAbout(trx, orgId, p);
+    case 'finance.einvoice_draft.create_approved':
+      return financeEInvoiceDraftAbout(trx, orgId, p);
+    case 'finance.payment_reminder.send_approved':
+      return financePaymentReminderAbout(trx, orgId, p);
     default:
       return [];
   }
@@ -1930,6 +1975,68 @@ async function conversionDestinationAbout(
     if (row.consecutive_failures > 0) {
       push(out, 'conversionFailures', String(row.consecutive_failures));
     }
+  }
+  return out;
+}
+
+async function financeEInvoiceDraftAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const buyer =
+    typeof p.buyer === 'object' && p.buyer !== null && !Array.isArray(p.buyer)
+      ? (p.buyer as Record<string, unknown>)
+      : null;
+  const partyId = idOf(buyer?.partyId);
+  const out: About = [];
+  if (partyId) {
+    const row = await trx
+      .selectFrom('ludy_kernel.party')
+      .select(['name', 'email'])
+      .where('org_id', '=', orgId)
+      .where('id', '=', partyId)
+      .executeTakeFirst();
+    if (row) {
+      push(out, 'party', row.name);
+      push(out, 'partyEmail', row.email);
+      return out;
+    }
+  }
+  if (typeof buyer?.name === 'string') push(out, 'party', buyer.name);
+  if (typeof buyer?.email === 'string') push(out, 'partyEmail', buyer.email);
+  return out;
+}
+
+async function financePaymentReminderAbout(
+  trx: Transaction<Database>,
+  orgId: string,
+  p: Record<string, unknown>,
+): Promise<About> {
+  const partyId = idOf(p.partyId);
+  if (!partyId) return [];
+  const { rows } = await sql<{ name: string | null; email: string | null }>`
+    SELECT pt.name, pt.email
+    FROM ludy_kernel.party pt0
+    JOIN ludy_kernel.party pt
+      ON pt.org_id = pt0.org_id
+     AND pt.id = COALESCE(pt0.duplicate_of, pt0.id)
+    WHERE pt0.org_id = ${orgId}::uuid
+      AND pt0.id = ${partyId}::uuid
+    LIMIT 1
+  `.execute(trx);
+  const row = rows[0];
+  if (!row) return [];
+  const out: About = [];
+  push(out, 'party', row.name);
+  const pinnedEmail =
+    typeof p.expectedRecipientEmail === 'string' && p.expectedRecipientEmail.trim() !== ''
+      ? p.expectedRecipientEmail.trim().toLowerCase()
+      : null;
+  const liveEmail = row.email?.trim() || null;
+  push(out, 'partyEmail', liveEmail ?? pinnedEmail);
+  if (pinnedEmail !== null && (liveEmail === null || liveEmail.toLowerCase() !== pinnedEmail)) {
+    push(out, 'recipientMismatch', 'yes');
   }
   return out;
 }
